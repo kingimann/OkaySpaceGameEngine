@@ -5,6 +5,7 @@
 // or has `theme-allow: <reason>` on its line. Owner bug 2026-11-25: on Light the cards stayed dark while their text turned dark.
 #include "test_framework.hpp"
 #include "OkayTheme.hpp"
+#include "../shared/ProfileColours.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -103,7 +104,10 @@ int main() {
         return out;
     };
     const fs::path src(OKAY_SOURCE_DIR);
-    std::vector<ImVec4> fills = readBlock(src / "launcher/LauncherShared.hpp", "theme-allow-begin: the accent colours people pick", 2);
+    // The accent colours live in shared/ProfileColours.hpp since #1529 (one table for the launcher and the app); the filled
+    // tile colour is each accent's darker partner, as launcher/LauncherShared.hpp's kAccentPresets builds it.
+    std::vector<ImVec4> fills;
+    for (const auto& c : okay::profilecolours::kAll) fills.push_back(ImVec4(c.dr, c.dg, c.db, 1.0f));
     const std::size_t nAccents = fills.size();
     for (const ImVec4& c : readBlock(src / "launcher/main.cpp", "theme-allow-begin: the chat bubble colours people pick", 0)) fills.push_back(c);
     CHECK(nAccents == 7);

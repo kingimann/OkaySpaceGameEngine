@@ -1,0 +1,1 @@
+bad/constant_index_out_of_range.okay:5:7: error OS2023: the index 3 is out of range for i32[3]

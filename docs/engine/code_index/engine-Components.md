@@ -823,7 +823,7 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/ScriptComponent.hpp`
 
-- `ScriptComponent` class, line 14: Runs a text script (OkayScript by default; the old Lua / C# Mono backends were
+- `ScriptComponent` class, line 15: Runs a text script (OkayScript by default; the old Lua / C# Mono backends were
 
 ## `engine/include/okay/Components/Seat.hpp`
 

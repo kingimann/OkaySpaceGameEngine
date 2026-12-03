@@ -1,0 +1,5 @@
+module hex_bad_digit
+
+void main() {
+    print(0x12G4)
+}

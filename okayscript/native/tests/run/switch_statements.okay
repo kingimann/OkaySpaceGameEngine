@@ -1,0 +1,19 @@
+module switchstmt
+
+void main() {
+    for (i32 i = 0; i < 6; i++) {
+        switch (i) {
+            case 0:
+                print(1000)
+            case 1, 2:
+                print(2000 + i)
+                if (i == 2) { break }
+                print(9)
+            case 4:
+                continue
+            default:
+                print(3000 + i)
+        }
+        print(-1)
+    }
+}

@@ -1,0 +1,24 @@
+module char_basic
+
+void main() {
+    char a = 'a'
+    print(a)
+    print('z')
+    print('\n')
+    print('é')
+    print('\u{1F600}')
+    print('\u{48}')
+    print('\\')
+    print('\'')
+    print(a as u32)
+    print('é' as u32)
+    print('\u{1F600}' as u32)
+    u32 code = 955
+    print(code as char)
+    print(a == 'a')
+    print(a != 'b')
+    print(a < 'b')
+    print('b' <= a)
+    print('é' > 'z')
+    print('\0' as u32)
+}

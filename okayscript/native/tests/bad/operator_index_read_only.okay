@@ -1,0 +1,9 @@
+module operator_index_read_only
+struct Row {
+    i32[2] v
+    ref i32 Get(this, u64 i) { return v[i] }
+}
+void main() {
+    Row r = Row { v = [1, 2] }
+    r[0] = 5
+}

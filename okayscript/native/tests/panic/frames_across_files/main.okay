@@ -1,0 +1,12 @@
+module pf5
+import lib
+
+i32 run(i32 i) {
+    i32[3] a = [4, 5, 6]
+    return lib.twice(a, i)
+}
+
+void main() {
+    print(run(2))
+    print(run(3))
+}

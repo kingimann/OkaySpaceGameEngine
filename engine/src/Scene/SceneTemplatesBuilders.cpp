@@ -861,8 +861,8 @@ void Multiplayer(Scene& scene) {
     sc->LoadSource(
         "# Multiplayer starter — H host, J join, WASD move.\n"
         "var started = 0;\n"
-        "function start() { net_name(\"Player\"); }\n"
-        "function update(d) {\n"
+        "function on_start() { net_name(\"Player\"); }\n"
+        "function on_update(d) {\n"
         "  if (started == 0) {\n"
         "    if (key_down(\"h\")) { net_host(45000); started = 1; }\n"
         "    if (key_down(\"j\")) { net_join(\"127.0.0.1\", 45000); started = 1; }\n"
@@ -882,7 +882,7 @@ void Multiplayer(Scene& scene) {
     str->text = "Net: offline"; str->screenSpace = true; str->screenPos = {12, kHudTop + 28.0f}; str->pixelSize = 2.0f; str->vcenter = false;
     auto* ssc = status->AddComponent<ScriptComponent>("okayscript");
     ssc->LoadSource(
-        "function update(d) {\n"
+        "function on_update(d) {\n"
         "  if (net_connected() == 0) { set_text(\"Net: offline\"); }\n"
         "  else if (net_is_server() == 1) { set_text($\"Net: HOSTING   peers: {net_peers()}\"); }\n"
         "  else { set_text($\"Net: CLIENT   ping: {net_ping()} ms\"); }\n"
@@ -907,8 +907,8 @@ void CoinCollector(Scene& scene) {
     player->AddComponent<BoxCollider2D>()->size = {1, 1};
     auto* psc = player->AddComponent<ScriptComponent>("okayscript");
     psc->LoadSource(
-        "function start() { prefs_set(\"score\", 0); }\n"
-        "function update(d) {\n"
+        "function on_start() { prefs_set(\"score\", 0); }\n"
+        "function on_update(d) {\n"
         "  var speed = 6;\n"
         "  move(axis_x() * speed * d, axis_y() * speed * d);\n"
         "}\n");
@@ -921,7 +921,7 @@ void CoinCollector(Scene& scene) {
     txt->vcenter = false;
     txt->text = "Score: 0";
     hud->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-        "function update(d) { set_text(\"Score: \" + prefs_get(\"score\")); }\n");
+        "function on_update(d) { set_text(\"Score: \" + prefs_get(\"score\")); }\n");
 
     // A few collectible coins.
     const float xs[] = {-3.0f, 0.0f, 3.0f};
@@ -936,7 +936,7 @@ void CoinCollector(Scene& scene) {
         cc->isTrigger = true;
         coin->AddComponent<Spinner>()->angularVelocity = {0, 0, 120};
         coin->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-            "function on_trigger() { prefs_set(\"score\", prefs_get(\"score\") + 1); destroy(); }\n");
+            "function on_overlap_begin() { prefs_set(\"score\", prefs_get(\"score\") + 1); destroy(); }\n");
     }
 }
 
@@ -1172,9 +1172,9 @@ function set_dir(nx, ny) {
     dx = nx; dy = ny;
 }
 
-function start() { tile_resize(W, H); reset_game(); redraw(); }
+function on_start() { tile_resize(W, H); reset_game(); redraw(); }
 
-function update(d) {
+function on_update(d) {
     if (key("w")) { set_dir(0, 1); }
     if (key("s")) { set_dir(0, 0 - 1); }
     if (key("a")) { set_dir(0 - 1, 0); }
@@ -1207,7 +1207,7 @@ function update(d) {
     tr->screenSpace = true; tr->screenPos = {12, kHudTop}; tr->pixelSize = 3.0f; tr->vcenter = false;
     tr->text = "Score: 0";
     hud->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-        "function update(d) { set_text(\"Score: \" + prefs_get(\"score\")); }\n");
+        "function on_update(d) { set_text(\"Score: \" + prefs_get(\"score\")); }\n");
 }
 
 void BrickBreaker(Scene& scene) {
@@ -1228,7 +1228,7 @@ void BrickBreaker(Scene& scene) {
     psr->size = {2.4f, 0.32f};
     psr->sortOrder = 1;
     paddle->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-        "function update(d) {\n"
+        "function on_update(d) {\n"
         "  var x = pos_x() + axis_x() * 9 * d;\n"
         "  if (x < -6.2) { x = -6.2; }\n"
         "  if (x > 6.2) { x = 6.2; }\n"
@@ -1267,11 +1267,11 @@ void BrickBreaker(Scene& scene) {
         "var vx = 2.4;\n"
         "var vy = 6.4;\n"
         "var bounced = 0;\n"
-        "function start() {\n"
+        "function on_start() {\n"
         "  prefs_set(\"score\", 0);\n"
         "  prefs_set(\"bricks\", 18);\n"
         "}\n"
-        "function update(d) {\n"
+        "function on_update(d) {\n"
         "  bounced = 0;\n"
         "  if (prefs_get(\"bricks\") <= 0) { return; }\n"
         "  var x = pos_x() + vx * d;\n"
@@ -1289,7 +1289,7 @@ void BrickBreaker(Scene& scene) {
         "  }\n"
         "  set_pos(x, y);\n"
         "}\n"
-        "function on_trigger(other) {\n"
+        "function on_overlap_begin(other) {\n"
         "  if (bounced == 1) { return; }\n"
         "  bounced = 1;\n"
         "  var dx = pos_x() - obj_x(other);\n"
@@ -1307,7 +1307,7 @@ void BrickBreaker(Scene& scene) {
     tr->screenSpace = true; tr->screenPos = {12, kHudTop}; tr->pixelSize = 3.0f; tr->vcenter = false;
     tr->text = "Score: 0";
     hud->AddComponent<ScriptComponent>("okayscript")->LoadSource(
-        "function update(d) {\n"
+        "function on_update(d) {\n"
         "  var left = prefs_get(\"bricks\");\n"
         "  if (left <= 0) { set_text(\"Cleared!  Score: \" + prefs_get(\"score\")); }\n"
         "  else { set_text(\"Score: \" + prefs_get(\"score\")); }\n"

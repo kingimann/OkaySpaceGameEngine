@@ -2,8 +2,20 @@
 // OkayCodegen's (ir/ir.hpp, x64/select.cpp): values are 64-bit, Load/Store/Mov carry a byte width and a zero-extend
 // flag, Div/Mod/compares an unsigned flag, Shr an arithmetic flag, Local makes stack space, Call puts integer
 // arguments in order (the target places them) and `syscall` is the Linux system call. Our own code.
+//
+// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls std.core's PanicSite
+// with a pointer to the check's record (message, file, line, column, kind), then ends. The records are read-only data
+// the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "x64/abi_sysv.hpp"
+#include "WindowsOs.hpp"
+#include "x64/windows_pe.hpp"
+
+#include "obj/image.hpp"
+
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <utility>
 
@@ -27,7 +39,7 @@ Operand I(std::int64_t v) { return Operand::number(v); }
 std::int64_t Norm(__int128 v, const Type* t) {
     std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(v));
     int bits = t->size * 8;
-    if (t->IsInt() && bits < 64) {
+    if ((t->IsInt() || t->IsPlainEnum()) && bits < 64) {
         std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
         u &= mask;
         if (t->isSigned && (u >> (bits - 1)) & 1) u |= ~mask;
@@ -35,8 +47,125 @@ std::int64_t Norm(__int128 v, const Type* t) {
     return static_cast<std::int64_t>(u);
 }
 
-int Width(const Type* t) { return t->kind == Type::Kind::Int ? t->size : t->kind == Type::Kind::Bool ? 1 : 8; }
-bool Unsigned(const Type* t) { return !(t->kind == Type::Kind::Int && t->isSigned); }
+int Width(const Type* t) {
+    return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Char || t->IsPlainEnum()
+               ? t->size
+           : t->kind == Type::Kind::Bool                                                              ? 1
+                                                                                                      : 8;
+}
+
+// A double's bits, as the immediate of a float operation on 8 bytes.
+std::int64_t DoubleBits(double d) {
+    std::int64_t b = 0;
+    std::memcpy(&b, &d, 8);
+    return b;
+}
+bool Unsigned(const Type* t) { return !((t->kind == Type::Kind::Int || t->IsPlainEnum()) && t->isSigned); }
+
+// A float's bits, as the immediate of a float operation on 4 bytes.
+std::int64_t FloatBits(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, 4);
+    return static_cast<std::int64_t>(b);
+}
+
+// ---- C interop (section 21): the System V AMD64 calling convention (System V ABI, AMD64 supplement, 3.2.3).
+// Each value is cut into eightbytes; an eightbyte holding only floats is class SSE (an xmm register), any other is
+// INTEGER (a general register). A struct over 16 bytes is MEMORY (copied into the argument area); so is a struct whose
+// eightbytes do not all fit in the registers left (then later arguments may still take registers). Results: INTEGER
+// eightbytes in rax then rdx, SSE ones in xmm0 then xmm1; a MEMORY result is written where a hidden first argument
+// points, and that address comes back in rax.
+struct CPiece {
+    enum Kind { IntReg, FpReg, Mem } kind = IntReg;
+    int index = 0;   // the register's number in its class (0 = rdi or xmm0), or the byte offset in the argument area
+    int width = 8;   // a scalar's bytes; 8 for an eightbyte of a struct
+};
+struct CValue {
+    bool aggregate = false;
+    bool memory = false;  // an aggregate copied into the argument area (or a result through the hidden pointer)
+    int memOff = 0;
+    std::vector<CPiece> pieces;  // scalars: one; aggregates in registers: one per eightbyte
+    bool sse[2] = {false, false};  // a result's eightbyte classes
+};
+struct CPlan {
+    std::vector<CValue> params;
+    CValue result;
+    bool hiddenResult = false;
+    int ints = 0, fps = 0, memBytes = 0;
+};
+
+void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
+    if (t->kind == Type::Kind::Struct) {
+        for (const FieldInfo& f : p.structs[static_cast<std::size_t>(t->structId)].fields)
+            ClassifyLeaves(p, f.type, off + f.offset, hasInt, hasFloat);
+    } else if (t->kind == Type::Kind::Array) {
+        for (long long i = 0; i < t->count; ++i)
+            ClassifyLeaves(p, t->elem, off + static_cast<int>(i) * t->elem->size, hasInt, hasFloat);
+    } else if (off < 16) {
+        (t->IsFloat() ? hasFloat : hasInt)[off / 8] = true;
+    }
+}
+
+CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
+    const okaycodegen::x64::SysvCallConv& cc = okaycodegen::x64::sysv();
+    okaycodegen::CallConv::Count c;
+    CPlan plan;
+    auto eightbytes = [&](const Type* t, int& n, bool sse[2]) {
+        bool hasInt[2] = {false, false}, hasFloat[2] = {false, false};
+        ClassifyLeaves(p, t, 0, hasInt, hasFloat);
+        n = (t->size + 7) / 8;
+        for (int k = 0; k < 2; ++k) sse[k] = hasFloat[k] && !hasInt[k];
+    };
+    if (result->IsAggregate()) {
+        plan.result.aggregate = true;
+        if (cc.aggregateInMemory(result->size)) {
+            plan.result.memory = true;
+            plan.hiddenResult = true;
+            c.ints = cc.hiddenResultRegs();
+        } else {
+            int n = 0;
+            eightbytes(result, n, plan.result.sse);
+            for (int k = 0; k < n; ++k) plan.result.pieces.push_back(CPiece{plan.result.sse[k] ? CPiece::FpReg : CPiece::IntReg, k, 8});
+        }
+    }
+    for (const Type* t : params) {
+        CValue v;
+        if (t->IsAggregate()) {
+            v.aggregate = true;
+            int n = 0;
+            bool sse[2] = {false, false};
+            bool fits = !cc.aggregateInMemory(t->size);
+            int needInt = 0, needFp = 0;
+            if (fits) {
+                eightbytes(t, n, sse);
+                for (int k = 0; k < n; ++k) (sse[k] ? needFp : needInt) += 1;
+                fits = c.ints + needInt <= okaycodegen::x64::kSysvIntArgRegs &&
+                       c.fps + needFp <= okaycodegen::x64::kSysvFpArgRegs;
+            }
+            if (!fits) {
+                okaycodegen::CallConv::Place pl = cc.placeMem(c, t->size);
+                v.memory = true;
+                v.memOff = pl.memOff;
+            } else {
+                for (int k = 0; k < n; ++k)
+                    v.pieces.push_back(sse[k] ? CPiece{CPiece::FpReg, c.fps++, 8} : CPiece{CPiece::IntReg, c.ints++, 8});
+            }
+        } else {
+            const int w = t->kind == Type::Kind::Bool ? 1 : t->size;
+            okaycodegen::CallConv::Place pl = t->IsFloat() ? cc.placeFp(c, w) : cc.placeInt(c, 1, 8);
+            if (pl.memory) v.pieces.push_back(CPiece{CPiece::Mem, pl.memOff, w});
+            else v.pieces.push_back(CPiece{t->IsFloat() ? CPiece::FpReg : CPiece::IntReg, pl.reg, w});
+        }
+        plan.params.push_back(v);
+    }
+    plan.ints = c.ints;
+    plan.fps = c.fps;
+    plan.memBytes = c.mem;
+    return plan;
+}
+
+// The smallest value of a signed integer type, as its register holds it.
+std::int64_t MinOf(const Type* t) { return Norm(-(static_cast<__int128>(1) << (t->size * 8 - 1)), t); }
 
 // The text of str literals, one read-only global per distinct text.
 struct StrPool {
@@ -55,25 +184,122 @@ struct StrPool {
     }
 };
 
+// The records of run-time check sites (see core.okay, PanicSite): 7 eight-byte words, one read-only global each.
+struct SitePool {
+    std::map<std::string, std::string> names;
+    struct Entry {
+        std::string symbol, message, file, module;
+        int line = 0, col = 0, kind = 0;
+    };
+    std::vector<Entry> order;
+    std::string Get(int kind, const std::string& message, const std::string& file, int line, int col,
+                    const std::string& module) {
+        std::string key = std::to_string(kind) + "|" + message + "|" + file + "|" + std::to_string(line) + "|" +
+                          std::to_string(col);
+        auto it = names.find(key);
+        if (it != names.end()) return it->second;
+        std::string n = ".site." + std::to_string(order.size());
+        names[key] = n;
+        Entry e;
+        e.symbol = n;
+        e.message = message;
+        e.file = file;
+        e.module = module;
+        e.line = line;
+        e.col = col;
+        e.kind = kind;
+        order.push_back(std::move(e));
+        return n;
+    }
+};
+
+void PutWord(std::vector<unsigned char>& bytes, std::size_t at, std::uint64_t v) {
+    for (int k = 0; k < 8; ++k) bytes[at + static_cast<std::size_t>(k)] = static_cast<unsigned char>((v >> (8 * k)) & 0xff);
+}
+
+struct LoopLabels {
+    std::string breakTo;
+    std::string continueTo;  // empty for a switch: `continue` goes on to the loop around it
+    std::size_t owned = 0;   // the owned values from before the loop: `break` and `continue` clean up the rest
+};
+
+// A value the function owns and must clean up (design note 3.1 rule 1): a variable that needs cleanup, an `own`
+// parameter, or a new value that is only lent (cleaned up when its statement ends). `flag` is a stack word that says
+// whether the value is still there (a variable whose value can move out, or that starts without one); -1 when it
+// always is.
+struct Owned {
+    Operand addr;
+    const Type* type = nullptr;
+    int flag = -1;
+};
+
+// Where main keeps argc and argv for ProcessArgs (design note 27).
+const char* const kArgsGlobal = "__okay_args";
+// The vtable of struct `sid` as interface `iid` (section 29): [cleanup, size, sid, methods in the interface's order].
+// `owned`: an interface value that owns its block (the cleanup frees it); else one that only looks (no cleanup).
+std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
+    return std::string(owned ? "vtable." : "vtable.lent.") + p.structs[static_cast<std::size_t>(sid)].module + "." +
+           p.structs[static_cast<std::size_t>(sid)].name + "." + p.ifaces[static_cast<std::size_t>(iid)].name;
+}
+// A function only checked, never compiled: a generic body checked against its constraints, with type parameters as
+// its type arguments (and what it uses with them).
+bool CheckOnly(const FuncInfo& f) {
+    for (const auto& b : f.tbind)
+        if (b.second->kind == Type::Kind::Param) return true;
+    return false;
+}
+
 class FnLower {
 public:
-    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs) : P(p), F(fi), strs_(strs) {}
+    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, const LowerOptions& opt)
+        : P(p), F(fi), strs_(strs), sites_(sites), opt_(opt) {}
 
     Function Run() {
         f_.name = F.symbol;
-        f_.localSym = false;
-        bool hidden = F.result->IsAggregate();
-        f_.params = static_cast<int>(F.params.size()) + (hidden ? 1 : 0);
-        next_ = f_.params;
+        f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        if (F.closureOf >= 0) return ClosureCleanup();
+        if (F.boxDropOf >= 0) return BoxCleanup();
+        bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
+        std::vector<int> preg(F.params.size(), -1);
+        const bool keepArgs = KeepsArgs();
+        if (F.cAbi) {
+            CEntry(preg);
+        } else {
+        // Integer-class parameters come first (vregs 0, 1, ...). The first 8 floats arrive in xmm registers, each in a
+        // vreg of its own after those; floats past the 8th travel as their bits in the integer sequence.
+        std::vector<std::size_t> inXmm;
+        int ints = hidden ? 1 : 0;
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            if (F.params[i]->IsFloat() && F.modes[i] != ParamMode::Ref && inXmm.size() < 8) inXmm.push_back(i);  // a `ref` one is an address
+            else preg[i] = ints++;
+        }
+        // main of a program that asks for its arguments (ProcessArgs, design note 27): the start code passes argc and
+        // argv as main's first two arguments; main keeps them in __okay_args at its entry.
+        if (keepArgs && ints < 2) ints = 2;
+        if (F.isLambda) envReg = ints++;  // the closure's env comes after the other integer arguments
+        f_.params = ints;
+        next_ = ints;
+        for (std::size_t i : inXmm) {
+            preg[i] = NewReg();
+            f_.fpParams.push_back(preg[i]);
+            f_.fpParamWidths.push_back(F.params[i]->size);
+        }
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
+        }
+        if (keepArgs) {
+            int args = SymAddr(kArgsGlobal);
+            Store(R(args), R(0), 8);
+            Store(R(Bin(Op::Add, R(args), I(8))), R(1), 8);
+        }
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
-            int r = static_cast<int>(i) + (hidden ? 1 : 0);
+            int r = preg[i];
             const Type* t = F.params[i];
-            if (t->IsAggregate()) {
+            if (t->IsAggregate() || F.modes[i] == ParamMode::Ref) {
+                // the address of the value (a `ref` parameter of any type: the caller's storage)
                 varReg_[i] = r;
                 varMem_[i] = 1;
             } else if (F.vars[i].addrTaken) {
@@ -85,7 +311,21 @@ public:
                 varReg_[i] = r;
             }
         }
+        for (std::size_t k = 0; k < F.capVars.size(); ++k) {
+            // a captured name: its place in the env (an owning one) or the address the env holds (a borrowing one)
+            std::size_t v = static_cast<std::size_t>(F.capVars[k]);
+            if (F.envKind == 2) varReg_[v] = Bin(Op::Add, R(envReg), I(F.capOffsets[k]));
+            else varReg_[v] = Load(Plus(R(envReg), F.capOffsets[k]), 8, true);
+            varMem_[v] = 1;
+        }
+        flagOf_.assign(F.vars.size(), -1);
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            // an `own` parameter is the function's to clean up (unless it moves on)
+            if (F.modes[i] != ParamMode::Own || !TypeNeedsCleanup(P, F.params[i])) continue;
+            Own(i, true);
+        }
         Stmts(*F.decl->body);
+        if (!Terminated()) CleanTo(0, false);
         if (!Terminated()) {
             if (F.symbol == "main" && F.result->kind == Type::Kind::Void) Ret(I(0), 8, false);
             else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void) Ret(Operand::none(), 8, false);
@@ -95,9 +335,300 @@ public:
     }
 
 private:
+    int envReg = -1;  // a lambda: the vreg of its env
+    // ---- function values and closures (section 29)
+    // The cleanup of an owning closure's env (its one argument): the captures that need it, then the block itself.
+    Function ClosureCleanup() {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(F.closureOf)];
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        for (std::size_t k = 0; k < L.capVars.size(); ++k)
+            DropAt(Plus(R(0), L.capOffsets[k]), L.vars[static_cast<std::size_t>(L.capVars[k])].type);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        in.args.push_back(R(0));
+        in.args.push_back(I(L.envSize));
+        Emit(in);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // The cleanup of a struct's block owned by an interface value (its one argument): the struct's, then the block.
+    Function BoxCleanup() {
+        const Type* t = P.structs[static_cast<std::size_t>(F.boxDropOf)].type;
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl ? F.decl->line : 1, F.decl ? F.decl->col : 1};
+        DropAt(R(0), t);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        in.args.push_back(R(0));
+        in.args.push_back(I(t->size > 0 ? t->size : 1));
+        Emit(in);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // The address of an interface value: a place's, or the new value's (its temporary).
+    Operand BoxOf(const Expr& e) { return RefersToStorage(e) ? Address(e) : Value(e); }
+    // `x is S`: whether the vtable of the interface value at box is S's.
+    Operand HoldsStruct(Operand box, const Type* st) {
+        int vt = Load(Plus(box, 8), 8, true);
+        int id = Load(Plus(R(vt), 16), 8, true);
+        return R(Bin(Op::Ceq, R(id), I(st->structId), true));
+    }
+    // A struct value v of type st as an interface value: a block of its own that it moves into (owned), or its address
+    // (lent: the vtable has no cleanup).
+    Operand ToIface(const Expr& e, Operand v) {
+        const Type* st = e.ty;
+        int box = Local(16);
+        if (e.boxOwn) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            in.args.push_back(I(st->size > 0 ? st->size : 1));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            int p = Emit(in).dst;
+            Copy(R(p), v, st->size);
+            Store(R(box), R(p), 8);
+        } else {
+            Store(R(box), v, 8);
+        }
+        Store(Plus(R(box), 8), R(SymAddr(VtableSymbol(P, st->structId, e.boxTo->ifaceId, e.boxOwn))), 8);
+        return R(box);
+    }
+    // A lambda's value: {its code, its env}. A borrowing env (in this frame) holds the addresses of what it captures;
+    // an owning one (a block from std.mem) holds its cleanup function, then the values moved or copied in.
+    Operand LambdaValue(const Expr& e) {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(e.callee)];
+        int tmp = Local(16);
+        Store(R(tmp), R(SymAddr(L.symbol)), 8);
+        if (L.envKind == 0) {
+            Store(Plus(R(tmp), 8), I(0), 8);
+            return R(tmp);
+        }
+        int env = -1;
+        if (L.envKind == 1) {
+            env = Local(L.envSize);
+            Store(R(env), I(0), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k) Store(Plus(R(env), L.capOffsets[k]), Address(*e.kids[k]), 8);
+        } else {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            in.args.push_back(I(L.envSize));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            env = Emit(in).dst;
+            Store(R(env), R(SymAddr(P.funcs[static_cast<std::size_t>(L.dropFn)].symbol)), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k)
+                StoreValue(Plus(R(env), L.capOffsets[k]), Value(*e.kids[k]), e.kids[k]->ty);
+        }
+        Store(Plus(R(tmp), 8), R(env), 8);
+        return R(tmp);
+    }
+    // ---- C interop (section 21)
+    // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
+    // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
+    // ABI leaves the upper bits of a register undefined), an aggregate's address.
+    void CEntry(std::vector<int>& preg) {
+        cplan_ = PlanCCall(P, F.params, F.result);
+        f_.params = cplan_.ints;
+        next_ = cplan_.ints;
+        std::vector<int> fpRegs(static_cast<std::size_t>(cplan_.fps), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        // A float parameter is read with its own width (movss), the eightbyte of a struct with 8 (movsd).
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
+                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        const int argBase = okaycodegen::x64::sysv().memArgBase();
+        auto frameAddr = [&](int off) {
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(argBase + off);
+            return Emit(in).dst;
+        };
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            const CValue& v = cplan_.params[i];
+            const Type* t = F.params[i];
+            if (v.aggregate && v.memory) {
+                preg[i] = frameAddr(v.memOff);  // the caller's copy in the argument area
+            } else if (v.aggregate) {
+                int local = Local(16);
+                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
+                    const CPiece& pc = v.pieces[k];
+                    int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
+                    Store(Plus(R(local), static_cast<int>(8 * k)), R(src), 8);
+                }
+                preg[i] = local;
+            } else {
+                const CPiece& pc = v.pieces[0];
+                if (pc.kind == CPiece::Mem) preg[i] = Load(R(frameAddr(pc.index)), Width(t), Unsigned(t));
+                else if (pc.kind == CPiece::FpReg) preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
+                else if (Width(t) < 8) preg[i] = Mov(R(pc.index), Width(t), Unsigned(t));
+                else preg[i] = pc.index;
+            }
+        }
+        if (cplan_.hiddenResult) hidden_ = 0;            // rdi: where the caller wants the struct
+        else if (F.result->IsAggregate()) hidden_ = Local(16);  // built here, returned in registers
+    }
+    // Return the aggregate result that is at hidden_ (after a `return` copied it there).
+    void RetAggregate() {
+        if (!F.cAbi) {
+            Ret(Operand::none(), 8, false);
+            return;
+        }
+        if (cplan_.hiddenResult) {
+            Ret(R(hidden_), 8, false);  // the ABI returns the address in rax
+            return;
+        }
+        Inst in;
+        in.op = Op::Ret;
+        in.extra = 8;
+        const auto& pcs = cplan_.result.pieces;
+        in.a = R(Load(R(hidden_), 8, true));
+        in.fp = pcs[0].kind == CPiece::FpReg;
+        if (pcs.size() > 1) {
+            in.b = R(Load(Plus(R(hidden_), 8), 8, true));
+            in.fpB = pcs[1].kind == CPiece::FpReg;
+        }
+        Emit(in);
+    }
+    // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
+    Operand CallC(const Expr& e, const FuncInfo& g) {
+        CPlan plan = PlanCCall(P, g.params, g.result);
+        Inst in;
+        in.op = Op::Call;
+        in.func = g.symbol;
+        // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
+        // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
+        if (g.isExtern && opt_.target == Target::WindowsX64) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
+        int result = -1;
+        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
+        std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
+        std::vector<Operand> fps(static_cast<std::size_t>(plan.fps), I(0));
+        std::vector<int> fpW(static_cast<std::size_t>(plan.fps), 8);
+        int words = (plan.memBytes + 7) / 8;
+        if (words % 2) ++words;  // the argument area keeps the stack 16-byte aligned at the call (3.2.2)
+        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        if (plan.hiddenResult) ints[0] = R(result);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            const CValue& v = plan.params[i - 1];
+            const Type* t = g.params[i - 1];
+            Operand val = Value(*e.kids[i]);
+            if (v.aggregate) {
+                // Its eightbytes, read from a copy padded to whole eightbytes.
+                int n = (t->size + 7) / 8;
+                Operand src = val;
+                if (t->size % 8) {
+                    int pad = Local(n * 8);
+                    Copy(R(pad), val, t->size);
+                    src = R(pad);
+                }
+                for (int k = 0; k < n; ++k) {
+                    Operand word = R(Load(Plus(src, 8 * k), 8, true));
+                    if (v.memory) {
+                        mem[static_cast<std::size_t>(v.memOff / 8 + k)] = word;
+                    } else if (v.pieces[static_cast<std::size_t>(k)].kind == CPiece::FpReg) {
+                        fps[static_cast<std::size_t>(v.pieces[static_cast<std::size_t>(k)].index)] = word;
+                    } else {
+                        ints[static_cast<std::size_t>(v.pieces[static_cast<std::size_t>(k)].index)] = word;
+                    }
+                }
+                continue;
+            }
+            const CPiece& pc = v.pieces[0];
+            if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = val;
+            else if (pc.kind == CPiece::FpReg) {
+                fps[static_cast<std::size_t>(pc.index)] = val;
+                fpW[static_cast<std::size_t>(pc.index)] = t->size;
+            } else ints[static_cast<std::size_t>(pc.index)] = val;
+        }
+        in.args = ints;
+        in.fpArgs = fps;
+        in.fpWidths = fpW;
+        if (words) in.memArgs = mem;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const Type* rt = g.result;
+        if (rt->kind == Type::Kind::Void) {
+            Emit(in);
+            return I(0);
+        }
+        if (rt->IsAggregate()) {
+            if (!plan.hiddenResult) {
+                const auto& pcs = plan.result.pieces;
+                in.dst = NewReg();
+                in.fp = pcs[0].kind == CPiece::FpReg;
+                in.extra = 8;
+                if (pcs.size() > 1) {
+                    in.b = R(NewReg());
+                    in.fpB = pcs[1].kind == CPiece::FpReg;
+                }
+                Inst done = Emit(in);
+                Store(R(result), R(done.dst), 8);
+                if (pcs.size() > 1) Store(Plus(R(result), 8), done.b, 8);
+            } else {
+                Emit(in);
+            }
+            return R(result);
+        }
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
+        return R(got);
+    }
+    // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
+    // magnitude is 2^23 (f32) or 2^52 (f64) or more is already whole, and NaN stays NaN: both are returned as they
+    // are; so is zero (keeping -0.0). Otherwise truncate toward zero through a 64-bit integer (exact in that range)
+    // and step down by one when that went up (a negative value with a fraction).
+    Operand Floor(Operand v, int w) {
+        int res = NewReg();
+        std::string small = NewLabel(), same = NewLabel(), end = NewLabel(), down = NewLabel(), keep = NewLabel(),
+                    nonzero = NewLabel();
+        Operand mag = R(Bin(Op::And, v, I(w == 4 ? 0x7fffffffLL : INT64_MAX)));
+        Operand limit = I(w == 4 ? FloatBits(8388608.0f) : DoubleBits(4503599627370496.0));
+        Branch(FCompare(Op::Clt, mag, limit, w), nonzero, same);  // NaN compares false: `same`
+        StartBlock(nonzero);
+        Branch(FCompare(Op::Ceq, v, I(0), w), same, small);  // +0 and -0 equal 0
+        StartBlock(small);
+        Operand wide = w == 4 ? FCvt(v, 4, 8) : v;
+        Operand whole = FCvt(FCvt(wide, 8, -8), 0, w);
+        Branch(FCompare(Op::Cgt, whole, v, w), down, keep);
+        StartBlock(down);
+        MovTo(res, FBin(Op::Sub, whole, I(w == 4 ? FloatBits(1.0f) : DoubleBits(1.0)), w));
+        Jump(end);
+        StartBlock(keep);
+        MovTo(res, whole);
+        Jump(end);
+        StartBlock(same);
+        MovTo(res, v);
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
     const Program& P;
     const FuncInfo& F;
+    CPlan cplan_;  // a cAbi function's own parameters and result
     StrPool& strs_;
+    SitePool& sites_;
+    const LowerOptions& opt_;
     Function f_;
     int next_ = 0;
     int labels_ = 0;
@@ -105,6 +636,12 @@ private:
     SrcPos pos_;
     std::vector<int> varReg_;
     std::vector<char> varMem_;
+    std::vector<LoopLabels> loops_;
+    std::vector<Owned> owned_;
+    std::vector<int> flagOf_;  // per variable: its drop flag (a Local), or -1
+    void PushLoop(const std::string& breakTo, const std::string& continueTo) {
+        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size()});
+    }
 
     // ---- emitting
     int NewReg() { return next_++; }
@@ -196,7 +733,118 @@ private:
         in.a = I(size < 8 ? 8 : size);
         return Emit(in).dst;
     }
+    // main keeps argc and argv (ProcessArgs): a program that asks for them, built as an executable for Linux.
+    bool KeepsArgs() const {
+        return F.symbol == "main" && P.usesProcessArgs && !opt_.objectFile && opt_.target != Target::WindowsX64;
+    }
+    int SymAddr(const std::string& symbol) {
+        Inst in;
+        in.op = Op::LeaSym;
+        in.dst = NewReg();
+        in.func = symbol;
+        return Emit(in).dst;
+    }
+    // ---- floats: a value is its IEEE 754 bits in a register; operations are the `fp` instructions of the IR
+    Operand FBin(Op op, Operand a, Operand b, int w) {
+        Inst in;
+        in.op = op;
+        in.fp = true;
+        in.extra = w;
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return R(Emit(in).dst);
+    }
+    // src: the width of the float in `a` (4 or 8), or 0 for a 64-bit integer. dst: 4 or 8 for a float of that width, or
+    // -8 for a 64-bit integer (truncated toward zero).
+    Operand FCvt(Operand a, int src, int dst) {
+        Inst in;
+        in.op = Op::Cvt;
+        in.fp = true;
+        in.dst = NewReg();
+        in.a = a;
+        in.extra = src;
+        in.b = I(dst);
+        return R(Emit(in).dst);
+    }
+    Operand FNeg(Operand a, int w) { return FBin(Op::Xor, a, I(w == 4 ? 0x80000000LL : INT64_MIN), w); }
+    Operand FCompare(Op op, Operand a, Operand b, int w) { return FBin(op, a, b, w); }
+    static const Type* EffectiveType(const Expr& e) { return e.convTo ? e.convTo : e.ty; }
+
+    // An integer (already as a 64-bit register) to a float of type `to`. A u64 above 2^63 does not fit the signed
+    // instruction: halve it (keeping the lowest bit so the rounding stays right), convert, and double the result.
+    Operand IntToFloat(Operand v, const Type* from, const Type* to) {
+        int w = to->size;
+        if (!(from->IsInt() && !from->isSigned && from->size == 8)) return FCvt(v, 0, w);
+        int res = NewReg();
+        std::string big = NewLabel(), small = NewLabel(), end = NewLabel();
+        Branch(R(Bin(Op::Clt, v, I(0))), big, small);
+        StartBlock(small);
+        MovTo(res, FCvt(v, 0, w));
+        Jump(end);
+        StartBlock(big);
+        Operand half = R(Bin(Op::Or, R(Bin(Op::Shr, v, I(1))), R(Bin(Op::And, v, I(1)))));
+        Operand f = FCvt(half, 0, w);
+        MovTo(res, FBin(Op::Add, f, f, w));
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
+    // A float to an integer type: toward zero, clamped to the type's range, nan gives 0 (design note 17).
+    Operand FloatToInt(Operand v, const Type* from, const Type* to) {
+        if (from->size == 4) v = FCvt(v, 4, 8);  // exact
+        int bits = to->size * 8;
+        bool sgn = to->isSigned;
+        double lo = sgn ? -std::ldexp(1.0, bits - 1) : 0.0;
+        double hi = sgn ? std::ldexp(1.0, bits - 1) - (bits < 64 ? 1.0 : 0.0) : std::ldexp(1.0, bits) - (bits < 64 ? 1.0 : 0.0);
+        std::int64_t loValue = sgn ? (bits == 64 ? INT64_MIN : -(std::int64_t{1} << (bits - 1))) : 0;
+        std::int64_t hiValue = sgn ? (bits == 64 ? INT64_MAX : (std::int64_t{1} << (bits - 1)) - 1)
+                                   : (bits == 64 ? -1 : (std::int64_t{1} << bits) - 1);
+        int res = NewReg();
+        std::string notNan = NewLabel(), isNan = NewLabel(), end = NewLabel(), aboveLo = NewLabel(), isLo = NewLabel(),
+                    belowHi = NewLabel(), isHi = NewLabel();
+        Branch(FBin(Op::Cne, v, v, 8), isNan, notNan);
+        StartBlock(isNan);
+        MovTo(res, I(0));
+        Jump(end);
+        StartBlock(notNan);
+        Branch(FBin(Op::Cle, v, I(DoubleBits(lo)), 8), isLo, aboveLo);
+        StartBlock(isLo);
+        MovTo(res, I(loValue));
+        Jump(end);
+        StartBlock(aboveLo);
+        Branch(FBin(Op::Cge, v, I(DoubleBits(hi)), 8), isHi, belowHi);
+        StartBlock(isHi);
+        MovTo(res, I(hiValue));
+        Jump(end);
+        StartBlock(belowHi);
+        if (!sgn && bits == 64) {
+            // From 2^63 the signed instruction cannot take it: convert v - 2^63 and set the top bit.
+            std::string low = NewLabel(), top = NewLabel();
+            Branch(FBin(Op::Cge, v, I(DoubleBits(std::ldexp(1.0, 63))), 8), top, low);
+            StartBlock(low);
+            MovTo(res, FCvt(v, 8, -8));
+            Jump(end);
+            StartBlock(top);
+            Operand rest = FBin(Op::Sub, v, I(DoubleBits(std::ldexp(1.0, 63))), 8);
+            MovTo(res, R(Bin(Op::Xor, FCvt(rest, 8, -8), I(INT64_MIN))));
+            Jump(end);
+        } else {
+            MovTo(res, FCvt(v, 8, -8));
+            Jump(end);
+        }
+        StartBlock(end);
+        return R(res);
+    }
+
     Operand Plus(Operand base, int off) { return off == 0 ? base : R(Bin(Op::Add, base, I(off))); }
+    // index * size, as an operand
+    Operand Scaled(Operand i, int size) {
+        if (size == 1) return i;
+        if (i.kind == Operand::Kind::Imm) return I(i.imm * size);
+        return R(Bin(Op::Mul, i, I(size)));
+    }
     // Cut a result back to its type's width (two's complement wrapping).
     Operand Fit(int r, const Type* t) {
         if (t->kind == Type::Kind::Int && t->size < 8) return R(Mov(R(r), t->size, !t->isSigned));
@@ -206,40 +854,303 @@ private:
         if (t->IsAggregate()) return addr;
         return R(Load(addr, Width(t), Unsigned(t)));
     }
-    void Copy(Operand dst, Operand src, int size) {
-        for (int off = 0; off < size;) {
+    // The body of a loop whose `break` goes to `end` and `continue` to `step`; ends by starting the `step` block.
+    void LoopBody(const Stmt& body, const std::string& end, const std::string& step) {
+        PushLoop(end, step);
+        Statement(body);
+        loops_.pop_back();
+        Jump(step);
+        StartBlock(step);
+    }
+    // Up to 64 bytes are handled by straight-line code; more by a loop of 8-byte words. Copy and ZeroFill share the
+    // walk: `word(offset)` runs once per 8-byte word inside an IR loop (offset is the byte offset as an operand), then
+    // `piece(offset, bytes)` once per 8, 4, 2 or 1-byte piece of what is left.
+    template <class Word, class Piece> void ByWords(int size, Word word, Piece piece) {
+        int done = 0;
+        if (size > 64) {
+            int words = size / 8;
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(words), true)), body, end);
+            StartBlock(body);
+            word(R(Bin(Op::Mul, R(i), I(8))));
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
+            StartBlock(end);
+            done = words * 8;
+        }
+        for (int off = done; off < size;) {
             int chunk = size - off >= 8 ? 8 : size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
-            int r = Load(Plus(src, off), chunk, true);
-            Store(Plus(dst, off), R(r), chunk);
+            piece(off, chunk);
             off += chunk;
         }
+    }
+    void Copy(Operand dst, Operand src, int size) {
+        ByWords(size,
+                [&](Operand off) {
+                    int v = Load(R(Bin(Op::Add, src, off)), 8, true);
+                    Store(R(Bin(Op::Add, dst, off)), R(v), 8);
+                },
+                [&](int off, int chunk) {
+                    int r = Load(Plus(src, off), chunk, true);
+                    Store(Plus(dst, off), R(r), chunk);
+                });
+    }
+    void ZeroFill(Operand dst, int size) {
+        ByWords(size, [&](Operand off) { Store(R(Bin(Op::Add, dst, off)), I(0), 8); },
+                [&](int off, int chunk) { Store(Plus(dst, off), I(0), chunk); });
     }
     void StoreValue(Operand addr, Operand v, const Type* t) {
         if (t->IsAggregate()) Copy(addr, v, t->size);
         else Store(addr, v, Width(t));
     }
 
-    // ---- statements
-    void Stmts(const Stmt& block) {
-        for (const auto& s : block.body) Statement(*s);
+    // ---- run-time checks
+    // If `bad` is not zero, end the program through PanicSite. `kind` is core.okay's (what follows the message and
+    // which numbers print as unsigned); a, b, c are the numbers it shows. The record points at the current position.
+    void PanicIf(Operand bad, int kind, const std::string& message, Operand a = I(0), Operand b = I(0),
+                 Operand c = I(0)) {
+        std::string failL = NewLabel(), okL = NewLabel();
+        Branch(bad, failL, okL);
+        StartBlock(failL);
+        std::string site = sites_.Get(kind, message, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line, pos_.col,
+                                      F.module);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.panicFn)].symbol;
+        in.args.push_back(R(SymAddr(site)));
+        in.args.push_back(a);
+        in.args.push_back(b);
+        in.args.push_back(c);
+        Emit(in);
+        Ret(I(0), 8, false);  // PanicSite does not return
+        StartBlock(okL);
+    }
+    static bool IsImm(Operand o) { return o.kind == Operand::Kind::Imm; }
+
+    // `index` is below `length`, or the program panics. A constant index into a known length was checked by the
+    // checker.
+    void BoundsCheck(Operand index, Operand length, const Type* indexType) {
+        if (IsImm(index) && IsImm(length) && index.imm >= 0 && index.imm < length.imm) return;
+        int bad = Bin(Op::Cge, index, length, true);
+        PanicIf(R(bad), 1 | (Unsigned(indexType) ? 16 : 0), "index out of bounds", index, length);
     }
 
+    // ---- statements
+    void Stmts(const Stmt& block) {
+        std::size_t mark = owned_.size();
+        for (const auto& s : block.body) Statement(*s);
+        CleanTo(mark, true);
+    }
+
+    // ---- cleanup (design note 3.1 rule 1; section 22)
+    // Variable v (which needs cleanup) now holds a value (`set`) or not yet; it is cleaned up when its scope ends.
+    void Own(std::size_t v, bool set) {
+        int flag = -1;
+        if (F.vars[v].everMoved || !set) {
+            flag = Local(8);
+            Store(R(flag), I(set ? 1 : 0), 8);
+        }
+        flagOf_[v] = flag;
+        owned_.push_back(Owned{R(varReg_[v]), F.vars[v].type, flag});
+    }
+    // Clean up the owned values above `mark`, newest first; `pop` when their scope ends here (else the code goes on
+    // elsewhere: `return`, `break`, `continue`, and they stay for the other paths).
+    void CleanTo(std::size_t mark, bool pop) {
+        for (std::size_t i = owned_.size(); i-- > mark;) {
+            const Owned& o = owned_[i];
+            if (o.flag < 0) {
+                DropAt(o.addr, o.type);
+                continue;
+            }
+            std::string yes = NewLabel(), done = NewLabel();
+            Branch(R(Load(R(o.flag), 8, true)), yes, done);
+            StartBlock(yes);
+            DropAt(o.addr, o.type);
+            Store(R(o.flag), I(0), 8);
+            Jump(done);
+            StartBlock(done);
+        }
+        if (pop) owned_.resize(mark);
+    }
+    // Run the cleanup of the value of type t at addr: its Cleanup method, then its fields (an enum: the fields of the
+    // case it holds; an array: each element).
+    void DropAt(Operand addr, const Type* t) {
+        if (!TypeNeedsCleanup(P, t)) return;
+        if (t->kind == Type::Kind::Iface) {  // the vtable's cleanup (0 for one that only looks) with the data
+            int vt = Load(Plus(addr, 8), 8, true);
+            std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
+            Branch(R(vt), has, end);
+            StartBlock(has);
+            int drop = Load(R(vt), 8, true);
+            Branch(R(drop), call, end);
+            StartBlock(call);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(drop);
+            in.args.push_back(R(Load(addr, 8, true)));
+            Emit(in);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
+        if (t->kind == Type::Kind::Func) {  // a closure whose env has a cleanup function: call it with the env
+            int env = Load(Plus(addr, 8), 8, true);
+            std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
+            Branch(R(env), has, end);
+            StartBlock(has);
+            int drop = Load(R(env), 8, true);
+            Branch(R(drop), call, end);
+            StartBlock(call);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(drop);
+            in.args.push_back(R(env));
+            Emit(in);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto m = si.methods.find("Cleanup");
+            if (m != si.methods.end()) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(m->second)].symbol;
+                in.args.push_back(addr);
+                Emit(in);
+            }
+            for (const FieldInfo& f : si.fields) DropAt(Plus(addr, f.offset), f.type);
+        } else if (t->kind == Type::Kind::Array) {
+            int size = t->elem->size;
+            if (t->count <= 4) {
+                for (long long k = 0; k < t->count; ++k) DropAt(Plus(addr, static_cast<int>(k) * size), t->elem);
+                return;
+            }
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(t->count), true)), body, end);
+            StartBlock(body);
+            DropAt(R(Bin(Op::Add, addr, Scaled(R(i), size))), t->elem);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
+            StartBlock(end);
+        } else if (t->kind == Type::Kind::Enum) {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            int tag = Load(addr, en.tagType->size, Unsigned(en.tagType));
+            std::string end = NewLabel();
+            for (const VariantInfo& v : en.variants) {
+                bool need = false;
+                for (const FieldInfo& f : v.fields) need = need || TypeNeedsCleanup(P, f.type);
+                if (!need) continue;
+                std::string yes = NewLabel(), next = NewLabel();
+                Branch(R(Bin(Op::Ceq, R(tag), I(Norm(v.value, en.tagType)))), yes, next);
+                StartBlock(yes);
+                for (const FieldInfo& f : v.fields) DropAt(Plus(addr, f.offset), f.type);
+                Jump(end);
+                StartBlock(next);
+            }
+            Jump(end);
+            StartBlock(end);
+        }
+    }
+    // Set the field starting values of the zero-filled value of type t at addr (section 29): the struct's `$init`
+    // method, then the fields that hold such values themselves (an array: each element).
+    void InitDefaults(Operand addr, const Type* t) {
+        if (!TypeHasInits(P, t)) return;
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto m = si.methods.find("$init");
+            if (m != si.methods.end()) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(m->second)].symbol;
+                in.args.push_back(addr);
+                Emit(in);
+            }
+            for (std::size_t k = 0; k < si.fields.size(); ++k)
+                if (!si.decl->fields[k].init) InitDefaults(Plus(addr, si.fields[k].offset), si.fields[k].type);
+        } else if (t->kind == Type::Kind::Array) {
+            int size = t->elem->size;
+            if (t->count <= 4) {
+                for (long long k = 0; k < t->count; ++k) InitDefaults(Plus(addr, static_cast<int>(k) * size), t->elem);
+                return;
+            }
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(t->count), true)), body, end);
+            StartBlock(body);
+            InitDefaults(R(Bin(Op::Add, addr, Scaled(R(i), size))), t->elem);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
+            StartBlock(end);
+        }
+    }
+    // The place an assignment changes is behind a raw pointer: unsafe code writes there without cleaning up what was
+    // there (it may be memory that holds nothing yet).
+    static bool RawPlace(const Expr& e) { return BehindRawPointer(e); }
+
+    // Where a variable lives: a register, or stack memory for aggregates and variables whose address is taken.
+    void AllocVar(std::size_t v) {
+        const Type* t = F.vars[v].type;
+        if (t->IsAggregate()) {
+            varMem_[v] = 1;
+            varReg_[v] = Local(t->size);
+        } else if (F.vars[v].addrTaken) {
+            varMem_[v] = 1;
+            varReg_[v] = Local(8);
+        } else {
+            varReg_[v] = NewReg();
+        }
+    }
+    // `value`: the number, or the address of the aggregate.
+    void SetVar(std::size_t v, Operand value) {
+        const Type* t = F.vars[v].type;
+        if (t->IsAggregate()) Copy(R(varReg_[v]), value, t->size);
+        else if (varMem_[v]) Store(R(varReg_[v]), value, Width(t));
+        else MovTo(varReg_[v], value);
+    }
+
+    // A statement; the new values it only lent are cleaned up when it ends (a variable's own value stays: it belongs
+    // to the block).
     void Statement(const Stmt& s) {
+        std::size_t mark = owned_.size();
+        StatementInner(s, mark);
+        if (s.kind != StmtKind::VarDecl) CleanTo(mark, true);
+    }
+    void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
         switch (s.kind) {
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
+        case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
             std::size_t v = static_cast<std::size_t>(s.var);
             const Type* t = F.vars[v].type;
             if (t->IsAggregate()) {
                 varMem_[v] = 1;
                 ExprKind k = s.expr ? s.expr->kind : ExprKind::Name;
-                if (k == ExprKind::StructLit || k == ExprKind::Call || k == ExprKind::Str) {
-                    varReg_[v] = Value(*s.expr).reg;  // a fresh value: it becomes the variable
+                bool fresh = s.expr && (s.expr->toSlice || k == ExprKind::StructLit || (k == ExprKind::Call && !s.expr->refPlace) ||
+                                        k == ExprKind::Str || k == ExprKind::ArrayLit || k == ExprKind::Slice);
+                if (fresh) {
+                    varReg_[v] = Value(*s.expr).reg;  // a new value: it becomes the variable
                 } else {
                     varReg_[v] = Local(t->size);
                     if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t->size);
+                    else if (t->kind == Type::Kind::Array) {
+                        ZeroFill(R(varReg_[v]), t->size);
+                        InitDefaults(R(varReg_[v]), t);
+                    }
                 }
             } else if (F.vars[v].addrTaken) {
                 varMem_[v] = 1;
@@ -249,6 +1160,8 @@ private:
                 varReg_[v] = NewReg();
                 if (s.expr) MovTo(varReg_[v], Value(*s.expr));
             }
+            CleanTo(mark, true);  // what the value lent is cleaned up; the variable's own value stays with its block
+            if (TypeNeedsCleanup(P, t)) Own(v, s.expr || t->kind == Type::Kind::Array);
             return;
         }
         case StmtKind::Assign:
@@ -256,30 +1169,49 @@ private:
             const Expr& target = *s.target;
             const Type* t = target.ty;
             std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, 1);
-            bool inReg = target.kind == ExprKind::Name && !varMem_[static_cast<std::size_t>(target.var)];
+            bool inReg = target.kind == ExprKind::Name && target.global < 0 && !varMem_[static_cast<std::size_t>(target.var)];
             if (inReg) {
                 int reg = varReg_[static_cast<std::size_t>(target.var)];
                 if (op.empty()) {
                     MovTo(reg, Value(*s.expr));
                 } else {
                     Operand rhs = s.kind == StmtKind::IncDec ? I(1) : Value(*s.expr);
-                    MovTo(reg, Arith(op, R(reg), rhs, t));
+                    MovTo(reg, Arith(op, R(reg), rhs, t, s.opLine, s.opCol));
                 }
                 return;
             }
             Operand addr = Address(target);
             if (op.empty()) {
-                StoreValue(addr, Value(*s.expr), t);
+                Operand v = Value(*s.expr);
+                if (TypeNeedsCleanup(P, t)) {
+                    // the old value ends here (design note 3.1 rule 1: overwrite); a variable whose value moved out, or
+                    // that has none yet, has nothing to clean up; memory behind a raw pointer is unsafe code's to manage
+                    int flag = target.kind == ExprKind::Name && target.global < 0 ? flagOf_[static_cast<std::size_t>(target.var)] : -1;
+                    if (flag >= 0) {
+                        std::string yes = NewLabel(), done = NewLabel();
+                        Branch(R(Load(R(flag), 8, true)), yes, done);
+                        StartBlock(yes);
+                        DropAt(addr, t);
+                        Jump(done);
+                        StartBlock(done);
+                        StoreValue(addr, v, t);
+                        Store(R(flag), I(1), 8);
+                        return;
+                    }
+                    if (!RawPlace(target)) DropAt(addr, t);
+                }
+                StoreValue(addr, v, t);
                 return;
             }
             Operand old = R(Load(addr, Width(t), Unsigned(t)));
             Operand rhs = s.kind == StmtKind::IncDec ? I(1) : Value(*s.expr);
-            Store(addr, Arith(op, old, rhs, t), Width(t));
+            Store(addr, Arith(op, old, rhs, t, s.opLine, s.opCol), Width(t));
             return;
         }
         case StmtKind::ExprStmt: Value(*s.expr); return;
         case StmtKind::If: {
             Operand c = Value(*s.expr);
+            CleanTo(mark, true);
             std::string yes = NewLabel(), no = NewLabel(), end = s.elseS ? NewLabel() : no;
             Branch(c, yes, no);
             StartBlock(yes);
@@ -298,22 +1230,205 @@ private:
             Jump(cond);
             StartBlock(cond);
             pos_ = SrcPos{F.file, s.line, s.col};
-            Branch(Value(*s.expr), body, end);
+            Operand c = Value(*s.expr);
+            CleanTo(mark, true);
+            Branch(c, body, end);
             StartBlock(body);
+            PushLoop(end, cond);
             Statement(*s.loop);
+            loops_.pop_back();
             Jump(cond);
             StartBlock(end);
             return;
         }
+        case StmtKind::For: {
+            if (s.init) Statement(*s.init);
+            std::size_t inner = owned_.size();
+            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            if (s.expr) {
+                Operand c = Value(*s.expr);
+                CleanTo(inner, true);
+                Branch(c, body, end);
+            } else {
+                Jump(body);
+            }
+            StartBlock(body);
+            PushLoop(end, step);
+            Statement(*s.loop);
+            loops_.pop_back();
+            Jump(step);
+            StartBlock(step);
+            if (s.step) Statement(*s.step);
+            Jump(cond);
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::ForEach: {
+            const Type* ct = s.expr->ty;
+            Operand coll = Value(*s.expr);
+            Operand base = coll, len = I(ct->count);
+            if (ct->kind == Type::Kind::Slice || ct->kind == Type::Kind::Str) {
+                base = R(Load(coll, 8, true));
+                len = R(Load(Plus(coll, 8), 8, true));
+            }
+            if (ct->kind == Type::Kind::Str) {
+                // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
+                int idx = NewReg();
+                MovTo(idx, I(0));
+                int adv = NewReg();
+                int slot = Local(8);
+                std::size_t item = static_cast<std::size_t>(s.var);
+                AllocVar(item);
+                if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+                Jump(cond);
+                StartBlock(cond);
+                pos_ = SrcPos{F.file, s.line, s.col};
+                Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+                StartBlock(body);
+                Inst call;
+                call.op = Op::Call;
+                call.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("Utf8Decode"))].symbol;
+                call.args.push_back(R(Bin(Op::Add, base, R(idx))));
+                call.args.push_back(R(Bin(Op::Sub, len, R(idx))));
+                call.args.push_back(R(slot));
+                call.dst = NewReg();
+                MovTo(adv, R(Emit(call).dst));
+                SetVar(item, R(Load(R(slot), 4, true)));
+                if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+                LoopBody(*s.loop, end, step);
+                MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
+                Jump(cond);
+                StartBlock(end);
+                return;
+            }
+            int idx = NewReg();
+            MovTo(idx, I(0));
+            std::size_t item = static_cast<std::size_t>(s.var);
+            AllocVar(item);
+            if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+            StartBlock(body);
+            Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
+            SetVar(item, LoadOrAddress(at, ct->elem));
+            if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+            LoopBody(*s.loop, end, step);
+            MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+            Jump(cond);
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::Break:
+        case StmtKind::Continue: {
+            std::string to;
+            for (std::size_t i = loops_.size(); i-- > 0;) {
+                if (s.kind == StmtKind::Break) {
+                    to = loops_[i].breakTo;
+                    break;
+                }
+                if (!loops_[i].continueTo.empty()) {
+                    to = loops_[i].continueTo;
+                    break;
+                }
+            }
+            for (std::size_t i = loops_.size(); i-- > 0;) {
+                if (s.kind == StmtKind::Break || !loops_[i].continueTo.empty()) {
+                    CleanTo(loops_[i].owned, false);  // what the body owns ends here; the loop's own values stay
+                    break;
+                }
+            }
+            Jump(to);
+            StartBlock(NewLabel());  // anything after it is never run
+            return;
+        }
+        case StmtKind::Switch: {
+            Operand v = Value(*s.expr);
+            int sv = Mov(v, 8, false);
+            std::string end = NewLabel(), deflt = end;
+            std::vector<std::string> labels;
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                labels.push_back(NewLabel());
+                if (s.caseValues[i].empty()) deflt = labels[i];
+            }
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                for (const auto& val : s.caseValues[i]) {
+                    std::string next = NewLabel();
+                    Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
+                    StartBlock(next);
+                }
+            }
+            Jump(deflt);
+            for (std::size_t i = 0; i < s.body.size(); ++i) {
+                StartBlock(labels[i]);
+                PushLoop(end, "");
+                Statement(*s.body[i]);
+                loops_.pop_back();
+                Jump(end);
+            }
+            StartBlock(end);
+            return;
+        }
+        case StmtKind::Match: {
+            // Each arm tests its pattern (and its `if`) and goes on to the next arm when it does not fit. The checker
+            // proved that some arm fits every value.
+            const Type* t = s.expr->ty;
+            Operand v = Value(*s.expr);
+            if (!t->IsAggregate()) v = R(Mov(v, 8, false));
+            std::string end = NewLabel();
+            for (const MatchArm& arm : s.arms) {
+                std::string next = NewLabel();
+                pos_ = SrcPos{F.file, arm.line, arm.col};
+                TestPattern(arm.pattern, v, t, next);
+                if (arm.guard) {
+                    std::string body = NewLabel();
+                    std::size_t g = owned_.size();
+                    Operand c = Value(*arm.guard);
+                    CleanTo(g, true);
+                    Branch(c, body, next);
+                    StartBlock(body);
+                }
+                Statement(*arm.body);
+                Jump(end);
+                StartBlock(next);
+            }
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::Return: {
+            // The value is worked out first; then everything the function owns is cleaned up (what moved into the
+            // result is not: its variable's flag is off).
             const Type* t = F.result;
             if (!s.expr) {
+                CleanTo(0, false);
                 Ret(F.symbol == "main" ? I(0) : Operand::none(), 8, false);
+            } else if (F.refResult) {
+                Operand a = Address(*s.expr);
+                CleanTo(0, false);
+                Ret(a, 8, true);
             } else if (t->IsAggregate()) {
                 Copy(R(hidden_), Value(*s.expr), t->size);
-                Ret(Operand::none(), 8, false);
+                CleanTo(0, false);
+                RetAggregate();
+            } else if (t->IsFloat()) {
+                Inst in;
+                in.op = Op::Ret;
+                in.a = Value(*s.expr);
+                in.extra = t->size;
+                in.fp = true;
+                CleanTo(0, false);
+                Emit(in);
             } else {
-                Ret(Value(*s.expr), Width(t), Unsigned(t));
+                Operand v = Value(*s.expr);
+                CleanTo(0, false);
+                Ret(v, Width(t), Unsigned(t));
             }
             StartBlock(NewLabel());  // anything after the return is never run
             return;
@@ -321,46 +1436,220 @@ private:
         }
     }
 
-    // a op b for integers (cut to t's width), or a pointer moved by b elements.
-    Operand Arith(const std::string& op, Operand a, Operand b, const Type* t) {
+    // Go to `fail` unless the value `v` (a number, or the address of an aggregate) of type `t` fits pattern `p`;
+    // set the names it binds (an aggregate name is the address of the part it names: a borrow, nothing is copied).
+    void TestPattern(const Pattern& p, Operand v, const Type* t, const std::string& fail) {
+        auto expect = [&](Operand same) {
+            std::string ok = NewLabel();
+            Branch(same, ok, fail);
+            StartBlock(ok);
+        };
+        switch (p.kind) {
+        case Pattern::Kind::Wild: return;
+        case Pattern::Kind::Bind: {
+            std::size_t var = static_cast<std::size_t>(p.var);
+            if (t->IsAggregate()) {
+                varReg_[var] = Mov(v, 8, false);
+                varMem_[var] = 1;
+            } else {
+                AllocVar(var);
+                SetVar(var, v);
+            }
+            return;
+        }
+        case Pattern::Kind::Literal: {
+            if (t->kind == Type::Kind::Str) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrEq"))].symbol;
+                in.args.push_back(v);
+                in.args.push_back(Value(*p.literal));
+                in.dst = NewReg();
+                expect(R(Emit(in).dst));
+                return;
+            }
+            expect(R(Bin(Op::Ceq, v, I(Norm(p.literal->value, t)))));
+            return;
+        }
+        case Pattern::Kind::Variant: {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            const VariantInfo& vi = en.variants[static_cast<std::size_t>(p.variant)];
+            Operand tag = t->payload ? R(Load(v, en.tagType->size, Unsigned(en.tagType))) : v;
+            expect(R(Bin(Op::Ceq, tag, I(Norm(vi.value, en.tagType)))));
+            for (std::size_t i = 0; i < p.subs.size(); ++i) {
+                const FieldInfo& f = vi.fields[i];
+                if (p.subs[i].kind == Pattern::Kind::Wild) continue;
+                TestPattern(p.subs[i], LoadOrAddress(Plus(v, f.offset), f.type), f.type, fail);
+            }
+            return;
+        }
+        }
+    }
+
+    // An enum value with data: the tag, then the case's fields from the arguments (kids[1..] of a call).
+    Operand MakeEnum(const Expr& e, const Type* t, int variant, std::size_t firstArg) {
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        const VariantInfo& vi = en.variants[static_cast<std::size_t>(variant)];
+        int tmp = Local(t->size);
+        ZeroFill(R(tmp), t->size);
+        Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+        for (std::size_t i = 0; i < vi.fields.size(); ++i) {
+            Operand a = Value(*e.kids[firstArg + i]);
+            StoreValue(Plus(R(tmp), vi.fields[i].offset), a, vi.fields[i].type);
+        }
+        return R(tmp);
+    }
+
+    // a op b for integers (cut to t's width), or a pointer moved by b elements. `line`, `col`: where the operator is,
+    // for the panic message.
+    Operand Arith(const std::string& op, Operand a, Operand b, const Type* t, int line, int col) {
+        if (t->IsFloat()) {
+            pos_ = SrcPos{F.file, line, col};
+            return FBin(op == "+" ? Op::Add : op == "-" ? Op::Sub : op == "*" ? Op::Mul : Op::Div, a, b, t->size);
+        }
         if (t->kind == Type::Kind::Ptr) {
-            int size = t->elem->size;
-            Operand scaled = size == 1 ? b
-                           : b.kind == Operand::Kind::Imm ? I(b.imm * size)
-                                                           : R(Bin(Op::Mul, b, I(size)));
+            Operand scaled = Scaled(b, t->elem->size);
             return R(Bin(op == "+" ? Op::Add : Op::Sub, a, scaled));
         }
         bool uns = !t->isSigned;
-        if (op == "+") return Fit(Bin(Op::Add, a, b), t);
-        if (op == "-") return Fit(Bin(Op::Sub, a, b), t);
-        if (op == "*") return Fit(Bin(Op::Mul, a, b), t);
-        if (op == "/") return Fit(Bin(Op::Div, a, b, uns), t);
-        if (op == "%") return R(Bin(Op::Mod, a, b, uns));
+        pos_ = SrcPos{F.file, line, col};
+        if (op == "+" || op == "-" || op == "*") return Checked(op, a, b, t);
+        if (op == "/" || op == "%") {
+            DivisionChecks(op, a, b, t);
+            if (op == "/") return Fit(Bin(Op::Div, a, b, uns), t);
+            return R(Bin(Op::Mod, a, b, uns));
+        }
         if (op == "&") return R(Bin(Op::And, a, b));
         if (op == "|") return R(Bin(Op::Or, a, b));
         if (op == "^") return R(Bin(Op::Xor, a, b));
+        // << >>: a count of the width or more panics (a constant count was refused by the checker)
+        if (!IsImm(b)) {
+            int bad = Bin(Op::Cge, b, I(t->size * 8), true);
+            PanicIf(R(bad), 5, "shift past the width of " + t->name, b);
+        }
         if (op == "<<") return Fit(Bin(Op::Shl, a, b), t);
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
     }
 
+    // + - * with the overflow panic of a debug build.
+    Operand Checked(const std::string& op, Operand a, Operand b, const Type* t) {
+        Op irop = op == "+" ? Op::Add : op == "-" ? Op::Sub : Op::Mul;
+        int r = Bin(irop, a, b);
+        if (!opt_.overflowChecks) return Fit(r, t);
+        std::string msg = "integer overflow in " + t->name + " " +
+                          (op == "+" ? "addition" : op == "-" ? "subtraction" : "multiplication");
+        bool uns = !t->isSigned;
+        if (t->size < 8) {
+            // Both operands are in range, so the 64-bit result is exact: it fits when cutting it back changes nothing.
+            int fit = Mov(R(r), t->size, uns);
+            PanicIf(R(Bin(Op::Cne, R(fit), R(r))), 0, msg);
+            return R(r);
+        }
+        if (op == "*") {
+            MulCheck(a, b, r, uns, msg);
+            return R(r);
+        }
+        if (uns) {
+            int bad = op == "+" ? Bin(Op::Clt, R(r), a, true) : Bin(Op::Clt, a, b, true);
+            PanicIf(R(bad), 0, msg);
+        } else if (op == "+") {  // both operands have the sign the result lacks
+            int x = Bin(Op::Xor, a, R(r)), y = Bin(Op::Xor, b, R(r));
+            PanicIf(R(Bin(Op::Clt, R(Bin(Op::And, R(x), R(y))), I(0))), 0, msg);
+        } else {  // the operands differ in sign and the result's sign is not a's
+            int x = Bin(Op::Xor, a, b), y = Bin(Op::Xor, a, R(r));
+            PanicIf(R(Bin(Op::Clt, R(Bin(Op::And, R(x), R(y))), I(0))), 0, msg);
+        }
+        return R(r);
+    }
+
+    // 64-bit a * b = r overflowed? Operands that both fit in 32 bits cannot overflow; otherwise a != 0 and
+    // r / a != b says so (a == -1 is checked by hand: -1 * the smallest value, and dividing by -1 would trap).
+    void MulCheck(Operand a, Operand b, int r, bool uns, const std::string& msg) {
+        std::string slow = NewLabel(), nonzero = NewLabel(), done = NewLabel();
+        if (uns) {
+            Branch(R(Bin(Op::Ceq, a, I(0))), done, nonzero);
+            StartBlock(nonzero);
+            int q = Bin(Op::Div, R(r), a, true);
+            PanicIf(R(Bin(Op::Cne, R(q), b)), 0, msg);
+            Jump(done);
+            StartBlock(done);
+            return;
+        }
+        int fa = Mov(a, 4, false), fb = Mov(b, 4, false);
+        int wide = Bin(Op::Or, R(Bin(Op::Cne, R(fa), a)), R(Bin(Op::Cne, R(fb), b)));
+        Branch(R(wide), slow, done);
+        StartBlock(slow);
+        std::string minus1 = NewLabel(), general = NewLabel();
+        Branch(R(Bin(Op::Ceq, a, I(0))), done, nonzero);
+        StartBlock(nonzero);
+        Branch(R(Bin(Op::Ceq, a, I(-1))), minus1, general);
+        StartBlock(minus1);
+        PanicIf(R(Bin(Op::Ceq, b, I(INT64_MIN))), 0, msg);
+        Jump(done);
+        StartBlock(general);
+        int q = Bin(Op::Div, R(r), a, false);
+        PanicIf(R(Bin(Op::Cne, R(q), b)), 0, msg);
+        Jump(done);
+        StartBlock(done);
+    }
+
+    // Division and remainder: a zero divisor panics; so does the smallest signed value divided by -1 (the answer does
+    // not fit, and the CPU would trap).
+    void DivisionChecks(const std::string& op, Operand a, Operand b, const Type* t) {
+        bool div = op == "/";
+        if (!(IsImm(b) && b.imm != 0))
+            PanicIf(R(Bin(Op::Ceq, b, I(0))), 0, div ? "division by zero" : "remainder by zero");
+        if (t->isSigned && !(IsImm(b) && b.imm != -1) && !(IsImm(a) && a.imm != MinOf(t))) {
+            int both = Bin(Op::And, R(Bin(Op::Ceq, b, I(-1))), R(Bin(Op::Ceq, a, I(MinOf(t)))));
+            PanicIf(R(both), 0, "integer overflow in " + t->name + (div ? " division" : " remainder"));
+        }
+    }
+
     // ---- expressions
+    // The value of an expression: a number, or for structs, arrays, str and slices the address of the bytes. An array
+    // used where a slice is wanted (the checker marks it) becomes a slice looking at the array.
     Operand Value(const Expr& e) {
+        Operand v = ValueOf(e);
+        if (e.dropAfter) owned_.push_back(Owned{v, e.ty, -1});  // a new value only lent: cleaned up after its statement
+        if (e.moveFrom && flagOf_[static_cast<std::size_t>(e.var)] >= 0)
+            Store(R(flagOf_[static_cast<std::size_t>(e.var)]), I(0), 8);  // the value moved out: its variable has none
+        if (e.convTo && !e.isConst) v = FCvt(v, e.ty->size, e.convTo->size);  // f32 used as f64
+        if (e.boxTo) return ToIface(e, v);
+        if (!e.toSlice) return v;
+        int tmp = Local(16);
+        Store(R(tmp), v, 8);
+        Store(Plus(R(tmp), 8), I(e.ty->count), 8);
+        return R(tmp);
+    }
+
+    Operand ValueOf(const Expr& e) {
         pos_ = SrcPos{F.file, e.line, e.col};
         if (e.isConst) return I(Norm(e.value, e.ty));
         switch (e.kind) {
         case ExprKind::Str: {
             int tmp = Local(16);
-            int bytes = NewReg();
-            Inst in;
-            in.op = Op::LeaSym;
-            in.dst = bytes;
-            in.func = strs_.Get(e.text, F.module);
-            Emit(in);
+            int bytes = SymAddr(strs_.Get(e.text, F.module));
             Store(R(tmp), R(bytes), 8);
             Store(Plus(R(tmp), 8), I(static_cast<std::int64_t>(e.text.size())), 8);
             return R(tmp);
         }
+        case ExprKind::Lambda: return LambdaValue(e);
+        case ExprKind::IsType: {
+            Operand box = BoxOf(*e.kids[0]);
+            if (e.var >= 0) {  // `if (x is S name)`: name is the struct inside (its address)
+                varReg_[static_cast<std::size_t>(e.var)] = Load(box, 8, true);
+                varMem_[static_cast<std::size_t>(e.var)] = 1;
+            }
+            return HoldsStruct(box, e.made);
+        }
         case ExprKind::Name: {
+            if (e.builtin == kFuncName) {  // a function as a value: its code, no env
+                int tmp = Local(16);
+                Store(R(tmp), R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol)), 8);
+                Store(Plus(R(tmp), 8), I(0), 8);
+                return R(tmp);
+            }
+            if (e.global >= 0) return LoadOrAddress(Address(e), e.ty);
             std::size_t v = static_cast<std::size_t>(e.var);
             const Type* t = F.vars[v].type;
             if (t->IsAggregate() || !varMem_[v]) return R(varReg_[v]);
@@ -368,18 +1657,77 @@ private:
         }
         case ExprKind::Unary: {
             const Expr& k = *e.kids[0];
-            if (e.op == "-") return Fit(Bin(Op::Sub, I(0), Value(k)), e.ty);
+            if (e.op == "-") {
+                Operand x = Value(k);
+                pos_ = SrcPos{F.file, e.line, e.col};
+                if (e.ty->IsFloat()) return FNeg(x, e.ty->size);
+                if (opt_.overflowChecks)
+                    PanicIf(R(Bin(Op::Ceq, x, I(MinOf(e.ty)))), 0, "integer overflow in " + e.ty->name + " negation");
+                return Fit(Bin(Op::Sub, I(0), x), e.ty);
+            }
             if (e.op == "!") return R(Bin(Op::Xor, Value(k), I(1)));
             if (e.op == "*") return LoadOrAddress(Value(k), e.ty);
             return Address(k);
         }
         case ExprKind::Binary: return Binary(e);
-        case ExprKind::Call: return Call(e);
+        case ExprKind::Call: return e.refPlace ? LoadOrAddress(Call(e), e.ty) : Call(e);
         case ExprKind::Field:
+            if (e.variant >= 0) return MakeEnum(e, e.ty, e.variant, 1);  // `Token.End`: a case with no data
+            if (e.isLength) {  // a slice's length: its second word (an array's is a constant)
+                Operand sl = Value(*e.kids[0]);
+                return R(Load(Plus(sl, 8), 8, true));
+            }
+            return LoadOrAddress(Address(e), e.ty);
         case ExprKind::Index: return LoadOrAddress(Address(e), e.ty);
+        case ExprKind::Slice: return SliceValue(e);
+        case ExprKind::ArrayLit: {
+            int tmp = Local(e.ty->size);
+            const Type* et = e.ty->elem;
+            for (std::size_t i = 0; i < e.kids.size(); ++i) {
+                Operand v = Value(*e.kids[i]);
+                StoreValue(Plus(R(tmp), static_cast<int>(i) * et->size), v, et);
+            }
+            return R(tmp);
+        }
         case ExprKind::Cast: {
+            if (e.kids[0]->ty->kind == Type::Kind::Iface) {  // `x as S`: an S? (Optional<S>)
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(e.ty->enumId)];
+                int tmp = Local(e.ty->size);
+                ZeroFill(R(tmp), e.ty->size);
+                Operand box = BoxOf(*e.kids[0]);
+                std::string yes = NewLabel(), no = NewLabel(), done = NewLabel();
+                Branch(HoldsStruct(box, e.made), yes, no);
+                for (const VariantInfo& vi : en.variants) {
+                    StartBlock(vi.fields.empty() ? no : yes);
+                    Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+                    if (!vi.fields.empty()) Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made->size);
+                    Jump(done);
+                }
+                StartBlock(done);
+                return R(tmp);
+            }
             Operand v = Value(*e.kids[0]);
             const Type* to = e.ty;
+            const Type* from = e.kids[0]->ty;
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (to->IsFloat()) {
+                if (from->IsFloat()) return from->size == to->size ? v : FCvt(v, from->size, to->size);
+                return IntToFloat(v, from, to);
+            }
+            if (from->IsFloat()) {
+                Operand n = FloatToInt(v, from, to);
+                if (to->size < 8) return R(Mov(n, to->size, !to->isSigned));
+                return n;
+            }
+            if (to->IsChar() && from->IsInt() && from->size == 4 && !IsImm(v)) {
+                // u32 as char: only a Unicode scalar value (not above 0x10FFFF, not a surrogate) is a char
+                int tooBig = Bin(Op::Cgt, v, I(0x10FFFF), true);
+                int low = Bin(Op::Cge, v, I(0xD800), true);
+                int high = Bin(Op::Cle, v, I(0xDFFF), true);
+                int bad = Bin(Op::Or, R(tooBig), R(Bin(Op::And, R(low), R(high))));
+                PanicIf(R(bad), 6 | 16, "invalid character value", v);
+                return v;
+            }
             if (to->kind == Type::Kind::Int && to->size < 8) return R(Mov(v, to->size, !to->isSigned));
             return v;  // 64-bit integers and pointers: the same bits
         }
@@ -399,11 +1747,53 @@ private:
         }
     }
 
+    // a[lo..hi]: a new slice of the same memory, after checking hi <= length and lo <= hi.
+    Operand SliceValue(const Expr& e) {
+        const Expr& b = *e.kids[0];
+        const Type* bt = b.ty;
+        Operand coll = Value(b);
+        Operand ptr = coll, len = I(bt->count);
+        if (bt->kind == Type::Kind::Slice || bt->kind == Type::Kind::Str) {
+            ptr = R(Load(coll, 8, true));
+            len = R(Load(Plus(coll, 8), 8, true));
+        }
+        Operand lo = e.kids[1] ? Value(*e.kids[1]) : I(0);
+        Operand hi = e.kids[2] ? Value(*e.kids[2]) : len;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        int flags = (!e.kids[1] || Unsigned(e.kids[1]->ty) ? 16 : 0) | (!e.kids[2] || Unsigned(e.kids[2]->ty) ? 32 : 0);
+        if (e.kids[2] && !(IsImm(hi) && IsImm(len) && hi.imm <= len.imm))
+            PanicIf(R(Bin(Op::Cgt, hi, len, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
+        if (e.kids[1] && !(IsImm(lo) && lo.imm == 0))
+            PanicIf(R(Bin(Op::Cgt, lo, hi, true)), 2 | flags, "slice range out of bounds", lo, hi, len);
+        if (bt->kind == Type::Kind::Str) {
+            // A str is UTF-8: both ends must be on the start of a character (not in the middle of one).
+            for (int end = 0; end < 2; ++end) {
+                Operand at = end == 0 ? lo : hi;
+                if (IsImm(at) && at.imm == 0) continue;
+                if (end == 0 && !e.kids[1]) continue;
+                std::string inside = NewLabel(), done = NewLabel();
+                Branch(R(Bin(Op::Clt, at, len, true)), inside, done);
+                StartBlock(inside);
+                int byte = Load(R(Bin(Op::Add, ptr, at)), 1, true);
+                PanicIf(R(Bin(Op::Ceq, R(Bin(Op::And, R(byte), I(192))), I(128))), 2 | flags,
+                        "string slice not on a character boundary", lo, hi, len);
+                Jump(done);
+                StartBlock(done);
+            }
+        }
+        int tmp = Local(16);
+        Store(R(tmp), R(Bin(Op::Add, ptr, bt->kind == Type::Kind::Str ? lo : Scaled(lo, bt->elem->size))), 8);
+        Store(Plus(R(tmp), 8), R(Bin(Op::Sub, hi, lo)), 8);
+        return R(tmp);
+    }
+
     // Where an lvalue (or an aggregate value) is in memory.
     Operand Address(const Expr& e) {
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
-        case ExprKind::Name: return R(varReg_[static_cast<std::size_t>(e.var)]);
+        case ExprKind::Name:
+            if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
+            return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
             const Expr& base = *e.kids[0];
             Operand b = base.kind == ExprKind::Name || base.kind == ExprKind::Field || base.kind == ExprKind::Index ||
@@ -413,14 +1803,25 @@ private:
             return Plus(b, e.fieldOffset);
         }
         case ExprKind::Index: {
-            Operand p = Value(*e.kids[0]);
+            const Expr& base = *e.kids[0];
+            const Type* bt = base.ty;
+            Operand p = Value(base);
             Operand i = Value(*e.kids[1]);
-            int size = e.ty->size;
-            Operand off = size == 1 ? i : i.kind == Operand::Kind::Imm ? I(i.imm * size) : R(Bin(Op::Mul, i, I(size)));
-            return R(Bin(Op::Add, p, off));
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (bt->kind == Type::Kind::Array) {
+                BoundsCheck(i, I(bt->count), e.kids[1]->ty);
+            } else if (bt->kind == Type::Kind::Slice || bt->kind == Type::Kind::Str) {
+                Operand len = R(Load(Plus(p, 8), 8, true));
+                p = R(Load(p, 8, true));
+                BoundsCheck(i, len, e.kids[1]->ty);
+            }  // a pointer (unsafe): unchecked
+            return R(Bin(Op::Add, p, Scaled(i, e.ty->size)));
         }
         case ExprKind::Unary:
             if (e.op == "*") return Value(*e.kids[0]);
+            return Value(e);
+        case ExprKind::Call:
+            if (e.refPlace) return Call(e);  // the place the call lends
             return Value(e);
         default: return Value(e);  // an aggregate value: its temporary
         }
@@ -437,7 +1838,9 @@ private:
             if (op == "&&") Branch(a, right, shortcut);
             else Branch(a, shortcut, right);
             StartBlock(right);
+            std::size_t mark = owned_.size();
             MovTo(res, Value(r));
+            CleanTo(mark, true);  // only this path made them
             Jump(end);
             StartBlock(shortcut);
             MovTo(res, I(op == "&&" ? 0 : 1));
@@ -448,14 +1851,28 @@ private:
         static const std::map<std::string, Op> cmp = {{"==", Op::Ceq}, {"!=", Op::Cne}, {"<", Op::Clt},
                                                      {"<=", Op::Cle}, {">", Op::Cgt},  {">=", Op::Cge}};
         auto c = cmp.find(op);
+        if (e.builtin == kStrEq) {
+            Operand a = Value(l);
+            Operand b = Value(r);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrEq"))].symbol;
+            in.args.push_back(a);
+            in.args.push_back(b);
+            in.dst = NewReg();
+            int same = Emit(in).dst;
+            return op == "==" ? R(same) : R(Bin(Op::Xor, R(same), I(1)));
+        }
         if (c != cmp.end()) {
             Operand a = Value(l);
             Operand b = Value(r);
+            if (EffectiveType(l)->IsFloat()) return FCompare(c->second, a, b, EffectiveType(l)->size);
             return R(Bin(c->second, a, b, Unsigned(l.ty)));
         }
         Operand a = Value(l);
         Operand b = Value(r);
-        return Arith(op, a, b, e.ty);
+        return Arith(op, a, b, e.ty, e.line, e.col);
     }
 
     static bool RefersToStorage(const Expr& e) {
@@ -464,46 +1881,213 @@ private:
     }
 
     Operand Call(const Expr& e) {
-        if (e.builtin >= kSyscall0) {
+        if (e.builtin == kEnumMake) return MakeEnum(e, e.ty, e.variant, 1);
+        if (e.builtin >= kSyscall0 && e.builtin <= kSyscall0 + 6) {
+            // Linux x86-64: the number as written. The other targets (Target.hpp; the checker made sure the number is
+            // a known constant): linux-arm64's number for the same call, or windows-x64's function for it, which
+            // takes the arguments without the number (missing ones are 0).
             Inst in;
             in.op = Op::Call;
             in.func = "syscall";
-            for (std::size_t i = 1; i < e.kids.size(); ++i) in.args.push_back(Value(*e.kids[i]));
+            std::size_t first = 1;
+            const OsCall* oc = opt_.target == Target::LinuxX64 ? nullptr : FindOsCall(static_cast<long long>(e.kids[1]->value));
+            if (oc && opt_.target == Target::LinuxArm64) {
+                in.args.push_back(I(oc->arm64));
+                first = 2;
+            } else if (oc && opt_.target == Target::WindowsX64) {
+                in.func = oc->windows;
+                first = 2;
+            }
+            for (std::size_t i = first; i < e.kids.size(); ++i) in.args.push_back(Value(*e.kids[i]));
+            if (oc && opt_.target == Target::WindowsX64)
+                while (in.args.size() < static_cast<std::size_t>(oc->args)) in.args.push_back(I(0));
             in.dst = NewReg();
             pos_ = SrcPos{F.file, e.line, e.col};
+            return R(Emit(in).dst);
+        }
+        if (e.builtin == kFramePointer) {
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(0);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            return R(Emit(in).dst);
+        }
+        if (e.builtin == kProcessArgs) {
+            if (opt_.objectFile) return I(0);  // an object has no main of ours: std.os's Args() is then empty
+            return R(SymAddr(kArgsGlobal));
+        }
+        if (e.builtin == kTraceTable) {
+            if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
+            return R(SymAddr(okaycodegen::kTraceGlobal));
+        }
+        if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
+            Operand v = Value(*e.kids[1]);
+            const int w = e.kids[1]->ty->size;
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (e.builtin == kMathFloor) return Floor(v, w);
+            Inst in;
+            in.op = Op::Sqrt;
+            in.fp = true;
+            in.extra = w;
+            in.dst = NewReg();
+            in.a = v;
+            return R(Emit(in).dst);
+        }
+        if (e.builtin == kWrapAdd || e.builtin == kWrapSub || e.builtin == kWrapMul) {
+            Operand a = Value(*e.kids[1]);
+            Operand b = Value(*e.kids[2]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Op op = e.builtin == kWrapAdd ? Op::Add : e.builtin == kWrapSub ? Op::Sub : Op::Mul;
+            return Fit(Bin(op, a, b), e.kids[1]->ty);  // two's complement wrapping, never a panic
+        }
+        if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
+            Operand s = Value(*e.kids[0]->kids[0]);
+            Operand needle = Value(*e.kids[1]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            Inst in;
+            in.op = Op::Call;
+            const char* helper = e.builtin == kStrFind ? "StrFind" : e.builtin == kStrStarts ? "StrStarts" : "StrEnds";
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at(helper))].symbol;
+            in.args.push_back(s);
+            in.args.push_back(needle);
+            in.dst = NewReg();
             return R(Emit(in).dst);
         }
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
         }
+        if (e.builtin == kCleanupAt) {
+            DropAt(Value(*e.kids[1]), e.made);
+            return I(0);
+        }
+        if (e.builtin == kPanic) {
+            pos_ = SrcPos{F.file, e.line, e.col};
+            PanicIf(I(1), 0, e.kids[1]->text);
+            return I(0);
+        }
+        if (e.builtin == kCheckIndex) {
+            Operand i = Value(*e.kids[1]);
+            Operand n = Value(*e.kids[2]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            BoundsCheck(i, n, e.kids[1]->ty);
+            return I(0);
+        }
+        if (e.builtin == kHash) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(e.callee)].symbol;
+            in.args.push_back(Value(*e.kids[1]));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            return R(Emit(in).dst);
+        }
+        int made = -1;
+        if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
+            made = Local(e.made->size);
+            ZeroFill(R(made), e.made->size);
+            InitDefaults(R(made), e.made);
+            if (e.callee < 0) return R(made);
+        }
+        if (e.builtin == kIfaceCall) {  // through the vtable: the method's code, with the struct's address as `this`
+            Operand box = BoxOf(*e.kids[0]->kids[0]);
+            Operand data = R(Load(box, 8, true));
+            int vt = Load(Plus(box, 8), 8, true);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(Load(Plus(R(vt), 24 + 8 * e.variant), 8, true));
+            const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
+            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
+        }
+        if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
+            Operand fv = Value(*e.kids[0]);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(Load(fv, 8, true));
+            Operand env = R(Load(Plus(fv, 8), 8, true));
+            const Type* ft = e.kids[0]->ty;
+            std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
+            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env);
+        }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.cAbi) return CallC(e, g);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr);
+    }
+    // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
+    // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
+    // last integer argument.
+    Operand CallWith(const Expr& e, Inst& in, const std::vector<const Type*>& params, const std::vector<ParamMode>& modes,
+                     const Type* res, bool refResult, int made, bool method, const Operand* env,
+                     const Operand* self = nullptr) {
+        struct Sig {
+            const std::vector<const Type*>& params;
+            const std::vector<ParamMode>& modes;
+            const Type* result;
+            bool refResult;
+            bool isMethod;
+        } g{params, modes, res, refResult, method};
         int result = -1;
-        if (g.result->IsAggregate()) {
+        bool aggregate = g.result->IsAggregate() && !g.refResult;  // a `ref` result comes back as an address
+        if (aggregate) {
             result = Local(g.result->size);
             in.args.push_back(R(result));
         }
+        std::size_t first = 0;
+        if (self) {  // `this` given (an interface method's: the struct inside the interface value)
+            in.args.push_back(*self);
+            first = 1;
+        } else if (made >= 0) {
+            in.args.push_back(R(made));
+            first = 1;
+        } else if (g.isMethod) {
+            // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
+            const Expr& recv = *e.kids[0]->kids[0];
+            Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
+                int copy = Local(g.params[0]->size);
+                Copy(R(copy), v, g.params[0]->size);
+                v = R(copy);
+            }
+            in.args.push_back(v);
+            first = 1;
+        }
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const Expr& arg = *e.kids[i];
-            const Type* pt = g.params[i - 1];
+            const Type* pt = g.params[first + i - 1];
+            if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
+                in.args.push_back(Address(arg));
+                continue;
+            }
             Operand v = Value(arg);
-            if (pt->IsAggregate() && RefersToStorage(arg)) {
+            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
                 int copy = Local(pt->size);
                 Copy(R(copy), v, pt->size);
                 v = R(copy);
             }
-            in.args.push_back(v);
+            if (pt->IsFloat() && in.fpArgs.size() < 8) {  // the first 8 floats go in xmm registers
+                in.fpArgs.push_back(v);
+                in.fpWidths.push_back(pt->size);
+            } else {
+                in.args.push_back(v);
+            }
         }
-        bool scalar = !g.result->IsAggregate() && g.result->kind != Type::Kind::Void;
+        if (env) in.args.push_back(*env);
+        bool scalar = g.refResult || (!g.result->IsAggregate() && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
+        if (scalar && g.result->IsFloat() && !g.refResult) {
+            in.fp = true;
+            in.extra = g.result->size;
+        }
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
-        if (g.result->IsAggregate()) return R(result);
+        if (made >= 0) return R(made);
+        if (aggregate) return R(result);
         if (!scalar) return I(0);
         return R(dst);
     }
@@ -511,14 +2095,108 @@ private:
 
 }  // namespace
 
-Module LowerProgram(const Program& p, std::vector<MapEntry>& map) {
+Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
     for (const auto& file : p.files) m.files.push_back(file->path);
     StrPool strs;
+    SitePool sites;
     for (const FuncInfo& fi : p.funcs) {
-        FnLower fl(p, fi, strs);
+        if (fi.isGeneric) continue;  // a template: its instances are lowered
+        if (fi.isExtern) continue;   // a C function: the linker brings it
+        if (!fi.checked) continue;   // a method of an instance that nothing calls
+        if (CheckOnly(fi)) continue;
+        FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
+    }
+    if (options.target == Target::WindowsX64) {
+        // The operating system layer (WindowsOs.hpp): the compiler's own functions, listed in the map as "okayscript-os".
+        for (okaycodegen::Function& f : WindowsOsFunctions()) {
+            map.push_back(MapEntry{"func", f.name, "okayscript-os"});
+            m.funcs.push_back(std::move(f));
+        }
+    }
+    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
+    // [5] column, [6] kind.
+    for (const auto& s : sites.order) {
+        Global g;
+        g.name = s.symbol;
+        g.rodata = !options.objectFile;  // it holds two addresses (see LowerOptions::objectFile)
+        g.localSym = true;
+        g.size = 56;
+        g.bytes.assign(56, 0);
+        PutWord(g.bytes, 8, s.message.size());
+        PutWord(g.bytes, 24, s.file.size());
+        PutWord(g.bytes, 32, static_cast<std::uint64_t>(s.line));
+        PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.col));
+        PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.kind));
+        g.relocs.push_back({0, strs.Get(s.message, s.module)});
+        g.relocs.push_back({16, strs.Get(s.file, s.module)});
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", s.symbol, s.module});
+    }
+    // Variables of the module: zeros except what their starting value says. (The executable has one writable
+    // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
+    for (const auto& vt : p.vtables) {
+        const StructInfo& si = p.structs[static_cast<std::size_t>(vt.first)];
+        const IfaceInfo& ii = p.ifaces[static_cast<std::size_t>(vt.second)];
+        for (bool owned : {true, false}) {
+            Global g;
+            g.name = VtableSymbol(p, vt.first, vt.second, owned);
+            g.rodata = true;
+            g.localSym = true;
+            g.size = static_cast<int>(8 * (3 + ii.methods.size()));
+            g.bytes.assign(static_cast<std::size_t>(g.size), 0);
+            if (owned) g.relocs.push_back({0, p.funcs[static_cast<std::size_t>(si.boxDrop)].symbol});
+            PutWord(g.bytes, 8, static_cast<std::uint64_t>(si.type->size));
+            PutWord(g.bytes, 16, static_cast<std::uint64_t>(vt.first));
+            for (std::size_t k = 0; k < ii.methods.size(); ++k)
+                g.relocs.push_back({static_cast<int>(24 + 8 * k), p.funcs[static_cast<std::size_t>(si.methods.at(ii.methods[k].name))].symbol});
+            m.globals.push_back(std::move(g));
+        }
+    }
+    for (const GlobalInfo& gi : p.globals) {
+        Global g;
+        g.name = gi.symbol;
+        g.rodata = false;
+        g.localSym = true;
+        g.size = gi.type->size > 0 ? gi.type->size : 1;
+        g.bytes.assign(static_cast<std::size_t>(g.size), 0);
+        for (const InitItem& it : gi.init) {
+            if (it.isStr) {
+                g.relocs.push_back({it.offset, strs.Get(it.text, gi.module)});
+                PutWord(g.bytes, static_cast<std::size_t>(it.offset) + 8, it.text.size());
+            } else {
+                std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(it.value));
+                for (int k = 0; k < it.size && k < 8; ++k)
+                    g.bytes[static_cast<std::size_t>(it.offset + k)] = static_cast<unsigned char>((u >> (8 * k)) & 0xff);
+            }
+        }
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", gi.symbol, gi.module});
+    }
+    if (p.usesProcessArgs && !options.objectFile) {
+        // main's argc and argv (ProcessArgs, design note 27): two words main fills at its entry.
+        Global g;
+        g.name = kArgsGlobal;
+        g.rodata = false;
+        g.localSym = true;
+        g.size = 16;
+        g.bytes.assign(16, 0);
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", kArgsGlobal, "okayscript-os"});
+    }
+    if (!options.objectFile) {
+        // The function and line table (core.okay, PanicSite): OkayCodegen fills it in when it lays the executable out.
+        Global g;
+        g.name = okaycodegen::kTraceGlobal;
+        g.rodata = true;
+        g.localSym = true;
+        g.size = 48;
+        g.bytes.assign(48, 0);
+        g.relocs.push_back({0, "_start"});
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", okaycodegen::kTraceGlobal, "okaycodegen"});
     }
     for (const auto& s : strs.order) {
         Global g;

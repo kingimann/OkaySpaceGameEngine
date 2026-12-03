@@ -8,8 +8,11 @@
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
 #include "ModuleAst.hpp"
+#include "Target.hpp"
 
+#include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,18 +20,44 @@
 namespace okayscript {
 namespace native {
 
+// The one module with no file: the Linux x86-64 system call numbers and `syscall` (on the other targets the compiler
+// turns each call into the target's own, Target.hpp).
+inline const char* const kArchModule = "std.arch.linux_x64";
+
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
-    const Type* elem = nullptr;  // Ptr
+    const Type* elem = nullptr;  // Ptr, Array, Slice
+    long long count = 0;         // Array: the number of elements
     int structId = -1;           // Struct
-    std::string name;            // as messages print it: i32, ptr<u8>, Vec2
+    int enumId = -1;             // Enum
+    bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
+    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
+    // Func (section 29): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
+    // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
+    std::vector<const Type*> fparams;
+    const Type* fresult = nullptr;
+    // Iface (section 29): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
+    // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
+    int ifaceId = -1;
+    // Param: a type parameter while a generic body is checked against its constraints (never compiled): what it must
+    // implement.
+    std::vector<int> bounds;
+    mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
+    mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
     bool IsInt() const { return kind == Kind::Int; }
-    // Kept in memory and handled by address (copied as bytes): structs and str (a pointer and a length).
-    bool IsAggregate() const { return kind == Kind::Struct || kind == Kind::Str; }
+    bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
+    bool IsChar() const { return kind == Kind::Char; }    // a Unicode scalar value in 32 bits
+    // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
+    // length, 16 bytes).
+    bool IsAggregate() const {
+        return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
+               (kind == Kind::Enum && payload) || kind == Kind::Func || kind == Kind::Iface || kind == Kind::Param;
+    }
+    bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
 
 struct FieldInfo {
@@ -44,6 +73,42 @@ struct StructInfo {
     Type* type = nullptr;
     std::vector<FieldInfo> fields;
     int state = 0;  // 0 not laid out, 1 in progress, 2 done
+    std::map<std::string, int> methods;  // name -> index into Program::funcs
+    // Generics (design note 2.2): a generic struct is a template (isGeneric) that is never laid out; each distinct
+    // list of type arguments makes one instance with its own copy of the declaration (ownDecl).
+    bool isGeneric = false;
+    int templ = -1;                          // an instance: the template's index
+    std::vector<const Type*> targs;          // an instance: its type arguments
+    std::map<std::string, const Type*> tbind;  // an instance: type parameter name -> type argument
+    std::shared_ptr<StructDecl> ownDecl;
+    std::vector<int> implements;  // the interfaces it implements (index into Program::ifaces)
+    int boxDrop = -1;             // the cleanup function of a block that an interface value owns (see Type::Iface)
+};
+
+struct FuncInfo;
+
+struct VariantInfo {
+    std::string name;
+    const VariantDecl* decl = nullptr;
+    std::vector<FieldInfo> fields;  // the case's data; offsets count from the start of the enum value
+    __int128 value = 0;             // the tag
+};
+
+// An enum (design note 2.1): a plain enum is a number (its tag type); one with data is a tag followed by the largest
+// case's data, kept in memory like a struct.
+struct EnumInfo {
+    std::string name;
+    std::string module;
+    const EnumDecl* decl = nullptr;
+    Type* type = nullptr;
+    const Type* tagType = nullptr;
+    std::vector<VariantInfo> variants;
+    int state = 0;
+    bool isGeneric = false;
+    int templ = -1;
+    std::vector<const Type*> targs;
+    std::map<std::string, const Type*> tbind;
+    std::shared_ptr<EnumDecl> ownDecl;
 };
 
 struct VarInfo {
@@ -51,7 +116,15 @@ struct VarInfo {
     const Type* type = nullptr;
     bool isParam = false;
     bool addrTaken = false;  // `&x` somewhere: kept in memory, not in a register
+    bool readOnly = false;   // a `foreach` item or index: it can be read, not changed
     int line = 0;
+    ParamMode mode = ParamMode::Read;  // a parameter: how it was passed
+    bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names
+    bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
+    bool everMoved = false;  // some statement moves its value out (the lowering then keeps a drop flag for it)
+    bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
+    bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
+    int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
 };
 
 struct FuncInfo {
@@ -64,22 +137,148 @@ struct FuncInfo {
     std::vector<const Type*> params;
     std::vector<VarInfo> vars;  // parameters first, in order
     bool isUnsafe = false;
+    std::vector<ParamMode> modes;  // per parameter
+    int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
+    std::string display;           // as messages print it: f, Vec2.Length, Max<i32>
+    // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type
+    // arguments makes one instance with its own copy of the declaration, checked and lowered like any function.
+    bool isGeneric = false;
+    std::map<std::string, const Type*> tbind;
+    std::shared_ptr<FuncDecl> ownDecl;
+    std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
+    // `ref T f(..)` (design note 3.1 rule 4): the result is the address of a place inside a parameter. It may be
+    // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
+    bool refResult = false;
+    bool refChangeable = false;
+    // A method of a generic struct's instance is checked and compiled only when something calls it (as a C++ template's
+    // members are), so List<String> works although List.Sort needs `<` (section 22). Cleanup is always used.
+    bool lazy = false;
+    bool used = false;
+    bool checked = false;  // its body was checked: it is compiled
+    // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
+    // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
+    bool cAbi = false;
+    bool isExtern = false;
+    // A lambda's body (section 29): it takes the closure's env as one more integer argument after the others.
+    // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
+    // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
+    bool isLambda = false;
+    int envKind = 0;
+    int envSize = 0;
+    std::vector<int> capVars;
+    std::vector<int> capOffsets;
+    int closureOf = -1;  // the cleanup function of an owning lambda's env: the lambda's index (no body of its own)
+    int boxDropOf = -1;  // the cleanup function of a struct's block owned by an interface value: the struct's index
+    int dropFn = -1;     // an owning lambda: its env's cleanup function
+};
+
+// An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
+// interface itself, as `this`), so calls are checked like a method's.
+struct IfaceInfo {
+    std::string name;
+    std::string module;
+    const InterfaceDecl* decl = nullptr;
+    Type* type = nullptr;
+    std::vector<FuncInfo> methods;
+};
+
+// A module-level `const` (its value is known while compiling) or variable.
+struct ConstInfo {
+    std::string name;
+    std::string module;
+    int file = 0;
+    const GlobalDecl* decl = nullptr;
+    const Type* type = nullptr;
+    int line = 0;
+    bool untyped = false;  // `const N = 4`: like a literal, it takes the type its use needs
+    bool isFloat = false;  // a float constant (an untyped one is `const N = 0.5`); fvalue is its value
+    double fvalue = 0;
+    __int128 value = 0;     // a float's bits
+    int state = 0;  // 0 not worked out, 1 in progress, 2 done
+};
+
+// One piece of a variable's starting value: a whole number of `size` bytes at `offset`, or a str's text (16 bytes).
+struct InitItem {
+    int offset = 0;
+    int size = 0;
+    __int128 value = 0;
+    bool isStr = false;
+    std::string text;
+};
+
+struct GlobalInfo {
+    std::string name;
+    std::string module;
+    std::string symbol;  // the data item's name in the executable: "module.name"
+    int file = 0;
+    const GlobalDecl* decl = nullptr;
+    const Type* type = nullptr;
+    std::vector<InitItem> init;  // everything not listed starts as zero
+    int state = 0;
 };
 
 // Calls that are not calls of a function in the program.
-enum Builtin { kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kSyscall0 = 10 };  // kSyscall0 + n: SyscallN
-
-struct Program {
-    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, then the standard library files
-    std::vector<std::unique_ptr<Type>> typeStore;
-    std::vector<StructInfo> structs;
-    std::vector<FuncInfo> funcs;
-    int mainFunc = -1;
+enum Builtin {
+    kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
+    kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
+    kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
+    kProcessArgs = 9,  // std.arch.linux_x64's ProcessArgs(): where main's argc and argv are kept (std.os, section 27)
+    kSyscall0 = 10,                              // kSyscall0 + n: SyscallN
+    // Stage 4 and 5 (design note section 22)
+    kMake = 20,         // `T()` or `T(args)`: a struct's zero value, then its Init method when it has one
+    kEnumMake = 21,     // `E.Case(..)` or `E.Case`: an enum value with data (Expr::variant)
+    kSizeOf = 22,       // SizeOf<T>(): the bytes a T takes, a u64 constant
+    kCleanupAt = 23,    // CleanupAt(p): in `unsafe`, run the cleanup of the value p points at
+    kNeedsCleanup = 24, // NeedsCleanup<T>(): a bool constant
+    kHash = 25,         // Hash(x): a u64 from an integer, bool, char or str (std.core's HashU64 / HashStr)
+    kPanic = 26,        // panic("message"): the message must be a literal
+    kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
+    // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
+    // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
+    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
+    // Function values (section 29)
+    kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
+    kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
+    kIfaceCall = 42     // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
 };
 
-// Check `program` (the file being built) together with the prelude std.core (`core`, from okayscript/std/core.okay).
-// Both trees are moved into the returned Program.
-std::unique_ptr<Program> CheckProgram(std::unique_ptr<ModuleFile> program, std::unique_ptr<ModuleFile> core);
+struct Program {
+    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, [1] the prelude std.core, then imported modules
+    std::vector<std::unique_ptr<Type>> typeStore;
+    // deques: instances of generics are added while other entries are being worked on, so references must stay valid
+    std::deque<StructInfo> structs;
+    std::deque<EnumInfo> enums;
+    std::deque<FuncInfo> funcs;
+    std::deque<IfaceInfo> ifaces;
+    std::set<std::pair<int, int>> vtables;  // (struct, interface) pairs a value is converted for: one vtable each
+    std::vector<ConstInfo> consts;
+    std::vector<GlobalInfo> globals;
+    int mainFunc = -1;
+    int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
+    std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
+    // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
+    bool objectMode = false;
+    // The program calls std.arch.linux_x64's ProcessArgs() (std.os's Args): main keeps its argc and argv for it.
+    bool usesProcessArgs = false;
+    int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
+};
+
+// Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
+// modules it imports. The trees are moved into the returned Program.
+// `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
+// `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
+                                      Target target = Target::LinuxX64, bool objectMode = false);
+// objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
+
+// Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
+// that does. For a checked program (all its types are laid out).
+bool TypeNeedsCleanup(const Program& p, const Type* t);
+// Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
+// a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
+bool TypeHasInits(const Program& p, const Type* t);
+// The checked place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
+bool BehindRawPointer(const Expr& e);
 
 }  // namespace native
 }  // namespace okayscript

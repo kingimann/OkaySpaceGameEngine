@@ -55,8 +55,8 @@ int main() {
     // A graph that parses and checks clean (an OnStart event that does nothing is a warning at most) and a script that parses.
     const std::string goodGraph = "# a graph\nnode 1 OnStart\nentry OnStart 1\n";
     const std::string badGraph = "this is not a graph at all {{{\n";
-    const std::string goodScript = "function start() { }\n";
-    const std::string badScript = "function start( { \n";
+    const std::string goodScript = "function on_start() { }\n";
+    const std::string badScript = "function on_start( { \n";
 
     {
         RUN_SUITE("validators on single files");

@@ -442,6 +442,31 @@ public:
     /// The call stack, innermost first, as "  at name (chunk:line)" lines.
     std::string StackText();
 
+    // ---- debugging (the engine's script debugger, okay/Scripting/ScriptDebug.hpp, sits on these)
+    /// Called before the first instruction of each new source line a function runs (and again when a loop jumps back to
+    /// a line it already ran). Not called while a hook runs. Unset (the default): one test per instruction.
+    std::function<void(Runtime&, int line)> lineHook;
+    /// Called when a value is thrown that no try in the running code catches (not inside an async function or a promise
+    /// job, whose errors become rejections), before any frame is left: the frame and its variables can still be read.
+    std::function<void(Runtime&, const Value& exc)> errorHook;
+    struct StackEntry {
+        std::string function;   ///< "Update", "<anonymous>", "<script>" for the top level
+        std::string chunk;
+        int line = 0;
+        int frameIndex = 0;     ///< index into the machine's frames
+    };
+    /// The running functions, innermost first.
+    std::vector<StackEntry> CallStack();
+    /// How many script functions are running (1 = the one the host called).
+    int Depth();
+    /// The variables in scope in a frame of CallStack() (`level` 0 = innermost), in declaration order; a variable still in
+    /// its not-initialized state (a `let` before its line) is left out. Empty for a level that does not exist.
+    std::vector<std::pair<std::string, Value>> Locals(int level);
+    /// `this` of a frame of CallStack() (undefined for a level that does not exist).
+    Value FrameThis(int level);
+    bool InHook() const { return inHook_; }
+    bool inHook_ = false;
+
     // ---- globals and host references
     Object* global = nullptr;
     Object* lexicals = nullptr;   ///< top-level let / const / class (the global declarative record)

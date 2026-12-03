@@ -1,0 +1,10 @@
+module m_dotted_alias
+import util.text as t
+import util.nums
+
+void main() {
+    print(t.greet())
+    print(t.chars("héllo"))
+    print(nums.sum3(1, 2, 3))
+    print(nums.sum3(10, 20, 30))
+}

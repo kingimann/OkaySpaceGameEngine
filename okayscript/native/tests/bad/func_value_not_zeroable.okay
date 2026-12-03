@@ -1,0 +1,8 @@
+module func_value_not_zeroable
+// A function value has no zero, so a struct holding one cannot start as zeros (section 29).
+struct S {
+    (i32) => i32 f
+}
+void main() {
+    S s = S()
+}

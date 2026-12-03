@@ -344,7 +344,77 @@ Object* Runtime::NewError(ErrorType type, const std::string& msg) {
 
 void Runtime::Throw(const Value& v) {
     exception = v;
+    if (errorHook && !inHook_ && vm && vm->nframes > 0 && vm->handlers.empty() && vm->jobDepth == 0) {
+        bool inAsync = false;
+        for (int i = 0; i < vm->nframes; ++i)
+            if (vm->frames[i].gen && vm->frames[i].gen->async) inAsync = true;
+        if (!inAsync) {
+            Value keep = v;
+            Keep(keep);
+            inHook_ = true;
+            try {
+                errorHook(*this, keep);
+            } catch (...) {
+            }
+            inHook_ = false;
+            exception = keep;
+        }
+    }
     throw JsThrow{};
+}
+
+// ---- debugging: the frame stack the machine keeps, read for the engine's debugger (our own design)
+std::vector<Runtime::StackEntry> Runtime::CallStack() {
+    std::vector<StackEntry> out;
+    for (int i = vm->nframes - 1; i >= 0; --i) {
+        const Frame& f = vm->frames[i];
+        if (!f.fn) continue;
+        const Proto* p = f.fn->code;
+        StackEntry e;
+        e.function = p->name ? Utf16To8(p->name->s) : std::string();
+        if (e.function.empty()) e.function = p->line <= 1 && i == 0 ? "<script>" : "<anonymous>";
+        e.chunk = p->chunk;
+        std::ptrdiff_t at = f.pc ? f.pc - p->code.data() : -1;
+        e.line = at >= 0 && at < (std::ptrdiff_t)p->lines.size() ? p->lines[(std::size_t)at] : p->line;
+        e.frameIndex = i;
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int Runtime::Depth() {
+    int n = 0;
+    for (int i = 0; i < vm->nframes; ++i) if (vm->frames[i].fn) ++n;
+    return n;
+}
+
+std::vector<std::pair<std::string, Value>> Runtime::Locals(int level) {
+    std::vector<std::pair<std::string, Value>> out;
+    std::vector<StackEntry> st = CallStack();
+    if (level < 0 || level >= (int)st.size()) return out;
+    const Frame& f = vm->frames[st[(std::size_t)level].frameIndex];
+    const Proto* p = f.fn->code;
+    const std::uint32_t pc = f.pc ? (std::uint32_t)(f.pc - p->code.data()) : 0;
+    for (const Proto::LocalInfo& li : p->locals) {
+        if (pc < li.startPc || pc >= li.endPc) continue;
+        Value v = f.base[li.slot];
+        if (v.IsGc() && v.p && v.p->kind == Kind::Cell) v = static_cast<Cell*>(v.p)->v;   // a captured variable
+        else if (li.cell) continue;   // its cell is not made yet
+        if (v.IsEmpty()) continue;
+        const std::string n = Utf16To8(li.name);
+        bool replaced = false;
+        for (auto& kv : out) if (kv.first == n) { kv.second = v; replaced = true; }
+        if (!replaced) out.emplace_back(n, v);
+    }
+    return out;
+}
+
+Value Runtime::FrameThis(int level) {
+    std::vector<StackEntry> st = CallStack();
+    if (level < 0 || level >= (int)st.size()) return Value();
+    const Frame& f = vm->frames[st[(std::size_t)level].frameIndex];
+    Value t = f.base[-1];
+    return t.IsEmpty() ? Value() : t;
 }
 void Runtime::ThrowError(ErrorType t, const std::string& msg) { Throw(Value::Obj(NewError(t, msg))); }
 static std::string WithWhere(Runtime& rt, const std::string& why) {

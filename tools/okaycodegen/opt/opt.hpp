@@ -1,0 +1,102 @@
+#pragma once
+
+// OkayCodegen's optimizer (stage 11 of docs/scripting/okayscript_systems_design.md). ir/ir.hpp's optimizeModule calls
+// run() below; the passes live in this folder, one file each:
+//   cfg.cpp     the control-flow graph, dominators, and the clean-up of blocks and jumps
+//   scalar.cpp  constant folding, constant and copy propagation (over the graph, following only the branches that can
+//               be taken), simple algebra
+//   dce.cpp     dead code removal from liveness
+//   inline.cpp  inlining of small functions
+//   licm.cpp    loop-invariant code motion
+// The IR is not SSA (a register may be set twice), and the passes work on that form with explicit dataflow facts
+// instead of renaming; docs/scripting/okayscript_systems_design.md says why.
+// Written from: Aho, Lam, Sethi, Ullman, "Compilers" (dataflow analysis, loops, code motion); Cooper, Harvey,
+// Kennedy, "A Simple, Fast Dominance Algorithm" (2001); Wegman and Zadeck, "Constant Propagation with Conditional
+// Branches" (1991), whose idea (do not follow a branch that a known constant decides) scalar.cpp applies.
+#include "ir/ir.hpp"
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace okaycodegen {
+namespace opt {
+
+// Optimization levels: 0 changes nothing, 1 is the scalar passes (fold, propagate, dead code, block clean-up),
+// 2 adds inlining and loop-invariant code motion. okay-cc and OkayScript's native compiler use 2.
+constexpr int kLevelDefault = 2;
+void run(Module& m, int level);
+
+// ---- shared helpers (used by the passes only) ----
+
+// True when every opcode in the function is one this optimizer knows. A function with an opcode it does not know
+// (added to the IR later) is left alone: never fold or delete what is not understood.
+bool understood(const Function& f);
+bool isTerminator(Inst::Op op);
+// An operation with no effect except writing dst, and that cannot fault. Div and Mod can (divide by zero), a Load
+// can, a Call can do anything.
+bool pureOp(const Inst& in);
+
+// Calls fn(Operand&) for every operand the instruction READS as a value. Lea's operand is not read as a value (its
+// address is taken); a Call's b is a second result, not a read.
+template <class Fn>
+void forUses(Inst& in, Fn fn) {
+    if (in.op != Inst::Op::Lea) fn(in.a);
+    if (in.op != Inst::Op::Call) fn(in.b);
+    for (Operand& o : in.args) fn(o);
+    for (Operand& o : in.memArgs) fn(o);
+    for (Operand& o : in.fpArgs) fn(o);
+}
+template <class Fn>
+void forUses(const Inst& in, Fn fn) {
+    if (in.op != Inst::Op::Lea) fn(in.a);
+    if (in.op != Inst::Op::Call) fn(in.b);
+    for (const Operand& o : in.args) fn(o);
+    for (const Operand& o : in.memArgs) fn(o);
+    for (const Operand& o : in.fpArgs) fn(o);
+}
+// Calls fn(int reg) for every register the instruction writes (dst, and a Call's second result).
+template <class Fn>
+void forDefs(const Inst& in, Fn fn) {
+    if (in.dst >= 0) fn(in.dst);
+    if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) fn(in.b.reg);
+}
+// One more than the highest register number the function mentions.
+int registerCount(const Function& f);
+// Registers whose address is taken (Lea): they live in memory and any store can change them, so no pass treats them
+// as plain values.
+std::vector<char> addressTaken(const Function& f);
+
+// ---- the control-flow graph ----
+struct Cfg {
+    int n = 0;
+    std::vector<std::vector<int>> succ;
+    std::vector<std::vector<int>> pred;
+    std::map<std::string, int> id;
+};
+// A block ends at its first Jmp, Br or Ret; a block with none falls into the next block.
+Cfg buildCfg(const Function& f);
+// Blocks reachable from the entry (block 0).
+std::vector<char> reachable(const Cfg& g);
+// Immediate dominators by Cooper, Harvey and Kennedy: idom[0] = 0, and -1 for an unreachable block.
+std::vector<int> dominators(const Cfg& g);
+bool dominates(const std::vector<int>& idom, int a, int b);
+
+// Each pass changes the function in place and keeps its meaning. run() repeats them until a round changes nothing.
+void simplifyCfg(Function& f);       // removes what cannot run, threads jumps, joins blocks that run in a row
+void foldAndPropagate(Function& f);  // constant folding and propagation, copy propagation, simple algebra
+void eliminateDead(Function& f);     // removes instructions whose result nobody reads
+void hoistInvariants(Function& f);   // loop-invariant code motion
+void inlineCalls(Module& m);         // inlines small functions into their callers
+
+// Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
+// top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.
+struct Liveness {
+    std::vector<std::vector<char>> in;
+    std::vector<std::vector<char>> out;
+    int regs = 0;
+};
+bool computeLiveness(const Function& f, const Cfg& g, const std::vector<char>& taken, Liveness& live);
+
+}  // namespace opt
+}  // namespace okaycodegen

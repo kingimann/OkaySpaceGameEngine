@@ -1,0 +1,1 @@
+bad/constraint_not_interface.okay:13:10: error OS2062: a constraint is an interface, and `Rock` is not one

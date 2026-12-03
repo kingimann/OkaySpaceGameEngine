@@ -1,5 +1,7 @@
 #include "ir.hpp"
 
+#include "opt/opt.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -46,131 +48,6 @@ const char* opName(Inst::Op op) {
     case Inst::Op::Sqrt: return "sqrt";
     }
     return "?";
-}
-
-bool pure(Inst::Op op) {
-    switch (op) {
-    case Inst::Op::Mov:
-    case Inst::Op::Add:
-    case Inst::Op::Sub:
-    case Inst::Op::Mul:
-    case Inst::Op::And:
-    case Inst::Op::Or:
-    case Inst::Op::Xor:
-    case Inst::Op::Shl:
-    case Inst::Op::Shr:
-    case Inst::Op::Neg:
-    case Inst::Op::Not:
-    case Inst::Op::Ceq:
-    case Inst::Op::Cne:
-    case Inst::Op::Clt:
-    case Inst::Op::Cle:
-    case Inst::Op::Cgt:
-    case Inst::Op::Cge:
-    case Inst::Op::Lea:
-    case Inst::Op::LeaSym:
-    case Inst::Op::LeaFrame:
-    case Inst::Op::Local:
-    case Inst::Op::Cvt:
-    case Inst::Op::Sqrt:
-        return true;
-    default:
-        return false;
-    }
-}
-
-std::int64_t fitWidth(std::int64_t v, int width, bool uns) {
-    if (width >= 8 || width <= 0) return v;
-    std::uint64_t mask = width >= 4 ? 0xffffffffull : width == 2 ? 0xffffull : 0xffull;
-    std::uint64_t bits = static_cast<std::uint64_t>(v) & mask;
-    if (!uns && (bits & (1ull << (width * 8 - 1)))) bits |= ~mask;
-    return static_cast<std::int64_t>(bits);
-}
-
-bool asImm(const Operand& o, std::int64_t& v) {
-    if (o.kind != Operand::Kind::Imm) return false;
-    v = o.imm;
-    return true;
-}
-
-bool cmpFold(Inst::Op op, std::uint64_t x, std::uint64_t y, bool uns, bool& out) {
-    std::int64_t sx = static_cast<std::int64_t>(x);
-    std::int64_t sy = static_cast<std::int64_t>(y);
-    switch (op) {
-    case Inst::Op::Ceq: out = x == y; return true;
-    case Inst::Op::Cne: out = x != y; return true;
-    case Inst::Op::Clt: out = uns ? x < y : sx < sy; return true;
-    case Inst::Op::Cle: out = uns ? x <= y : sx <= sy; return true;
-    case Inst::Op::Cgt: out = uns ? x > y : sx > sy; return true;
-    case Inst::Op::Cge: out = uns ? x >= y : sx >= sy; return true;
-    default: return false;
-    }
-}
-
-bool foldInst(const Inst& in, std::int64_t& out) {
-    if (in.fp) return false;
-    std::int64_t x = 0;
-    std::int64_t y = 0;
-    if (in.op == Inst::Op::Mov && asImm(in.a, x)) {
-        out = fitWidth(x, in.extra, in.uns);
-        return true;
-    }
-    if (in.op == Inst::Op::Neg && asImm(in.a, x)) {
-        out = static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(x));
-        return true;
-    }
-    if (in.op == Inst::Op::Not && asImm(in.a, x)) {
-        out = static_cast<std::int64_t>(~static_cast<std::uint64_t>(x));
-        return true;
-    }
-    if (!asImm(in.a, x) || !asImm(in.b, y)) return false;
-    switch (in.op) {
-    case Inst::Op::Add:
-        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) + static_cast<std::uint64_t>(y));
-        return true;
-    case Inst::Op::Sub:
-        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) - static_cast<std::uint64_t>(y));
-        return true;
-    case Inst::Op::Mul:
-        out = static_cast<std::int64_t>(static_cast<std::uint64_t>(x) * static_cast<std::uint64_t>(y));
-        return true;
-    case Inst::Op::And: out = x & y; return true;
-    case Inst::Op::Or: out = x | y; return true;
-    case Inst::Op::Xor: out = x ^ y; return true;
-    case Inst::Op::Shl:
-    case Inst::Op::Shr:
-        if (y < 0 || y >= 63) return false;
-        {
-            auto ux = static_cast<std::uint64_t>(x);
-            unsigned s = static_cast<unsigned>(y);
-            if (in.op == Inst::Op::Shr && in.arith) out = x < 0 ? ~static_cast<std::int64_t>(~ux >> s) : static_cast<std::int64_t>(ux >> s);
-            else out = static_cast<std::int64_t>(in.op == Inst::Op::Shl ? (ux << s) : (ux >> s));
-        }
-        return true;
-    case Inst::Op::Div:
-    case Inst::Op::Mod:
-        if (y == 0 || (x == INT64_MIN && y == -1)) return false;
-        if (in.uns) {
-            auto ux = static_cast<std::uint64_t>(x), uy = static_cast<std::uint64_t>(y);
-            out = static_cast<std::int64_t>(in.op == Inst::Op::Div ? ux / uy : ux % uy);
-            return true;
-        }
-        out = in.op == Inst::Op::Div ? x / y : x % y;
-        return true;
-    default:
-        break;
-    }
-    bool bit = false;
-    if (!cmpFold(in.op, static_cast<std::uint64_t>(x), static_cast<std::uint64_t>(y), in.uns, bit)) return false;
-    out = bit ? 1 : 0;
-    return true;
-}
-
-void rewrite(Operand& o, const std::map<int, std::int64_t>& known) {
-    if (o.kind != Operand::Kind::Reg) return;
-    auto it = known.find(o.reg);
-    if (it == known.end()) return;
-    o = Operand::number(it->second);
 }
 
 std::string opnd(const Operand& o) {
@@ -295,263 +172,9 @@ std::string printModule(const Module& m, bool positions) {
     return s;
 }
 
-namespace {
+void optimizeModule(Module& m) { opt::run(m, opt::kLevelDefault); }
 
-struct Cell {
-    int kind = 0;  // 0 unknown, 1 constant, 2 copy of src, 3 many values
-    std::int64_t n = 0;
-    int src = -1;
-};
-
-Cell joinCell(Cell a, Cell b) {
-    if (a.kind == 0) return b;
-    if (b.kind == 0) return a;
-    if (a.kind == 3 || b.kind == 3) return Cell{3, 0, -1};
-    if (a.kind == 1 && b.kind == 1 && a.n == b.n) return a;
-    if (a.kind == 2 && b.kind == 2 && a.src == b.src) return a;
-    return Cell{3, 0, -1};
-}
-
-void joinState(std::vector<Cell>& dst, const std::vector<Cell>& src) {
-    if (dst.size() < src.size()) dst.resize(src.size());
-    for (std::size_t i = 0; i < dst.size(); ++i) {
-        Cell s = i < src.size() ? src[i] : Cell{};
-        dst[i] = joinCell(dst[i], s);
-    }
-}
-
-bool sameState(const std::vector<Cell>& a, const std::vector<Cell>& b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i].kind != b[i].kind || a[i].n != b[i].n || a[i].src != b[i].src) return false;
-    return true;
-}
-
-void defReg(std::vector<Cell>& st, int r, Cell now) {
-    if (r < 0) return;
-    if (r >= static_cast<int>(st.size())) st.resize(static_cast<std::size_t>(r + 1));
-    for (Cell& c : st) {
-        if (c.kind == 2 && c.src == r) c = Cell{3, 0, -1};
-    }
-    if (now.kind == 2 && now.src == r) now = Cell{3, 0, -1};
-    st[static_cast<std::size_t>(r)] = now;
-}
-
-void transfer(const Inst& in, std::vector<Cell>& st) {
-    if (in.dst < 0) return;
-    if (in.fp) {
-        defReg(st, in.dst, Cell{3, 0, -1});
-        return;
-    }
-    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm) {
-        defReg(st, in.dst, Cell{1, fitWidth(in.a.imm, in.extra, in.uns), -1});
-        return;
-    }
-    // A narrowing move (extra below 8: the low bytes, sign- or zero-extended) is not a copy: (unsigned
-    // char)c of a char parameter c kept c's sign bits, (int)v of a long v all of v.
-    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8) {
-        Cell now{2, 0, in.a.reg};
-        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
-            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
-            if (s.kind == 1) now = Cell{1, s.n, -1};
-            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
-        }
-        defReg(st, in.dst, now);
-        return;
-    }
-    defReg(st, in.dst, Cell{3, 0, -1});
-}
-
-void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
-    if (o.kind != Operand::Kind::Reg || o.reg < 0 || o.reg >= static_cast<int>(st.size())) return;
-    const Cell& c = st[static_cast<std::size_t>(o.reg)];
-    if (asValue && c.kind == 1) {
-        o = Operand::number(c.n);
-        return;
-    }
-    if (c.kind == 2 && c.src >= 0 && c.src != o.reg) o.reg = c.src;
-}
-
-void rewriteUses(Inst& in, const std::vector<Cell>& st) {
-    if (in.fp || in.op == Inst::Op::Lea) return;
-    bool addrA = in.op == Inst::Op::Load || in.op == Inst::Op::Store ||
-                 (in.op == Inst::Op::Call && in.func.empty());
-    applyCell(in.a, st, !addrA);
-    applyCell(in.b, st, true);
-    for (Operand& arg : in.args) applyCell(arg, st, true);
-    for (Operand& word : in.memArgs) applyCell(word, st, true);
-    for (Operand& x : in.fpArgs) applyCell(x, st, true);
-}
-
-void propagateFunction(Function& f) {
-    const int n = static_cast<int>(f.blocks.size());
-    // The states below take a cell per register per block, twice: a function with tens of thousands
-    // of blocks and registers (one engine function that writes every component record) needed more
-    // than 3 GB. Past this many cells the function keeps only the per-block folding; the pass only
-    // improves code, so leaving it out changes no result.
-    {
-        int regs = f.params;
-        for (const Block& b : f.blocks)
-            for (const Inst& in : b.code) regs = std::max(regs, in.dst + 1);
-        if (static_cast<long long>(n) * regs > 8000000LL) return;
-    }
-    std::map<std::string, int> id;
-    for (int i = 0; i < n; ++i) id[f.blocks[static_cast<std::size_t>(i)].name] = i;
-    std::vector<std::vector<int>> preds(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
-        const Block& b = f.blocks[static_cast<std::size_t>(i)];
-        bool term = false;
-        auto edge = [&](const std::string& name) {
-            auto it = id.find(name);
-            if (it != id.end()) preds[static_cast<std::size_t>(it->second)].push_back(i);
-        };
-        for (const Inst& in : b.code) {
-            if (in.op == Inst::Op::Jmp) {
-                edge(in.label);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Br) {
-                edge(in.label);
-                edge(in.label2);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Ret) {
-                term = true;
-                break;
-            }
-        }
-        if (!term && i + 1 < n) preds[static_cast<std::size_t>(i + 1)].push_back(i);
-    }
-
-    std::vector<std::vector<Cell>> inS(static_cast<std::size_t>(n));
-    std::vector<std::vector<Cell>> outS(static_cast<std::size_t>(n));
-    std::vector<char> ready(static_cast<std::size_t>(n), 0);
-    int guard = n * n + 4;
-    bool changed = true;
-    while (changed && guard-- > 0) {
-        changed = false;
-        for (int i = 0; i < n; ++i) {
-            std::vector<Cell> joined;
-            bool any = false;
-            if (i == 0) {
-                // Every parameter has a value on entry that is not known here: the integer ones
-                // and those that arrive in float registers (a float parameter left "unknown" would
-                // join with one branch's copy and be replaced by it).
-                joined.assign(static_cast<std::size_t>(f.params), Cell{3, 0, -1});
-                for (int s : f.fpParams) {
-                    if (s < 0) continue;
-                    if (s >= static_cast<int>(joined.size())) joined.resize(static_cast<std::size_t>(s + 1));
-                    joined[static_cast<std::size_t>(s)] = Cell{3, 0, -1};
-                }
-                any = true;
-            }
-            for (int p : preds[static_cast<std::size_t>(i)]) {
-                if (!ready[static_cast<std::size_t>(p)]) continue;
-                if (!any) {
-                    joined = outS[static_cast<std::size_t>(p)];
-                    any = true;
-                } else {
-                    joinState(joined, outS[static_cast<std::size_t>(p)]);
-                }
-            }
-            std::vector<Cell> st = joined;
-            for (const Inst& in : f.blocks[static_cast<std::size_t>(i)].code) {
-                transfer(in, st);
-                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) break;
-            }
-            if (!sameState(joined, inS[static_cast<std::size_t>(i)]) ||
-                !sameState(st, outS[static_cast<std::size_t>(i)])) {
-                inS[static_cast<std::size_t>(i)] = std::move(joined);
-                outS[static_cast<std::size_t>(i)] = std::move(st);
-                ready[static_cast<std::size_t>(i)] = 1;
-                changed = true;
-            } else {
-                ready[static_cast<std::size_t>(i)] = 1;
-            }
-        }
-    }
-
-    for (int i = 0; i < n; ++i) {
-        std::vector<Cell> st = inS[static_cast<std::size_t>(i)];
-        for (Inst& in : f.blocks[static_cast<std::size_t>(i)].code) {
-            rewriteUses(in, st);
-            transfer(in, st);
-            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) break;
-        }
-    }
-}
-
-void foldFunction(Function& f) {
-    for (Block& b : f.blocks) {
-        std::map<int, std::int64_t> known;
-        for (Inst& in : b.code) {
-            if (in.op != Inst::Op::Lea) rewrite(in.a, known);
-            rewrite(in.b, known);
-            for (Operand& arg : in.args) rewrite(arg, known);
-            for (Operand& word : in.memArgs) rewrite(word, known);
-            for (Operand& x : in.fpArgs) rewrite(x, known);
-            std::int64_t folded = 0;
-            if (in.dst >= 0 && foldInst(in, folded)) {
-                in.op = Inst::Op::Mov;
-                in.a = Operand::number(folded);
-                in.b = Operand::none();
-                in.extra = 8;
-                in.uns = false;
-                in.args.clear();
-                in.memArgs.clear();
-                in.func.clear();
-                known[in.dst] = folded;
-            } else if (in.dst >= 0) {
-                known.erase(in.dst);
-            }
-        }
-    }
-}
-
-}  // namespace
-
-void optimizeModule(Module& m) {
-    for (Function& f : m.funcs) {
-        foldFunction(f);
-        propagateFunction(f);
-        foldFunction(f);
-        std::map<int, int> uses;
-        auto add = [&](const Operand& o) {
-            if (o.kind == Operand::Kind::Reg) uses[o.reg] += 1;
-        };
-        for (const Block& b : f.blocks) {
-            for (const Inst& in : b.code) {
-                add(in.a);
-                add(in.b);
-                for (const Operand& arg : in.args) add(arg);
-                for (const Operand& word : in.memArgs) add(word);
-                for (const Operand& x : in.fpArgs) add(x);
-            }
-        }
-        bool again = true;
-        while (again) {
-            again = false;
-            for (Block& b : f.blocks) {
-                for (int i = static_cast<int>(b.code.size()) - 1; i >= 0; --i) {
-                    Inst& in = b.code[static_cast<std::size_t>(i)];
-                    if (!pure(in.op) || in.dst < 0 || uses[in.dst] != 0) continue;
-                    auto drop = [&](const Operand& o) {
-                        if (o.kind == Operand::Kind::Reg && uses[o.reg] > 0) uses[o.reg] -= 1;
-                    };
-                    drop(in.a);
-                    drop(in.b);
-                    for (const Operand& arg : in.args) drop(arg);
-                    for (const Operand& word : in.memArgs) drop(word);
-                    for (const Operand& x : in.fpArgs) drop(x);
-                    b.code.erase(b.code.begin() + i);
-                    again = true;
-                }
-            }
-        }
-    }
-}
+void optimizeModule(Module& m, int level) { opt::run(m, level); }
 
 namespace {
 
@@ -572,12 +195,54 @@ void sizeHomes(RegHomes& h, const Function& f, int nregs) {
     }
 }
 
+// Calls fn(r) for each vreg that `in` uses as a float value: the operands and result of a float operation, a float
+// conversion's float side, the float arguments of a call and a float result in xmm0/xmm1 (d0/d1).
+template <class Fn>
+void floatUses(const Inst& in, Fn fn) {
+    auto reg = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) fn(o.reg);
+    };
+    for (const Operand& x : in.fpArgs) reg(x);
+    if (in.fpB) reg(in.b);
+    if (!in.fp) return;
+    switch (in.op) {
+    case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div: case Inst::Op::Xor:
+        reg(in.a);
+        reg(in.b);
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Sqrt:
+        reg(in.a);
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle: case Inst::Op::Cgt:
+    case Inst::Op::Cge:
+        reg(in.a);
+        reg(in.b);
+        break;
+    case Inst::Op::Cvt:
+        if (in.extra != 0) reg(in.a);
+        if (in.dst >= 0 && in.b.kind == Operand::Kind::Imm && in.b.imm > 0) fn(in.dst);
+        break;
+    case Inst::Op::Call:
+        if (in.dst >= 0) fn(in.dst);
+        break;
+    case Inst::Op::Ret:
+        reg(in.a);
+        break;
+    default:
+        break;
+    }
+}
+
 }  // namespace
 
 void setAllocateRegisters(bool on) { gAllocate = on; }
 
-RegHomes assignRegs(const Function& f) {
+RegHomes assignRegs(const Function& f, FloatPool pool) {
     std::vector<char> mem;
+    std::vector<char> isFloat;  // used as a float somewhere (floatUses)
+    bool setjmp = false;
     auto markMem = [&](int r) {
         if (r < 0) return;
         if (r >= static_cast<int>(mem.size())) mem.resize(static_cast<std::size_t>(r + 1), 0);
@@ -609,24 +274,23 @@ RegHomes assignRegs(const Function& f) {
             for (const Operand& word : in.memArgs)
                 if (word.kind == Operand::Kind::Reg) note(word.reg);
             for (const Operand& x : in.fpArgs)
-                if (x.kind == Operand::Kind::Reg) {
-                    note(x.reg);
-                    markMem(x.reg);  // a float register argument is read from its stack slot (x64 loadXmm)
-                }
+                if (x.kind == Operand::Kind::Reg) note(x.reg);
             if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) markMem(in.a.reg);
-            if (in.fp) {
-                if (in.a.kind == Operand::Kind::Reg && in.extra != 0) markMem(in.a.reg);
-                if (in.b.kind == Operand::Kind::Reg) markMem(in.b.reg);
-                bool fpDst = in.op == Inst::Op::Add || in.op == Inst::Op::Sub || in.op == Inst::Op::Mul ||
-                             in.op == Inst::Op::Div || in.op == Inst::Op::Mov || in.op == Inst::Op::Call ||
-                             in.op == Inst::Op::Xor || in.op == Inst::Op::Sqrt;
-                if (in.op == Inst::Op::Cvt && in.b.kind == Operand::Kind::Imm && (in.b.imm == 4 || in.b.imm == 8))
-                    fpDst = true;
-                if (fpDst) markMem(in.dst);
-            }
+            if (in.op == Inst::Op::Call && in.func == "__okay_setjmp") setjmp = true;
+            floatUses(in, [&](int r) {
+                note(r);
+                if (r >= static_cast<int>(isFloat.size())) isFloat.resize(static_cast<std::size_t>(r + 1), 0);
+                isFloat[static_cast<std::size_t>(r)] = 1;
+            });
         }
     }
-    for (int s : f.fpParams) markMem(s);
+    for (int r : f.fpParams) {
+        note(r);
+        if (r >= static_cast<int>(isFloat.size())) isFloat.resize(static_cast<std::size_t>(r + 1), 0);
+        isFloat[static_cast<std::size_t>(r)] = 1;
+    }
+    isFloat.resize(static_cast<std::size_t>(nregs), 0);
+    if (setjmp) pool = FloatPool();
     const int nb = static_cast<int>(f.blocks.size());
     std::map<std::string, int> id;
     std::vector<int> blockAt(static_cast<std::size_t>(nb), 0);
@@ -743,77 +407,92 @@ RegHomes assignRegs(const Function& f) {
     }
     RegHomes h;
     sizeHomes(h, f, nregs);
+    h.fhome.assign(static_cast<std::size_t>(nregs), -1);
+    h.pool = pool;
     if (!gAllocate) return h;
 
+    // One linear scan per register class (Poletto and Sarkar 1999): the integer values over the integer homes, then
+    // the float values over the float homes. Each interval is a value's first to last instruction (begin, end above).
     struct Iv {
         int v;
         int b;
         int e;
-    };
-    std::vector<Iv> ivs;
-    for (int v = 0; v < nregs; ++v) {
-        if (v < static_cast<int>(mem.size()) && mem[static_cast<std::size_t>(v)]) continue;
-        if (begin[static_cast<std::size_t>(v)] < -1) continue;
-        ivs.push_back(Iv{v, begin[static_cast<std::size_t>(v)], end[static_cast<std::size_t>(v)]});
-    }
-    std::sort(ivs.begin(), ivs.end(), [](const Iv& a, const Iv& b) {
-        if (a.b != b.b) return a.b < b.b;
-        return a.v < b.v;
-    });
-
-    struct Act {
-        int v;
-        int e;
-        int reg;
-    };
-    std::vector<Act> active;
-    std::vector<int> freeCallee = {0, 1, 2, 3, 4};
-    std::vector<int> freeCaller = {5, 6, 7, 8, 9, 10};
-    auto take = [](std::vector<int>& bag) {
-        if (bag.empty()) return -1;
-        int best = 0;
-        for (int i = 1; i < static_cast<int>(bag.size()); ++i)
-            if (bag[static_cast<std::size_t>(i)] < bag[static_cast<std::size_t>(best)]) best = i;
-        int r = bag[static_cast<std::size_t>(best)];
-        bag.erase(bag.begin() + best);
-        return r;
-    };
-    auto release = [&](int reg) {
-        if (reg < kCalleeRegs) freeCallee.push_back(reg);
-        else freeCaller.push_back(reg);
     };
     auto crosses = [&](const Iv& iv) {
         for (int c : calls)
             if (iv.b <= c && c < iv.e) return true;
         return false;
     };
-    for (const Iv& iv : ivs) {
-        std::vector<Act> keep;
-        for (const Act& a : active) {
-            if (a.e < iv.b) release(a.reg);
-            else keep.push_back(a);
+    // homes: where the result goes; callee and caller: the free indexes of each kind.
+    auto scan = [&](bool floats, std::vector<int>& homes, std::vector<int> freeCallee, std::vector<int> freeCaller,
+                    int calleeCount) {
+        std::vector<Iv> ivs;
+        for (int v = 0; v < nregs; ++v) {
+            if (v < static_cast<int>(mem.size()) && mem[static_cast<std::size_t>(v)]) continue;
+            if ((isFloat[static_cast<std::size_t>(v)] != 0) != floats) continue;
+            if (begin[static_cast<std::size_t>(v)] < -1) continue;
+            ivs.push_back(Iv{v, begin[static_cast<std::size_t>(v)], end[static_cast<std::size_t>(v)]});
         }
-        active.swap(keep);
-        int reg = -1;
-        bool call = crosses(iv);
-        if (call) reg = take(freeCallee);
-        if (reg < 0 && !call) reg = take(freeCaller);
-        if (reg < 0) reg = take(freeCallee);
-        if (reg < 0) reg = take(freeCaller);
-        if (reg < 0 && !active.empty()) {
-            int worst = 0;
-            for (int i = 1; i < static_cast<int>(active.size()); ++i)
-                if (active[static_cast<std::size_t>(i)].e > active[static_cast<std::size_t>(worst)].e) worst = i;
-            if (active[static_cast<std::size_t>(worst)].e > iv.e) {
-                reg = active[static_cast<std::size_t>(worst)].reg;
-                h.home[static_cast<std::size_t>(active[static_cast<std::size_t>(worst)].v)] = -1;
-                active.erase(active.begin() + worst);
+        std::sort(ivs.begin(), ivs.end(), [](const Iv& a, const Iv& b) {
+            if (a.b != b.b) return a.b < b.b;
+            return a.v < b.v;
+        });
+        struct Act {
+            int v;
+            int e;
+            int reg;
+        };
+        std::vector<Act> active;
+        auto take = [](std::vector<int>& bag) {
+            if (bag.empty()) return -1;
+            int best = 0;
+            for (int i = 1; i < static_cast<int>(bag.size()); ++i)
+                if (bag[static_cast<std::size_t>(i)] < bag[static_cast<std::size_t>(best)]) best = i;
+            int r = bag[static_cast<std::size_t>(best)];
+            bag.erase(bag.begin() + best);
+            return r;
+        };
+        auto release = [&](int reg) {
+            if (reg < calleeCount) freeCallee.push_back(reg);
+            else freeCaller.push_back(reg);
+        };
+        for (const Iv& iv : ivs) {
+            std::vector<Act> keep;
+            for (const Act& a : active) {
+                if (a.e < iv.b) release(a.reg);
+                else keep.push_back(a);
             }
+            active.swap(keep);
+            int reg = -1;
+            bool call = crosses(iv);
+            if (call) reg = take(freeCallee);
+            if (reg < 0 && !call) reg = take(freeCaller);
+            if (reg < 0) reg = take(freeCallee);
+            if (reg < 0) reg = take(freeCaller);
+            if (reg < 0 && !active.empty()) {
+                // No register free: the value that lives longest stays in (or goes to) its stack slot.
+                int worst = 0;
+                for (int i = 1; i < static_cast<int>(active.size()); ++i)
+                    if (active[static_cast<std::size_t>(i)].e > active[static_cast<std::size_t>(worst)].e) worst = i;
+                if (active[static_cast<std::size_t>(worst)].e > iv.e) {
+                    reg = active[static_cast<std::size_t>(worst)].reg;
+                    homes[static_cast<std::size_t>(active[static_cast<std::size_t>(worst)].v)] = -1;
+                    active.erase(active.begin() + worst);
+                }
+            }
+            if (reg < 0) continue;
+            homes[static_cast<std::size_t>(iv.v)] = reg;
+            active.push_back(Act{iv.v, iv.e, reg});
         }
-        if (reg < 0) continue;
-        h.home[static_cast<std::size_t>(iv.v)] = reg;
-        active.push_back(Act{iv.v, iv.e, reg});
-    }
+    };
+    auto range = [](int from, int to) {
+        std::vector<int> r;
+        for (int i = from; i < to; ++i) r.push_back(i);
+        return r;
+    };
+    scan(false, h.home, range(0, kCalleeRegs), range(kCalleeRegs, kPhysRegs), kCalleeRegs);
+    if (pool.callee + pool.caller > 0)
+        scan(true, h.fhome, range(0, pool.callee), range(pool.callee, pool.callee + pool.caller), pool.callee);
 
     std::vector<char> usedPhys(static_cast<std::size_t>(kPhysRegs), 0);
     for (int home : h.home) {
@@ -821,13 +500,20 @@ RegHomes assignRegs(const Function& f) {
     }
     for (int i = 0; i < kCalleeRegs; ++i)
         if (usedPhys[static_cast<std::size_t>(i)]) h.saved.push_back(i);
+    std::vector<char> usedFloat(static_cast<std::size_t>(pool.callee > 0 ? pool.callee : 0), 0);
+    for (int home : h.fhome)
+        if (h.calleeSavedFloat(home)) usedFloat[static_cast<std::size_t>(home)] = 1;
+    for (int i = 0; i < pool.callee; ++i)
+        if (usedFloat[static_cast<std::size_t>(i)]) h.fsaved.push_back(i);
 
     for (const Site& site : sites) {
         if (std::find(calls.begin(), calls.end(), site.index) == calls.end()) continue;
         const Inst& in = f.blocks[static_cast<std::size_t>(site.block)].code[static_cast<std::size_t>(site.inst)];
         for (int v = 0; v < nregs; ++v) {
             int home = h.home[static_cast<std::size_t>(v)];
-            if (home < kCalleeRegs) continue;
+            int fhome = h.fhome[static_cast<std::size_t>(v)];
+            bool callerSaved = home >= kCalleeRegs || (fhome >= 0 && !h.calleeSavedFloat(fhome));
+            if (!callerSaved) continue;
             int b0 = begin[static_cast<std::size_t>(v)];
             int e0 = end[static_cast<std::size_t>(v)];
             bool redefined = v == in.dst || (in.b.kind == Operand::Kind::Reg && v == in.b.reg);

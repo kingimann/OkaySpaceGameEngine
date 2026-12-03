@@ -34,8 +34,14 @@ inline void VsDeliverEvent(GameObject* o, const std::string& name, const VsValue
         else if (v.IsString()) ActionList::StrVars()["event_text"] = v.AsString();
         al->ReceiveMessage(name);
     }
-    for (auto* sc : o->GetComponents<ScriptComponent>())
-        if (sc->VM()) sc->VM()->CallEventWith("OnEvent_" + name, v);
+    // Text scripts in any language: the function of that name, as Okay.Events.send runs it (OkayEngine API); a script
+    // without one hears the older OnEvent_<name>.
+    for (auto* sc : o->GetComponents<ScriptComponent>()) {
+        IScriptVM* vm = sc->VM();
+        if (!vm) continue;
+        if (vm->HasEvent(name)) vm->CallEventWith(name, v);
+        else vm->CallEventWith("OnEvent_" + name, v);
+    }
 }
 
 // On Custom Event: an entry node whose Value output is the value sent with it.

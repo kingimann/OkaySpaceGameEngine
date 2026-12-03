@@ -1,0 +1,28 @@
+module float_widen_narrow
+
+f64 widen(f32 x) {
+    return x
+}
+
+void show(f64 v) {
+    print(v)
+}
+
+void main() {
+    f32 a = 0.1
+    f64 b = a
+    print(b)
+    show(a)
+    print(widen(a))
+    f32 e = 0.375
+    f64 c = 0.25
+    print(e + c)
+    f64 d = 0.1
+    f32 narrow = d as f32
+    print(narrow)
+    print(0.1 as f32 as f64)
+    print(1e40 as f32)
+    print(-1e40 as f32)
+    f64 huge = 1e300
+    print(huge as f32)
+}

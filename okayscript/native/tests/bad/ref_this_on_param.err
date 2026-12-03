@@ -1,0 +1,1 @@
+bad/ref_this_on_param.okay:9:5: error OS2006: `p` is a parameter: it can be read, not changed (`ref` lends it to be changed)

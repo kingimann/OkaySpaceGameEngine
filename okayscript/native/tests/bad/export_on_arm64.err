@@ -1,0 +1,1 @@
+bad/export_on_arm64.okay:5:16: error OS2040: `export "C"` and `extern "C"` are linux-x64 only so far (section 21: the System V convention)

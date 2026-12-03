@@ -409,7 +409,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Director");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_light(0, -1, 0); set_ambient(0.5); set_x(ambient()); }"));
+            "function on_start() { set_light(0, -1, 0); set_ambient(0.5); set_x(ambient()); }"));
         scene.Start();
         CHECK_NEAR(go->transform->localPosition.x, 0.5f, 0.001f);   // ambient() readback
         CHECK_NEAR(SceneLight::Ambient(), 0.5f, 0.001f);
@@ -423,7 +423,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Mover");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() { set_pos3(1, 2, 3); move3(0, 0, 5); set_z(pos_z() + 1); }"));
+            "function on_start() { set_pos3(1, 2, 3); move3(0, 0, 5); set_z(pos_z() + 1); }"));
         scene.Start();
         CHECK_NEAR(go->transform->localPosition.x, 1.0f, 0.001f);
         CHECK_NEAR(go->transform->localPosition.y, 2.0f, 0.001f);
@@ -450,7 +450,7 @@ int main() {
         auto* rb = go->AddComponent<Rigidbody2D>();
         rb->bodyType = Rigidbody2D::BodyType::Kinematic;
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { vel_toward(\"Player\", 10); }"));
+        CHECK(sc->LoadSource("function on_start() { vel_toward(\"Player\", 10); }"));
         scene.Start();
         // Unit dir (0.6, 0.8) * 10 = (6, 8).
         CHECK_NEAR(rb->velocity.x, 6.0f, 0.01f);
@@ -506,7 +506,7 @@ int main() {
         GameObject* go = scene.CreateGameObject("Hunter");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         // speed 100 with dt 0.016 -> 1.6 per frame.
-        CHECK(sc->LoadSource("function update(dt) { move_toward3(\"Prey\", 100); }"));
+        CHECK(sc->LoadSource("function on_update(dt) { move_toward3(\"Prey\", 100); }"));
         scene.Start();
         scene.Update(0.016f);
         CHECK_NEAR(go->transform->localPosition.z, 1.6f, 0.01f);   // stepped toward +Z
@@ -521,7 +521,7 @@ int main() {
         target->transform->localPosition = {10, 0, 0};            // straight along +X
         GameObject* go = scene.CreateGameObject("Turret");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { look_at3(\"T\"); }"));
+        CHECK(sc->LoadSource("function on_start() { look_at3(\"T\"); }"));
         scene.Start();
         Vec3 fwd = go->transform->Forward();
         CHECK_NEAR(fwd.x, 1.0f, 0.01f);
@@ -538,7 +538,7 @@ int main() {
         go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();   // starts as Cube
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {"
+            "function on_start() {"
             "  set_scale3(2, 3, 4);"
             "  set_mesh(\"Sphere\");"
             "  set_z(dist3_to(\"Target\"));" // measured at origin: (0,0,0)->(0,0,4) = 4
@@ -557,7 +557,7 @@ int main() {
         Scene scene("Rot");
         GameObject* go = scene.CreateGameObject("Turner");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function start() { set_rot3(0, 90, 0); }"));
+        CHECK(sc->LoadSource("function on_start() { set_rot3(0, 90, 0); }"));
         scene.Start();
         // Forward (local +Z) rotated 90deg about Y points down +X.
         Vec3 fwd = go->transform->Forward();

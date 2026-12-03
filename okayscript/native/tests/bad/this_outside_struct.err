@@ -1,0 +1,1 @@
+bad/this_outside_struct.okay:3:12: error OS2055: `this` is a parameter of methods only (functions written inside a struct)

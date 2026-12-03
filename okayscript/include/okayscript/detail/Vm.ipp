@@ -69,6 +69,12 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
     if (c.iterators) iters.reset(new ForEachState<V>[(std::size_t)c.iterators]);
     // try bodies open now: where their catch starts, the stack depth to go back to, and what the catch takes
     std::vector<TryHandler> handlers;
+    // However this body ends (return, error, a generator's yield), the handlers it still has are no longer open.
+    struct OpenTries {
+        int& n;
+        const std::vector<TryHandler>& h;
+        ~OpenTries() { n -= (int)h.size(); }
+    } openGuard{openTries, handlers};
     std::vector<std::exception_ptr> pending;   // errors a finally runs for, rethrown at its end
     NameCache* const caches = c.caches.data();
     const Instr* const code = c.code.data();
@@ -80,6 +86,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         sp = gen->sp;
         for (int k = 0; k < sp; ++k) bp[k] = std::move(gen->stack[(std::size_t)k]);
         handlers = std::move(gen->handlers);
+        openTries += (int)handlers.size();
         pending = std::move(gen->pending);
         for (int k = 0; k < c.iterators; ++k) iters[(std::size_t)k] = std::move(gen->iters[(std::size_t)k]);
         for (int k = 0; k < c.loops; ++k) counters[k] = gen->counters[(std::size_t)k];
@@ -101,7 +108,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                 if constexpr (Counted) detail::ChargeInstruction();
                 const Instr& in = code[pc++];
                 switch (in.op) {
-                    case Op::Line: curLine = in.a; break;
+                    case Op::Line:
+                        curLine = in.a;
+                        curCol = in.b;
+                        if (debug && in.a > 0 && debug->Active()) debug->AtLine(*this, in.a, DebugDepth());   // (line 0: a part with no line of its own)
+                        break;
                     case Op::PushNum: bp[sp++].SetNumber(in.f); break;
                     case Op::PushInt: bp[sp++] = detail::MakeInt<V>(c.ints[(std::size_t)in.k]); break;
                     case Op::PushBool: bp[sp++].SetBool(in.a != 0); break;
@@ -231,6 +242,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                             else if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>((std::int64_t)(0 - (std::uint64_t)*i));
                             else v.SetNumber(-v.AsFloat());
                         } else if (in.tok == Tok::Not) v.SetBool(!v.AsBool());
+                        else if (in.tok == Tok::BitNot) {   // ~x: the bits of the whole part, flipped
+                            if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>(~*i);
+                            else v.SetNumber((float)~detail::SafeInt64(v.AsFloat()));
+                        }
                         break;
                     }
                     case Op::ToBool: { V& v = bp[sp - 1]; if (!v.IsBool()) v.SetBool(v.AsBool()); break; }
@@ -264,6 +279,11 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         }
                         if (selfClass.empty() && (scriptFunctionsFirst || !builtins.count(name)) && !natives.count(name)) {
                             auto f = functions.find(name);
+                            if (f != functions.end() && (std::size_t)argc > f->second->params.size()) {
+                                const std::size_t np = f->second->params.size();
+                                throw RuntimeError(name + "() takes " + std::to_string(np) + (np == 1 ? " value" : " values") +
+                                                   ", but this call gives it " + std::to_string(argc), in.d);
+                            }
                             if (f != functions.end()) {
                                 cc.fn = f->second;
                                 cc.epoch = callEpoch;
@@ -397,9 +417,9 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::Throw:
                         if (in.b) { --sp; throw ThrownError<V>(bp[sp], Ln(in.a)); }
                         throw RuntimeError("error", Ln(in.a));
-                    case Op::TryBegin: handlers.push_back(TryHandler{in.a, sp, in.b}); break;
-                    case Op::TryEnd: handlers.pop_back(); break;
-                    case Op::TryPop: handlers.resize(handlers.size() - (std::size_t)in.a); break;
+                    case Op::TryBegin: handlers.push_back(TryHandler{in.a, sp, in.b}); ++openTries; break;
+                    case Op::TryEnd: handlers.pop_back(); --openTries; break;
+                    case Op::TryPop: handlers.resize(handlers.size() - (std::size_t)in.a); openTries -= in.a; break;
                     case Op::Rethrow: {
                         if (pending.empty()) break;
                         std::exception_ptr e = pending.back();
@@ -415,6 +435,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         gen->stack.resize((std::size_t)sp);
                         for (int k = 0; k < sp; ++k) gen->stack[(std::size_t)k] = std::move(bp[k]);
                         gen->handlers = std::move(handlers);
+                        handlers.clear();
+                        openTries -= (int)gen->handlers.size();   // parked with the generator until it resumes
                         gen->pending = std::move(pending);
                         gen->iters.resize((std::size_t)c.iterators);
                         for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
@@ -506,9 +528,19 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         } catch (const std::exception& ex) {
             // An error inside a try body: go to its catch (with what it takes), or past it when it has none, or to
             // its finally code (which rethrows it at its end).
-            if (handlers.empty()) throw;
+            if (handlers.empty()) {
+                // Nothing in the program will catch it: the debugger sees it first, while this frame is alive.
+                if (debug && openTries == 0 && debug->ErrorsActive() && debugReported != std::current_exception()) {
+                    debugReported = std::current_exception();
+                    int line = curLine;
+                    if (auto* se = dynamic_cast<const ScriptError*>(&ex)) if (se->line > 0) line = se->line;
+                    debug->AtError(*this, line, ex.what());
+                }
+                throw;
+            }
             const TryHandler h = handlers.back();
             handlers.pop_back();
+            --openTries;
             sp = h.sp;
             pc = h.pc;
             if (h.mode == 3) { pending.push_back(std::current_exception()); continue; }

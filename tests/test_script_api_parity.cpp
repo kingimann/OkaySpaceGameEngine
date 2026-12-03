@@ -104,7 +104,7 @@ static Outcome Run(const ScriptApiEntry& e, std::size_t nargs, bool typed) {
     std::string src;
     if (!typed) {
         const std::string call = e.name + "(" + okayArgs + ")";
-        src = "var r = 0;\nfunction start() {\n    " + (hasResult ? "r = " + call : call) + ";\n}\n";
+        src = "var r = 0;\nfunction on_start() {\n    " + (hasResult ? "r = " + call : call) + ";\n}\n";
     } else {
         std::string call;
         if (e.kind == ScriptApiKind::StaticProperty) call = e.typedType + "." + e.typedName;
@@ -163,6 +163,7 @@ int main() {
     for (std::size_t k = 0; k < ScriptApis().size(); ++k) {
         const ScriptApiEntry e = ScriptApis()[k];
         if (e.typedType.empty()) continue;   // OkayScript-only (a module's own function)
+        if (!e.area.empty()) continue;       // the OkayEngine API (Okay.*): checked in a real scene by test_okay_api
         ++entries;
         for (const ScriptApiParam& p : e.params)
             if (!SampleFor(p).known) { std::printf("  no sample argument for '%s' of %s: add one to SampleFor\n", p.name.c_str(), e.name.c_str()); CHECK(false); }
@@ -207,7 +208,7 @@ int main() {
         for (const ScriptApiEntry& e : ScriptApis()) {
             CHECK(has(okayNames, e.name));
             for (const auto& a : e.aliases) CHECK(has(okayNames, a));
-            if (!e.typedType.empty()) CHECK(has(typedNames, e.typedName));
+            if (!e.typedType.empty() && e.area.empty()) CHECK(has(typedNames, e.typedName));
         }
         CHECK(ScriptApiDuplicateCount() == 0);   // no second, hand-written copy in either language
         CHECK(!Logged(g_errs, "already has it"));
@@ -230,13 +231,13 @@ int main() {
             s.Update(kDt);
             return rb->velocity;
         };
-        CHECK(Near(velocityAfter("function start() { add_impulse(1, 2, 3); }"),
-                   velocityAfter("function start() { add_impulse(vec3(1, 2, 3)); }")));
+        CHECK(Near(velocityAfter("function on_start() { add_impulse(1, 2, 3); }"),
+                   velocityAfter("function on_start() { add_impulse(vec3(1, 2, 3)); }")));
         SaveGame::Delete("save1");
         Scene s("Slot");
         GameObject* go = s.CreateGameObject("S");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("var ok = 0; var there = 0;\nfunction start() { ok = save_game(); there = has_save(\"save1\"); }\n"));
+        CHECK(sc->LoadSource("var ok = 0; var there = 0;\nfunction on_start() { ok = save_game(); there = has_save(\"save1\"); }\n"));
         s.Start();
         CHECK(sc->VM()->GetGlobal("ok").AsFloat() == 1.0f);
         CHECK(sc->VM()->GetGlobal("there").AsFloat() == 1.0f);
@@ -249,7 +250,7 @@ int main() {
         Scene s("Errors");
         GameObject* a = s.CreateGameObject("NoBodyA");
         auto* okay = a->AddComponent<ScriptComponent>("okayscript");
-        CHECK(okay->LoadSource("var after = 0;\nfunction update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
+        CHECK(okay->LoadSource("var after = 0;\nfunction on_update(dt) { add_force(0, 1, 0); after = after + 1; }\n"));
         GameObject* b = s.CreateGameObject("NoBodyB");
         auto* typed = b->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
         CHECK(typed->LoadSource("class T : Behaviour { void Start() { GetComponent<Rigidbody>().AddForce(Vector3.up); } }\n"));

@@ -1,0 +1,14 @@
+module m
+
+enum Shape { Circle(i32 r), Rect(i32 w, i32 h), Dot }
+
+i32 Area(Shape s) {
+    match (s) {
+        Circle(r) => return r
+        Rect(w, h) if w > 0 => return w * h
+        Dot => return 0
+    }
+}
+
+void main() {
+}

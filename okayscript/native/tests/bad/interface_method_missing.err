@@ -1,0 +1,1 @@
+bad/interface_method_missing.okay:13:14: error OS2063: Bad does not have `Area`, which Shape needs

@@ -1,0 +1,6 @@
+module b13
+
+void main() {
+    char c = 'a'
+    print(c + 1)
+}

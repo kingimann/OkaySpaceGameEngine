@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""`okayscript lsp` request/response tests (docs/scripting/okayscript_systems_design.md, section 31).
+
+    python3 test_lsp.py <okayscript>
+
+Starts the server, sends Language Server Protocol messages (JSON-RPC 2.0 after a Content-Length header, as the
+protocol's base specification describes) and checks every reply: the diagnostics of a good file (none) and of a bad
+one (the checker's code, message and range), hover, go to definition, completion, document symbols, a change that
+breaks the file, a script file, an unknown method, and shutdown and exit. The expected values were worked out by hand
+from the files in this folder. Standard library only. Our own code.
+"""
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAILS = []
+PASSES = 0
+
+
+def check(name, ok, got=None):
+    global PASSES
+    if ok:
+        PASSES += 1
+    else:
+        FAILS.append(name)
+        print("FAIL: lsp %s: got %s" % (name, json.dumps(got)[:600] if got is not None else "nothing"))
+
+
+class Server:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([exe, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HERE)
+        self.next_id = 1
+        self.notes = []
+
+    def send(self, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        self.p.stdin.flush()
+
+    def read(self):
+        length = None
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                return None
+            line = line.strip()
+            if not line:
+                if length is not None:
+                    break
+                continue
+            name, _, value = line.decode("ascii").partition(":")
+            if name.lower() == "content-length":
+                length = int(value)
+        return json.loads(self.p.stdout.read(length).decode("utf-8"))
+
+    def request(self, method, params):
+        rid = self.next_id
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        while True:
+            msg = self.read()
+            if msg is None:
+                return None
+            if msg.get("id") == rid:
+                return msg
+            self.notes.append(msg)
+
+    def notify(self, method, params):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def diagnostics(self, uri):
+        """The next publishDiagnostics for `uri` (notes already read first)."""
+        while True:
+            for i, n in enumerate(self.notes):
+                if n.get("method") == "textDocument/publishDiagnostics" and n["params"]["uri"] == uri:
+                    del self.notes[i]
+                    return n["params"]["diagnostics"]
+            msg = self.read()
+            if msg is None:
+                return None
+            self.notes.append(msg)
+
+
+def uri_of(name):
+    return "file://" + os.path.join(HERE, name)
+
+
+def text_of(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def pos(text, needle, nth=0, offset=0):
+    """The protocol position of the nth occurrence of `needle` (plus offset characters)."""
+    at = -1
+    for _ in range(nth + 1):
+        at = text.index(needle, at + 1)
+    at += offset
+    line = text.count("\n", 0, at)
+    col = at - (text.rfind("\n", 0, at) + 1)
+    return {"line": line, "character": col}
+
+
+def hover_text(reply):
+    try:
+        return reply["result"]["contents"]["value"]
+    except (KeyError, TypeError):
+        return ""
+
+
+def labels(reply):
+    try:
+        return {item["label"] for item in reply["result"]}
+    except (KeyError, TypeError):
+        return set()
+
+
+def main():
+    exe = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "../../build/okayscript"))
+    s = Server(exe)
+
+    # Before initialize: refused with ServerNotInitialized (-32002).
+    r = s.request("textDocument/hover", {"textDocument": {"uri": uri_of("good.okay")}, "position": {"line": 0, "character": 0}})
+    check("request before initialize", r and r.get("error", {}).get("code") == -32002, r)
+
+    r = s.request("initialize", {"processId": None, "rootUri": None, "capabilities": {}})
+    caps = (r or {}).get("result", {}).get("capabilities", {})
+    check("initialize capabilities", caps.get("hoverProvider") is True and caps.get("definitionProvider") is True
+          and caps.get("documentSymbolProvider") is True and caps.get("textDocumentSync", {}).get("change") == 1
+          and "." in caps.get("completionProvider", {}).get("triggerCharacters", []), r)
+    s.notify("initialized", {})
+
+    good = text_of("good.okay")
+    gu = uri_of("good.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": gu, "languageId": "okayscript", "version": 1, "text": good}})
+    d = s.diagnostics(gu)
+    check("good file: no diagnostics", d == [], d)
+
+    bad = text_of("bad.okay")
+    bu = uri_of("bad.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": bu, "languageId": "okayscript", "version": 1, "text": bad}})
+    d = s.diagnostics(bu)
+    want = pos(bad, "missing")
+    check("bad file: one diagnostic", d is not None and len(d) == 1, d)
+    if d:
+        check("bad file: code OS2001", d[0].get("code") == "OS2001" and d[0].get("severity") == 1, d)
+        check("bad file: message", d[0].get("message") == "unknown name `missing`", d)
+        check("bad file: range covers the word", d[0]["range"]["start"] == want and
+              d[0]["range"]["end"] == {"line": want["line"], "character": want["character"] + len("missing")}, d)
+
+    def hover(needle, nth=0, offset=0):
+        return hover_text(s.request("textDocument/hover", {"textDocument": {"uri": gu}, "position": pos(good, needle, nth, offset)}))
+
+    h = hover("total", 1)
+    check("hover local", "i32 total" in h and "local of main" in h, h)
+    h = hover("area(b)")
+    check("hover call: signature", "i32 area(Shape s)" in h, h)
+    h = hover("Sum()", 1)
+    check("hover method call", "i32 Point.Sum()" in h, h)
+    h = hover("x = 3")
+    check("hover struct literal field", "i32 Point.x" in h, h)
+    h = hover("LIMIT", 1)
+    check("hover constant: value", "const i32 LIMIT = 40" in h, h)
+    h = hover("Point p")
+    check("hover struct: fields", "struct Point {" in h and "i32 x" in h and "i32 y" in h and "8 bytes" in h, h)
+    h = hover("Box(2", 0)
+    check("hover enum case", "Shape.Box(i32 w, i32 h)" in h, h)
+    h = hover("w * h", 0)
+    check("hover match binding", "i32 w" in h, h)
+    h = hover("PI)")
+    check("hover module constant", "const f64 PI" in h, h)
+    h = hover("math.PI")
+    check("hover module alias", "module std.math" in h, h)
+    h = hover("x + y")
+    check("hover field inside a method", "i32" in h and "x" in h, h)
+    h = hover("{\n    i32 x", 0)
+    check("hover on nothing is null", h == "", h)
+
+    def definition(needle, nth=0):
+        r = s.request("textDocument/definition", {"textDocument": {"uri": gu}, "position": pos(good, needle, nth)})
+        return (r or {}).get("result")
+
+    loc = definition("area(b)")
+    check("definition of a function", loc and loc["uri"] == gu and loc["range"]["start"] == pos(good, "area(Shape"), loc)
+    loc = definition("total", 1)
+    check("definition of a local", loc and loc["range"]["start"] == pos(good, "total"), loc)
+    loc = definition("s)", 1)
+    check("definition of a parameter", loc and loc["range"]["start"] == pos(good, "s)"), loc)
+    loc = definition("Point p")
+    check("definition of a struct", loc and loc["range"]["start"] == pos(good, "Point {"), loc)
+    loc = definition("Sum()", 1)
+    check("definition of a method", loc and loc["range"]["start"] == pos(good, "Sum()"), loc)
+    loc = definition("y = 4")
+    check("definition of a field", loc and loc["range"]["start"] == pos(good, "y\n"), loc)
+    loc = definition("LIMIT", 1)
+    check("definition of a constant", loc and loc["range"]["start"] == pos(good, "LIMIT"), loc)
+    loc = definition("Box(2")
+    check("definition of an enum case", loc and loc["range"]["start"] == pos(good, "Box(i32"), loc)
+    loc = definition("PI)")
+    std_math = os.path.normpath(os.path.join(HERE, "../../../std/math.okay"))
+    check("definition in the standard library", loc and loc["uri"].endswith("/std/math.okay")
+          and os.path.exists(loc["uri"][len("file://"):]) and os.path.samefile(loc["uri"][len("file://"):], std_math), loc)
+
+    def complete(text, needle, offset, uri=gu):
+        return s.request("textDocument/completion", {"textDocument": {"uri": uri}, "position": pos(text, needle, 0, offset)})
+
+    c = labels(complete(good, "p.Sum", 2))
+    check("completion after value.", {"x", "y", "Sum"} <= c and "main" not in c, sorted(c))
+    c = labels(complete(good, "math.PI", 5))
+    check("completion after module alias.", {"PI", "TAU", "Sqrt"} <= c and "total" not in c, sorted(c)[:40])
+    c = labels(complete(good, "Shape.Box", 6))
+    check("completion after Enum.", c == {"Dot", "Box"}, sorted(c))
+    c = labels(complete(good, "total + area", 7))
+    check("completion in scope", {"total", "p", "b", "area", "Point", "LIMIT", "math", "print", "i32", "while"} <= c, sorted(c)[:60])
+    c = labels(complete(good, "otal + area", 0))
+    check("completion filters by the typed prefix", "total" in c and "p" not in c, sorted(c))
+    c = labels(complete(good, "import std.math", 11))
+    check("completion after import std.", {"math", "text", "collections"} <= c, sorted(c))
+
+    r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": gu}})
+    syms = (r or {}).get("result") or []
+    names = {x["name"]: x for x in syms}
+    check("symbols: top level", {"Point", "Shape", "area", "main", "LIMIT"} <= set(names), syms)
+    if "Point" in names:
+        kids = {k["name"] for k in names["Point"].get("children", [])}
+        check("symbols: struct children", kids == {"x", "y", "Sum"} and names["Point"]["kind"] == 23, names["Point"])
+    if "area" in names:
+        check("symbols: function", names["area"]["kind"] == 12 and names["area"]["selectionRange"]["start"] == pos(good, "area("), names["area"])
+
+    # A change that breaks the file: its diagnostic, then hover still works from the last clean version.
+    broken = good.replace("print(total + area(b))", "print(total + aera(b))")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": gu, "version": 2}, "contentChanges": [{"text": broken}]})
+    d = s.diagnostics(gu)
+    check("didChange: diagnostic", d and len(d) == 1 and d[0]["message"] == "unknown name `aera`"
+          and d[0]["range"]["start"] == pos(broken, "aera"), d)
+    h = hover("total", 1)
+    check("hover while the file has a mistake", "i32 total" in h, h)
+    s.notify("textDocument/didChange", {"textDocument": {"uri": gu, "version": 3}, "contentChanges": [{"text": good}]})
+    d = s.diagnostics(gu)
+    check("didChange: fixed again", d == [], d)
+
+    # A mistake in an imported file: shown in that file and at the import.
+    lib_dir = os.path.join(HERE, "imports")
+    main_text = text_of("imports/main.okay")
+    mu = "file://" + os.path.join(lib_dir, "main.okay")
+    lu = "file://" + os.path.join(lib_dir, "helper.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": mu, "languageId": "okayscript", "version": 1, "text": main_text}})
+    first = s.diagnostics(mu)
+    lib = s.diagnostics(lu)
+    check("imported file mistake: at the import", first and len(first) == 1 and first[0]["code"] == "OS2002"
+          and first[0]["range"]["start"] == pos(main_text, "import"), first)
+    check("imported file mistake: in that file", lib and len(lib) == 1 and lib[0]["code"] == "OS2002", lib)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": mu}})
+    cleared = [s.diagnostics(mu), s.diagnostics(lu)]
+    check("didClose clears diagnostics", cleared == [[], []], cleared)
+
+    # A script file (no `module` line): the script language's checks and completion.
+    script = text_of("script.okay")
+    su = uri_of("script.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": su, "languageId": "okayscript", "version": 1, "text": script}})
+    d = s.diagnostics(su)
+    check("script file: no diagnostics", d == [], d)
+    c = labels(complete(script, "twice(count)", 2, su))
+    check("script file: completion", "twice" in c, sorted(c))
+    s.notify("textDocument/didChange", {"textDocument": {"uri": su, "version": 2},
+                                         "contentChanges": [{"text": "function f( {\n"}]})
+    d = s.diagnostics(su)
+    check("script file: syntax error", d and d[0]["severity"] == 1, d)
+
+    r = s.request("textDocument/formatting", {"textDocument": {"uri": gu}})
+    check("unknown method", r and r.get("error", {}).get("code") == -32601, r)
+
+    r = s.request("shutdown", None)
+    check("shutdown", r is not None and "result" in r and r["result"] is None, r)
+    s.notify("exit", None)
+    try:
+        code = s.p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        s.p.kill()
+        code = None
+    check("exit code 0 after shutdown", code == 0, code)
+
+    total = PASSES + len(FAILS)
+    if FAILS:
+        print("FAIL: lsp %d of %d checks failed" % (len(FAILS), total))
+        return 1
+    print("PASS: lsp %d checks" % total)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

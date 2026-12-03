@@ -13,7 +13,7 @@
 //     (okayscript::StepBudget: every loop turn and call). No threads (CLAUDE.md rule 21a).
 //   - One undo step: script.run is Undoable, and the automation commands the script calls are part of the same step.
 //   - automation_call(name, params) runs an automation command from the script, the same table an agent calls: the
-//     shared script table's Automation.Call(name, json) (automation_call_json in OkayScript), wrapped per language so
+//     shared script table's Okay.Automation.call(name, json) (automation_call_json in OkayScript), wrapped per language so
 //     tables and objects go in and come out. It works only while script.run runs one (a game script gets an error).
 //
 // Our own code, written on those interfaces and on each language's manual (Lua 5.4, ECMAScript) for the few lines of
@@ -56,7 +56,7 @@ const char* kOkayScriptAfter =
 const char* kJavaScriptAfter =
     "\n}\n"
     "function automation_call(name, params) {\n"
-    "    return JSON.parse(Automation.Call(name, JSON.stringify(params === undefined ? {} : params)));\n"
+    "    return JSON.parse(Okay.Automation.call(name, JSON.stringify(params === undefined ? {} : params)));\n"
     "}\n";
 
 // Lua has no JSON in its standard library: a small encoder and decoder, enough for command parameters and answers.
@@ -135,7 +135,7 @@ const char* kLuaAfter =
     "    end\n"
     "    return val()\n"
     "end\n"
-    "function automation_call(name, params) return __aj.dec(Automation.Call(name, __aj.enc(params))) end\n";
+    "function automation_call(name, params) return __aj.dec(Okay.Automation.call(name, __aj.enc(params))) end\n";
 
 constexpr const char* kMain = "__automation_main";
 
@@ -293,7 +293,16 @@ void AddScriptRunApi(std::vector<ScriptApiEntry>& out) {
         if (params.IsArray() && params.array.empty()) params = Value::Obj();   // an empty Lua table
         return vs::VsValue(json::Write(Commands().Run(*host, name, params).ToJson()));
     };
+    // The same call in the OkayEngine API's form, Okay.Automation.call (Lua and JavaScript reach it only this way).
+    ScriptApiEntry api = e;
+    api.area = "Automation";
+    api.apiName = "call";
+    api.name = "Okay.Automation.call";
+    api.typedType = "Okay.Automation";
+    api.typedName = "Call";
+    api.engineCall = "automation::Registry::Run";
     out.push_back(std::move(e));
+    out.push_back(std::move(api));
 }
 
 } // namespace detail

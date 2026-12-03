@@ -1,0 +1,143 @@
+okayscene 3
+name "Scripting example (csharp)"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "69b70d6d973d0d053b933b840f1d07a7"
+  active 1
+  parent -1
+  transform 0 0 0 0.40821794 -0.23456973 0.10938166 0.8754261 1 1 1
+  light 1 1 1 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "0c90e7786a3339e13f15a02ac3e437af"
+  active 1
+  tag "MainCamera"
+  parent -1
+  transform 0 4 12 -0.1305262 0 0 0.9914449 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "f2714ad436a252bb62112e5a4cbe189d"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 30 1 30
+  mesh "Cube" 0.45 0.5 0.45 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+end
+gameobject 3 "Player"
+  guid "51d98e69dc35397e5f03089849de79cf"
+  active 1
+  parent -1
+  transform 0 2 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.3 0.6 0.9 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  animsm "" 0
+  animsmpos 0
+  animsmx 0
+  rigidbody3d 0 1 1 0 0 0 0 0 0 0.5 0.05 1 1 0 0.03 0
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+  script "csharp" "using Okay;
+
+// Player (C#, the OkayEngine script API). Every part of the engine a game script usually touches, once:
+// it falls onto the ground and counts the hits, moves with the Right arrow key, spins, plays its sound, drives its
+// animation's \"speed\", writes the score on screen, has the camera follow it, uses a timer, sends \"ping\" to Target,
+// crafts a torch, saves and loads, adds a crate from a prefab and loads a part of the level over a few frames.
+public class Player : Script
+{
+    // setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"How fast the Right arrow key moves the player\"
+    public float speed = 3f;
+    public int hits = 0;
+    public int score = 0;
+    public int ticks = 0;
+    public bool timer_fired = false;
+    public bool part_loaded = false;
+    public bool saved = false;
+    public bool loaded = false;
+
+    void OnStart()
+    {
+        Okay.Log(\"Player (C#) starts\");
+        Okay.Camera.Follow(Okay.Objects.Self());
+        Okay.Audio.Play(\"beep.wav\");
+        Okay.Inventory.Add(\"wood\", 2);
+        Okay.Inventory.Add(\"cloth\", 1);
+        Okay.Inventory.Craft(\"torch\");
+        Okay.Timer.After(0.5f, \"OnTimer\");
+        saved = Okay.Save.Save(\"example_csharp\", \"C# example\");
+        loaded = Okay.Save.Label(\"example_csharp\") == \"C# example\";   // read back (Okay.Save.Load would put the whole game back)
+        Okay.Objects.FromPrefab(\"crate.okayprefab\", new Vector3(3, 4, 0));
+        Okay.Scenes.Add(\"part.okayscene\", new Vector3(0, 0, 8), \"OnPartLoaded\");
+    }
+
+    void OnUpdate(float dt)
+    {
+        ticks = ticks + 1;
+        Okay.Transform.TurnBy(new Vector3(0, 45 * dt, 0));
+        if (Okay.Input.KeyHeld(\"right\"))
+            Okay.Transform.MoveBy(new Vector3(speed * dt, 0, 0));
+        Okay.Animation.SetNumber(\"speed\", speed);
+        Okay.UI.SetText(\"Score: \" + score, \"Score\");
+        if (ticks % 10 == 0)
+            Okay.Events.Send(\"ping\", ticks, \"Target\");
+    }
+
+    void OnHitBegin(GameObject other)
+    {
+        hits = hits + 1;
+        score = score + 10;
+        Okay.Audio.Play(\"beep.wav\");
+    }
+
+    public void OnTimer()
+    {
+        timer_fired = true;
+        score = score + 1;
+    }
+
+    public void OnPartLoaded()
+    {
+        part_loaded = true;
+    }
+}
+" "Player.cs" 0
+  crafting 1 "torch" 1 2 "wood" 1 "cloth" 1 "" 0 "" "" 0
+  inventory 20 0 0 0 0 0 0.5 0 0
+  audio "beep.wav" 1 0 0 0 1 25 1 0 0 0 22000 0
+  comporder "MeshRenderer" "Rigidbody3D" "BoxCollider3D" "AudioSource" "AnimStateMachine" "Inventory" "Crafting" "ScriptComponent"
+end
+gameobject 4 "Target"
+  guid "ade1ce9585dd80ebdbf19b254fd820ad"
+  active 1
+  parent -1
+  transform 5 0.5 -2 0 0 0 1 1 1 1
+  mesh "Cube" 0.9 0.4 0.3 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "csharp" "using Okay;
+
+// Target (C#): counts the \"ping\" messages the Player sends and turns a little at each one.
+public class Target : Script
+{
+    public int pings = 0;
+    public int last = 0;
+
+    public void Ping(int n)
+    {
+        pings = pings + 1;
+        last = n;
+        Okay.Transform.TurnBy(new Vector3(0, 15, 0));
+    }
+}
+" "Target.cs" 0
+end
+gameobject 5 "Score"
+  guid "b33e05d320df285d6a1265cfeaafadd6"
+  active 1
+  parent -1
+  transform -4 4 0 0 0 0 1 1 1 1
+  text "Score: 0" 1 1 1 1 0.1 0 12 12 0 0 0 0 0 0.78431374 1 1 0 0 0 0 0 0.9019608 0 220 48 1 0 0 0 0 0.54901963 0 0 0 0 0 0 0.47058824 0.627451 1 1 -1 0 0 "" 0 0.02 4
+end

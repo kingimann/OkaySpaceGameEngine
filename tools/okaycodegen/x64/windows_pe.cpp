@@ -1,0 +1,307 @@
+// A whole module as a Windows x64 console program. The module's functions become a COFF object with the
+// Microsoft x64 calling convention (x64/windows_coff.cpp); the start function and the two small runtime
+// functions are written here in IR; okay-link's linker (obj/pe.hpp) writes the PE file and imports
+// GetStdHandle, WriteFile and ExitProcess from kernel32.dll. The function signatures are from Microsoft's
+// documentation of those three functions (Win32 API reference, Console and File APIs, Processes and Threads).
+// With PeOptions::systemVInside the functions are System V code and each import gets an adapter (windows_pe.hpp); the
+// adapters' register moves follow the two conventions' documents (System V AMD64 ABI 3.2.3, Microsoft Learn "x64
+// calling convention"), the encodings the Intel SDM vol. 2.
+#include "x64/windows_pe.hpp"
+
+#include "ir/build.hpp"
+#include "obj/coff.hpp"
+#include "obj/elf.hpp"  // resolveLocal: the jumps between labels of one Image
+#include "obj/pe.hpp"
+#include "x64/encode.hpp"
+#include "x64/select.hpp"
+#include "x64/windows_coff.hpp"
+
+namespace okaycodegen {
+namespace x64 {
+namespace {
+
+using namespace build;
+
+bool defines(const Module& m, const std::string& name) {
+    for (const Function& f : m.funcs)
+        if (f.name == name) return true;
+    return false;
+}
+
+// entry() { ExitProcess(main()); }  The image starts here with the stack at 8 mod 16, as after a call.
+Function startFunction() {
+    return func("entry", 0, {block("start", {call("main", 0, {}), call("ExitProcess", -1, {v(0)}), ret(n(0))})});
+}
+
+// __okay_write(pointer, length): WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), pointer, length, &written, 0).
+// STD_OUTPUT_HANDLE is -11. The fifth argument of WriteFile travels on the stack (above the shadow space).
+Function writeFunction() {
+    return func("__okay_write", 2,
+                {block("entry", {call("GetStdHandle", 2, {n(-11)}), op(Inst::Op::Local, 3, n(8)),
+                                 call("WriteFile", 4, {v(2), v(0), v(1), v(3), n(0)}), ret(n(0))})});
+}
+
+// __okay_print_i64(value): the decimal digits and a newline, written backwards into a 32-byte buffer on the
+// stack (long enough for -9223372036854775807 and the newline), then one __okay_write.
+Function printFunction() {
+    // v0 value, v1 buffer, v2 write position, v3 negative, v4 magnitude, v5 digit, v6 more digits, v7 length
+    return func(
+        "__okay_print_i64", 1,
+        {block("entry", {op(Inst::Op::Local, 1, n(32)), op(Inst::Op::Add, 2, v(1), n(31)), store(v(2), n(10), 1),
+                         op(Inst::Op::Clt, 3, v(0), n(0)), op(Inst::Op::Mov, 4, v(0)), br(v(3), "negate", "digits")}),
+         block("negate", {op(Inst::Op::Neg, 4, v(0)), jmp("digits")}),
+         block("digits", {op(Inst::Op::Mod, 5, v(4), n(10)), op(Inst::Op::Div, 4, v(4), n(10)),
+                          op(Inst::Op::Add, 5, v(5), n(48)), op(Inst::Op::Sub, 2, v(2), n(1)), store(v(2), v(5), 1),
+                          op(Inst::Op::Cne, 6, v(4), n(0)), br(v(6), "digits", "sign")}),
+         block("sign", {br(v(3), "minus", "done")}),
+         block("minus", {op(Inst::Op::Sub, 2, v(2), n(1)), store(v(2), n(45), 1), jmp("done")}),
+         block("done", {op(Inst::Op::Add, 7, v(1), n(32)), op(Inst::Op::Sub, 7, v(7), v(2)),
+                        call("__okay_write", -1, {v(2), v(7)}), ret(n(0))})});
+}
+
+}  // namespace
+
+Module windowsRuntime() {
+    Module m;
+    m.funcs.push_back(writeFunction());
+    m.funcs.push_back(printFunction());
+    return m;
+}
+
+std::vector<unsigned char> peExecutable(const Module& m, std::string& error) {
+    if (!defines(m, "main")) {
+        error = "missing main";
+        return {};
+    }
+    Module full = m;
+    if (!defines(full, "entry")) full.funcs.push_back(startFunction());
+    for (const Function& f : windowsRuntime().funcs)
+        if (!defines(full, f.name)) full.funcs.push_back(f);
+    std::vector<unsigned char> object = coffObject(full, error);
+    if (object.empty()) return {};
+    const std::vector<PeImport> imports = {
+        {"kernel32.dll", "GetStdHandle"},
+        {"kernel32.dll", "WriteFile"},
+        {"kernel32.dll", "ExitProcess"},
+    };
+    return linkPe({object}, imports, "entry", error);
+}
+
+const char* const kWin64AdapterPrefix = "__okay_win_";
+const char* const kStandInPrefix = "__okay_standin_";
+const char* const kStandInStart = "__okay_standin_start";
+
+namespace {
+
+// A label of the code that is not a function: the COFF object still needs a symbol for it.
+void codeSymbol(Image& im, const std::string& name, std::size_t at, std::size_t end, bool func) {
+    Image::Pub p;
+    p.name = name;
+    p.off = at;
+    p.sec = 1;
+    p.size = static_cast<int>(end - at);
+    p.func = func;
+    p.global = false;
+    im.pubs.push_back(p);
+}
+
+// __okay_win_<name>: System V arguments in, a Microsoft x64 call of <name> (see windows_pe.hpp). On entry rsp is 8 mod
+// 16; 56 bytes (32 of shadow space, two stack argument slots, 8 of padding) make it 16-aligned at the call. An import
+// with more than 6 arguments (`args`) gets one more slot for each, rounded so rsp stays 16-aligned, and its 7th and later
+// arguments are copied from the caller's stack (System V: just above the return address) to the slots above the 6th.
+void adapter(Image& im, const std::string& name, int args) {
+    std::size_t at = im.bytes.size();
+    im.labels[kWin64AdapterPrefix + name] = at;
+    const int extra = args > 6 ? args - 6 : 0;
+    int frame = 32 + 16 + 8 * extra;
+    if (frame % 16 == 0) frame += 8;  // rsp is 8 mod 16 on entry
+    aluImm(im, Rsp, frame, 5);  // sub rsp, frame
+    note(im, [] { return std::string("mov [rsp+32], r8; mov [rsp+40], r9"); });
+    for (unsigned char b : {0x4C, 0x89, 0x44, 0x24, 0x20, 0x4C, 0x89, 0x4C, 0x24, 0x28}) u8(im, b);
+    for (int k = 0; k < extra; ++k) {
+        // mov rax, [rsp + frame + 8 + 8k]; mov [rsp + 48 + 8k], rax (rax is free: it carries no argument)
+        const std::uint32_t from = static_cast<std::uint32_t>(frame + 8 + 8 * k), to = static_cast<std::uint32_t>(48 + 8 * k);
+        note(im, [=] { return "mov rax, [rsp+" + std::to_string(from) + "]; mov [rsp+" + std::to_string(to) + "], rax"; });
+        for (unsigned char b : {0x48, 0x8B, 0x84, 0x24}) u8(im, b);
+        for (int i = 0; i < 4; ++i) u8(im, static_cast<unsigned char>(from >> (8 * i)));
+        for (unsigned char b : {0x48, 0x89, 0x84, 0x24}) u8(im, b);
+        for (int i = 0; i < 4; ++i) u8(im, static_cast<unsigned char>(to >> (8 * i)));
+    }
+    movReg(im, R9, Rcx);  // the fourth argument first: rcx is overwritten last
+    movReg(im, R8, Rdx);
+    movReg(im, Rdx, Rsi);
+    movReg(im, Rcx, Rdi);
+    callRel(im, name);
+    aluImm(im, Rsp, frame, 0);  // add rsp, frame
+    note(im, [] { return std::string("ret"); });
+    u8(im, 0xC3);
+    codeSymbol(im, kWin64AdapterPrefix + name, at, im.bytes.size(), true);
+}
+
+// Stand-ins for the kernel32 functions, for standInElf: each takes the Microsoft x64 arguments, checks what the
+// convention promises the callee (rsp is 8 mod 16 on entry, 32 bytes of shadow space above the return address, which it
+// fills with its register arguments as it may; WriteFile's fifth argument, lpOverlapped, is 0 on the stack) and does
+// the job with a Linux system call. A broken promise ends the program with ud2 (SIGILL). Handles are file descriptors:
+// GetStdHandle(-10, -11, -12) gives 0, 1, 2. Encodings from the Intel SDM vol. 2; Linux x86-64 system call numbers
+// read 0, write 1, mmap 9, munmap 11, getpid 39, exit_group 231.
+// With `own` (the module defines __okay_standin_<name>), the body calls it instead (windows_pe.hpp): push rsi; push rdi;
+// lea rdi, [rsp+24] (the first argument's shadow slot); sub rsp, 8 (16-aligned for the System V call); call; add rsp, 8;
+// pop rdi; pop rsi; ret.
+bool standIn(Image& im, const std::string& name, bool own) {
+    static const std::vector<unsigned char> kCheck = {
+        0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
+        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};                               // r8, r9 to the shadow
+    // ReadFile and WriteFile: lpOverlapped == 0 or ud2; the system call (eax set before) on fd rcx, buffer rdx, count
+    // r8 with rsi and rdi kept; the count done to [r9]; TRUE, or FALSE when the call failed.
+    auto readWrite = [](unsigned char nr) {
+        return std::vector<unsigned char>{0x48, 0x83, 0x7C, 0x24, 0x28, 0x00, 0x74, 0x02, 0x0F, 0x0B, 0x56, 0x57,
+                                          0xB8, nr,   0x00, 0x00, 0x00, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6, 0x4C,
+                                          0x89, 0xC2, 0x0F, 0x05, 0x5F, 0x5E, 0x41, 0x89, 0x01, 0x48, 0x85, 0xC0,
+                                          0x78, 0x06, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x31, 0xC0, 0xC3};
+    };
+    std::vector<unsigned char> body;
+    if (own) {
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [&] { return "stand-in for " + name + ", calling " + kStandInPrefix + name; });
+        for (unsigned char c : kCheck) u8(im, c);
+        for (unsigned char c : {0x56, 0x57, 0x48, 0x8D, 0x7C, 0x24, 0x18, 0x48, 0x83, 0xEC, 0x08}) u8(im, c);
+        callRel(im, kStandInPrefix + name);
+        for (unsigned char c : {0x48, 0x83, 0xC4, 0x08, 0x5F, 0x5E, 0xC3}) u8(im, c);
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        return true;
+    }
+    if (name == "GetStdHandle") body = {0x48, 0xC7, 0xC0, 0xF6, 0xFF, 0xFF, 0xFF, 0x48, 0x29, 0xC8, 0xC3};
+    else if (name == "WriteFile") body = readWrite(1);
+    else if (name == "ReadFile") body = readWrite(0);
+    else if (name == "GetLastError") body = {0x31, 0xC0, 0xC3};
+    else if (name == "GetCurrentProcessId") body = {0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xC3};
+    else if (name == "ExitProcess") body = {0x89, 0xCF, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05};
+    // VirtualAlloc(NULL, size, ...): mmap(0, size + 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) (9);
+    // the length is kept in the first page and the page after it is returned, so VirtualFree(p, 0, MEM_RELEASE) can
+    // give munmap (11) the length; NULL when mmap fails. rsi and rdi are kept (callee-saved in the Microsoft x64 call).
+    else if (name == "VirtualAlloc")
+        body = {0x56, 0x57, 0x48, 0x8D, 0xB2, 0x00, 0x10, 0x00, 0x00, 0x31, 0xFF, 0xBA, 0x03, 0x00, 0x00, 0x00,
+                0x41, 0xBA, 0x22, 0x00, 0x00, 0x00, 0x49, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x31, 0xC9,
+                0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x48, 0x85, 0xC0, 0x78, 0x0C, 0x48, 0x89, 0x30, 0x48,
+                0x05, 0x00, 0x10, 0x00, 0x00, 0x5F, 0x5E, 0xC3, 0x31, 0xC0, 0x5F, 0x5E, 0xC3};
+    else if (name == "VirtualFree")
+        body = {0x56, 0x57, 0x48, 0x8D, 0xB9, 0x00, 0xF0, 0xFF, 0xFF, 0x48, 0x8B, 0x37, 0xB8, 0x0B, 0x00, 0x00,
+                0x00, 0x0F, 0x05, 0x5F, 0x5E, 0x48, 0x85, 0xC0, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x79, 0x02, 0x31,
+                0xC0, 0xC3};
+    else return false;
+    std::size_t at = im.bytes.size();
+    im.labels[name] = at;
+    note(im, [&] { return "stand-in for " + name; });
+    for (unsigned char c : kCheck) u8(im, c);
+    for (unsigned char c : body) u8(im, c);
+    codeSymbol(im, name, at, im.bytes.size(), false);
+    return true;
+}
+
+// The code and data of a systemVInside program in `im`: the functions, the adapters, (for standInElf) the stand-ins and
+// the pre-start, then _start, the trace table and the data. `entry` is where execution starts.
+bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Image& im, std::size_t& entry,
+                  std::string& error) {
+    bool exitImported = false;
+    for (const std::string& n : options.imports) exitImported = exitImported || n == "ExitProcess";
+    if (!exitImported) {
+        error = "a System V program for Windows needs ExitProcess among its imports";
+        return false;
+    }
+    for (const Function& f : m.funcs) selectFunction(im, f, Target::SysVOnWindows);
+    if (im.bad) {
+        error = im.why;
+        return false;
+    }
+    for (const std::string& n : options.imports) {
+        auto a = options.importArgs.find(n);
+        adapter(im, n, a == options.importArgs.end() ? 0 : a->second);
+    }
+    if (standIns) {
+        for (const std::string& n : options.imports)
+            if (!standIn(im, n, defines(m, kStandInPrefix + n))) {
+                error = "no Linux stand-in for " + n;
+                return false;
+            }
+    }
+    // Linux starts a program with rsp 16-aligned, Windows with rsp 8 mod 16 (as after a call): the pre-start of the
+    // stand-in program makes the second out of the first.
+    std::size_t preStart = im.bytes.size();
+    if (standIns) {
+        if (defines(m, kStandInStart)) {
+            movReg(im, Rdi, Rsp);  // the stack Linux started the program with: argc, argv, 0, the environment, 0
+            callRel(im, kStandInStart);
+        }
+        aluImm(im, Rsp, 8, 5);
+        jmpRel(im, "_start");
+    }
+    std::size_t start = 0;
+    std::vector<std::string> inits, finis;
+    if (!beginStart(im, error, start, inits, finis)) return false;
+    entry = standIns ? preStart : start;
+    note(im, [] { return std::string("xor ebp, ebp"); });
+    u8(im, 0x31);
+    u8(im, 0xED);
+    aluImm(im, Rsp, 8, 5);
+    for (const std::string& n : inits) callRel(im, n);
+    callRel(im, "main");
+    movReg(im, Rbx, Rax);  // main's result, kept across the fini calls (rbx is callee-saved)
+    for (const std::string& n : finis) callRel(im, n);
+    movReg(im, Rdi, Rbx);
+    callRel(im, std::string(kWin64AdapterPrefix) + "ExitProcess");
+    note(im, [] { return std::string("int3"); });
+    u8(im, 0xCC);  // ExitProcess does not come back
+    std::size_t codeEnd = im.bytes.size();
+    Image::Pub p;  // a symbol, not a function: the trace stops at main
+    p.name = "_start";
+    p.off = start;
+    p.sec = 1;
+    p.size = static_cast<int>(codeEnd - start);
+    im.pubs.push_back(p);
+    while (im.bytes.size() % 16) u8(im, 0xCC);
+    im.textEnd = im.bytes.size();
+    Module data = withTraceTable(im, m, start, codeEnd);
+    layoutData(im, data);
+    return true;
+}
+
+}  // namespace
+
+std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options) {
+    if (!defines(m, "main")) {
+        error = "missing main";
+        return {};
+    }
+    if (!options.systemVInside) return peExecutable(m, error);
+    Image im;
+    std::size_t entry = 0;
+    if (!systemVImage(m, options, false, im, entry, error)) return {};
+    if (!resolveLocal(im)) {
+        error = im.why;
+        return {};
+    }
+    std::vector<unsigned char> object = writeCoffObject(im);
+    std::vector<PeImport> imports;
+    for (const std::string& n : options.imports) imports.push_back({"kernel32.dll", n});
+    return linkPe({object}, imports, "_start", error, options.stackReserve);
+}
+
+std::vector<unsigned char> standInElf(const Module& m, std::string& error, const PeOptions& options) {
+    if (!defines(m, "main")) {
+        error = "missing main";
+        return {};
+    }
+    Image im;
+    std::size_t entry = 0;
+    if (!systemVImage(m, options, true, im, entry, error)) return {};
+    if (!resolveAll(im)) {
+        error = im.why;
+        return {};
+    }
+    return writeElfExecutable(im.bytes, entry);
+}
+
+}  // namespace x64
+}  // namespace okaycodegen

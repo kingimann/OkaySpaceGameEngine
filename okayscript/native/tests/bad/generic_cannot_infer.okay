@@ -1,0 +1,7 @@
+module m
+
+T Zero<T>() { return T() }
+
+void main() {
+    print(Zero())
+}

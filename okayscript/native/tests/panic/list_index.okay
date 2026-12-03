@@ -1,0 +1,12 @@
+module list_index
+
+// List.At and List.Get check the index (section 22): index 3 of a List of 3 is a panic, with both numbers.
+
+void main() {
+    List<i32> l = List<i32>()
+    l.Push(1)
+    l.Push(2)
+    l.Push(3)
+    print(l.Get(2))
+    print(l.Get(3))
+}

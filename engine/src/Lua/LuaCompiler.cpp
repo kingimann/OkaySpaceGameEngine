@@ -350,6 +350,7 @@ struct LocalVar {
     bool captured = false;
     int boxPc = -1;              ///< placeholder NOP that becomes MKBOX when captured
     std::vector<int> accessPcs;
+    int dbg = -1;                ///< index into Proto::locals (debug information), -1 for none
 };
 
 struct Label { std::string name; int pc; int nactive; int sp; int line; int block; };
@@ -585,6 +586,8 @@ void Compiler::ActivateLocal(int var) {
     v.slot = slot;
     fs_->actives.push_back(var);
     v.boxPc = Emit(NOP, v.slot);
+    v.dbg = (int)fs_->p->locals.size();
+    fs_->p->locals.push_back(Proto::LocalInfo{v.name, v.slot, v.boxPc});
 }
 
 void Compiler::Capture(FunctionScope* fs, int var) {
@@ -826,6 +829,8 @@ void Compiler::CloseBlock() {
     for (std::size_t i = (std::size_t)bl.nactive; i < fs_->actives.size(); ++i)
         if (Var(fs_->actives[i]).attrib == 2) { hadTbc = true; --fs_->tbcActive; }
     if (hadTbc) Emit(CLOSE, bl.sp);
+    for (std::size_t i = (std::size_t)bl.nactive; i < fs_->actives.size(); ++i)   // their debug scope ends here
+        if (const int d = Var(fs_->actives[i]).dbg; d >= 0) fs_->p->locals[(std::size_t)d].endPc = Pc();
     fs_->actives.resize((std::size_t)bl.nactive);
     PopTo(bl.sp);
     fs_->labels.resize(bl.firstLabel);

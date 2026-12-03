@@ -1,0 +1,1 @@
+bad/match_unreachable.okay:10:9: error OS2051: this arm is never reached: an arm above already takes every value

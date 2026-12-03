@@ -6,7 +6,7 @@ local Rules = {
     hardMode = false,
 }
 
-function Rules:Start()
+function Rules:on_start()
     print(string.format("%s: %d lives, start at %s, hard mode %s",
         self.title, self.lives, tostring(self.startPosition), tostring(self.hardMode)))
 end

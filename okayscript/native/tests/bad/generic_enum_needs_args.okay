@@ -1,0 +1,7 @@
+module m
+
+enum Maybe<T> { Some(T v), Nothing }
+
+void main() {
+    var m = Maybe.Nothing
+}

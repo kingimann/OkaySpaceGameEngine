@@ -1,0 +1,8 @@
+module m
+
+struct P { i32 x }
+
+void main() {
+    var p = P { x = 1 }
+    p.Grow()
+}

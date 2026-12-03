@@ -1,0 +1,7 @@
+module default_not_last
+i32 Add(i32 a = 1, i32 b) {
+    return a + b
+}
+void main() {
+    print(Add(1, 2))
+}

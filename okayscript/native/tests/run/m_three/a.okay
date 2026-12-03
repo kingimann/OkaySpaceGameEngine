@@ -1,0 +1,14 @@
+module a
+import b
+
+i32 secret() {
+    return 7
+}
+
+public i32 calc(i32 v) {
+    return b.twice(v) + b.base()
+}
+
+public i32 reveal() {
+    return secret() * 3
+}

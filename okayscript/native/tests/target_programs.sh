@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Write a selection of the exit test's programs for windows-x64 and linux-arm64 (design note 20), with what each must
+# print and end with, so a real Windows x64 machine and a real ARM64 Linux machine can run them
+# (.github/workflows/okaycodegen-run.yml). Here they only run as the stand-in and simulator builds of run_tests.sh.
+#   target_programs.sh <okayscript> <out dir>
+# Writes <out dir>/<target>/NAME(.exe), NAME.out (standard output), NAME.err (standard error) and expect.txt, one
+# "NAME exit-code" line per program. The programs: hello, float printing, an exit code from main and from a system
+# call, a raw write, imports (a program of two files), long output, deep recursion, and panics with their stack traces
+# (also across files) and exit code 70, and std.os/std.fs (design note 28: the Windows command-line rules, clocks and
+# the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
+# starting itself with arguments that need quoting). Their expected files are the exit test's own (run/, panic/).
+set -euo pipefail
+OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+mkdir -p "$2"
+OUT="$(cd "$2" && pwd)"
+cd "$(dirname "$0")"
+PROGRAMS=(run/hello run/float_print_shortest run/float_basic run/float_functions run/exit_code run/exit_via_syscall
+          run/syscall_direct run/m_basic/main run/large_output run/deep_recursion run/factorial
+          panic/index_high panic/add_overflow panic/frames_three_deep panic/frames_across_files/main
+          run/os_cmdline run/os_clock run/fs_files run/os_process)
+for t in windows-x64 linux-arm64; do
+  mkdir -p "$OUT/$t"
+  : > "$OUT/$t/expect.txt"
+  for base in "${PROGRAMS[@]}"; do
+    name="$(echo "$base" | tr / _)"
+    exe="$OUT/$t/$name"
+    [[ "$t" == windows-x64 ]] && exe="$exe.exe"
+    flags=()
+    [[ -f "$base.flags" ]] && read -r -a flags < "$base.flags"
+    "$OK" build "$base.okay" "${flags[@]}" --target "$t" -o "$exe"
+    code=0
+    [[ "$base" == panic/* ]] && code=70
+    [[ -f "$base.code" ]] && code="$(tr -d '[:space:]' < "$base.code")"
+    if [[ -f "$base.out" ]]; then cp "$base.out" "$OUT/$t/$name.out"; else : > "$OUT/$t/$name.out"; fi
+    if [[ -f "$base.err" ]]; then cp "$base.err" "$OUT/$t/$name.err"; else : > "$OUT/$t/$name.err"; fi
+    echo "$name $code" >> "$OUT/$t/expect.txt"
+  done
+done
+echo "wrote $(wc -l < "$OUT/windows-x64/expect.txt") programs per target to $OUT"

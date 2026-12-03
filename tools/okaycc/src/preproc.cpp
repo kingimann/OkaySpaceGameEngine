@@ -1,5 +1,6 @@
 #include "preproc.hpp"
 
+#include "target.hpp"
 #include "lexer.hpp"
 #include "token.hpp"
 
@@ -368,10 +369,14 @@ public:
         one.uval = 1;
         builtin.body.push_back(one);
         macros_["__okaycc__"] = std::move(builtin);
-        // The target: x86-64 Linux, LP64 (System V AMD64 ABI). __GNUC__ is not defined: okay-cc
-        // has none of GCC's extensions.
-        for (const char* name : {"__x86_64__", "__x86_64", "__linux__", "__linux", "__LP64__", "__ELF__"})
-            define(name, 1);
+        // The target: x86-64 Linux, or with --target arm64 AArch64 Linux (little-endian), both LP64.
+        // __GNUC__ is not defined: okay-cc has none of GCC's extensions.
+        for (const char* name : {"__linux__", "__linux", "__LP64__", "__ELF__"}) define(name, 1);
+        if (target() == Target::Arm64) {
+            for (const char* name : {"__aarch64__", "__AARCH64EL__"}) define(name, 1);
+        } else {
+            for (const char* name : {"__x86_64__", "__x86_64"}) define(name, 1);
+        }
         // The byte order, in the common spelling code tests with #if __BYTE_ORDER__ ==
         // __ORDER_LITTLE_ENDIAN__ (x86-64 is little-endian; the three orders are told apart by the
         // digits of 1234 as they lie in memory).

@@ -731,6 +731,15 @@ static bool ParseInto(Scene& scene, const std::string& text, bool clear,
     return false;
 }
 
+std::string SceneSerializer::GameFile(const std::string& path) {
+    std::error_code ec;
+    if (path.empty() || std::filesystem::exists(std::filesystem::u8path(path), ec) || g_lastSceneDir.empty()) return path;
+    const std::filesystem::path p = std::filesystem::u8path(path);
+    if (p.is_absolute()) return path;
+    const std::filesystem::path alt = std::filesystem::u8path(g_lastSceneDir) / p;
+    return std::filesystem::exists(alt, ec) ? alt.u8string() : path;
+}
+
 bool SceneSerializer::Deserialize(Scene& scene, const std::string& text, std::string* error,
                                   std::vector<std::string>* warnings) {
     if (g_loadingSceneDir.empty() && !g_lastSceneDir.empty()) {

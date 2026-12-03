@@ -1,0 +1,6 @@
+module bp4
+import lib
+
+void main() {
+    lib.counter = 5
+}

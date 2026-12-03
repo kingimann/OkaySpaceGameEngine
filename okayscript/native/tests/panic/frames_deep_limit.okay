@@ -1,0 +1,14 @@
+module pf3
+
+// 26 frames in all (25 calls of `down` and `main`): the trace shows the 20 innermost and counts the rest.
+u64 down(u64 n) {
+    u64 zero = n - n
+    if (n == 0) {
+        return 1 / zero
+    }
+    return down(n - 1) + 1
+}
+
+void main() {
+    print(down(24))
+}

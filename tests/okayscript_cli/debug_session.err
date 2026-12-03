@@ -1,0 +1,15 @@
+[debug] stopped (pause) at line 6
+(okdb) breakpoint at line 4
+(okdb) [debug] stopped (breakpoint) at line 4
+(okdb) * #0 add line 4
+  #1 (top level) line 8
+(okdb) a = 0
+b = 0
+sum = 0
+(okdb) 0
+(okdb) can't work that out: 'nope' isn't a variable here
+(okdb) frame 1
+(okdb) (none)
+(okdb) no breakpoint at line 4
+(okdb) [debug] stopped (step) at line 8
+(okdb) 

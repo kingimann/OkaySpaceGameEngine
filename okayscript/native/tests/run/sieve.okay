@@ -1,0 +1,15 @@
+module sieve
+
+const LIMIT = 50
+
+void main() {
+    bool[LIMIT] composite
+    i32 count = 0
+    for (i32 n = 2; n < LIMIT; n++) {
+        if (composite[n]) { continue }
+        print(n)
+        count++
+        for (i32 m = n * n; m < LIMIT; m += n) { composite[m] = true }
+    }
+    print(count)
+}

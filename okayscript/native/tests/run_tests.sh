@@ -1,11 +1,33 @@
 #!/usr/bin/env bash
-# The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stage 2).
-#   run_tests.sh <okayscript> <check_exe>
-# run/NAME.okay  is compiled with `okayscript build`, the program runs as a real process, and its standard output and
-#                exit code must equal run/NAME.out and run/NAME.code (default 0); its executable must pass check_exe
-#                (static ELF, no interpreter, no dynamic section, no C library, only our own code in the map).
-# bad/NAME.okay  must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
-#                (file:line:column: error CODE: message).
+# The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stages 2, 3a and 3b, and section 20).
+#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe>]
+# OKAYSCRIPT_TARGET picks the target every program is built for (default linux-x64):
+#   linux-arm64  each program is built with --target linux-arm64 and run in OkayCodegen's AArch64 simulator
+#                (arm64_run); check_exe checks an AArch64 ELF, check_dwarf its line table as on x86-64.
+#   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
+#                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
+#                which runs here and must give the same output, exit code and trace; and as the real .exe, which
+#                check_pe checks (PE32+ console program, only kernel32.dll imports). The .exe files cannot run here;
+#                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
+#                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
+# run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and
+#                  exit code must equal run/NAME.out and run/NAME.code (default 0); its standard error must be empty; its
+#                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
+#                  own code in the map). run/NAME.flags, if there, holds extra `okayscript build` options (the programs
+#                  that wrap on purpose use --release).
+# panic/NAME.okay  is built and run the same way, but must end with exit code 70; its standard error must equal
+#                  panic/NAME.err exactly ("panic: message", then one "  at function (file:line:col)" line per frame,
+#                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing
+#                  file means nothing printed).
+# bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
+#                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+# A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
+# its expected files are NAME/main.out, main.code, main.err and main.flags. The files beside main.okay are only read when
+# main.okay imports them.
+# Every executable is also read by check_dwarf: its .debug_line section and the trace table the panic routine walks must
+# agree. A program with a NAME.rows file must have the rows that file lists (a function and line:col per line) inside
+# that function's address range.
+# Every program runs with OKAY_TEST_DIR set to an empty folder of its own (std.fs tests make their files there).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt: the same results without
 # OkayCodegen's optimizer).
 # Expected outputs were worked out by hand (the comments in the programs say how where it is not obvious).
@@ -13,38 +35,92 @@ set -u
 cd "$(dirname "$0")"
 OK="${1:-../build/okayscript}"
 CHECK="${2:-../build/check_exe}"
-if [[ ! -x "$OK" ]]; then
-  echo "FAIL: no compiler at $OK"
-  exit 1
-fi
-if [[ ! -x "$CHECK" ]]; then
-  echo "FAIL: no executable checker at $CHECK"
-  exit 1
-fi
+DWARF="${3:-../build/check_dwarf}"
+ARM64RUN="${4:-../build/arm64_run}"
+CHECKPE="${5:-../build/check_pe}"
+TARGET="${OKAYSCRIPT_TARGET:-linux-x64}"
+TOOLS=("$OK" "$CHECK" "$DWARF")
+case "$TARGET" in
+  linux-x64) ;;
+  linux-arm64) TOOLS+=("$ARM64RUN") ;;
+  windows-x64) TOOLS+=("$CHECKPE") ;;
+  *) echo "FAIL: unknown OKAYSCRIPT_TARGET $TARGET"; exit 1 ;;
+esac
+for tool in "${TOOLS[@]}"; do
+  if [[ ! -x "$tool" ]]; then
+    echo "FAIL: no tool at $tool"
+    exit 1
+  fi
+done
 read -r -a EXTRA <<< "${OKAYSCRIPT_BUILD_FLAGS:-}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
+failed=()
+
+# The programs of one kind: NAME.okay files, and NAME/main.okay folders. Prints the path without ".okay".
+programs() {
+  local dir="$1" f
+  for f in "$dir"/*.okay "$dir"/*/main.okay; do
+    [[ -e "$f" ]] && echo "${f%.okay}"
+  done
+}
+
+# Build $base.okay and run it; leaves the exit code in $code, and a problem text in $problem.
+build_and_run() {
+  local base="$1"
+  local src="$base.okay" exe="$OUT/$(echo "$base" | tr / _)"
+  problem=""
+  code=-1
+  local flags=()
+  [[ -f "$base.flags" ]] && read -r -a flags < "$base.flags"
+  local tflags=(--target "$TARGET") machine=()
+  [[ "$TARGET" == windows-x64 ]] && tflags+=(--windows-stand-ins)
+  [[ "$TARGET" == linux-arm64 ]] && machine=(--machine arm64)
+  if ! "$OK" build "$src" "${EXTRA[@]}" "${flags[@]}" "${tflags[@]}" -o "$exe" --map "$exe.map" 2> "$exe.cerr"; then
+    problem="did not compile: $(head -n 1 "$exe.cerr")"
+    return 1
+  fi
+  # a fresh folder of its own for a program that makes files (std.fs, design note 28), named by OKAY_TEST_DIR
+  rm -rf "$exe.dir" && mkdir -p "$exe.dir"
+  if [[ "$TARGET" == linux-arm64 ]]; then
+    OKAY_TEST_DIR="$exe.dir" "$ARM64RUN" "$exe" > "$exe.got" 2> "$exe.goterr"
+  else
+    OKAY_TEST_DIR="$exe.dir" "$exe" > "$exe.got" 2> "$exe.goterr"
+  fi
+  code=$?
+  if ! check_out="$("$CHECK" "$exe" "$exe.map" "${machine[@]}" 2>&1)"; then problem="executable check: $check_out"; fi
+  if [[ "$TARGET" == windows-x64 ]]; then
+    local pe="$exe.exe"
+    [[ -n "${OKAYSCRIPT_EXE_DIR:-}" ]] && pe="$OKAYSCRIPT_EXE_DIR/$(echo "$base" | tr / _).exe"
+    if ! "$OK" build "$src" "${EXTRA[@]}" "${flags[@]}" --target windows-x64 -o "$pe" --map "$exe.pemap" 2> "$exe.pecerr"; then
+      problem="$problem; the .exe did not compile: $(head -n 1 "$exe.pecerr")"
+    elif ! pe_out="$("$CHECKPE" "$pe" "$exe.pemap" 2>&1)"; then
+      problem="$problem; PE check: $pe_out"
+    fi
+    return 0
+  fi
+  local rows=()
+  [[ -f "$base.rows" ]] && rows=("$base.rows")
+  if ! dwarf_out="$("$DWARF" "$exe" "${rows[@]}" 2>&1)"; then problem="$problem; line table check: $dwarf_out"; fi
+  return 0
+}
+
 pass=0
 fail=0
-failed=()
-for src in run/*.okay; do
-  name="$(basename "$src" .okay)"
-  exe="$OUT/$name"
-  if ! "$OK" build "$src" "${EXTRA[@]}" -o "$exe" --map "$OUT/$name.map" 2> "$OUT/$name.cerr"; then
-    echo "FAIL run/$name: did not compile: $(head -n 1 "$OUT/$name.cerr")"
+for base in $(programs run); do
+  name="${base#run/}"
+  if ! build_and_run "$base"; then
+    echo "FAIL run/$name: $problem"
     fail=$((fail + 1)); failed+=("run/$name"); continue
   fi
-  "$exe" > "$OUT/$name.got" 2> "$OUT/$name.goterr"
-  code=$?
+  exe="$OUT/$(echo "$base" | tr / _)"
   want_code=0
-  [[ -f "run/$name.code" ]] && want_code="$(tr -d '[:space:]' < "run/$name.code")"
-  problem=""
-  if [[ "$code" != "$want_code" ]]; then problem="exit code $code, expected $want_code"; fi
-  if ! cmp -s "$OUT/$name.got" "run/$name.out"; then
-    problem="$problem; stdout differs: $(diff "$OUT/$name.got" "run/$name.out" | head -n 6 | tr '\n' '|')"
+  [[ -f "$base.code" ]] && want_code="$(tr -d '[:space:]' < "$base.code")"
+  if [[ "$code" != "$want_code" ]]; then problem="$problem; exit code $code, expected $want_code"; fi
+  if ! cmp -s "$exe.got" "$base.out"; then
+    problem="$problem; stdout differs: $(diff "$exe.got" "$base.out" | head -n 6 | tr '\n' '|')"
   fi
-  if [[ -s "$OUT/$name.goterr" ]]; then problem="$problem; stderr not empty: $(head -n 1 "$OUT/$name.goterr")"; fi
-  if ! check_out="$("$CHECK" "$exe" "$OUT/$name.map" 2>&1)"; then problem="$problem; executable check: $check_out"; fi
+  if [[ -s "$exe.goterr" ]]; then problem="$problem; stderr not empty: $(head -n 1 "$exe.goterr")"; fi
   if [[ -n "$problem" ]]; then
     echo "FAIL run/$name: $problem"
     fail=$((fail + 1)); failed+=("run/$name")
@@ -54,30 +130,64 @@ for src in run/*.okay; do
 done
 run_pass=$pass
 run_fail=$fail
+
 pass=0
 fail=0
-for src in bad/*.okay; do
-  name="$(basename "$src" .okay)"
-  "$OK" build "$src" -o "$OUT/bad_$name" > /dev/null 2> "$OUT/$name.err"
+for base in $(programs panic); do
+  name="${base#panic/}"
+  if ! build_and_run "$base"; then
+    echo "FAIL panic/$name: $problem"
+    fail=$((fail + 1)); failed+=("panic/$name"); continue
+  fi
+  exe="$OUT/$(echo "$base" | tr / _)"
+  if [[ "$code" != 70 ]]; then problem="$problem; exit code $code, expected 70"; fi
+  if ! cmp -s "$exe.goterr" "$base.err"; then
+    problem="$problem; stderr differs: $(diff "$exe.goterr" "$base.err" | head -n 6 | tr '\n' '|')"
+  fi
+  if [[ -f "$base.out" ]]; then
+    cmp -s "$exe.got" "$base.out" || problem="$problem; stdout differs: $(diff "$exe.got" "$base.out" | head -n 6 | tr '\n' '|')"
+  elif [[ -s "$exe.got" ]]; then
+    problem="$problem; stdout not empty: $(head -n 1 "$exe.got")"
+  fi
+  if [[ -n "$problem" ]]; then
+    echo "FAIL panic/$name: $problem"
+    fail=$((fail + 1)); failed+=("panic/$name")
+  else
+    pass=$((pass + 1))
+  fi
+done
+panic_pass=$pass
+panic_fail=$fail
+
+pass=0
+fail=0
+for base in $(programs bad); do
+  name="${base#bad/}"
+  src="$base.okay"
+  exe="$OUT/bad_$(echo "$base" | tr / _)"
+  bflags=()
+  [[ -f "$base.flags" ]] && read -r -a bflags < "$base.flags"
+  "$OK" build "$src" --target "$TARGET" "${bflags[@]}" -o "$exe" > /dev/null 2> "$exe.err"
   code=$?
-  got="$(head -n 1 "$OUT/$name.err")"
-  want="$(head -n 1 "bad/$name.err")"
+  got="$(head -n 1 "$exe.err")"
+  want="$(head -n 1 "$base.err")"
   if [[ "$code" != 2 ]]; then
     echo "FAIL bad/$name: exit code $code, expected 2 ($got)"
     fail=$((fail + 1)); failed+=("bad/$name")
   elif [[ "$got" != "$want" ]]; then
     echo "FAIL bad/$name: got '$got', expected '$want'"
     fail=$((fail + 1)); failed+=("bad/$name")
-  elif [[ -e "$OUT/bad_$name" ]]; then
+  elif [[ -e "$exe" ]]; then
     echo "FAIL bad/$name: an executable was written"
     fail=$((fail + 1)); failed+=("bad/$name")
   else
     pass=$((pass + 1))
   fi
 done
-echo "native programs: $run_pass passed, $run_fail failed"
-echo "bad programs: $pass passed, $fail failed"
-if (( run_fail + fail > 0 )); then
+echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
+echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
+echo "bad programs ($TARGET): $pass passed, $fail failed"
+if (( run_fail + panic_fail + fail > 0 )); then
   exit 1
 fi
 exit 0

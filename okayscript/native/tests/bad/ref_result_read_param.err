@@ -1,0 +1,1 @@
+bad/ref_result_read_param.okay:11:12: error OS2061: `q` is only lent to read, but this function's `ref` result may be changed through (it has a `ref` parameter)

@@ -120,7 +120,7 @@ int main() {
         GameObject* s = t.CreateGameObject("S");
         s->AddComponent<ScriptComponent>("okayscript")->LoadSource(
             "var before = 0;\nvar after = 0;\nvar none = 0;\n"
-            "function start() { before = net_budget(4, \"shoot\"); after = net_budget(4, \"shoot\", -2); none = net_budget(4, \"nope\"); }\n");
+            "function on_start() { before = net_budget(4, \"shoot\"); after = net_budget(4, \"shoot\", -2); none = net_budget(4, \"nope\"); }\n");
         auto* g = t.CreateGameObject("G")->AddComponent<VisualScriptComponent>();
         std::string err;
         CHECK(g->LoadFromText("node 1 OnStart\nnode 2 ServerBudget shoot\nnode 3 Const 5\nnode 4 Const 1\nnode 5 SetVar left\n"

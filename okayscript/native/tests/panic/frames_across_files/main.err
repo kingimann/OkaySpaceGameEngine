@@ -1,0 +1,5 @@
+panic: index out of bounds (index 3, length 3)
+  at lib.pick (panic/frames_across_files/lib.okay:4:13)
+  at lib.twice (panic/frames_across_files/lib.okay:8:12)
+  at pf5.run (panic/frames_across_files/main.okay:6:16)
+  at main (panic/frames_across_files/main.okay:11:11)

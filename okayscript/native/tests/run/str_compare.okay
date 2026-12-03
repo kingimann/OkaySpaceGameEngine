@@ -1,0 +1,18 @@
+module str_compare
+
+void main() {
+    str a = "apple"
+    str b = "apple"
+    str c = "apply"
+    print(a == b)
+    print(a == c)
+    print(a != c)
+    print(a != b)
+    print("" == "")
+    print(a == "app")
+    print(a[0..3] == "app")
+    print("héllo" == "héllo")
+    print(a == c[0..4])
+    str e = "x"[0..0]
+    print(e == "")
+}

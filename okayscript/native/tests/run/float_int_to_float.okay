@@ -1,0 +1,24 @@
+module float_int_to_float
+
+void main() {
+    i32 n = -7
+    print(n as f64)
+    u8 b = 200
+    print(b as f32)
+    u64 big = 18446744073709551615
+    print(big as f64)
+    u64 two63 = 9223372036854775808
+    print(two63 as f64)
+    i64 odd = 9007199254740993
+    print(odd as f64)
+    u32 u = 4294967295
+    print(u as f32)
+    i32 m = 16777217
+    print(m as f32)
+    print(5 as f64)
+    print((n * 2) as f32)
+    u64 small = 12345
+    print(small as f64)
+    i64 minus = -9223372036854775807
+    print(minus as f64)
+}

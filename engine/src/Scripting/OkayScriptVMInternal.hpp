@@ -6,9 +6,11 @@
 #include "okay/Scene/UIStyleLib.hpp"
 #include "okay/Components/UIWidgetsMore.hpp"
 #include "okay/Scripting/OkayScriptVM.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
+#include "FirstPersonHandsScript.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Components/UIAnimation.hpp"
 #include "okay/Components/Ragdoll.hpp"
@@ -199,94 +201,7 @@ namespace script_vm {
 
 using Value = vs::VsValue;
 
-inline FirstPersonHands::HandSide* FpSide(FirstPersonHands* h, const std::string& p, std::string& rest) {
-    if (!h) return nullptr;
-    if (p.rfind("right", 0) == 0) { rest = p.substr(5); return &h->right; }
-    if (p.rfind("left", 0) == 0) { rest = p.substr(4); return &h->left; }
-    return nullptr;
-}
-inline Value FpHandsGet(FirstPersonHands* h, const std::string& p) {
-    if (!h) return Value{};
-    if (p == "showWhenEmpty") return Value{h->showWhenEmpty};
-    if (p == "showWhileRunning") return Value{h->showWhileRunning};
-    if (p == "bobAmount") return Value{h->bobAmount};
-    if (p == "swayAmount") return Value{h->swayAmount};
-    if (p == "punchAmount") return Value{h->punchAmount};
-    if (p == "handFov") return Value{h->handFov};
-    if (p == "itemScale") return Value{h->itemScale};
-    if (p == "holdMode") return Value{(float)h->holdMode};
-    if (p == "itemOffset") return Value{h->itemOffset};
-    if (p == "itemRotation") return Value{h->itemRotation};
-    if (p == "othersItemOffset") return Value{h->othersItemOffset};
-    if (p == "othersItemRotation") return Value{h->othersItemRotation};
-    if (p == "othersArmLift") return Value{h->othersArmLift};
-    if (p == "othersArmForward") return Value{h->othersArmForward};
-    std::string rest;
-    if (FirstPersonHands::HandSide* s = FpSide(h, p, rest)) {
-        if (rest == "Enabled") return Value{s->enabled};
-        if (rest == "Position") return Value{s->position};
-        if (rest == "Rotation") return Value{s->rotation};
-        if (rest == "UniformScale") return Value{s->uniformScale};
-        if (rest == "Scale") return Value{s->scale};
-        if (rest == "Size") return Value{s->size};
-        if (rest == "UseColour" || rest == "UseColor") return Value{s->useColour};
-        if (rest == "Colour" || rest == "Color") return Value{Vec3{s->colour.r, s->colour.g, s->colour.b}};
-        if (rest == "Sleeve") return Value{s->sleeve};
-        if (rest == "SleeveLength") return Value{s->sleeveLength};
-        if (rest == "SleeveColour" || rest == "SleeveColor")
-            return Value{Vec3{s->sleeveColour.r, s->sleeveColour.g, s->sleeveColour.b}};
-    }
-    return Value{};
-}
-inline bool FpHandsSet(FirstPersonHands* h, const std::string& p, const Value& v) {
-    if (!h) return false;
-    auto col = [&](Color& c) {
-        if (!v.IsVec3()) return;
-        Vec3 q = v.AsVec3();
-        c = Color{q.x, q.y, q.z, 1.0f};
-    };
-    if (p == "showWhenEmpty") { h->showWhenEmpty = v.AsBool(); return true; }
-    if (p == "showWhileRunning") { h->showWhileRunning = v.AsBool(); return true; }
-    if (p == "bobAmount") { h->bobAmount = v.AsFloat(); return true; }
-    if (p == "swayAmount") { h->swayAmount = v.AsFloat(); return true; }
-    if (p == "punchAmount") { h->punchAmount = v.AsFloat(); return true; }
-    if (p == "handFov") { h->handFov = v.AsFloat(); return true; }
-    if (p == "itemScale") { h->itemScale = v.AsFloat(); return true; }
-    if (p == "holdMode") {
-        int m = SafeInt(v.AsFloat());
-        h->holdMode = m == 1 ? FirstPersonHands::HoldMode::Left
-                    : m == 2 ? FirstPersonHands::HoldMode::Two
-                             : FirstPersonHands::HoldMode::Right;
-        return true;
-    }
-    if (p == "itemOffset" && v.IsVec3()) { h->itemOffset = v.AsVec3(); return true; }
-    if (p == "itemRotation" && v.IsVec3()) { h->itemRotation = v.AsVec3(); return true; }
-    if (p == "othersItemOffset" && v.IsVec3()) { h->othersItemOffset = v.AsVec3(); return true; }
-    if (p == "othersItemRotation" && v.IsVec3()) { h->othersItemRotation = v.AsVec3(); return true; }
-    if (p == "othersArmLift") { h->othersArmLift = v.AsFloat(); return true; }
-    if (p == "othersArmForward") { h->othersArmForward = v.AsFloat(); return true; }
-    std::string rest;
-    if (FirstPersonHands::HandSide* s = FpSide(h, p, rest)) {
-        if (rest == "Enabled") { s->enabled = v.AsBool(); return true; }
-        if (rest == "Position" && v.IsVec3()) { s->position = v.AsVec3(); return true; }
-        if (rest == "Rotation" && v.IsVec3()) { s->rotation = v.AsVec3(); return true; }
-        if (rest == "UniformScale") { s->uniformScale = v.AsFloat(); return true; }
-        if (rest == "Scale" && v.IsVec3()) { s->scale = v.AsVec3(); return true; }
-        if (rest == "Size" && v.IsVec3()) { s->size = v.AsVec3(); return true; }
-        if (rest == "UseColour" || rest == "UseColor") { s->useColour = v.AsBool(); return true; }
-        if (rest == "Colour" || rest == "Color") { col(s->colour); return true; }
-        if (rest == "Sleeve") { s->sleeve = v.AsBool(); return true; }
-        if (rest == "SleeveLength") { s->sleeveLength = v.AsFloat(); return true; }
-        if (rest == "SleeveColour" || rest == "SleeveColor") { col(s->sleeveColour); return true; }
-    }
-    return false;
-}
-inline bool FpHandsCall(FirstPersonHands* h, const std::string& m) {
-    if (!h) return false;
-    if (m == "ResetPlayerView") { h->ResetPlayerView(); return true; }
-    if (m == "ResetOthersView") { h->ResetOthersView(); return true; }
-    return false;
-}
+// FpHandsGet / FpHandsSet / FpHandsCall: FirstPersonHandsScript.hpp (the binding layer uses them too).
 
 // Friendly key name -> Input char code (shared with the visual-script nodes).
 inline char KeyCharFromName(const std::string& s) { return Input::KeyFromName(s); }
@@ -584,6 +499,54 @@ struct BuiltinCtx {
 
 using namespace script_vm;
 
+// The engine's script debugger (okay/Scripting/ScriptDebug.hpp) on an OkayScript runtime: the core's statement hook
+// (okayscript::BasicDebugHook, called before every statement) hands each place to ScriptDebugger::AtLine, and while it
+// is stopped the debugger reads the call stack, locals and globals and works out watches through the core's Debug*
+// functions (okayscript/detail/Debug.ipp). The hook is only set on the runtime while the debugger may stop
+// (OkayScriptVM's entry points call Arm), so a game with no debugger pays one null test per statement.
+struct OkayScriptDebugBridge final : okayscript::BasicDebugHook<Value>, scriptdbg::IDebugTarget {
+    Runtime* rt = nullptr;
+    // ---- BasicDebugHook ----
+    bool Active() const override { return scriptdbg::ScriptDebugger::Get().Active(); }
+    bool ErrorsActive() const override { return scriptdbg::ScriptDebugger::Get().ErrorsActive(); }
+    void AtLine(okayscript::BasicRuntime<Value>&, int line, int depth) override {
+        scriptdbg::ScriptDebugger::Get().AtLine(*this, "", line, depth);
+    }
+    void AtError(okayscript::BasicRuntime<Value>&, int line, const std::string& message) override {
+        scriptdbg::ScriptDebugger::Get().AtError(*this, "", line, message);
+    }
+    // ---- IDebugTarget ----
+    const char* Language() const override { return "okayscript"; }
+    std::vector<scriptdbg::StackFrame> CallStack() override {
+        std::vector<scriptdbg::StackFrame> out;
+        for (const okayscript::DebugFrame& f : rt->DebugStack())
+            out.push_back(scriptdbg::StackFrame{f.function, scriptdbg::ScriptDebugger::CurrentFile(), f.line});
+        return out;
+    }
+    static scriptdbg::Variable Describe(const std::string& name, const Value& v) {
+        const scriptdbg::ValueText t = scriptdbg::DescribeValue(v);
+        return scriptdbg::Variable{name, t.value, t.type};
+    }
+    std::vector<scriptdbg::Variable> Locals(int frame) override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : rt->DebugLocals(frame)) out.push_back(Describe(kv.first, kv.second));
+        return out;
+    }
+    std::vector<scriptdbg::Variable> Globals() override {
+        std::vector<scriptdbg::Variable> out;
+        for (const auto& kv : rt->DebugGlobals()) out.push_back(Describe(kv.first, kv.second));
+        return out;
+    }
+    bool Evaluate(const std::string& expression, int frame, scriptdbg::Variable& out, std::string& error) override {
+        Value v;
+        if (!rt->DebugEvaluate(expression, frame, v, error)) return false;
+        out = Describe(expression, v);
+        return true;
+    }
+    /// Before a call into the script: hook the runtime up while the debugger may stop, unhook it otherwise.
+    void Arm() { rt->debug = scriptdbg::ScriptDebugger::Get().WantsFreezableTick() ? this : nullptr; }
+};
+
 struct OkayScriptVM::Impl {
     // Every shared function under its OkayScript name and aliases. Runs first in RegisterBuiltins, so the
     // aliases made further down find it; the check at the end refuses a later hand-written copy.
@@ -612,6 +575,7 @@ struct OkayScriptVM::Impl {
     }
 
     Runtime rt;
+    OkayScriptDebugBridge debugBridge;   // the debugger's view of rt (Arm before each call in)
     // Tweens and timers outlive a call; their callbacks check this so they do
     // nothing once the script is gone (its component removed or reloaded).
     std::shared_ptr<int> life = std::make_shared<int>(0);

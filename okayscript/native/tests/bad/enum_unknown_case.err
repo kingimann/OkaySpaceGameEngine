@@ -1,0 +1,1 @@
+bad/enum_unknown_case.okay:6:19: error OS2010: Color has no case `Blue` (its cases: Red, Green)

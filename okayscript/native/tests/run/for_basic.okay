@@ -1,0 +1,18 @@
+module forbasic
+
+void main() {
+    i32 sum = 0
+    for (i32 i = 1; i <= 10; i++) {
+        sum += i
+    }
+    print(sum)                              // 55
+    i64 prod = 1
+    for (var k = 1; k <= 5; k++) prod *= k
+    print(prod)                             // 120
+    i32 j = 0
+    for (; j < 3; j++) { }
+    print(j)                                // 3
+    for (i32 d = 10; d > 0; d -= 3) print(d) // 10 7 4 1
+    i32 n = 0
+    for (n = 5; n < 8; n += 1) print(n)     // 5 6 7
+}

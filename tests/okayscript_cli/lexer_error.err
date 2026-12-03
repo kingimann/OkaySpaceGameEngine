@@ -1,1 +1,1 @@
-lexer_error.okay:2: unexpected character '@'
+lexer_error.okay:2:11: unexpected character '@'

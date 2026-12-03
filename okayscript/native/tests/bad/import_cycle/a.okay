@@ -1,0 +1,6 @@
+module a
+import b
+
+public i32 one() {
+    return b.two() - 1
+}

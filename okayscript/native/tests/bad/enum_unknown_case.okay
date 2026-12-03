@@ -1,0 +1,7 @@
+module m
+
+enum Color { Red, Green }
+
+void main() {
+    var c = Color.Blue
+}

@@ -23,7 +23,7 @@ int main() {
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
         std::string src =
             "var done = 0;\n"
-            "function update(d) {\n"
+            "function on_update(d) {\n"
             "  if (done == 0) { spawn(\"" + std::string(prefabPath) + "\", 3, 4); done = 1; }\n"
             "}\n";
         std::string err;
@@ -47,7 +47,7 @@ int main() {
         (void)keep;
         GameObject* go = scene.CreateGameObject("SelfDestruct");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("function update(d) { destroy(); }"));
+        CHECK(sc->LoadSource("function on_update(d) { destroy(); }"));
 
         scene.Start();
         CHECK(scene.Objects().size() == 2);

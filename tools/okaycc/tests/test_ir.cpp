@@ -41,10 +41,11 @@ int main() {
             "int main() {\n"
             "  return fact(5);\n"
             "}\n",
+            // The optimizer (OkayCodegen opt/, design note section 25) joins entry with the loop head and inlines the
+            // small fact into main.
             "func fact\n"
             "entry:\n"
             "  mov v1, 1\n"
-            "  jmp while0_cond\n"
             "while0_cond:\n"
             "  cgt v2, v0, 1\n"
             "  br v2, while0_body, while0_end\n"
@@ -56,9 +57,22 @@ int main() {
             "  jmp while0_cond\n"
             "while0_end:\n"
             "  ret v1\n"
+            // main: fact is small enough to inline (opt/inline.cpp), its blocks renamed inl0.*
             "func main\n"
             "entry:\n"
-            "  call v0, fact(5)\n"
+            "  mov v1, 5\n"
+            "  mov v2, 1\n"
+            "inl0.while0_cond:\n"
+            "  cgt v3, v1, 1\n"
+            "  br v3, inl0.while0_body, inl0.while0_end\n"
+            "inl0.while0_body:\n"
+            "  mul v4, v2, v1\n"
+            "  mov v2, v4\n"
+            "  sub v5, v1, 1\n"
+            "  mov v1, v5\n"
+            "  jmp inl0.while0_cond\n"
+            "inl0.while0_end:\n"
+            "  mov v0, v2\n"
             "  ret v0\n");
 
     checkIr("dead",
@@ -78,14 +92,9 @@ int main() {
             "  ret v0\n");
     checkIr("join",
             "int both(int x){int a; if (x) a=7; else a=7; return a;}\n",
+            // both arms set the same constant, so the branch is gone (opt/cfg.cpp joins the empty arms)
             "func both\n"
             "entry:\n"
-            "  br v0, if0_then, if0_else\n"
-            "if0_then:\n"
-            "  jmp if0_end\n"
-            "if0_else:\n"
-            "  jmp if0_end\n"
-            "if0_end:\n"
             "  ret 7\n");
 
     checkIr("pointer", "int main(){int x; int *p; x=7; p=&x; *p=9; return x;}\n",

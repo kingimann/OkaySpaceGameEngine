@@ -1,0 +1,9 @@
+module ref_result_read_only
+
+// A `ref` result of a function with no `ref` parameter is only lent to read.
+
+void main() {
+    List<i32> l = List<i32>()
+    l.Push(1)
+    l.Get(0) = 5
+}

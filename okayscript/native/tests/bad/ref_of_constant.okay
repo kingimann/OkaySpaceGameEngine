@@ -1,0 +1,9 @@
+module m
+
+const LIMIT = 3
+
+void Inc(ref i32 n) { n++ }
+
+void main() {
+    Inc(ref LIMIT)
+}

@@ -1,0 +1,1 @@
+bad/ref_not_a_ref_param.okay:7:14: error OS2048: this parameter of `Show` is not `ref`: leave `ref` out

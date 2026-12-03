@@ -1,0 +1,7 @@
+module export_generic
+
+export "C" T Twice<T>(T x) {
+    return x + x
+}
+
+void main() {}

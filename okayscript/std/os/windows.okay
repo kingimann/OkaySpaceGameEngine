@@ -1,0 +1,542 @@
+module std.os.layer
+import std.os.cmdline as cmdline
+
+// The operating system layer for Windows (windows-x64), design note 8 and 28: the same public functions, with the same
+// meaning, as std/os/linux.okay. Windows has no system calls a program may make; it is reached through kernel32.dll,
+// whose functions are declared below with `extern "C"`: in a windows-x64 program that is a kernel32 import, called
+// through OkayCodegen's System V adapter (x64/windows_pe.hpp), so this file is ordinary System V OkayScript.
+// Text: Windows takes and gives UTF-16; paths and texts are turned from and to UTF-8 here (std.text).
+// Failures: kernel32's GetLastError codes are turned into the Linux error numbers std.os and std.fs give on every
+// target (Errno below). Files: a file is a kernel32 HANDLE (a whole number that is never negative; INVALID_HANDLE_VALUE,
+// -1, is a failure).
+// Our own code, written from Microsoft's Win32 API reference pages of the functions below (their arguments, the
+// structures WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, SYSTEM_INFO, STARTUPINFOW, PROCESS_INFORMATION and
+// SECURITY_ATTRIBUTES with the x64 layouts, the constants they name) and "System Error Codes".
+
+extern "C" {
+    ptr<u16> GetCommandLineW()
+    ptr<u16> GetEnvironmentStringsW()
+    i32 FreeEnvironmentStringsW(ptr<u16> block)
+    u32 GetEnvironmentVariableW(ptr<u16> name, ptr<u16> buffer, u32 size)
+    i32 QueryPerformanceCounter(ptr<i64> count)
+    i32 QueryPerformanceFrequency(ptr<i64> frequency)
+    void GetSystemTimePreciseAsFileTime(ptr<u64> time)
+    void Sleep(u32 ms)
+    u32 GetCurrentDirectoryW(u32 size, ptr<u16> buffer)
+    void GetSystemInfo(ptr<u8> info)
+    u32 GetLastError()
+    void SetLastError(u32 code)
+    u64 GetStdHandle(u32 which)
+    u64 CreateFileW(ptr<u16> name, u32 access, u32 share, u64 security, u32 disposition, u32 flags, u64 template)
+    i32 ReadFile(u64 file, ptr<u8> buffer, u32 count, ptr<u32> done, u64 overlapped)
+    i32 WriteFile(u64 file, ptr<u8> buffer, u32 count, ptr<u32> done, u64 overlapped)
+    i32 CloseHandle(u64 handle)
+    i32 GetFileAttributesExW(ptr<u16> name, i32 level, ptr<u8> data)
+    i32 CreateDirectoryW(ptr<u16> name, u64 security)
+    i32 DeleteFileW(ptr<u16> name)
+    i32 RemoveDirectoryW(ptr<u16> name)
+    i32 MoveFileExW(ptr<u16> from, ptr<u16> to, u32 flags)
+    u64 FindFirstFileW(ptr<u16> pattern, ptr<u8> data)
+    i32 FindNextFileW(u64 find, ptr<u8> data)
+    i32 FindClose(u64 find)
+    i32 CreatePipe(ptr<u64> readEnd, ptr<u64> writeEnd, ptr<u8> security, u32 size)
+    i32 SetHandleInformation(u64 handle, u32 mask, u32 flags)
+    i32 CreateProcessW(ptr<u16> application, ptr<u16> commandLine, u64 processSecurity, u64 threadSecurity, i32 inherit, u32 flags, u64 environment, u64 folder, ptr<u8> startup, ptr<u8> info)
+    u32 WaitForSingleObject(u64 handle, u32 ms)
+    i32 GetExitCodeProcess(u64 process, ptr<u32> code)
+}
+
+const u64 kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1
+
+// kernel32's last error as a negative Linux error number (the codes are from "System Error Codes"; one that has no
+// close Linux meaning is -5, an input/output error).
+i64 Errno() {
+    u32 e = 0
+    unsafe {
+        e = GetLastError()
+    }
+    match (e) {
+        2 => return -2      // ERROR_FILE_NOT_FOUND: ENOENT
+        3 => return -2      // ERROR_PATH_NOT_FOUND
+        15 => return -2     // ERROR_INVALID_DRIVE
+        5 => return -13     // ERROR_ACCESS_DENIED: EACCES
+        6 => return -9      // ERROR_INVALID_HANDLE: EBADF
+        8 => return -12     // ERROR_NOT_ENOUGH_MEMORY: ENOMEM
+        14 => return -12    // ERROR_OUTOFMEMORY
+        17 => return -18    // ERROR_NOT_SAME_DEVICE: EXDEV
+        32 => return -16    // ERROR_SHARING_VIOLATION: EBUSY
+        33 => return -16    // ERROR_LOCK_VIOLATION
+        80 => return -17    // ERROR_FILE_EXISTS: EEXIST
+        183 => return -17   // ERROR_ALREADY_EXISTS
+        87 => return -22    // ERROR_INVALID_PARAMETER: EINVAL
+        123 => return -22   // ERROR_INVALID_NAME
+        109 => return -32   // ERROR_BROKEN_PIPE: EPIPE
+        112 => return -28   // ERROR_DISK_FULL: ENOSPC
+        145 => return -39   // ERROR_DIR_NOT_EMPTY: ENOTEMPTY
+        193 => return -8    // ERROR_BAD_EXE_FORMAT: ENOEXEC
+        206 => return -36   // ERROR_FILENAME_EXCED_RANGE: ENAMETOOLONG
+        267 => return -20   // ERROR_DIRECTORY: ENOTDIR
+        4 => return -24     // ERROR_TOO_MANY_OPEN_FILES: EMFILE
+        _ => return -5
+    }
+}
+
+// `text` as UTF-16 with a 0 unit at the end; false when it is not UTF-8 or holds a 0 (it would be cut short there).
+bool Wide(str text, ref List<u16> out) {
+    for (u64 i = 0; i < text.length; i++) {
+        if (text[i] == 0) {
+            return false
+        }
+    }
+    if (!AppendUtf16(ref out, text)) {
+        return false
+    }
+    out.Push(0 as u16)
+    return true
+}
+
+unsafe ptr<u16> Units(ref List<u16> w) {
+    return w.items
+}
+
+// How many units before the 0 unit.
+unsafe u64 WideLength(ptr<u16> p) {
+    u64 n = 0
+    while (p[n] != 0) {
+        n++
+    }
+    return n
+}
+
+// ---- the process
+
+// '/' and '\' both separate folders on Windows.
+public bool IsSeparator(u8 c) {
+    return c == 47 || c == 92
+}
+
+// The command-line arguments: GetCommandLineW split by Microsoft's rules (std.os.cmdline.Split), [0] the program.
+public List<String> Args() {
+    String line = String("")
+    unsafe {
+        ptr<u16> w = GetCommandLineW()
+        line.AppendUtf16(w, WideLength(w))
+    }
+    return cmdline.Split(line.AsStr())
+}
+
+// Every "NAME=value" of the environment block (GetEnvironmentStringsW: texts each ended by a 0, the last by two),
+// without the hidden "=C:=C:\..." entries (their names start with '=').
+public List<String> Environment() {
+    List<String> out = List<String>()
+    unsafe {
+        ptr<u16> block = GetEnvironmentStringsW()
+        if ((block as u64) == 0) {
+            return out
+        }
+        ptr<u16> p = block
+        while (p[0] != 0) {
+            u64 n = WideLength(p)
+            if (p[0] != 61) {
+                String one = String("")
+                one.AppendUtf16(p, n)
+                out.Push(one)
+            }
+            p = p + (n + 1)  // counts u16s
+        }
+        FreeEnvironmentStringsW(block)
+    }
+    return out
+}
+
+// The value of environment variable `name` (Windows compares names without regard to case) appended to `out`;
+// false when there is none (GetEnvironmentVariableW: 0 and ERROR_ENVVAR_NOT_FOUND).
+public bool Env(str name, ref String out) {
+    List<u16> w = List<u16>()
+    if (!Wide(name, ref w) || name.length == 0) {
+        return false
+    }
+    List<u16> value = List<u16>()
+    u32 room = 256
+    while (true) {
+        value.Clear()
+        for (u32 i = 0; i < room; i++) {
+            value.Push(0 as u16)
+        }
+        u32 n = 0
+        unsafe {
+            SetLastError(0)
+            n = GetEnvironmentVariableW(Units(ref w), Units(ref value), room)
+        }
+        if (n == 0) {
+            unsafe {
+                if (GetLastError() == 203) {
+                    return false  // ERROR_ENVVAR_NOT_FOUND (an empty value also gives 0, with no error)
+                }
+            }
+            return true
+        }
+        if (n < room) {
+            unsafe {
+                out.AppendUtf16(Units(ref value), n as u64)
+            }
+            return true
+        }
+        room = n  // too small: n is the size it needs, with the 0
+    }
+    return false
+}
+
+// QueryPerformanceCounter's ticks as nanoseconds (split so that ticks * 1e9 cannot overflow).
+public i64 MonotonicNs() {
+    i64 count = 0
+    i64 frequency = 1
+    unsafe {
+        QueryPerformanceCounter(&count)
+        QueryPerformanceFrequency(&frequency)
+    }
+    i64 seconds = count / frequency
+    i64 rest = count % frequency
+    return seconds * 1000000000 + rest * 1000000000 / frequency
+}
+
+// GetSystemTimePreciseAsFileTime: 100-nanosecond steps since 1601-01-01 UTC; 1970 is 116444736000000000 of them.
+public i64 UnixTimeNs() {
+    u64 t = 0
+    unsafe {
+        GetSystemTimePreciseAsFileTime(&t)
+    }
+    return (t as i64 - 116444736000000000) * 100
+}
+
+public void SleepMs(i64 ms) {
+    i64 left = ms
+    while (left > 0) {
+        i64 step = left
+        if (step > 2000000000) {
+            step = 2000000000  // below INFINITE (0xFFFFFFFF)
+        }
+        unsafe {
+            Sleep(step as u32)
+        }
+        left = left - step
+    }
+}
+
+// GetSystemInfo's dwNumberOfProcessors (offset 32 of SYSTEM_INFO, 48 bytes on x64), at least 1.
+public i64 CpuCount() {
+    u64[6] info
+    unsafe {
+        GetSystemInfo(&info[0] as ptr<u8>)
+        i64 n = (&info[4] as ptr<u32>)[0] as i64
+        if (n < 1) {
+            return 1
+        }
+        return n
+    }
+}
+
+// GetCurrentDirectoryW: the length without the 0 when it fits, else the size it needs with the 0.
+public i64 CurrentDir(ref String out) {
+    List<u16> w = List<u16>()
+    u32 room = 260
+    while (true) {
+        w.Clear()
+        for (u32 i = 0; i < room; i++) {
+            w.Push(0 as u16)
+        }
+        u32 n = 0
+        unsafe {
+            n = GetCurrentDirectoryW(room, Units(ref w))
+        }
+        if (n == 0) {
+            return Errno()
+        }
+        if (n < room) {
+            unsafe {
+                out.AppendUtf16(Units(ref w), n as u64)
+            }
+            return 0
+        }
+        room = n
+    }
+    return 0
+}
+
+// ---- files: a file is a kernel32 HANDLE
+
+// What a path is (GetFileAttributesExW, WIN32_FILE_ATTRIBUTE_DATA: attributes at 0, the last-write FILETIME at 20, the
+// size's high and low DWORDs at 28 and 32). 0 or the error.
+i64 Attributes(ref List<u16> w, ref i64 size, ref bool isDir, ref i64 modifiedNs) {
+    u32[10] data
+    unsafe {
+        if (GetFileAttributesExW(Units(ref w), 0, &data[0] as ptr<u8>) == 0) {
+            return Errno()
+        }
+    }
+    isDir = (data[0] & 16) != 0  // FILE_ATTRIBUTE_DIRECTORY
+    u64 written = ((data[6] as u64) << 32) | (data[5] as u64)
+    modifiedNs = (written as i64 - 116444736000000000) * 100
+    size = (((data[7] as u64) << 32) | (data[8] as u64)) as i64
+    return 0
+}
+
+public i64 Stat(str path, ref i64 size, ref bool isDir, ref i64 modifiedNs) {
+    List<u16> w = List<u16>()
+    if (!Wide(path, ref w)) {
+        return -22
+    }
+    return Attributes(ref w, ref size, ref isDir, ref modifiedNs)
+}
+
+// CreateFileW: mode 0 GENERIC_READ and OPEN_EXISTING; 1 GENERIC_WRITE and CREATE_ALWAYS (made or emptied); 2
+// FILE_APPEND_DATA and OPEN_ALWAYS (every write goes to the end). Others may read, write and delete it meanwhile
+// (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), as on Linux. A folder gives -21, as reading one does there.
+public i64 Open(str path, i64 mode) {
+    List<u16> w = List<u16>()
+    if (!Wide(path, ref w)) {
+        return -22
+    }
+    u32 access = 2147483648  // GENERIC_READ
+    u32 disposition = 3      // OPEN_EXISTING
+    if (mode == 1) {
+        access = 1073741824  // GENERIC_WRITE
+        disposition = 2      // CREATE_ALWAYS
+    } else if (mode == 2) {
+        access = 4           // FILE_APPEND_DATA
+        disposition = 4      // OPEN_ALWAYS
+    }
+    u64 h = 0
+    unsafe {
+        h = CreateFileW(Units(ref w), access, 7, 0, disposition, 128, 0)  // FILE_ATTRIBUTE_NORMAL
+    }
+    if (h == kInvalidHandle) {
+        i64 e = Errno()
+        i64 size = 0
+        bool isDir = false
+        i64 when = 0
+        if (e == -13 && Attributes(ref w, ref size, ref isDir, ref when) == 0 && isDir) {
+            return -21
+        }
+        return e
+    }
+    return h as i64
+}
+
+// ReadFile of at most 1 GiB (a DWORD count). The end of a pipe whose writer is gone (ERROR_BROKEN_PIPE) is the end, 0.
+public unsafe i64 Read(i64 file, ptr<u8> p, u64 n) {
+    u32 done = 0
+    u64 ask = n
+    if (ask > 1073741824) {
+        ask = 1073741824
+    }
+    if (ReadFile(file as u64, p, ask as u32, &done, 0) == 0) {
+        i64 e = Errno()
+        if (e == -32) {
+            return 0
+        }
+        return e
+    }
+    return done as i64
+}
+
+public unsafe i64 Write(i64 file, ptr<u8> p, u64 n) {
+    u32 done = 0
+    u64 ask = n
+    if (ask > 1073741824) {
+        ask = 1073741824
+    }
+    if (WriteFile(file as u64, p, ask as u32, &done, 0) == 0) {
+        return Errno()
+    }
+    return done as i64
+}
+
+public i64 Close(i64 file) {
+    unsafe {
+        if (CloseHandle(file as u64) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// CreateDirectoryW; ERROR_ALREADY_EXISTS is -17, a missing parent (ERROR_PATH_NOT_FOUND) -2.
+public i64 MakeDir(str path) {
+    List<u16> w = List<u16>()
+    if (!Wide(path, ref w)) {
+        return -22
+    }
+    unsafe {
+        if (CreateDirectoryW(Units(ref w), 0) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// RemoveDirectoryW for a folder (ERROR_DIR_NOT_EMPTY is -39), DeleteFileW for a file.
+public i64 Remove(str path) {
+    List<u16> w = List<u16>()
+    if (!Wide(path, ref w)) {
+        return -22
+    }
+    i64 size = 0
+    bool isDir = false
+    i64 when = 0
+    i64 r = Attributes(ref w, ref size, ref isDir, ref when)
+    if (r < 0) {
+        return r
+    }
+    unsafe {
+        i32 ok = 0
+        if (isDir) {
+            ok = RemoveDirectoryW(Units(ref w))
+        } else {
+            ok = DeleteFileW(Units(ref w))
+        }
+        if (ok == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// MoveFileExW with MOVEFILE_REPLACE_EXISTING (1): a file already called `to` is replaced, as rename(2) does.
+public i64 Rename(str from, str to) {
+    List<u16> a = List<u16>()
+    List<u16> b = List<u16>()
+    if (!Wide(from, ref a) || !Wide(to, ref b)) {
+        return -22
+    }
+    unsafe {
+        if (MoveFileExW(Units(ref a), Units(ref b), 1) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// FindFirstFileW("path\*") and FindNextFileW: WIN32_FIND_DATAW (592 bytes) holds the name at byte 44 (260 units).
+// A path that is a file gives ERROR_DIRECTORY (-20); a folder with nothing in it (a drive's root) ERROR_FILE_NOT_FOUND
+// at once, which is an empty list.
+public i64 ListDir(str path, ref List<String> names) {
+    String pattern = String(path)
+    if (path.length > 0 && !IsSeparator(path[path.length - 1])) {
+        pattern.PushByte(92)
+    }
+    pattern.PushByte(42)  // '*'
+    List<u16> w = List<u16>()
+    if (!Wide(pattern.AsStr(), ref w)) {
+        return -22
+    }
+    u64[74] data
+    unsafe {
+        ptr<u8> d = &data[0] as ptr<u8>
+        u64 find = FindFirstFileW(Units(ref w), d)
+        if (find == kInvalidHandle) {
+            i64 e = Errno()
+            if (e == -2) {
+                // no match: an empty folder, or no folder at all (then the path itself is missing)
+                i64 size = 0
+                bool isDir = false
+                i64 when = 0
+                List<u16> p = List<u16>()
+                if (path.length > 0 && Wide(path, ref p) && Attributes(ref p, ref size, ref isDir, ref when) == 0) {
+                    if (isDir) {
+                        return 0
+                    }
+                    return -20
+                }
+            }
+            return e
+        }
+        while (true) {
+            ptr<u16> name = (d + 44) as ptr<u16>
+            u64 n = WideLength(name)
+            bool dot = name[0] == 46 && (n == 1 || (n == 2 && name[1] == 46))
+            if (!dot) {
+                String one = String("")
+                one.AppendUtf16(name, n)
+                names.Push(one)
+            }
+            if (FindNextFileW(find, d) == 0) {
+                break  // ERROR_NO_MORE_FILES
+            }
+        }
+        FindClose(find)
+    }
+    return 0
+}
+
+// ---- processes
+
+// Run `program` with `args` (CreateProcessW with no application name and the command line std.os.cmdline.Join writes,
+// so Windows finds the program as it documents: this program's folder, the current folder, the system folders, PATH,
+// with ".exe" added when there is no extension), then wait (WaitForSingleObject, INFINITE) and take its exit code
+// (GetExitCodeProcess). Its standard handles are ours (STARTF_USESTDHANDLES, inherited), except standard output with
+// `capture`: the write end of a pipe (CreatePipe with an inheritable SECURITY_ATTRIBUTES; our read end is made not
+// inheritable with SetHandleInformation), read here until the child's end closes (ERROR_BROKEN_PIPE).
+public i64 Run(str program, List<String> args, bool capture, ref String output) {
+    String line = cmdline.Join(program, args)
+    List<u16> w = List<u16>()
+    if (!Wide(line.AsStr(), ref w)) {
+        return -22
+    }
+    u64[3] security                  // SECURITY_ATTRIBUTES: nLength 24, no descriptor, bInheritHandle TRUE
+    security[0] = 24
+    security[2] = 1
+    u64[13] startup                  // STARTUPINFOW, 104 bytes
+    startup[0] = 104                 // cb
+    startup[7] = 256 << 32           // dwFlags (offset 60): STARTF_USESTDHANDLES
+    u64[3] info                      // PROCESS_INFORMATION: hProcess, hThread, the ids
+    u64 readEnd = 0
+    u64 writeEnd = 0
+    unsafe {
+        startup[10] = GetStdHandle(4294967286)  // STD_INPUT_HANDLE (-10)
+        startup[11] = GetStdHandle(4294967285)  // STD_OUTPUT_HANDLE (-11)
+        startup[12] = GetStdHandle(4294967284)  // STD_ERROR_HANDLE (-12)
+        for (u64 k = 10; k < 13; k++) {
+            SetHandleInformation(startup[k], 1, 1)  // HANDLE_FLAG_INHERIT: the child gets them (fails harmlessly for none)
+        }
+        if (capture) {
+            if (CreatePipe(&readEnd, &writeEnd, &security[0] as ptr<u8>, 0) == 0) {
+                return Errno()
+            }
+            SetHandleInformation(readEnd, 1, 0)
+            startup[11] = writeEnd
+        }
+        i32 ok = CreateProcessW(0 as ptr<u16>, Units(ref w), 0, 0, 1, 0, 0, 0, &startup[0] as ptr<u8>, &info[0] as ptr<u8>)
+        i64 e = 0
+        if (ok == 0) {
+            e = Errno()
+        }
+        if (capture) {
+            CloseHandle(writeEnd)  // only the child holds the write end now: its end is our end of input
+        }
+        if (ok == 0) {
+            if (capture) {
+                CloseHandle(readEnd)
+            }
+            return e
+        }
+        if (capture) {
+            u8[4096] buffer
+            while (true) {
+                i64 n = Read(readEnd as i64, &buffer[0], 4096)
+                if (n <= 0) {
+                    break
+                }
+                output.AppendBytes(&buffer[0], n as u64)
+            }
+            CloseHandle(readEnd)
+        }
+        WaitForSingleObject(info[0], 4294967295)  // INFINITE
+        u32 code = 0
+        GetExitCodeProcess(info[0], &code)
+        CloseHandle(info[1])
+        CloseHandle(info[0])
+        return code as i64
+    }
+    return 0
+}

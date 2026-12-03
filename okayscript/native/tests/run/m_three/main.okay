@@ -1,0 +1,10 @@
+module m_three
+import a
+import b
+
+void main() {
+    print(a.calc(5))
+    print(b.base())
+    print(a.reveal())
+    print(b.twice(a.calc(1)))
+}

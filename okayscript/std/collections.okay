@@ -1,0 +1,437 @@
+module std.collections
+import std.math
+
+// The standard collections (design note 8, section 22): List<T>, a growable array, and Map<K, V>, a hash map. Both
+// keep their items on the heap (std.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
+// it is removed, overwritten, or when the collection ends. Items are reached in place with `ref` results
+// (`list.At(i).hp -= 5`; design note 3.1 rule 4): At(..) to change, Get(..) to read. Our own code, written from the
+// design note and general algorithm knowledge (growable arrays, open addressing with linear probing, introsort).
+
+// ---- hashing (what Hash(x) calls; Map's keys)
+// 2^64 divided by the golden ratio, made odd: multiplying by an odd number is a bijection on 64-bit values, and this
+// one spreads neighbouring keys far apart. Worked out exactly with integers (tests/run/collections_hash.okay checks
+// the mix of a few values).
+const u64 kSpread = 0x9E3779B97F4A7C15
+
+// A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
+// around two multiplications by kSpread.
+public u64 HashU64(u64 x) {
+    u64 h = x ^ (x >> 31)
+    h = math.WrappingMul(h, kSpread)
+    h = h ^ (h >> 29)
+    h = math.WrappingMul(h, kSpread)
+    return h ^ (h >> 32)
+}
+
+// The bytes of a str, one at a time into a running value, then mixed.
+public u64 HashStr(str s) {
+    u64 h = math.WrappingMul(s.length, kSpread)
+    for (u64 i = 0; i < s.length; i++) {
+        h = math.WrappingMul(h ^ (s[i] as u64), kSpread)
+        h = h ^ (h >> 27)
+    }
+    return HashU64(h)
+}
+
+// ---- List<T>
+// count items at `items`, room for `room`; grows by doubling (at least 4).
+public struct List<T> {
+    ptr<T> items
+    u64 count
+    u64 room
+
+    public u64 Length(this) {
+        return count
+    }
+    // Make room for at least `need` items in all.
+    public void Reserve(ref this, u64 need) {
+        if (need <= room) {
+            return
+        }
+        u64 next = room * 2
+        if (next < 4) {
+            next = 4
+        }
+        if (next < need) {
+            next = need
+        }
+        unsafe {
+            items = Realloc(items as ptr<u8>, room * SizeOf<T>(), next * SizeOf<T>()) as ptr<T>
+        }
+        room = next
+    }
+    public void Push(ref this, own T value) {
+        if (count == room) {
+            Reserve(count + 1)
+        }
+        unsafe {
+            items[count] = value
+        }
+        count++
+    }
+    // The last item, taken out.
+    public T Pop(ref this) {
+        if (count == 0) {
+            panic("Pop on an empty List")
+        }
+        count--
+        unsafe {
+            return items[count]
+        }
+    }
+    public ref T At(ref this, u64 i) {
+        CheckIndex(i, count)
+        unsafe {
+            return items[i]
+        }
+    }
+    public ref T Get(this, u64 i) {
+        CheckIndex(i, count)
+        unsafe {
+            return items[i]
+        }
+    }
+    // Put `value` in at index i (0 to Length()), moving the items from i on up by one.
+    public void Insert(ref this, u64 i, own T value) {
+        CheckIndex(i, count + 1)
+        if (count == room) {
+            Reserve(count + 1)
+        }
+        unsafe {
+            MoveBytes((items + i + 1) as ptr<u8>, (items + i) as ptr<u8>, (count - i) * SizeOf<T>())
+            items[i] = value
+        }
+        count++
+    }
+    // The item at index i, taken out; the items after it move down by one.
+    public T RemoveAt(ref this, u64 i) {
+        CheckIndex(i, count)
+        unsafe {
+            T value = items[i]
+            MoveBytes((items + i) as ptr<u8>, (items + i + 1) as ptr<u8>, (count - i - 1) * SizeOf<T>())
+            count--
+            return value
+        }
+    }
+    // Clean up every item; the room stays.
+    public void Clear(ref this) {
+        if (NeedsCleanup<T>()) {
+            for (u64 i = 0; i < count; i++) {
+                unsafe {
+                    CleanupAt(items + i)
+                }
+            }
+        }
+        count = 0
+    }
+    public void Swap(ref this, u64 i, u64 j) {
+        CheckIndex(i, count)
+        CheckIndex(j, count)
+        unsafe {
+            T t = items[i]
+            items[i] = items[j]
+            items[j] = t
+        }
+    }
+    // Sort into ascending order by `<` (for the types that have it: numbers, chars, and structs with a Compare
+    // method): SortBy with `<` as the order.
+    public void Sort(ref this) {
+        SortBy((a, b) => a < b)
+    }
+    // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
+    // is true when a must come first, as `<` is for Sort). Introsort: quicksort with the median of three as the pivot,
+    // insertion sort for short runs, and heapsort when the quicksort goes too deep, so it is O(n log n) for every
+    // input. Not stable. Items are only swapped, never copied, so any T can be sorted.
+    public void SortBy(ref this, (T, T) => bool before) {
+        u64 depth = 0
+        u64 n = count
+        while (n > 1) {
+            n = n / 2
+            depth = depth + 2
+        }
+        unsafe {
+            SortRange(items, 0, count, depth, before)
+        }
+    }
+    unsafe void SortRange(ptr<T> a, u64 lo0, u64 hi0, u64 depth0, (T, T) => bool before) {
+        u64 lo = lo0
+        u64 hi = hi0
+        u64 depth = depth0
+        while (hi - lo > 16) {
+            if (depth == 0) {
+                HeapSort(a + lo, hi - lo, before)
+                return
+            }
+            depth--
+            // median of three to a[lo], the pivot (it stays there while the rest is split around it: Hoare's scheme)
+            u64 mid = lo + (hi - lo) / 2
+            if (before(a[mid], a[lo])) {
+                SwapAt(a, mid, lo)
+            }
+            if (before(a[hi - 1], a[lo])) {
+                SwapAt(a, hi - 1, lo)
+            }
+            if (before(a[hi - 1], a[mid])) {
+                SwapAt(a, hi - 1, mid)
+            }
+            SwapAt(a, lo, mid)
+            u64 i = lo
+            u64 j = hi
+            while (true) {
+                i++
+                while (before(a[i], a[lo])) {
+                    i++
+                }
+                j--
+                while (before(a[lo], a[j])) {
+                    j--
+                }
+                if (i >= j) {
+                    break
+                }
+                SwapAt(a, i, j)
+            }
+            SwapAt(a, lo, j)
+            // the smaller side by recursion, the larger by the loop: the stack stays O(log n)
+            if (j - lo < hi - j - 1) {
+                SortRange(a, lo, j, depth, before)
+                lo = j + 1
+            } else {
+                SortRange(a, j + 1, hi, depth, before)
+                hi = j
+            }
+        }
+        for (u64 k = lo + 1; k < hi; k++) {
+            u64 m = k
+            while (m > lo && before(a[m], a[m - 1])) {
+                SwapAt(a, m, m - 1)
+                m--
+            }
+        }
+    }
+    unsafe void SwapAt(ptr<T> a, u64 i, u64 j) {
+        T t = a[i]
+        a[i] = a[j]
+        a[j] = t
+    }
+    unsafe void HeapSort(ptr<T> a, u64 n, (T, T) => bool before) {
+        u64 start = n / 2
+        while (start > 0) {
+            start--
+            SiftDown(a, start, n, before)
+        }
+        u64 end = n
+        while (end > 1) {
+            end--
+            SwapAt(a, 0, end)
+            SiftDown(a, 0, end, before)
+        }
+    }
+    unsafe void SiftDown(ptr<T> a, u64 at, u64 n, (T, T) => bool before) {
+        u64 root = at
+        while (root * 2 + 1 < n) {
+            u64 child = root * 2 + 1
+            if (child + 1 < n && before(a[child], a[child + 1])) {
+                child++
+            }
+            if (!before(a[root], a[child])) {
+                return
+            }
+            SwapAt(a, root, child)
+            root = child
+        }
+    }
+    void Cleanup(ref this) {
+        Clear()
+        unsafe {
+            Free(items as ptr<u8>, room * SizeOf<T>())
+            items = 0 as ptr<T>
+        }
+        room = 0
+    }
+}
+
+// ---- Map<K, V>
+// Open addressing with linear probing: `room` slots (a power of two, at least 8); each is empty (0), full (1) or
+// removed (2, a marker that keeps later keys of the same probe run findable). It grows (to twice the room, or the same
+// room to drop the markers) before full and removed slots pass three quarters.
+public struct Map<K, V> {
+    ptr<u8> state
+    ptr<K> keys
+    ptr<V> vals
+    u64 count
+    u64 used
+    u64 room
+
+    public u64 Length(this) {
+        return count
+    }
+    // The slot that holds `key`, or room when there is none.
+    u64 Find(this, K key) {
+        if (room == 0) {
+            return room
+        }
+        u64 mask = room - 1
+        u64 i = Hash(key) & mask
+        unsafe {
+            while (state[i] != 0) {
+                if (state[i] == 1 && Equal(keys[i], key)) {
+                    return i
+                }
+                i = (i + 1) & mask
+            }
+        }
+        return room
+    }
+    public bool Has(this, K key) {
+        return Find(key) != room
+    }
+    // The value of `key`, to read or to change; a panic when the Map has no such key (ask Has first).
+    public ref V Get(this, K key) {
+        u64 i = Find(key)
+        if (i == room) {
+            panic("the Map has no such key")
+        }
+        unsafe {
+            return vals[i]
+        }
+    }
+    public ref V At(ref this, K key) {
+        u64 i = Find(key)
+        if (i == room) {
+            panic("the Map has no such key")
+        }
+        unsafe {
+            return vals[i]
+        }
+    }
+    // Set the value of `key` (the old value, if any, is cleaned up; so is the key passed when the Map has it already).
+    public void Set(ref this, own K key, own V value) {
+        if ((used + 1) * 4 > room * 3) {
+            Grow()
+        }
+        u64 mask = room - 1
+        u64 i = Hash(key) & mask
+        u64 free = room
+        unsafe {
+            while (state[i] != 0) {
+                if (state[i] == 1 && Equal(keys[i], key)) {
+                    CleanupAt(vals + i)
+                    vals[i] = value
+                    return
+                }
+                if (state[i] == 2 && free == room) {
+                    free = i
+                }
+                i = (i + 1) & mask
+            }
+            if (free == room) {
+                free = i
+                used++
+            }
+            state[free] = 1
+            keys[free] = key
+            vals[free] = value
+        }
+        count++
+    }
+    // Remove `key` and clean up its key and value; false when the Map has no such key.
+    public bool Remove(ref this, K key) {
+        u64 i = Find(key)
+        if (i == room) {
+            return false
+        }
+        unsafe {
+            CleanupAt(keys + i)
+            CleanupAt(vals + i)
+            state[i] = 2
+        }
+        count--
+        return true
+    }
+    // The slots, to go through everything: for s from 0 to Slots(), the full ones (Filled(s)) hold KeyAt(s), ValueAt(s).
+    public u64 Slots(this) {
+        return room
+    }
+    public bool Filled(this, u64 slot) {
+        CheckIndex(slot, room)
+        unsafe {
+            return state[slot] == 1
+        }
+    }
+    public ref K KeyAt(this, u64 slot) {
+        CheckIndex(slot, room)
+        unsafe {
+            if (state[slot] != 1) {
+                panic("this slot of the Map is empty")
+            }
+            return keys[slot]
+        }
+    }
+    public ref V ValueAt(ref this, u64 slot) {
+        CheckIndex(slot, room)
+        unsafe {
+            if (state[slot] != 1) {
+                panic("this slot of the Map is empty")
+            }
+            return vals[slot]
+        }
+    }
+    void Grow(ref this) {
+        u64 next = room * 2
+        if (next < 8) {
+            next = 8
+        }
+        if (count * 2 < room) {
+            next = room  // mostly removed markers: the same room, without them
+        }
+        unsafe {
+            ptr<u8> oldState = state
+            ptr<K> oldKeys = keys
+            ptr<V> oldVals = vals
+            u64 oldRoom = room
+            state = Alloc(next)
+            keys = Alloc(next * SizeOf<K>()) as ptr<K>
+            vals = Alloc(next * SizeOf<V>()) as ptr<V>
+            for (u64 z = 0; z < next; z++) {
+                state[z] = 0
+            }
+            room = next
+            used = count
+            u64 mask = next - 1
+            for (u64 s = 0; s < oldRoom; s++) {
+                if (oldState[s] == 1) {
+                    u64 i = Hash(oldKeys[s]) & mask
+                    while (state[i] != 0) {
+                        i = (i + 1) & mask
+                    }
+                    state[i] = 1
+                    keys[i] = oldKeys[s]
+                    vals[i] = oldVals[s]
+                }
+            }
+            Free(oldState, oldRoom)
+            Free(oldKeys as ptr<u8>, oldRoom * SizeOf<K>())
+            Free(oldVals as ptr<u8>, oldRoom * SizeOf<V>())
+        }
+    }
+    void Cleanup(ref this) {
+        unsafe {
+            for (u64 s = 0; s < room; s++) {
+                if (state[s] == 1) {
+                    CleanupAt(keys + s)
+                    CleanupAt(vals + s)
+                }
+            }
+            Free(state, room)
+            Free(keys as ptr<u8>, room * SizeOf<K>())
+            Free(vals as ptr<u8>, room * SizeOf<V>())
+            state = 0 as ptr<u8>
+            keys = 0 as ptr<K>
+            vals = 0 as ptr<V>
+        }
+        room = 0
+        count = 0
+        used = 0
+    }
+}

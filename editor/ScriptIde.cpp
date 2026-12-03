@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -429,22 +430,27 @@ struct SymbolIndexBuilder::Job {
     std::vector<std::string> files;
     SymbolIndex result;
     okay::thr::AtomicInt done;
+    okay::thr::AtomicInt read;       // files read and parsed so far (the loading bar's count)
+    okay::thr::AtomicInt cancel;
     okay::thr::Thread* thread = nullptr;
     bool taken = false;
 };
 static int BuildIndexThread(void* p) {
     auto* j = static_cast<SymbolIndexBuilder::Job*>(p);
     for (const auto& f : j->files) {
+        if (okay::thr::AtomicGet(&j->cancel)) break;
         std::ifstream in(f, std::ios::binary);
-        if (!in) continue;
-        std::stringstream ss; ss << in.rdbuf();
-        j->result.SetFile(f, ss.str());
+        if (in) {
+            std::stringstream ss; ss << in.rdbuf();
+            j->result.SetFile(f, ss.str());
+        }
+        okay::thr::AtomicAdd(&j->read, 1);
     }
     okay::thr::AtomicSet(&j->done, 1);
     return 0;
 }
 SymbolIndexBuilder::SymbolIndexBuilder() = default;
-SymbolIndexBuilder::~SymbolIndexBuilder() { Wait(); delete job_; }
+SymbolIndexBuilder::~SymbolIndexBuilder() { Cancel(); Wait(); delete job_; }
 bool SymbolIndexBuilder::Start(const std::vector<std::string>& files) {
     if (Busy()) return false;
     Wait();
@@ -456,14 +462,19 @@ bool SymbolIndexBuilder::Start(const std::vector<std::string>& files) {
     return true;
 }
 bool SymbolIndexBuilder::Busy() const { return job_ && okay::thr::AtomicGet(&job_->done) == 0; }
+std::size_t SymbolIndexBuilder::Done() const { return job_ ? (std::size_t)okay::thr::AtomicGet(&job_->read) : 0; }
+std::size_t SymbolIndexBuilder::Total() const { return job_ ? job_->files.size() : 0; }
+void SymbolIndexBuilder::Cancel() { if (job_) okay::thr::AtomicSet(&job_->cancel, 1); }
+bool SymbolIndexBuilder::Cancelled() const { return job_ && okay::thr::AtomicGet(&job_->cancel) != 0; }
 void SymbolIndexBuilder::Wait() {
     if (job_ && job_->thread) { okay::thr::WaitThread(job_->thread, nullptr); job_->thread = nullptr; }
 }
 bool SymbolIndexBuilder::Poll(SymbolIndex& out) {
     if (!job_ || job_->taken || okay::thr::AtomicGet(&job_->done) == 0) return false;
     Wait();
-    out = std::move(job_->result);
     job_->taken = true;
+    if (okay::thr::AtomicGet(&job_->cancel)) return false;   // a cancelled build hands nothing over
+    out = std::move(job_->result);
     return true;
 }
 
@@ -788,42 +799,60 @@ CaretCall CallAtCaret(const std::string& text, std::size_t caret) {
 // ---- templates ------------------------------------------------------------------------------------------------------------
 std::vector<ScriptTemplate> TemplatesFor(const std::string& language) {
     std::vector<ScriptTemplate> out;
-    out.push_back({"behaviour", "Behaviour (Start and Update)", okay::StarterScriptSource(language)});
-    if (language == "lua") {
+    out.push_back({"behaviour", "Behaviour (on_start and on_update)", okay::StarterScriptSource(language)});
+    if (language == "lua") {   // our own Lua (LuaScriptVM) on the OkayEngine API: every template loads and runs there
         out.push_back({"empty", "Empty", "local Script = {}\n\nreturn Script\n"});
         out.push_back({"trigger", "Trigger zone",
-                       "local Script = {}\n\n-- Runs when another object enters this object's trigger.\nfunction Script:OnTriggerEnter(other)\n"
-                       "    print(\"{Name}: entered\")\nend\n\n-- Runs when it leaves.\nfunction Script:OnTriggerExit(other)\nend\n\nreturn Script\n"});
+                       "local Script = {}\n\n-- Runs when another object comes into this object's trigger zone.\nfunction Script:on_overlap_begin(other)\n"
+                       "    Okay.log(Okay.Objects.name(other) .. \" entered {Name}\")\nend\n\n-- Runs when it leaves.\nfunction Script:on_overlap_end(other)\nend\n\nreturn Script\n"});
         out.push_back({"mover", "Mover (moves every frame)",
-                       "local Script = {\n    speed = 2,   -- settings show in the Inspector\n}\n\nfunction Script:Update(dt)\n"
-                       "    self.transform.position = self.transform.position + Vector3.new(self.speed * dt, 0, 0)\nend\n\nreturn Script\n"});
+                       "local Script = {\n    speed = 2,   -- settings show in the Inspector\n}\n\nfunction Script:on_update(dt)\n"
+                       "    Okay.Transform.move_by(Vector3(self.speed * dt, 0, 0))\nend\n\nreturn Script\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "local Script = {\n    interval = 1,\n    ticks = 0,\n}\n\nfunction Script:on_start()\n"
+                       "    Okay.Timer.every(self.interval, function()\n        self.ticks = self.ticks + 1\n        Okay.log(\"tick \" .. self.ticks)\n    end)\nend\n\nreturn Script\n"});
         return out;
     }
-    if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM): every template compiles and runs there
-        out.push_back({"empty", "Empty", "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n}\n"});
+    if (language == "javascript") {   // our own JavaScript (JavaScriptVM) on the OkayEngine API
+        out.push_back({"empty", "Empty", "export default class {Name} {\n}\n"});
         out.push_back({"trigger", "Trigger zone",
-                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
-                       "    // Runs when another object enters this object's trigger.\n"
-                       "    void OnTriggerEnter(Collider other)\n    {\n        Debug.Log($\"{other.name} entered {gameObject.name}\");\n    }\n\n"
-                       "    // Runs when it leaves.\n    void OnTriggerExit(Collider other)\n    {\n    }\n}\n"});
+                       "export default class {Name} {\n    // Runs when another object comes into this object's trigger zone.\n"
+                       "    onOverlapBegin(other) {\n        Okay.log(Okay.Objects.name(other) + \" entered {Name}\");\n    }\n\n"
+                       "    // Runs when it leaves.\n    onOverlapEnd(other) {\n    }\n}\n"});
         out.push_back({"mover", "Mover (moves every frame)",
-                       "using UnityEngine;\n\npublic class {Name} : MonoBehaviour\n{\n"
-                       "    [Range(0, 20)] public float speed = 2f;   // settings show in the Inspector\n\n"
-                       "    void Update()\n    {\n        transform.position += Vector3.right * speed * Time.deltaTime;\n    }\n}\n"});
-        out.push_back({"coroutine", "Coroutine (waits and repeats)",
-                       "using UnityEngine;\nusing System.Collections;\n\npublic class {Name} : MonoBehaviour\n{\n"
+                       "export default class {Name} {\n    speed = 2;   // settings show in the Inspector\n\n"
+                       "    onUpdate(dt) {\n        Okay.Transform.moveBy(new Vector3(this.speed * dt, 0, 0));\n    }\n}\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "export default class {Name} {\n    interval = 1;\n    ticks = 0;\n\n    onStart() {\n"
+                       "        Okay.Timer.every(this.interval, () => {\n            this.ticks++;\n            Okay.log(\"tick \" + this.ticks);\n        });\n    }\n}\n"});
+        return out;
+    }
+    if (language == "csharp") {   // our own C# interpreter (CSharpScriptVM) on the OkayEngine API: every template compiles and runs
+        out.push_back({"empty", "Empty", "using Okay;\n\npublic class {Name} : Script\n{\n}\n"});
+        out.push_back({"trigger", "Trigger zone",
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
+                       "    // Runs when another object comes into this object's trigger zone.\n"
+                       "    void OnOverlapBegin(GameObject other)\n    {\n        Okay.Log($\"{Okay.Objects.Name(other)} came into {Okay.Objects.Name()}\");\n    }\n\n"
+                       "    // Runs when it leaves.\n    void OnOverlapEnd(GameObject other)\n    {\n    }\n}\n"});
+        out.push_back({"mover", "Mover (moves every frame)",
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
+                       "    // setting range=0..20 unit=\"m/s\" tip=\"How fast it moves\"\n"
+                       "    public float speed = 2f;   // settings show in the Inspector\n\n"
+                       "    void OnUpdate(float dt)\n    {\n        Okay.Transform.MoveBy(new Vector3(speed * dt, 0, 0));\n    }\n}\n"});
+        out.push_back({"timer", "Timer (waits and repeats)",
+                       "using Okay;\n\npublic class {Name} : Script\n{\n"
                        "    public float interval = 1f;\n\n"
-                       "    // IEnumerator Start() runs as a coroutine: it can wait with yield return.\n"
-                       "    IEnumerator Start()\n    {\n        while (true)\n        {\n"
-                       "            Debug.Log(\"tick\");\n            yield return new WaitForSeconds(interval);\n        }\n    }\n}\n"});
+                       "    void OnStart()\n    {\n        // Tick runs every `interval` seconds until the object is removed\n"
+                       "        Okay.Timer.Every(interval, Tick);\n    }\n\n"
+                       "    void Tick()\n    {\n        Okay.Log(\"tick\");\n    }\n}\n"});
         return out;
     }
     out.push_back({"empty", "Empty", "// {Name}\n"});
     out.push_back({"trigger", "Trigger zone",
-                   "// Runs when another object enters this object's trigger.\nvoid OnTriggerEnter(Collider other)\n{\n"
-                   "    Debug.Log(\"{Name}: entered\");\n}\n\n// Runs when it leaves.\nvoid OnTriggerExit(Collider other)\n{\n}\n"});
+                   "// Runs when another object enters this object's trigger.\nvoid on_overlap_begin(Collider other)\n{\n"
+                   "    Okay.log(\"{Name}: entered\");\n}\n\n// Runs when it leaves.\nvoid on_overlap_end(Collider other)\n{\n}\n"});
     out.push_back({"mover", "Mover (moves every frame)",
-                   "public float speed = 2;\n\nvoid Update()\n{\n    transform.position += Vector3.right * speed * Time.deltaTime;\n}\n"});
+                   "public float speed = 2;\n\nvoid on_update()\n{\n    transform.position += Vector3.right * speed * Okay.Time.delta();\n}\n"});
     return out;
 }
 std::string FillTemplate(const std::string& body, const std::string& name) {
@@ -889,21 +918,21 @@ const std::vector<Snippet>& BuiltinSnippets() {
             // ---- Basics ----
             {"Basics", "One-line script (bare)", "No functions needed - a bare script runs every frame.",
                 "spin(90)\n"},
-            {"Basics", "New script (start + update)", "The two lifecycle functions with comments.",
-                "// Runs once when this object wakes up.\nstart() {\n    \n}\n\n// Runs every frame. dt = seconds since the last frame.\nupdate(dt) {\n    \n}\n"},
-            {"Basics", "start() - runs once", "Setup code that runs a single time.",
-                "start() {\n    \n}\n"},
-            {"Basics", "update(dt) - every frame", "Code that runs each frame.",
-                "update(dt) {\n    \n}\n"},
-            {"Basics", "on_collision(other) - when hit", "Runs when this object collides.",
-                "on_collision(other) {\n    \n}\n"},
+            {"Basics", "New script (on_start + on_update)", "The two lifecycle functions with comments.",
+                "// Runs once when this object wakes up.\non_start() {\n    \n}\n\n// Runs every frame. dt = seconds since the last frame.\non_update(dt) {\n    \n}\n"},
+            {"Basics", "on_start() - runs once", "Setup code that runs a single time.",
+                "on_start() {\n    \n}\n"},
+            {"Basics", "on_update(dt) - every frame", "Code that runs each frame.",
+                "on_update(dt) {\n    \n}\n"},
+            {"Basics", "on_hit_begin(other) - when hit", "Runs when this object collides.",
+                "on_hit_begin(other) {\n    \n}\n"},
             // ---- Movement ----
             {"Movement", "Move with WASD / arrows", "The WHOLE script is one line (runs every frame).",
                 "on_key_move(5)   // WASD / arrows, speed 5\n"},
             {"Movement", "Jump on Space", "Upward push when Space is pressed (needs a Rigidbody).",
                 "if (key_down(\"space\")) jump(8)   // no braces needed for one line\n"},
             {"Movement", "Shoot on a cooldown", "Fire at most a few times a second — cooldown() gates the rate.",
-                "update(dt) {\n    if (mouse(0) && cooldown(\"shoot\", 0.25)) {\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
+                "on_update(dt) {\n    if (mouse(0) && cooldown(\"shoot\", 0.25)) {\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
             {"Movement", "Follow the player", "One line: walk toward the object named Player.",
                 "follow(\"Player\", 3)\n"},
             {"Movement", "Smooth follow", "Glides toward Player with easing (softer than follow).",
@@ -915,23 +944,23 @@ const std::vector<Snippet>& BuiltinSnippets() {
             {"Movement", "Key event -> function", "Call your own function the frame a key is pressed.",
                 "on_key(\"space\", \"shoot\")\n\nshoot() {\n    spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n}\n"},
             {"Movement", "Shoot on click", "Spawn a bullet where we are when clicked.",
-                "update(dt) {\n    if (mouse_down(0)) {\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
+                "on_update(dt) {\n    if (mouse_down(0)) {\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
             // ---- Gameplay ----
             {"Gameplay", "Health + take damage", "A hp value that drops on collision and dies at 0.",
-                "start() {\n    hp = 100\n}\n\non_collision(other) {\n    hp = hp - 10\n    if (hp <= 0) {\n        destroy()\n    }\n}\n"},
+                "on_start() {\n    hp = 100\n}\n\non_hit_begin(other) {\n    hp = hp - 10\n    if (hp <= 0) {\n        destroy()\n    }\n}\n"},
             {"Gameplay", "Collect coin (+score)", "One line + remove: add_score does the shared score.",
-                "on_collision(other) {\n    add_score(1)\n    destroy()\n}\n"},
+                "on_hit_begin(other) {\n    add_score(1)\n    destroy()\n}\n"},
             {"Gameplay", "Spawn on a timer", "One line with timer() - no accumulator needed.",
                 "if (timer(\"spawn\", 2)) {\n    spawn(\"examples/node_playground/marker.okayprefab\", pos_x(), pos_y())\n}\n"},
             {"Gameplay", "Countdown to a scene", "Tick a timer down, then load a scene.",
-                "start() {\n    timeLeft = 10\n}\n\nupdate(dt) {\n    timeLeft = timeLeft - dt\n    if (timeLeft <= 0) {\n        print(\"Game over\")\n    }\n}\n"},
+                "on_start() {\n    timeLeft = 10\n}\n\non_update(dt) {\n    timeLeft = timeLeft - dt\n    if (timeLeft <= 0) {\n        print(\"Game over\")\n    }\n}\n"},
             {"Gameplay", "When the player is close", "Prints a line while this object is within 3 units of Player.",
-                "update(dt) {\n    if (dist_to(\"Player\") < 3) {\n        print(\"Player is close\")\n    }\n}\n"},
+                "on_update(dt) {\n    if (dist_to(\"Player\") < 3) {\n        print(\"Player is close\")\n    }\n}\n"},
             {"Gameplay", "Spawn a wave (loop)", "Create a row of enemies at start.",
-                "start() {\n    // Spawn 5 enemies in a row.\n    for (i = 0; i < 5; i = i + 1) {\n        spawn(\"examples/node_playground/marker.okayprefab\", i * 2, 0)\n    }\n}\n"},
+                "on_start() {\n    // Spawn 5 enemies in a row.\n    for (i = 0; i < 5; i = i + 1) {\n        spawn(\"examples/node_playground/marker.okayprefab\", i * 2, 0)\n    }\n}\n"},
             // ---- HUD (on-screen UI from script) ----
             {"HUD", "Health bar + buttons", "A draggable window with a bar and two buttons.",
-                "start() {\n    hp = 100\n}\n\nupdate(dt) {\n    ui_begin(\"HUD\", 24, 24, 240, 130)\n    ui_text(\"Health\")\n    ui_progress(hp / 100)\n    if (ui_button(\"Heal\")) { hp = 100 }\n    ui_sameline()\n    if (ui_button(\"Hurt\")) { hp = hp - 10 }\n    ui_end()\n}\n"},
+                "on_start() {\n    hp = 100\n}\n\non_update(dt) {\n    ui_begin(\"HUD\", 24, 24, 240, 130)\n    ui_text(\"Health\")\n    ui_progress(hp / 100)\n    if (ui_button(\"Heal\")) { hp = 100 }\n    ui_sameline()\n    if (ui_button(\"Hurt\")) { hp = hp - 10 }\n    ui_end()\n}\n"},
             // ---- Logic (building blocks) ----
             {"Logic", "if / else", "A branch.",
                 "if (/* condition */) {\n    \n} else {\n    \n}\n"},
@@ -955,16 +984,16 @@ const std::vector<Snippet>& BuiltinSnippets() {
                 "flee(\"Player\", 3)\n"},
             // ---- Abilities ----
             {"Abilities", "Ability with cooldown", "Fire on Space, but only every 1.5s.",
-                "start() {\n    cd = 0\n}\n\nupdate(dt) {\n    if (cd > 0) { cd = cd - dt }\n    if (key_down(\"space\") && cd <= 0) {\n        cd = 1.5   // seconds until it can fire again\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
+                "on_start() {\n    cd = 0\n}\n\non_update(dt) {\n    if (cd > 0) { cd = cd - dt }\n    if (key_down(\"space\") && cd <= 0) {\n        cd = 1.5   // seconds until it can fire again\n        spawn(\"examples/node_playground/shot.okayprefab\", pos_x(), pos_y())\n    }\n}\n"},
             {"Abilities", "Delay then act (once)", "Wait 3 seconds after start, then do something.",
-                "start() {\n    t = 0\n    done = 0\n}\n\nupdate(dt) {\n    if (done == 0) {\n        t = t + dt\n        if (t >= 3) {\n            done = 1\n            // ... runs once, 3 seconds in ...\n        }\n    }\n}\n"},
+                "on_start() {\n    t = 0\n    done = 0\n}\n\non_update(dt) {\n    if (done == 0) {\n        t = t + dt\n        if (t >= 3) {\n            done = 1\n            // ... runs once, 3 seconds in ...\n        }\n    }\n}\n"},
             // ---- Effects ----
             {"Effects", "Flash red when hit", "One call: turn red then fade back.",
-                "on_collision(other) {\n    flash(1, 0, 0)\n}\n"},
+                "on_hit_begin(other) {\n    flash(1, 0, 0)\n}\n"},
             {"Effects", "Shake when hit", "One call: a quick decaying shake.",
-                "on_collision(other) {\n    shake(0.4, 0.3)\n}\n"},
+                "on_hit_begin(other) {\n    shake(0.4, 0.3)\n}\n"},
             {"Effects", "Explode when hit", "One call: burst particles + remove this object.",
-                "on_collision(other) {\n    explode(30)\n}\n"},
+                "on_hit_begin(other) {\n    explode(30)\n}\n"},
             {"Effects", "Pulse forever (scale)", "One-line juice (bare script).",
                 "pulse(0.2, 3)\n"},
             // ---- Camera ----
@@ -972,40 +1001,40 @@ const std::vector<Snippet>& BuiltinSnippets() {
                 "set_cam(pos_x(), pos_y())\n"},
             // ---- Input ----
             {"Input", "Restart level on R", "Reload the current scene.",
-                "update(dt) {\n    if (key_down(\"r\")) {\n        reload_scene()\n    }\n}\n"},
+                "on_update(dt) {\n    if (key_down(\"r\")) {\n        reload_scene()\n    }\n}\n"},
             {"Input", "Next scene on N", "Advance to the next scene in the build list.",
-                "update(dt) {\n    if (key_down(\"n\")) {\n        load_next_scene()\n    }\n}\n"},
+                "on_update(dt) {\n    if (key_down(\"n\")) {\n        load_next_scene()\n    }\n}\n"},
             {"Input", "Toggle a menu with M", "Show / hide an object named Menu.",
-                "start() {\n    shown = 0\n}\n\nupdate(dt) {\n    if (key_down(\"m\")) {\n        shown = 1 - shown\n        if (shown == 1) { activate(\"Menu\") } else { deactivate(\"Menu\") }\n    }\n}\n"},
+                "on_start() {\n    shown = 0\n}\n\non_update(dt) {\n    if (key_down(\"m\")) {\n        shown = 1 - shown\n        if (shown == 1) { activate(\"Menu\") } else { deactivate(\"Menu\") }\n    }\n}\n"},
             {"Input", "Pause toggle on P", "Flip a shared 'paused' flag other scripts read.",
-                "update(dt) {\n    if (key_down(\"p\")) {\n        set(\"paused\", 1 - get(\"paused\"))\n    }\n}\n"},
+                "on_update(dt) {\n    if (key_down(\"p\")) {\n        set(\"paused\", 1 - get(\"paused\"))\n    }\n}\n"},
             // ---- Platformer ----
             {"Platformer", "Run + jump", "Move left/right and jump with Space (needs a Rigidbody).",
-                "update(dt) {\n    move(axis_x() * 5 * dt, 0)\n    if (key_down(\"space\")) {\n        jump(9)\n    }\n}\n"},
+                "on_update(dt) {\n    move(axis_x() * 5 * dt, 0)\n    if (key_down(\"space\")) {\n        jump(9)\n    }\n}\n"},
             // ---- Mini-games ----
             {"Mini-games", "Pong paddle (W/S)", "Move a paddle up/down and clamp it on screen.",
-                "update(dt) {\n    if (key(\"w\")) { move(0, 5 * dt, 0) }\n    if (key(\"s\")) { move(0, -5 * dt, 0) }\n    keep_in_box(-8, -4, -8, 4)   // fixed x, clamp y\n}\n"},
+                "on_update(dt) {\n    if (key(\"w\")) { move(0, 5 * dt, 0) }\n    if (key(\"s\")) { move(0, -5 * dt, 0) }\n    keep_in_box(-8, -4, -8, 4)   // fixed x, clamp y\n}\n"},
             {"Mini-games", "Bouncing ball", "Launch once, then bounce off the walls forever.",
-                "start() {\n    set_velocity(4, 3)\n}\n\nupdate(dt) {\n    bounce_in_box(-8, -5, 8, 5)\n}\n"},
+                "on_start() {\n    set_velocity(4, 3)\n}\n\non_update(dt) {\n    bounce_in_box(-8, -5, 8, 5)\n}\n"},
             {"Mini-games", "Stay on screen", "One line: clamp this object to the play area.",
                 "keep_in_box(-8, -5, 8, 5)\n"},
             {"Mini-games", "Wrap around edges", "One line: leave one side, appear on the other (asteroids).",
                 "wrap_in_box(-8, -5, 8, 5)\n"},
             // ---- Juice (tweens) ----
             {"Juice", "Pop in on start", "Scale up from nothing with an overshoot.",
-                "start() {\n    set_scale(0)\n    tween_scale(1, 0.4, \"out_back\")\n}\n"},
+                "on_start() {\n    set_scale(0)\n    tween_scale(1, 0.4, \"out_back\")\n}\n"},
             {"Juice", "Fade in on start", "Start invisible, fade to full over half a second.",
-                "start() {\n    set_color(1, 1, 1, 0)\n    tween_fade(1, 0.5)\n}\n"},
+                "on_start() {\n    set_color(1, 1, 1, 0)\n    tween_fade(1, 0.5)\n}\n"},
             {"Juice", "Punch on click", "A quick squash-and-settle when clicked.",
-                "update(dt) {\n    if (mouse_down(0)) {\n        tween_punch_scale(0.3, 0.3)\n    }\n}\n"},
+                "on_update(dt) {\n    if (mouse_down(0)) {\n        tween_punch_scale(0.3, 0.3)\n    }\n}\n"},
             // ---- Multiplayer ----
             {"Multiplayer", "Host (H) or Join (J)", "Start a server or connect to localhost.",
-                "update(dt) {\n    if (key_down(\"h\")) { net_host(7777) }\n    if (key_down(\"j\")) { net_join(\"127.0.0.1\", 7777) }\n}\n"},
+                "on_update(dt) {\n    if (key_down(\"h\")) { net_host(7777) }\n    if (key_down(\"j\")) { net_join(\"127.0.0.1\", 7777) }\n}\n"},
             {"Multiplayer", "Connection status HUD", "Show online / offline on screen.",
-                "update(dt) {\n    ui_begin(\"Net\", 20, 20, 200, 70)\n    if (net_connected()) {\n        ui_text(\"Connected\")\n    } else {\n        ui_text(\"Offline\")\n    }\n    ui_end()\n}\n"},
+                "on_update(dt) {\n    ui_begin(\"Net\", 20, 20, 200, 70)\n    if (net_connected()) {\n        ui_text(\"Connected\")\n    } else {\n        ui_text(\"Offline\")\n    }\n    ui_end()\n}\n"},
             // ---- Motion (math) ----
             {"Motion", "Move in a circle", "Orbit the origin using sin/cos.",
-                "start() {\n    ang = 0\n}\n\nupdate(dt) {\n    ang = ang + dt\n    set_pos(cos(ang) * 3, sin(ang) * 3)\n}\n"},
+                "on_start() {\n    ang = 0\n}\n\non_update(dt) {\n    ang = ang + dt\n    set_pos(cos(ang) * 3, sin(ang) * 3)\n}\n"},
             {"Motion", "Bob up and down", "One line: hover around the start height.",
                 "bob(0.5, 2)\n"},
             {"Motion", "Pulse size (juice)", "One line: gently grow and shrink forever.",
@@ -1019,39 +1048,41 @@ const std::vector<Snippet>& BuiltinSnippets() {
             {"Movement", "Move to a spot", "One line: walk to a point and stop there.",
                 "move_to(0, 5, 3)   // go to (0,5) at speed 3\n"},
             {"Spawning", "Spawn a ring (wave)", "Spawn N enemies in a ring around you, once.",
-                "start() {\n    spawn_wave(\"examples/node_playground/marker.okayprefab\", 8, 3)\n}\n"},
+                "on_start() {\n    spawn_wave(\"examples/node_playground/marker.okayprefab\", 8, 3)\n}\n"},
             {"Abilities", "Auto-fire at the player", "Fire a bullet at the player twice a second.",
-                "start() {\n    every(0.5, \"fire\")\n}\n\nfunction fire() {\n    shoot_at(\"Player\", \"examples/node_playground/shot.okayprefab\", 6)\n}\n"},
+                "on_start() {\n    every(0.5, \"fire\")\n}\n\nfunction fire() {\n    shoot_at(\"Player\", \"examples/node_playground/shot.okayprefab\", 6)\n}\n"},
             {"Motion", "Grow while Up held", "Scale up as long as the Up key is down.",
-                "start() {\n    s = 1\n}\n\nupdate(dt) {\n    if (key(\"up\")) {\n        s = s + dt\n        set_scale(s)\n    }\n}\n"},
+                "on_start() {\n    s = 1\n}\n\non_update(dt) {\n    if (key(\"up\")) {\n        s = s + dt\n        set_scale(s)\n    }\n}\n"},
             // ---- Enemy AI (more) ----
             {"Enemy AI", "Patrol or chase (state)", "Chase when close, otherwise walk right.",
-                "update(dt) {\n    if (dist_to(\"Player\") < 5) {\n        follow(\"Player\", 3)\n    } else {\n        walk(1, 0, 2)\n    }\n}\n"},
+                "on_update(dt) {\n    if (dist_to(\"Player\") < 5) {\n        follow(\"Player\", 3)\n    } else {\n        walk(1, 0, 2)\n    }\n}\n"},
             {"Enemy AI", "Random chance spawner", "Every second, 50% chance to spawn from above.",
-                "start() {\n    t = 0\n}\n\nupdate(dt) {\n    t = t + dt\n    if (t >= 1) {\n        t = 0\n        if (chance(0.5)) {\n            spawn(\"examples/node_playground/marker.okayprefab\", rand(-4, 4), 3)\n        }\n    }\n}\n"},
+                "on_start() {\n    t = 0\n}\n\non_update(dt) {\n    t = t + dt\n    if (t >= 1) {\n        t = 0\n        if (chance(0.5)) {\n            spawn(\"examples/node_playground/marker.okayprefab\", rand(-4, 4), 3)\n        }\n    }\n}\n"},
             // ---- Gameplay (more) ----
             {"Gameplay", "Regenerate health (capped)", "Heal over time up to 100.",
-                "start() {\n    hp = 100\n}\n\nupdate(dt) {\n    if (hp < 100) {\n        hp = clamp(hp + 10 * dt, 0, 100)\n    }\n}\n"},
+                "on_start() {\n    hp = 100\n}\n\non_update(dt) {\n    if (hp < 100) {\n        hp = clamp(hp + 10 * dt, 0, 100)\n    }\n}\n"},
             {"Gameplay", "Win at 10 points", "Load the Win scene once score reaches 10.",
-                "update(dt) {\n    if (get(\"score\") >= 10) {\n        load_scene(\"Win\")\n    }\n}\n"},
+                "on_update(dt) {\n    if (get(\"score\") >= 10) {\n        load_scene(\"Win\")\n    }\n}\n"},
             {"Gameplay", "Remember spawn, respawn on R", "Snap back to the start position.",
-                "start() {\n    sx = pos_x()\n    sy = pos_y()\n}\n\nupdate(dt) {\n    if (key_down(\"r\")) {\n        set_pos(sx, sy)\n    }\n}\n"},
+                "on_start() {\n    sx = pos_x()\n    sy = pos_y()\n}\n\non_update(dt) {\n    if (key_down(\"r\")) {\n        set_pos(sx, sy)\n    }\n}\n"},
             {"Gameplay", "Count a shared timer", "Add up elapsed time in a shared variable.",
-                "update(dt) {\n    set(\"time\", get(\"time\") + dt)\n}\n"},
+                "on_update(dt) {\n    set(\"time\", get(\"time\") + dt)\n}\n"},
     };
     static const std::pair<const char*, const char*> kCs[] = {
-            {"Public Field",      "public float speed = 5f;\n"},
-            {"Start + Update",    "void Start()\n{\n}\n\nvoid Update()\n{\n}\n"},
-            {"Coroutine",         "IEnumerator Routine()\n{\n    yield return new WaitForSeconds(1f);\n}\n"},
-            {"Trigger Handler",   "void OnTriggerEnter2D(Collider2D other)\n{\n    if (other.CompareTag(\"Player\"))\n    {\n    }\n}\n"},
-            {"Collision Handler", "void OnCollisionEnter(Collision other)\n{\n    Debug.Log(other.name);\n}\n"},
-            {"GetComponent",      "var rb = GetComponent<Rigidbody>();\n"},
+            {"Setting",           "// setting range=0..10 tip=\"How fast\"\npublic float speed = 5f;\n"},
+            {"Start + Update",    "void OnStart()\n{\n}\n\nvoid OnUpdate(float dt)\n{\n}\n"},
+            {"After a Wait",      "Okay.Timer.After(1f, () => Okay.Log(\"a second later\"));\n"},
+            {"Overlap Handler",   "void OnOverlapBegin(GameObject other)\n{\n    if (Okay.Objects.HasTag(\"Player\", other))\n    {\n    }\n}\n"},
+            {"Hit Handler",       "void OnHitBegin(GameObject other)\n{\n    Okay.Log(Okay.Objects.Name(other));\n}\n"},
+            {"Move With Keys",    "Okay.Transform.MoveBy(Okay.Input.ActionDirection(\"Move\") * 5f * Okay.Time.Delta());\n"},
             {"List",              "List<int> items = new List<int>();\n"},
             {"Dictionary",        "Dictionary<string, int> scores = new Dictionary<string, int>();\n"},
             {"foreach Loop",      "foreach (var item in items)\n{\n}\n"},
             {"Enum",              "public enum State { Idle, Run, Jump }\n"},
             {"Auto Property",     "public int Lives { get; set; } = 3;\n"},
-            {"Repeating Timer",   "IEnumerator Tick()\n{\n    while (true)\n    {\n        yield return new WaitForSeconds(1f);\n    }\n}\n"},
+            {"Repeating Timer",   "Okay.Timer.Every(1f, () => Okay.Log(\"tick\"));\n"},
+            {"Send a Message",    "Okay.Events.Send(\"hurt\", 10, Okay.Objects.Find(\"Enemy\"));\n"},
+            {"try / catch",       "try\n{\n}\ncatch (Exception e)\n{\n    Okay.Error(e.Message);\n}\n"},
     };
     static const std::vector<Snippet> all = [] {
         std::vector<Snippet> v;
@@ -1064,21 +1095,21 @@ const std::vector<Snippet>& BuiltinSnippets() {
 
 const std::vector<std::pair<std::string, std::string>>& CSharpQuickReference() {
     static const char* kRows[][2] = {
-            {"public float speed = 5;  [Header(\"Move\")]", "Inspector fields + a heading for them"},
-            {"int lives = 3;  float t;  bool on;  string name;", "typed: int drops decimals, wrong kinds are errors"},
-            {"const float G = 9.8;  static int alive;", "never changes / shared by every object"},
-            {"void Start() / Update() / FixedUpdate() / OnDestroy()", "lifecycle (Time.deltaTime inside)"},
-            {"transform.position += Vector3.up * 2;", "Vector3 maths, transform.Translate/Rotate"},
-            {"Input.GetAxis(\"Horizontal\"), GetKeyDown(KeyCode.Space)", "input"},
+            {"public class Player : Script { ... }", "a script (using Okay;), its public fields are settings"},
+            {"// setting group=\"Move\" range=0..10 tip=\"..\"", "the line above a setting describes it in the Inspector"},
+            {"void OnStart() / OnUpdate(float dt) / OnStep(float dt) / OnRemove()", "hooks the engine calls"},
+            {"Okay.Transform.MoveBy(new Vector3(0, 1, 0))", "the engine: Okay.<Area>.<Function>(..., target)"},
+            {"Okay.Input.KeyHeld(\"w\"), Okay.Input.ActionPressed(\"Jump\")", "input"},
             {"List<int>, Dictionary<string,int>, int[]", "collections + Add/Remove/Count/..."},
             {"xs.Where(x => x > 2).Select(x => x * 10)", "lambdas + LINQ-style helpers"},
-            {"(int)f, $\"hp {hp}\", s.ToUpper(), n.ToString(\"F2\")", "casts, strings"},
-            {"enum State { Idle, Run }  switch (state) { case State.Run: }", "enums + switch"},
-            {"IEnumerator Blink() { yield return new WaitForSeconds(1); }", "coroutines (StartCoroutine)"},
-            {"GetComponent<Rigidbody2D>().velocity = v;", "components: Rigidbody(2D), Animator, Renderer, Text, AudioSource"},
-            {"void OnTriggerEnter2D(Collider2D other) { other.CompareTag(..) }", "physics events"},
-            {"Destroy(gameObject, 2), Instantiate(prefab, pos, rot)", "objects"},
-            {"Invoke(\"Fire\", 1), InvokeRepeating(..), Debug.Log(..)", "timers + logging"},
+            {"(int)f, $\"hp {hp:F1}\", s.ToUpper(), n.ToString(\"D3\")", "casts, text and number formats"},
+            {"class Enemy : Unit { public override void Hit() { base.Hit(); } }", "inheritance, interfaces, structs, generics"},
+            {"try { ... } catch (Exception e) { ... } finally { ... }", "exceptions"},
+            {"Okay.Timer.After(2f, Explode), Okay.Timer.Every(1f, () => ...)", "waiting and repeating"},
+            {"void OnOverlapBegin(GameObject other) { ... }", "trigger zones (OnHitBegin for bodies)"},
+            {"Okay.Objects.FromPrefab(\"Bullet.okayprefab\", pos), Okay.Objects.Remove(other)", "objects"},
+            {"Okay.Events.Send(\"hurt\", 10, enemy), Okay.Store.Set(\"coins\", 3)", "talking to other scripts, any language"},
+            {"Okay.Log(..), Okay.Warn(..), Okay.Error(..)", "the Console"},
     };
     static const std::vector<std::pair<std::string, std::string>> rows = [] {
         std::vector<std::pair<std::string, std::string>> v;

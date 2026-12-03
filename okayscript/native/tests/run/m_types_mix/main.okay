@@ -1,0 +1,13 @@
+module m_types_mix
+import lib
+
+void main() {
+    print(lib.first("héllo wörld"))
+    print(lib.upper('q'))
+    print(lib.upper('5'))
+    print(lib.avg(1.5, 2.5))
+    lib.Vec v = lib.make(1.25, 2.5)
+    print(v.x + v.y)
+    print(lib.length_of("日本語"))
+    print(lib.starts_with_h("hello"))
+}

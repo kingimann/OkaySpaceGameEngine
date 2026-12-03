@@ -1,0 +1,136 @@
+module fs_files
+import std.os
+import std.fs
+
+// std.fs on every target (design note 28): whole files, an open File, appending, Stat, folders made, listed (sorted),
+// renamed and removed, and the errors, all inside a fresh folder under $OKAY_TEST_DIR (the exit test sets it; else the
+// current folder), which is removed at the end. The expected output is the same on linux-x64, linux-arm64 and
+// windows-x64.
+
+void Check(str what, i64 r) {
+    String line = String(what)
+    line.Append(": ")
+    line.AppendI64(r)
+    if (r < 0) {
+        line.Append(" (")
+        line.Append(os.ErrorText(r))
+        line.Append(")")
+    }
+    print(line.AsStr())
+}
+
+void main() {
+    String base = String("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    String root = fs.Join(base.AsStr(), "okay_fs_files")
+    fs.RemoveAll(root.AsStr())  // left over from a run that stopped
+    String deep = fs.Join(root.AsStr(), "a/b/c")
+    Check("MakeDirs", fs.MakeDirs(deep.AsStr()))
+    Check("MakeDirs again", fs.MakeDirs(deep.AsStr()))
+    Check("MakeDir existing", fs.MakeDir(deep.AsStr()))
+    String file = fs.Join(root.AsStr(), "a/notes.txt")
+    Check("WriteAll", fs.WriteAll(file.AsStr(), "first line\n"))
+    Check("Append", fs.Append(file.AsStr(), "second line \u{e9}\n"))
+    String text = String("")
+    Check("ReadAll", fs.ReadAll(file.AsStr(), ref text))
+    os.Write(1, text.AsStr())
+    var info = fs.Info { size = 0, isDir = false, modifiedNs = 0 }
+    Check("Stat file", fs.Stat(file.AsStr(), ref info))
+    print(info.size)
+    print(info.isDir)
+    print(info.modifiedNs > 1600000000000000000)  // after 2020
+    Check("Stat folder", fs.Stat(deep.AsStr(), ref info))
+    print(info.isDir)
+    Check("Stat missing", fs.Stat(fs.Join(root.AsStr(), "nothing").AsStr(), ref info))
+    print(fs.Exists(file.AsStr()))
+    print(fs.IsDir(file.AsStr()))
+
+    // an open File: written in pieces, read back in small reads, closed by its Cleanup
+    String big = fs.Join(root.AsStr(), "big.bin")
+    {
+        fs.File f = fs.NewFile()
+        Check("Create", fs.Create(big.AsStr(), ref f))
+        for (i64 i = 0; i < 1000; i++) {
+            String piece = String("")
+            piece.AppendI64(i)
+            piece.Append(",")
+            f.Write(piece.AsStr())
+        }
+        print(f.IsOpen())
+    }
+    String all = String("")
+    {
+        fs.File g = fs.NewFile()
+        Check("Open", fs.Open(big.AsStr(), ref g))
+        i64 reads = 0
+        while (true) {
+            i64 n = g.Read(ref all, 1000)
+            if (n <= 0) {
+                Check("last Read", n)
+                break
+            }
+            reads++
+        }
+        print(reads)
+        Check("Close", g.Close())
+        Check("Close again", g.Close())
+        Check("Read closed", g.Read(ref all, 10))
+    }
+    print(all.Length())
+    print(all.Slice(0, 20))
+    print(all.Slice(all.Length() - 12, all.Length()))
+    Check("WriteAll shorter", fs.WriteAll(big.AsStr(), "short"))
+    String again = String("")
+    fs.ReadAll(big.AsStr(), ref again)
+    print(again.AsStr())
+
+    // listing: sorted by bytes, without . and ..
+    fs.WriteAll(fs.Join(root.AsStr(), "Zeta.txt").AsStr(), "z")
+    fs.WriteAll(fs.Join(root.AsStr(), "alpha.txt").AsStr(), "a")
+    fs.WriteAll(fs.Join(root.AsStr(), "_under").AsStr(), "")
+    List<String> names = List<String>()
+    Check("ListDir", fs.ListDir(root.AsStr(), ref names))
+    for (u64 i = 0; i < names.Length(); i++) {
+        print(names.Get(i).AsStr())
+    }
+    List<String> none = List<String>()
+    Check("ListDir of a file", fs.ListDir(file.AsStr(), ref none))
+    Check("ListDir missing", fs.ListDir(fs.Join(root.AsStr(), "nothing").AsStr(), ref none))
+    Check("ListDir empty", fs.ListDir(deep.AsStr(), ref none))
+    print(none.Length())
+
+    // rename, remove, errors
+    String moved = fs.Join(root.AsStr(), "moved.txt")
+    Check("Rename", fs.Rename(file.AsStr(), moved.AsStr()))
+    print(fs.Exists(file.AsStr()))
+    Check("Rename over", fs.Rename(fs.Join(root.AsStr(), "alpha.txt").AsStr(), moved.AsStr()))
+    String m = String("")
+    fs.ReadAll(moved.AsStr(), ref m)
+    print(m.AsStr())
+    Check("Remove full folder", fs.Remove(fs.Join(root.AsStr(), "a").AsStr()))
+    Check("Remove empty folder", fs.Remove(deep.AsStr()))
+    Check("Remove file", fs.Remove(moved.AsStr()))
+    Check("Remove missing", fs.Remove(moved.AsStr()))
+    String nope = String("")
+    Check("ReadAll missing", fs.ReadAll(moved.AsStr(), ref nope))
+    Check("ReadAll folder", fs.ReadAll(root.AsStr(), ref nope))
+    String zero = String("x")
+    zero.PushByte(0)
+    Check("ReadAll 0 byte", fs.ReadAll(zero.AsStr(), ref nope))
+    Check("WriteAll into missing folder", fs.WriteAll(fs.Join(root.AsStr(), "no/such.txt").AsStr(), "x"))
+    Check("RemoveAll", fs.RemoveAll(root.AsStr()))
+    print(fs.Exists(root.AsStr()))
+
+    // path text
+    print(fs.FileName("a/b/c.txt"))
+    print(fs.FileName("a/b/"))
+    print(fs.Parent("a/b/c.txt"))
+    print(fs.Parent("c.txt"))
+    print(fs.Parent("/c"))
+    print(fs.Extension("a/b.tar.gz"))
+    print(fs.Extension("a/.profile"))
+    print(fs.Join("", "x").AsStr())
+    print(fs.Join("a/", "x").AsStr())
+}

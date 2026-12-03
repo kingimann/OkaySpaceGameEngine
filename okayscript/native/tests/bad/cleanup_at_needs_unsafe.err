@@ -1,0 +1,1 @@
+bad/cleanup_at_needs_unsafe.okay:7:5: error OS2009: `CleanupAt` needs an `unsafe` block

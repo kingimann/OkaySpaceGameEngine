@@ -1,0 +1,27 @@
+module arraylit
+
+void main() {
+    var a = [10, 20, 30]
+    print(a.length)
+    print(a[0] + a[2])
+    var m = [[1, 2, 3], [4, 5, 6]]
+    print(m.length)
+    print(m[1].length)
+    print(m[1][2])
+    i32 total = 0
+    foreach (row in m) {
+        foreach (v in row) total += v
+    }
+    print(total)
+    m[0][1] = 50
+    print(m[0][1])
+    var copy = m
+    copy[0][1] = 7
+    print(m[0][1])
+    print(copy[0][1])
+    str[3] names = ["ann", "bob", "cy"]
+    foreach (i, n in names) {
+        print(i)
+        print(n)
+    }
+}

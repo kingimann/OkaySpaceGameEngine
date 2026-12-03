@@ -1,0 +1,140 @@
+{
+  "name": "okayscript",
+  "displayName": "OkayScript",
+  "description": "OkayScript (.okay) for VS Code: colours, errors as you type, hover, go to definition, completion, outline, and Build / Run with okayscript.exe.",
+  "version": "0.1.0",
+  "publisher": "okayspace",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:okayscript"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "okayscript",
+        "aliases": [
+          "OkayScript",
+          "okayscript"
+        ],
+        "extensions": [
+          ".okay"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "okayscript",
+        "scopeName": "source.okayscript",
+        "path": "./syntaxes/okayscript.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "okayscript.build",
+        "title": "Build",
+        "category": "OkayScript"
+      },
+      {
+        "command": "okayscript.run",
+        "title": "Run",
+        "category": "OkayScript"
+      },
+      {
+        "command": "okayscript.check",
+        "title": "Check",
+        "category": "OkayScript"
+      },
+      {
+        "command": "okayscript.restartServer",
+        "title": "Restart the language server",
+        "category": "OkayScript"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "okayscript.run",
+          "when": "resourceLangId == okayscript"
+        },
+        {
+          "command": "okayscript.build",
+          "when": "resourceLangId == okayscript"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "okayscript.run",
+        "key": "ctrl+f5",
+        "when": "editorLangId == okayscript"
+      },
+      {
+        "command": "okayscript.build",
+        "key": "ctrl+shift+b",
+        "when": "editorLangId == okayscript"
+      }
+    ],
+    "configuration": {
+      "title": "OkayScript",
+      "properties": {
+        "okayscript.path": {
+          "type": "string",
+          "default": "",
+          "description": "The full path of okayscript.exe. Empty: the one the OkaySpace installer put in %LOCALAPPDATA%\\OkaySpace\\Tools, else `okayscript` from PATH."
+        },
+        "okayscript.target": {
+          "type": "string",
+          "enum": [
+            "",
+            "windows-x64",
+            "linux-x64",
+            "linux-arm64"
+          ],
+          "default": "",
+          "description": "The machine OkayScript: Build makes programs for. Empty: this computer."
+        },
+        "okayscript.languageServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start `okayscript lsp` for errors as you type, hover, go to definition, completion and the outline."
+        }
+      }
+    },
+    "problemMatchers": [
+      {
+        "name": "okayscript",
+        "owner": "okayscript",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(.*?):(\\d+):(\\d+): error (\\w+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "code": 4,
+          "message": 5
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "okayscript",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "build, run or check"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+module forever
+
+i32 find(i32 target) {
+    for (i32 i = 0; ; i++) {
+        if (i * i >= target) { return i }
+    }
+}
+
+void main() {
+    print(find(10))     // 4
+    print(find(16))     // 4
+    print(find(17))     // 5
+    i32 count = 0
+    for (;;) {
+        count++
+        if (count == 4) { break }
+    }
+    print(count)        // 4
+}

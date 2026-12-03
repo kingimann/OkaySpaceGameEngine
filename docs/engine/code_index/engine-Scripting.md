@@ -2,34 +2,72 @@
 
 # Code index: engine-Scripting
 
-Back to the [code index](../code_index.md). 8 headers, 92 names.
+Back to the [code index](../code_index.md). 11 headers, 158 names.
 
 ## `engine/include/okay/Scripting/CSharpScriptVM.hpp`
 
-- `CSharpScriptVM` class, line 20: C# game scripts on our own interpreter (language "csharp", files ".cs"; "cs" is an alias).
+- `CSharpScriptVM` class, line 18: C# game scripts on our own interpreter (language "csharp", files ".cs"; "cs" is an alias).
 
 ## `engine/include/okay/Scripting/NextScriptVM.hpp`
 
-- `NextScriptVM` class, line 17: The new OkayScript: C#-style classes compiled and checked before they run
+- `NextScriptVM` class, line 19: The new OkayScript: C#-style classes compiled and checked before they run
+
+## `engine/include/okay/Scripting/OkayApi.hpp`
+
+- `ApiCase` enum, line 28: How a language spells API names: snake_case (OkayScript, Lua), PascalCase (C#, the typed language, visual-script
+- `OkayApiCased` function, line 31: "move_by" -> "move_by" / "MoveBy" / "moveBy".
+- `OkayApiName` function, line 34: The full name of an API entry: "Okay.Transform.move_by" / "Okay.Transform.MoveBy" / "Okay.Transform.moveBy"; an
+- `ApiCaseFor` function, line 37: The language's case for a script language id ("okayscript", "lua" -> Snake; "csharp", "okayscript-next" -> Pascal;
+- `OkayApiEntries` function, line 39: Every entry of the API (those with an area), in description order.
+- `OkayApiHook` struct, line 43: One hook: the engine event a VM is called with (CallStart's "Awake"/"Start", CallUpdate's "Update", CallEvent's
+- `OkayApiHooks` function, line 49
+- `OkayApiHookFor` function, line 53: The hook name a script defines for an engine event, in a language's case ("on_fixed_update" -> "on_step"
+- `IsOkayApiHook` function, line 55: True when 'name' (in the language's case) is one of the API's hooks.
+- `OkayApiRemoved` struct, line 58: A name that is not part of the API, and what to use instead.
+- `OkayApiRemovedNames` function, line 64
+- `FindRemovedApiName` function, line 66: The removed entry for 'old' used as 'kind' ("name", "hook", "attribute") in 'language', or null.
+- `RemovedApiMessage` function, line 68: "'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'" (the replacement in the language's case).
+- `FindRemovedApiUses` function, line 71: Scan a script's source (any of our languages: comments //, /* */, -- and --[[ ]], strings '', "", '') for
+- `OkayApiKindWord` function, line 73: The word a hover text uses for a value kind ("number", "Vector3"...); 'listWord' is the language's word for a list.
+- `OkayApiAreaSummary` function, line 75: "Okay.<area>: fn, fn, ..." in the language's case (the hover text of an area's name).
+- `NearestApiName` function, line 77: The name in 'names' closest to 'word' (at most 2 letters different), or "" (for "did you mean").
+- `OkayApiUnknownName` function, line 81: The Script Editor's check of a name after 'Okay.': 'first' is the word after 'Okay.', 'second' the word after
+- `RemovedApiNamesOk` function, line 87: True when 'source' uses no removed name; otherwise false with "line L, column C: <message> (and N more)" in 'error'.
+- `ScriptSettingInfo` struct, line 91: A setting line ("// setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"..\" label=\"..\""), in the
+- `ParseSettingLine` function, line 97
+- `ObjectHasFunction` function, line 108: True when a script on 'target' defines 'function'.
+- `After` function, line 111: Run 'fn' once after 'seconds' (the scene's Scheduler, scaled time); dropped when 'owner' is removed. Returns the
+- `Every` function, line 113: Run 'fn' every 'seconds'. Returns the timer number.
+- `CancelTimer` function, line 114
+- `TimerRemaining` function, line 116: Seconds until the timer runs next; -1 when it is gone.
+- `Announce` function, line 118: Announce 'event' to its listeners (Okay.Events.listen). Returns how many heard it.
+- `StoreSet` function, line 120: The scene store and the program store (Okay.Store).
+- `StoreGet` function, line 121
+- `StoreHas` function, line 122
+- `StoreErase` function, line 123
+- `SetContact` function, line 125: The touch a hit or overlap hook is about to run for (ScriptComponent sets it): Okay.Physics.contact_point & co.
+- `SetScriptDelta` function, line 128: The step the script about to run is in (ScriptComponent sets it before on_update and each on_step): what
+- `ScriptDelta` function, line 129
+- `ResetServices` function, line 131: For tests: forget every listener, stored value and the last ray.
 
 ## `engine/include/okay/Scripting/OkayScriptVM.hpp`
 
-- `OkayScriptVM` class, line 18: The built-in, dependency-free scripting backend. It implements a small
+- `OkayScriptVM` class, line 20: The built-in, dependency-free scripting backend. It implements a small
 
 ## `engine/include/okay/Scripting/ScriptApiRegistry.hpp`
 
 - `ScriptApiError` struct, line 34: What a shared function reports to the script that called it (wrong object, unknown name, ...).
-- `ScriptApiType` enum, line 36
-- `ScriptApiKind` enum, line 38
-- `ScriptApiParam` struct, line 44
-- `ApiParam` function, line 53: A required parameter, and an optional one with its default: the builders every table of entries uses (ScriptApiCore.cpp, a
-- `ApiOptParam` function, line 54
-- `ScriptApiEntry` struct, line 58
-- `AddScriptApi` function, line 83: Add an OkayScript-only function (the form engine modules use).
-- `ScriptApis` function, line 87: Every shared function, in registration order (the engine's own come first).
-- `FindScriptApi` function, line 89: The entry with this OkayScript name or alias, or null.
-- `ScriptApiDuplicateCount` function, line 104: How many times a language tried to define a function the shared table already has (a second copy).
-- `NoteScriptApiDuplicate` function, line 105
+- `ScriptApiType` enum, line 38: Object: an object reference (vs::VsValue::Object) or an object's name; an empty value = the call's default object.
+- `ScriptApiKind` enum, line 40
+- `ScriptApiParam` struct, line 46
+- `ApiParam` function, line 55: A required parameter, and an optional one with its default: the builders every table of entries uses (ScriptApiCore.cpp, a
+- `ApiOptParam` function, line 56
+- `ScriptApiEntry` struct, line 60
+- `AddScriptApi` function, line 91: Add an OkayScript-only function (the form engine modules use).
+- `ScriptApis` function, line 95: Every shared function, in registration order (the engine's own come first).
+- `FindScriptApi` function, line 97: The entry with this OkayScript name or alias, or null.
+- `ScriptApiDuplicateCount` function, line 112: How many times a language tried to define a function the shared table already has (a second copy).
+- `NoteScriptApiDuplicate` function, line 113
 
 ## `engine/include/okay/Scripting/ScriptBindings.hpp`
 
@@ -79,6 +117,43 @@ Back to the [code index](../code_index.md). 8 headers, 92 names.
 - `RetObject` function, line 162
 - `RetComponent` function, line 163
 
+## `engine/include/okay/Scripting/ScriptDebug.hpp`
+
+- `StackFrame` struct, line 33: One frame of a stopped script's call stack, innermost first.
+- `Variable` struct, line 40: A variable as the debugger shows it: its name, its value as text and the kind of value.
+- `IDebugTarget` class, line 48: What a language backend hands the debugger while it is stopped. Valid only inside the call to 'onStop' (the frames
+- `Step` enum, line 63
+- `StopReason` enum, line 64
+- `StopReasonName` function, line 65
+- `WatchValue` struct, line 68: One watch's result at a stop.
+- `StopEvent` struct, line 76: What the handler gets at a stop. 'target' is live while the handler runs (Evaluate more, read other frames' locals).
+- `Breakpoint` struct, line 88
+- `NormalizePath` function, line 97: A file name as the debugger compares it: '/' separators, no "./", lower case (scripts are found by name on Windows).
+- `SameScriptFile` function, line 100: True when two file names name the same script: equal, or one ends with "/" + the other ("Assets/Scripts/Player.okay"
+- `IsVisualScriptFile` function, line 102: True when 'path' is a visual-script graph (.okayvs): its breakpoints go to the visual-script debugger.
+- `ScriptDebugger` class, line 104
+- `ScriptFileScope` class, line 185: While alive, the calling thread runs the script 'file' (ScriptDebugger::CurrentFile). The Script component sets it
+- `ValueText` struct, line 198: A value as debugger text: numbers without trailing zeros, text in quotes, vectors "(x, y, z)", lists "[n items]".
+- `DescribeValue` function, line 205: The debugger text of an engine value (vs::VsValue): what OkayScript and the bridges show.
+
+## `engine/include/okay/Scripting/ScriptHotReload.hpp`
+
+- `HotReloadResult` struct, line 24
+- `ValueKind` function, line 39: The kind of a value for the "same kind" rule ("number", "text", "bool", "vector", "color", "list", "map", "object",
+- `CarryGlobals` function, line 42: The default carrier: GlobalNames / GetGlobal / SetGlobal, names and kinds that match.
+- `RegisterStateCarrier` function, line 45: Use 'carrier' for scripts of 'language' ("okayscript", "csharp", "lua", "javascript"). Replaces an earlier one.
+- `CarrierFor` function, line 47: The carrier for a language (the default when none was registered).
+- `SetWatching` function, line 52: Watch scripts while the game runs: each Script component with a file looks at its file's time about twice a second
+- `Watching` function, line 53
+- `SetInterval` function, line 55: Seconds between looks at a file (default 0.5).
+- `Interval` function, line 56
+- `FileChanged` function, line 62: One look at a watched file, for a component's PollHotReload: true when watching is on, 'dt' brought 'timer' past
+- `ReloadFile` function, line 66: Swap in 'text' as the new version of 'path' in every Script component of 'scene' that runs that file (the editor calls
+- `ReloadEvent` struct, line 69: What happened at the last swaps, newest last (the editor's Console shows them; tests read them). At most 64 kept.
+- `History` function, line 70
+- `ClearHistory` function, line 71
+- `Note` function, line 75: Record a swap (ScriptComponent::HotSwap and the visual-script reload call it).
+
 ## `engine/include/okay/Scripting/ScriptUI.hpp`
 
 - `ScriptUIBridge` struct, line 17
@@ -118,4 +193,4 @@ Back to the [code index](../code_index.md). 8 headers, 92 names.
 
 ## `engine/include/okay/Scripting/StarterScripts.hpp`
 
-- `StarterScriptSource` function, line 13: The script a new, empty script file starts with, (OkayScript for every language name): the two
+- `StarterScriptSource` function, line 12: The script a new, empty script file starts with, (OkayScript for every language name): the two

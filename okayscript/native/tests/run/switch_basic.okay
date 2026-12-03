@@ -1,0 +1,23 @@
+module switchbasic
+
+i32 classify(i32 x) {
+    switch (x) {
+        case 0:
+            return 100
+        case 1, 2, 3:
+            return 200
+        case 10:
+            return 300
+        default:
+            return -1
+    }
+}
+
+void main() {
+    print(classify(0))
+    print(classify(2))
+    print(classify(3))
+    print(classify(10))
+    print(classify(11))
+    print(classify(-5))
+}

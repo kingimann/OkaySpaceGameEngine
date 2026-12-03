@@ -1,0 +1,1 @@
+bad/closure_own_copy_changed.okay:5:32: error OS2006: `k` is the copy an `own` lambda keeps: it can be read, not changed (a lambda without `own` borrows it and can change it)

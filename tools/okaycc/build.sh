@@ -24,6 +24,13 @@ objs+=(../okaycodegen/build/obj/*.o)
 
 "$CXX" "${FLAGS[@]}" -o build/okay-cc src/main.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/okay-ld src/ldmain.cpp "${objs[@]}"
+if [[ "${OKAYCC_ONLY:-}" == "arm64" ]]; then
+  # Only the ARM64 programs test (.github/workflows/okaycodegen-run.yml writes the executables with it; set
+  # OKAY_ARM64_CC_OUT=<folder> to keep them).
+  "$CXX" "${FLAGS[@]}" -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
+  ./build/test_arm64
+  exit 0
+fi
 "$CXX" "${FLAGS[@]}" -o build/test_lexer tests/test_lexer.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_preproc tests/test_preproc.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_parser tests/test_parser.cpp "${objs[@]}"
@@ -36,6 +43,7 @@ objs+=(../okaycodegen/build/obj/*.o)
 "$CXX" "${FLAGS[@]}" -o build/test_link tests/test_link.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_libc tests/test_libc.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_var tests/test_var.cpp "${objs[@]}"
+"$CXX" "${FLAGS[@]}" -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
 
 ./build/test_lexer
 ./build/test_preproc
@@ -49,4 +57,5 @@ objs+=(../okaycodegen/build/obj/*.o)
 ./build/test_link
 ./build/test_libc
 ./build/test_var
+./build/test_arm64
 tests/test_plan.sh

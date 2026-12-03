@@ -525,6 +525,14 @@ add_executable(test_script_api_parity test_script_api_parity.cpp)
 target_link_libraries(test_script_api_parity PRIVATE okay::engine)
 add_test(NAME script_api_parity COMMAND test_script_api_parity)
 
+# The OkayEngine script API (docs/scripting/okay_api.md): one scene calling every area from OkayScript and a visual
+# script, cross-language messages (OkayScript, Lua, JavaScript, the typed language, visual scripts), every entry bound,
+# removed names refused with line and column, old graph node tokens still load.
+add_executable(test_okay_api test_okay_api.cpp)
+target_link_libraries(test_okay_api PRIVATE okay::engine)
+target_include_directories(test_okay_api PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
+add_test(NAME okay_api COMMAND test_okay_api)
+
 add_executable(test_script_events test_script_events.cpp)
 target_link_libraries(test_script_events PRIVATE okay::engine)
 add_test(NAME script_events COMMAND test_script_events)
@@ -801,6 +809,10 @@ add_executable(test_js_script test_js_script.cpp)
 target_link_libraries(test_js_script PRIVATE okay::engine)
 target_compile_definitions(test_js_script PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # tests/javascript/game_scripts
 add_test(NAME js_script COMMAND test_js_script)
+# Lua and JavaScript on the shared script debugger (breakpoints, steps, locals, watches, stop on errors) and hot reload.
+add_executable(test_lua_js_debug test_lua_js_debug.cpp)
+target_link_libraries(test_lua_js_debug PRIVATE okay::engine)
+add_test(NAME lua_js_debug COMMAND test_lua_js_debug)
 # C# scripts on our own interpreter (docs/scripting/csharp.md); with the Script Editor's model (editor/ScriptIde.cpp) so every
 # C# New Script template is compiled and run by the engine.
 add_executable(test_csharp_script test_csharp_script.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
@@ -1222,7 +1234,7 @@ add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --wa
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -2451,6 +2463,12 @@ target_link_libraries(test_rig_sweep PRIVATE okay::engine)
 target_compile_definitions(test_rig_sweep PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME rig_sweep COMMAND test_rig_sweep)
 
+# OkayScript in a running scene: the whole language changes real engine state over frames, the engine's debugger stops in it,
+# hot reload keeps its state (docs/scripting/okayscript.md).
+add_executable(test_okayscript_engine_lang test_okayscript_engine_lang.cpp)
+target_link_libraries(test_okayscript_engine_lang PRIVATE okay::engine)
+add_test(NAME okayscript_engine_lang COMMAND test_okayscript_engine_lang)
+
 add_executable(test_starter_script test_starter_script.cpp)
 target_link_libraries(test_starter_script PRIVATE okay::engine)
 add_test(NAME starter_script COMMAND test_starter_script)
@@ -3484,6 +3502,7 @@ add_test(NAME quests COMMAND test_quests)
 # Behavior trees: file round trip, composites, decorators, guards, blackboard, perception, navigation tasks, scripts, scene record
 add_executable(test_behavior_tree test_behavior_tree.cpp)
 target_link_libraries(test_behavior_tree PRIVATE okay::engine)
+target_compile_definitions(test_behavior_tree PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")   # examples/behavior_trees from any build folder
 add_test(NAME behavior_tree COMMAND test_behavior_tree)
 
 # Splines, spline meshes / instancers / followers, line and trail renderers: evaluation, records, scripts
@@ -6043,6 +6062,19 @@ if(TARGET okay::engine AND NOT WIN32)
     add_test(NAME download_queue COMMAND test_download_queue)
     set_tests_properties(download_queue PROPERTIES TIMEOUT 60)
 endif()
+
+# The script debugger shared by every language (breakpoints, stepping by call depth, watches, error stops, the visual-script
+# bridge) and script hot reload on a real OkayScript component (values kept, a broken save keeps the old version, the file watch).
+add_executable(test_script_debug_reload test_script_debug_reload.cpp)
+target_link_libraries(test_script_debug_reload PRIVATE okay::engine)
+add_test(NAME script_debug_reload COMMAND test_script_debug_reload)
+
+# The scripting example scenes (examples/scripting/<language>/) opened by the engine's loader alone, as an exported game opens
+# them, run 150 frames, and the engine state each script changed is checked (tests/test_scripting_examples.cpp).
+add_executable(test_scripting_examples test_scripting_examples.cpp)
+target_link_libraries(test_scripting_examples PRIVATE okay::engine)
+target_compile_definitions(test_scripting_examples PRIVATE OKAY_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+add_test(NAME scripting_examples COMMAND test_scripting_examples)
 
 # Engine C interface (okay/CApi/okay.h, engine/src/CApi, feature map 41.17): every call through the C header, the header
 # compiled as C, the engine headless, Automation by name with JSON, and the launcher's data on a temporary folder.

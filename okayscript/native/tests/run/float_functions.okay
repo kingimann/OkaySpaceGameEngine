@@ -1,0 +1,43 @@
+module float_functions
+
+f64 square(f64 x) {
+    return x * x
+}
+
+f32 half(f32 x) {
+    return x / 2.0
+}
+
+f64 power(f64 base, i32 exp) {
+    f64 r = 1.0
+    for (i32 i = 0; i < exp; i++) {
+        r *= base
+    }
+    return r
+}
+
+f64 fact(i32 n) {
+    if (n <= 1) {
+        return 1.0
+    }
+    return (n as f64) * fact(n - 1)
+}
+
+f64 mixed(i32 a, f64 b, u8 c, f32 d) {
+    return (a as f64) + b + (c as f64) + d
+}
+
+bool bigger(f64 a, f64 b) {
+    return a > b
+}
+
+void main() {
+    print(square(1.5))
+    print(half(5.0))
+    print(power(1.5, 10))
+    print(fact(20))
+    print(fact(10))
+    print(mixed(1, 2.5, 3, 0.25))
+    print(bigger(2.5, 1.5))
+    print(bigger(square(1.5), 3.0))
+}

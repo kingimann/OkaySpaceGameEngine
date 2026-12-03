@@ -1,0 +1,1 @@
+bad/match_same_case_twice.okay:9:9: error OS2051: this arm is never reached: an arm above already takes every Color.Red

@@ -18,12 +18,34 @@ std::optional<Value> Checker::Fold(const Expr& e) {
         case EK::FloatLit: r = Value{e.fval}; break;
         case EK::StringLit: r = Value{e.sval}; break;
         case EK::BoolLit: r = Value{e.bval}; break;
-        case EK::Member: if (e.bind == Bind::EnumValue) r = Value{e.ival}; break;
+        case EK::Member:
+            if (e.bind == Bind::EnumValue) r = Value{e.ival};
+            else if (e.bind == Bind::StaticField && e.slot >= 0 && e.slot < (int)prog_.staticFields.size()) {
+                const auto [c, i] = prog_.staticFields[(std::size_t)e.slot];
+                const FieldDecl& f = prog_.classes[(std::size_t)c].fields[(std::size_t)i];
+                if (f.isConst && f.init) {
+                    r = Fold(*f.init);
+                    if (r && f.resolved.kind == TK::Float) if (auto* iv = std::get_if<std::int32_t>(&*r)) r = Value{(float)*iv};
+                }
+            }
+            break;
         case EK::Name:
             if (e.bind == Bind::Field) {
-                const FieldDecl& f = cls_->fields[(std::size_t)e.slot];
+                const FieldDecl& f = FieldAt(ClassId(), e.slot);
                 if (f.isConst && f.init) r = Fold(*f.init);
             }
+            if (e.bind == Bind::StaticField && e.slot >= 0 && e.slot < (int)prog_.staticFields.size()) {
+                const auto [c, i] = prog_.staticFields[(std::size_t)e.slot];
+                const FieldDecl& f = prog_.classes[(std::size_t)c].fields[(std::size_t)i];
+                if (f.isConst && f.init && f.init.get() != &e) {
+                    r = Fold(*f.init);
+                    if (r && f.resolved.kind == TK::Float) if (auto* iv = std::get_if<std::int32_t>(&*r)) r = Value{(float)*iv};
+                }
+            }
+            break;
+        case EK::CharLit: r = Value{e.ival}; break;
+        case EK::Call:
+            if (e.bind == Bind::ConstValue && e.type.kind == TK::String) r = Value{e.sval};
             break;
         case EK::Unary: {
             auto a = Fold(*e.lhs);
@@ -97,6 +119,19 @@ Type Checker::ResolveType(const TypeRef& t, bool allowVar) {
         for (int i = 0; i < t.rank; ++i) r = prog_.ArrayOf(r);
         return r;
     }
+    if (cs_) {
+        if (int tp = TypeParamNamed(t.name); tp >= 0) {
+            if (!t.args.empty()) { Error(t.loc, "A type parameter takes no <...>"); return Type{}; }
+            return Type{TK::TypeParam, tp, -1};
+        }
+        if (int ci = ClassIndex(t.name); ci >= 0 && ci != prog_.component) {
+            if (!t.args.empty() || !prog_.classes[(std::size_t)ci].typeParams.empty()) return GenericClassType(t, ci);
+            return Type{TK::Class, ci, -1};
+        }
+        for (auto& [dn, dt] : prog_.delegates) if (dn == t.name && t.args.empty()) return dt;
+        if (t.name == "char" || t.name == "Char") return Type::Of(TK::Char);
+        if (t.name == "Type" && t.args.empty()) return Type::Of(TK::TypeInfo);
+    }
     if (!t.args.empty() || t.name == "List" || t.name == "Dictionary" || t.name == "KeyValuePair" || t.name == "Func" || t.name == "Action")
         return ResolveGeneric(t);
     if (cs_) { Type cs; if (CSharpType(t, cs)) return cs; }
@@ -164,7 +199,7 @@ Type Checker::ResolveGeneric(const TypeRef& t) {
 
 bool Checker::IsKeyType(const Type& t) {
     return t.kind == TK::Int || t.kind == TK::String || t.kind == TK::Bool || t.kind == TK::Enum ||
-           t.kind == TK::Object || t.kind == TK::Class;
+           t.kind == TK::Object || t.kind == TK::Class || t.kind == TK::Char;
 }
 
 const Program::Generic& Checker::Gen(const Type& t) const { return prog_.generics[(std::size_t)t.id]; }
@@ -175,18 +210,22 @@ void Checker::CheckLifecycleSignature(MethodDecl& m, int) {
         if (m.name != lc[i].name) continue;
         m.lifecycle = (int)i;
         if (m.isStatic) Error(m.loc, m.name + "() can't be static: the engine calls it on each object");
-        if (m.retType.kind != TK::Void && !(cs_ && m.isCoroutine && m.name == "Start"))   // C#: IEnumerator Start() is a coroutine
-            Error(m.loc, m.name + "() must be void" + std::string(cs_ && m.name != "Start" ? "" : cs_ ? " or IEnumerator" : "") + ": the engine ignores anything it returns");
+        if (m.retType.kind != TK::Void) Error(m.loc, m.name + "() must be void: the engine ignores anything it returns");
         if (!m.params.empty()) Error(m.loc, m.name + "() takes no parameters (the engine calls it " + lc[i].when + ")");
     }
 }
 
 // ---- Conversions ----
-bool Checker::Convertible(const Type& from, const Type& to) {
+bool Checker::Convertible(const Type& from, const Type& to) const {
     if (from.kind == TK::Error || to.kind == TK::Error) return true;   // already reported
-    if (to.kind == TK::Any) return from.kind != TK::Void;
+    if (to.kind == TK::Any) return from.kind != TK::Void && from.kind != TK::MethodGroup;
     if (from == to) return true;
     if (from.kind == TK::Int && to.kind == TK::Float) return true;
+    if (cs_) {
+        if (from.kind == TK::Char && (to.kind == TK::Int || to.kind == TK::Float)) return true;   // ECMA-334 10.2.3: char widens to int
+        if (to.kind == TK::Class && ClassConvertible(from, to)) return true;
+        if (from.kind == TK::MethodGroup) return to.kind == TK::Func;
+    }
     if (from.kind == TK::Null && CanBeNull(to)) return true;
     if (from.kind == TK::Lambda) return to.kind == TK::Func || to.kind == TK::Any;   // the lambda itself is checked by Expect
     return false;
@@ -194,6 +233,11 @@ bool Checker::Convertible(const Type& from, const Type& to) {
 
 std::string Checker::ConvertError(const Type& from, const Type& to, const std::string& what) {
     if (from.kind == TK::Void) return what + " doesn't produce a value";
+    if (from.kind == TK::MethodGroup) return what + " is a method: call it with ( ), or use it where a delegate (Action / Func) is expected";
+    if (from.kind == TK::Class && to.kind == TK::Class && prog_.IsA(to.id, from.id))
+        return what + " is " + TypeName(from) + " but needs " + TypeName(to) + ": cast it, (" + TypeName(to) + ")value, or test it with is";
+    if (from.kind == TK::Int && to.kind == TK::Char) return what + " is an int but needs a char: write (char)(...)";
+    if (from.kind == TK::String && to.kind == TK::Char) return what + " is text but needs a char: write it with single quotes, 'a'";
     if (from.kind == TK::Float && to.kind == TK::Int)
         return what + " is a float but needs an int: write (int)(...) to drop the decimals";
     if (to.kind == TK::String) return what + " is " + TypeName(from) + ", not text: join it into text with \"\" + value";
@@ -203,9 +247,17 @@ std::string Checker::ConvertError(const Type& from, const Type& to, const std::s
 // Check `e` can be used as `to`; mark int->float promotion.
 void Checker::Expect(Expr& e, const Type& to, const std::string& what) {
     if (e.kind == EK::Lambda && e.type.kind == TK::Lambda) { CheckLambda(e, to, what); return; }
+    if (e.type.kind == TK::MethodGroup) { BindMethodGroup(e, to, what); return; }
+    if (e.bind == Bind::DefaultOf && e.typeArg.name.empty() && e.type.kind == TK::Null) {   // the default literal takes the type it goes to
+        if (to.kind == TK::Any) { Error(e.loc, "default can't tell its type here: write default(Type)"); return; }
+        e.type = to;
+        return;
+    }
+    // C#: an int constant that fits is a char too only through a cast, but a char is an int where one is wanted
     if (!Convertible(e.type, to)) { Error(e.loc, ConvertError(e.type, to, what)); return; }
-    if (e.type.kind == TK::Int && to.kind == TK::Float) e.toFloat = true;
+    if ((e.type.kind == TK::Int || e.type.kind == TK::Char) && to.kind == TK::Float) e.toFloat = true;
     if (e.type.kind == TK::Enum && to.kind == TK::Any) e.enumStr = e.type.id;
+    if ((e.type.kind == TK::Char || e.type.kind == TK::Class) && (to.kind == TK::Any || to.kind == TK::String)) e.asText = true;
 }
 
 // Check a starting value, which may be a { ... } list when `to` is an array.

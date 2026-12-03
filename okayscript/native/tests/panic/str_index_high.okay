@@ -1,0 +1,8 @@
+module ps1
+
+void main() {
+    str s = "abc"
+    print(s[2])
+    u64 i = s.length
+    print(s[i])
+}

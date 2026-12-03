@@ -1,0 +1,1 @@
+bad/move_out_of_param.okay:6:12: error OS2057: `l` is only lent here (a parameter without `own`): its value cannot move out of it

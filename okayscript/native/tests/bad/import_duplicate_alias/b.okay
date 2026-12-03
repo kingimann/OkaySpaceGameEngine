@@ -1,0 +1,5 @@
+module b
+
+public i32 two() {
+    return 2
+}

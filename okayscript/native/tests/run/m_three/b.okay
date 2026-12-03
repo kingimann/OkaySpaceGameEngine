@@ -1,0 +1,9 @@
+module b
+
+public i32 base() {
+    return 10
+}
+
+public i32 twice(i32 v) {
+    return v * 2
+}

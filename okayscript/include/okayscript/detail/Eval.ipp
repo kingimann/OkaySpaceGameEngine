@@ -36,6 +36,16 @@ template <class V> inline bool WholeOf(const V& v, std::int64_t& out) {
 /// Integer maths on two whole numbers, written for this project: + - * wrap around (two's complement, no undefined
 /// behaviour), / truncates toward zero like C#'s long, and x / 0 and x % 0 give 0 as for floats. False: not an
 /// integer operator.
+/// Text that is not a number ("name", not "3"): a list can't be indexed by it.
+template <class V> inline bool IsWordKey(const V& index) {
+    if (!index.IsString()) return false;
+    const std::string t = index.AsString();
+    if (t.empty()) return true;
+    char* end = nullptr;
+    std::strtod(t.c_str(), &end);
+    while (end && *end == ' ') ++end;
+    return !end || *end != '\0';
+}
 template <class V> inline bool IntArith(Tok op, std::int64_t x, std::int64_t y, V& out) {
     using U = std::uint64_t;
     const std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
@@ -48,6 +58,8 @@ template <class V> inline bool IntArith(Tok op, std::int64_t x, std::int64_t y, 
         case Tok::BitAnd: out = MakeInt<V>(x & y); return true;
         case Tok::BitOr: out = MakeInt<V>(x | y); return true;
         case Tok::BitXor: out = MakeInt<V>(x ^ y); return true;
+        case Tok::Shl: out = MakeInt<V>(y < 0 || y > 63 ? 0 : (std::int64_t)((U)x << y)); return true;
+        case Tok::Shr: out = MakeInt<V>(y < 0 ? 0 : y > 63 ? (x < 0 ? -1 : 0) : (x >> y)); return true;
         case Tok::Lt: out = V{x < y}; return true;
         case Tok::Gt: out = V{x > y}; return true;
         case Tok::Le: out = V{x <= y}; return true;
@@ -99,6 +111,29 @@ template <class V> V Arith(Tok op, const V& a, const V& b) {
         case Tok::BitAnd: return V{(float)(SafeInt64(a.AsFloat()) & SafeInt64(b.AsFloat()))};
         case Tok::BitOr:  return V{(float)(SafeInt64(a.AsFloat()) | SafeInt64(b.AsFloat()))};
         case Tok::BitXor: return V{(float)(SafeInt64(a.AsFloat()) ^ SafeInt64(b.AsFloat()))};
+        // Shifts work on the whole part, as & | ^ do; a shift by less than 0 or more than 63 gives 0 (or -1 for >>
+        // of a negative number).
+        case Tok::Shl: {
+            const std::int64_t x = SafeInt64(a.AsFloat()), y = SafeInt64(b.AsFloat());
+            return V{(float)(y < 0 || y > 63 ? 0 : (std::int64_t)((std::uint64_t)x << y))};
+        }
+        case Tok::Shr: {
+            const std::int64_t x = SafeInt64(a.AsFloat()), y = SafeInt64(b.AsFloat());
+            return V{(float)(y < 0 ? 0 : y > 63 ? (x < 0 ? -1 : 0) : (x >> y))};
+        }
+        default: break;
+    }
+    // Two texts compare by their characters (byte order: "Apple" < "apple" < "banana").
+    if (a.IsString() && b.IsString()) {
+        switch (op) {
+            case Tok::Lt: return V{a.AsString() <  b.AsString()};
+            case Tok::Gt: return V{a.AsString() >  b.AsString()};
+            case Tok::Le: return V{a.AsString() <= b.AsString()};
+            case Tok::Ge: return V{a.AsString() >= b.AsString()};
+            default: break;
+        }
+    }
+    switch (op) {
         case Tok::Lt: return V{a.AsFloat() <  b.AsFloat()};
         case Tok::Gt: return V{a.AsFloat() >  b.AsFloat()};
         case Tok::Le: return V{a.AsFloat() <= b.AsFloat()};
@@ -116,6 +151,9 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
     using detail::SafeInt;
     if (detail::IsClassInstance(a)) return GetMember(a, index.AsString(), true);
     if (auto v = a.AsArray()) {
+        if (detail::IsWordKey(index))
+            throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
+                               "\" (use a map for named keys)", 0);
         const int i = SafeInt(index.AsFloat());
         if (i < 0 || i >= (int)v->size()) return V{};
         return (*v)[i];
@@ -124,12 +162,21 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
         auto it = m->find(index.AsString());
         return it == m->end() ? V{} : it->second;
     }
+    if (a.IsString()) {   // "hello"[1] is "e"; outside the text: ""
+        const std::string s = a.AsString();
+        const int i = SafeInt(index.AsFloat());
+        if (i < 0 || i >= (int)s.size()) return V{std::string()};
+        return V{std::string(1, s[(std::size_t)i])};
+    }
     return V{};
 }
 template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, const V& index) {
     using detail::SafeInt;
     if (detail::IsClassInstance(a)) { SetMember(a, index.AsString(), val, true); return; }
     if (auto v = a.AsArray()) {
+        if (detail::IsWordKey(index))
+            throw RuntimeError("a list's places are numbered, so it can't take the key \"" + index.AsString() +
+                               "\". For named keys make a map: var m = {\"" + index.AsString() + "\": value} or new Dictionary<string, int>()", 0);
         const int i = SafeInt(index.AsFloat());
         if (i >= 0 && i < (int)v->size()) (*v)[i] = val;
         else if (i == (int)v->size()) v->push_back(val);   // one past the end appends
@@ -285,8 +332,10 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
     if (g.done) return false;
     if (g.running) throw RuntimeError("a generator can't ask itself for its next value", 0);
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a generator"); });
-    const int callerLine = curLine;
+    const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
+    { static const std::string kGen("generator"); scopes.back().fnName = &kGen; }
+    scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     Env& e = scopes.back();
     if (!g.slots.empty()) { e.chunk = g.code.get(); e.slots = g.slots.data(); e.slotState = g.state.data(); }
     e.env = g.env;
@@ -302,10 +351,10 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
         f = RunChunk(*g.code, g.slots.empty() ? nullptr : g.slots.data(), g.state.empty() ? nullptr : g.state.data(), &g.run);
     } catch (...) {
         g.done = true;
-        curLine = callerLine;
+        curLine = callerLine; curCol = callerCol;
         throw;
     }
-    curLine = callerLine;
+    curLine = callerLine; curCol = callerCol;
     if (f == Flow::Yield) { out = std::move(g.run.value); return true; }
     g.done = true;   // it returned: its frame is no longer needed
     g.slots.clear();
@@ -477,6 +526,23 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
 }
 // `name += f` / `name -= f`: subscribe or unsubscribe f for the event `name`.
 template <class V> V BasicRuntime<V>::Subscribe(const std::string& event, bool remove, const V& fn) {
+    // An object's own event (`enemy.Died += f`, or `Died += f` inside its methods): its own listener list.
+    {
+        std::string buf;
+        const std::string& key = detail::StripThis(event, self, buf);
+        V ev;
+        bool ok = false;
+        if (key.find('.') != std::string::npos) {
+            ev = GetDotted(key, ok);
+        } else if (!selfClass.empty() && detail::IsClassInstance(self) && SelfField(key)) {
+            auto it = self.AsMap()->find(key);
+            if (it != self.AsMap()->end()) { ev = it->second; ok = true; }
+        }
+        if (ok) if (auto m = ev.AsMap()) if (m->count("__subs") && m->count("__event")) {
+            BinarySlow(remove ? Tok::Minus : Tok::Plus, ev, fn);
+            return fn;
+        }
+    }
     if (remove) RemoveSub(event, fn); else AddSub(event, fn);
     return fn;
 }
@@ -512,3 +578,4 @@ template <class V> V BasicRuntime<V>::EvalCode(const Expr* e, ChunkPtr& code) {
 }
 
 } // namespace okayscript
+#include "okayscript/detail/Debug.ipp"

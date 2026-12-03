@@ -22,7 +22,7 @@ build_compiler_pair() {
     mkdir -p "$dir/obj"
     objs=""
     for f in "$@"; do
-        o="$dir/obj/$(basename "$f" .cpp).o"
+        o="$dir/obj/$(echo "${f%.cpp}" | tr / _ | tr -d .).o"   # by path: x64/encode and arm64/encode are two files
         g++ -std=c++17 -O1 "${incs[@]}" -c "$src/$f" -o "$o"
         objs="$objs $o"
     done
@@ -33,8 +33,8 @@ build_compiler_pair() {
 }
 if [ -z "${OKAYBUILD_OKAY_COMPILERS:-}" ]; then
     cdir="$out/compilers"
-    # okay-cc's front end plus its back end, OkayCodegen (tools/okaycodegen/, the IR, x86-64, ELF/COFF and linker)
-    cc_srcs="$(cd "$tools/okaycc" && ls src/*.cpp | grep -v 'main\.cpp$') $(cd "$tools/okaycc" && ls ../okaycodegen/ir/*.cpp ../okaycodegen/x64/*.cpp ../okaycodegen/obj/*.cpp ../okaycodegen/link/*.cpp)"
+    # okay-cc's front end plus its back end, OkayCodegen: the library sources listed once, in OkayCodegen's own build.sh (SOURCES)
+    cc_srcs="$(cd "$tools/okaycc" && ls src/*.cpp | grep -v 'main\.cpp$') $(cd "$tools/okaycodegen" && eval "$(sed -n '/^SOURCES=(/,/)/p' build.sh)" && printf '../okaycodegen/%s\n' "${SOURCES[@]}")"
     # shellcheck disable=SC2086
     build_compiler_pair "$cdir" "$tools/okaycc" "$tools/okaycc/src:$tools/okaycodegen" src/main.cpp:okay-cc src/ldmain.cpp:okay-ld $cc_srcs
     ms_srcs=$(cd "$tools/okayms" && ls src/*.cpp)

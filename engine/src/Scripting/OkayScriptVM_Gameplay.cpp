@@ -1012,44 +1012,9 @@ void OkayScriptVM::Impl::RegisterVehicleBuiltins(BuiltinCtx& c) {
             if (d > 180.0f) d -= 360.0f; if (d < -180.0f) d += 360.0f;
             return Value{d};
         };
-        alias("Mathf.Clamp01", "clamp01");
-        alias("Mathf.Repeat", "math_repeat");
-        alias("Mathf.InverseLerp", "inverse_lerp");
-        alias("Mathf.Approximately", "approximately");
-        alias("Mathf.DeltaAngle", "delta_angle");
-        alias("Mathf.LerpAngle", "lerp_angle");
         alias("inverse_lerp_value", "inverse_lerp");
 
         // Method-name aliases mapping C#-style calls onto existing builtins.
-        alias("Input.GetKey", "key");
-        alias("Input.GetKeyDown", "key_down");
-        alias("Input.GetKeyUp", "key_up");
-        alias("Input.GetMouseButton", "mouse");
-        alias("Input.GetMouseButtonDown", "mouse_down");
-        alias("Input.GetMouseButtonUp", "mouse_up");
-        alias("Debug.Log", "print");
-        alias("Debug.LogWarning", "print");
-        alias("Debug.LogError", "print");
-        alias("Mathf.Sin", "sin");   alias("Mathf.Cos", "cos");   alias("Mathf.Tan", "tan");
-        alias("Mathf.Sqrt", "sqrt"); alias("Mathf.Abs", "abs");   alias("Mathf.Sign", "sign");
-        alias("Mathf.Floor", "floor"); alias("Mathf.Ceil", "ceil"); alias("Mathf.Round", "round");
-        alias("Mathf.Min", "min");   alias("Mathf.Max", "max");   alias("Mathf.Pow", "pow");
-        alias("Mathf.Clamp", "clamp"); alias("Mathf.Lerp", "lerp"); alias("Mathf.Atan2", "atan2");
-        alias("Mathf.PingPong", "ping_pong"); alias("Mathf.SmoothStep", "smoothstep");
-        alias("Mathf.MoveTowards", "move_toward");
-        alias("Random.Range", "rand");
-        alias("Vector3.Distance", "vec_distance"); alias("Vector2.Distance", "vec_distance");
-        alias("transform.Translate", "move"); alias("transform.Rotate", "rotate");
-        alias("transform.LookAt", "look_at3");
-        alias("Instantiate", "spawn"); alias("Object.Instantiate", "spawn");
-        alias("Destroy", "destroy"); alias("Object.Destroy", "destroy");
-        alias("Physics2D.Raycast", "raycast"); alias("Physics.Raycast", "raycast3");
-        alias("Physics2D.BoxCast", "box_cast"); alias("Physics2D.CapsuleCast", "capsule_cast");
-        alias("Physics2D.OverlapBox", "overlap_box"); alias("Physics2D.OverlapCapsule", "overlap_capsule");
-        alias("Rigidbody2D.AddExplosionForce", "add_explosion_force");
-        alias("SceneManager.LoadScene", "load_scene_name");
-        alias("Application.Quit", "quit");
-        alias("GameObject.Find", "exists");
 
 }
 

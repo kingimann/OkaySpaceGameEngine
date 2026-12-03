@@ -2,7 +2,10 @@
 // .rodata, .data, their .rela sections, .symtab, .strtab, .shstrtab) and a static executable
 // (ET_EXEC, one PT_LOAD segment at 0x400000). Written from the System V ELF gABI and the x86-64
 // psABI's relocation types (R_X86_64_64, PC32, PLT32). Moved here from okay-cc's elf.cpp,
-// unchanged (OkayCodegen stage 1).
+// unchanged (OkayCodegen stage 1). The same writers make AArch64 files (EM_AARCH64 = 183) for an
+// Image whose arch is Arm64, with the relocation types of "ELF for the Arm 64-bit Architecture
+// (AArch64)": R_AARCH64_ABS64 257, ADR_PREL_PG_HI21 275, ADD_ABS_LO12_NC 277, LDST8_ABS_LO12_NC 278,
+// JUMP26 282, CALL26 283, LDST16 284, LDST32 285, LDST64 286 (OkayCodegen stage 13 part A).
 #include "obj/elf.hpp"
 
 #include <cstdint>
@@ -55,6 +58,76 @@ void put(std::vector<unsigned char>& o, std::size_t at, std::uint64_t v, int n) 
     for (int i = 0; i < n; ++i) o[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
 }
 
+bool isA64(FixKind k) { return k >= FixKind::A64Jump26; }
+// The fixes of an AArch64 image that are between labels of the image itself.
+bool isA64Local(FixKind k) { return k == FixKind::A64Jump26 || k == FixKind::A64Branch19; }
+
+// Fill in one AArch64 instruction's immediate (the word was appended with a zero immediate). `place`
+// is where the instruction will be and `target` what it refers to, in one address space (the
+// image's own offsets for a local branch, load addresses for an executable). Returns "" or why not.
+std::string patchA64(std::vector<unsigned char>& bytes, const Fix& f, std::uint64_t place, std::uint64_t target) {
+    if (f.at + 4 > bytes.size()) return "instruction outside the image";
+    std::uint32_t w = static_cast<std::uint32_t>(bytes[f.at]) | static_cast<std::uint32_t>(bytes[f.at + 1]) << 8 |
+                      static_cast<std::uint32_t>(bytes[f.at + 2]) << 16 | static_cast<std::uint32_t>(bytes[f.at + 3]) << 24;
+    auto delta = static_cast<std::int64_t>(target) - static_cast<std::int64_t>(place);
+    switch (f.kind) {
+    case FixKind::A64Jump26:
+    case FixKind::A64Call26: {  // imm26 words, +-128 MiB
+        if (delta % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = delta / 4;
+        if (words < -(1 << 25) || words >= (1 << 25)) return "jump is too far";
+        w |= static_cast<std::uint32_t>(words) & 0x3FFFFFFu;
+        break;
+    }
+    case FixKind::A64Branch19: {  // imm19 words at bit 5, +-1 MiB
+        if (delta % 4 != 0) return "branch target is not aligned";
+        std::int64_t words = delta / 4;
+        if (words < -(1 << 18) || words >= (1 << 18)) return "conditional jump is too far";
+        w |= (static_cast<std::uint32_t>(words) & 0x7FFFFu) << 5;
+        break;
+    }
+    case FixKind::A64AdrpHi21: {  // pages between the two 4 KiB pages: immlo at bit 29, immhi at bit 5
+        std::int64_t pages = static_cast<std::int64_t>(target >> 12) - static_cast<std::int64_t>(place >> 12);
+        if (pages < -(1 << 20) || pages >= (1 << 20)) return "adrp target is too far";
+        auto p = static_cast<std::uint32_t>(pages);
+        w |= (p & 3u) << 29 | ((p >> 2) & 0x7FFFFu) << 5;
+        break;
+    }
+    case FixKind::A64AddLo12:
+        w |= static_cast<std::uint32_t>(target & 0xFFFu) << 10;
+        break;
+    case FixKind::A64Ldst8:
+    case FixKind::A64Ldst16:
+    case FixKind::A64Ldst32:
+    case FixKind::A64Ldst64: {
+        unsigned shift = f.kind == FixKind::A64Ldst8 ? 0 : f.kind == FixKind::A64Ldst16 ? 1 : f.kind == FixKind::A64Ldst32 ? 2 : 3;
+        std::uint64_t lo = target & 0xFFFu;
+        if (lo & ((1u << shift) - 1)) return "load or store target is not aligned for its size";
+        w |= static_cast<std::uint32_t>(lo >> shift) << 10;
+        break;
+    }
+    default:
+        return "not an AArch64 fix";
+    }
+    for (int i = 0; i < 4; ++i) bytes[f.at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((w >> (8 * i)) & 0xffu);
+    return "";
+}
+
+// R_AARCH64_* relocation numbers for the AArch64 fixes that stay in an object file.
+std::uint32_t a64RelocType(FixKind k) {
+    switch (k) {
+    case FixKind::Abs64: return 257;
+    case FixKind::A64AdrpHi21: return 275;
+    case FixKind::A64AddLo12: return 277;
+    case FixKind::A64Ldst8: return 278;
+    case FixKind::A64Call26: return 283;
+    case FixKind::A64Ldst16: return 284;
+    case FixKind::A64Ldst32: return 285;
+    case FixKind::A64Ldst64: return 286;
+    default: return 0;
+    }
+}
+
 }  // namespace
 
 bool resolveAll(Image& im) {
@@ -64,6 +137,15 @@ bool resolveAll(Image& im) {
             im.bad = true;
             im.why = "missing symbol " + f.target;
             return false;
+        }
+        if (isA64(f.kind)) {
+            std::string why = patchA64(im.bytes, f, kBase + kLoadOff + f.at, kBase + kLoadOff + it->second);
+            if (!why.empty()) {
+                im.bad = true;
+                im.why = why + " (" + f.target + ")";
+                return false;
+            }
+            continue;
         }
         if (f.kind == FixKind::Rel32 || f.kind == FixKind::Plt32 || f.kind == FixKind::Pc32) {
             auto rel = static_cast<std::int64_t>(it->second) - static_cast<std::int64_t>(f.at + 4);
@@ -85,12 +167,21 @@ bool resolveAll(Image& im) {
 
 bool resolveLocal(Image& im) {
     for (const Fix& f : im.fixes) {
-        if (f.kind != FixKind::Rel32) continue;
+        if (f.kind != FixKind::Rel32 && !isA64Local(f.kind)) continue;
         auto it = im.labels.find(f.target);
         if (it == im.labels.end()) {
             im.bad = true;
             im.why = "missing label " + f.target;
             return false;
+        }
+        if (isA64Local(f.kind)) {
+            std::string why = patchA64(im.bytes, f, f.at, it->second);
+            if (!why.empty()) {
+                im.bad = true;
+                im.why = why + " (" + f.target + ")";
+                return false;
+            }
+            continue;
         }
         auto rel = static_cast<std::int64_t>(it->second) - static_cast<std::int64_t>(f.at + 4);
         auto u = static_cast<std::uint32_t>(static_cast<std::int32_t>(rel));
@@ -153,17 +244,19 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         au64(r, (static_cast<std::uint64_t>(sym) << 32) | type);
         ai64(r, addend);
     };
+    bool arm = im.arch == Arch::Arm64;
     for (const Fix& f : im.fixes) {
-        if (f.kind == FixKind::Rel32) continue;
+        if (f.kind == FixKind::Rel32 || isA64Local(f.kind)) continue;
         std::uint32_t sym = ensure(f.target);
         if (f.kind == FixKind::Abs64) {
+            std::uint32_t abs = arm ? a64RelocType(FixKind::Abs64) : 1u;
             if (f.at >= im.dataStart && f.at < im.dataEnd)
-                addRela(relaData, f.at - im.dataStart, sym, 1, 0);
+                addRela(relaData, f.at - im.dataStart, sym, abs, 0);
             else if (f.at >= im.roStart && f.at < im.roEnd)
-                addRela(relaRo, f.at - im.roStart, sym, 1, 0);
+                addRela(relaRo, f.at - im.roStart, sym, abs, 0);
         } else if (f.at < im.textEnd) {
-            std::uint32_t type = f.kind == FixKind::Plt32 ? 4u : 2u;
-            addRela(relaText, f.at, sym, type, -4);
+            if (isA64(f.kind)) addRela(relaText, f.at, sym, a64RelocType(f.kind), 0);
+            else addRela(relaText, f.at, sym, f.kind == FixKind::Plt32 ? 4u : 2u, -4);
         }
     }
     StrTab sh;
@@ -176,6 +269,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     auto nSym = sh.add(".symtab");
     auto nStr = sh.add(".strtab");
     auto nSh = sh.add(".shstrtab");
+    const int nsec = im.noteGnuStack ? 11 : 10;
+    auto nStack = im.noteGnuStack ? sh.add(".note.GNU-stack") : 0;
     auto align8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
     std::size_t off = 64;
     auto place = [&](std::size_t n) {
@@ -195,7 +290,7 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     std::size_t oSh = place(sh.bytes.size());
     off = align8(off);
     std::size_t oShdr = off;
-    std::vector<unsigned char> out(oShdr + 10 * 64, 0);
+    std::vector<unsigned char> out(oShdr + static_cast<std::size_t>(nsec) * 64, 0);
     out[0] = 0x7f;
     out[1] = 'E';
     out[2] = 'L';
@@ -207,12 +302,12 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         for (int i = 0; i < n; ++i) out[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
     };
     poke(16, 1, 2);
-    poke(18, 62, 2);
+    poke(18, arm ? 183 : 62, 2);  // EM_AARCH64 or EM_X86_64
     poke(20, 1, 4);
     poke(40, oShdr, 8);
     poke(52, 64, 2);
     poke(58, 64, 2);
-    poke(60, 10, 2);
+    poke(60, static_cast<std::uint64_t>(nsec), 2);
     poke(62, 9, 2);
     auto copyAt = [&](std::size_t at, const std::vector<unsigned char>& b) {
         for (std::size_t i = 0; i < b.size(); ++i) out[at + i] = b[i];
@@ -240,11 +335,13 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     shdr(headers, nSym, 2, 0, oSym, syms.size(), 8, firstGlobal, 8, 24);
     shdr(headers, nStr, 3, 0, oStr, strs.bytes.size(), 0, 0, 1, 0);
     shdr(headers, nSh, 3, 0, oSh, sh.bytes.size(), 0, 0, 1, 0);
+    if (im.noteGnuStack) shdr(headers, nStack, 1, 0, oSh, 0, 0, 0, 1, 0);  // SHT_PROGBITS, no flags (not SHF_EXECINSTR)
     for (std::size_t i = 0; i < headers.size(); ++i) out[oShdr + i] = headers[i];
     return out;
 }
 
-std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff) {
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              Arch arch) {
     std::uint64_t filesz = kLoadOff + payload.size();
     std::uint64_t entry = kBase + kLoadOff + entryOff;
     std::vector<unsigned char> o(kLoadOff + payload.size(), 0);
@@ -256,7 +353,7 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     o[5] = 1;
     o[6] = 1;
     put(o, 16, 2, 2);
-    put(o, 18, 62, 2);
+    put(o, 18, arch == Arch::Arm64 ? 183 : 62, 2);  // EM_AARCH64 or EM_X86_64
     put(o, 20, 1, 4);
     put(o, 24, entry, 8);
     put(o, 32, kHeader, 8);
@@ -270,8 +367,177 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     put(o, 88, kBase, 8);
     put(o, 96, filesz, 8);
     put(o, 104, filesz, 8);
-    put(o, 112, 0x1000, 8);
+    put(o, 112, arch == Arch::Arm64 ? 0x10000 : 0x1000, 8);  // p_align: AArch64's largest page size
     for (std::size_t i = 0; i < payload.size(); ++i) o[kLoadOff + i] = payload[i];
+    return o;
+}
+
+// ---- debug information (see elf.hpp)
+
+std::uint64_t executablePayloadAddress() { return kBase + kLoadOff; }
+
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
+    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, arch);
+    if (extras.empty()) return o;
+    StrTab names;
+    std::vector<std::uint32_t> nameAt;
+    for (const ElfExtraSection& e : extras) nameAt.push_back(names.add(e.name));
+    std::uint32_t shstrName = names.add(".shstrtab");
+    std::vector<std::uint64_t> offsets;
+    for (const ElfExtraSection& e : extras) {
+        offsets.push_back(o.size());
+        o.insert(o.end(), e.bytes.begin(), e.bytes.end());
+    }
+    std::uint64_t strOff = o.size();
+    o.insert(o.end(), names.bytes.begin(), names.bytes.end());
+    while (o.size() % 8) o.push_back(0);
+    std::uint64_t shoff = o.size();
+    std::vector<unsigned char> headers;
+    shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (std::size_t i = 0; i < extras.size(); ++i)
+        shdr(headers, nameAt[i], 1, 0, offsets[i], extras[i].bytes.size(), 0, 0, 1, 0);  // SHT_PROGBITS, not allocated
+    shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
+    o.insert(o.end(), headers.begin(), headers.end());
+    put(o, 40, shoff, 8);                // e_shoff
+    put(o, 58, 64, 2);                   // e_shentsize
+    put(o, 60, extras.size() + 2, 2);    // e_shnum
+    put(o, 62, extras.size() + 1, 2);    // e_shstrndx
+    return o;
+}
+
+std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
+                                              const std::vector<std::string>& files, const ExecutableOptions& options) {
+    std::vector<ElfExtraSection> extras;
+    if (options.debugLine && !im.lines.empty()) {
+        ElfExtraSection s;
+        s.name = ".debug_line";
+        s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
+        extras.push_back(std::move(s));
+    }
+    return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+}
+
+namespace {
+
+void uleb(std::vector<unsigned char>& o, std::uint64_t v) {
+    do {
+        unsigned char c = v & 0x7f;
+        v >>= 7;
+        if (v) c |= 0x80;
+        o.push_back(c);
+    } while (v);
+}
+
+void sleb(std::vector<unsigned char>& o, std::int64_t v) {
+    bool more = true;
+    while (more) {
+        unsigned char c = v & 0x7f;
+        v >>= 7;  // arithmetic shift
+        if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) more = false;
+        else c |= 0x80;
+        o.push_back(c);
+    }
+}
+
+void put32(std::vector<unsigned char>& o, std::size_t at, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) o[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xff);
+}
+
+}  // namespace
+
+std::vector<unsigned char> writeDebugLine(const std::vector<Image::LineRow>& rows, const std::vector<std::string>& files,
+                                          std::size_t codeEnd, std::uint64_t payloadAddress) {
+    std::vector<unsigned char> o;
+    for (int i = 0; i < 4; ++i) o.push_back(0);  // unit_length, filled in at the end
+    o.push_back(5);                              // version
+    o.push_back(0);
+    o.push_back(8);                              // address_size
+    o.push_back(0);                              // segment_selector_size
+    std::size_t headerLengthAt = o.size();
+    for (int i = 0; i < 4; ++i) o.push_back(0);  // header_length, filled in below
+    std::size_t afterHeaderLength = o.size();
+    o.push_back(1);                              // minimum_instruction_length
+    o.push_back(1);                              // maximum_operations_per_instruction
+    o.push_back(1);                              // default_is_stmt
+    const int lineBase = -5, lineRange = 14, opcodeBase = 13;
+    o.push_back(static_cast<unsigned char>(lineBase));
+    o.push_back(static_cast<unsigned char>(lineRange));
+    o.push_back(static_cast<unsigned char>(opcodeBase));
+    // standard_opcode_lengths for opcodes 1..12: copy 0, advance_pc 1, advance_line 1, set_file 1, set_column 1,
+    // negate_stmt 0, set_basic_block 0, const_add_pc 0, fixed_advance_pc 1, prologue_end 0, epilogue_begin 0, set_isa 1
+    static const unsigned char lengths[12] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+    for (unsigned char n : lengths) o.push_back(n);
+    // directory table: one format (DW_LNCT_path 1, DW_FORM_string 0x08), one directory "."
+    o.push_back(1);
+    uleb(o, 1);
+    uleb(o, 0x08);
+    uleb(o, 1);
+    o.push_back('.');
+    o.push_back(0);
+    // file table: formats (DW_LNCT_path, DW_FORM_string), (DW_LNCT_directory_index 2, DW_FORM_udata 0x0f)
+    o.push_back(2);
+    uleb(o, 1);
+    uleb(o, 0x08);
+    uleb(o, 2);
+    uleb(o, 0x0f);
+    uleb(o, files.size());
+    for (const std::string& f : files) {
+        for (char ch : f) o.push_back(static_cast<unsigned char>(ch));
+        o.push_back(0);
+        uleb(o, 0);
+    }
+    put32(o, headerLengthAt, static_cast<std::uint32_t>(o.size() - afterHeaderLength));
+    // the program
+    std::uint64_t address = 0;
+    std::int64_t line = 1;
+    std::uint64_t file = 1, column = 0;
+    bool first = true;
+    for (const Image::LineRow& r : rows) {
+        std::uint64_t at = payloadAddress + r.addr;
+        if (first) {
+            o.push_back(0);  // DW_LNE_set_address
+            uleb(o, 9);
+            o.push_back(2);
+            for (int i = 0; i < 8; ++i) o.push_back(static_cast<unsigned char>((at >> (8 * i)) & 0xff));
+            address = at;
+            first = false;
+        } else if (at != address) {
+            o.push_back(2);  // DW_LNS_advance_pc
+            uleb(o, at - address);
+            address = at;
+        }
+        if (static_cast<std::uint64_t>(r.file) != file) {
+            o.push_back(4);  // DW_LNS_set_file
+            uleb(o, static_cast<std::uint64_t>(r.file));
+            file = static_cast<std::uint64_t>(r.file);
+        }
+        if (r.line != line) {
+            o.push_back(3);  // DW_LNS_advance_line
+            sleb(o, static_cast<std::int64_t>(r.line) - line);
+            line = r.line;
+        }
+        if (static_cast<std::uint64_t>(r.col) != column) {
+            o.push_back(5);  // DW_LNS_set_column
+            uleb(o, static_cast<std::uint64_t>(r.col));
+            column = static_cast<std::uint64_t>(r.col);
+        }
+        o.push_back(1);  // DW_LNS_copy: append a row
+    }
+    std::uint64_t end = payloadAddress + codeEnd;
+    if (first) {
+        o.push_back(0);
+        uleb(o, 9);
+        o.push_back(2);
+        for (int i = 0; i < 8; ++i) o.push_back(static_cast<unsigned char>((end >> (8 * i)) & 0xff));
+    } else if (end != address) {
+        o.push_back(2);
+        uleb(o, end - address);
+    }
+    o.push_back(0);  // DW_LNE_end_sequence
+    uleb(o, 1);
+    o.push_back(1);
+    put32(o, 0, static_cast<std::uint32_t>(o.size() - 4));
     return o;
 }
 

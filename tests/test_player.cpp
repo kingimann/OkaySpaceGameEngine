@@ -800,7 +800,7 @@ int main() {
         auto* scp = p->AddComponent<ScriptComponent>("okayscript");
         scp->LoadSource(
             "var ok = 0; var v = -2;\n"
-            "function start() { ok = set_view(0); v = get_view(); }\n");
+            "function on_start() { ok = set_view(0); v = get_view(); }\n");
         sc.Start();
         auto* pv = p->GetComponent<PlayerView>();
         CHECK(pv != nullptr);                             // set_view added one
@@ -814,7 +814,7 @@ int main() {
         auto* loneSc = lone->AddComponent<ScriptComponent>("okayscript");
         loneSc->LoadSource(
             "var ok = 1; var v = 0;\n"
-            "function start() { ok = set_view(1); v = get_view(); }\n");
+            "function on_start() { ok = set_view(1); v = get_view(); }\n");
         empty.Start();
         CHECK_NEAR(loneSc->VM()->GetGlobal("ok").AsFloat(), 0.0f, 0.001f);
         CHECK_NEAR(loneSc->VM()->GetGlobal("v").AsFloat(), -1.0f, 0.001f);

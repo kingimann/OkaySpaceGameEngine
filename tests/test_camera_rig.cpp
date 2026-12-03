@@ -634,7 +634,7 @@ int main() {
         GameObject* d = s.CreateGameObject("Director");
         auto* sc = d->AddComponent<ScriptComponent>("okayscript");
         CHECK(sc->LoadSource(
-            "function start() {\n"
+            "function on_start() {\n"
             "  Camera.Shake(\"explosion\", 1)\n"
             "  Camera.BlendTo(\"ShotB\", 0)\n"
             "  Camera.SetTarget(\"Boss\")\n"
@@ -647,7 +647,7 @@ int main() {
             "  Camera.Shake(\"nonsense\", 1)\n"
             "}\n"
             "var n = 0\n"
-            "function update(dt) {\n"
+            "function on_update(dt) {\n"
             "  n = n + 1\n"
             "  if (n == 6) { Camera.BlendTo(\"\") }\n"
             "}\n"));

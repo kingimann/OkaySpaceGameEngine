@@ -5,6 +5,7 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "preproc.hpp"
+#include "target.hpp"
 #include "token.hpp"
 
 #include <fstream>
@@ -30,6 +31,7 @@ void usage(std::ostream& out) {
         << "okay-cc --asm [file]\n"
         << "okay-cc --elf outfile [file]\n"
         << "okay-cc --obj outfile [file]\n"
+        << "okay-cc --target arm64 ...  (with --elf or --obj) writes AArch64 Linux code; the default is x86-64\n"
         << "  -I dir adds an include folder; -D name[=value] and -U name define and undefine a macro\n"
         << "  --lex tokens, --pp preprocessor, --ast tree, --check types,\n"
         << "  --ir three-address code, --asm a listing of the x86-64 machine code (not assembler input),\n"
@@ -59,6 +61,20 @@ int main(int argc, char** argv) {
             lex = true;
         } else if (a == "--pp") {
             pp = true;
+        } else if (a == "--target") {
+            if (i + 1 >= argc) {
+                std::cerr << "--target needs arm64, aarch64, x86-64 or x64\n";
+                return 2;
+            }
+            std::string t = argv[++i];
+            if (t == "arm64" || t == "aarch64") {
+                okaycc::setTarget(okaycc::Target::Arm64);
+            } else if (t == "x86-64" || t == "x64" || t == "x86_64") {
+                okaycc::setTarget(okaycc::Target::X64);
+            } else {
+                std::cerr << "unknown target " << t << " (arm64 or x86-64)\n";
+                return 2;
+            }
         } else if (a == "--eh") {
             okaycc::setForceExceptions(true);
         } else if (a == "--ast") {

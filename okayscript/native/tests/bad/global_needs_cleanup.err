@@ -1,0 +1,1 @@
+bad/global_needs_cleanup.okay:5:11: error OS2060: a module variable cannot hold a List<i32>: it needs cleanup, and a module variable never ends (keep it in a function and lend it with `ref`)

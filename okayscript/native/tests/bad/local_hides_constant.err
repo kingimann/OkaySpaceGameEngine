@@ -1,0 +1,1 @@
+bad/local_hides_constant.okay:6:9: error OS2004: `LIMIT` is already defined (line 3)

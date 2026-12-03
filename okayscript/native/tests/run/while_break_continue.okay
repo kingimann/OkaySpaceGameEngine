@@ -1,0 +1,18 @@
+module whilebreak
+
+void main() {
+    i32 n = 0
+    while (true) {
+        n++
+        if (n == 3) { continue }
+        if (n > 6) { break }
+        print(n)               // 1 2 4 5 6
+    }
+    print(n)                   // 7
+    i32 k = 100
+    while (k > 0) {
+        k -= 30
+        if (k < 50) { break }  // 70, then 40
+    }
+    print(k)
+}

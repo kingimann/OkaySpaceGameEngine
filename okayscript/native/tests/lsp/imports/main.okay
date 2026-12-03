@@ -1,0 +1,7 @@
+module app
+
+import helper
+
+void main() {
+    print(helper.Twice(4))
+}

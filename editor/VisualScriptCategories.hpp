@@ -341,7 +341,12 @@ inline VsPlace VsPlaceForNode(const char* type) {
 
 inline VsPlace VsPlaceForBuiltin(const char* name) {
     if (!name || !name[0]) return {};
-    if (const VsRule* r = VsFindRule(kBuiltinRules, VsRuleCount(kBuiltinRules), name)) return VsAt(r->category, r->sub);
+    if (const VsRule* r = VsFindRule(kBuiltinRules, VsRuleCount(kBuiltinRules), name)) {
+        VsPlace p = VsAt(r->category, r->sub);
+        // Okay.<Area>.<name> as a text-script function is the same call as its engine-API block: found by search, listed once
+        if (std::strncmp(name, "Okay.", 5) == 0) p.browse = false;
+        return p;
+    }
     return VsTranslateLegacy(VsLegacyPlaceForBuiltin(name));
 }
 

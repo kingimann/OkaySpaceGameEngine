@@ -1,0 +1,18 @@
+module array_not_zeroable
+
+// An array of values that need cleanup starts as zeros when it has no value: the type must allow that.
+
+struct Handle {
+    i32 id
+    void Init(ref this, i32 id0) {
+        id = id0
+    }
+    void Cleanup(ref this) {
+        print(id)
+    }
+}
+
+void main() {
+    Handle[3] hs
+    print(hs.length)
+}

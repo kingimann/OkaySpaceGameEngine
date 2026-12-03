@@ -46,7 +46,6 @@ const u64 HIDDEN = 4503599627370496
 const u64 INF_BITS = 9218868437227405312
 const u64 M32 = 4294967295
 const f64 MAGIC = 6755399441055744.0
-const i64 MAGIC_BITS = 4843621399236968448
 const f64 TWO_P600 = 4.149515568880993e+180
 const f64 TWO_M600 = 2.409919865102884e-181
 const f64 TWO_P500 = 3.273390607896142e+150
@@ -103,6 +102,15 @@ public bool IsFinite(f64 x) { return (Bits(x) & ABS_MASK) < INF_BITS }
 public f64 Abs(f64 x) { return FromBits(Bits(x) & ABS_MASK) }
 // x with the sign of s (also for zeros and NaNs).
 public f64 CopySign(f64 x, f64 s) { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
+// |x| with float operations only, for the functions below: the same value as Abs for every x that is not a NaN (also
+// +0 for -0), but a NaN keeps its sign. Bits and FromBits go through memory and are calls; this is two instructions
+// once inlined (section 34).
+f64 AbsNumber(f64 x) {
+    if (x <= 0.0) {
+        return 0.0 - x
+    }
+    return x
+}
 
 // IEEE 754-2019 minimumNumber and maximumNumber: a NaN counts as missing (the other operand is the answer), and -0 is
 // below +0.
@@ -257,50 +265,61 @@ struct DD {
     f64 lo
 }
 
-// a + b exactly (Knuth).
-DD TwoSum(f64 a, f64 b) {
-    f64 s = a + b
+// The exact sums and products give back only their low part: the caller has the high part already (s = a + b,
+// p = a * b), so each helper returns one f64 and the optimizer can inline it (a struct result goes through memory and
+// is not inlined; section 34).
+// s = a + b: the error a + b - s, exactly (Knuth's TwoSum).
+f64 TwoSumLo(f64 a, f64 b, f64 s) {
     f64 bb = s - a
-    return DD { hi = s, lo = (a - (s - bb)) + (b - bb) }
+    return (a - (s - bb)) + (b - bb)
 }
 
-// a + b exactly when |a| >= |b| or a = 0 (Dekker).
-DD QuickSum(f64 a, f64 b) {
-    f64 s = a + b
-    return DD { hi = s, lo = b - (s - a) }
+// s = a + b with |a| >= |b| or a = 0: the error a + b - s, exactly (Dekker's QuickTwoSum).
+f64 QuickSumLo(f64 a, f64 b, f64 s) {
+    return b - (s - a)
 }
 
-// a * b exactly (Dekker: each factor cut into two halves of 26 bits with 2^27 + 1). |a|, |b| below 2^995.
-DD TwoProd(f64 a, f64 b) {
-    f64 p = a * b
+// p = a * b: the error a * b - p, exactly (Dekker: each factor cut into two halves of 26 bits with 2^27 + 1). |a|, |b|
+// below 2^995.
+f64 TwoProdLo(f64 a, f64 b, f64 p) {
     f64 ca = 134217729.0 * a
     f64 ah = ca - (ca - a)
     f64 al = a - ah
     f64 cb = 134217729.0 * b
     f64 bh = cb - (cb - b)
     f64 bl = b - bh
-    return DD { hi = p, lo = ((ah * bh - p) + ah * bl + al * bh) + al * bl }
+    return ((ah * bh - p) + ah * bl + al * bh) + al * bl
 }
 
-// (nh + nl) / (dh + dl), with one correction step.
-DD DivDD(f64 nh, f64 nl, f64 dh, f64 dl) {
+// The functions below that give a hi + lo value write it to a `ref DD` argument instead of returning a DD: a struct
+// result goes through memory and stops the optimizer from inlining (section 34). Every input is read before `out`
+// is written, so `out` may be the place an input came from.
+// out = a + b as hi + lo, with |a| >= |b| or a = 0.
+void QuickSum(f64 a, f64 b, ref DD out) {
+    f64 s = a + b
+    out.lo = QuickSumLo(a, b, s)
+    out.hi = s
+}
+
+// out = (nh + nl) / (dh + dl), with one correction step.
+void DivDD(f64 nh, f64 nl, f64 dh, f64 dl, ref DD out) {
     f64 q = nh / dh
-    DD p = TwoProd(q, dh)
-    f64 rem = (((nh - p.hi) - p.lo) + nl) - q * dl
-    return QuickSum(q, rem / dh)
+    f64 ph = q * dh
+    f64 rem = (((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl
+    QuickSum(q, rem / dh, ref out)
 }
 
-// (ah + al) - (bh + bl)
-DD SubDD(f64 ah, f64 al, f64 bh, f64 bl) {
-    DD s = TwoSum(ah, -bh)
-    return QuickSum(s.hi, (s.lo + al) - bl)
+// out = (ah + al) - (bh + bl)
+void SubDD(f64 ah, f64 al, f64 bh, f64 bl, ref DD out) {
+    f64 sh = ah + -bh
+    QuickSum(sh, (TwoSumLo(ah, -bh, sh) + al) - bl, ref out)
 }
 
-// sqrt(h + l) as hi + lo: the rounded root and one Newton correction with the exact square.
-DD SqrtDD(f64 h, f64 l) {
+// out = sqrt(h + l) as hi + lo: the rounded root and one Newton correction with the exact square.
+void SqrtDD(f64 h, f64 l, ref DD out) {
     f64 r = Sqrt(h)
-    DD sq = TwoProd(r, r)
-    return QuickSum(r, (((h - sq.hi) - sq.lo) + l) / (2.0 * r))
+    f64 sq = r * r
+    QuickSum(r, (((h - sq) - TwoProdLo(r, r, sq)) + l) / (2.0 * r), ref out)
 }
 
 // 2^n for -1022 <= n <= 1023
@@ -309,8 +328,8 @@ f64 Pow2(i64 n) { return FromBits(((n + 1023) as u64) << 52) }
 // ---- hypot
 // sqrt(x^2 + y^2) without overflow or underflow on the way (C hypot: inf if either is inf, even with a NaN).
 public f64 Hypot(f64 x, f64 y) {
-    f64 ax = Abs(x)
-    f64 ay = Abs(y)
+    f64 ax = AbsNumber(x)
+    f64 ay = AbsNumber(y)
     if (ax == INF || ay == INF) {
         return INF
     }
@@ -335,11 +354,12 @@ public f64 Hypot(f64 x, f64 y) {
         ay = ay * TWO_P600
         scale = TWO_M600
     }
-    DD p = TwoProd(ax, ax)
-    DD q = TwoProd(ay, ay)
-    DD s = TwoSum(p.hi, q.hi)
-    DD sum = QuickSum(s.hi, s.lo + p.lo + q.lo)
-    DD r = SqrtDD(sum.hi, sum.lo)
+    f64 ph = ax * ax
+    f64 qh = ay * ay
+    f64 sh = ph + qh
+    var r = DD { hi = 0.0, lo = 0.0 }
+    QuickSum(sh, TwoSumLo(ph, qh, sh) + TwoProdLo(ax, ax, ph) + TwoProdLo(ay, ay, qh), ref r)
+    SqrtDD(r.hi, r.lo, ref r)
     return (r.hi + r.lo) * scale
 }
 
@@ -357,9 +377,8 @@ f64 ExpCore(f64 zh, f64 zl) {
     if (zh < -745.2) {
         return 0.0
     }
-    f64 kf = zh * INV_LN2N + MAGIC
-    i64 k = (Bits(kf) as i64) - MAGIC_BITS
-    kf = kf - MAGIC
+    f64 kf = (zh * INV_LN2N + MAGIC) - MAGIC  // round to a whole number (adding 1.5 * 2^52 drops the fraction)
+    i64 k = kf as i64
     f64 r = ((zh - kf * LN2N_HI) - kf * LN2N_LO) + zl  // zh - kf*LN2N_HI is exact (k < 2^17, LN2N_HI has 36 bits)
     i64 j = k & 63
     i64 m = k >> 6
@@ -368,7 +387,7 @@ f64 ExpCore(f64 zh, f64 zl) {
     f64 lo = EXP_T_LO[j] + th * p
     f64 y = th + lo  // in [0.99, 2)
     if ((m >= -1021 || (m == -1022 && y >= 1.0)) && m <= 1022) {
-        return FromBits(((Bits(y) as i64) + (m << 52)) as u64)  // the exponent field takes m and stays normal
+        return y * Pow2(m)  // exact: the result is normal
     }
     if (m > 1022) {
         return FromBits(((Bits(y) as i64) + ((m - 1000) << 52)) as u64) * TWO_P1000  // overflows to inf if it must
@@ -376,8 +395,9 @@ f64 ExpCore(f64 zh, f64 zl) {
     // The result is below 2^-1022 (m <= -1022, y < 1 when m = -1022): scaled to below 1, it is rounded once in 1 + a,
     // whose grid 2^-52 is the subnormal grid 2^-1074 after the scaling back.
     f64 sc = Pow2(m + 1022)
-    DD s = TwoSum(1.0, th * sc)
-    f64 fin = s.hi + (s.lo + lo * sc)
+    f64 tsc = th * sc
+    f64 sh = 1.0 + tsc
+    f64 fin = sh + (TwoSumLo(1.0, tsc, sh) + lo * sc)
     return (fin - 1.0) * TWO_M1022
 }
 
@@ -394,8 +414,8 @@ public f64 Exp2(f64 x) {
     if (x < -1100.0) {
         return 0.0
     }
-    DD z = TwoProd(x, LN2_FULL_HI)
-    return ExpCore(z.hi, z.lo + x * LN2_FULL_LO)
+    f64 zh = x * LN2_FULL_HI
+    return ExpCore(zh, TwoProdLo(x, LN2_FULL_HI, zh) + x * LN2_FULL_LO)
 }
 
 // ---- logarithms
@@ -404,7 +424,7 @@ public f64 Exp2(f64 x) {
 // (Dekker's product; m*invc is within 2^-7 of 1). ln x = e ln2 + ln(1/invc) + ln(1 + r), ln(1 + r) = r - r^2/2 +
 // r^3 P(r) (our Remez fit). Intervals from 53 on (m >= 1.414) use m/2 so the reduction is centred on 1, and the
 // intervals next to 1 use invc = 1, so x near 1 is reduced exactly.
-DD LogCore(f64 x) {
+void LogCore(f64 x, ref DD out) {
     u64 b = Bits(x)
     i64 e = (b >> 52) as i64
     if (e == 0) {
@@ -419,17 +439,21 @@ DD LogCore(f64 x) {
         e = e + 1
     }
     f64 m = FromBits(mb)
-    DD p = TwoProd(m, LOG_INVC[j])
-    f64 rh = p.hi - 1.0  // exact: p.hi is within 2^-7 of 1
-    f64 rl = p.lo
+    f64 invc = LOG_INVC[j]
+    f64 ph = m * invc
+    f64 rh = ph - 1.0  // exact: ph is within 2^-7 of 1
+    f64 rl = TwoProdLo(m, invc, ph)
     f64 ef = e as f64
     f64 t = ef * LN2_HI + LOG_C_HI[j]  // exact: both are multiples of 2^-42 and |t| < 2^10
-    DD a = TwoSum(t, rh)
-    DD h = TwoProd(rh, rh)
-    DD c = TwoSum(a.hi, -0.5 * h.hi)
+    f64 ah = t + rh
+    f64 hh = rh * rh
+    f64 hl = TwoProdLo(rh, rh, hh)
+    f64 mh = -0.5 * hh
+    f64 ch = ah + mh
     f64 poly = LOG_C0 + rh * (LOG_C1 + rh * (LOG_C2 + rh * (LOG_C3 + rh * (LOG_C4 + rh * LOG_C5))))
-    f64 lo = (((a.lo + c.lo) - 0.5 * h.lo) + (rl - rh * rl)) + (rh * h.hi * poly + (ef * LN2_LO + LOG_C_LO[j]))
-    return QuickSum(c.hi, lo)
+    f64 lo = (((TwoSumLo(t, rh, ah) + TwoSumLo(ah, mh, ch)) - 0.5 * hl) + (rl - rh * rl)) +
+        (rh * hh * poly + (ef * LN2_LO + LOG_C_LO[j]))
+    QuickSum(ch, lo, ref out)
 }
 
 public f64 Log(f64 x) {
@@ -442,7 +466,8 @@ public f64 Log(f64 x) {
         }
         return NAN
     }
-    DD l = LogCore(x)
+    var l = DD { hi = 0.0, lo = 0.0 }
+    LogCore(x, ref l)
     return l.hi + l.lo
 }
 
@@ -457,9 +482,10 @@ f64 LogTimes(f64 x, f64 ch, f64 cl) {
         }
         return NAN
     }
-    DD l = LogCore(x)
-    DD p = TwoProd(l.hi, ch)
-    return p.hi + (p.lo + (l.hi * cl + l.lo * ch))
+    var l = DD { hi = 0.0, lo = 0.0 }
+    LogCore(x, ref l)
+    f64 ph = l.hi * ch
+    return ph + (TwoProdLo(l.hi, ch, ph) + (l.hi * cl + l.lo * ch))
 }
 
 public f64 Log2(f64 x) { return LogTimes(x, INV_LN2_HI, INV_LN2_LO) }
@@ -496,7 +522,7 @@ public f64 Pow(f64 x, f64 y) {
     if (x != x || y != y) {
         return x + y
     }
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (y == INF || y == -INF) {
         if (ax == 1.0) {
             return 1.0
@@ -542,7 +568,8 @@ public f64 Pow(f64 x, f64 y) {
     if (xneg && kind == 0) {
         return NAN
     }
-    DD l = LogCore(ax)
+    var l = DD { hi = 0.0, lo = 0.0 }
+    LogCore(ax, ref l)
     f64 z = y * l.hi
     f64 r = 0.0
     if (z > 800.0) {
@@ -550,8 +577,8 @@ public f64 Pow(f64 x, f64 y) {
     } else if (z < -800.0) {
         r = 0.0
     } else {
-        DD p = TwoProd(y, l.hi)
-        r = ExpCore(p.hi, p.lo + y * l.lo)
+        f64 ph = y * l.hi
+        r = ExpCore(ph, TwoProdLo(y, l.hi, ph) + y * l.lo)
     }
     if (xneg && kind == 1) {
         return -r
@@ -560,27 +587,25 @@ public f64 Pow(f64 x, f64 y) {
 }
 
 // ---- sine, cosine, tangent
-struct Reduced {
-    f64 hi
-    f64 lo
-    i64 n  // the quadrant, 0..3
-}
-
-// x = n * pi/2 + (hi + lo), |hi + lo| <= pi/4, for finite |x| > pi/4.
+// x = n * pi/2 + (r.hi + r.lo), |r.hi + r.lo| <= pi/4, for finite |x| > pi/4; returns the quadrant n (0..3).
 // Below 2^18: Cody and Waite, pi/2 in four pieces (three of 33 bits, k * piece exact), the differences kept as
 // hi + lo. Above: Payne and Hanek, x * 2/pi worked out in integers with only the 192 bits of 2/pi that matter.
-Reduced Reduce(f64 x) {
-    if (Abs(x) < CW_LIMIT) {
-        f64 t = x * INV_PIO2 + MAGIC
-        i64 k = (Bits(t) as i64) - MAGIC_BITS
-        f64 kf = t - MAGIC
+i64 Reduce(f64 x, ref DD r) {
+    if (x < CW_LIMIT && x > -CW_LIMIT) {
+        f64 kf = (x * INV_PIO2 + MAGIC) - MAGIC
+        i64 k = kf as i64
         f64 a = x - kf * CW_PIO2_1  // exact (Sterbenz)
-        DD s = TwoSum(a, -(kf * CW_PIO2_2))
-        DD u = TwoSum(s.hi, -(kf * CW_PIO2_3))
-        DD r = TwoSum(u.hi, (s.lo + u.lo) - kf * CW_PIO2_4)
-        return Reduced { hi = r.hi, lo = r.lo, n = k & 3 }
+        f64 b2 = -(kf * CW_PIO2_2)
+        f64 sh = a + b2
+        f64 b3 = -(kf * CW_PIO2_3)
+        f64 uh = sh + b3
+        f64 b4 = (TwoSumLo(a, b2, sh) + TwoSumLo(sh, b3, uh)) - kf * CW_PIO2_4
+        f64 rh = uh + b4
+        r.lo = TwoSumLo(uh, b4, rh)
+        r.hi = rh
+        return k & 3
     }
-    return ReduceHuge(x)
+    return ReduceHuge(x, ref r)
 }
 
 // 32 bits of 2/pi starting at bit s after the binary point (s counts from 1; bits before 1 are 0).
@@ -604,7 +629,7 @@ u64 TwoOverPiBits(i64 s) {
 // x * 2/pi, which do not change the quadrant: they are skipped. P = m * (the next 192 bits) mod 2^192 holds the
 // quadrant in its top 2 bits and the fraction in the 190 below (from at least 128 good bits even in the worst case,
 // where the fraction starts with about 62 zeros). The fraction is then summed as hi + lo and times pi/2.
-Reduced ReduceHuge(f64 x) {
+i64 ReduceHuge(f64 x, ref DD out) {
     u64 b = Bits(x)
     i64 q = (((b >> 52) & 2047) as i64) - 1075
     u64 m = (b & FRAC) | HIDDEN
@@ -647,97 +672,105 @@ Reduced ReduceHuge(f64 x) {
         p[5] = p[5] & 1073741823
     }
     // fraction = sum p[i] * 2^(32 i - 190)
-    DD acc = DD { hi = (p[5] as i64 as f64) * 9.313225746154785e-10, lo = 0.0 }
-    acc = AddExact(acc, (p[4] as i64 as f64) * 2.168404344971009e-19)
-    acc = AddExact(acc, (p[3] as i64 as f64) * 5.048709793414476e-29)
-    acc = AddExact(acc, (p[2] as i64 as f64) * 1.1754943508222875e-38)
-    acc = AddExact(acc, (p[1] as i64 as f64) * 2.7369110631344083e-48)
-    acc = AddExact(acc, (p[0] as i64 as f64) * 6.372367644529809e-58)
-    DD r = TwoProd(acc.hi, PIO2_HI)
-    f64 lo = r.lo + (acc.hi * PIO2_LO + acc.lo * PIO2_HI)
-    DD rr = QuickSum(r.hi, lo)
+    var acc = DD { hi = (p[5] as i64 as f64) * 9.313225746154785e-10, lo = 0.0 }
+    AddExact(ref acc, (p[4] as i64 as f64) * 2.168404344971009e-19)
+    AddExact(ref acc, (p[3] as i64 as f64) * 5.048709793414476e-29)
+    AddExact(ref acc, (p[2] as i64 as f64) * 1.1754943508222875e-38)
+    AddExact(ref acc, (p[1] as i64 as f64) * 2.7369110631344083e-48)
+    AddExact(ref acc, (p[0] as i64 as f64) * 6.372367644529809e-58)
+    f64 rh = acc.hi * PIO2_HI
+    f64 lo = TwoProdLo(acc.hi, PIO2_HI, rh) + (acc.hi * PIO2_LO + acc.lo * PIO2_HI)
+    var rr = DD { hi = 0.0, lo = 0.0 }
+    QuickSum(rh, lo, ref rr)
     if (x < 0.0) {
         sign = -sign
         n = 4 - n
     }
-    return Reduced { hi = sign * rr.hi, lo = sign * rr.lo, n = n & 3 }
+    out.hi = sign * rr.hi
+    out.lo = sign * rr.lo
+    return n & 3
 }
 
-DD AddExact(DD a, f64 v) {
-    DD s = TwoSum(a.hi, v)
-    return QuickSum(s.hi, s.lo + a.lo)
+// acc = acc + v, as hi + lo.
+void AddExact(ref DD acc, f64 v) {
+    f64 sh = acc.hi + v
+    QuickSum(sh, TwoSumLo(acc.hi, v, sh) + acc.lo, ref acc)
 }
 
-// sin(rh + rl) for |rh| <= pi/4 as hi + lo: r + r^3 S(r^2) (our Remez fit), plus rl cos r.
-DD SinDD(f64 rh, f64 rl) {
+// sin(rh + rl) for |rh| <= pi/4 as rh + SinLo(rh, rl): r + r^3 S(r^2) (our Remez fit), plus rl cos r.
+f64 SinLo(f64 rh, f64 rl) {
     f64 z = rh * rh
     f64 s = z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * (SIN_C4 + z * (SIN_C5 + z * SIN_C6))))))
-    return DD { hi = rh, lo = rh * s + rl * (1.0 - 0.5 * z) }
+    return rh * s + rl * (1.0 - 0.5 * z)
 }
 
-// cos(rh + rl) as hi + lo: 1 - r^2/2 + r^4 C(r^2), with r^2 exact and the rounding of 1 - r^2/2 kept.
-DD CosDD(f64 rh, f64 rl) {
-    DD zz = TwoProd(rh, rh)
-    f64 z = zz.hi
+// cos(rh + rl) as CosHi(rh) + CosLo(rh, rl): 1 - r^2/2 + r^4 C(r^2), with r^2 exact and the rounding of 1 - r^2/2
+// kept.
+f64 CosHi(f64 rh) {
+    return 1.0 - 0.5 * (rh * rh)
+}
+
+f64 CosLo(f64 rh, f64 rl) {
+    f64 z = rh * rh
     f64 hz = 0.5 * z
     f64 w = 1.0 - hz
     f64 c = z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * (COS_C4 + z * COS_C5)))))
-    return DD { hi = w, lo = ((((1.0 - w) - hz) - 0.5 * zz.lo) + c) - rh * rl }
+    return ((((1.0 - w) - hz) - 0.5 * TwoProdLo(rh, rh, z)) + c) - rh * rl
 }
 
 public f64 Sin(f64 x) {
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M26) {
             return x  // sin x = x - x^3/6 rounds to x
         }
-        DD s = SinDD(x, 0.0)
-        return s.hi + s.lo
+        return x + SinLo(x, 0.0)
     }
     if (!(ax < INF)) {
         return x - x  // inf or NaN: NaN
     }
-    Reduced r = Reduce(x)
-    DD v = DD { hi = 0.0, lo = 0.0 }
-    if ((r.n & 1) == 0) {
-        v = SinDD(r.hi, r.lo)
+    var r = DD { hi = 0.0, lo = 0.0 }
+    i64 n = Reduce(x, ref r)
+    f64 v = 0.0
+    if ((n & 1) == 0) {
+        v = r.hi + SinLo(r.hi, r.lo)
     } else {
-        v = CosDD(r.hi, r.lo)
+        v = CosHi(r.hi) + CosLo(r.hi, r.lo)
     }
-    if (r.n >= 2) {
-        return -(v.hi + v.lo)
+    if (n >= 2) {
+        return -v
     }
-    return v.hi + v.lo
+    return v
 }
 
 public f64 Cos(f64 x) {
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M27) {
             return 1.0
         }
-        DD c = CosDD(x, 0.0)
-        return c.hi + c.lo
+        return CosHi(x) + CosLo(x, 0.0)
     }
     if (!(ax < INF)) {
         return x - x
     }
-    Reduced r = Reduce(x)
-    DD v = DD { hi = 0.0, lo = 0.0 }
-    if ((r.n & 1) == 0) {
-        v = CosDD(r.hi, r.lo)
+    var r = DD { hi = 0.0, lo = 0.0 }
+    i64 n = Reduce(x, ref r)
+    f64 v = 0.0
+    if ((n & 1) == 0) {
+        v = CosHi(r.hi) + CosLo(r.hi, r.lo)
     } else {
-        v = SinDD(r.hi, r.lo)
+        v = r.hi + SinLo(r.hi, r.lo)
     }
-    if (r.n == 1 || r.n == 2) {
-        return -(v.hi + v.lo)
+    if (n == 1 || n == 2) {
+        return -v
     }
-    return v.hi + v.lo
+    return v
 }
 
 // tan = sin / cos (or -cos / sin in the odd quadrants), the division done on hi + lo values.
 public f64 Tan(f64 x) {
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax < TWO_M27) {
         return x
     }
@@ -748,61 +781,72 @@ public f64 Tan(f64 x) {
     f64 rl = 0.0
     i64 n = 0
     if (ax > PIO4) {
-        Reduced r = Reduce(x)
+        var r = DD { hi = 0.0, lo = 0.0 }
+        n = Reduce(x, ref r)
         rh = r.hi
         rl = r.lo
-        n = r.n
     }
-    DD s = SinDD(rh, rl)
-    DD c = CosDD(rh, rl)
-    DD sn = QuickSum(s.hi, s.lo)
-    DD cn = QuickSum(c.hi, c.lo)
+    f64 sl = SinLo(rh, rl)
+    f64 snh = rh + sl
+    f64 snl = QuickSumLo(rh, sl, snh)
+    f64 ch = CosHi(rh)
+    f64 cl = CosLo(rh, rl)
+    f64 cnh = ch + cl
+    f64 cnl = QuickSumLo(ch, cl, cnh)
+    var q = DD { hi = 0.0, lo = 0.0 }
     if ((n & 1) == 0) {
-        DD q = DivDD(sn.hi, sn.lo, cn.hi, cn.lo)
+        DivDD(snh, snl, cnh, cnl, ref q)
         return q.hi + q.lo
     }
-    DD q = DivDD(cn.hi, cn.lo, sn.hi, sn.lo)
+    DivDD(cnh, cnl, snh, snl, ref q)
     return -(q.hi + q.lo)
 }
 
 // ---- inverse trigonometry
 // atan(uh + ul) for 0 <= u <= 1 (and a hair above) as hi + lo: c = j/8 nearest to u, atan u = atan c + atan t with
 // t = (u - c) / (1 + u c), |t| <= 1/16, computed as hi + lo; atan t = t + t^3 A(t^2) (our Remez fit).
-DD AtanCore(f64 uh, f64 ul) {
-    f64 jf = uh * 8.0 + MAGIC
-    i64 j = (Bits(jf) as i64) - MAGIC_BITS
-    f64 c = (jf - MAGIC) * 0.125
+void AtanCore(f64 uh, f64 ul, ref DD out) {
+    f64 jf = (uh * 8.0 + MAGIC) - MAGIC
+    i64 j = jf as i64
+    f64 c = jf * 0.125
     f64 nh = uh - c  // exact (Sterbenz; c = 0 when j = 0)
-    DD uc = TwoProd(uh, c)
-    DD d = TwoSum(1.0, uc.hi)
-    DD t = DivDD(nh, ul, d.hi, (d.lo + uc.lo) + ul * c)
+    f64 uch = uh * c
+    f64 dh = 1.0 + uch
+    var t = DD { hi = 0.0, lo = 0.0 }
+    DivDD(nh, ul, dh, (TwoSumLo(1.0, uch, dh) + TwoProdLo(uh, c, uch)) + ul * c, ref t)
     f64 z = t.hi * t.hi
     f64 poly = t.hi * z * (ATAN_C0 + z * (ATAN_C1 + z * (ATAN_C2 + z * (ATAN_C3 + z * ATAN_C4))))
-    DD s = TwoSum(ATAN_C_HI[j], t.hi)
-    return QuickSum(s.hi, s.lo + ((ATAN_C_LO[j] + t.lo) + poly))
+    f64 ch = ATAN_C_HI[j]
+    f64 sh = ch + t.hi
+    QuickSum(sh, TwoSumLo(ch, t.hi, sh) + ((ATAN_C_LO[j] + t.lo) + poly), ref out)
 }
 
 // The angle of the point (x, y) with x, y >= 0 given as hi + lo, in [0, pi/2], as hi + lo.
-DD Angle(f64 yh, f64 yl, f64 xh, f64 xl) {
+void Angle(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
     if (yh <= xh) {
-        DD q = DivDD(yh, yl, xh, xl)
-        return AtanCore(q.hi, q.lo)
+        DivDD(yh, yl, xh, xl, ref out)
+        AtanCore(out.hi, out.lo, ref out)
+        return
     }
-    DD q = DivDD(xh, xl, yh, yl)
-    DD a = AtanCore(q.hi, q.lo)
-    return SubDD(PIO2_HI, PIO2_LO, a.hi, a.lo)
+    DivDD(xh, xl, yh, yl, ref out)
+    AtanCore(out.hi, out.lo, ref out)
+    SubDD(PIO2_HI, PIO2_LO, out.hi, out.lo, ref out)
 }
 
 public f64 Atan(f64 x) {
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax < TWO_M27 || x != x) {
         return x  // atan x = x - x^3/3 rounds to x
     }
     if (ax > TWO_P54) {
         return CopySign(PIO2_HI, x)  // pi/2 - 1/x rounds to pi/2's double
     }
-    DD a = Angle(ax, 0.0, 1.0, 0.0)
-    return CopySign(a.hi + a.lo, x)
+    var a = DD { hi = 0.0, lo = 0.0 }
+    Angle(ax, 0.0, 1.0, 0.0, ref a)
+    if (x < 0.0) {
+        return -(a.hi + a.lo)  // the angle is >= 0: the same as CopySign, without the bit casts
+    }
+    return a.hi + a.lo
 }
 
 // The angle of (x, y) in (-pi, pi], with the special cases of ISO C Annex F.10.1.4.
@@ -810,8 +854,8 @@ public f64 Atan2(f64 y, f64 x) {
     if (x != x || y != y) {
         return x + y
     }
-    f64 ax = Abs(x)
-    f64 ay = Abs(y)
+    f64 ax = AbsNumber(x)
+    f64 ay = AbsNumber(y)
     bool xneg = (Bits(x) >> 63) != 0
     if (ay == 0.0) {
         if (xneg) {
@@ -843,13 +887,13 @@ public f64 Atan2(f64 y, f64 x) {
         big = ay
         small = ax
     }
-    DD a = DD { hi = 0.0, lo = 0.0 }
+    var a = DD { hi = 0.0, lo = 0.0 }
     if (small < big * TWO_M60) {
         f64 q = small / big  // atan q rounds to q
         if (ay > ax) {
-            a = SubDD(PIO2_HI, PIO2_LO, q, 0.0)
+            SubDD(PIO2_HI, PIO2_LO, q, 0.0, ref a)
         } else {
-            a = DD { hi = q, lo = 0.0 }
+            a.hi = q
         }
     } else {
         if (big > TWO_P500) {
@@ -859,25 +903,28 @@ public f64 Atan2(f64 y, f64 x) {
             ax = ax * TWO_P600
             ay = ay * TWO_P600
         }
-        a = Angle(ay, 0.0, ax, 0.0)
+        Angle(ay, 0.0, ax, 0.0, ref a)
     }
     if (xneg) {
-        a = SubDD(PI_HI, PI_LO, a.hi, a.lo)
+        SubDD(PI_HI, PI_LO, a.hi, a.lo, ref a)
     }
-    return CopySign(a.hi + a.lo, y)
+    if (y < 0.0) {  // y is not 0 here
+        return -(a.hi + a.lo)
+    }
+    return a.hi + a.lo
 }
 
 // sqrt(1 - x^2) for 0 <= x < 1 as hi + lo (1 - x^2 is exact as hi + lo).
-DD Cofactor(f64 ax) {
-    DD p = TwoProd(ax, ax)
-    DD s = TwoSum(1.0, -p.hi)
-    DD d = QuickSum(s.hi, s.lo - p.lo)
-    return SqrtDD(d.hi, d.lo)
+void Cofactor(f64 ax, ref DD out) {
+    f64 ph = ax * ax
+    f64 sh = 1.0 + -ph
+    QuickSum(sh, TwoSumLo(1.0, -ph, sh) - TwoProdLo(ax, ax, ph), ref out)
+    SqrtDD(out.hi, out.lo, ref out)
 }
 
 // asin x = atan2(x, sqrt(1 - x^2)), acos x = atan2(sqrt(1 - x^2), x), both on hi + lo values.
 public f64 Asin(f64 x) {
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax < TWO_M26 || x != x) {
         return x  // asin x = x + x^3/6 rounds to x
     }
@@ -887,16 +934,20 @@ public f64 Asin(f64 x) {
         }
         return NAN
     }
-    DD c = Cofactor(ax)
-    DD a = Angle(ax, 0.0, c.hi, c.lo)
-    return CopySign(a.hi + a.lo, x)
+    var a = DD { hi = 0.0, lo = 0.0 }
+    Cofactor(ax, ref a)
+    Angle(ax, 0.0, a.hi, a.lo, ref a)
+    if (x < 0.0) {
+        return -(a.hi + a.lo)
+    }
+    return a.hi + a.lo
 }
 
 public f64 Acos(f64 x) {
     if (x != x) {
         return x
     }
-    f64 ax = Abs(x)
+    f64 ax = AbsNumber(x)
     if (ax >= 1.0) {
         if (x == 1.0) {
             return 0.0
@@ -906,10 +957,11 @@ public f64 Acos(f64 x) {
         }
         return NAN
     }
-    DD c = Cofactor(ax)
-    DD a = Angle(c.hi, c.lo, ax, 0.0)
+    var a = DD { hi = 0.0, lo = 0.0 }
+    Cofactor(ax, ref a)
+    Angle(a.hi, a.lo, ax, 0.0, ref a)
     if (x < 0.0) {
-        a = SubDD(PI_HI, PI_LO, a.hi, a.lo)
+        SubDD(PI_HI, PI_LO, a.hi, a.lo, ref a)
     }
     return a.hi + a.lo
 }

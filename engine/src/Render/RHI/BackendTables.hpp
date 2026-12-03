@@ -48,6 +48,23 @@ const char* FindPipeline(PipeMap& pipes, ShaderMap& shaders, std::uint32_t id, P
     return nullptr;
 }
 
+/// Bytes one element of `stream` reads past its start (the end of its last attribute); 0 when no attribute reads it.
+inline std::size_t StreamElementEnd(const VertexLayout& L, int stream) {
+    std::size_t end = 0;
+    for (const VertexAttribute& a : L.attributes)
+        if (a.stream == stream && a.offset + (std::size_t)VertexFormatBytes(a.format) > end) end = a.offset + (std::size_t)VertexFormatBytes(a.format);
+    return end;
+}
+
+/// Whether elements [first, first + count) of `stream` lie inside a buffer of `bufferSize` bytes bound at `offset`
+/// (the check a GPU backend makes before a draw, so the device never reads past a buffer).
+inline bool StreamFits(const VertexLayout& L, int stream, std::size_t bufferSize, std::uint32_t offset,
+                       std::uint64_t first, std::uint64_t count) {
+    const std::size_t end = StreamElementEnd(L, stream);
+    if (end == 0 || count == 0) return true;
+    return (std::uint64_t)offset + (first + count - 1) * L.Stream(stream).stride + end <= bufferSize;
+}
+
 } // namespace table
 } // namespace rhi
 } // namespace okay

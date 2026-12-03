@@ -193,27 +193,7 @@ unsigned int GLRenderer::TextureFor(const std::string& name) {
     if (tex) {
         info.anisotropy = ts.anisotropy;
         m_texInfo[tex] = ts;
-        const int wrapMode = ts.wrap == TextureSampling::Clamp ? GL_CLAMP_TO_EDGE
-                           : ts.wrap == TextureSampling::Mirror ? 0x8370 /*GL_MIRRORED_REPEAT*/ : GL_REPEAT;
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapMode);
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapMode);
-        const bool point = ts.filter == TextureSampling::Point;
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, point ? 0x2600 /*GL_NEAREST*/ : GL_LINEAR);
-        if (ts.mipmaps) {
-            const int minF = point ? 0x2700 /*GL_NEAREST_MIPMAP_NEAREST*/
-                           : ts.filter == TextureSampling::Bilinear ? 0x2701 /*GL_LINEAR_MIPMAP_NEAREST*/
-                                                                    : GL_LINEAR_MIPMAP_LINEAR;
-            g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
-        } else {
-            g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, point ? 0x2600 : GL_LINEAR);
-        }
-        // Anisotropic filtering (the picture's `anisotropy` setting, 8 by default): keeps textured floors and terrain
-        // sharp at grazing angles. GL_TEXTURE_MAX_ANISOTROPY (EXT_texture_filter_anisotropic, core in 4.6); a driver
-        // without it ignores the call, and the error it raises is cleared so later checks are not confused.
-        if (!point && ts.anisotropy > 1) {
-            g.TexParameteri(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY*/, ts.anisotropy);
-            if (g.GetError) for (int i = 0; i < 4 && g.GetError() != 0; ++i) {}
-        }
+        ApplyTextureSampling(ts);
         if (info.gpuBytes) MemoryTracker::Global().Add(GpuTextureCategory(), std::int64_t(info.gpuBytes), 1);
     }
     m_uploadInfo[name] = info;
@@ -221,8 +201,33 @@ unsigned int GLRenderer::TextureFor(const std::string& name) {
     return tex;
 }
 
+// A picture's import settings (Filter, Wrap, Mipmaps, anisotropy) on the texture bound to GL_TEXTURE_2D.
+void gl_render::ApplyTextureSampling(const TextureSampling& ts) {
+    const int wrapMode = ts.wrap == TextureSampling::Clamp ? GL_CLAMP_TO_EDGE
+                       : ts.wrap == TextureSampling::Mirror ? 0x8370 /*GL_MIRRORED_REPEAT*/ : GL_REPEAT;
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapMode);
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapMode);
+    const bool point = ts.filter == TextureSampling::Point;
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, point ? 0x2600 /*GL_NEAREST*/ : GL_LINEAR);
+    if (ts.mipmaps) {
+        const int minF = point ? 0x2700 /*GL_NEAREST_MIPMAP_NEAREST*/
+                       : ts.filter == TextureSampling::Bilinear ? 0x2701 /*GL_LINEAR_MIPMAP_NEAREST*/
+                                                                : GL_LINEAR_MIPMAP_LINEAR;
+        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
+    } else {
+        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, point ? 0x2600 : GL_LINEAR);
+    }
+    // Anisotropic filtering (the picture's `anisotropy` setting, 8 by default): keeps textured floors and terrain
+    // sharp at grazing angles. GL_TEXTURE_MAX_ANISOTROPY (EXT_texture_filter_anisotropic, core in 4.6); a driver
+    // without it ignores the call, and the error it raises is cleared so later checks are not confused.
+    if (!point && ts.anisotropy > 1) {
+        g.TexParameteri(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY*/, ts.anisotropy);
+        if (g.GetError) for (int i = 0; i < 4 && g.GetError() != 0; ++i) {}
+    }
+}
+
 // The current context's extension names: GL 3.0+ lists them one by one, GL 2.1 in one space-separated string.
-static std::vector<std::string> ContextExtensions() {
+std::vector<std::string> gl_render::ContextExtensions() {
     std::vector<std::string> ext;
     GLint n = 0;
     if (g.GetStringi && g.GetIntegerv) g.GetIntegerv(0x821D /*GL_NUM_EXTENSIONS*/, &n);
@@ -650,18 +655,28 @@ private:
 };
 } // namespace
 
+bool gl_render::ContextHas(int major, int minor, const char* ext1, const char* ext2) {
+    if (!g.GetString) return false;
+    const char* v = reinterpret_cast<const char*>(g.GetString(GL_VERSION));
+    int ma = 0, mi = 0;
+    if (!v || std::sscanf(v, "%d.%d", &ma, &mi) != 2) return false;   // OpenGL ES ("OpenGL ES 3.0"): not desktop GL
+    if (ma > major || (ma == major && mi >= minor)) return true;
+    if (!ext1) return false;
+    bool has1 = false, has2 = ext2 == nullptr;
+    for (const std::string& e : ContextExtensions()) {
+        if (e == ext1) has1 = true;
+        if (ext2 && e == ext2) has2 = true;
+    }
+    return has1 && has2;
+}
+
 GpuTimer* GLRenderer::HardwareTimer() {
     if (m_hwTimer || m_hwTimerTried) return m_hwTimer.get();
     m_hwTimerTried = true;
     if (!g.ok || !g.GenQueries || !g.DeleteQueries || !g.QueryCounter || !g.GetQueryObjectiv || !g.GetQueryObjectui64v || !g.GetString)
         return nullptr;
     // A loaded pointer is not proof of support (GLX hands out any name): GL 3.3, or the extension.
-    const char* v = reinterpret_cast<const char*>(g.GetString(GL_VERSION));
-    int major = 0, minor = 0;
-    if (!v || std::sscanf(v, "%d.%d", &major, &minor) != 2) return nullptr;   // OpenGL ES ("OpenGL ES 3.0") has no timer queries
-    bool ok = major > 3 || (major == 3 && minor >= 3);
-    if (!ok) for (const std::string& e : ContextExtensions()) if (e == "GL_ARB_timer_query") { ok = true; break; }
-    if (!ok) return nullptr;
+    if (!ContextHas(3, 3, "GL_ARB_timer_query")) return nullptr;
     m_hwTimer.reset(new GLGpuTimer());
     return m_hwTimer.get();
 }

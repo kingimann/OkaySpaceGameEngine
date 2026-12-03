@@ -57,7 +57,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     movReg(im, X19, X0);  // main's result, kept across the fini calls (x19 is callee-saved)
     for (const std::string& n : finis) bl(im, n);
     movReg(im, X0, X19);
-    movz(im, X8, 93);
+    movz(im, X8, 94);  // exit_group: main's return ends every thread of the process
     svc(im, 0);
     std::size_t codeEnd = im.bytes.size();
     // The trace table (obj/image.hpp) now that every address in the code is known; the data follows the code.

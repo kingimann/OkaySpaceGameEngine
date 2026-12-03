@@ -6,9 +6,9 @@ import std.os.cmdline as cmdline
 // whose functions are declared below with `extern "C"`: in a windows-x64 program that is a kernel32 import, called
 // through OkayCodegen's System V adapter (x64/windows_pe.hpp), so this file is ordinary System V OkayScript.
 // Text: Windows takes and gives UTF-16; paths and texts are turned from and to UTF-8 here (std.text).
-// Failures: kernel32's GetLastError codes are turned into the Linux error numbers std.os and std.fs give on every
-// target (Errno below). Files: a file is a kernel32 HANDLE (a whole number that is never negative; INVALID_HANDLE_VALUE,
-// -1, is a failure).
+// Failures: kernel32's GetLastError codes are turned into the Linux error numbers the Linux layer gives (Errno below),
+// which std.os and std.fs turn into std.os.IoError (design note 35). Files: a file is a kernel32 HANDLE (a whole
+// number that is never negative; INVALID_HANDLE_VALUE, -1, is a failure).
 // Our own code, written from Microsoft's Win32 API reference pages of the functions below (their arguments, the
 // structures WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, SYSTEM_INFO, STARTUPINFOW, PROCESS_INFORMATION and
 // SECURITY_ATTRIBUTES with the x64 layouts, the constants they name) and "System Error Codes".

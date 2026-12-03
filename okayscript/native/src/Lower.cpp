@@ -9,7 +9,9 @@
 #include "Lower.hpp"
 
 #include "x64/abi_sysv.hpp"
+#include "x64/abi_win64.hpp"
 #include "WindowsOs.hpp"
+#include "ir/build.hpp"
 #include "x64/windows_pe.hpp"
 
 #include "obj/image.hpp"
@@ -104,6 +106,56 @@ void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bo
     } else if (off < 16) {
         (t->IsFloat() ? hasFloat : hasInt)[off / 8] = true;
     }
+}
+
+// The Microsoft x64 convention (section 33: windows-x64 objects), placed by OkayCodegen's Win64CallConv: every argument
+// takes the next position (0-3 a register: rcx, rdx, r8, r9, or xmm0-xmm3 for a float; then an 8-byte stack slot above
+// the 32-byte shadow space); a struct of 1, 2, 4 or 8 bytes travels as an integer of its size, any other as a pointer to
+// a copy (`memory`, the pointer in the place). A result struct of 1, 2, 4 or 8 bytes comes back in rax; any other is
+// written where a hidden first argument (rcx) points, and that address comes back in rax. CPiece index: the position
+// for IntReg and FpReg, the offset from the first stack slot (position 4) for Mem.
+CPlan PlanMsCall(const std::vector<const Type*>& params, const Type* result) {
+    const okaycodegen::x64::Win64CallConv& cc = okaycodegen::x64::win64();
+    okaycodegen::CallConv::Count c;
+    CPlan plan;
+    auto place = [&](okaycodegen::CallConv::Place pl, bool fp, int w) {
+        return pl.memory ? CPiece{CPiece::Mem, pl.memOff, w} : CPiece{fp ? CPiece::FpReg : CPiece::IntReg, pl.reg, w};
+    };
+    if (result->IsAggregate()) {
+        plan.result.aggregate = true;
+        if (cc.aggregateResultInMemory(result->size)) {
+            plan.result.memory = true;
+            plan.hiddenResult = true;
+            cc.placeInt(c, 1, 8);  // position 0: rcx
+        } else {
+            plan.result.pieces.push_back(CPiece{CPiece::IntReg, 0, 8});
+        }
+    }
+    for (const Type* t : params) {
+        CValue v;
+        if (t->IsAggregate()) {
+            v.aggregate = true;
+            v.memory = cc.aggregateByReference(t->size);
+            v.pieces.push_back(place(cc.placeInt(c, 1, 8), false, 8));
+        } else {
+            const int w = t->kind == Type::Kind::Bool ? 1 : t->size;
+            v.pieces.push_back(t->IsFloat() ? place(cc.placeFp(c, w), true, w) : place(cc.placeInt(c, 1, 8), false, w));
+        }
+        plan.params.push_back(v);
+    }
+    plan.ints = c.ints;
+    plan.fps = c.fps;
+    plan.memBytes = c.mem;
+    return plan;
+}
+
+// The System V register (0 rdi .. 5 rsi... in kSysvIntArgs order) that is Microsoft x64 position `pos` (rcx, rdx, r8,
+// r9): a windows-x64 object's code is System V inside (section 33), so a Microsoft x64 call is a System V call whose
+// arguments are arranged to land where the Microsoft x64 convention reads them.
+int SysvIndexOfMsPosition(int pos) {
+    for (int i = 0; i < okaycodegen::x64::kSysvIntArgRegs; ++i)
+        if (okaycodegen::x64::kSysvIntArgs[i] == okaycodegen::x64::kWin64IntArgs[pos]) return i;
+    return -1;
 }
 
 CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
@@ -235,6 +287,30 @@ struct Owned {
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
+// Threads (design note 30). Every thread has a block (std.thread): a 64-byte header (word 0 its own address, the
+// thread pointer), its thread-local area (Program::tlsSize bytes), then for a spawned thread the payload: the
+// function's result at offset 0 and its arguments after it. The main thread's block is a data item.
+const int kThreadHeader = 64;
+const char* const kMainBlock = "__okay_main_block";
+const char* const kTlsImageGlobal = "__okay_tls_image";
+struct SpawnLayout {
+    int payload = 16;       // bytes, a multiple of 16
+    std::vector<int> args;  // each argument's offset in the payload
+};
+SpawnLayout LayoutSpawn(const Program& p, const FuncInfo& g) {
+    (void)p;
+    SpawnLayout l;
+    int off = g.result->kind == Type::Kind::Void ? 16 : ((g.result->size > 0 ? g.result->size : 1) + 15) / 16 * 16;
+    for (const Type* t : g.params) {
+        int a = t->align > 8 ? t->align : 8;
+        off = (off + a - 1) / a * a;
+        l.args.push_back(off);
+        off += t->size > 0 ? t->size : 1;
+    }
+    l.payload = (off + 15) / 16 * 16;
+    return l;
+}
+std::string SpawnEntryName(const FuncInfo& g) { return "__okay_spawn." + g.symbol; }
 // The vtable of struct `sid` as interface `iid` (section 29): [cleanup, size, sid, methods in the interface's order].
 // `owned`: an interface value that owns its block (the cleanup frees it); else one that only looks (no cleanup).
 std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
@@ -257,9 +333,16 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        if (MsAbi(F)) {
+            // windows-x64: the C name is OkayCodegen's Microsoft x64 entry (WindowsCExports); this is its body.
+            f_.name = okaycodegen::x64::kExportBodyPrefix + F.symbol;
+            f_.localSym = true;
+        }
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
-        bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
+        // a `ref` result is an address, in rax; a float result of a function that throws comes back through memory too
+        // (design note 35: the error is in the second integer register, which a float result in xmm0 / d0 has no pair for)
+        bool hidden = (F.result->IsAggregate() || HiddenFloat(F.result, F.error)) && !F.refResult;
         std::vector<int> preg(F.params.size(), -1);
         const bool keepArgs = KeepsArgs();
         if (F.cAbi) {
@@ -293,6 +376,9 @@ public:
             Store(R(args), R(0), 8);
             Store(R(Bin(Op::Add, R(args), I(8))), R(1), 8);
         }
+        // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
+        // area already holding the starting values) becomes the thread pointer before anything else runs.
+        if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
@@ -328,7 +414,8 @@ public:
         if (!Terminated()) CleanTo(0, false);
         if (!Terminated()) {
             if (F.symbol == "main" && F.result->kind == Type::Kind::Void) Ret(I(0), 8, false);
-            else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void) Ret(Operand::none(), 8, false);
+            else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void || HiddenFloat(F.result, F.error))
+                Ret(Operand::none(), 8, false);
             else Ret(I(0), 8, false);  // not reached: the checker refused a function that can end without `return`
         }
         return std::move(f_);
@@ -436,6 +523,10 @@ private:
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
     // ABI leaves the upper bits of a register undefined), an aggregate's address.
     void CEntry(std::vector<int>& preg) {
+        if (MsAbi(F)) {
+            MsEntry(preg);
+            return;
+        }
         cplan_ = PlanCCall(P, F.params, F.result);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
@@ -483,6 +574,67 @@ private:
         if (cplan_.hiddenResult) hidden_ = 0;            // rdi: where the caller wants the struct
         else if (F.result->IsAggregate()) hidden_ = Local(16);  // built here, returned in registers
     }
+    // A cAbi function that follows the Microsoft x64 convention (section 33): every one in a windows-x64 build except
+    // the standard library's kernel32 functions, which are called through OkayCodegen's System V adapters.
+    bool MsAbi(const FuncInfo& g) const { return g.cAbi && !g.kernel32 && opt_.target == Target::WindowsX64; }
+    // The body of a windows-x64 `export "C"` function (section 33): System V code that OkayCodegen's Microsoft x64 entry
+    // calls with rcx, rdx, r8, r9 and xmm0-xmm3 as the caller set them and the caller's stack slots copied to the same
+    // places above its own return address. So the body takes six integer parameters (rdi, rsi, rdx, rcx, r8, r9; it reads
+    // the four that are rcx, rdx, r8 and r9) and four float ones (xmm0-xmm3), and a stack slot at position k >= 4 is at
+    // the frame offset memArgBase + 8 (k - 4), as the Microsoft x64 convention's own callee sees it.
+    void MsEntry(std::vector<int>& preg) {
+        cplan_ = PlanMsCall(F.params, F.result);
+        f_.params = okaycodegen::x64::kSysvIntArgRegs;
+        next_ = f_.params;
+        std::vector<int> fpRegs(static_cast<std::size_t>(okaycodegen::x64::kWin64FpArgRegs), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
+                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        const int argBase = okaycodegen::x64::win64().memArgBase();
+        // The 8-byte value of a place: a register's vreg, or a load of the stack slot.
+        auto word = [&](const CPiece& pc) {
+            if (pc.kind == CPiece::FpReg) return fpRegs[static_cast<std::size_t>(pc.index)];
+            if (pc.kind == CPiece::IntReg) return SysvIndexOfMsPosition(pc.index);
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(argBase + pc.index);
+            return Load(R(Emit(in).dst), 8, true);
+        };
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            const CValue& v = cplan_.params[i];
+            const Type* t = F.params[i];
+            const CPiece& pc = v.pieces[0];
+            if (v.aggregate && v.memory) {
+                preg[i] = word(pc);  // the address of the caller's copy
+            } else if (v.aggregate) {
+                int local = Local(16);
+                Store(R(local), R(word(pc)), 8);  // 1, 2, 4 or 8 bytes in the low end of an integer
+                preg[i] = local;
+            } else if (pc.kind == CPiece::FpReg) {
+                preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
+            } else if (pc.kind == CPiece::Mem) {
+                Inst in;
+                in.op = Op::LeaFrame;
+                in.dst = NewReg();
+                in.a = I(argBase + pc.index);
+                preg[i] = Load(R(Emit(in).dst), Width(t), Unsigned(t));  // only the argument's own bytes
+            } else {
+                // The convention leaves the bits above a narrow argument undefined: extended again.
+                const int r = SysvIndexOfMsPosition(pc.index);
+                preg[i] = Width(t) < 8 ? Mov(R(r), Width(t), Unsigned(t)) : r;
+            }
+        }
+        if (cplan_.hiddenResult) hidden_ = SysvIndexOfMsPosition(0);  // rcx: where the caller wants the struct
+        else if (F.result->IsAggregate()) hidden_ = Local(16);            // built here, returned in rax
+    }
     // Return the aggregate result that is at hidden_ (after a `return` copied it there).
     void RetAggregate() {
         if (!F.cAbi) {
@@ -507,13 +659,14 @@ private:
     }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
     Operand CallC(const Expr& e, const FuncInfo& g) {
+        if (MsAbi(g)) return CallMs(e, g);
         CPlan plan = PlanCCall(P, g.params, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
-        if (g.isExtern && opt_.target == Target::WindowsX64) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
+        if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         int result = -1;
         if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
         std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
@@ -593,6 +746,88 @@ private:
         if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
         return R(got);
     }
+    // A call with the Microsoft x64 convention from System V code (section 33): a System V call (OkayCodegen's selection
+    // for SysVOnWindows) whose integer arguments rdx, rcx, r8, r9 (System V positions 2-5) hold Microsoft x64 positions
+    // 1, 0, 2, 3, whose xmm0-xmm3 hold the float positions, and whose stack arguments are 32 bytes of shadow space and
+    // then positions 4 on, so at the call they sit where the Microsoft x64 callee reads them. System V keeps no register
+    // the callee may change, and the callee keeps more (rsi, rdi, xmm6-xmm15) than System V asks, so the call is safe.
+    Operand CallMs(const Expr& e, const FuncInfo& g) {
+        CPlan plan = PlanMsCall(g.params, g.result);
+        Inst in;
+        in.op = Op::Call;
+        in.func = g.symbol;
+        int result = -1;
+        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
+        std::vector<Operand> ints(static_cast<std::size_t>(okaycodegen::x64::kSysvIntArgRegs), I(0));
+        const int fpCount = plan.fps < okaycodegen::x64::kWin64FpArgRegs ? plan.fps : okaycodegen::x64::kWin64FpArgRegs;
+        std::vector<Operand> fps(static_cast<std::size_t>(fpCount), I(0));
+        std::vector<int> fpW(static_cast<std::size_t>(fpCount), 8);
+        int words = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
+        if (words % 2) ++words;  // the stack stays 16-byte aligned at the call
+        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        auto put = [&](const CPiece& pc, Operand val, int width) {
+            if (pc.kind == CPiece::Mem) {
+                mem[static_cast<std::size_t>(okaycodegen::x64::kWin64ShadowBytes / 8 + pc.index / 8)] = val;
+            } else if (pc.kind == CPiece::FpReg) {
+                fps[static_cast<std::size_t>(pc.index)] = val;
+                fpW[static_cast<std::size_t>(pc.index)] = width;
+            } else {
+                ints[static_cast<std::size_t>(SysvIndexOfMsPosition(pc.index))] = val;
+            }
+        };
+        if (plan.hiddenResult) put(CPiece{CPiece::IntReg, 0, 8}, R(result), 8);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            const CValue& v = plan.params[i - 1];
+            const Type* t = g.params[i - 1];
+            Operand val = Value(*e.kids[i]);
+            if (v.aggregate && v.memory) {
+                // A pointer to a copy the callee may change (the caller's own value stays as it was).
+                int copy = Local(t->size < 16 ? 16 : t->size);
+                Copy(R(copy), val, t->size);
+                put(v.pieces[0], R(copy), 8);
+            } else if (v.aggregate) {
+                Operand src = val;
+                if (t->size % 8) {
+                    int pad = Local(8);
+                    Store(R(pad), I(0), 8);
+                    Copy(R(pad), val, t->size);
+                    src = R(pad);
+                }
+                put(v.pieces[0], R(Load(src, 8, true)), 8);
+            } else {
+                put(v.pieces[0], val, t->size);
+            }
+        }
+        in.args = ints;
+        in.fpArgs = fps;
+        in.fpWidths = fpW;
+        in.memArgs = mem;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const Type* rt = g.result;
+        if (rt->kind == Type::Kind::Void) {
+            Emit(in);
+            return I(0);
+        }
+        if (rt->IsAggregate()) {
+            if (plan.hiddenResult) {
+                Emit(in);
+            } else {
+                in.dst = NewReg();
+                in.extra = 8;
+                Store(R(result), R(Emit(in).dst), 8);  // rax: the struct's 1, 2, 4 or 8 bytes
+            }
+            return R(result);
+        }
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // the bits above a narrow result are undefined
+        return R(got);
+    }
     // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
     // magnitude is 2^23 (f32) or 2^52 (f64) or more is already whole, and NaN stays NaN: both are returned as they
     // are; so is zero (keeping -0.0). Otherwise truncate toward zero through a 64-bit integer (exact in that range)
@@ -633,6 +868,26 @@ private:
     int next_ = 0;
     int labels_ = 0;
     int hidden_ = -1;
+    // Typed errors (design note 35): the `try { } catch` blocks around the code being lowered, innermost last: where
+    // their catch starts, the register that carries the error word there, and the cleanups that end on the way.
+    struct TryLabels {
+        std::string catchTo;
+        int errReg = -1;
+        std::size_t mark = 0;
+    };
+    std::vector<TryLabels> tries_;
+    // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
+    // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
+    // out, so an error sent from there (a `try` in a later argument) cleans them up (SendError). At base + offset.
+    struct Inflight {
+        Operand base;
+        int offset;
+        const Type* type;
+    };
+    std::vector<Inflight> inflight_;
+    void InFlight(Operand base, int offset, const Type* t) {
+        if (TypeNeedsCleanup(P, t)) inflight_.push_back(Inflight{base, offset, t});
+    }
     SrcPos pos_;
     std::vector<int> varReg_;
     std::vector<char> varMem_;
@@ -683,6 +938,41 @@ private:
         in.a = a;
         in.extra = width;
         in.uns = uns;
+        if (F.error) in.b = I(0);  // design note 35: no error (the second result register is 0)
+        Emit(in);
+    }
+
+    // ---- typed errors (design note 35)
+    // A call of a function that throws gives the error word in its second result register (rdx, x1): 0 when it
+    // worked, else the error's bytes plus one. The error type is an enum of 1, 2, 4 or 8 bytes (Check.cpp ErrorType).
+    static bool HiddenFloat(const Type* result, const Type* error) { return error && result->IsFloat(); }
+    Operand ErrorWord(Operand v, const Type* et) {
+        Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
+        return R(Bin(Op::Add, raw, I(1)));
+    }
+    // The error value of `word` (not 0): a new place for an enum with data, else the number as its type holds it.
+    Operand ErrorValue(Operand word, const Type* et) {
+        int raw = Bin(Op::Sub, word, I(1));
+        if (!et->IsAggregate()) return R(Mov(R(raw), Width(et), Unsigned(et)));
+        int m = Local(et->size);
+        Store(R(m), R(raw), et->size);
+        return R(m);
+    }
+    // The error `word` leaves here: to the innermost `try` block's catch, or to the caller (after the cleanups that a
+    // return runs).
+    void SendError(Operand word) {
+        for (std::size_t i = inflight_.size(); i-- > 0;) DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
+        if (!tries_.empty()) {
+            const TryLabels& t = tries_.back();
+            MovTo(t.errReg, word);
+            CleanTo(t.mark, false);
+            Jump(t.catchTo);
+            return;
+        }
+        CleanTo(0, false);
+        Inst in;
+        in.op = Op::Ret;
+        in.b = word;
         Emit(in);
     }
     void MovTo(int dst, Operand a, int width = 8, bool uns = false) {
@@ -908,6 +1198,85 @@ private:
         else Store(addr, v, Width(t));
     }
 
+    // ---- threads (design note 30)
+    Operand CallNamed(const std::string& fn, std::vector<Operand> args, bool result = true) {
+        Inst in;
+        in.op = Op::Call;
+        in.func = fn;
+        in.args = std::move(args);
+        if (result) in.dst = NewReg();
+        Emit(in);
+        return result ? R(in.dst) : I(0);
+    }
+    // The thread's block (std.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
+    // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
+    Operand ThreadPointer() {
+        if (!P.usesThreads || opt_.objectFile) return I(0);
+        return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
+    }
+    void SetThreadPointer(Operand block) {
+        if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
+        else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
+        else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
+    }
+    Operand ThreadBuiltin(const Expr& e) {
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int b = e.builtin;
+        if (b == kAtomicFence) return CallNamed("__okay_atomic_fence", {}, false);
+        if (b == kSpinHint) return CallNamed("__okay_spin_hint", {}, false);
+        if (b == kThreadPointer) return ThreadPointer();
+        if (b == kTlsSize) return I(P.tlsSize);
+        if (b == kThreadsUsed) return I(P.usesThreads ? 1 : 0);
+        if (b == kTlsImage) return P.tlsSize > 0 ? R(SymAddr(kTlsImageGlobal)) : I(0);
+        if (b == kOnWindows) return I(opt_.target == Target::WindowsX64 ? 1 : 0);
+        if (b == kSetThreadPointer) {
+            SetThreadPointer(Value(*e.kids[1]));
+            return I(0);
+        }
+        if (b == kEndThread) {
+            Operand code = Value(*e.kids[1]);
+            if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_thread_exit", {code}, false);
+            else CallNamed("syscall", {I(opt_.target == Target::LinuxArm64 ? 93 : 60), code});  // exit: this thread only
+            return I(0);
+        }
+        if (b == kStartThread) {
+            Operand entry = Value(*e.kids[1]), block = Value(*e.kids[2]), top = Value(*e.kids[3]), tid = Value(*e.kids[4]);
+            if (opt_.target == Target::WindowsX64) return CallNamed("__okay_os_thread_start", {entry, block});
+            // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_CHILD_CLEARTID
+            return CallNamed("__okay_thread_start", {I(0x250F00), top, tid, entry, block});
+        }
+        // the atomic operations on a value of e.made's width
+        const Type* t = e.made;
+        const std::string w = std::to_string(t->size);
+        Operand p = Value(*e.kids[1]);
+        if (b == kAtomicLoad) return Fit(CallNamed("__okay_atomic_load" + w, {p}).reg, t);
+        Operand x = Value(*e.kids[2]);
+        if (b == kAtomicStore) return CallNamed("__okay_atomic_xchg" + w, {p, x}, false);
+        if (b == kAtomicStoreRelease) return CallNamed("__okay_atomic_store" + w, {p, x}, false);
+        if (b == kAtomicExchange) return Fit(CallNamed("__okay_atomic_xchg" + w, {p, x}).reg, t);
+        if (b == kAtomicAdd) return Fit(CallNamed("__okay_atomic_xadd" + w, {p, x}).reg, t);
+        Operand y = Value(*e.kids[3]);  // kAtomicCas
+        return Fit(CallNamed("__okay_atomic_cas" + w, {p, x, y}).reg, t);
+    }
+    // `spawn F(args)`: std.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
+    // payload), the arguments are moved or copied in, and std.thread.SpawnStart starts the thread at F's entry function
+    // (SpawnEntries, below), which calls F with them. The value is the Handle<R>: one word, the block.
+    Operand SpawnCall(const Expr& e) {
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        SpawnLayout lay = LayoutSpawn(P, g);
+        std::vector<Operand> vals;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) vals.push_back(Value(*e.kids[i]));
+        pos_ = SrcPos{F.file, e.line, e.col};
+        Operand block = CallNamed(P.funcs[static_cast<std::size_t>(P.threadFn.at("SpawnBlock"))].symbol, {I(lay.payload)});
+        Operand pay = Plus(block, kThreadHeader + P.tlsSize);
+        for (std::size_t i = 0; i < vals.size(); ++i) StoreValue(Plus(pay, lay.args[i]), vals[i], g.params[i]);
+        int entry = SymAddr(SpawnEntryName(g));
+        CallNamed(P.funcs[static_cast<std::size_t>(P.threadFn.at("SpawnStart"))].symbol, {block, R(entry)}, false);
+        int h = Local(8);
+        Store(R(h), block, 8);
+        return R(h);
+    }
+
     // ---- run-time checks
     // If `bad` is not zero, end the program through PanicSite. `kind` is core.okay's (what follows the message and
     // which numbers print as unsigned); a, b, c are the numbers it shows. The record points at the current position.
@@ -1123,6 +1492,23 @@ private:
 
     // A statement; the new values it only lent are cleaned up when it ends (a variable's own value stays: it belongs
     // to the block).
+    // The start of a `for x in` loop: index 0, the loop variables, and the test `idx < len` that enters the body or
+    // leaves to `end` (the body block is started here; `step` is for `continue`).
+    void ForEachHead(const Stmt& s, int idx, Operand len, std::string& cond, std::string& step, std::string& end) {
+        MovTo(idx, I(0));
+        AllocVar(static_cast<std::size_t>(s.var));
+        if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+        cond = NewLabel();
+        std::string body = NewLabel();
+        step = NewLabel();
+        end = NewLabel();
+        Jump(cond);
+        StartBlock(cond);
+        pos_ = SrcPos{F.file, s.line, s.col};
+        Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+        StartBlock(body);
+    }
+
     void Statement(const Stmt& s) {
         std::size_t mark = owned_.size();
         StatementInner(s, mark);
@@ -1276,19 +1662,12 @@ private:
             }
             if (ct->kind == Type::Kind::Str) {
                 // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
-                int idx = NewReg();
-                MovTo(idx, I(0));
                 int adv = NewReg();
                 int slot = Local(8);
+                int idx = NewReg();
+                std::string cond, step, end;
+                ForEachHead(s, idx, len, cond, step, end);
                 std::size_t item = static_cast<std::size_t>(s.var);
-                AllocVar(item);
-                if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
-                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
-                Jump(cond);
-                StartBlock(cond);
-                pos_ = SrcPos{F.file, s.line, s.col};
-                Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
-                StartBlock(body);
                 Inst call;
                 call.op = Op::Call;
                 call.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("Utf8Decode"))].symbol;
@@ -1306,16 +1685,9 @@ private:
                 return;
             }
             int idx = NewReg();
-            MovTo(idx, I(0));
+            std::string cond, step, end;
+            ForEachHead(s, idx, len, cond, step, end);
             std::size_t item = static_cast<std::size_t>(s.var);
-            AllocVar(item);
-            if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
-            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
-            Jump(cond);
-            StartBlock(cond);
-            pos_ = SrcPos{F.file, s.line, s.col};
-            Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
-            StartBlock(body);
             Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
             SetVar(item, LoadOrAddress(at, ct->elem));
             if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
@@ -1402,6 +1774,37 @@ private:
             StartBlock(end);
             return;
         }
+        case StmtKind::Throw: {  // design note 35
+            const Type* et = s.expr->ty;
+            Operand word = ErrorWord(Value(*s.expr), et);
+            SendError(word);
+            StartBlock(NewLabel());  // anything after the throw is never run
+            return;
+        }
+        case StmtKind::TryCatch: {
+            const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
+            std::string handler = NewLabel(), end = NewLabel();
+            int errReg = NewReg();
+            tries_.push_back(TryLabels{handler, errReg, owned_.size()});
+            Statement(*s.thenS);
+            tries_.pop_back();
+            Jump(end);
+            StartBlock(handler);
+            pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
+            std::size_t v = static_cast<std::size_t>(s.var);
+            Operand ev = ErrorValue(R(errReg), et);
+            varReg_[v] = ev.reg;
+            varMem_[v] = et->IsAggregate() ? 1 : 0;
+            if (!et->IsAggregate() && F.vars[v].addrTaken) {
+                varReg_[v] = Local(8);
+                varMem_[v] = 1;
+                Store(R(varReg_[v]), ev, Width(et));
+            }
+            Statement(*s.elseS);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::Return: {
             // The value is worked out first; then everything the function owns is cleaned up (what moved into the
             // result is not: its variable's flag is off).
@@ -1417,6 +1820,10 @@ private:
                 Copy(R(hidden_), Value(*s.expr), t->size);
                 CleanTo(0, false);
                 RetAggregate();
+            } else if (HiddenFloat(t, F.error)) {
+                Store(R(hidden_), Value(*s.expr), t->size);
+                CleanTo(0, false);
+                Ret(Operand::none(), 8, false);
             } else if (t->IsFloat()) {
                 Inst in;
                 in.op = Op::Ret;
@@ -1493,10 +1900,13 @@ private:
         int tmp = Local(t->size);
         ZeroFill(R(tmp), t->size);
         Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+        const std::size_t flying = inflight_.size();
         for (std::size_t i = 0; i < vi.fields.size(); ++i) {
             Operand a = Value(*e.kids[firstArg + i]);
             StoreValue(Plus(R(tmp), vi.fields[i].offset), a, vi.fields[i].type);
+            InFlight(R(tmp), vi.fields[i].offset, vi.fields[i].type);
         }
+        inflight_.resize(flying);
         return R(tmp);
     }
 
@@ -1683,10 +2093,13 @@ private:
         case ExprKind::ArrayLit: {
             int tmp = Local(e.ty->size);
             const Type* et = e.ty->elem;
+            const std::size_t flying = inflight_.size();
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
                 Operand v = Value(*e.kids[i]);
                 StoreValue(Plus(R(tmp), static_cast<int>(i) * et->size), v, et);
+                InFlight(R(tmp), static_cast<int>(i) * et->size, et);
             }
+            inflight_.resize(flying);
             return R(tmp);
         }
         case ExprKind::Cast: {
@@ -1734,13 +2147,16 @@ private:
         case ExprKind::StructLit: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(e.ty->structId)];
             int tmp = Local(e.ty->size);
+            const std::size_t flying = inflight_.size();
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
                 for (const FieldInfo& fi : si.fields) {
                     if (fi.name != e.fieldNames[i]) continue;
                     Operand v = Value(*e.kids[i]);
                     StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
+                    InFlight(R(tmp), fi.offset, fi.type);
                 }
             }
+            inflight_.resize(flying);
             return R(tmp);
         }
         default: return I(0);
@@ -1792,6 +2208,9 @@ private:
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
         case ExprKind::Name:
+            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
+                // a `threadlocal` variable: in this thread's block, after its header (design note 30)
+                return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
             if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
             return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
@@ -1905,6 +2324,8 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
+        if ((e.builtin >= kAtomicLoad && e.builtin <= kTlsSize) || e.builtin == kThreadsUsed) return ThreadBuiltin(e);
+        if (e.builtin == kSpawn) return SpawnCall(e);
         if (e.builtin == kFramePointer) {
             Inst in;
             in.op = Op::LeaFrame;
@@ -2015,14 +2436,14 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
-        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr);
+        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr, nullptr, g.error);
     }
     // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
     // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
     // last integer argument.
     Operand CallWith(const Expr& e, Inst& in, const std::vector<const Type*>& params, const std::vector<ParamMode>& modes,
                      const Type* res, bool refResult, int made, bool method, const Operand* env,
-                     const Operand* self = nullptr) {
+                     const Operand* self = nullptr, const Type* err = nullptr) {
         struct Sig {
             const std::vector<const Type*>& params;
             const std::vector<ParamMode>& modes;
@@ -2030,8 +2451,10 @@ private:
             bool refResult;
             bool isMethod;
         } g{params, modes, res, refResult, method};
+        const std::size_t flying = inflight_.size();
         int result = -1;
-        bool aggregate = g.result->IsAggregate() && !g.refResult;  // a `ref` result comes back as an address
+        const bool hiddenFloat = HiddenFloat(g.result, err) && !g.refResult;  // design note 35
+        bool aggregate = (g.result->IsAggregate() || hiddenFloat) && !g.refResult;  // a `ref` result comes back as an address
         if (aggregate) {
             result = Local(g.result->size);
             in.args.push_back(R(result));
@@ -2052,6 +2475,7 @@ private:
                 Copy(R(copy), v, g.params[0]->size);
                 v = R(copy);
             }
+            if (g.modes[0] == ParamMode::Own) InFlight(v, 0, g.params[0]);
             in.args.push_back(v);
             first = 1;
         }
@@ -2063,6 +2487,7 @@ private:
                 continue;
             }
             Operand v = Value(arg);
+            if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
@@ -2078,22 +2503,119 @@ private:
             }
         }
         if (env) in.args.push_back(*env);
-        bool scalar = g.refResult || (!g.result->IsAggregate() && g.result->kind != Type::Kind::Void);
+        bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
         if (scalar && g.result->IsFloat() && !g.refResult) {
             in.fp = true;
             in.extra = g.result->size;
         }
+        if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
+        inflight_.resize(flying);  // the callee owns them now
+        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1);
         if (made >= 0) return R(made);
+        if (hiddenFloat) return R(Load(R(result), g.result->size, true));
         if (aggregate) return R(result);
         if (!scalar) return I(0);
         return R(dst);
     }
+    // After a call that can fail (design note 35): one test of the error word and a branch. On an error, `try F(..)`
+    // sends it on (SendError); `F(..) catch v` puts v where the result goes (the register dst, or the place at result).
+    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result) {
+        std::string bad = NewLabel(), ok = NewLabel();
+        Branch(word, bad, ok);
+        StartBlock(bad);
+        if (e.tryKind == 1) {
+            SendError(word);
+        } else {
+            Operand v = Value(*e.orElse);
+            if (result >= 0) StoreValue(R(result), v, res);
+            else if (dst >= 0) MovTo(dst, v);
+            Jump(ok);
+        }
+        StartBlock(ok);
+        pos_ = SrcPos{F.file, e.line, e.col};
+    }
 };
 
+// The entry function of the threads that `spawn F(..)` starts (design note 30): called on the new thread's own stack
+// with the thread's block as its fourth argument (rcx on x86-64: what the clone code of OkayCodegen and Windows'
+// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (std.thread.ThreadEnter), calls F with
+// the arguments from the payload the way FnLower::Call passes them (a hidden result address first for an aggregate
+// result, aggregates by address, floats in float registers), keeps F's result at the payload's start, and ends the
+// thread (std.thread.ThreadLeave, which does not come back).
+Function SpawnEntry(const Program& p, const FuncInfo& g) {
+    using namespace okaycodegen::build;
+    const SpawnLayout lay = LayoutSpawn(p, g);
+    Function f;
+    f.name = SpawnEntryName(g);
+    f.params = 4;
+    f.localSym = true;
+    int next = 4;
+    std::vector<Inst> code;
+    const int blk = 3;
+    code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadEnter"))].symbol, -1, {v(blk)}));
+    const int pay = next++;
+    code.push_back(op(Op::Add, pay, v(blk), n(kThreadHeader + p.tlsSize)));
+    auto at = [&](int off) {
+        int r = next++;
+        code.push_back(op(Op::Add, r, v(pay), n(off)));
+        return r;
+    };
+    Inst c = call(g.symbol, -1, {});
+    const bool aggregate = g.result->IsAggregate();
+    if (aggregate) c.args.push_back(v(pay));
+    for (std::size_t i = 0; i < g.params.size(); ++i) {
+        const Type* t = g.params[i];
+        int addr = at(lay.args[i]);
+        if (t->IsAggregate()) {
+            c.args.push_back(v(addr));
+            continue;
+        }
+        int val = next++;
+        Inst ld = op(Op::Load, val, v(addr));
+        ld.extra = Width(t);
+        ld.uns = Unsigned(t);
+        code.push_back(ld);
+        if (t->IsFloat() && c.fpArgs.size() < 8) {
+            c.fpArgs.push_back(v(val));
+            c.fpWidths.push_back(t->size);
+        } else {
+            c.args.push_back(v(val));
+        }
+    }
+    const bool scalar = !aggregate && g.result->kind != Type::Kind::Void;
+    if (scalar) {
+        c.dst = next++;
+        if (g.result->IsFloat()) {
+            c.fp = true;
+            c.extra = g.result->size;
+        }
+    }
+    code.push_back(c);
+    if (scalar) code.push_back(store(v(pay), v(c.dst), Width(g.result)));
+    code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadLeave"))].symbol, -1, {v(blk)}));
+    code.push_back(ret(n(0)));
+    f.blocks.push_back(block("entry", std::move(code)));
+    return f;
+}
+
 }  // namespace
+
+std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p) {
+    std::vector<okaycodegen::x64::WindowsObjectOptions::Export> out;
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || fi.isExtern || !fi.checked) continue;
+        CPlan plan = PlanMsCall(fi.params, fi.result);
+        okaycodegen::x64::WindowsObjectOptions::Export e;
+        e.name = fi.symbol;
+        e.body = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
+        e.slots = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
+        out.push_back(e);
+    }
+    return out;
+}
 
 Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
@@ -2109,11 +2631,21 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
     }
+    for (int callee : p.spawns) {
+        const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
+        m.funcs.push_back(SpawnEntry(p, g));
+        map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
+    }
     if (options.target == Target::WindowsX64) {
         // The operating system layer (WindowsOs.hpp): the compiler's own functions, listed in the map as "okayscript-os".
-        for (okaycodegen::Function& f : WindowsOsFunctions()) {
+        for (okaycodegen::Function& f : WindowsOsFunctions(p.usesThreads)) {
+            f.localSym = options.objectFile;  // each object has its own copy (two objects link side by side)
             map.push_back(MapEntry{"func", f.name, "okayscript-os"});
             m.funcs.push_back(std::move(f));
+        }
+        for (okaycodegen::Global& g : WindowsOsGlobals(p.usesThreads)) {
+            map.push_back(MapEntry{"data", g.name, "okayscript-os"});
+            m.globals.push_back(std::move(g));
         }
     }
     // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
@@ -2137,6 +2669,45 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
+    // Threads (design note 30): the thread-local variables' starting values, once as the image each new thread's block
+    // copies (read-only), once inside the main thread's block (a header whose first word is the block's own address).
+    if (p.usesThreads && !options.objectFile) {
+        Global img;
+        img.name = kTlsImageGlobal;
+        img.rodata = true;
+        img.localSym = true;
+        img.size = p.tlsSize > 0 ? p.tlsSize : 16;
+        img.bytes.assign(static_cast<std::size_t>(img.size), 0);
+        Global mb;
+        mb.name = kMainBlock;
+        mb.rodata = false;
+        mb.localSym = true;
+        mb.size = kThreadHeader + p.tlsSize;
+        mb.bytes.assign(static_cast<std::size_t>(mb.size), 0);
+        mb.relocs.push_back({0, kMainBlock});
+        for (const GlobalInfo& gi : p.globals) {
+            if (gi.tlsOffset < 0) continue;
+            for (const InitItem& it : gi.init) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    Global& g = pass == 0 ? img : mb;
+                    int at = gi.tlsOffset + it.offset + (pass == 0 ? 0 : kThreadHeader);
+                    if (it.isStr) {
+                        g.relocs.push_back({at, strs.Get(it.text, gi.module)});
+                        PutWord(g.bytes, static_cast<std::size_t>(at) + 8, it.text.size());
+                    } else {
+                        std::uint64_t u = static_cast<std::uint64_t>(static_cast<unsigned __int128>(it.value));
+                        for (int k = 0; k < it.size && k < 8; ++k)
+                            g.bytes[static_cast<std::size_t>(at + k)] = static_cast<unsigned char>((u >> (8 * k)) & 0xff);
+                    }
+                }
+            }
+        }
+        // listed under std.core: the thread state every program with threads has (its panic routine reads it)
+        m.globals.push_back(std::move(img));
+        map.push_back(MapEntry{"data", kTlsImageGlobal, "std.core"});
+        m.globals.push_back(std::move(mb));
+        map.push_back(MapEntry{"data", kMainBlock, "std.core"});
+    }
     for (const auto& vt : p.vtables) {
         const StructInfo& si = p.structs[static_cast<std::size_t>(vt.first)];
         const IfaceInfo& ii = p.ifaces[static_cast<std::size_t>(vt.second)];
@@ -2156,6 +2727,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
     }
     for (const GlobalInfo& gi : p.globals) {
+        if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
         Global g;
         g.name = gi.symbol;
         g.rodata = false;

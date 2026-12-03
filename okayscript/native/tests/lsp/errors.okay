@@ -1,0 +1,29 @@
+module errors
+
+enum ReadError {
+    Missing,
+    Bad(i32 at),
+}
+
+i32 Parse(str s) throws ReadError {
+    if (s.length == 0) {
+        throw ReadError.Missing
+    }
+    return 1
+}
+
+i32 Twice(str s) throws ReadError {
+    return try Parse(s) * 2
+}
+
+void main() {
+    try {
+        print(try Twice("7"))
+    } catch (ReadError problem) {
+        match (problem) {
+            Missing => print("missing")
+            Bad(at) => print(at)
+        }
+    }
+    print(Parse("") catch 0)
+}

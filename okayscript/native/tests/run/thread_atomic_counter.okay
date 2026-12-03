@@ -1,0 +1,24 @@
+module thread_atomic_counter
+import std.thread
+import std.sync
+
+// Four threads add 1 a hundred thousand times each to one Atomic: exactly 400000, every run.
+sync.Atomic<i64> hits
+
+void Count(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        hits.Add(1, sync.Order.Relaxed)
+    }
+}
+
+void main() {
+    var a = spawn Count(100000)
+    var b = spawn Count(100000)
+    var c = spawn Count(100000)
+    var d = spawn Count(100000)
+    a.Join()
+    b.Join()
+    c.Join()
+    d.Join()
+    print(hits.Load(sync.Order.SeqCst))
+}

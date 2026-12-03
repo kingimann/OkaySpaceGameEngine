@@ -1,0 +1,10 @@
+module store.codes
+
+public enum Code : u8 {
+    Busy = 16,
+    Down = 99,
+}
+
+public i32 Number(Code c) {
+    return c as i32
+}

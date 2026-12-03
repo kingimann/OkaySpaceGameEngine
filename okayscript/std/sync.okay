@@ -1,0 +1,325 @@
+module std.sync
+import std.arch.linux_x64 as sys
+import std.mem
+import std.math
+
+// Synchronization between threads (design note 5 and 30): Atomic<T>, Mutex<T> with its Guard<T>, Channel<T> and
+// Shared<T>. Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
+// a value; wake waiters), the memory-model chapters of the Intel SDM (vol. 3, 9.2) and the Arm ARM (B2), and the
+// C11/C++11 memory model's orders for their meaning. The CPU work is the compiler's: the Atomic* intrinsics of
+// std.arch.linux_x64 are lock-prefixed instructions on x86-64 and load-acquire/store-release and exclusive pairs on
+// arm64 (OkayCodegen); the waiting is futex on Linux and slim reader/writer locks with condition variables on Windows
+// (the OS layer, WindowsOs.cpp).
+//
+// The compiler checks what these may hold (Check.cpp, CheckSyncInstance): an Atomic a whole number, bool, char, plain
+// enum or raw pointer; a Mutex and a Channel only what may move to another thread (Transferable); a Shared only what
+// several threads may read at once (Shareable). A module variable that a spawned thread uses must be an Atomic or a
+// Mutex (or threadlocal, or a constant). Copying an Atomic or a Mutex value makes a second, separate one; they are
+// passed to functions by their address, never copied.
+
+// The memory orders (C11's names for them, in plain words). Each operation does at least what its order asks: on
+// x86-64 every load acquires and every store releases anyway, and a SeqCst store is an exchange; on arm64 loads are
+// LDAR and stores STLR; read-modify-write operations are always sequentially consistent.
+public enum Order { Relaxed, Acquire, Release, AcqRel, SeqCst }
+
+// One value that threads read and change without a lock.
+public struct Atomic<T> {
+    T value
+
+    public void Init(ref this, T start) {
+        value = start
+    }
+    public T Load(this, Order order) {
+        if (order == Order.Release || order == Order.AcqRel) {
+            panic("an Atomic load cannot take Order.Release or Order.AcqRel")
+        }
+        unsafe {
+            return sys.AtomicLoad(&value)
+        }
+    }
+    public void Store(this, T v, Order order) {
+        unsafe {
+            if (order == Order.SeqCst) {
+                sys.AtomicStore(&value, v)
+            } else if (order == Order.Acquire || order == Order.AcqRel) {
+                panic("an Atomic store cannot take Order.Acquire or Order.AcqRel")
+            } else {
+                sys.AtomicStoreRelease(&value, v)
+            }
+        }
+    }
+    // The value before; v is stored.
+    public T Exchange(this, T v, Order order) {
+        unsafe {
+            return sys.AtomicExchange(&value, v)
+        }
+    }
+    // If the value is `expected`, it becomes `desired`. The value before either way (equal to expected when it changed).
+    public T CompareExchange(this, T expected, T desired, Order order) {
+        unsafe {
+            return sys.AtomicCompareExchange(&value, expected, desired)
+        }
+    }
+    // Whole numbers: the value before; the value plus (minus) v is stored, wrapping as two's complement does.
+    public T Add(this, T v, Order order) {
+        unsafe {
+            return sys.AtomicAdd(&value, v)
+        }
+    }
+    public T Sub(this, T v, Order order) {
+        unsafe {
+            return sys.AtomicAdd(&value, math.WrappingSub(T(), v))
+        }
+    }
+    public T And(this, T v, Order order) {
+        unsafe {
+            T old = sys.AtomicLoad(&value)
+            while (true) {
+                T seen = sys.AtomicCompareExchange(&value, old, old & v)
+                if (seen == old) {
+                    return old
+                }
+                old = seen
+            }
+        }
+    }
+    public T Or(this, T v, Order order) {
+        unsafe {
+            T old = sys.AtomicLoad(&value)
+            while (true) {
+                T seen = sys.AtomicCompareExchange(&value, old, old | v)
+                if (seen == old) {
+                    return old
+                }
+                old = seen
+            }
+        }
+    }
+    public T Xor(this, T v, Order order) {
+        unsafe {
+            T old = sys.AtomicLoad(&value)
+            while (true) {
+                T seen = sys.AtomicCompareExchange(&value, old, old ^ v)
+                if (seen == old) {
+                    return old
+                }
+                old = seen
+            }
+        }
+    }
+}
+
+// A fence: what comes before it in this thread is seen by others before what comes after it.
+public void Fence(Order order) {
+    unsafe {
+        sys.AtomicFence()
+    }
+}
+
+// ---- waiting on a 32-bit word (futex)
+// Sleep while *w == value (it may also come back early; callers check again).
+unsafe void WaitWord(ptr<u32> w, u32 value) {
+    sys.Syscall6(sys.FUTEX, w as i64, 128, value as i64, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
+}
+// Wake up to `count` threads sleeping on w.
+unsafe void WakeWord(ptr<u32> w, i64 count) {
+    sys.Syscall6(sys.FUTEX, w as i64, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
+}
+
+// A lock word: 0 free, 1 held, 2 held and someone may be waiting. Taking it: 0 to 1 when free; else mark it 2 and
+// sleep while it stays 2. Giving it back: set 0, and wake one sleeper if it was 2.
+unsafe void LockWord(ptr<u32> w) {
+    if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
+        return
+    }
+    while (sys.AtomicExchange(w, 2) != 0) {
+        WaitWord(w, 2)
+    }
+}
+unsafe void UnlockWord(ptr<u32> w) {
+    if (sys.AtomicExchange(w, 0) == 2) {
+        WakeWord(w, 1)
+    }
+}
+// A notice (a condition variable): a counter that waiters read under the lock, then sleep on while it is unchanged.
+unsafe void Notify(ptr<u32> n) {
+    sys.AtomicAdd(n, 1)
+    WakeWord(n, 2147483647)
+}
+// Wait for the next Notify of n; `lock` is let go while waiting and held again after.
+unsafe void AwaitNotice(ptr<u32> n, ptr<u32> lock) {
+    u32 seen = sys.AtomicLoad(n)
+    UnlockWord(lock)
+    WaitWord(n, seen)
+    LockWord(lock)
+}
+
+// ---- Mutex<T>: the data lives inside the lock (design note 5); Lock() gives a Guard, the only way to reach it.
+public struct Mutex<T> {
+    u32 state
+    T data
+
+    public void Init(ref this, own T value) {
+        data = value
+    }
+    // Wait until no other thread holds the lock, then hold it until the Guard ends.
+    public Guard<T> Lock(this) {
+        unsafe {
+            LockWord(&state)
+            return Guard<T>(&data, &state)
+        }
+    }
+}
+
+// Access to a Mutex's data while its lock is held; the lock is let go when the Guard ends (its Cleanup).
+public struct Guard<T> {
+    ptr<T> data
+    ptr<u32> lock
+
+    public void Init(ref this, ptr<T> d, ptr<u32> l) {
+        data = d
+        lock = l
+    }
+    // The data, to change (`g.At() += 5`, `g.At().Push(x)`) or to read (`g.Get()`), inside one statement.
+    public ref T At(ref this) {
+        unsafe {
+            return *data
+        }
+    }
+    public ref T Get(this) {
+        unsafe {
+            return *data
+        }
+    }
+    void Cleanup(ref this) {
+        unsafe {
+            if (lock as u64 != 0) {
+                UnlockWord(lock)
+                lock = 0 as ptr<u32>
+            }
+        }
+    }
+}
+
+// ---- Channel<T>: a bounded queue between threads. Send waits while it is full, Receive while it is empty; after
+// Close, Send gives false (the value is cleaned up) and Receive gives the items left, then false.
+public struct Channel<T> {
+    u32 lock
+    u32 notEmpty  // notices: an item came in, or the channel closed
+    u32 notFull   // an item went out, or the channel closed
+    u32 closed
+    ptr<T> items
+    u64 room
+    u64 head
+    u64 count
+
+    public void Init(ref this, u64 capacity) {
+        if (capacity == 0) {
+            panic("a Channel needs room for at least 1 item")
+        }
+        unsafe {
+            items = mem.Alloc(capacity * SizeOf<T>()) as ptr<T>
+        }
+        room = capacity
+    }
+    public bool Send(this, own T value) {
+        unsafe {
+            LockWord(&lock)
+            while (count == room && closed == 0) {
+                AwaitNotice(&notFull, &lock)
+            }
+            if (closed != 0) {
+                UnlockWord(&lock)
+                return false
+            }
+            u64 at = (head + count) % room
+            items[at] = value
+            ptr<u64> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+            *c = count + 1
+            Notify(&notEmpty)
+            UnlockWord(&lock)
+            return true
+        }
+    }
+    // The next item into `out` (its old value is cleaned up), or false once the channel is closed and empty.
+    public bool Receive(this, ref T out) {
+        unsafe {
+            LockWord(&lock)
+            while (count == 0 && closed == 0) {
+                AwaitNotice(&notEmpty, &lock)
+            }
+            if (count == 0) {
+                UnlockWord(&lock)
+                return false
+            }
+            out = items[head]
+            ptr<u64> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+            ptr<u64> c = &count
+            *h = (head + 1) % room
+            *c = count - 1
+            Notify(&notFull)
+            UnlockWord(&lock)
+            return true
+        }
+    }
+    public void Close(this) {
+        unsafe {
+            LockWord(&lock)
+            ptr<u32> cl = &closed
+            *cl = 1
+            Notify(&notEmpty)
+            Notify(&notFull)
+            UnlockWord(&lock)
+        }
+    }
+    void Cleanup(ref this) {
+        unsafe {
+            if (items as u64 != 0) {
+                while (count > 0) {
+                    CleanupAt(items + head)
+                    head = (head + 1) % room
+                    count--
+                }
+                mem.Free(items as ptr<u8>, room * SizeOf<T>())
+                items = 0 as ptr<T>
+            }
+        }
+    }
+}
+
+// ---- Shared<T>: one T on the heap that several threads read; it ends when the last Shared of it ends. Clone() makes
+// another owner (the count is atomic). Get() lends the T to read; change it only through what it holds (an Atomic, a
+// Mutex, a Channel).
+public struct Shared<T> {
+    ptr<u8> block  // [0] the owner count, [16] the T
+
+    public void Init(ref this, own T value) {
+        unsafe {
+            block = mem.Alloc(16 + SizeOf<T>())
+            (block as ptr<u64>)[0] = 1
+            *((block + 16) as ptr<T>) = value
+        }
+    }
+    public Shared<T> Clone(this) {
+        unsafe {
+            sys.AtomicAdd(block as ptr<u64>, 1)
+            return Shared<T> { block = block }
+        }
+    }
+    public ref T Get(this) {
+        unsafe {
+            return *((block + 16) as ptr<T>)
+        }
+    }
+    void Cleanup(ref this) {
+        unsafe {
+            if (block as u64 != 0) {
+                if (sys.AtomicAdd(block as ptr<u64>, 18446744073709551615) == 1) {  // adds -1 (wraps)
+                    CleanupAt((block + 16) as ptr<T>)
+                    mem.Free(block, 16 + SizeOf<T>())
+                }
+                block = 0 as ptr<u8>
+            }
+        }
+    }
+}

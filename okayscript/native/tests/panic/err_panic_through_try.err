@@ -1,0 +1,4 @@
+panic: division by zero
+  at err_panic_through_try.Divide (panic/err_panic_through_try.okay:14:14)
+  at err_panic_through_try.Ratio (panic/err_panic_through_try.okay:18:16)
+  at main (panic/err_panic_through_try.okay:24:11)

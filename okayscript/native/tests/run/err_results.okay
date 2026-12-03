@@ -1,0 +1,87 @@
+module err_results
+
+// Results kept in memory from functions that throw (design note 35): Strings, Lists, structs holding owned values,
+// and a Box, passed up through `try` and taken by variables, arguments and returns. On an error nothing is left
+// half made: the result place is never cleaned up because nothing was put there. Ends with LiveBlocks() = 0.
+
+enum BuildError {
+    TooLong(i32 limit),
+    Bad,
+}
+
+struct Record {
+    String name
+    List<i64> values
+}
+
+String Repeat(str s, i64 n) throws BuildError {
+    if (n > 5) {
+        throw BuildError.TooLong(5)
+    }
+    String out = String("")
+    for (i64 i = 0; i < n; i++) {
+        out.Append(s)
+    }
+    return out
+}
+
+List<i64> Squares(i64 n) throws BuildError {
+    List<i64> out = List<i64>()
+    for (i64 i = 1; i <= n; i++) {
+        if (i > 4) {
+            throw BuildError.TooLong(4)
+        }
+        out.Push(i * i)
+    }
+    return out
+}
+
+Record MakeRecord(str name, i64 n) throws BuildError {
+    return Record { name = try Repeat(name, 2), values = try Squares(n) }
+}
+
+Box<Record> Boxed(str name, i64 n) throws BuildError {
+    return Box<Record>(try MakeRecord(name, n))
+}
+
+i64 Total(Record r) {
+    i64 sum = 0
+    for (u64 i = 0; i < r.values.Length(); i++) {
+        sum = sum + r.values.Get(i)
+    }
+    return sum
+}
+
+void Show(str name, i64 n) {
+    try {
+        Box<Record> b = try Boxed(name, n)
+        String line = String(b.Get().name.AsStr())
+        line.Append(" ")
+        line.AppendI64(Total(b.Get()))
+        print(line.AsStr())
+    } catch (BuildError e) {
+        match (e) {
+            TooLong(limit) => {
+                String line = String("too long, limit ")
+                line.AppendI64(limit as i64)
+                print(line.AsStr())
+            }
+            Bad => print("bad")
+        }
+    }
+}
+
+void main() {
+    Show("ab", 3)   // abab 14
+    Show("ab", 6)   // too long, limit 4
+    Show("x", 4)    // xx 30
+    print(Total(MakeRecord("q", 2) catch Record { name = String("none"), values = List<i64>() }))
+    print(Total(MakeRecord("q", 9) catch Record { name = String("none"), values = List<i64>() }))
+    {
+        String s = Repeat("-", 3) catch String("?")
+        print(s.AsStr())
+        s = Repeat("-", 8) catch String("?")
+        print(s.AsStr())
+    }
+    print(LiveBlocks())
+}

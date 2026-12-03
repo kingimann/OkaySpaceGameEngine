@@ -134,111 +134,18 @@ public struct List<T> {
         }
     }
     // Sort into ascending order by `<` (for the types that have it: numbers, chars, and structs with a Compare
-    // method): SortBy with `<` as the order.
+    // method). The same introsort as SortBy, with `<` compared in place instead of called through a function value.
     public void Sort(ref this) {
-        SortBy((a, b) => a < b)
+        unsafe {
+            SortItems(items, count, SortDepth(count), NaturalOrder<T> { unused = 0 })
+        }
     }
     // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
-    // is true when a must come first, as `<` is for Sort). Introsort: quicksort with the median of three as the pivot,
-    // insertion sort for short runs, and heapsort when the quicksort goes too deep, so it is O(n log n) for every
+    // is true when a must come first, as `<` is for Sort). Introsort (SortItems below), so O(n log n) for every
     // input. Not stable. Items are only swapped, never copied, so any T can be sorted.
     public void SortBy(ref this, (T, T) => bool before) {
-        u64 depth = 0
-        u64 n = count
-        while (n > 1) {
-            n = n / 2
-            depth = depth + 2
-        }
         unsafe {
-            SortRange(items, 0, count, depth, before)
-        }
-    }
-    unsafe void SortRange(ptr<T> a, u64 lo0, u64 hi0, u64 depth0, (T, T) => bool before) {
-        u64 lo = lo0
-        u64 hi = hi0
-        u64 depth = depth0
-        while (hi - lo > 16) {
-            if (depth == 0) {
-                HeapSort(a + lo, hi - lo, before)
-                return
-            }
-            depth--
-            // median of three to a[lo], the pivot (it stays there while the rest is split around it: Hoare's scheme)
-            u64 mid = lo + (hi - lo) / 2
-            if (before(a[mid], a[lo])) {
-                SwapAt(a, mid, lo)
-            }
-            if (before(a[hi - 1], a[lo])) {
-                SwapAt(a, hi - 1, lo)
-            }
-            if (before(a[hi - 1], a[mid])) {
-                SwapAt(a, hi - 1, mid)
-            }
-            SwapAt(a, lo, mid)
-            u64 i = lo
-            u64 j = hi
-            while (true) {
-                i++
-                while (before(a[i], a[lo])) {
-                    i++
-                }
-                j--
-                while (before(a[lo], a[j])) {
-                    j--
-                }
-                if (i >= j) {
-                    break
-                }
-                SwapAt(a, i, j)
-            }
-            SwapAt(a, lo, j)
-            // the smaller side by recursion, the larger by the loop: the stack stays O(log n)
-            if (j - lo < hi - j - 1) {
-                SortRange(a, lo, j, depth, before)
-                lo = j + 1
-            } else {
-                SortRange(a, j + 1, hi, depth, before)
-                hi = j
-            }
-        }
-        for (u64 k = lo + 1; k < hi; k++) {
-            u64 m = k
-            while (m > lo && before(a[m], a[m - 1])) {
-                SwapAt(a, m, m - 1)
-                m--
-            }
-        }
-    }
-    unsafe void SwapAt(ptr<T> a, u64 i, u64 j) {
-        T t = a[i]
-        a[i] = a[j]
-        a[j] = t
-    }
-    unsafe void HeapSort(ptr<T> a, u64 n, (T, T) => bool before) {
-        u64 start = n / 2
-        while (start > 0) {
-            start--
-            SiftDown(a, start, n, before)
-        }
-        u64 end = n
-        while (end > 1) {
-            end--
-            SwapAt(a, 0, end)
-            SiftDown(a, 0, end, before)
-        }
-    }
-    unsafe void SiftDown(ptr<T> a, u64 at, u64 n, (T, T) => bool before) {
-        u64 root = at
-        while (root * 2 + 1 < n) {
-            u64 child = root * 2 + 1
-            if (child + 1 < n && before(a[child], a[child + 1])) {
-                child++
-            }
-            if (!before(a[root], a[child])) {
-                return
-            }
-            SwapAt(a, root, child)
-            root = child
+            SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
         }
     }
     void Cleanup(ref this) {
@@ -248,6 +155,145 @@ public struct List<T> {
             items = 0 as ptr<T>
         }
         room = 0
+    }
+}
+
+// ---- sorting (List.Sort and List.SortBy)
+// The order is a type parameter, so each instance compares directly: NaturalOrder by `<` (no call at all once
+// inlined), OrderByFunction through the caller's function value.
+struct NaturalOrder<T> {
+    u8 unused
+    bool Before(this, T a, T b) {
+        return a < b
+    }
+}
+struct OrderByFunction<T> {
+    ptr<(T, T) => bool> before  // the SortBy argument, which lives for the whole sort
+    bool Before(this, T a, T b) {
+        unsafe {
+            return before[0](a, b)
+        }
+    }
+}
+
+// Twice the number of halvings of n: the depth at which introsort gives up on quicksort.
+u64 SortDepth(u64 count) {
+    u64 depth = 0
+    u64 n = count
+    while (n > 1) {
+        n = n / 2
+        depth = depth + 2
+    }
+    return depth
+}
+
+// Introsort (a textbook algorithm): quicksort with the median of three as the pivot, insertion sort for short runs,
+// and heapsort when the quicksort goes too deep, so it is O(n log n) for every input. Sorts the n items at `first`.
+// The loops walk pointers rather than indices (one add per step instead of a multiply and add per item reached).
+unsafe void SortItems<T, O>(ptr<T> first0, u64 n0, u64 depth0, O order) {
+    ptr<T> first = first0
+    u64 n = n0
+    u64 depth = depth0
+    while (n > 16) {
+        if (depth == 0) {
+            HeapSortItems(first, n, order)
+            return
+        }
+        depth--
+        // median of three to first[0], the pivot (it stays there while the rest is split around it: Hoare's scheme)
+        ptr<T> mid = first + n / 2
+        ptr<T> last = first + (n - 1)
+        if (order.Before(mid[0], first[0])) {
+            SwapAt(mid, first)
+        }
+        if (order.Before(last[0], first[0])) {
+            SwapAt(last, first)
+        }
+        if (order.Before(last[0], mid[0])) {
+            SwapAt(last, mid)
+        }
+        SwapAt(first, mid)
+        ptr<T> i = first
+        ptr<T> j = first + n
+        while (true) {
+            i = i + 1
+            while (order.Before(i[0], first[0])) {
+                i = i + 1
+            }
+            j = j - 1
+            while (order.Before(first[0], j[0])) {
+                j = j - 1
+            }
+            if (i >= j) {
+                break
+            }
+            SwapAt(i, j)
+        }
+        SwapAt(first, j)
+        u64 left = ((j as u64) - (first as u64)) / SizeOf<T>()  // items before the pivot
+        u64 right = n - left - 1
+        // the smaller side by recursion, the larger by the loop: the stack stays O(log n)
+        if (left < right) {
+            SortItems(first, left, depth, order)
+            first = j + 1
+            n = right
+        } else {
+            SortItems(j + 1, right, depth, order)
+            n = left
+        }
+    }
+    if (n < 2) {
+        return
+    }
+    ptr<T> end = first + n
+    ptr<T> k = first + 1
+    while (k < end) {
+        ptr<T> m = k
+        while (m > first) {
+            ptr<T> prev = m - 1
+            if (!order.Before(m[0], prev[0])) {
+                break
+            }
+            SwapAt(m, prev)
+            m = prev
+        }
+        k = k + 1
+    }
+}
+
+// Swap the items at two places.
+unsafe void SwapAt<T>(ptr<T> x, ptr<T> y) {
+    T t = x[0]
+    x[0] = y[0]
+    y[0] = t
+}
+
+unsafe void HeapSortItems<T, O>(ptr<T> a, u64 n, O order) {
+    u64 start = n / 2
+    while (start > 0) {
+        start--
+        SiftDownItems(a, start, n, order)
+    }
+    u64 end = n
+    while (end > 1) {
+        end--
+        SwapAt(a, a + end)
+        SiftDownItems(a, 0 as u64, end, order)
+    }
+}
+
+unsafe void SiftDownItems<T, O>(ptr<T> a, u64 at, u64 n, O order) {
+    u64 root = at
+    while (root * 2 + 1 < n) {
+        u64 child = root * 2 + 1
+        if (child + 1 < n && order.Before(a[child], a[child + 1])) {
+            child++
+        }
+        if (!order.Before(a[root], a[child])) {
+            return
+        }
+        SwapAt(a + root, a + child)
+        root = child
     }
 }
 

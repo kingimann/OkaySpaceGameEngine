@@ -1,0 +1,1 @@
+bad/err_interface.okay:15:16: error OS2095: `Square.Area` throws, so it cannot be Shape.Area: a call through an interface value cannot pass an error

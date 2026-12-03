@@ -1,0 +1,21 @@
+module err_ignored_statement
+
+// The same as a statement of its own, a method that throws: refused (OS2090).
+enum E {
+    Fail,
+}
+
+struct Door {
+    bool shut
+    public void Open(ref this) throws E {
+        if (!shut) {
+            throw E.Fail
+        }
+        shut = false
+    }
+}
+
+void main() {
+    var d = Door { shut = true }
+    d.Open()
+}

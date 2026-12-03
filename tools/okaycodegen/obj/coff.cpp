@@ -81,7 +81,9 @@ std::vector<unsigned char> writeCoff(const CoffObject& obj) {
     return out;
 }
 
-std::vector<unsigned char> writeCoffObject(const Image& im) {
+std::vector<unsigned char> writeCoffObject(const Image& im) { return writeCoffObject(im, CoffUnwind()); }
+
+std::vector<unsigned char> writeCoffObject(const Image& im, const CoffUnwind& unwind) {
     // IMAGE_SCN_CNT_CODE | MEM_EXECUTE | MEM_READ, CNT_INITIALIZED_DATA, MEM_WRITE, and the alignments
     // (PE Format, "Section Flags"): ALIGN_16BYTES 0x00500000, ALIGN_8BYTES 0x00400000.
     constexpr std::uint32_t kText = 0x60000020u | 0x00500000u;
@@ -164,6 +166,39 @@ std::vector<unsigned char> writeCoffObject(const Image& im) {
     }
     for (CoffSymbol& s : obj.symbols)
         if (s.section > 0 && s.section <= 3) s.section = renumber[s.section];
+    if (!unwind.pdata.empty()) {
+        // IMAGE_SCN_CNT_INITIALIZED_DATA | MEM_READ | ALIGN_4BYTES (PE Format, "Section Flags"); ADDR32NB is type 3.
+        constexpr std::uint32_t kUnwindFlags = 0x40000040u | 0x00300000u;
+        constexpr std::uint16_t kRelAddr32Nb = 3;
+        if (renumber[1] == 0) return {};  // unwind entries need code
+        auto local = [&](const char* name, std::int16_t section) {
+            CoffSymbol s;
+            s.name = name;
+            s.section = section;
+            s.external = false;
+            obj.symbols.push_back(s);
+            return static_cast<std::uint32_t>(obj.symbols.size() - 1);
+        };
+        CoffSection xdata, pdata;
+        xdata.name = ".xdata";
+        xdata.bytes = unwind.xdata;
+        xdata.flags = kUnwindFlags;
+        pdata.name = ".pdata";
+        pdata.flags = kUnwindFlags;
+        obj.sections.push_back(std::move(xdata));
+        const std::uint32_t textSym = local("__okay_text", renumber[1]);
+        const std::uint32_t xdataSym = local("__okay_xdata", static_cast<std::int16_t>(obj.sections.size()));
+        for (const CoffUnwind::Entry& e : unwind.pdata) {
+            const std::uint32_t at = static_cast<std::uint32_t>(pdata.bytes.size());
+            u32(pdata.bytes, e.begin);
+            u32(pdata.bytes, e.end);
+            u32(pdata.bytes, e.info);
+            pdata.relocs.push_back({at, textSym, kRelAddr32Nb});
+            pdata.relocs.push_back({at + 4, textSym, kRelAddr32Nb});
+            pdata.relocs.push_back({at + 8, xdataSym, kRelAddr32Nb});
+        }
+        obj.sections.push_back(std::move(pdata));
+    }
     return writeCoff(obj);
 }
 

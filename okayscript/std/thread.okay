@@ -1,0 +1,204 @@
+module std.thread
+import std.arch.linux_x64 as sys
+import std.mem
+import std.sync
+
+// Threads (design note 5 and 30). `spawn F(args)` (the compiler) makes a block for the new thread with SpawnBlock,
+// puts F's arguments into it, and starts the thread with SpawnStart at an entry function of its own that calls
+// ThreadEnter, F, then ThreadLeave. The value of `spawn` is a Handle<R>: Join() waits for the thread and gives F's
+// result; a Handle that ends without Join waits for its thread then (so a thread never outlives what it was given).
+// Our own code, written from the design note and the Linux clone(2), futex(2), mmap(2), mprotect(2) and
+// arch_prctl(2) manual pages; on Windows the compiler's OS layer uses CreateThread and the TLS functions instead.
+//
+// A thread's block: [0] its own address (the thread pointer points here: fs on x86-64 Linux, TPIDR_EL0 on arm64, a TLS
+// slot on Windows), [8] the tid word (Linux: not 0 while the thread lives; the kernel clears it and wakes it when the
+// thread ends, CLONE_CHILD_CLEARTID), [12] the done word (Windows), [16] the thread's number, [24] and [32] its stack
+// mapping (Linux), [40] the block's size; then from byte 64 the thread-local variables (ThreadLocalSize bytes, a copy of
+// their starting values), then the payload: F's result at its start, F's arguments after it.
+//
+// A thread's stack (Linux): 1 MiB from mmap, with a 1 MiB guard below it that has no access (mprotect), so running off
+// the end faults (SIGSEGV) instead of overwriting other memory. OkayCodegen does not probe the stack on Linux, so the
+// guard is as large as the gap Linux keeps below the main thread's stack (stack_guard_gap, 256 pages): a frame larger
+// than 1 MiB could still jump over it, on any thread. On Windows CreateThread gives the stack (the program's
+// default size, 8 MiB reserved) with Windows' own guard page.
+// A panic on any thread prints that thread's message and stack trace ("panic in thread N: ...") and ends the whole
+// process with exit code 70 (std.core's PanicSite), like an uncaught exception that ends a C++ program.
+
+const u64 kHeader = 64
+const u64 kStack = 1048576
+const u64 kGuard = 1048576  // no access: costs address space only, no memory
+
+u64 started = 0  // threads started so far (atomic): the next one's number
+
+// What Join gives for a function that returns nothing.
+public struct NoResult {
+    u8 unused
+}
+
+public struct Handle<T> {
+    u64 block
+
+    // Wait until the thread ends; F's result.
+    public T Join(own this) {
+        unsafe {
+            WaitFor(block)
+            T value = *(Payload(block) as ptr<T>)
+            Release(block)
+            block = 0
+            return value
+        }
+    }
+    // The thread's number: 1 for the first thread started, 2 for the next ... (the main thread is 0).
+    public u64 Number(this) {
+        unsafe {
+            return (block as ptr<u64>)[2]
+        }
+    }
+    void Cleanup(ref this) {
+        if (block != 0) {
+            unsafe {
+                WaitFor(block)
+                CleanupAt(Payload(block) as ptr<T>)
+                Release(block)
+            }
+            block = 0
+        }
+    }
+}
+
+// The number of the thread that runs this: 0 on the main thread.
+public u64 Current() {
+    unsafe {
+        u64 tp = sys.ThreadPointer()
+        if (tp == 0) {
+            return 0
+        }
+        return (tp as ptr<u64>)[2]
+    }
+}
+
+unsafe u64 Payload(u64 block) {
+    return block + kHeader + sys.ThreadLocalSize()
+}
+
+// A new thread's block with `payload` bytes after its thread-local variables (the compiler's `spawn` calls this).
+public unsafe u64 SpawnBlock(u64 payload) {
+    u64 tls = sys.ThreadLocalSize()
+    u64 size = kHeader + tls + payload
+    ptr<u8> b = mem.Alloc(size)
+    u64 i = 0
+    while (i < size) {
+        (b as ptr<u64>)[i / 8] = 0
+        i = i + 8
+    }
+    if (tls > 0) {
+        mem.CopyBytes(b + kHeader, sys.ThreadLocalImage() as ptr<u8>, tls)
+    }
+    ptr<u64> w = b as ptr<u64>
+    w[0] = b as u64
+    w[5] = size
+    return b as u64
+}
+
+// Start the thread of `block` at `entry` (the compiler's entry function for the spawned function).
+public unsafe void SpawnStart(u64 block, u64 entry) {
+    mem.ShareHeap()
+    ptr<u64> w = block as ptr<u64>
+    w[2] = sys.AtomicAdd(&started, 1) + 1
+    if (sys.OnWindows()) {
+        if (sys.StartThread(entry, block, 0, 0) <= 0) {
+            panic("a thread could not be started")
+        }
+        return
+    }
+    // PROT_READ | PROT_WRITE (3), MAP_PRIVATE | MAP_ANONYMOUS (0x22); then the guard at the bottom PROT_NONE
+    i64 at = sys.Syscall6(sys.MMAP, 0, (kStack + kGuard) as i64, 3, 34, -1, 0)
+    if (at <= 0) {
+        panic("out of memory for a thread's stack")
+    }
+    if (sys.Syscall3(sys.MPROTECT, at, kGuard as i64, 0) != 0) {
+        panic("a thread's guard page could not be made")
+    }
+    w[3] = at as u64
+    w[4] = kStack + kGuard
+    ((block + 8) as ptr<u32>)[0] = 1
+    if (sys.StartThread(entry, block, (at as u64) + kStack + kGuard, block + 8) <= 0) {
+        panic("a thread could not be started")
+    }
+}
+
+// The first thing a new thread does: its block becomes the thread pointer.
+public unsafe void ThreadEnter(u64 block) {
+    sys.SetThreadPointer(block)
+}
+
+// The last thing a thread does. Linux: exit (this thread only); the kernel clears the tid word and wakes the joiner
+// once the thread no longer uses its stack. Windows: the done word, then ExitThread.
+public unsafe void ThreadLeave(u64 block) {
+    if (sys.OnWindows()) {
+        sys.AtomicStore((block + 12) as ptr<u32>, 1)
+        sys.Syscall6(sys.FUTEX, (block + 12) as i64, 129, 2147483647, 0, 0, 0)
+    }
+    sys.EndThread(0)
+}
+
+// Wait until the thread of `block` has ended.
+unsafe void WaitFor(u64 block) {
+    if (sys.OnWindows()) {
+        ptr<u32> done = (block + 12) as ptr<u32>
+        while (sys.AtomicLoad(done) == 0) {
+            sys.Syscall6(sys.FUTEX, (block + 12) as i64, 128, 0, 0, 0, 0)
+        }
+        return
+    }
+    ptr<u32> tid = (block + 8) as ptr<u32>
+    while (true) {
+        u32 t = sys.AtomicLoad(tid)
+        if (t == 0) {
+            return
+        }
+        // FUTEX_WAIT (0), not the private one: the kernel's wake at the thread's end is a shared one
+        sys.Syscall6(sys.FUTEX, (block + 8) as i64, 0, t as i64, 0, 0, 0)
+    }
+}
+
+unsafe void Release(u64 block) {
+    ptr<u64> w = block as ptr<u64>
+    if (w[3] != 0) {
+        sys.Syscall2(sys.MUNMAP, w[3] as i64, w[4] as i64)
+    }
+    mem.Free(block as ptr<u8>, w[5])
+}
+
+// ---- ParallelFor: job.Get().Run(first, end) over 0..count cut into `parts` ranges of nearly equal length, each on
+// its own thread; returns when all are done. J is any struct with a `void Run(this, u64 first, u64 end)` method; it
+// is read by every thread at once (Shared), so its results go into what it holds (an Atomic, a Mutex). When closures
+// are in the language, a form that takes a function value will sit next to this one.
+public void ParallelFor<J>(sync.Shared<J> job, u64 count, u64 parts) {
+    u64 n = parts
+    if (n == 0) {
+        n = 1
+    }
+    if (count > 0 && n > count) {
+        n = count
+    }
+    List<Handle<NoResult>> running = List<Handle<NoResult>>()
+    u64 each = count / n
+    u64 extra = count % n
+    u64 first = 0
+    for (u64 i = 0; i < n; i++) {
+        u64 len = each
+        if (i < extra) {
+            len++
+        }
+        running.Push(spawn RunPart(job.Clone(), first, first + len))
+        first = first + len
+    }
+    while (running.Length() > 0) {
+        running.Pop().Join()
+    }
+}
+
+void RunPart<J>(own sync.Shared<J> job, u64 first, u64 end) {
+    job.Get().Run(first, end)
+}

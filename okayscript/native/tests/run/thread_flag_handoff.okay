@@ -1,0 +1,36 @@
+module thread_flag_handoff
+import std.thread
+import std.sync
+
+// Message passing with a release store and an acquire load: the writer fills plain data in a Mutex-free buffer owned
+// by an Atomic flag protocol, 2000 rounds back and forth; the reader always sees the whole round's data.
+sync.Atomic<u32> turn
+sync.Atomic<i64>[8] data
+
+i64 Reader(i64 rounds) {
+    i64 bad = 0
+    for (i64 r = 0; r < rounds; r++) {
+        while (turn.Load(sync.Order.Acquire) != 1) {
+        }
+        for (u64 k = 0; k < 8; k++) {
+            if (data[k].Load(sync.Order.Relaxed) != r * 8 + (k as i64)) {
+                bad++
+            }
+        }
+        turn.Store(0, sync.Order.Release)
+    }
+    return bad
+}
+
+void main() {
+    var h = spawn Reader(2000)
+    for (i64 r = 0; r < 2000; r++) {
+        while (turn.Load(sync.Order.Acquire) != 0) {
+        }
+        for (u64 k = 0; k < 8; k++) {
+            data[k].Store(r * 8 + (k as i64), sync.Order.Relaxed)
+        }
+        turn.Store(1, sync.Order.Release)
+    }
+    print(h.Join())
+}

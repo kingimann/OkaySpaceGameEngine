@@ -1,0 +1,33 @@
+module err_panic_in_catch
+
+// A panic is not an error value (design note 35): it still ends the program with its message and stack trace, here
+// from inside a catch block, two calls below main.
+
+enum E {
+    Fail,
+}
+
+i32 Step(i32 v) throws E {
+    if (v > 2) {
+        throw E.Fail
+    }
+    return v
+}
+
+void Handle(i32 v) {
+    try {
+        print(try Step(v))
+    } catch (E e) {
+        i32[2] a = [1, 2]
+        print(a[v])
+    }
+}
+
+void Run() {
+    Handle(1)
+    Handle(5)
+}
+
+void main() {
+    Run()
+}

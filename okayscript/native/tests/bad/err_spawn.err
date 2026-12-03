@@ -1,0 +1,1 @@
+bad/err_spawn.okay:14:19: error OS2095: `Work` throws E, and a thread has no caller to pass it to: spawn a function that catches it

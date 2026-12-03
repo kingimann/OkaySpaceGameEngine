@@ -1,0 +1,1 @@
+bad/thread_spawn_pointer.okay:13:28: error OS2082: a ptr<i64> cannot go to another thread (`p` of Read): a raw pointer (ptr<i64>) is not checked across threads

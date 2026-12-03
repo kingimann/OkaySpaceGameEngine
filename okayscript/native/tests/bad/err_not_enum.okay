@@ -1,0 +1,10 @@
+module err_not_enum
+
+// An error type is an enum whose cases say what went wrong: `throws i32` is refused (OS2093).
+i32 Get() throws i32 {
+    return 1
+}
+
+void main() {
+    print(Get() catch 0)
+}

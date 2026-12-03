@@ -1,0 +1,1 @@
+bad/err_ignored_statement.okay:20:5: error OS2090: `Door.Open` can fail with E, and the error cannot be ignored: write `try Open(..)` to pass it on, or `Open(..) catch value` to use a value instead

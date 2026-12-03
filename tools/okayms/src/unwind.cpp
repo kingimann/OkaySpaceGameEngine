@@ -32,6 +32,26 @@ Result<std::vector<uint8_t>> encode_unwind(const UnwindPrologue& prologue) {
     auto add = [&](uint8_t offset, uint8_t op, uint8_t info) {
         slots.push_back({offset, static_cast<uint8_t>((info << 4) | op)});
     };
+    // The saves came last in the prologue, so their codes come first. 4 is
+    // UWOP_SAVE_NONVOL and 5 its _FAR form, 8 UWOP_SAVE_XMM128 and 9 its _FAR
+    // form; the near ones hold the offset scaled by 8 or 16 in one slot, the
+    // far ones the offset itself in two.
+    for (size_t i = prologue.saves.size(); i > 0; --i) {
+        const UnwindSave& save = prologue.saves[i - 1];
+        const uint32_t scale = save.xmm ? 16u : 8u;
+        if ((save.offset % scale) != 0) {
+            return Result<std::vector<uint8_t>>::fail("a saved register's offset must be a multiple of its size");
+        }
+        const uint32_t scaled = save.offset / scale;
+        if (scaled <= 0xFFFFu) {
+            add(save.at, save.xmm ? 8 : 4, save.reg);
+            slots.push_back({static_cast<uint8_t>(scaled), static_cast<uint8_t>(scaled >> 8)});
+        } else {
+            add(save.at, save.xmm ? 9 : 5, save.reg);
+            slots.push_back({static_cast<uint8_t>(save.offset), static_cast<uint8_t>(save.offset >> 8)});
+            slots.push_back({static_cast<uint8_t>(save.offset >> 16), static_cast<uint8_t>(save.offset >> 24)});
+        }
+    }
     if (prologue.alloc != 0) {
         if (prologue.alloc <= 128) {
             add(prologue.alloc_at, 2, static_cast<uint8_t>(prologue.alloc / 8u - 1u));

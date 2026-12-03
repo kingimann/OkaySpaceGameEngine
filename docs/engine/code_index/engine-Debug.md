@@ -2,7 +2,7 @@
 
 # Code index: engine-Debug
 
-Back to the [code index](../code_index.md). 11 headers, 83 names.
+Back to the [code index](../code_index.md). 11 headers, 85 names.
 
 ## `engine/include/okay/Debug/ConsoleModel.hpp`
 
@@ -80,14 +80,15 @@ Back to the [code index](../code_index.md). 11 headers, 83 names.
 
 ## `engine/include/okay/Debug/GpuTimer.hpp`
 
-- `GpuScopeTime` struct, line 38
-- `GpuFrameTiming` struct, line 44
-- `GpuTimer` class, line 51
-- `NullGpuTimer` class, line 74: Does nothing and reports nothing. What ActiveGpuTimer() falls back to is a null
-- `CpuFenceGpuTimer` class, line 93: Measures with the CPU clock, optionally after waiting for the GPU to drain.
-- `ActiveGpuTimer` function, line 131: The timer renderers report to; null (the default) means no GPU timing.
-- `SetActiveGpuTimer` function, line 132
-- `GpuScope` class, line 135: RAII scope on the active timer; free when there is none.
+- `GpuScopeTime` struct, line 39
+- `GpuFrameTiming` struct, line 45
+- `GpuTimer` class, line 52
+- `NullGpuTimer` class, line 75: Does nothing and reports nothing. What ActiveGpuTimer() falls back to is a null
+- `CpuFenceGpuTimer` class, line 94: Measures with the CPU clock, optionally after waiting for the GPU to drain.
+- `TimestampGpuTimer` class, line 135: Base of the hardware timers (GLRenderer::HardwareTimer, D3D11Renderer::HardwareTimer): every scope edge is one
+- `ActiveGpuTimer` function, line 180: The timer renderers report to; null (the default) means no GPU timing.
+- `SetActiveGpuTimer` function, line 181
+- `GpuScope` class, line 184: RAII scope on the active timer; free when there is none.
 
 ## `engine/include/okay/Debug/MemoryHooks.hpp`
 
@@ -117,5 +118,6 @@ Back to the [code index](../code_index.md). 11 headers, 83 names.
 
 ## `engine/include/okay/Debug/RenderStats.hpp`
 
-- `GpuFrameStats` struct, line 30: What one frame cost on the render side. Counters are per frame; the two byte
-- `RenderStatsCollector` class, line 52
+- `GpuFrameStats` struct, line 31: What one frame cost on the render side. Counters are per frame; the two byte
+- `RenderStatsCollector` class, line 58
+- `RenderFrameMarks` class, line 132: One rendered frame, start to end, for a renderer's RenderToPixels: begins and ends the frame on the global

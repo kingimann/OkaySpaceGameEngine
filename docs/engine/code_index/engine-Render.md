@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 55 headers, 531 names.
+Back to the [code index](../code_index.md). 57 headers, 543 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -72,9 +72,13 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 - `D3D11OverlayHlslSource` function, line 11
 - `D3D11BundleSourceText` function, line 23: What scripts/xbox-compile-shaders.ps1 compiles (every entry point of ShaderBundle.hpp's table) and what the manifest's source hash covers.
 
+## `engine/include/okay/Render/D3D11Present.hpp`
+
+- `D3D11SwapChain` class, line 23
+
 ## `engine/include/okay/Render/D3D11Renderer.hpp`
 
-- `D3D11Renderer` class, line 26
+- `D3D11Renderer` class, line 28
 
 ## `engine/include/okay/Render/D3D12Renderer.hpp`
 
@@ -140,7 +144,7 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 
 ## `engine/include/okay/Render/GLRenderer.hpp`
 
-- `GLRenderer` class, line 44
+- `GLRenderer` class, line 46
 
 ## `engine/include/okay/Render/Gltf.hpp`
 
@@ -366,7 +370,7 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 
 ## `engine/include/okay/Render/OcclusionOverlay.hpp`
 
-- `SceneHasOverlayNeedingDepth` function, line 13
+- `SceneHasOverlayNeedingDepth` function, line 14: particlesOnGpu: the GPU renderer drew the particles inside the frame (depth tested there), so only lines and trails count.
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -413,6 +417,15 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 - `CreateMetalDevice` function, line 19: A Metal device. 'mtlDevice' = an id<MTLDevice> (null: MTLCreateSystemDefaultDevice()), 'metalLayer' = the view's
 - `QueryMetalCaps` function, line 22: The caps a Metal device reports (what CreateMetalDevice fills).
 
+## `engine/include/okay/Render/RHI/ParticlePass.hpp`
+
+- `ParticleInstance` struct, line 38: One particle as the pass draws it: the per-instance vertex stream (52 bytes).
+- `ParticleBlend` enum, line 48
+- `ParticleView` struct, line 51: The camera the particles face. FromCamera takes what the renderers get (view-projection and eye).
+- `ParticleShaderDesc` function, line 61: The pass's shader for every backend (GLSL, HLSL and the CPU functions): what Init makes. Also lets the HLSL
+- `ParticleLayout` function, line 63: The vertex layout: stream 0 the quad corner (vec2, per vertex), stream 1 a ParticleInstance (per instance).
+- `ParticlePass` class, line 65
+
 ## `engine/include/okay/Render/RHI/PixelBlit.hpp`
 
 - `PixelBlitShaderDesc` function, line 21: The copy shader as a description (what Init makes; lets the text checks run anywhere).
@@ -443,34 +456,39 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 - `CheckMslText` function, line 176: A structural check of MSL text (ours, from the MSL specification's grammar; not Apple's compiler): comments and
 - `ValidateMslDesc` function, line 180: Checks the MSL of a description against the Metal rules above (entry points, rhiClip, [[stage_in]] with one
 - `VertexFormat` enum, line 183: ---- Pipelines --------------------------------------------------------------------
-- `VertexAttribute` struct, line 184
-- `VertexLayout` struct, line 189
-- `BlendFactor` enum, line 194
-- `BlendState` struct, line 198
-- `CompareOp` enum, line 210
-- `DepthState` struct, line 211
-- `CullMode` enum, line 215
-- `Topology` enum, line 216
-- `PipelineDesc` struct, line 218
-- `ValidatePipelineDesc` function, line 229: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
-- `LoadOp` enum, line 232: ---- Render passes ------------------------------------------------------------------
-- `RenderPassDesc` struct, line 233
-- `ResourceState` enum, line 243: The state a texture is in, for the backends that need barriers between uses
-- `IndexType` enum, line 246: ---- Command lists ------------------------------------------------------------------
-- `CommandList` class, line 248
-- `Caps` struct, line 296: ---- Capabilities -------------------------------------------------------------------
-- `Stats` struct, line 311
-- `Device` class, line 317: ---- Device ------------------------------------------------------------------------
-- `CreateSoftwareDevice` function, line 382: A CPU device: rasterizes the command lists itself. Always available; the reference
-- `GLDeviceOptions` struct, line 384
-- `CreateOpenGLDevice` function, line 391: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
-- `QueryOpenGLCaps` function, line 394: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
-- `WrapGLTexture` function, line 397: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
-- `AbandonGLDevice` function, line 400: OpenGL only: the context is gone (or not current) and the device is being thrown away;
-- `CreateD3D11Device` function, line 407: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
-- `QueryD3D11Caps` function, line 410: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
-- `WrapD3D11Texture` function, line 413: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
-- `ToHardwareInfo` function, line 418: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+- `VertexFormatBytes` function, line 184
+- `InputRate` enum, line 189: Vertex streams: each attribute is read from one stream (a vertex buffer bound with SetVertexStream). A
+- `VertexStream` struct, line 190
+- `VertexAttribute` struct, line 195
+- `VertexLayout` struct, line 201
+- `BlendFactor` enum, line 212
+- `BlendState` struct, line 216
+- `CompareOp` enum, line 228
+- `DepthState` struct, line 229
+- `CullMode` enum, line 233
+- `Topology` enum, line 234
+- `PipelineDesc` struct, line 236
+- `ValidatePipelineDesc` function, line 248: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
+- `LoadOp` enum, line 251: ---- Render passes ------------------------------------------------------------------
+- `RenderPassDesc` struct, line 252
+- `ResourceState` enum, line 262: The state a texture is in, for the backends that need barriers between uses
+- `IndexType` enum, line 265: ---- Command lists ------------------------------------------------------------------
+- `CommandList` class, line 267
+- `Caps` struct, line 325: ---- Capabilities -------------------------------------------------------------------
+- `Stats` struct, line 345
+- `Device` class, line 354: ---- Device ------------------------------------------------------------------------
+- `CreateSoftwareDevice` function, line 430: A CPU device: rasterizes the command lists itself. Always available; the reference
+- `GLDeviceOptions` struct, line 432
+- `CreateOpenGLDevice` function, line 442: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
+- `QueryOpenGLCaps` function, line 445: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+- `WrapGLTexture` function, line 448: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
+- `AbandonGLDevice` function, line 458: OpenGL only: the context is gone (or not current) and the device is being thrown away;
+- `CreateD3D11Device` function, line 465: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
+- `QueryD3D11Caps` function, line 468: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
+- `WrapD3D11Texture` function, line 471: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `WrapD3D11Targets` function, line 475: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
+- `WrapD3D11ShaderView` function, line 479: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
+- `ToHardwareInfo` function, line 484: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 
 ## `engine/include/okay/Render/RHI/SurfaceShader.hpp`
 
@@ -688,12 +706,12 @@ Back to the [code index](../code_index.md). 55 headers, 531 names.
 ## `engine/include/okay/Render/Visibility.hpp`
 
 - `Item` struct, line 18
-- `Frame` struct, line 27
-- `RenderViewFovY` function, line 49: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 51
-- `StaticBatchingEnabled` function, line 52
-- `DynamicBatchingEnabled` function, line 53
-- `Current` function, line 57
+- `Frame` struct, line 29
+- `RenderViewFovY` function, line 56: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 58
+- `StaticBatchingEnabled` function, line 59
+- `DynamicBatchingEnabled` function, line 60
+- `Current` function, line 64
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

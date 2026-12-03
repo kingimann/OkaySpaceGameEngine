@@ -253,6 +253,12 @@ private:
                     p.col = Peek().column;
                     p.name = ExpectPlainIdent("a parameter name");
                     if (p.name == "this") Fail("OS2055", p.line, p.col, "`this` has no type: write `this`, `ref this` or `own this`");
+                    if (Is(Tok::Assign)) {  // a default value
+                        Next();
+                        ++depth_;
+                        p.def = Expression();
+                        --depth_;
+                    }
                     f.params.push_back(std::move(p));
                 }
                 if (!Is(Tok::Comma)) break;
@@ -508,8 +514,10 @@ private:
                 s.methods.push_back(std::move(f));
                 continue;
             }
-            if (Is(Tok::Assign))
-                Fail("OS2011", Peek().line, Peek().column, "field starting values are not in the language yet (stage 3)");
+            if (Is(Tok::Assign)) {  // a starting value
+                Next();
+                fd.init = Expression();
+            }
             EndOfStatement();
             s.fields.push_back(std::move(fd));
         }

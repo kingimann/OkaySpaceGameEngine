@@ -888,6 +888,41 @@ private:
             StartBlock(end);
         }
     }
+    // Set the field starting values of the zero-filled value of type t at addr (section 26): the struct's `$init`
+    // method, then the fields that hold such values themselves (an array: each element).
+    void InitDefaults(Operand addr, const Type* t) {
+        if (!TypeHasInits(P, t)) return;
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto m = si.methods.find("$init");
+            if (m != si.methods.end()) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(m->second)].symbol;
+                in.args.push_back(addr);
+                Emit(in);
+            }
+            for (std::size_t k = 0; k < si.fields.size(); ++k)
+                if (!si.decl->fields[k].init) InitDefaults(Plus(addr, si.fields[k].offset), si.fields[k].type);
+        } else if (t->kind == Type::Kind::Array) {
+            int size = t->elem->size;
+            if (t->count <= 4) {
+                for (long long k = 0; k < t->count; ++k) InitDefaults(Plus(addr, static_cast<int>(k) * size), t->elem);
+                return;
+            }
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(t->count), true)), body, end);
+            StartBlock(body);
+            InitDefaults(R(Bin(Op::Add, addr, Scaled(R(i), size))), t->elem);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
+            StartBlock(end);
+        }
+    }
     // The place an assignment changes is behind a raw pointer: unsafe code writes there without cleaning up what was
     // there (it may be memory that holds nothing yet).
     static bool RawPlace(const Expr& e) { return BehindRawPointer(e); }
@@ -939,7 +974,10 @@ private:
                 } else {
                     varReg_[v] = Local(t->size);
                     if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t->size);
-                    else if (t->kind == Type::Kind::Array) ZeroFill(R(varReg_[v]), t->size);
+                    else if (t->kind == Type::Kind::Array) {
+                        ZeroFill(R(varReg_[v]), t->size);
+                        InitDefaults(R(varReg_[v]), t);
+                    }
                 }
             } else if (F.vars[v].addrTaken) {
                 varMem_[v] = 1;
@@ -1740,6 +1778,7 @@ private:
         if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
             made = Local(e.made->size);
             ZeroFill(R(made), e.made->size);
+            InitDefaults(R(made), e.made);
             if (e.callee < 0) return R(made);
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];

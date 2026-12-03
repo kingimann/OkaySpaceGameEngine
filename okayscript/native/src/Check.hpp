@@ -35,6 +35,7 @@ struct Type {
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>
     mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
+    mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
     bool IsInt() const { return kind == Kind::Int; }
     bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
@@ -224,6 +225,9 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+// Whether a new value of type `t` has field starting values to set after it is zero-filled (section 26): a struct with
+// a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
+bool TypeHasInits(const Program& p, const Type* t);
 // The checked place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
 bool BehindRawPointer(const Expr& e);
 

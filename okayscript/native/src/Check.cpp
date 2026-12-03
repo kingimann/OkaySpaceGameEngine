@@ -45,6 +45,20 @@ bool TypeNeedsCleanup(const Program& P, const Type* t) {
     return need;
 }
 
+bool TypeHasInits(const Program& P, const Type* t) {
+    if (t->inits >= 0) return t->inits == 1;
+    bool has = false;
+    if (t->kind == Type::Kind::Array) {
+        has = TypeHasInits(P, t->elem);
+    } else if (t->kind == Type::Kind::Struct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        has = si.methods.count("$init") != 0;
+        for (const FieldInfo& f : si.fields) has = TypeHasInits(P, f.type) || has;
+    }
+    t->inits = has ? 1 : 0;
+    return has;
+}
+
 namespace {
 
 using i128 = __int128;
@@ -202,6 +216,7 @@ FuncDecl CloneFunc(const FuncDecl& f) {
         q.line = p.line;
         q.col = p.col;
         q.mode = p.mode;
+        q.def = CloneExpr(p.def.get());
         c.params.push_back(std::move(q));
     }
     c.body = CloneStmt(f.body.get());
@@ -217,9 +232,48 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.name = f.name;
         c.line = f.line;
         c.col = f.col;
+        c.init = CloneExpr(f.init.get());
         out.push_back(std::move(c));
     }
     return out;
+}
+
+// `$init`, the method that sets a struct's field starting values (design note 1.4 `field`, section 26): one
+// `this.f = value` per field written with a starting value. Made from the declaration, so the instances of a generic
+// struct get their own copy; the lowering calls it after a new value is zero-filled (TypeHasInits).
+FuncDecl MakeInitMethod(const StructDecl& sd) {
+    FuncDecl f;
+    f.name = "$init";
+    f.line = sd.line;
+    f.col = sd.col;
+    f.isMethod = true;
+    f.thisMode = ParamMode::Ref;
+    f.body = std::make_unique<Stmt>();
+    f.body->kind = StmtKind::Block;
+    f.body->line = sd.line;
+    f.body->col = sd.col;
+    for (const FieldDecl& fd : sd.fields) {
+        if (!fd.init) continue;
+        auto st = std::make_unique<Stmt>();
+        st->kind = StmtKind::Assign;
+        st->line = st->opLine = fd.line;
+        st->col = st->opCol = fd.col;
+        st->op = "=";
+        auto self = std::make_unique<Expr>();
+        self->kind = ExprKind::Name;
+        self->text = "this";
+        self->line = fd.line;
+        self->col = fd.col;
+        st->target = std::make_unique<Expr>();
+        st->target->kind = ExprKind::Field;
+        st->target->text = fd.name;
+        st->target->line = fd.line;
+        st->target->col = fd.col;
+        st->target->kids.push_back(std::move(self));
+        st->expr = CloneExpr(fd.init.get());
+        f.body->body.push_back(std::move(st));
+    }
+    return f;
 }
 
 // Linux x86-64 system call numbers std.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
@@ -755,6 +809,11 @@ private:
             int id = static_cast<int>(P.structs.size());
             ms.structs[sd.name] = id;
             P.structs.push_back(std::move(si));
+            bool inits = false;
+            for (const FieldDecl& fd : sd.fields) inits = inits || fd.init != nullptr;
+            bool hasInitMethod = false;
+            for (const FuncDecl& md : sd.methods) hasInitMethod = hasInitMethod || md.name == "$init";
+            if (inits && !hasInitMethod) const_cast<StructDecl&>(sd).methods.push_back(MakeInitMethod(sd));
             if (!sd.typeParams.empty()) continue;  // a template: its instances get the methods
             for (const FuncDecl& md : sd.methods) DeclareMethod(id, md, ms);
         }
@@ -944,6 +1003,90 @@ private:
         }
     }
 
+    // ---- values written in a declaration and used elsewhere (section 26): default argument values and field starting
+    // values are checked where they are used, but in the module (and the generic instance) they were written in, with
+    // no local names in sight, as a module-level constant is.
+    const Type* CheckOutside(Expr& e, const Type* want, const std::string& module,
+                             const std::map<std::string, const Type*>* tbind) {
+        Context saved = SaveContext();
+        const Type* t = nullptr;
+        try {
+            EnterModule(module);
+            bind = tbind && !tbind->empty() ? tbind : nullptr;
+            InFile(ScopeOf(module).file, [&] {
+                t = Check(e, want);
+                Require(e, t, want);
+            });
+        } catch (...) {
+            RestoreContext(saved);
+            throw;
+        }
+        RestoreContext(saved);
+        return t;
+    }
+    // A new value of type t is made (`T()`, `T(args)`, an array without a value): the `$init` methods that set its
+    // field starting values are compiled.
+    void UseInits(const Type* t) {
+        if (t->kind == Type::Kind::Struct) Layout(t->structId);
+        if (!TypeHasInits(P, t)) return;
+        if (t->kind == Type::Kind::Array) {
+            UseInits(t->elem);
+            return;
+        }
+        if (t->kind != Type::Kind::Struct) return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        auto m = si.methods.find("$init");
+        if (m != si.methods.end()) P.funcs[static_cast<std::size_t>(m->second)].used = true;
+        for (const FieldInfo& f : si.fields) UseInits(f.type);
+    }
+    // A module variable without a starting value whose type has field starting values: those, as bytes.
+    void FlattenDefaults(const Type* t, int off, std::vector<InitItem>& out) {
+        if (!TypeHasInits(P, t)) return;
+        if (t->kind == Type::Kind::Array) {
+            for (long long i = 0; i < t->count; ++i) FlattenDefaults(t->elem, off + static_cast<int>(i) * t->elem->size, out);
+            return;
+        }
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        for (std::size_t k = 0; k < si.fields.size(); ++k) {
+            const FieldDecl& fd = si.decl->fields[k];
+            if (!fd.init) {
+                FlattenDefaults(si.fields[k].type, off + si.fields[k].offset, out);
+                continue;
+            }
+            std::unique_ptr<Expr> v = CloneExpr(fd.init.get());
+            CheckOutside(*v, si.fields[k].type, si.module, &si.tbind);
+            Flatten(*v, si.fields[k].type, off + si.fields[k].offset, out);
+        }
+    }
+    // The parameters of `g` from `first` on that take arguments: how many a call must give (those before the first
+    // default value) and may give.
+    static std::size_t RequiredArgs(const FuncInfo& g, std::size_t) {
+        std::size_t n = 0;
+        for (const Param& p : g.decl->params) {
+            if (p.def) break;
+            ++n;
+        }
+        return n;
+    }
+    static std::string ArgCount(const FuncInfo& g, std::size_t first) {
+        std::size_t most = g.decl->params.size(), least = RequiredArgs(g, first);
+        if (least == most) return Plural(most, "argument");
+        return std::to_string(least) + " to " + std::to_string(most) + " arguments";
+    }
+    // A call that leaves out arguments whose parameters have default values gets copies of those values (checked by
+    // Args in the function's own module).
+    void FillDefaults(Expr& e, const FuncInfo& g, std::size_t first) {
+        const std::size_t off = g.methodOf >= 0 ? 1 : 0;
+        for (std::size_t i = first + (e.kids.size() - 1); i < g.params.size(); ++i) {
+            if (i < off) return;
+            const Param& p = g.decl->params[i - off];
+            if (!p.def) return;  // the count check reports it
+            std::unique_ptr<Expr> d = CloneExpr(p.def.get());
+            d->defaultArg = true;
+            e.kids.push_back(std::move(d));
+        }
+    }
+
     void EnsureConst(int idx) {
         ConstInfo& c = P.consts[static_cast<std::size_t>(idx)];
         if (c.state == 2) return;
@@ -1021,6 +1164,7 @@ private:
                          "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
                          "ends (keep it in a function and lend it with `ref`)");
                 if (d.init) Flatten(*d.init, t, 0, g.init);
+                else FlattenDefaults(t, 0, g.init);
             });
         } catch (...) {
             RestoreContext(saved);
@@ -1396,6 +1540,11 @@ private:
             }
             const Type* t = Resolve(*p.type, ms);
             if (f.cAbi) NeedCType(t, p.type->line, p.type->col);
+            if (p.def && p.mode == ParamMode::Ref)
+                FailAt("OS2066", *p.def, "a `ref` parameter cannot have a default value: it lends a place the caller has");
+            if (!p.def && &p != &f.decl->params.front() && (&p - 1)->def)
+                Fail("OS2066", p.line, p.col,
+                     "`" + p.name + "` needs a default value too: the parameters with default values come last");
             f.params.push_back(t);
             f.modes.push_back(p.mode);
             VarInfo v;
@@ -1424,6 +1573,13 @@ private:
         unsafeDepth = f.isUnsafe ? 1 : 0;
         localConsts.clear();
         loops.clear();
+        // each default value is checked here once, so a mistake in one is found even if no call uses it
+        const std::size_t off = f.methodOf >= 0 ? 1 : 0;
+        for (std::size_t i = 0; i < f.decl->params.size(); ++i) {
+            if (!f.decl->params[i].def) continue;
+            std::unique_ptr<Expr> d = CloneExpr(f.decl->params[i].def.get());
+            CheckOutside(*d, f.params[i + off], f.module, &f.tbind);
+        }
         BlockStmts(*f.decl->body);
         if (!flow.dead && f.result != voidT)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
@@ -1571,6 +1727,7 @@ private:
                     Fail("OS2054", s.nameLine, s.nameCol,
                          "an array of " + t->elem->name + " without a value would start as zeros, but " + why);
             }
+            if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false);
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
@@ -2894,9 +3051,10 @@ private:
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
-            if (nargs + 1 != g.params.size())
+            if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
                 Fail("OS2005", callee.line, callee.col,
-                     "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+                     "`" + g.display + "` takes " + ArgCount(g, 1) + ", got " + std::to_string(nargs));
+            FillDefaults(e, g, 1);
             ParamMode mode = g.modes[0];
             if (mode == ParamMode::Ref) {
                 // `ref this`: the method changes the value it is called on, so that must be changeable storage (or a
@@ -3067,6 +3225,11 @@ private:
             const Type* pt = g.params[first + i];
             ParamMode mode = g.modes[first + i];
             const Type* done = pre && i < pre->size() ? (*pre)[i] : nullptr;  // already checked (type inference)
+            if (arg.defaultArg) {
+                CheckOutside(arg, pt, g.module, &g.tbind);
+                Consume(arg, mode == ParamMode::Own);
+                continue;
+            }
             if (mode == ParamMode::Ref) {
                 if (!arg.refArg)
                     FailAt("OS2048", arg, "`" + g.display + "` changes this argument: write `ref` before it");
@@ -3137,8 +3300,12 @@ private:
                 Fail("OS2053", callee.line, callee.col, "cannot tell what `" + ParamList(tp.decl->typeParams) + "` is for `" +
                                                             tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
             std::vector<const TypeRef*> params;
-            for (const Param& p : init->params) params.push_back(p.type.get());
-            if (e.kids.size() - 1 != params.size())
+            std::size_t needed = 0;
+            for (const Param& p : init->params) {
+                params.push_back(p.type.get());
+                if (!p.def && needed == params.size() - 1) needed = params.size();
+            }
+            if (e.kids.size() - 1 > params.size() || e.kids.size() - 1 < needed)
                 Fail("OS2005", callee.line, callee.col,
                      "`" + tp.name + ".Init` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
             std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
@@ -3159,15 +3326,17 @@ private:
         }
         e.builtin = kMake;
         e.made = t;
+        UseInits(t);
         std::size_t nargs = e.kids.size() - 1;
         if (t->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             auto init = si.methods.find("Init");
             if (init != si.methods.end()) {
                 const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
-                if (nargs + 1 != g.params.size())
+                if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
                     Fail("OS2005", callee.line, callee.col,
-                         "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+                         "`" + g.display + "` takes " + ArgCount(g, 1) + ", got " + std::to_string(nargs));
+                FillDefaults(e, g, 1);
                 if (g.isUnsafe && unsafeDepth == 0)
                     Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
                 Args(e, g, 1, callee, &pre);
@@ -3435,9 +3604,9 @@ private:
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
             const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
-            if (nargs != tp.decl->params.size())
+            if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
                 Fail("OS2005", callee.line, callee.col,
-                     "`" + name + "` takes " + Plural(tp.decl->params.size(), "argument") + ", got " + std::to_string(nargs));
+                     "`" + name + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
             std::vector<const TypeRef*> params;
             for (const Param& p : tp.decl->params) params.push_back(p.type.get());
             std::vector<const Type*> targs =
@@ -3449,9 +3618,10 @@ private:
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
             Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
-        if (nargs != g.params.size())
+        if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 0))
             Fail("OS2005", callee.line, callee.col,
-                 "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
+                 "`" + name + "` takes " + ArgCount(g, 0) + ", got " + std::to_string(nargs));
+        FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
         e.callee = idx;
@@ -3524,9 +3694,23 @@ private:
             Require(*e.kids[i], Check(*e.kids[i], f->type), f->type);
             Consume(*e.kids[i], true);
         }
-        for (const FieldInfo& fi : si.fields)
-            if (!seen.count(fi.name))
-                Fail("OS2010", e.line, e.col, "field `" + fi.name + "` of " + si.name + " is not set");
+        for (std::size_t k = 0; k < si.fields.size(); ++k) {
+            const FieldInfo& fi = si.fields[k];
+            if (seen.count(fi.name)) continue;
+            const FieldDecl& fd = si.decl->fields[k];
+            if (!fd.init)
+                Fail("OS2010", e.line, e.col, "field `" + fi.name + "` of " + si.name + " is not set (and has no starting value)");
+            // a field left out takes its starting value, worked out here
+            std::unique_ptr<Expr> v = CloneExpr(fd.init.get());
+            v->line = e.line;
+            v->col = e.col;
+            CheckOutside(*v, fi.type, si.module, &si.tbind);
+            Consume(*v, true);
+            e.kids.push_back(std::move(v));
+            e.fieldNames.push_back(fi.name);
+            e.fieldLines.push_back(e.line);
+            e.fieldCols.push_back(e.col);
+        }
         return si.type;
     }
 };

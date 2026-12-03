@@ -82,6 +82,7 @@ struct Expr {
     bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
     bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
+    bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 26)
 };
 
 enum class StmtKind {
@@ -159,6 +160,9 @@ struct Param {
     int line = 0;
     int col = 0;
     ParamMode mode = ParamMode::Read;
+    // `T x = expr` (design note 1.4 `param`, 23.4: default argument values, no function overloading): a call may leave
+    // this argument out, and every later one; the value is worked out at each such call, in the function's module.
+    std::unique_ptr<Expr> def;
 };
 
 // `<T, U>` after a generic function's or struct's name.
@@ -194,6 +198,9 @@ struct FieldDecl {
     std::string name;
     int line = 0;
     int col = 0;
+    // `i32 hp = 100` (design note 1.4 `field`, 23.2 row 5): the field's starting value when a value is made with
+    // `T()`, `T(args)` (before Init) or a struct literal that leaves the field out. Worked out in the struct's module.
+    std::unique_ptr<Expr> init;
 };
 
 struct StructDecl {

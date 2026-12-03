@@ -1,0 +1,1 @@
+bad/field_literal_missing.okay:7:11: error OS2010: field `mp` of S is not set (and has no starting value)

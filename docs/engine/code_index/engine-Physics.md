@@ -21,22 +21,22 @@ Back to the [code index](../code_index.md). 30 headers, 156 names.
 ## `engine/include/okay/Physics/Collider2D.hpp`
 
 - `Collider2D` class, line 14: Base class for 2D colliders. Provides a world-space center and an AABB for
-- `BoxCollider2D` class, line 64: Axis-aligned box collider sized in world units (scaled by the Transform).
-- `CircleCollider2D` class, line 95: Circle collider with a radius in world units (scaled by the Transform).
-- `CapsuleCollider2D` class, line 116: Capsule collider: a segment with a radius (rounded ends). 'size' is the full
-- `PolyShapeCollider2D` class, line 154: Shared base for vertex-list colliders (edges and polygons). Vertices are in
-- `EdgeCollider2D` class, line 184: Edge collider: an open polyline (ground, slopes, curved terrain, walls). With
-- `PolygonCollider2D` class, line 196: Polygon collider: a closed loop of vertices, solid inside (a concave outline is split into convex pieces). Bodies are
-- `CompositeCollider2D` class, line 210: Composite collider: several simple shapes glued into one rigid collider (a plus sign, a dumbbell, a table). 'parts' holds
+- `BoxCollider2D` class, line 65: Axis-aligned box collider sized in world units (scaled by the Transform).
+- `CircleCollider2D` class, line 96: Circle collider with a radius in world units (scaled by the Transform).
+- `CapsuleCollider2D` class, line 117: Capsule collider: a segment with a radius (rounded ends). 'size' is the full
+- `PolyShapeCollider2D` class, line 155: Shared base for vertex-list colliders (edges and polygons). Vertices are in
+- `EdgeCollider2D` class, line 185: Edge collider: an open polyline (ground, slopes, curved terrain, walls). With
+- `PolygonCollider2D` class, line 197: Polygon collider: a closed loop of vertices, solid inside (a concave outline is split into convex pieces). Bodies are
+- `CompositeCollider2D` class, line 211: Composite collider: several simple shapes glued into one rigid collider (a plus sign, a dumbbell, a table). 'parts' holds
 
 ## `engine/include/okay/Physics/Collider3D.hpp`
 
 - `Collider3D` class, line 17: Base class for 3D colliders. Provides a world-space center and an AABB for
-- `BoxCollider3D` class, line 74: Axis-aligned box collider sized in world units (scaled by the Transform).
-- `SphereCollider3D` class, line 106: Sphere collider with a radius in world units (scaled by the Transform).
-- `CapsuleCollider3D` class, line 126: Capsule collider: a segment with a radius (two hemispherical caps). 'height'
-- `CylinderCollider3D` class, line 172: Cylinder collider: a flat-capped tube with its own exact shape (flat ends, sharp rims), so it stands on its end, rolls
-- `MeshCollider3D` class, line 203: Mesh collider: collides against the exact triangles of the object's MeshRenderer
+- `BoxCollider3D` class, line 75: Axis-aligned box collider sized in world units (scaled by the Transform).
+- `SphereCollider3D` class, line 107: Sphere collider with a radius in world units (scaled by the Transform).
+- `CapsuleCollider3D` class, line 127: Capsule collider: a segment with a radius (two hemispherical caps). 'height'
+- `CylinderCollider3D` class, line 173: Cylinder collider: a flat-capped tube with its own exact shape (flat ends, sharp rims), so it stands on its end, rolls
+- `MeshCollider3D` class, line 204: Mesh collider: collides against the exact triangles of the object's MeshRenderer
 
 ## `engine/include/okay/Physics/ColliderFit.hpp`
 

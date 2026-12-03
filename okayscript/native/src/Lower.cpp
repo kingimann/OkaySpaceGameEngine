@@ -9,6 +9,7 @@
 #include "Lower.hpp"
 
 #include "x64/abi_sysv.hpp"
+#include "x64/abi_win64.hpp"
 #include "WindowsOs.hpp"
 #include "x64/windows_pe.hpp"
 
@@ -104,6 +105,56 @@ void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bo
     } else if (off < 16) {
         (t->IsFloat() ? hasFloat : hasInt)[off / 8] = true;
     }
+}
+
+// The Microsoft x64 convention (section 33: windows-x64 objects), placed by OkayCodegen's Win64CallConv: every argument
+// takes the next position (0-3 a register: rcx, rdx, r8, r9, or xmm0-xmm3 for a float; then an 8-byte stack slot above
+// the 32-byte shadow space); a struct of 1, 2, 4 or 8 bytes travels as an integer of its size, any other as a pointer to
+// a copy (`memory`, the pointer in the place). A result struct of 1, 2, 4 or 8 bytes comes back in rax; any other is
+// written where a hidden first argument (rcx) points, and that address comes back in rax. CPiece index: the position
+// for IntReg and FpReg, the offset from the first stack slot (position 4) for Mem.
+CPlan PlanMsCall(const std::vector<const Type*>& params, const Type* result) {
+    const okaycodegen::x64::Win64CallConv& cc = okaycodegen::x64::win64();
+    okaycodegen::CallConv::Count c;
+    CPlan plan;
+    auto place = [&](okaycodegen::CallConv::Place pl, bool fp, int w) {
+        return pl.memory ? CPiece{CPiece::Mem, pl.memOff, w} : CPiece{fp ? CPiece::FpReg : CPiece::IntReg, pl.reg, w};
+    };
+    if (result->IsAggregate()) {
+        plan.result.aggregate = true;
+        if (cc.aggregateResultInMemory(result->size)) {
+            plan.result.memory = true;
+            plan.hiddenResult = true;
+            cc.placeInt(c, 1, 8);  // position 0: rcx
+        } else {
+            plan.result.pieces.push_back(CPiece{CPiece::IntReg, 0, 8});
+        }
+    }
+    for (const Type* t : params) {
+        CValue v;
+        if (t->IsAggregate()) {
+            v.aggregate = true;
+            v.memory = cc.aggregateByReference(t->size);
+            v.pieces.push_back(place(cc.placeInt(c, 1, 8), false, 8));
+        } else {
+            const int w = t->kind == Type::Kind::Bool ? 1 : t->size;
+            v.pieces.push_back(t->IsFloat() ? place(cc.placeFp(c, w), true, w) : place(cc.placeInt(c, 1, 8), false, w));
+        }
+        plan.params.push_back(v);
+    }
+    plan.ints = c.ints;
+    plan.fps = c.fps;
+    plan.memBytes = c.mem;
+    return plan;
+}
+
+// The System V register (0 rdi .. 5 rsi... in kSysvIntArgs order) that is Microsoft x64 position `pos` (rcx, rdx, r8,
+// r9): a windows-x64 object's code is System V inside (section 33), so a Microsoft x64 call is a System V call whose
+// arguments are arranged to land where the Microsoft x64 convention reads them.
+int SysvIndexOfMsPosition(int pos) {
+    for (int i = 0; i < okaycodegen::x64::kSysvIntArgRegs; ++i)
+        if (okaycodegen::x64::kSysvIntArgs[i] == okaycodegen::x64::kWin64IntArgs[pos]) return i;
+    return -1;
 }
 
 CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
@@ -257,6 +308,11 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        if (MsAbi(F)) {
+            // windows-x64: the C name is OkayCodegen's Microsoft x64 entry (WindowsCExports); this is its body.
+            f_.name = okaycodegen::x64::kExportBodyPrefix + F.symbol;
+            f_.localSym = true;
+        }
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
         bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
@@ -436,6 +492,10 @@ private:
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
     // ABI leaves the upper bits of a register undefined), an aggregate's address.
     void CEntry(std::vector<int>& preg) {
+        if (MsAbi(F)) {
+            MsEntry(preg);
+            return;
+        }
         cplan_ = PlanCCall(P, F.params, F.result);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
@@ -483,6 +543,67 @@ private:
         if (cplan_.hiddenResult) hidden_ = 0;            // rdi: where the caller wants the struct
         else if (F.result->IsAggregate()) hidden_ = Local(16);  // built here, returned in registers
     }
+    // A cAbi function that follows the Microsoft x64 convention (section 33): every one in a windows-x64 build except
+    // the standard library's kernel32 functions, which are called through OkayCodegen's System V adapters.
+    bool MsAbi(const FuncInfo& g) const { return g.cAbi && !g.kernel32 && opt_.target == Target::WindowsX64; }
+    // The body of a windows-x64 `export "C"` function (section 33): System V code that OkayCodegen's Microsoft x64 entry
+    // calls with rcx, rdx, r8, r9 and xmm0-xmm3 as the caller set them and the caller's stack slots copied to the same
+    // places above its own return address. So the body takes six integer parameters (rdi, rsi, rdx, rcx, r8, r9; it reads
+    // the four that are rcx, rdx, r8 and r9) and four float ones (xmm0-xmm3), and a stack slot at position k >= 4 is at
+    // the frame offset memArgBase + 8 (k - 4), as the Microsoft x64 convention's own callee sees it.
+    void MsEntry(std::vector<int>& preg) {
+        cplan_ = PlanMsCall(F.params, F.result);
+        f_.params = okaycodegen::x64::kSysvIntArgRegs;
+        next_ = f_.params;
+        std::vector<int> fpRegs(static_cast<std::size_t>(okaycodegen::x64::kWin64FpArgRegs), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
+                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        const int argBase = okaycodegen::x64::win64().memArgBase();
+        // The 8-byte value of a place: a register's vreg, or a load of the stack slot.
+        auto word = [&](const CPiece& pc) {
+            if (pc.kind == CPiece::FpReg) return fpRegs[static_cast<std::size_t>(pc.index)];
+            if (pc.kind == CPiece::IntReg) return SysvIndexOfMsPosition(pc.index);
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(argBase + pc.index);
+            return Load(R(Emit(in).dst), 8, true);
+        };
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            const CValue& v = cplan_.params[i];
+            const Type* t = F.params[i];
+            const CPiece& pc = v.pieces[0];
+            if (v.aggregate && v.memory) {
+                preg[i] = word(pc);  // the address of the caller's copy
+            } else if (v.aggregate) {
+                int local = Local(16);
+                Store(R(local), R(word(pc)), 8);  // 1, 2, 4 or 8 bytes in the low end of an integer
+                preg[i] = local;
+            } else if (pc.kind == CPiece::FpReg) {
+                preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
+            } else if (pc.kind == CPiece::Mem) {
+                Inst in;
+                in.op = Op::LeaFrame;
+                in.dst = NewReg();
+                in.a = I(argBase + pc.index);
+                preg[i] = Load(R(Emit(in).dst), Width(t), Unsigned(t));  // only the argument's own bytes
+            } else {
+                // The convention leaves the bits above a narrow argument undefined: extended again.
+                const int r = SysvIndexOfMsPosition(pc.index);
+                preg[i] = Width(t) < 8 ? Mov(R(r), Width(t), Unsigned(t)) : r;
+            }
+        }
+        if (cplan_.hiddenResult) hidden_ = SysvIndexOfMsPosition(0);  // rcx: where the caller wants the struct
+        else if (F.result->IsAggregate()) hidden_ = Local(16);            // built here, returned in rax
+    }
     // Return the aggregate result that is at hidden_ (after a `return` copied it there).
     void RetAggregate() {
         if (!F.cAbi) {
@@ -507,13 +628,14 @@ private:
     }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
     Operand CallC(const Expr& e, const FuncInfo& g) {
+        if (MsAbi(g)) return CallMs(e, g);
         CPlan plan = PlanCCall(P, g.params, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
-        if (g.isExtern && opt_.target == Target::WindowsX64) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
+        if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         int result = -1;
         if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
         std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
@@ -591,6 +713,88 @@ private:
         }
         int got = Emit(in).dst;
         if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
+        return R(got);
+    }
+    // A call with the Microsoft x64 convention from System V code (section 33): a System V call (OkayCodegen's selection
+    // for SysVOnWindows) whose integer arguments rdx, rcx, r8, r9 (System V positions 2-5) hold Microsoft x64 positions
+    // 1, 0, 2, 3, whose xmm0-xmm3 hold the float positions, and whose stack arguments are 32 bytes of shadow space and
+    // then positions 4 on, so at the call they sit where the Microsoft x64 callee reads them. System V keeps no register
+    // the callee may change, and the callee keeps more (rsi, rdi, xmm6-xmm15) than System V asks, so the call is safe.
+    Operand CallMs(const Expr& e, const FuncInfo& g) {
+        CPlan plan = PlanMsCall(g.params, g.result);
+        Inst in;
+        in.op = Op::Call;
+        in.func = g.symbol;
+        int result = -1;
+        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
+        std::vector<Operand> ints(static_cast<std::size_t>(okaycodegen::x64::kSysvIntArgRegs), I(0));
+        const int fpCount = plan.fps < okaycodegen::x64::kWin64FpArgRegs ? plan.fps : okaycodegen::x64::kWin64FpArgRegs;
+        std::vector<Operand> fps(static_cast<std::size_t>(fpCount), I(0));
+        std::vector<int> fpW(static_cast<std::size_t>(fpCount), 8);
+        int words = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
+        if (words % 2) ++words;  // the stack stays 16-byte aligned at the call
+        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        auto put = [&](const CPiece& pc, Operand val, int width) {
+            if (pc.kind == CPiece::Mem) {
+                mem[static_cast<std::size_t>(okaycodegen::x64::kWin64ShadowBytes / 8 + pc.index / 8)] = val;
+            } else if (pc.kind == CPiece::FpReg) {
+                fps[static_cast<std::size_t>(pc.index)] = val;
+                fpW[static_cast<std::size_t>(pc.index)] = width;
+            } else {
+                ints[static_cast<std::size_t>(SysvIndexOfMsPosition(pc.index))] = val;
+            }
+        };
+        if (plan.hiddenResult) put(CPiece{CPiece::IntReg, 0, 8}, R(result), 8);
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            const CValue& v = plan.params[i - 1];
+            const Type* t = g.params[i - 1];
+            Operand val = Value(*e.kids[i]);
+            if (v.aggregate && v.memory) {
+                // A pointer to a copy the callee may change (the caller's own value stays as it was).
+                int copy = Local(t->size < 16 ? 16 : t->size);
+                Copy(R(copy), val, t->size);
+                put(v.pieces[0], R(copy), 8);
+            } else if (v.aggregate) {
+                Operand src = val;
+                if (t->size % 8) {
+                    int pad = Local(8);
+                    Store(R(pad), I(0), 8);
+                    Copy(R(pad), val, t->size);
+                    src = R(pad);
+                }
+                put(v.pieces[0], R(Load(src, 8, true)), 8);
+            } else {
+                put(v.pieces[0], val, t->size);
+            }
+        }
+        in.args = ints;
+        in.fpArgs = fps;
+        in.fpWidths = fpW;
+        in.memArgs = mem;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const Type* rt = g.result;
+        if (rt->kind == Type::Kind::Void) {
+            Emit(in);
+            return I(0);
+        }
+        if (rt->IsAggregate()) {
+            if (plan.hiddenResult) {
+                Emit(in);
+            } else {
+                in.dst = NewReg();
+                in.extra = 8;
+                Store(R(result), R(Emit(in).dst), 8);  // rax: the struct's 1, 2, 4 or 8 bytes
+            }
+            return R(result);
+        }
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // the bits above a narrow result are undefined
         return R(got);
     }
     // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
@@ -2095,6 +2299,20 @@ private:
 
 }  // namespace
 
+std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p) {
+    std::vector<okaycodegen::x64::WindowsObjectOptions::Export> out;
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || fi.isExtern || !fi.checked) continue;
+        CPlan plan = PlanMsCall(fi.params, fi.result);
+        okaycodegen::x64::WindowsObjectOptions::Export e;
+        e.name = fi.symbol;
+        e.body = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
+        e.slots = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
+        out.push_back(e);
+    }
+    return out;
+}
+
 Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
     for (const auto& file : p.files) m.files.push_back(file->path);
@@ -2112,6 +2330,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     if (options.target == Target::WindowsX64) {
         // The operating system layer (WindowsOs.hpp): the compiler's own functions, listed in the map as "okayscript-os".
         for (okaycodegen::Function& f : WindowsOsFunctions()) {
+            f.localSym = options.objectFile;  // each object has its own copy (two objects link side by side)
             map.push_back(MapEntry{"func", f.name, "okayscript-os"});
             m.funcs.push_back(std::move(f));
         }

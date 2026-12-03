@@ -14,6 +14,7 @@
 #include "Check.hpp"
 
 #include "ir/ir.hpp"
+#include "x64/windows_pe.hpp"
 
 #include <string>
 #include <vector>
@@ -42,6 +43,11 @@ struct LowerOptions {
 };
 
 okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options);
+
+// windows-x64 objects (section 33): each `export "C"` function's C name, the System V body LowerProgram wrote for it and
+// the caller's argument slots (the shadow space and the stack arguments), for OkayCodegen's Microsoft x64 entries
+// (x64/windows_pe.hpp, WindowsObjectOptions).
+std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p);
 
 }  // namespace native
 }  // namespace okayscript

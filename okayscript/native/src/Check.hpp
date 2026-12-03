@@ -155,10 +155,13 @@ struct FuncInfo {
     bool lazy = false;
     bool used = false;
     bool checked = false;  // its body was checked: it is compiled
-    // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
-    // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
+    // C interop (section 21): cAbi functions use the C calling convention of the target (System V on linux-x64, the
+    // Microsoft x64 one in a windows-x64 object, section 33) and C layout (export "C" and extern "C"); isExtern ones
+    // have no body here (a C function linked in from elsewhere). Their symbol is their own name. kernel32: an extern of
+    // the standard library on windows-x64 (std.os.layer, design note 28), reached through OkayCodegen's adapter.
     bool cAbi = false;
     bool isExtern = false;
+    bool kernel32 = false;
     // A lambda's body (section 29): it takes the closure's env as one more integer argument after the others.
     // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
     // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.

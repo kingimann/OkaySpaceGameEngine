@@ -1073,16 +1073,18 @@ private:
             fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
             // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
-            // (design note 28: std.os.layer's Windows file is written with them); the executable imports it. A
-            // program's own `extern "C"` is still for objects only.
-            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && !P.objectMode &&
-                                  ms.name.compare(0, 4, "std.") == 0;
+            // (design note 28: std.os.layer's Windows file is written with them); the executable or object imports it.
+            // A program's own `extern "C"` is still for objects only.
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && ms.name.compare(0, 4, "std.") == 0;
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
-            if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64 && !kernel32)
+            // windows-x64: objects only (section 33: the Microsoft x64 convention at the edge of an object).
+            if ((fd.cExport || fd.cExtern) && !kernel32 &&
+                (target == Target::LinuxArm64 || (target == Target::WindowsX64 && !P.objectMode)))
                 Fail("OS2040", fd.line, fd.col,
-                     "`export \"C\"` and `extern \"C\"` are linux-x64 only so far (section 21: the System V convention)");
+                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for windows-x64 objects (`--emit obj`), so "
+                     "far (sections 21 and 33)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
                 Fail("OS2040", fd.line, fd.col,
                      "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
@@ -1096,6 +1098,7 @@ private:
                 fi.symbol = fd.name;
                 fi.cAbi = true;
                 fi.isExtern = fd.cExtern;
+                fi.kernel32 = kernel32;
             }
             symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());

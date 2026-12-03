@@ -6,7 +6,9 @@
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
 #                                        C interop test and the short std.math comparison (tests/math/run_math.sh)
-#                                        and tests/run_interop.sh (C interop, linux-x64 only), and the short comparison
+#                                        and tests/run_interop.sh (C interop: linux-x64, and windows-x64 objects through
+#                                        the stand-ins; tests/interop_windows.sh links them for Windows when MinGW is
+#                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        std.fs/std.os against C++ (tests/compare/fs/run_fs_compare.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
@@ -122,6 +124,17 @@ if [[ "${1:-}" == "--test" ]]; then
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
   bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # windows-x64 objects (section 33): their code run here through the kernel32 stand-ins, the C++ side calling with
+  # __attribute__((ms_abi)); then, when MinGW's g++ is installed, the real COFF objects linked into Windows programs and
+  # their structure checked (they run on the okaycodegen-run workflow's Windows runner).
+  OKAY_INTEROP_TARGET=windows-stand-ins bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  if command -v "${MINGW_CXX:-x86_64-w64-mingw32-g++}" > /dev/null; then
+    winterop="$(mktemp -d)"
+    bash tests/interop_windows.sh "$HERE/$B/okayscript" "$HERE/$B/check_pe" "$winterop" || status=1
+    rm -rf "$winterop"
+  else
+    echo "windows-x64 interop programs: not linked (no x86_64-w64-mingw32-g++)"
+  fi
   # The OkayScript lexer against the C++ one (section 27), the short run: every .okay file of the repository and 2,000
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full

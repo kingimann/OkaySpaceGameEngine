@@ -62,7 +62,7 @@ struct Options {
     bool printIr = false;
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
-    bool emitObj = false;  // --emit obj: an ELF relocatable object for a C or C++ program (section 21)
+    bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF section 21, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
     std::vector<std::string> runArgs;
@@ -116,7 +116,7 @@ int CheckOrReport(const std::string& input, const std::string& source, Target ta
 std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string, int>& args) {
     std::vector<std::string> names = WindowsImports();
     for (const FuncInfo& fi : p.funcs) {
-        if (!fi.isExtern) continue;
+        if (!fi.kernel32) continue;  // a windows-x64 object's own `extern "C"` functions come from the C++ program
         bool have = false;
         for (const std::string& n : names) have = have || n == fi.symbol;
         if (!have) names.push_back(fi.symbol);
@@ -198,7 +198,16 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     std::string error;
     okaycodegen::ExecutableOptions xo;
     xo.debugLine = true;
-    if (o.emitObj) {
+    if (o.emitObj && o.target == Target::WindowsX64) {
+        // A COFF object for a C or C++ program on Windows (section 33): System V inside, kernel32 through adapters and
+        // __imp_ pointers, a Microsoft x64 entry per `export "C"`, unwind tables. With --windows-stand-ins the same code as
+        // a Linux ELF object whose kernel32 functions are stand-ins, for the tests here.
+        okaycodegen::x64::WindowsObjectOptions wo;
+        wo.imports = Kernel32Imports(*p, wo.importArgs);
+        wo.exports = WindowsCExports(*p);
+        kernel32 = wo.imports;
+        exe = o.standIns ? okaycodegen::x64::standInObject(m, error, wo) : okaycodegen::x64::coffObject(m, error, wo);
+    } else if (o.emitObj) {
         okaycodegen::x64::ObjectOptions oo;
         oo.noteGnuStack = true;
         exe = okaycodegen::x64::elfObject(m, error, oo);
@@ -364,8 +373,8 @@ int NativeMain(int argc, char** argv) {
         }
     }
     if (o.input.empty()) return Usage("no source file");
-    if (o.emitObj && o.target != Target::LinuxX64)
-        return Usage("--emit obj writes linux-x64 objects only so far (section 21)");
+    if (o.emitObj && o.target == Target::LinuxArm64)
+        return Usage("--emit obj writes linux-x64 and windows-x64 objects only so far (sections 21 and 33)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
     if (o.command == "run" && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
@@ -379,7 +388,7 @@ int NativeMain(int argc, char** argv) {
     int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32);
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
-        if (o.output.empty()) o.output = DefaultOutput(o.input, o.target) + (o.emitObj ? ".o" : "");
+        if (o.output.empty()) o.output = o.emitObj ? DefaultOutput(o.input, Target::LinuxX64) + ".o" : DefaultOutput(o.input, o.target);
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;

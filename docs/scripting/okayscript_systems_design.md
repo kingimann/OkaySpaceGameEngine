@@ -793,7 +793,7 @@ it:
 | 5 | OkayCodegen (optimizer, x86-64, ELF, linker) | byte-identical objects and executables |
 
 **Status (2026-12-03):** step 1 done (section 27): `okayscript/native/selfhost/lexer.okay` gives the same tokens and
-errors as the C++ on every repository file and 60,000 random inputs (16 to 23 times slower); it is not in the bootstrap
+errors as the C++ on every repository file and 60,000 random inputs (11 to 23 times slower); it is not in the bootstrap
 yet. Step 2 next.
 
 Steps 1 to 4 can use the C++ OkayCodegen through `extern "C"` while the back end is still C++. Step 5 makes the

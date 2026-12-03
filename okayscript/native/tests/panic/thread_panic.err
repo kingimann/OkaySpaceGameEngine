@@ -1,0 +1,3 @@
+panic in thread 1: division by zero
+  at thread_panic.Divide (panic/thread_panic.okay:7:14)
+  at thread_panic.Worker (panic/thread_panic.okay:11:12)

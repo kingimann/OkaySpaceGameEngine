@@ -1,0 +1,18 @@
+module err_func_value
+
+// A function that throws cannot be used as a function value (a call through it could not pass the error): OS2095.
+enum E {
+    Fail,
+}
+
+i32 Get(i32 v) throws E {
+    return v
+}
+
+i32 Apply((i32) => i32 f) {
+    return f(1)
+}
+
+void main() {
+    print(Apply(Get))
+}

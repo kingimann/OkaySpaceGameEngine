@@ -1,0 +1,18 @@
+module err_try_no_throws
+
+// `try` passes the error up, but the function does not say `throws`: refused (OS2091).
+enum E {
+    Fail,
+}
+
+i32 Get() throws E {
+    return 1
+}
+
+i32 Twice() {
+    return try Get() * 2
+}
+
+void main() {
+    print(Twice())
+}

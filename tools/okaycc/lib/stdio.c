@@ -11,6 +11,18 @@
 #include <stdarg.h>
 #endif
 long syscall(long n, long a, long b, long c);
+/* The calls that differ between x86-64 and AArch64 (lib/sys.c): the result, or the negated errno. */
+long __okay_sys_open(const char *p, long flags, long mode);
+long __okay_sys_unlink(const char *p);
+long __okay_sys_rmdir(const char *p);
+long __okay_sys_rename(const char *from, const char *to);
+long __okay_sys_mkdir(const char *p, long mode);
+long __okay_sys_chmod(const char *p, long mode);
+long __okay_sys_readlink(const char *p, char *buf, long n);
+long __okay_sys_access(const char *p, long mode);
+long __okay_sys_pipe(int *fds);
+long __okay_sys_poll(void *fds, long n, long timeoutMs);
+long __okay_sys_stat(const char *p, int fd, int how, unsigned long *out);
 char *malloc(int n);
 void free(char *p);
 int __okay_vdprintf(int fd, char *fmt, va_list ap);
@@ -47,7 +59,7 @@ FILE *fopen(char *path, char *mode) {
     else if (mode[0] == 'w') flags = (plus ? 2 : 1) | 64 | 512;
     else if (mode[0] == 'a') flags = (plus ? 2 : 1) | 64 | 1024;
     else return 0;
-    fd = syscall(__NR_open, (long)path, flags, 420); /* mode 0644 */
+    fd = __okay_sys_open(path, flags, 420); /* mode 0644 */
     if (fd < 0) return 0;
     f = (FILE *)malloc((int)sizeof(FILE));
     if (f == 0) {
@@ -240,8 +252,8 @@ int fprintf(FILE *f, char *fmt, ...) {
     return n;
 }
 
-int remove(char *path) { return syscall(__NR_unlink, (long)path, 0, 0) < 0 ? -1 : 0; }
-int rename(char *from, char *to) { return syscall(__NR_rename, (long)from, (long)to, 0) < 0 ? -1 : 0; }
+int remove(char *path) { return __okay_sys_unlink(path) < 0 ? -1 : 0; }
+int rename(char *from, char *to) { return __okay_sys_rename(from, to) < 0 ? -1 : 0; }
 
 /* POSIX file descriptors (<fcntl.h>, <unistd.h>): open 2, close 3, read 0, lseek 8, fcntl 72,
  * fsync 74, ftruncate 77, unlink 87, getpid 39, nanosleep 35, access 21 (the x86-64 Linux system
@@ -262,12 +274,12 @@ int open(char *path, int flags, ...) {
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    return (int)sysResult(syscall(__NR_open, (long)path, (long)flags, (long)mode));
+    return (int)sysResult(__okay_sys_open(path, (long)flags, (long)mode));
 }
 int creat(char *path, int mode) { return open(path, 64 | 1 | 512, mode); }
 int close(int fd) { return (int)sysResult(syscall(__NR_close, (long)fd, 0, 0)); }
 /* POSIX pipe: the kernel writes the two descriptors as two ints (system call 22, pipe(2)). */
-int pipe(int *fds) { return (int)sysResult(syscall(__NR_pipe, (long)fds, 0, 0)); }
+int pipe(int *fds) { return (int)sysResult(__okay_sys_pipe(fds)); }
 long read(int fd, char *buf, long n) { return sysResult(syscall(__NR_read, (long)fd, (long)buf, n)); }
 long lseek(int fd, long off, int whence) { return sysResult(syscall(__NR_lseek, (long)fd, off, (long)whence)); }
 int fcntl(int fd, int cmd, ...) {
@@ -280,21 +292,21 @@ int fcntl(int fd, int cmd, ...) {
 }
 int fsync(int fd) { return (int)sysResult(syscall(__NR_fsync, (long)fd, 0, 0)); }
 int ftruncate(int fd, long len) { return (int)sysResult(syscall(__NR_ftruncate, (long)fd, len, 0)); }
-int unlink(char *path) { return (int)sysResult(syscall(__NR_unlink, (long)path, 0, 0)); }
-int rmdir(char *path) { return (int)sysResult(syscall(__NR_rmdir, (long)path, 0, 0)); }
-long readlink(char *path, char *buf, unsigned long n) { return sysResult(syscall(__NR_readlink, (long)path, (long)buf, (long)n)); }
-int access(char *path, int mode) { return (int)sysResult(syscall(__NR_access, (long)path, (long)mode, 0)); }
+int unlink(char *path) { return (int)sysResult(__okay_sys_unlink(path)); }
+int rmdir(char *path) { return (int)sysResult(__okay_sys_rmdir(path)); }
+long readlink(char *path, char *buf, unsigned long n) { return sysResult(__okay_sys_readlink(path, buf, (long)n)); }
+int access(char *path, int mode) { return (int)sysResult(__okay_sys_access(path, (long)mode)); }
 int getpid(void) { return (int)syscall(__NR_getpid, 0, 0, 0); }
 
 /* POSIX <sys/stat.h>, <poll.h>, <dirent.h> and <dlfcn.h>: stat 4, fstat 5, lstat 6, poll 7, mkdir 83,
  * chmod 90, fchmod 91, umask 95 and getdents64 217 (the x86-64 Linux system call table). The stat
  * buffer is the kernel's struct stat, as include/sys/stat.h lays it out. */
-int stat(char *path, char *buf) { return (int)sysResult(syscall(__NR_stat, (long)path, (long)buf, 0)); }
-int fstat(int fd, char *buf) { return (int)sysResult(syscall(__NR_fstat, (long)fd, (long)buf, 0)); }
-int lstat(char *path, char *buf) { return (int)sysResult(syscall(__NR_lstat, (long)path, (long)buf, 0)); }
-int poll(char *fds, unsigned long n, int timeout) { return (int)sysResult(syscall(__NR_poll, (long)fds, (long)n, (long)timeout)); }
-int mkdir(char *path, unsigned int mode) { return (int)sysResult(syscall(__NR_mkdir, (long)path, (long)mode, 0)); }
-int chmod(char *path, unsigned int mode) { return (int)sysResult(syscall(__NR_chmod, (long)path, (long)mode, 0)); }
+int stat(char *path, char *buf) { return (int)sysResult(__okay_sys_stat(path, 0, 0, (unsigned long *)buf)); }
+int fstat(int fd, char *buf) { return (int)sysResult(__okay_sys_stat(0, fd, 2, (unsigned long *)buf)); }
+int lstat(char *path, char *buf) { return (int)sysResult(__okay_sys_stat(path, 0, 1, (unsigned long *)buf)); }
+int poll(char *fds, unsigned long n, int timeout) { return (int)sysResult(__okay_sys_poll(fds, (long)n, (long)timeout)); }
+int mkdir(char *path, unsigned int mode) { return (int)sysResult(__okay_sys_mkdir(path, (long)mode)); }
+int chmod(char *path, unsigned int mode) { return (int)sysResult(__okay_sys_chmod(path, (long)mode)); }
 int fchmod(int fd, unsigned int mode) { return (int)sysResult(syscall(__NR_fchmod, (long)fd, (long)mode, 0)); }
 unsigned int umask(unsigned int mask) { return (unsigned int)syscall(__NR_umask, (long)mask, 0, 0); }
 /* A directory stream: its descriptor and a buffer of getdents64 records (each: inode 8 bytes,
@@ -308,7 +320,7 @@ struct __okay_dir {
 struct __okay_dir *opendir(char *path) {
     struct __okay_dir *d;
     long fd;
-    fd = sysResult(syscall(__NR_open, (long)path, 0200000 | 02000000, 0)); /* O_RDONLY | O_DIRECTORY | O_CLOEXEC */
+    fd = sysResult(__okay_sys_open(path, 0200000 | 02000000, 0)); /* O_RDONLY | O_DIRECTORY | O_CLOEXEC */
     if (fd < 0) return 0;
     d = (struct __okay_dir *)malloc((int)sizeof(struct __okay_dir));
     if (!d) {

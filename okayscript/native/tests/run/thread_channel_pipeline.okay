@@ -1,0 +1,32 @@
+module thread_channel_pipeline
+import std.thread
+import std.sync
+
+// A producer sends 1..10000 through a Channel of 16 items; the consumer adds them up: 50005000.
+void Produce(own sync.Shared<sync.Channel<i64>> ch, i64 n) {
+    for (i64 i = 1; i <= n; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+i64 Consume(own sync.Shared<sync.Channel<i64>> ch) {
+    i64 sum = 0
+    i64 got = 0
+    i64 count = 0
+    while (ch.Get().Receive(ref got)) {
+        sum += got
+        count++
+    }
+    return sum * 100000 + count
+}
+
+void main() {
+    var ch = sync.Shared<sync.Channel<i64>>(sync.Channel<i64>(16))
+    var c = spawn Consume(ch.Clone())
+    var p = spawn Produce(ch.Clone(), 10000)
+    p.Join()
+    i64 r = c.Join()
+    print(r / 100000)
+    print(r % 100000)
+}

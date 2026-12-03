@@ -1,0 +1,23 @@
+module err_interface
+
+// A method that throws cannot implement an interface method (a call through the interface value could not pass the
+// error): OS2095.
+enum E {
+    Fail,
+}
+
+interface Shape {
+    f64 Area(this)
+}
+
+struct Square : Shape {
+    f64 side
+    public f64 Area(this) throws E {
+        return side * side
+    }
+}
+
+void main() {
+    var s = Square { side = 2.0 }
+    print(s.Area() catch 0.0)
+}

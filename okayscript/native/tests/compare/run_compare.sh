@@ -1,31 +1,50 @@
 #!/usr/bin/env bash
-# Comparative test (docs/scripting/okayscript_systems_design.md section 22): each NAME.okay here and NAME.cpp do the
-# same work. The OkayScript one is built with `okayscript build --release` (overflow wraps, as in C++), the C++ one
-# with `g++ -std=c++17 -O2`; both run, and their standard output (the checksums) must be equal. Then each is timed:
-# the best of RUNS runs (default 3), wall clock, printed side by side. Timings depend on the machine and its load.
-#   run_compare.sh [okayscript]
+# Comparative tests and the benchmark set (docs/scripting/okayscript_systems_design.md sections 22 and 32): each
+# NAME.okay here and NAME.cpp do the same work. The OkayScript one is built with `okayscript build --release` (overflow
+# wraps, as in C++), the C++ one with `g++ -std=c++17 -O2`; both run, and their standard output (the checksums, float
+# results as their bits) must be equal byte for byte. Then each is timed: the best of RUNS runs (default 5), CPU
+# time of the program, and a table is printed with the ratio OkayScript / C++ and the geometric mean of the ratios. Timings depend
+# on the machine and its load.
+#   run_compare.sh [okayscript]          every benchmark
+#   ONLY="vec3_bench noise_bench" run_compare.sh   some of them
+#   KEEP=<dir> run_compare.sh            keep the programs (NAME.okay.bin, NAME.cpp.bin) in <dir>
+#   OKFLAGS="--release" (default)        the okayscript build flags
 set -u
 cd "$(dirname "$0")"
 OK="${1:-../../build/okayscript}"
 CXX="${CXX:-g++}"
-RUNS="${RUNS:-3}"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
+RUNS="${RUNS:-5}"
+OKFLAGS="${OKFLAGS:---release}"
+if [[ -n "${KEEP:-}" ]]; then
+  OUT="$KEEP"
+  mkdir -p "$OUT"
+else
+  OUT="$(mktemp -d)"
+  trap 'rm -rf "$OUT"' EXIT
+fi
 fail=0
-best() {  # best wall-clock seconds of RUNS runs of $1
+best() {  # best CPU seconds (user + system) of RUNS runs of $1: less disturbed by other load than the wall clock
   python3 -c '
-import subprocess, sys, time
+import os, subprocess, sys
 best = None
 for _ in range(int(sys.argv[2])):
-    t = time.perf_counter()
-    subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True)
-    d = time.perf_counter() - t
+    p = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
+    _, status, use = os.wait4(p.pid, 0)
+    if status != 0: sys.exit("the program failed")
+    d = use.ru_utime + use.ru_stime
     best = d if best is None or d < best else best
-print("%.3f" % best)' "$1" "$RUNS"
+print("%.4f" % best)' "$1" "$RUNS"
 }
-for okay in *.okay; do
-  name="${okay%.okay}"
-  if ! "$OK" build "$okay" -o "$OUT/$name.okay.bin" --release; then
+names=()
+if [[ -n "${ONLY:-}" ]]; then
+  names=($ONLY)
+else
+  for okay in *.okay; do names+=("${okay%.okay}"); done
+fi
+rows=()
+for name in "${names[@]}"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build "$name.okay" -o "$OUT/$name.okay.bin" $OKFLAGS; then
     echo "FAIL $name: okayscript build"; fail=$((fail + 1)); continue
   fi
   if ! "$CXX" -std=c++17 -O2 -o "$OUT/$name.cpp.bin" "$name.cpp"; then
@@ -37,6 +56,19 @@ for okay in *.okay; do
     echo "FAIL $name: the checksums differ"; diff "$OUT/$name.okay.out" "$OUT/$name.cpp.out"; fail=$((fail + 1)); continue
   fi
   echo "same $name: $(tr '\n' ' ' < "$OUT/$name.okay.out")"
-  echo "  OkayScript $(best "$OUT/$name.okay.bin") s, C++ -O2 $(best "$OUT/$name.cpp.bin") s (best of $RUNS)"
+  rows+=("$name $(best "$OUT/$name.okay.bin") $(best "$OUT/$name.cpp.bin")")
 done
+printf '%s\n' "${rows[@]}" | python3 -c '
+import math, sys
+rows = [l.split() for l in sys.stdin if l.strip()]
+if not rows: sys.exit(0)
+print("| benchmark | OkayScript s | C++ -O2 s | ratio |")
+print("|---|---|---|---|")
+logs = []
+for name, o, c in rows:
+    r = float(o) / max(float(c), 1e-9)
+    logs.append(math.log(r))
+    print("| %s | %s | %s | %.2f |" % (name, o, c, r))
+print("| geometric mean | | | %.2f |" % math.exp(sum(logs) / len(logs)))
+print("(best of %s runs each, CPU seconds)" % sys.argv[1])' "$RUNS"
 exit $(( fail > 0 ))

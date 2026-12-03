@@ -8,6 +8,7 @@
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -35,7 +36,8 @@ void refuse(Image& im, const std::string& why) {
 
 bool sysvOnlyBuiltin(const std::string& f) {
     return f == "__okay_setjmp" || f == "__okay_longjmp" || f == "syscall" || f == "__okay_sigreturn" ||
-           (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv";
+           (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv" ||
+           f == "__okay_tp_get" || f == "__okay_thread_start" || f == "__okay_spin_hint";
 }
 
 int homeOf(int v) {
@@ -90,6 +92,32 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         {"__okay_atomic_cas4", {0x89, 0xF0, 0xF0, 0x0F, 0xB1, 0x17}},
         {"__okay_atomic_cas1", {0x89, 0xF0, 0xF0, 0x0F, 0xB0, 0x17, 0x0F, 0xB6, 0xC0}},
         {"__okay_atomic_fence", {0x0F, 0xAE, 0xF0}},
+        // Threads (OkayScript's std.sync and std.thread, design note 30). An aligned load or store of 1 to 8 bytes is
+        // atomic on x86-64, and the memory model (Intel SDM vol. 3, 9.2) gives a load acquire and a store release
+        // order without a fence: load{1,2,4,8}(ptr rdi) zero-extends into rax; store{N}(ptr rdi, value rsi) is the
+        // release store (a sequentially consistent store is xchg{N} above).
+        {"__okay_atomic_load1", {0x0F, 0xB6, 0x07}},
+        {"__okay_atomic_load2", {0x0F, 0xB7, 0x07}},
+        {"__okay_atomic_load4", {0x8B, 0x07}},
+        {"__okay_atomic_load8", {0x48, 0x8B, 0x07}},
+        {"__okay_atomic_store1", {0x40, 0x88, 0x37}},
+        {"__okay_atomic_store2", {0x66, 0x89, 0x37}},
+        {"__okay_atomic_store4", {0x89, 0x37}},
+        {"__okay_atomic_store8", {0x48, 0x89, 0x37}},
+        // __okay_tp_get(): the thread pointer, the first word of the thread's block at fs:0 (64 is the FS segment
+        // prefix, ModRM 04 with SIB 25 an absolute disp32 of 0). The block's first word is its own address.
+        {"__okay_tp_get", {0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
+        // __okay_spin_hint(): PAUSE (F3 90), for a loop that waits on a value another thread changes.
+        {"__okay_spin_hint", {0xF3, 0x90}},
+        // __okay_thread_start(flags rdi, stack top rsi, tid word rdx, entry rcx, argument r8): Linux clone (56) with
+        // the new thread's stack holding entry and argument; the kernel takes the child's tid address in r10. The
+        // parent gets the child's id or -errno in rax. The child (rax 0, rsp the new stack) clears rbp (the end of the
+        // frame chain), pops the entry and the argument (into rcx: the fourth System V argument and the first
+        // Microsoft x64 one) and calls the entry, which ends the thread and does not come back (ud2 if it does).
+        // From the clone(2) and syscall(2) manual pages and the Intel SDM vol. 2 encodings.
+        {"__okay_thread_start", {0x48, 0x89, 0x4E, 0xF0, 0x4C, 0x89, 0x46, 0xF8, 0x48, 0x83, 0xEE, 0x10, 0x49, 0x89,
+                                 0xD2, 0xB8, 0x38, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x48, 0x85, 0xC0, 0x75, 0x08, 0x31,
+                                 0xED, 0x58, 0x59, 0xFF, 0xD0, 0x0F, 0x0B}},
         // Inline assembly (parser.cpp parseAsmStmt), from the Intel SDM vol. 2 encodings: CPUID is
         // 0F A2 (eax, ecx in; eax, ebx, ecx, edx out), XGETBV is 0F 01 D0 (ecx in; edx:eax out).
         // __okay_cpuid(leaf in edi, sub in esi, out in rdx): push rbx (53, CPUID writes it and the
@@ -122,6 +150,18 @@ std::string atomicText(const std::string& f) {
         {"__okay_atomic_cas4", "mov eax, esi; lock cmpxchg [rdi], edx"},
         {"__okay_atomic_cas1", "mov eax, esi; lock cmpxchg [rdi], dl; movzx eax, al"},
         {"__okay_atomic_fence", "mfence"},
+        {"__okay_atomic_load1", "movzx eax, byte [rdi]"},
+        {"__okay_atomic_load2", "movzx eax, word [rdi]"},
+        {"__okay_atomic_load4", "mov eax, [rdi]"},
+        {"__okay_atomic_load8", "mov rax, [rdi]"},
+        {"__okay_atomic_store1", "mov [rdi], sil"},
+        {"__okay_atomic_store2", "mov [rdi], si"},
+        {"__okay_atomic_store4", "mov [rdi], esi"},
+        {"__okay_atomic_store8", "mov [rdi], rsi"},
+        {"__okay_tp_get", "mov rax, fs:[0]"},
+        {"__okay_spin_hint", "pause"},
+        {"__okay_thread_start", "mov [rsi-16], rcx; mov [rsi-8], r8; sub rsi, 16; mov r10, rdx; mov eax, 56; syscall; "
+                                "test rax, rax; jnz 1f; xor ebp, ebp; pop rax; pop rcx; call rax; ud2; 1:"},
         {"__okay_cpuid", "push rbx; mov r10, rdx; mov eax, edi; mov ecx, esi; cpuid; mov [r10], eax; "
                          "mov [r10+4], ebx; mov [r10+8], ecx; mov [r10+12], edx; pop rbx"},
         {"__okay_xgetbv", "mov ecx, edi; xgetbv; mov [rsi], eax; mov [rsi+12], edx"},
@@ -459,6 +499,235 @@ void loadRegCall(Image& im, int r, const Operand& o, const std::vector<int>& spi
     else loadReg(im, r, o);
 }
 
+// The index register of a folded address (foldAddresses), in rdx when it has no register of its own; -1 for none.
+int memIndex(Image& im, const Inst& in) {
+    if (in.scale <= 0 || in.args.empty()) return -1;
+    int r = intReg(in.args[0]);
+    if (r < 0) {
+        loadReg(im, Rdx, in.args[0]);
+        r = Rdx;
+    }
+    return r;
+}
+
+// Address folding (x86-64 addressing modes, Intel SDM vol. 2, 2.1.5: base + index * scale + disp32). In straight-line
+// code (a run of blocks, each entered only from the one before), a Load or Store whose address register was set once,
+// earlier in the run, by "a = b + c" (c a constant: a
+// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) reads b and i
+// itself, when neither changes in between; then the add and shift, read by nothing else, go. Runs on selection's own
+// copy of the function, before registers are assigned (the folded registers are then read at the memory access).
+void foldAddresses(Function& f) {
+    int regs = f.params;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            regs = std::max(regs, in.dst + 1);
+            for (const Operand* o : {&in.a, &in.b})
+                if (o->kind == Operand::Kind::Reg) regs = std::max(regs, o->reg + 1);
+            for (const Operand& o : in.args)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+            for (const Operand& o : in.memArgs)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+            for (const Operand& o : in.fpArgs)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+        }
+    for (int r : f.fpParams) regs = std::max(regs, r + 1);
+    std::vector<int> defs(static_cast<std::size_t>(regs), 0);
+    std::vector<char> taken(static_cast<std::size_t>(regs), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) defs[static_cast<std::size_t>(in.dst)] += 1;
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) defs[static_cast<std::size_t>(in.b.reg)] += 2;
+            if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) taken[static_cast<std::size_t>(in.a.reg)] = 1;
+        }
+    for (int r = 0; r < f.params && r < regs; ++r) defs[static_cast<std::size_t>(r)] += 1;
+    for (int r : f.fpParams) defs[static_cast<std::size_t>(r)] += 1;
+    auto plain = [&](const Operand& o) {
+        return o.kind == Operand::Kind::Reg && o.reg >= 0 && !taken[static_cast<std::size_t>(o.reg)];
+    };
+    std::set<int> folded;  // the registers of the adds and shifts read by a folded address
+    // Runs of blocks where each one after the first is entered only from the one before it (by falling in or a
+    // branch): straight-line code, whatever the branches out to other blocks (a bounds check's panic) do.
+    std::map<std::string, int> preds;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        bool falls = true;
+        for (const Inst& in : b.code) {
+            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) {
+                preds[in.label] += 1;
+                if (in.op == Inst::Op::Br && in.label2 != in.label) preds[in.label2] += 1;
+            }
+            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                falls = false;
+                break;
+            }
+        }
+        if (falls && bi + 1 < f.blocks.size()) preds[f.blocks[bi + 1].name] += 1;
+    }
+    std::vector<std::vector<Inst*>> runs;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        Block& b = f.blocks[bi];
+        bool joins = bi > 0 && !runs.empty() && preds[b.name] == 1;
+        if (joins) {  // the one predecessor must be the block before
+            joins = false;
+            const Block& prev = f.blocks[bi - 1];
+            bool falls = true;
+            for (const Inst& in : prev.code) {
+                if ((in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) && (in.label == b.name || in.label2 == b.name))
+                    joins = true;
+                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                    falls = false;
+                    break;
+                }
+            }
+            joins = joins || falls;
+        }
+        if (!joins) runs.emplace_back();
+        for (Inst& in : b.code) runs.back().push_back(&in);
+    }
+    for (std::vector<Inst*>& code : runs) {
+        auto defAt = [&](int r, std::size_t before) -> int {  // the instruction before `before` that sets r, or -1
+            for (std::size_t k = before; k-- > 0;)
+                if (code[k]->dst == r) return static_cast<int>(k);
+            return -1;
+        };
+        auto unchanged = [&](int r, std::size_t from, std::size_t to) {  // r not set in (from, to)
+            for (std::size_t k = from + 1; k < to; ++k) {
+                const Inst& in = *code[k];
+                if (in.dst == r || (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg && in.b.reg == r)) return false;
+            }
+            return true;
+        };
+        for (std::size_t p = 0; p < code.size(); ++p) {
+            Inst& m = *code[p];
+            if ((m.op != Inst::Op::Load && m.op != Inst::Op::Store) || m.scale != 0 || m.disp != 0 || !plain(m.a)) continue;
+            const int t = m.a.reg;
+            if (defs[static_cast<std::size_t>(t)] != 1) continue;
+            int k = defAt(t, p);
+            if (k < 0) continue;
+            const Inst& add = *code[static_cast<std::size_t>(k)];
+            if (add.op != Inst::Op::Add || add.fp || !plain(add.a)) continue;
+            Operand base = add.a, index = Operand::none();
+            int scale = 0;
+            std::int64_t disp = 0;
+            if (add.b.kind == Operand::Kind::Imm) {
+                disp = add.b.imm;
+            } else if (plain(add.b)) {
+                index = add.b;
+                scale = 1;
+                // a shifted index: "i << k" set once, earlier in the run
+                int s = defAt(add.b.reg, static_cast<std::size_t>(k));
+                if (s >= 0 && defs[static_cast<std::size_t>(add.b.reg)] == 1) {
+                    const Inst& sh = *code[static_cast<std::size_t>(s)];
+                    if (sh.op == Inst::Op::Shl && !sh.fp && plain(sh.a) && sh.b.kind == Operand::Kind::Imm && sh.b.imm >= 0 &&
+                        sh.b.imm <= 3 && unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
+                        index = sh.a;
+                        scale = 1 << sh.b.imm;
+                    }
+                }
+            } else {
+                continue;
+            }
+            if (disp < INT32_MIN / 2 || disp > INT32_MAX / 2) continue;
+            if (!unchanged(base.reg, static_cast<std::size_t>(k), p)) continue;
+            if (scale > 0 && index.reg == add.b.reg && !unchanged(index.reg, static_cast<std::size_t>(k), p)) continue;
+            folded.insert(t);
+            if (scale > 0 && add.b.kind == Operand::Kind::Reg) folded.insert(add.b.reg);
+            m.a = base;
+            m.disp = static_cast<int>(disp);
+            m.scale = scale;
+            if (scale > 0) m.args = {index};
+        }
+    }
+    // the folded adds and shifts now read by nothing: gone
+    for (bool again = true; again;) {
+        again = false;
+        std::vector<int> uses(static_cast<std::size_t>(regs), 0);
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) {
+                auto use = [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg >= 0) uses[static_cast<std::size_t>(o.reg)] += 1;
+                };
+                use(in.a);
+                if (in.op != Inst::Op::Call) use(in.b);
+                for (const Operand& o : in.args) use(o);
+                for (const Operand& o : in.memArgs) use(o);
+                for (const Operand& o : in.fpArgs) use(o);
+            }
+        for (Block& b : f.blocks) {
+            std::vector<Inst> kept;
+            for (Inst& in : b.code) {
+                bool dead = (in.op == Inst::Op::Add || in.op == Inst::Op::Shl) && !in.fp && in.dst >= 0 &&
+                            folded.count(in.dst) &&
+                            defs[static_cast<std::size_t>(in.dst)] == 1 && !taken[static_cast<std::size_t>(in.dst)] &&
+                            uses[static_cast<std::size_t>(in.dst)] == 0;
+                if (dead) again = true;
+                else kept.push_back(std::move(in));
+            }
+            b.code = std::move(kept);
+        }
+    }
+}
+
+// Unsigned division by a constant d as a multiply by a "magic" number (Granlund and Montgomery, "Division by Invariant
+// Integers using Multiplication", PLDI 1994, sections 4 and 5; Warren, "Hacker's Delight", 10-8 and 10-9), worked out
+// here by long division. With m = ceil(2^(64+s) / d), q = floor(n * m / 2^(64+s)) for every 64-bit n when
+// m * d - 2^(64+s) <= 2^s (their theorem 4.2): q is the high half of n * m shifted right by s. When no such m fits in
+// 64 bits, the 65-bit one is used through its low 64 bits m' (with l = ceil(log2 d)): t = high(n * m'),
+// q = (t + (n - t) / 2) >> (l - 1) (their figure 4.1). d is kept below 2^31 so n - q * d needs one imul; powers of two
+// are shifts already (opt/scalar.cpp).
+struct DivMagic {
+    std::uint64_t m = 0;
+    int s = 0;
+    bool add = false;  // the 65-bit form
+};
+// floor(2^k / d) mod 2^64 and whether it is 2^64 or more, by binary long division.
+std::uint64_t powDiv(int k, std::uint64_t d, bool& big) {
+    std::uint64_t q = 0, r = 1;
+    big = false;
+    for (int i = 0; i < k; ++i) {
+        if (q >> 63) big = true;
+        q <<= 1;
+        r <<= 1;
+        if (r >= d) {
+            r -= d;
+            q |= 1;
+        }
+    }
+    return q;
+}
+std::uint64_t powRem(int k, std::uint64_t d) {
+    std::uint64_t r = 1;
+    for (int i = 0; i < k; ++i) {
+        r <<= 1;
+        if (r >= d) r -= d;
+    }
+    return r;
+}
+bool unsignedMagic(std::uint64_t d, DivMagic& out) {
+    if (d < 3 || d >= (1ull << 31) || (d & (d - 1)) == 0) return false;
+    int l = 0;
+    while ((1ull << l) < d) ++l;  // ceil(log2 d); d is not a power of two
+    for (int s = 0; s <= l; ++s) {
+        bool big = false;
+        std::uint64_t q = powDiv(64 + s, d, big);
+        std::uint64_t r = powRem(64 + s, d);  // never 0: d is odd or not a power of two times one
+        if (big || q == ~0ull || r == 0) continue;
+        // m = q + 1, and m * d - 2^(64+s) = d - r
+        if (d - r <= (1ull << s)) {
+            out.m = q + 1;
+            out.s = s;
+            out.add = false;
+            return true;
+        }
+    }
+    bool big = false;
+    std::uint64_t q = powDiv(64 + l, d, big);  // between 2^64 and 2^65: q mod 2^64 is m' - 1
+    out.m = q + 1;
+    out.s = l - 1;
+    out.add = true;
+    return true;
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
     if (in.fp && in.op == Inst::Op::Cvt) {
@@ -611,10 +880,15 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Or:
     case Inst::Op::Xor:
     case Inst::Op::Mul: {
-        int acc = intAcc(in);
-        loadReg(im, acc, in.a);
-        aluWith(im, in.op, acc, in.b);
-        storeReg(im, in.dst, acc);
+        // a commutative operation whose result shares b's register (ir/ir.cpp's register hint): b op a in place
+        Inst x = in;
+        if (x.op != Inst::Op::Sub && intRegOf(x.dst) >= 0 && intReg(x.b) == intRegOf(x.dst) &&
+            !(x.a.kind == Operand::Kind::Reg && x.a.reg == x.b.reg))
+            std::swap(x.a, x.b);
+        int acc = intAcc(x);
+        loadReg(im, acc, x.a);
+        aluWith(im, x.op, acc, x.b);
+        storeReg(im, x.dst, acc);
         break;
     }
     case Inst::Op::Shl:
@@ -632,7 +906,32 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         break;
     }
     case Inst::Op::Div:
-    case Inst::Op::Mod:
+    case Inst::Op::Mod: {
+        DivMagic mg;
+        if (in.uns && in.b.kind == Operand::Kind::Imm && unsignedMagic(static_cast<std::uint64_t>(in.b.imm), mg)) {
+            // n / d by a multiply (rcx = n, rdx = the high half of n * m), then n % d = n - q * d
+            loadRcx(im, in.a);
+            movImm(im, Rax, static_cast<std::int64_t>(mg.m));
+            unaryF7(im, Rcx, 4);  // MUL /4: rdx:rax = rax * rcx
+            if (!mg.add) {
+                if (mg.s > 0) shiftImm(im, Rdx, 5, mg.s);
+            } else {
+                movReg(im, Rax, Rcx);
+                aluReg(im, 0x29, Rax, Rdx);  // sub rax, rdx
+                shiftImm(im, Rax, 5, 1);
+                aluReg(im, 0x01, Rax, Rdx);  // add rax, rdx
+                if (mg.s > 0) shiftImm(im, Rax, 5, mg.s);
+                movReg(im, Rdx, Rax);
+            }
+            if (in.op == Inst::Op::Div) {
+                storeReg(im, in.dst, Rdx);
+            } else {
+                imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
+                aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
+                storeReg(im, in.dst, Rcx);
+            }
+            break;
+        }
         loadRax(im, in.a);
         note(im, [&] { return std::string(in.uns ? "xor edx, edx" : "cqo"); });
         if (in.uns) {
@@ -646,6 +945,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         unaryF7(im, Rcx, in.uns ? 6 : 7);  // DIV /6, IDIV /7
         storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
+    }
     case Inst::Op::Neg:
     case Inst::Op::Not: {
         int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
@@ -735,6 +1035,10 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             loadRegCall(im, intArgReg(i), in.args[static_cast<std::size_t>(i)], spilled);
         // Windows x64: the 32 bytes of shadow space sit between the return address and the stack arguments.
         if (w) aluImm(im, Rsp, kWin64ShadowBytes, 5);
+        // From here to the add after the call the stack pointer is this much lower (Image::frames, the unwind tables).
+        const std::size_t adjustFrom = im.bytes.size();
+        const int adjustBytes = w ? kWin64ShadowBytes + 8 * (nstack + (nstack % 2))
+                                  : (in.memArgs.empty() ? 8 * (nstack + (nstack % 2)) : 8 * nstack);
         if (in.func.empty()) {
             // a call through a pointer: the float and double arguments in xmm0-7 as well (System V
             // AMD64 ABI 3.2.3), al their count for a variadic one
@@ -850,6 +1154,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             int bytes = in.memArgs.empty() ? 8 * (nstack + (nstack % 2)) : 8 * nstack;
             aluImm(im, Rsp, bytes, 0);
         }
+        if (adjustBytes > 0 && !im.frames.empty()) im.frames.back().adjusts.push_back({adjustFrom, im.bytes.size(), adjustBytes});
         if (in.fp && in.dst >= 0) storeXmm(im, 0, in.dst, in.extra);
         else if (in.dst >= 0) storeReg(im, in.dst, Rax);
         if (in.b.kind == Operand::Kind::Reg && in.fpB) {
@@ -910,14 +1215,15 @@ void emitMem(Image& im, const Inst& in, int localOff) {
             loadReg(im, Rax, in.a);
             base = Rax;
         }
+        const int index = memIndex(im, in);
         if (fpHome(in.dst) >= 0 && (in.extra == 4 || in.extra == 8)) {
             // a float value straight into its xmm home (for 4 bytes the upper half is unspecified, as it is for every
             // 4-byte float value: float operations leave it so)
-            xmmBase(im, fpHome(in.dst), base, 0, in.extra, false);
+            xmmBase(im, fpHome(in.dst), base, in.disp, in.extra, false, index, in.scale);
             break;
         }
         int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
-        loadMem(im, d, base, 0, in.extra, in.uns);
+        loadMem(im, d, base, in.disp, in.extra, in.uns, index, in.scale);
         storeReg(im, in.dst, d);
         break;
     }
@@ -927,18 +1233,20 @@ void emitMem(Image& im, const Inst& in, int localOff) {
             loadReg(im, Rax, in.a);
             base = Rax;
         }
+        const int index = memIndex(im, in);
         const int width = in.extra == 0 ? 8 : in.extra;
         if (fpHome(in.b) >= 0 && (width == 4 || width == 8)) {
-            xmmBase(im, fpHome(in.b), base, 0, width, true);
+            xmmBase(im, fpHome(in.b), base, in.disp, width, true, index, in.scale);
         } else if (in.b.kind == Operand::Kind::Imm && (width < 8 || isImm32(in.b))) {
-            storeMemImm(im, base, 0, static_cast<std::int32_t>(in.b.imm), width);  // the low bytes of the constant
+            // the low bytes of the constant
+            storeMemImm(im, base, in.disp, static_cast<std::int32_t>(in.b.imm), width, index, in.scale);
         } else {
             int r = intReg(in.b);
             if (r < 0) {
                 loadReg(im, Rcx, in.b);
                 r = Rcx;
             }
-            storeMem(im, base, 0, r, width);
+            storeMem(im, base, in.disp, r, width, index, in.scale);
         }
         break;
     }
@@ -957,7 +1265,9 @@ void emitMem(Image& im, const Inst& in, int localOff) {
 
 }  // namespace
 
-void selectFunction(Image& im, const Function& f, Target target) {
+void selectFunction(Image& im, const Function& original, Target target) {
+    Function f = original;
+    foldAddresses(f);
     curTarget = target;
     const bool win = onWin();
     RegHomes homes = assignRegs(f, floatPool(target));
@@ -1021,10 +1331,22 @@ void selectFunction(Image& im, const Function& f, Target target) {
     } else if (used) {
         aluImm(im, Rsp, used, 5);
     }
-    for (std::size_t i = 0; i < homes.saved.size(); ++i)
+    // The unwind record of this prologue (Image::frames): push rbp, the allocation, then each register stored, at its
+    // place above the stack pointer the prologue ends with (rbp - used).
+    Image::Frame frame;
+    frame.start = start;
+    frame.prolog.push_back({Image::FrameStep::Push, start + 1, Rbp, 0});
+    if (used) frame.prolog.push_back({Image::FrameStep::Alloc, im.bytes.size(), 0, used});
+    for (std::size_t i = 0; i < homes.saved.size(); ++i) {
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], true);
-    for (std::size_t i = 0; i < homes.fsaved.size(); ++i)
+        frame.prolog.push_back({Image::FrameStep::SaveGp, im.bytes.size(), kPhys[homes.saved[i]], used + saveDisp[i]});
+    }
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i) {
         movupsFrame(im, kFpWin[homes.fsaved[i]], fpSaveDisp[i], true);
+        frame.prolog.push_back({Image::FrameStep::SaveXmm, im.bytes.size(), kFpWin[homes.fsaved[i]], used + fpSaveDisp[i]});
+    }
+    frame.prologEnd = im.bytes.size();
+    im.frames.push_back(frame);
     const int regLimit = intArgRegCount();
     int nreg = f.params < regLimit ? f.params : regLimit;
     if (f.varIntNamed >= 0) {
@@ -1100,6 +1422,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
     popReg(im, Rbp);
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
+    im.frames.back().end = im.bytes.size();
     curHomes = nullptr;
     Image::Pub p;
     p.name = f.name;

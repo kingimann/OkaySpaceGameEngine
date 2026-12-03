@@ -30,7 +30,7 @@ std::string rbpAt(int disp);  // "[rbp-8]"
 std::string r32(int reg);     // "eax" .. "r15d"
 std::string r16(int reg);     // "ax" .. "r15w"
 std::string r8(int reg);      // "al" .. "r15b" (sil, dil with a REX prefix)
-std::string memAt(int base, int disp);  // "[rbx+8]"
+std::string memAt(int base, int disp, int index = -1, int scale = 1);  // "[rbx+8]", "[rbx+rsi*8+8]"
 std::string ccName(int cc);   // the condition of a SETcc or Jcc opcode byte: 0x94 "e", 0x9C "l"
 
 void rexW(Image& im, int reg, int rm);
@@ -69,11 +69,15 @@ void movqXmmRax(Image& im, int xmm, bool toXmm);
 void fpBin(Image& im, int width, int opcode);
 void movDisp(Image& im, int disp, int reg, bool store);
 
-// Memory through any base register: the ModRM (and SIB, displacement) of [base + disp], then the forms that use it.
-void memOperand(Image& im, int reg, int base, int disp);
-void loadMem(Image& im, int dst, int base, int disp, int width, bool uns);  // widened like loadMemRax
-void storeMem(Image& im, int base, int disp, int src, int width);
-void storeMemImm(Image& im, int base, int disp, std::int32_t imm, int width);  // C6 / C7 /0 (8 bytes: sign-extended)
+// Memory through any base register: the ModRM (and SIB, displacement) of [base + disp], or of [base + index * scale +
+// disp] with an index register (scale 1, 2, 4 or 8; the index's REX.X bit is in the prefix the forms below write), then
+// the forms that use it.
+void memOperand(Image& im, int reg, int base, int disp, int index = -1, int scale = 1);
+void loadMem(Image& im, int dst, int base, int disp, int width, bool uns, int index = -1,
+             int scale = 1);  // widened like loadMemRax
+void storeMem(Image& im, int base, int disp, int src, int width, int index = -1, int scale = 1);
+// C6 / C7 /0 (8 bytes: sign-extended)
+void storeMemImm(Image& im, int base, int disp, std::int32_t imm, int width, int index = -1, int scale = 1);
 // reg = reg <op> [rbp+disp]: opcode 03 add, 2B sub, 23 and, 0B or, 33 xor, 3B cmp, AF imul (0F AF).
 void aluFrame(Image& im, int opcode, int reg, int disp);
 void shiftImm(Image& im, int dst, int ext, int count);  // C1 /ext ib: SHL /4, SHR /5, SAR /7
@@ -96,7 +100,7 @@ void movqXmmGp(Image& im, int xmm, int gp, bool toXmm);
 // movups [rbp+disp], xmm (0F 11) when store, else movups xmm, [rbp+disp] (0F 10): all 16 bytes, any alignment.
 void movupsFrame(Image& im, int xmm, int disp, bool store);
 // movss / movsd (F3 / F2 0F 10, 11) between xmm and [base + disp] for a base register (not rbp-relative slots).
-void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store);
+void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store, int index = -1, int scale = 1);
 
 }  // namespace x64
 }  // namespace okaycodegen

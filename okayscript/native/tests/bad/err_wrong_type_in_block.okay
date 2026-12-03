@@ -1,0 +1,21 @@
+module err_wrong_type_in_block
+
+// A `try` in a `try` block whose catch takes another error type: refused (OS2092).
+enum Low {
+    Gone,
+}
+enum High {
+    Failed,
+}
+
+i32 Read() throws Low {
+    throw Low.Gone
+}
+
+void main() {
+    try {
+        print(try Read())
+    } catch (High e) {
+        print("high")
+    }
+}

@@ -28,9 +28,8 @@ using StmtP = std::unique_ptr<Stmt>;
 const char* LaterStage(const std::string& word) {
     if (word == "do") return "stage 3";
     if (word == "extend") return "stage 4, its interface part";
-    if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
-    if (word == "spawn" || word == "async" || word == "await") return "a later stage";
+    if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
 
@@ -119,7 +118,10 @@ private:
         if (pos_ + 1 < t_.size()) ++pos_;
         return tk;
     }
-    bool AtLineStart() const { return pos_ > 0 && t_[pos_].line > t_[pos_ - 1].line; }
+    bool AtLineStart(int o = 0) const {
+        std::size_t i = pos_ + static_cast<std::size_t>(o);
+        return i > 0 && i < t_.size() && t_[i].line > t_[i - 1].line;
+    }
     bool IsWord(const char* w, int o = 0) const { return Peek(o).type == Tok::Ident && Peek(o).text == w; }
     bool Is(Tok k) const { return Peek().type == k; }
 
@@ -324,7 +326,15 @@ private:
             }
         }
         Expect(Tok::RParen);
-        if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
+        if (IsWord("throws") && !AtLineStart()) {  // `throws E` (design note 35)
+            const Token& w = Next();
+            if (bodyless || f.cExtern)
+                Fail("OS2095", w.line, w.column,
+                     bodyless ? "an interface method cannot throw: a call through an interface value cannot pass an error"
+                              : "an `extern \"C\"` function cannot throw: C returns no error of ours");
+            if (!Is(Tok::Ident)) Expected("the error type after `throws` (an enum: `throws IoError`)");
+            f.errorType = Type(false);
+        }
         if (bodyless) {  // an interface method: what implements it has the body
             if (Is(Tok::LBrace)) Fail("OS2063", Peek().line, Peek().column, "an interface method has no body: the structs that implement it have one");
             EndOfStatement();
@@ -445,9 +455,17 @@ private:
             Next();
             isUnsafe = true;
         }
+        // `threadlocal T name`: a module variable with one copy per thread (design note 30)
+        bool isThreadLocal = false;
+        int tlLine = Peek().line, tlCol = Peek().column;
+        if (IsWord("threadlocal") && Peek(1).type == Tok::Ident) {
+            Next();
+            isThreadLocal = true;
+        }
         CheckLaterStage(Peek());
         if (IsWord("const")) {
             if (isUnsafe) Fail("OS1002", Peek().line, Peek().column, "`unsafe` goes with a function, not a constant");
+            if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a constant");
             Next();
             GlobalDecl g;
             g.isConst = true;
@@ -496,6 +514,7 @@ private:
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
             GlobalDecl g;
             g.isPublic = isPublic;
+            g.isThreadLocal = isThreadLocal;
             g.type = std::move(f.result);
             g.line = f.line;
             g.col = f.col;
@@ -511,6 +530,7 @@ private:
             return;
         }
         if (isVar) Expected("a type before the function name");
+        if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
         FuncRest(f);
         if (f.cExtern) {
             m.funcs.push_back(std::move(f));
@@ -662,6 +682,10 @@ private:
     bool StartsDeclaration() const {
         if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
+        if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
+            return false;
+        if (Peek().text == "try" && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
+            return false;  // `try F(x)` as a statement (design note 35)  // `spawn Worker(x)` as a statement (design note 30), not a variable of a type named spawn
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
         if (Peek(1).type == Tok::Lt && Peek(1).line == Peek().line) {
@@ -810,6 +834,14 @@ private:
             EndOfStatement();
             return s;
         }
+        if (IsWord("throw") && !AtLineStart(1) && Peek(1).type != Tok::Assign && Peek(1).type != Tok::LParen) {
+            StmtP s = NewStmt(StmtKind::Throw, at);  // throw E.Case (design note 35)
+            Next();
+            s->expr = Expression();
+            EndOfStatement();
+            return s;
+        }
+        if (IsWord("try") && Peek(1).type == Tok::LBrace) return TryStatement(at);
         if (Is(Tok::Return)) {
             StmtP s = NewStmt(StmtKind::Return, at);
             Next();
@@ -819,6 +851,25 @@ private:
         }
         if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
         return SimpleStatement(at, true);
+    }
+
+    // try { ... } catch (E name) { ... } (design note 35): an error of a `try` call or a `throw` in the first block
+    // runs the second, with the error in `name`.
+    StmtP TryStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::TryCatch, at);
+        Next();  // try
+        s->thenS = Block();
+        if (!IsWord("catch")) Expected("`catch (ErrorType name) { ... }` after the `try` block");
+        Next();
+        Expect(Tok::LParen);
+        s->declType = Type(false);
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a name for the error");
+        Expect(Tok::RParen);
+        if (!Is(Tok::LBrace)) Expected("'{'");
+        s->elseS = Block();
+        return s;
     }
 
     // for (init; condition; step) body: each of the three may be left out; `init` may declare a variable (it lives
@@ -1162,6 +1213,25 @@ private:
         Deeper deeper(*this);
         deeper.Add();
         const Token& at = Peek();
+        // `spawn F(args)`: F runs on a new thread (design note 30). `spawn` is a word only before a name.
+        if (IsWord("spawn") && Peek(1).type == Tok::Ident) {
+            Token sp = Next();
+            ExprP e = Unary();
+            if (e->kind != ExprKind::Call) Fail("OS2080", sp.line, sp.column, "`spawn` takes a call of a function: spawn Worker(x)");
+            e->spawn = true;
+            return e;
+        }
+        // `try F(args)` (design note 35): the error of the call goes to the enclosing `try` block or up to the caller.
+        if (IsWord("try") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen) && Peek(1).line == at.line) {
+            Token tw = Next();
+            ExprP e = Unary();
+            if (e->kind != ExprKind::Call || e->spawn || e->parens)
+                Fail("OS2089", tw.line, tw.column, "`try` goes before a call of a function that can fail: try F(x)");
+            if (e->tryKind == 2)
+                Fail("OS2089", tw.line, tw.column, "a call has `try` or `catch`, not both");
+            e->tryKind = 1;
+            return e;
+        }
         if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
             Token op = Next();
             ExprP e = NewExpr(ExprKind::Unary, op.line, op.column);
@@ -1242,6 +1312,16 @@ private:
                 ix->kids.push_back(std::move(e));
                 ix->kids.push_back(std::move(lo));
                 e = std::move(ix);
+            } else if (IsWord("catch") && !AtLineStart()) {
+                // `F(args) catch value` (design note 35): the value when the call fails
+                const Token& cw = Next();
+                if (e->kind != ExprKind::Call || e->parens)
+                    Fail("OS2089", cw.line, cw.column, "`catch` goes after a call of a function that can fail: F(x) catch 0");
+                ++depth_;
+                e->orElse = Unary();
+                --depth_;
+                e->tryKind = 2;
+                return e;
             } else if (Is(Tok::Dot) && Peek(1).type != Tok::Dot) {
                 Next();
                 if (!Is(Tok::Ident)) Expected("a field name after '.'");

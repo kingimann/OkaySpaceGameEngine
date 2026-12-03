@@ -1,0 +1,1 @@
+bad/err_too_big.okay:9:18: error OS2093: the error type Detailed takes 24 bytes: an error is 1, 2, 4 or 8 bytes (an error travels in a register)

@@ -1,0 +1,1 @@
+bad/thread_atomic_struct.okay:10:5: error OS2086: Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)

@@ -1,0 +1,23 @@
+module throw_through
+
+// A C++ exception thrown through OkayScript frames (design note section 33): okay_descend goes down `depth` OkayScript
+// frames (each keeps values in callee-saved registers across its call) and then calls host_step with stack arguments,
+// so the return address the exception meets sits where a call's stack arguments are pushed. The C++ side throws there
+// when `limit` is negative and catches it in main; Windows' unwinder must walk back through every OkayScript frame with
+// the .pdata/.xdata the object carries. Windows only (throw_through.only): Linux objects have no .eh_frame yet.
+
+extern "C" {
+    i64 host_step(i64 a, i64 b, i64 c, i64 d, i64 e, f64 f, i64 limit)
+}
+
+i64 Descend(i64 depth, i64 acc, f64 scale, i64 limit) {
+    if (depth == 0) {
+        unsafe { return host_step(acc, 1, 2, 3, 4, scale, limit) }
+    }
+    i64 kept = acc * 3 + depth
+    f64 s = scale + 0.5
+    i64 below = Descend(depth - 1, acc + depth, s, limit)
+    return below + kept - acc * 3
+}
+
+export "C" i64 okay_descend(i64 depth, i64 start, f64 scale, i64 limit) { return Descend(depth, start, scale, limit) }

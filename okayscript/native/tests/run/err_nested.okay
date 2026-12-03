@@ -1,0 +1,80 @@
+module err_nested
+
+// `try` blocks inside `try` blocks, a `throw` inside a catch (to the block or the caller around it), and an error
+// changed into another type where the code says so (design note 35: conversion is explicit).
+
+enum Low {
+    Disk(i32 code),
+    Gone,
+}
+
+enum High {
+    Storage(i32 code),
+    NoSuchThing,
+    Twice,
+}
+
+i32 Read(i32 n) throws Low {
+    if (n == 0) {
+        throw Low.Gone
+    }
+    if (n < 0) {
+        throw Low.Disk(n)
+    }
+    return n * 2
+}
+
+// Low becomes High here, case by case
+i32 Load(i32 n) throws High {
+    try {
+        return try Read(n)
+    } catch (Low e) {
+        match (e) {
+            Disk(c) => throw High.Storage(c)
+            Gone => throw High.NoSuchThing
+        }
+    }
+}
+
+i32 LoadTwice(i32 a, i32 b) throws High {
+    i32 total = 0
+    try {
+        total = total + try Load(a)
+        try {
+            total = total + try Load(b)
+        } catch (High inner) {
+            match (inner) {
+                NoSuchThing => total = total + 1000  // handled here: the outer block goes on
+                _ => throw High.Twice                // to the outer block
+            }
+        }
+        total = total + 1
+    } catch (High outer) {
+        match (outer) {
+            Twice => throw High.Twice  // up to the caller
+            _ => return -1
+        }
+    }
+    return total
+}
+
+void Show(i32 a, i32 b) {
+    try {
+        print(try LoadTwice(a, b))
+    } catch (High e) {
+        match (e) {
+            Storage(c) => print(c)
+            NoSuchThing => print("no such thing")
+            Twice => print("twice")
+        }
+    }
+}
+
+void main() {
+    Show(1, 2)    // 2 + 4 + 1 = 7
+    Show(1, 0)    // 2 + 1000 + 1 = 1003
+    Show(0, 5)    // outer catch: NoSuchThing => -1
+    Show(1, -4)   // Storage inside => Twice => outer => Twice up => twice
+    Show(-9, 1)   // Storage from the first Load: outer catch => -1
+    print(Load(-7) catch 0)
+}

@@ -1,0 +1,21 @@
+module err_set_in_try
+
+// A variable set inside the `try` block after the failing call is not set in the catch: used before it is set
+// (OS2007).
+enum E {
+    Fail,
+}
+
+i32 Get() throws E {
+    throw E.Fail
+}
+
+void main() {
+    i32 v
+    try {
+        try Get()
+        v = 5
+    } catch (E e) {
+        print(v)
+    }
+}

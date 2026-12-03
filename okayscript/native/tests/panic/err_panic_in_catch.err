@@ -1,0 +1,4 @@
+panic: index out of bounds (index 5, length 2)
+  at err_panic_in_catch.Handle (panic/err_panic_in_catch.okay:22:16)
+  at err_panic_in_catch.Run (panic/err_panic_in_catch.okay:28:5)
+  at main (panic/err_panic_in_catch.okay:32:5)

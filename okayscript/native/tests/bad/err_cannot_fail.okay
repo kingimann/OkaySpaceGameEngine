@@ -1,0 +1,18 @@
+module err_cannot_fail
+
+// `try` on a call that cannot fail: refused (OS2094), so every `try` marks a place where an error can come from.
+enum E {
+    Fail,
+}
+
+i32 Get() {
+    return 1
+}
+
+i32 Twice() throws E {
+    return try Get() * 2
+}
+
+void main() {
+    print(Twice() catch 0)
+}

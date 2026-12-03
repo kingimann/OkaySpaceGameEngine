@@ -1,0 +1,18 @@
+module err_try_and_catch
+
+// A call takes `try` or `catch`, not both (OS2089).
+enum E {
+    Fail,
+}
+
+i32 Get() throws E {
+    return 1
+}
+
+i32 Twice() throws E {
+    return try Get() catch 5
+}
+
+void main() {
+    print(Twice() catch 0)
+}

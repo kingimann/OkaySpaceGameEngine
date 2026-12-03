@@ -270,16 +270,58 @@ void emitLongjmp(Image& im) {
 // returns the old value. Scratch: x2 to x4.
 bool emitAtomic(Image& im, const std::string& name) {
     static const std::string kPrefix = "__okay_atomic_";
+    // Threads (OkayScript's std.sync and std.thread, design note 30), from the Arm ARM: MRS and MSR of TPIDR_EL0 (op0 3,
+    // op1 3, CRn 13, CRm 0, op2 2; the thread pointer the program may set itself), YIELD (a hint), and clone (220).
+    if (name == "__okay_tp_get") {
+        emit32(im, 0xD53BD040u);  // mrs x0, tpidr_el0
+        return true;
+    }
+    if (name == "__okay_tp_set") {
+        emit32(im, 0xD51BD040u);  // msr tpidr_el0, x0
+        return true;
+    }
+    if (name == "__okay_spin_hint") {
+        emit32(im, 0xD503203Fu);  // yield
+        return true;
+    }
+    if (name == "__okay_thread_start") {
+        // (flags x0, stack top x1, tid word x2, entry x3, argument x4): entry and argument go on the new stack, then
+        // clone(flags, stack, ...) with the tid word's address in x2, x3 and x4 (the kernel reads the child's tid
+        // address from one of them; with neither CLONE_PARENT_SETTID nor CLONE_SETTLS the others are not read). The
+        // parent gets the child's id or -errno in x0. The child (x0 0, sp the new stack) takes entry and argument back
+        // (the argument into x3: the fourth argument, as on x86-64), ends the frame chain (x29 = x30 = 0) and calls
+        // the entry, which ends the thread (brk if it comes back).
+        stp(im, X3, X4, X1, -16, 1);
+        movReg(im, X3, X2);
+        movReg(im, X4, X2);
+        movz(im, X8, 220);
+        svc(im, 0);
+        cbnzRel(im, X0, 6);
+        ldp(im, X9, X3, Sp, 16, 2);
+        movReg(im, X29, Zr);
+        movReg(im, X30, Zr);
+        blr(im, X9);
+        brk(im, 0);
+        return true;
+    }
     if (name.compare(0, kPrefix.size(), kPrefix) != 0) return false;
     std::string op = name.substr(kPrefix.size());
     if (op == "fence") {
         dmbIsh(im);
         return true;
     }
-    if (op.size() != 5 && op.size() != 4) return false;
+    if (op.size() < 4 || op.size() > 6) return false;
     int size = op.back() - '0';
     if (size != 1 && size != 2 && size != 4 && size != 8) return false;
     std::string kind = op.substr(0, op.size() - 1);
+    if (kind == "load") {
+        ldar(im, X0, X0, size);
+        return true;
+    }
+    if (kind == "store") {
+        stlr(im, X1, X0, size);
+        return true;
+    }
     if (kind == "xadd") {
         ldaxr(im, X2, X0, size);
         addReg(im, X3, X2, X1);

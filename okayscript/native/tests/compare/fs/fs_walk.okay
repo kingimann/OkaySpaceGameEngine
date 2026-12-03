@@ -35,13 +35,8 @@ void Hex(ref String out, u64 v) {
     }
 }
 
-void Walk(str dir, str shown, ref Totals t, ref String largest) {
-    List<String> names = List<String>()
-    i64 r = fs.ListDir(dir, ref names)
-    if (r < 0) {
-        print("cannot list folder")
-        os.Exit(1)
-    }
+void Walk(str dir, str shown, ref Totals t, ref String largest) throws os.IoError {
+    List<String> names = try fs.ListDir(dir)
     t.folders++
     for (u64 i = 0; i < names.Length(); i++) {
         str name = names.Get(i).AsStr()
@@ -52,22 +47,14 @@ void Walk(str dir, str shown, ref Totals t, ref String largest) {
             rel.Append("/")
         }
         rel.Append(name)
-        var info = fs.Info { size = 0, isDir = false, modifiedNs = 0 }
-        if (fs.Stat(path.AsStr(), ref info) < 0) {
-            print("cannot stat")
-            os.Exit(1)
-        }
+        fs.Info info = try fs.Stat(path.AsStr())
         if (info.isDir) {
             if (name != "build" && name != "build-san") {
-                Walk(path.AsStr(), rel.AsStr(), ref t, ref largest)
+                try Walk(path.AsStr(), rel.AsStr(), ref t, ref largest)
             }
             continue
         }
-        String data = String("")
-        if (fs.ReadAll(path.AsStr(), ref data) < 0) {
-            print("cannot read")
-            os.Exit(1)
-        }
+        String data = try fs.ReadAll(path.AsStr())
         str d = data.AsStr()
         u64 lines = 0
         u64 words = 0
@@ -119,9 +106,20 @@ void main() {
         os.Write(2, "usage: fs_walk ROOT SCRATCH\n")
         os.Exit(64)
     }
+    try {
+        try Run(ref args)
+    } catch (os.IoError e) {
+        os.Write(2, "fs_walk: ")
+        os.Write(2, os.ErrorText(e))
+        os.Write(2, "\n")
+        os.Exit(1)
+    }
+}
+
+void Run(ref List<String> args) throws os.IoError {
     var t = Totals { files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0 }
     String largest = String("")
-    Walk(args.Get(1).AsStr(), "", ref t, ref largest)
+    try Walk(args.Get(1).AsStr(), "", ref t, ref largest)
     String sum = String("files ")
     sum.AppendU64(t.files)
     sum.Append(" folders ")
@@ -138,27 +136,21 @@ void main() {
     String copy = fs.Join(args.Get(2).AsStr(), "fs_walk_copy.tmp")
     u64 copied = 0
     {
-        fs.File from = fs.NewFile()
-        fs.File to = fs.NewFile()
-        if (fs.Open(largest.AsStr(), ref from) < 0 || fs.Create(copy.AsStr(), ref to) < 0) {
-            print("cannot open for the copy")
-            os.Exit(1)
-        }
+        fs.File from = try fs.Open(largest.AsStr())
+        fs.File to = try fs.Create(copy.AsStr())
         String piece = String("")
         while (true) {
             piece.Clear()
-            i64 n = from.Read(ref piece, 65536)
-            if (n <= 0) {
+            u64 n = try from.Read(ref piece, 65536)
+            if (n == 0) {
                 break
             }
-            to.Write(piece.AsStr())
-            copied = copied + n as u64
+            try to.Write(piece.AsStr())
+            copied = copied + n
         }
     }
-    String a = String("")
-    String b = String("")
-    fs.ReadAll(largest.AsStr(), ref a)
-    fs.ReadAll(copy.AsStr(), ref b)
+    String a = try fs.ReadAll(largest.AsStr())
+    String b = try fs.ReadAll(copy.AsStr())
     String done = String("copy ")
     done.AppendU64(copied)
     if (a.Equals(b)) {
@@ -167,7 +159,8 @@ void main() {
         done.Append(" bytes, DIFFERENT")
     }
     print(done.AsStr())
-    if (fs.Remove(copy.AsStr()) == 0 && !fs.Exists(copy.AsStr())) {
+    try fs.Remove(copy.AsStr())
+    if (!fs.Exists(copy.AsStr())) {
         print("removed")
     }
 }

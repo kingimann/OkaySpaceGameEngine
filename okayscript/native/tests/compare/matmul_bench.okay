@@ -1,0 +1,36 @@
+module matmul_bench
+import std.math
+
+// Comparative test (section 22, 32): the same work as matmul_bench.cpp, same checksums. C = A * B for 160 x 160 f64
+// matrices kept row by row in Lists (the i-k-j loop order), 30 times with A changed each time. Our own code.
+
+void main() {
+    u64 n = 160
+    List<f64> a = List<f64>()
+    List<f64> b = List<f64>()
+    List<f64> c = List<f64>()
+    for (u64 i = 0; i < n * n; i++) {
+        a.Push((i % 17) as f64 * 0.25 - 1.5)
+        b.Push((i % 13) as f64 * 0.5 - 2.0)
+        c.Push(0.0)
+    }
+    f64 check = 0.0
+    for (u64 rep = 0; rep < 30; rep++) {
+        a[rep * 31 % (n * n)] = rep as f64
+        for (u64 i = 0; i < n * n; i++) {
+            c[i] = 0.0
+        }
+        for (u64 i = 0; i < n; i++) {
+            for (u64 k = 0; k < n; k++) {
+                f64 aik = a[i * n + k]
+                for (u64 j = 0; j < n; j++) {
+                    c[i * n + j] = c[i * n + j] + aik * b[k * n + j]
+                }
+            }
+        }
+        for (u64 i = 0; i < n * n; i++) {
+            check = check + c[i] * ((i % 7) as f64)
+        }
+    }
+    print(math.Bits(check))
+}

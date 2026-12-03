@@ -1,0 +1,21 @@
+module err_wrong_type
+
+// An error of one type passed up as another: refused (OS2092); the change must be written out in a catch.
+enum Low {
+    Gone,
+}
+enum High {
+    Failed,
+}
+
+i32 Read() throws Low {
+    throw Low.Gone
+}
+
+i32 Load() throws High {
+    return try Read()
+}
+
+void main() {
+    print(Load() catch 0)
+}

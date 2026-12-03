@@ -56,6 +56,21 @@ int main() {
     enc("movq r13, xmm11", [](Image& im) { movqXmmGp(im, 11, R13, false); }, {0x66, 0x4D, 0x0F, 0x7E, 0xDD});
     enc("movups [rbp-32], xmm6", [](Image& im) { movupsFrame(im, 6, -32, true); }, {0x0F, 0x11, 0xB5, 0xE0, 0xFF, 0xFF, 0xFF});
     enc("movss xmm12, [rbx+4]", [](Image& im) { xmmBase(im, 12, Rbx, 4, 4, false); }, {0xF3, 0x44, 0x0F, 0x10, 0x63, 0x04});
+    // base + index * scale + disp (SIB byte ss index base after ModRM rm 100; REX.X for an index r8-r15).
+    enc("mov rax, [rbx+rsi*8]", [](Image& im) { loadMem(im, Rax, Rbx, 0, 8, false, Rsi, 8); },
+        {0x48, 0x8B, 0x04, 0xF3});  // ModRM 00 000 100, SIB 11 110 011
+    enc("mov r9, [r13+r10*4+16]", [](Image& im) { loadMem(im, R9, R13, 16, 8, false, R10, 4); },
+        {0x4F, 0x8B, 0x4C, 0x95, 0x10});  // REX.WRXB; ModRM 01 001 100; SIB 10 010 101; disp8
+    enc("mov eax, dword [rbx+r9*4]", [](Image& im) { loadMem(im, Rax, Rbx, 0, 4, true, R9, 4); },
+        {0x42, 0x8B, 0x04, 0x8B});  // REX.X; SIB 10 001 011
+    enc("movsd xmm9, [rax+r11*8]", [](Image& im) { xmmBase(im, 9, Rax, 0, 8, false, R11, 8); },
+        {0xF2, 0x46, 0x0F, 0x10, 0x0C, 0xD8});  // REX.RX; ModRM 00 001 100; SIB 11 011 000
+    enc("mov dword [r12+rcx*2], 7", [](Image& im) { storeMemImm(im, R12, 0, 7, 4, Rcx, 2); },
+        {0x41, 0xC7, 0x04, 0x4C, 7, 0, 0, 0});  // REX.B; SIB 01 001 100
+    enc("mov byte [rdi+r8-8], cl", [](Image& im) { storeMem(im, Rdi, -8, Rcx, 1, R8, 1); },
+        {0x42, 0x88, 0x4C, 0x07, 0xF8});  // REX.X; ModRM 01 001 100; SIB 00 000 111; disp8 -8
+    enc("mov [rbp+rax*8+0], rdx", [](Image& im) { storeMem(im, Rbp, 0, Rdx, 8, Rax, 8); },
+        {0x48, 0x89, 0x54, 0xC5, 0x00});  // base rbp needs mod 01 and a zero disp8; SIB 11 000 101
     // SUB r/m64, imm32 is REX.W 81 /5 id.
     enc("sub rsp, 16", [](Image& im) { aluImm(im, Rsp, 16, 5); }, {0x48, 0x81, 0xEC, 0x10, 0, 0, 0});  // 11 101 100
     // PUSH r64 is 50+rd, POP r64 58+rd; REX.B (41) for r8-r15.

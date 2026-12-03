@@ -1,0 +1,20 @@
+module store
+import store.codes as codes
+
+public enum StoreError {
+    Missing,
+    Failed(codes.Code why),
+}
+
+public i64 Get(str item) throws StoreError {
+    if (item == "apple") {
+        return 3
+    }
+    if (item == "pear") {
+        return 5
+    }
+    if (item == "melon") {
+        throw StoreError.Failed(codes.Code.Busy)
+    }
+    throw StoreError.Missing
+}

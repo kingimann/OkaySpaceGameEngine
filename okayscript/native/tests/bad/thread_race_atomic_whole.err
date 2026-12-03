@@ -1,0 +1,1 @@
+bad/thread_race_atomic_whole.okay:9:5: error OS2084: `hits` is shared by every thread; `Reset` runs on the thread `spawn Reset` starts (bad/thread_race_atomic_whole.okay:13) and sets it whole, which races with the other threads' use: change it only through its methods

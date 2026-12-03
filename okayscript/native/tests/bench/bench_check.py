@@ -6,23 +6,25 @@ instructions, which do not depend on the machine's load:
 
   - arm64: every benchmark of ../compare, built with `okayscript build --release --target linux-arm64` and run in
     OkayCodegen's AArch64 simulator (build/arm64_run, OKAY_ARM64_STEPS=1); the count is exact and the same everywhere.
-  - x64: the same benchmark built for linux-x64 and run under valgrind's callgrind ("I refs"), when valgrind is
-    installed; skipped (and said so) when it is not. The programs are static and call the kernel directly, so the count
-    is the same from run to run.
+  - x64: the same benchmark built for linux-x64 and run by count_insns (count_insns.cpp, ours: the CPU's
+    retired-instructions counter, user space only, from the program's execve on, through perf_event_open). The
+    programs are static and call the kernel directly, so the count is the program's own work; the hardware may add a
+    few instructions from run to run, so the smallest of X64_RUNS runs is taken. Where the counter cannot be opened
+    (perf_event_paranoid above 2, a virtual machine or runner without it) the x64 part prints "skipped: no hardware
+    counter" and the check rests on the arm64 count, which is the main gate. A missing counter never fails the check.
 
 Each benchmark runs a smaller size than its timed run (SCALE below: one or two loop bounds lowered, so the check takes
 about a minute); the work per iteration, which the compiler decides, is what is measured. The counts are compared with
-baseline.txt: a count more than 2% above its baseline fails the check, and every change is printed. A count more than
-2% below says the baseline can shrink.
+baseline.txt: a count more than 2% above its baseline (X64_LIMIT for the hardware count) fails the check, and every
+change is printed. A count more than 2% below says the baseline can shrink.
 
-  bench_check.py [--okayscript PATH] [--arm64-run PATH] [--only NAME ...] [--no-x64]
+  bench_check.py [--okayscript PATH] [--arm64-run PATH] [--count-insns PATH] [--only NAME ...] [--no-x64]
   bench_check.py --update-baseline     rewrite baseline.txt with today's counts. Only in a change whose description says
                                        why (a slower count must be explained there, as with dup_lint's baseline).
 """
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +33,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMPARE = os.path.join(HERE, "..", "compare")
 NATIVE = os.path.join(HERE, "..", "..")
 BASELINE = os.path.join(HERE, "baseline.txt")
-LIMIT = 1.02  # a count may rise by 2% before the check fails
+LIMIT = 1.02  # an arm64 (simulator) count may rise by 2% before the check fails
+X64_LIMIT = 1.02  # the same for the hardware count (not yet measured for drift on a machine with the counter: 32.5)
+X64_RUNS = 3  # the hardware count is the smallest of this many runs
+NO_COUNTER = "skipped: no hardware counter"
 
 # The size each benchmark runs at in the check: (text in the benchmark, replacement). Each text must be found exactly
 # once, so a benchmark edited without this table fails loudly instead of measuring something else.
@@ -83,14 +88,21 @@ def arm64_steps(okayscript, arm64_run, src, work):
     return int(m.group(1))
 
 
-def x64_instructions(okayscript, valgrind, src, work):
+def x64_instructions(okayscript, count_insns, src, work):
+    """The smallest user-space instruction count of X64_RUNS runs, or None when there is no hardware counter."""
     exe = os.path.join(work, "x64")
     build(okayscript, src, exe, "linux-x64")
-    code, _, err = run([valgrind, "--tool=callgrind", "--callgrind-out-file=/dev/null", exe])
-    m = re.search(r"I\s+refs:\s+([\d,]+)", err)
-    if code != 0 or not m:
-        sys.exit("bench_check: %s did not run under valgrind (exit %d):\n%s" % (src, code, err))
-    return int(m.group(1).replace(",", ""))
+    best = None
+    for _ in range(X64_RUNS):
+        code, _, err = run([count_insns, exe])
+        if "no hardware counter" in err:
+            return None
+        m = re.search(r"count_insns: (\d+) instructions", err)
+        if code != 0 or not m:
+            sys.exit("bench_check: %s did not run under count_insns (exit %d):\n%s" % (src, code, err))
+        n = int(m.group(1))
+        best = n if best is None or n < best else best
+    return best
 
 
 def read_baseline():
@@ -107,8 +119,8 @@ def read_baseline():
 def write_baseline(rows):
     with open(BASELINE, "w", encoding="utf-8") as f:
         f.write("# The benchmark check's counts (bench_check.py): benchmark, executed AArch64 instructions in our\n")
-        f.write("# simulator, executed x86-64 instructions under callgrind (- when not measured). Rewritten only with\n")
-        f.write("# --update-baseline, in a change that says why.\n")
+        f.write("# simulator, x86-64 user-space instructions from the CPU's counter (count_insns; - when not measured).\n")
+        f.write("# Rewritten only with --update-baseline, in a change that says why.\n")
         for name in sorted(rows):
             x = rows[name]["x64"]
             f.write("%s %d %s\n" % (name, rows[name]["arm64"], "-" if x is None else str(x)))
@@ -118,13 +130,15 @@ def main():
     ap = argparse.ArgumentParser(description="the benchmark check: executed instructions against baseline.txt")
     ap.add_argument("--okayscript", default=os.path.join(NATIVE, "build", "okayscript"))
     ap.add_argument("--arm64-run", default=os.path.join(NATIVE, "build", "arm64_run"))
+    ap.add_argument("--count-insns", default=os.path.join(NATIVE, "build", "count_insns"))
     ap.add_argument("--only", nargs="*", default=None)
-    ap.add_argument("--no-x64", action="store_true", help="skip the callgrind count")
+    ap.add_argument("--no-x64", action="store_true", help="skip the hardware count")
     ap.add_argument("--update-baseline", action="store_true")
     args = ap.parse_args()
-    valgrind = None if args.no_x64 else shutil.which("valgrind")
-    if valgrind is None and not args.no_x64:
-        print("bench_check: valgrind is not installed; x64 counts skipped (arm64 counts only)")
+    x64 = not args.no_x64
+    if x64 and not os.access(args.count_insns, os.X_OK):
+        print("bench_check: x64 %s (%s not built); arm64 counts only" % (NO_COUNTER, args.count_insns))
+        x64 = False
     names = args.only if args.only else sorted(SCALE)
     missing = sorted(set(f[:-5] for f in os.listdir(COMPARE) if f.endswith(".okay")) - set(SCALE))
     if missing:
@@ -138,8 +152,11 @@ def main():
             src = os.path.join(work, name + ".okay")
             with open(src, "w", encoding="utf-8") as f:
                 f.write(scaled_source(name))
-            now[name] = {"arm64": arm64_steps(args.okayscript, args.arm64_run, src, work),
-                         "x64": x64_instructions(args.okayscript, valgrind, src, work) if valgrind else None}
+            counted = x64_instructions(args.okayscript, args.count_insns, src, work) if x64 else None
+            if x64 and counted is None:
+                print("bench_check: x64 %s (perf_event_open refused); arm64 counts only" % NO_COUNTER)
+                x64 = False
+            now[name] = {"arm64": arm64_steps(args.okayscript, args.arm64_run, src, work), "x64": counted}
     if args.update_baseline:
         rows = dict(base)
         for name, counts in now.items():
@@ -165,11 +182,12 @@ def main():
                 cells += [str(old) if old is not None else "-", str(new) if new is not None else "-", ""]
                 continue
             ratio = new / old
+            limit = LIMIT if kind == "arm64" else X64_LIMIT
             mark = ""
-            if ratio > LIMIT:
+            if ratio > limit:
                 mark = " SLOWER"
                 worse += 1
-            elif ratio < 1 / LIMIT:
+            elif ratio < 1 / limit:
                 mark = " (baseline can shrink)"
             cells += [str(old), str(new), "%+.2f%%%s" % ((ratio - 1) * 100, mark)]
         print("| %s | %s |" % (name, " | ".join(cells)))

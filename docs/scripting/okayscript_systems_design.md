@@ -2947,7 +2947,8 @@ Each step is one commit; the tests of 32.4 passed at each.
 12. **Register hints** (`ir/ir.cpp`): a value made by a copy or an integer operation (a float add, sub, mul, div or
     copy: operand a only, so two NaNs still give the first one's payload) whose operand dies there takes that
     operand's register; x86-64 swaps a commutative operation's operands when the result shares b's register.
-    Executed x86-64 instructions (callgrind): vec3 -19%, particles -15%, matmul -6%, string -5%.
+    Executed x86-64 instructions (measured with valgrind's callgrind during this work, before rule 19a's "no other
+    projects' programs" was applied to it; history): vec3 -19%, particles -15%, matmul -6%, string -5%.
 
 ### 32.2 Results (linux-x64, CPU seconds, best of 11; a shared 4-core machine, other builds running)
 
@@ -2972,7 +2973,9 @@ clock). Single runs move by up to 20 % on this machine, so the counts below are 
 are the same bytes as C++'s. The standard library also got faster in the same days (section 34), so "after" includes
 that; the executed-instruction counts below separate them only roughly.
 
-Executed instructions at the benchmark check's sizes (32.5), before and after:
+Executed instructions at the benchmark check's sizes (32.5), before and after. History: the x86-64 columns were
+measured with valgrind's callgrind, which the check no longer uses (rule 19a); new x86-64 numbers come from our own
+counter (32.5). The AArch64 columns are our simulator's:
 
 | Benchmark | x86-64 before | x86-64 after | AArch64 before | AArch64 after |
 |---|---|---|---|---|
@@ -2991,7 +2994,7 @@ AArch64 gains less: steps 7 and 11 are x86-64 selection only, and its integer se
 registers (26.4).
 
 **std.math against glibc** (`tests/math/run_math.sh --bench`, linux-x64, `--release`): wall clock, geometric mean over
-the 56 functions, 3.6 times `<cmath>` (6.0 in section 34.2). Executed instructions per call (callgrind, the difference
+the 56 functions, 3.6 times `<cmath>` (6.0 in section 34.2). Executed instructions per call (measured with callgrind, history as above; the difference
 of 30 and 10 passes over 4,096 inputs, the call through `fns.Run` and `math_ref`'s switch included on both sides):
 geometric mean over the 56 functions 2.7 times `<cmath>` (6.0 in 34.2); over the 28 transcendental ones 3.5 times
 (6.6). Examples: Sin 252 against 119, Atan 359 against 95, Log 265 against 81, Exp 182 against 92, Sqrt 36 against
@@ -3028,19 +3031,29 @@ constant pool) and 6 (`f64 as i64` checks).
 
 `okayscript/native/tests/bench/bench_check.py` builds every benchmark at a smaller size (a table of loop bounds in
 the script; a benchmark without an entry fails) and counts executed instructions, which do not depend on the
-machine's load: AArch64 in OkayCodegen's simulator (`arm64_run`, `OKAY_ARM64_STEPS=1`; exact everywhere) and x86-64
-under callgrind when valgrind is installed. A count more than 2 % above `tests/bench/baseline.txt` fails, and every
-change is printed. `--update-baseline` rewrites the file and is used only in a change that says why (as with
+machine's load. The AArch64 count, the main gate, comes from OkayCodegen's simulator (`arm64_run`,
+`OKAY_ARM64_STEPS=1`; exact everywhere). The x86-64 count comes from `tests/bench/count_insns.cpp` (ours, written from
+the perf_event_open(2) manual page): the CPU's retired-instructions counter for the benchmark process and its threads,
+user space only (`exclude_kernel`, `exclude_hv`), started at its `execve` (`enable_on_exec`); the smallest of 3 runs.
+Where the counter cannot be opened (`perf_event_paranoid` above 2, a virtual machine or runner without it) the x86-64
+part prints "skipped: no hardware counter" and never fails the check. A count more than 2 % above
+`tests/bench/baseline.txt` fails, and every change is printed. `--update-baseline` rewrites the file and is used only in a change that says why (as with
 dup_lint's baseline). It takes about 35 seconds and runs from `okayscript/native/build.sh --test` and from
 `scripts/precheck.sh` (step 4c) when a change touches `okayscript/native/`, `okayscript/std/` or
-`tools/okaycodegen/`. Checked by turning the register hint (32.1 step 12) off: vec3 +23.7 % and particles +17.0 %
-x86-64 instructions, both reported. The AArch64 count barely moved for that change (a copy costs little there), which
-is why both counts are kept.
+`tools/okaycodegen/`. Checked (with the callgrind count it then had) by turning the register hint (32.1 step 12)
+off: vec3 +23.7 % and particles +17.0 % x86-64 instructions, both reported; the AArch64 count barely moved for that
+change (a copy costs little there), which is why both counts are kept. This machine has no hardware counter
+(`perf_event_open` gives ENOENT, no `cpu` PMU in the virtual machine), so the x86-64 baseline is empty ("-") and the
+counter's drift over 10 runs is not yet measured: the first run on a machine with the counter should check it, set
+`X64_LIMIT` to match and fill the column with `--update-baseline`. The helper's process handling (counting from
+`execve`, threads included, exit code passed on) was checked here with a software event (task clock) in place of the
+instruction counter.
 
 ### 32.6 Unverified and not done
 
 Unverified: the AArch64 and Windows x64 code was run only in our simulator and with the kernel32 stand-ins, not on a
-real ARM64 machine or Windows PC; the benchmark timings are from one shared Linux machine. Not done: loop versioning
+real ARM64 machine or Windows PC; the benchmark timings are from one shared Linux machine; the x86-64 hardware count
+of the benchmark check has not run on a machine with the counter (32.5). Not done: loop versioning
 for bounds checks, specialization for function values, AArch64 division by a constant and addressing modes, a float
 constant pool, struct results in registers, and a timed run of the check's sizes on GitHub's runners.
 
@@ -3050,7 +3063,8 @@ Muchnick, "Advanced Compiler Design and Implementation" (13.1 value numbering, 1
 and Ullman (dominators, natural loops, code motion); Briggs, Cooper and Simpson, "Value Numbering" (1997, the scoped
 table idea); Cooper and Simpson, "Live Range Splitting in a Graph Coloring Register Allocator" (1998); Poletto and
 Sarkar, "Linear Scan Register Allocation" (1999); Granlund and Montgomery, "Division by Invariant Integers using
-Multiplication" (PLDI 1994); Warren, "Hacker's Delight" (2-1, 10-8, 10-9); Intel SDM vol. 2 (ModRM, SIB, REX). The
+Multiplication" (PLDI 1994); Warren, "Hacker's Delight" (2-1, 10-8, 10-9); Intel SDM vol. 2 (ModRM, SIB, REX); the
+Linux perf_event_open(2) manual page (`count_insns.cpp`). The
 magic numbers are worked out by long division in our code and checked by tests. Nothing copied from GCC, LLVM,
 Cranelift or any other compiler. Possible IP conflicts: none found.
 

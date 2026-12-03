@@ -3,6 +3,7 @@
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace okaycodegen {
 namespace opt {
@@ -272,6 +273,59 @@ void dropJumpToNext(Function& f) {
 }
 
 }  // namespace
+
+void rotateLoops(Function& f) {
+    if (!understood(f)) return;
+    Cfg g = buildCfg(f);
+    std::vector<int> idom = dominators(g);
+    int next = registerCount(f);
+    // uses of each register in the whole function
+    std::vector<int> uses(static_cast<std::size_t>(next), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < next) ++uses[static_cast<std::size_t>(o.reg)];
+            });
+    for (int p = 0; p < g.n; ++p) {
+        Block& pb = f.blocks[static_cast<std::size_t>(p)];
+        if (pb.code.empty() || pb.code.back().op != Inst::Op::Jmp) continue;
+        auto it = g.id.find(pb.code.back().label);
+        if (it == g.id.end()) continue;
+        const int h = it->second;
+        if (h == p || idom[static_cast<std::size_t>(p)] < 0 || !dominates(idom, h, p)) continue;  // not a back edge
+        const Block& hb = f.blocks[static_cast<std::size_t>(h)];
+        if (hb.code.empty() || hb.code.back().op != Inst::Op::Br || hb.code.size() > 4) continue;
+        bool small = true;
+        for (std::size_t k = 0; k + 1 < hb.code.size(); ++k) small = small && pureOp(hb.code[k]) && !hb.code[k].fp &&
+                                                                      hb.code[k].op != Inst::Op::Local;
+        if (!small) continue;
+        // registers set in the test and read only there get a register of their own in the copy (a compare stays
+        // fused with its branch: x64/select.cpp fuses a compare read once)
+        std::map<int, int> rename;
+        for (std::size_t k = 0; k + 1 < hb.code.size(); ++k) {
+            const int d = hb.code[k].dst;
+            if (d < 0 || d >= static_cast<int>(uses.size())) continue;
+            int inside = 0;
+            for (const Inst& in : hb.code)
+                forUses(in, [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg == d) ++inside;
+                });
+            if (inside == uses[static_cast<std::size_t>(d)]) rename[d] = next++;
+        }
+        std::vector<Inst> copy = hb.code;
+        for (Inst& in : copy) {
+            forUses(in, [&](Operand& o) {
+                if (o.kind != Operand::Kind::Reg) return;
+                auto r = rename.find(o.reg);
+                if (r != rename.end()) o.reg = r->second;
+            });
+            if (in.dst >= 0 && rename.count(in.dst)) in.dst = rename[in.dst];
+            in.pos = pb.code.back().pos;
+        }
+        pb.code.pop_back();
+        for (Inst& in : copy) pb.code.push_back(std::move(in));
+    }
+}
 
 void placeColdBlocks(Function& f) {
     if (!understood(f) || f.blocks.size() < 3) return;

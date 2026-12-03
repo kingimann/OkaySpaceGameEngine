@@ -141,7 +141,10 @@ void run(Module& m, int level) {
     for (Function& f : m.funcs)
         if (understood(f)) scalarRounds(f);
     if (level >= 2) optimizeMore(m);
-    for (Function& f : m.funcs) placeColdBlocks(f);
+    for (Function& f : m.funcs) {
+        rotateLoops(f);
+        placeColdBlocks(f);
+    }
 }
 
 static void optimizeMore(Module& m) {

@@ -93,6 +93,9 @@ void inlineCalls(Module& m);         // inlines small functions into their calle
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);
+// Loop rotation: a back edge that jumps to a small loop test (a few pure instructions and a branch) gets a copy of
+// the test, so each turn of the loop runs one conditional branch instead of a jump and a branch. Run at the end.
+void rotateLoops(Function& f);
 
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
 // top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.

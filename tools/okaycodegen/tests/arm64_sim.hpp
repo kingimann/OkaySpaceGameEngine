@@ -111,8 +111,10 @@ private:
         std::memcpy(f_, t.f, sizeof f_);
     }
     std::uint64_t nextRandom() {
-        rng_ = rng_ * 6364136223846793005ULL + 1442695040888963407ULL;  // Knuth's MMIX LCG
-        return rng_ >> 33;
+        rng_ ^= rng_ << 13;  // xorshift64 (Marsaglia, "Xorshift RNGs", 2003: shifts 13, 7, 17); the state is never 0
+        rng_ ^= rng_ >> 7;
+        rng_ ^= rng_ << 17;
+        return rng_ >> 11;
     }
     // Give the turn to the next thread that can run (round robin from a random start), or report a deadlock.
     void schedule() {

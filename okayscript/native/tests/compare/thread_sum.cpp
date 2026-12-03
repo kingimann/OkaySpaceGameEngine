@@ -5,7 +5,7 @@
 #include <vector>
 
 static std::uint64_t Value(std::uint64_t i) {
-    std::uint64_t x = (i ^ 0x9E3779B97F4A7C15ull) * 0xBF58476D1CE4E5B9ull;
+    std::uint64_t x = (i ^ 0x9E3779B97F4A7C15ull) * 0xD1B54A32D192ED03ull;
     return x ^ (x >> 31);
 }
 

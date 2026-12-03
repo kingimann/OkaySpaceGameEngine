@@ -4340,6 +4340,10 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
+            if (first + i >= g.params.size()) {  // after the named parameters of a C function with `...`
+                VarArg(arg);
+                continue;
+            }
             const Type* pt = g.params[first + i];
             ParamMode mode = g.modes[first + i];
             const Type* done = pre && i < pre->size() ? (*pre)[i] : nullptr;  // already checked (type inference)
@@ -4371,6 +4375,29 @@ private:
             Consume(arg, mode == ParamMode::Own);
         }
         (void)callee;
+    }
+
+    // An argument a C function with `...` takes after its named ones (design note 40): C's default argument
+    // promotions are made by the call (an f32 goes as an f64; a whole number, bool or char narrower than 32 bits as an
+    // i32, which its register already holds extended). Aggregates have no C meaning there.
+    void VarArg(Expr& arg) {
+        if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "an argument after a C function's named ones is passed as a value: "
+                                                            "leave `ref` and `own` out");
+        // A whole-number literal is an i32 if it fits, else the first of i64 and u64 that holds it (as a C constant).
+        const Type* t = nullptr;
+        if (IsLiteralConst(arg)) {
+            i128 v = Eval(arg, i64);
+            t = Fits(v, i32) ? i32 : Fits(v, i64) ? i64 : u64;
+            ConstAt(arg, t);
+        } else {
+            t = Check(arg, nullptr);
+        }
+        if (t == voidT || !(t->IsInt() || t->IsFloat() || t->IsChar() || t->IsPlainEnum() ||
+                            t->kind == Type::Kind::Bool || t->kind == Type::Kind::Ptr))
+            FailAt("OS2040", arg, "an argument for a C function's `...` is a number, bool, char, plain enum or pointer, "
+                                  "found " + t->name);
+        if (t == f32T) Require(arg, t, f64T);  // C passes a float as a double
+        Consume(arg, false);
     }
 
     // ---- making values of a type: `T()` and `T(args)`
@@ -5221,9 +5248,10 @@ private:
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
             Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
-        if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 0))
+        if ((nargs > g.decl->params.size() && !g.decl->variadic) || nargs < RequiredArgs(g, 0))
             Fail("OS2005", callee.line, callee.col,
-                 "`" + name + "` takes " + ArgCount(g, 0) + ", got " + std::to_string(nargs));
+                 "`" + name + "` takes " + (g.decl->variadic ? "at least " : "") + ArgCount(g, 0) + ", got " +
+                     std::to_string(nargs));
         FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);

@@ -293,6 +293,18 @@ private:
                 Param p;
                 p.line = Peek().line;
                 p.col = Peek().column;
+                if (Is(Tok::Dot) && Peek(1).type == Tok::Dot && Peek(2).type == Tok::Dot) {  // `...`: the lexer gives three '.'
+                    if (!f.cExtern)
+                        Fail("OS2040", p.line, p.col, "`...` (further arguments) is only for an `extern \"C\"` function");
+                    if (first)
+                        Fail("OS2040", p.line, p.col, "a C function with `...` needs a named parameter before it");
+                    Next();
+                    Next();
+                    Next();
+                    f.variadic = true;
+                    if (!Is(Tok::RParen)) Expected("')' after `...` (it is the last parameter)");
+                    break;
+                }
                 if (IsWord("ref") && Peek(1).type == Tok::Ident) {
                     Next();
                     p.mode = ParamMode::Ref;

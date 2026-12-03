@@ -212,6 +212,9 @@ struct FuncDecl {
     // the platform's C calling convention; `extern "C"` declares a C function defined elsewhere (no body).
     bool cExport = false;
     bool cExtern = false;
+    // `extern "C"` only: the parameter list ends with `...` (a C function that takes further arguments, such as
+    // printf); a call may pass more arguments after the named ones, with C's default promotions (design note 40).
+    bool variadic = false;
     // A method (a function written inside a struct): how it takes the struct it is called on. Without a `this`
     // parameter it borrows it to read (Read); `ref this` borrows it to change; `own this` takes it.
     bool isMethod = false;

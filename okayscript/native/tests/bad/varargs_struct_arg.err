@@ -1,0 +1,1 @@
+bad/varargs_struct_arg.okay:14:40: error OS2040: an argument for a C function's `...` is a number, bool, char, plain enum or pointer, found P

@@ -1,0 +1,4 @@
+leak check: 5 class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)
+  2 Node made at run/class_leak_sites.okay:13:13
+  2 Node made at run/class_leak_sites.okay:14:13
+  1 Node made at run/class_leak_sites.okay:22:16

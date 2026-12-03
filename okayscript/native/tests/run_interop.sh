@@ -52,7 +52,7 @@ trap 'rm -rf "$OUT"' EXIT
 [[ -n "$KEEP" ]] && mkdir -p "$KEEP"
 if [[ "$RUN" == windows-stand-ins ]]; then
   EXTRA+=(--target windows-x64 --windows-stand-ins)
-  CXXDEFS=("-DOKAY_C=__attribute__((ms_abi))")
+  CXXDEFS=("-DOKAY_C=__attribute__((ms_abi))" -DOKAY_MS_STANDINS)
 elif [[ "$RUN" == linux-arm64 ]]; then
   EXTRA+=(--target linux-arm64)
   CXX="${OKAY_ARM64_CXX:-g++}"

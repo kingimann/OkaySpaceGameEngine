@@ -377,6 +377,29 @@ struct SitePool {
     }
 };
 
+// The places that make class objects, in a debug build (design note 38.7): one writable record each, [0] how many of
+// its objects are alive, [8] the class name pointer, [16] its length, [24] the file pointer, [32] its length, [40] line,
+// [48] column. Each object keeps its record's address in a word after its fields; the leak check at the end of main
+// lists the records whose count is not zero (kObjSitesGlobal: their number, then their addresses).
+const char* const kObjSitesGlobal = "__okay_obj_sites";
+struct ObjSitePool {
+    std::map<std::string, std::string> names;
+    struct Entry {
+        std::string symbol, cls, file, module;
+        int line = 0, col = 0;
+    };
+    std::vector<Entry> order;
+    std::string Get(const std::string& cls, const std::string& file, int line, int col, const std::string& module) {
+        std::string key = cls + "|" + file + "|" + std::to_string(line) + "|" + std::to_string(col);
+        auto it = names.find(key);
+        if (it != names.end()) return it->second;
+        std::string n = ".objsite." + std::to_string(order.size());
+        names[key] = n;
+        order.push_back(Entry{n, cls, file, module, line, col});
+        return n;
+    }
+};
+
 void PutWord(std::vector<unsigned char>& bytes, std::size_t at, std::uint64_t v) {
     for (int k = 0; k < 8; ++k) bytes[at + static_cast<std::size_t>(k)] = static_cast<unsigned char>((v >> (8 * k)) & 0xff);
 }
@@ -447,8 +470,9 @@ bool CheckOnly(const FuncInfo& f) {
 
 class FnLower {
 public:
-    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, const LowerOptions& opt)
-        : P(p), F(fi), strs_(strs), sites_(sites), opt_(opt) {}
+    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, ObjSitePool& objSites,
+            const LowerOptions& opt)
+        : P(p), F(fi), strs_(strs), sites_(sites), objSites_(objSites), opt_(opt) {}
 
     Function Run() {
         f_.name = F.symbol;
@@ -892,14 +916,25 @@ private:
         Emit(in);
         return true;
     }
+    // The types a C call passes: the named parameters, then (a C function with `...`, design note 40) each further
+    // argument's type after C's promotions (the checker widened an f32 to f64; a narrower whole number is in its
+    // register extended, and the callee reads an int).
+    static std::vector<const Type*> CParams(const Expr& e, const FuncInfo& g) {
+        std::vector<const Type*> ps = g.params;
+        for (std::size_t i = g.params.size() + 1; i < e.kids.size(); ++i) ps.push_back(EffectiveType(*e.kids[i]));
+        return ps;
+    }
+    static bool Variadic(const FuncInfo& g) { return g.decl && g.decl->variadic; }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
     Operand CallC(const Expr& e, const FuncInfo& g) {
         if (MsAbi(g)) return CallMs(e, g);
         if (A64Abi(g)) return CallA64(e, g);
-        CPlan plan = PlanCCall(P, g.params, g.result);
+        const std::vector<const Type*> ps = CParams(e, g);
+        CPlan plan = PlanCCall(P, ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        in.variadic = Variadic(g);  // System V: al holds how many vector registers carry arguments
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
@@ -912,7 +947,7 @@ private:
         if (plan.hiddenResult) ints[0] = R(result);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
             if (v.aggregate) {
                 // Its eightbytes, read from a copy padded to whole eightbytes.
@@ -970,7 +1005,8 @@ private:
     // (`__okay_ccall.<name>`, arm64/c_edge.hpp): two more stack words after the arguments hold the result's address
     // (and room for the stub's x30), and the stub fills the result.
     Operand CallA64(const Expr& e, const FuncInfo& g) {
-        CPlan plan = PlanA64Call(P, g.params, g.result);
+        const std::vector<const Type*> ps = CParams(e, g);  // Linux AAPCS64 passes further arguments as named ones
+        CPlan plan = PlanA64Call(P, ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = plan.edge ? okaycodegen::arm64::kExternEdgePrefix + g.symbol : g.symbol;
@@ -990,7 +1026,7 @@ private:
         };
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
             if (v.byRef) {
                 int copy = Local(t->size);  // the callee may change its argument: it gets a copy of its own
@@ -1049,7 +1085,8 @@ private:
     // then positions 4 on, so at the call they sit where the Microsoft x64 callee reads them. System V keeps no register
     // the callee may change, and the callee keeps more (rsi, rdi, xmm6-xmm15) than System V asks, so the call is safe.
     Operand CallMs(const Expr& e, const FuncInfo& g) {
-        CPlan plan = PlanMsCall(g.params, g.result);
+        const std::vector<const Type*> ps = CParams(e, g);
+        CPlan plan = PlanMsCall(ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
@@ -1074,8 +1111,18 @@ private:
         if (plan.hiddenResult) put(CPiece{CPiece::IntReg, 0, 8}, R(result), 8);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
+            if (i > g.params.size() && v.pieces[0].kind == CPiece::FpReg) {
+                // A further argument of a C function with `...` that is a double in positions 0-3: in its xmm register
+                // and its bits in the integer register of the same position (the Microsoft x64 convention for varargs:
+                // the callee may read either).
+                put(v.pieces[0], val, t->size);
+                int bits = Local(8);
+                Store(R(bits), val, 8);
+                put(CPiece{CPiece::IntReg, v.pieces[0].index, 8}, R(Load(R(bits), 8, true)), 8);
+                continue;
+            }
             if (v.aggregate && v.memory) {
                 // A pointer to a copy the callee may change (the caller's own value stays as it was).
                 int copy = Local(t->size < 16 ? 16 : t->size);
@@ -1143,6 +1190,7 @@ private:
     CPlan cplan_;  // a cAbi function's own parameters and result
     StrPool& strs_;
     SitePool& sites_;
+    ObjSitePool& objSites_;
     const LowerOptions& opt_;
     Function f_;
     int next_ = 0;
@@ -1702,7 +1750,8 @@ private:
             DropAt(tmp, g.type);
         }
         if (!P.usesClasses || !CountObjects()) return;
-        CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol, {}, false);
+        CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol,
+                  {R(SymAddr(kObjSitesGlobal))}, false);
     }
     const StructInfo& ClassOf(const Type* t) const { return P.structs[static_cast<std::size_t>(t->structId)]; }
     // Add one to the strong count of the object at p (0: nothing). A shareable class counts with an atomic add (the
@@ -1924,21 +1973,35 @@ private:
         StartBlock(done);
     }
     void FreeObject(Operand p, const Type* cls) {
-        CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ClassOf(cls).objSize)}, false);
+        CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ObjBytes(cls))}, false);
     }
     // Debug builds count the objects alive (std.mem's liveObjects), for the leak check at the end of main.
     bool CountObjects() const { return opt_.overflowChecks && !opt_.objectFile && P.preludeFn.count("ClassLeakCheck"); }
-    void CountObject(const Type* cls, int by) {
+    // The bytes of an object's memory: its fields, and in a debug build the address of the record of the place that
+    // made it (ObjSitePool) after them.
+    int ObjBytes(const Type* cls) const { return ClassOf(cls).objSize + (CountObjects() ? 8 : 0); }
+    void AddTo(Operand at, int by, bool atomic) {
+        if (atomic) CallNamed("__okay_atomic_xadd8", {at, I(by)}, false);
+        else Store(at, R(Bin(Op::Add, R(Load(at, 8, true)), I(by))), 8);
+    }
+    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in std.mem's total and in the record of the
+    // place that made it.
+    void CountObject(Operand obj, const Type* cls, int by) {
         if (!CountObjects()) return;
-        int g = SymAddr("std.mem.liveObjects");
-        if (cls->shareable) CallNamed("__okay_atomic_xadd8", {R(g), I(by)}, false);
-        else Store(R(g), R(Bin(Op::Add, R(Load(R(g), 8, true)), I(by))), 8);
+        AddTo(R(SymAddr("std.mem.liveObjects")), by, cls->shareable);
+        Operand site = Plus(obj, ClassOf(cls).objSize);
+        if (by > 0) {
+            std::string rec = objSites_.Get(cls->name, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line,
+                                            pos_.col, F.module);
+            Store(site, R(SymAddr(rec)), 8);
+        }
+        AddTo(R(Load(site, 8, true)), by, cls->shareable);
     }
     // One object of class cls whose count reached zero: its Cleanup method, its fields (the objects of class `defer` they
     // let go wait on the list, DeferDrop; -1: none), then its memory, now or when the last weak reference ends.
     void DropObject(Operand obj, const Type* cls, int defer) {
         const StructInfo& si = ClassOf(cls);
-        CountObject(cls, -1);
+        CountObject(obj, cls, -1);
         auto m = si.methods.find("Cleanup");
         if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {obj}, false);
         deferClass_ = defer;
@@ -2085,11 +2148,11 @@ private:
     // The memory of a new object of class t: zeros and the counts at one, no field set yet. Its address.
     Operand AllocObject(const Type* t) {
         const StructInfo& si = ClassOf(t);
-        Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(si.objSize)});
+        Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(ObjBytes(t))});
         ZeroFill(p, si.objSize);
         Store(p, I(1), 8);
         Store(Plus(p, kWeakAt), I(1), 4);
-        CountObject(t, 1);
+        CountObject(p, t, 1);
         return p;
     }
     // A new object of class t: zeros, the counts at one, the field starting values. Its address.
@@ -3727,6 +3790,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& file : p.files) m.files.push_back(file->path);
     StrPool strs;
     SitePool sites;
+    ObjSitePool objSites;
     // The class run time (design note 38: the leak report and the live-object count) is lowered only for a program
     // that uses classes or calls it, so a program without classes compiles to the same code as before classes.
     auto classRuntime = [&](const FuncInfo& fi) {
@@ -3742,7 +3806,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             heldBack.push_back(&fi);
             continue;
         }
-        FnLower fl(p, fi, strs, sites, options);
+        FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
     }
@@ -3755,7 +3819,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     };
     for (const FuncInfo* fi : heldBack) {
         if (!referenced(fi->symbol)) continue;
-        FnLower fl(p, *fi, strs, sites, options);
+        FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
@@ -3794,6 +3858,36 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         g.relocs.push_back({16, strs.Get(s.file, s.module)});
         m.globals.push_back(std::move(g));
         map.push_back(MapEntry{"data", s.symbol, s.module});
+    }
+    // The places that make class objects (debug builds, ObjSitePool) and their list for the leak check.
+    if (p.usesClasses && options.overflowChecks && !options.objectFile) {
+        Global list;
+        list.name = kObjSitesGlobal;
+        list.rodata = true;
+        list.localSym = true;
+        list.size = 8 * (1 + static_cast<long long>(objSites.order.size()));
+        list.bytes.assign(static_cast<std::size_t>(list.size), 0);
+        PutWord(list.bytes, 0, objSites.order.size());
+        for (std::size_t i = 0; i < objSites.order.size(); ++i) {
+            const ObjSitePool::Entry& s = objSites.order[i];
+            Global g;
+            g.name = s.symbol;
+            g.rodata = false;  // [0] counts
+            g.localSym = true;
+            g.size = 56;
+            g.bytes.assign(56, 0);
+            PutWord(g.bytes, 16, s.cls.size());
+            PutWord(g.bytes, 32, s.file.size());
+            PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.line));
+            PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.col));
+            g.relocs.push_back({8, strs.Get(s.cls, s.module)});
+            g.relocs.push_back({24, strs.Get(s.file, s.module)});
+            m.globals.push_back(std::move(g));
+            map.push_back(MapEntry{"data", s.symbol, s.module});
+            list.relocs.push_back({static_cast<int>(8 * (i + 1)), s.symbol});
+        }
+        m.globals.push_back(std::move(list));
+        map.push_back(MapEntry{"data", kObjSitesGlobal, "std.core"});
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)

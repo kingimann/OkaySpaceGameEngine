@@ -349,6 +349,7 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
         first = false;
         s += ModeWord(p.mode) + TypeRefText(p.type.get()) + " " + p.name;
     }
+    if (f.variadic) s += ", ...";  // a C function's further arguments (design note 40)
     s += ")";
     if (f.errorType) s += " throws " + TypeRefText(f.errorType.get());  // design note 35
     return s;

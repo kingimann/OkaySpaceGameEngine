@@ -91,7 +91,7 @@ struct Inst {
 };
 
 // The instructions that end a block: a jump, a branch, a switch or a return.
-inline bool isBlockEnd(Inst::Op op) {
+inline bool endsBlock(Inst::Op op) {
     return op == Inst::Op::Jmp || op == Inst::Op::Br || op == Inst::Op::Switch || op == Inst::Op::Ret;
 }
 
@@ -99,7 +99,7 @@ inline bool isBlockEnd(Inst::Op op) {
 // branch or a switch may name one block more than once. Every pass that follows the edges of the graph goes through
 // this, so a new kind of block end is added here once.
 template <class I, class F>
-void forEachTarget(I& in, F&& f) {
+void forEachSuccessor(I& in, F&& f) {
     if (in.op == Inst::Op::Jmp) {
         f(in.label);
     } else if (in.op == Inst::Op::Br) {

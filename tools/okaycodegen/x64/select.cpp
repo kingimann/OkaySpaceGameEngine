@@ -595,9 +595,9 @@ void foldAddresses(Function& f) {
         const Block& b = f.blocks[bi];
         bool falls = true;
         for (const Inst& in : b.code) {
-            if (isBlockEnd(in.op)) {
+            if (endsBlock(in.op)) {
                 std::set<std::string> to;  // each block once, however many entries of a branch or switch name it
-                forEachTarget(in, [&](const std::string& l) {
+                forEachSuccessor(in, [&](const std::string& l) {
                     if (to.insert(l).second) preds[l] += 1;
                 });
                 falls = false;
@@ -615,8 +615,8 @@ void foldAddresses(Function& f) {
             const Block& prev = f.blocks[bi - 1];
             bool falls = true;
             for (const Inst& in : prev.code) {
-                if (isBlockEnd(in.op)) {
-                    forEachTarget(in, [&](const std::string& l) { joins = joins || l == b.name; });
+                if (endsBlock(in.op)) {
+                    forEachSuccessor(in, [&](const std::string& l) { joins = joins || l == b.name; });
                     falls = false;
                     break;
                 }

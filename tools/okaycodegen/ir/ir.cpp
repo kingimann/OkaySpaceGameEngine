@@ -322,8 +322,8 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             if (it != id.end()) succs[static_cast<std::size_t>(bi)].push_back(it->second);
         };
         for (const Inst& in : b.code) {
-            if (isBlockEnd(in.op)) {
-                forEachTarget(in, edge);
+            if (endsBlock(in.op)) {
+                forEachSuccessor(in, edge);
                 term = true;
                 break;
             }
@@ -357,7 +357,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             int last = static_cast<int>(b.code.size()) - 1;
             for (int ii = 0; ii <= last; ++ii) {
                 const Inst& in = b.code[static_cast<std::size_t>(ii)];
-                if (isBlockEnd(in.op)) {
+                if (endsBlock(in.op)) {
                     last = ii;
                     break;
                 }
@@ -392,7 +392,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             int last = static_cast<int>(b.code.size()) - 1;
             for (int ii = 0; ii <= last; ++ii) {
                 const Inst& in = b.code[static_cast<std::size_t>(ii)];
-                if (isBlockEnd(in.op)) {
+                if (endsBlock(in.op)) {
                     last = ii;
                     break;
                 }

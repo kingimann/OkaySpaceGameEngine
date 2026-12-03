@@ -26,8 +26,8 @@ Cfg buildCfg(const Function& f) {
             g.pred[static_cast<std::size_t>(it->second)].push_back(i);
         };
         for (const Inst& in : f.blocks[static_cast<std::size_t>(i)].code) {
-            if (isBlockEnd(in.op)) {
-                forEachTarget(in, edge);
+            if (endsBlock(in.op)) {
+                forEachSuccessor(in, edge);
                 term = true;
                 break;
             }
@@ -127,7 +127,7 @@ namespace {
 
 int firstTerminator(const Block& b) {
     for (std::size_t i = 0; i < b.code.size(); ++i)
-        if (isBlockEnd(b.code[i].op)) return static_cast<int>(i);
+        if (endsBlock(b.code[i].op)) return static_cast<int>(i);
     return -1;
 }
 
@@ -136,7 +136,7 @@ int firstTerminator(const Block& b) {
 void dropDeadTail(Function& f) {
     for (Block& b : f.blocks) {
         for (std::size_t i = 0; i < b.code.size(); ++i) {
-            if (isBlockEnd(b.code[i].op)) break;
+            if (endsBlock(b.code[i].op)) break;
             if (b.code[i].op != Inst::Op::Call || !b.code[i].noReturn) continue;
             if (i + 2 == b.code.size() && b.code[i + 1].op == Inst::Op::Ret) break;
             b.code.resize(i + 1);
@@ -208,7 +208,7 @@ void threadJumps(Function& f) {
         return name;  // a cycle of empty jumps: leave it
     };
     for (Block& b : f.blocks) {
-        for (Inst& in : b.code) forEachTarget(in, [&](std::string& l) { l = resolve(l); });
+        for (Inst& in : b.code) forEachSuccessor(in, [&](std::string& l) { l = resolve(l); });
     }
 }
 

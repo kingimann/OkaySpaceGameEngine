@@ -1255,7 +1255,7 @@ private:
     bool Terminated() const {
         const auto& code = f_.blocks.back().code;
         if (code.empty()) return false;
-        return okaycodegen::isBlockEnd(code.back().op);
+        return okaycodegen::endsBlock(code.back().op);
     }
     void Jump(const std::string& label) {
         if (Terminated()) return;

@@ -50,7 +50,7 @@ std::set<std::string> loopBlocks(const Function& f) {
     std::vector<char> in(f.blocks.size(), 0);
     for (std::size_t t = 0; t < f.blocks.size(); ++t)
         for (const Inst& x : f.blocks[t].code)
-            forEachTarget(x, [&](const std::string& l) {
+            forEachSuccessor(x, [&](const std::string& l) {
                 auto it = at.find(l);
                 if (it != at.end() && it->second <= t)
                     for (std::size_t h = it->second; h <= t; ++h) in[h] = 1;
@@ -102,7 +102,7 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
         for (const Inst& in : b.code) {
             if (!cold) ++size;
             bool known = true;
-            forEachTarget(in, [&](const std::string& l) { known = known && blockNames.count(l) != 0; });
+            forEachSuccessor(in, [&](const std::string& l) { known = known && blockNames.count(l) != 0; });
             if (!known) return false;
             switch (in.op) {
             case Inst::Op::Lea:
@@ -193,7 +193,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
             for (Operand& o : in.args) shiftOperand(o, base);
             for (Operand& o : in.memArgs) shiftOperand(o, base);
             for (Operand& o : in.fpArgs) shiftOperand(o, base);
-            forEachTarget(in, [&](std::string& l) { l = rename.at(l); });
+            forEachSuccessor(in, [&](std::string& l) { l = rename.at(l); });
             if (in.op == Inst::Op::Ret) {
                 if (call.dst >= 0 && in.a.kind != Operand::Kind::None) {
                     Inst mv;

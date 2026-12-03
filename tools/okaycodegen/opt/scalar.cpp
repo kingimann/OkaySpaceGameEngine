@@ -378,8 +378,8 @@ void walk(Block& b, std::vector<Cell>& st, const std::vector<char>& taken, bool 
             auto it = g.id.find(label);
             if (it != g.id.end()) feasible->push_back(it->second);
         };
-        if (isBlockEnd(p->op)) {
-            forEachTarget(*p, go);
+        if (endsBlock(p->op)) {
+            forEachSuccessor(*p, go);
             ended = true;
         }
         if (ended) break;
@@ -586,7 +586,7 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
             Inst& e = b.code[k];
             const Inst& mv = b.code[k + 1];
             if (e.dst < 0 || e.op == Inst::Op::Call || e.op == Inst::Op::Local || e.op == Inst::Op::Lea ||
-                isBlockEnd(e.op))
+                endsBlock(e.op))
                 continue;
             if (mv.op != Inst::Op::Mov || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.extra < 8 ||
                 mv.fp != e.fp || mv.dst < 0 || mv.dst == e.dst)
@@ -603,7 +603,7 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
                 });
                 bool setsX = false;
                 forDefs(in, [&](int d) { setsX = setsX || d == x; });
-                if (setsX || isBlockEnd(in.op)) {
+                if (setsX || endsBlock(in.op)) {
                     ++end;
                     break;
                 }

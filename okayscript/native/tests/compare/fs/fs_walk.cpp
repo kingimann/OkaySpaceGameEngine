@@ -1,5 +1,5 @@
 // The C++ side of the std.fs and std.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
-// removes; <fstream> reads and copies. Our own code.
+// removes; <fstream> reads and copies; the hash is the engine's okay::StringId::HashOf. Our own code.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -8,6 +8,8 @@
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include "okay/Core/StringId.hpp"  // the engine's FNV-1a (HashOf), the hash both sides print
 
 namespace fsys = std::filesystem;
 
@@ -34,7 +36,7 @@ static void Walk(const std::string& dir, const std::string& shown, Totals& t, st
         }
         std::uintmax_t size = fsys::file_size(path);
         std::string d = ReadAll(path);
-        std::uint64_t lines = 0, words = 0, hash = 14695981039346656037ULL;
+        std::uint64_t lines = 0, words = 0;
         bool inWord = false;
         for (unsigned char c : d) {
             if (c == '\n') ++lines;
@@ -44,8 +46,8 @@ static void Walk(const std::string& dir, const std::string& shown, Totals& t, st
                 inWord = true;
                 ++words;
             }
-            hash = (hash ^ c) * 1099511628211ULL;
         }
+        const std::uint64_t hash = okay::StringId::HashOf(d);
         std::printf("%s %ju %ju %ju %016jx\n", rel.c_str(), static_cast<std::uintmax_t>(size), static_cast<std::uintmax_t>(lines),
                     static_cast<std::uintmax_t>(words), static_cast<std::uintmax_t>(hash));
         ++t.files;

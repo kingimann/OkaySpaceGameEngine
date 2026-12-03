@@ -8,9 +8,10 @@ import std.math as math
 //   fs_walk ROOT SCRATCH
 // Every file under ROOT (folders in byte order, `build` and `build-san` left out: they hold this machine's build
 // output), one line each: its path from ROOT, its size from Stat, then from its bytes (ReadAll): the line count, the
-// word count (runs of bytes that are not space, tab, newline, carriage return, vertical tab or form feed) and a 64-bit
-// FNV-1a hash. Then the totals, and a copy of the largest file into SCRATCH through an open File (64 KiB reads and
-// writes), read back and compared, and removed.
+// word count (runs of bytes that are not space, tab, newline, carriage return, vertical tab or form feed) and the
+// 64-bit FNV-1a hash as the engine's okay::StringId::HashOf gives it (0 for no bytes, never 0 otherwise). Then the
+// totals, and a copy of the largest file into SCRATCH through an open File (64 KiB reads and writes), read back and
+// compared, and removed.
 
 struct Totals {
     u64 files
@@ -84,6 +85,11 @@ void Walk(str dir, str shown, ref Totals t, ref String largest) {
                 words++
             }
             hash = math.WrappingMul(hash ^ (c as u64), 1099511628211)
+        }
+        if (d.length == 0) {
+            hash = 0
+        } else if (hash == 0) {
+            hash = 1
         }
         String line = String(rel.AsStr())
         line.Append(" ")

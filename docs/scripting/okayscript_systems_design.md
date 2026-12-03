@@ -1940,8 +1940,8 @@ propagation treated one as a constant, a bug found by the new tests), a function
 a division, a call and a store never move or vanish.
 
 **Inlining is refused when** the callee is bigger than the limit, calls itself, has a stack local, takes an address
-(Lea, LeaFrame), has float code, is variadic, calls setjmp, longjmp or alloca, is an inline (weak) function that reaches file-local data such as the static local of an inline function (okay-cc's `link41` test found this: the linker keeps one copy of such a function, and inlining it elsewhere made a second object), or the call passes memory or float
-arguments or takes a second result. The callee stays defined.
+(Lea, LeaFrame), returns a second result, is variadic, calls setjmp, longjmp or alloca, is an inline (weak) function that reaches file-local data such as the static local of an inline function (okay-cc's `link41` test found this: the linker keeps one copy of such a function, and inlining it elsewhere made a second object), or the call passes memory arguments or takes a
+second result. (Float code, float parameters and float results are inlined since section 26.) The callee stays defined.
 
 **Tests.** `tools/okaycodegen/tests/test_opt.cpp` (72 checks: each pass, every must-not-fold case, and 600 random
 programs run by a small interpreter before and after at level 1 and 2, `OPT_FUZZ=N` for more; 20,000 were run clean).
@@ -1955,7 +1955,136 @@ primes 102 ms to 95 ms, sort 25 ms to 26 ms (no change), matmul 19.4 ms to 16.5 
 (inlined helpers and the code after them). Small honest gains: most time is stack traffic and the overflow checks, which
 this optimizer cannot remove without range analysis.
 
-**Not done:** bounds-check and overflow-check removal (needs ranges), float registers, common subexpression
+**Not done:** bounds-check and overflow-check removal (needs ranges), float registers (done in section 26), common subexpression
 elimination, moving panic blocks out of the hot path (needs a hook in `x64/select` that omits the jump to the next block),
 signed divide by 2^k, the 10-benchmark set against g++ `-O2`, the Windows and ARM64 targets run with the optimizer on
 real machines (their program tests pass here).
+
+## 26. Stage 11 part B report (2026-12-03): floats in registers, and where the time went
+
+**Why.** Section 21 found the Noise port 3 to 11 times slower than g++ `-O2`, and section 24 found `std.math` 10 to 40
+times slower than glibc. Every float value lived in a stack slot and every operation loaded and stored it. All changes
+are in `tools/okaycodegen/`; okay-cc and the native OkayScript compiler get them without changes of their own.
+
+### 26.1 What changed, in the order the time was found
+
+1. **Float values in registers** (`ir/ir.cpp` `assignRegs`, `x64/select.cpp`, `arm64/select.cpp`). The existing
+   linear-scan allocator (Poletto and Sarkar 1999) runs a second scan for the float class, over the same intervals; no
+   second allocator. A virtual register used in any float position (a float operation, a float compare, the float side
+   of a convert, a float call argument or result, a float return, a float parameter) gets a float home; an integer
+   instruction that reads or writes it (bit tricks such as `Abs` or `Floor`'s magnitude test) moves it with `movq`
+   (x86-64) or `fmov` (AArch64). `RegHomes` gained `fhome`, `fsaved` and the target's `FloatPool` (callee-saved and
+   caller-saved counts):
+   - System V AMD64: no callee-saved float registers (ABI 3.2.1); homes xmm8-xmm15, all caller-saved.
+   - Microsoft x64: xmm6-xmm15 are callee-saved in full (all 128 bits); homes xmm6-xmm15 and xmm4-xmm5. The prologue
+     saves each used one with `movups` to 16-byte slots, and the epilogue restores it.
+   - AAPCS64: only the low 64 bits of v8-v15 are callee-saved (5.1.2); homes v8-v15 (saved as `d` registers, 8 bytes)
+     and v16-v31 (caller-saved).
+   A value in a caller-saved home that is live across a call is stored to its slot before the call and read from there
+   after it, as the integer homes already were. A function that calls `__okay_setjmp` gets no float homes (longjmp
+   does not restore them).
+2. **Integer selection on x86-64** (`x64/select.cpp`, `x64/encode.cpp`). With floats in registers, callgrind showed the
+   integer code (Noise's hash, the simplex lattice) taking the most time: every operation went through rax and rcx.
+   It now works on the homes: register-register forms, `imm32` operands, `[rbp+disp]` memory operands and loads and
+   stores with any base register (SIB for rsp and r12, a displacement for rbp and r13; Intel SDM vol. 2, 2.1.5).
+   A compare whose result is used once, by the branch after it, becomes `cmp`/`ucomisd` and one conditional jump
+   (float: `jp` for unordered, `ja`/`jae` with the operands swapped for less-than). A jump to the next block is left
+   out, and a `ret` in the last block falls into the epilogue. Constants use the shortest move
+   (`mov r32, imm32`, `mov r/m64, imm32`, `movabs`). Call arguments are loaded straight into the argument registers.
+3. **Parameters straight to their homes** in the prologue (a home that is itself an argument register goes through
+   its slot; variadic functions keep the old path), and narrowing moves read the source register (`movsx`/`movzx`).
+4. **Inlining of float functions** (`opt/inline.cpp`). The inliner refused any float code; now float parameters,
+   arguments and results are copied with 8-byte float moves. A callee with no calls inside is inlined up to 40
+   instructions (`kInlineLeaf`); other limits are those of section 25. Level 2 only (`--release`, okay-cc).
+
+`Sqrt` and `Floor` were already lowered inline by the native compiler (one `sqrtsd`, and a few IR operations), so they
+needed no change here. Struct results through memory are the native compiler's lowering (`okayscript/native/`, another
+lane) and are not changed.
+
+### 26.2 Results (linux-x64, as run, a shared machine with load 2 to 7 from other agents)
+
+Noise (`okayscript/native/tests/interop/noise_compare.cpp`, ns per call, best of the internal 5 runs, twice; old =
+before this change, `claude/okaycodegen-opt` merged with the interop and std.math work). Output still equals
+`noise_compare.out`: 0 differences on 100,000 inputs per function.
+
+| Function | g++ -O2 | old default | new default | old --release | new --release | new --release / g++ |
+|---|---|---|---|---|---|---|
+| hash | 2.9 | 14 | 7 | 12 | 5 | 1.1 |
+| value2 | 14.5 | 135 | 49 | 109 | 40 | 2.1 |
+| value3 | 36.4 | 276 | 96 | 213 | 64 | 1.3 |
+| perlin2 | 15.3 | 131 | 49 | 96 | 45 | 2.1 |
+| perlin3 | 30.0 | 327 | 117 | 232 | 114 | 2.9 |
+| simplex2 | 72.6 | 320 | 144 | 277 | 173 | 1.9 |
+| simplex3 | 96.8 | 497 | 220 | 472 | 255 | 2.1 |
+| worley2 | 51.3 | 546 | 131 | 438 | 124 | 1.9 |
+| worley3 | 160.2 | 1930 | 442 | 1596 | 309 | 1.9 |
+| layer2 | 330.4 | 1923 | 685 | 1820 | 604 | 1.6 |
+| layer3 | 492.7 | 2924 | 1204 | 3008 | 964 | 2.0 |
+
+So Noise went from 3 to 11 times slower than g++ to 1.1 to 2.9 times with `--release` (2 to 4 times by default).
+
+`std.math` (`run_math.sh --bench`, ns per call; new = best of 3 runs, old = one run). Accuracy: `run_math.sh` without
+`--bench` prints exactly the same lines as before (the file compared byte for byte), and the `--quick` runs on all three
+targets pass.
+
+| Function | <cmath> | old default | new default | old --release | new --release |
+|---|---|---|---|---|---|
+| Sqrt | 1.5 | 13 | 8 | 12 | 6 |
+| Floor | 2.2 | 26 | 15 | 24 | 15 |
+| Sin | 13.1 | 100 | 42 | 133 | 43 |
+| Cos | 13.5 | 138 | 36 | 92 | 35 |
+| Tan | 12.0 | 168 | 76 | 244 | 66 |
+| Asin | 11.4 | 341 | 139 | 350 | 118 |
+| Atan | 8.7 | 279 | 86 | 237 | 87 |
+| Atan2 | 21.3 | 292 | 107 | 320 | 84 |
+| Exp | 10.2 | 73 | 19 | 73 | 21 |
+| Log | 4.6 | 159 | 36 | 109 | 32 |
+| Log10 | 9.3 | 126 | 45 | 148 | 44 |
+| Pow | 12.6 | 127 | 53 | 134 | 44 |
+| Hypot | 22.5 | 174 | 77 | 160 | 38 |
+| Fmod | 11.7 | 76 | 30 | 61 | 32 |
+| Clamp | 3.0 | 46 | 25 | 47 | 19 |
+
+Over all 56 functions (geometric mean) the new code is 2.7 times faster, and `std.math` went from about 15 times
+slower than glibc to about 6 times (from 1.7 times for Hypot to 16 times for Log2F32). Most of what is left: every
+`std.math` function is a call at the default level (no inlining), the small ones pay a frame and the overflow checks,
+and float constants are built with `movabs` and `movq` each time instead of being read from a constant pool.
+
+### 26.3 Tests
+
+- `tools/okaycodegen/tests/float_programs.hpp` (new): a program with 28 float values alive across a call, more than any
+  target has float homes, so the allocator must spill; the expected result is computed by the host in the same order.
+- `test_win64_exec.cpp`: that program run as System V and as Microsoft x64 code, with host callees that overwrite
+  every caller-saved xmm register; a Windows x64 function using many float homes called from assembly that checks
+  xmm6-xmm15 come back with all 16 bytes; an inlined float function (lerp) built at level 2 and run.
+- `test_arm64_programs.cpp`: the same pressure across calls in the AArch64 simulator, and a check that `main`'s values
+  sit in callee-saved homes and that the callee saves d8-d15.
+- Broken on purpose: leaving out the Windows `movups` restore turned the xmm6-xmm15 check red; leaving out the AArch64
+  `d` restore turned the arm64 float-calls program red. Both were put back.
+- Results as run: OkayCodegen all 15 suites pass (`bash tools/okaycodegen/build.sh --test`); native OkayScript
+  (`okayscript/native/build.sh --test`): linux-x64, linux-arm64 and windows-x64 each 107 programs, 26 panic programs and
+  95 bad programs pass, interop 4 pass, std.math passes on all three; okay-cc (`tools/okaycc/build.sh`): lexer to diff
+  all pass, cppdiff 484 passed and 2 failed (`test_chat_json`, `test_blocks_privacy`, failing before this change too).
+  okay-cc's `test_ir` (`fact`, `join`) and `test_codegen` (regalloc) expectations were updated to the optimized output;
+  the two `test_ir` ones already failed on the base branch. Under `--release`, 10 panic tests expect frames that
+  inlining removes; the base branch gives the same 10.
+
+### 26.4 Unverified and not done
+
+Unverified: Windows x64 and AArch64 code was run only here (the Windows calling convention in-process on Linux, ARM64
+in our simulator), not on a real Windows PC or ARM64 machine. `.github/workflows/okaycodegen-run.yml` should prove, on
+real machines: the float programs give the host's bits on windows-x64 and linux-arm64; a function using xmm6-xmm15
+called from a real MSVC or MinGW program leaves them unchanged (and d8-d15 on ARM64); the Noise and `std.math` test
+programs built for those targets print the same output as on linux-x64.
+
+Not done: the AArch64 integer selection and compare-branch fusion of 26.1 step 2 (AArch64 got the float homes only);
+a float constant pool; argument-register hints for homes; common subexpression elimination; bounds-check and
+overflow-check removal; inlining at the default level; struct results in registers (native compiler).
+
+### 26.5 Written from, and IP
+
+System V AMD64 ABI 1.0 (3.2.1 registers, 3.2.3 parameter passing); Microsoft's x64 calling convention and x64 prolog
+and epilog pages (xmm6-xmm15 non-volatile); Arm's AAPCS64 (5.1.2, v8-v15 low 64 bits); Intel SDM vol. 2 (ModRM, SIB,
+REX, `movq`, `movups`, `ucomisd`, `cvtsi2sd`, `xorps`, `Jcc`) and the Arm ARM (`fmov`, `ldr`/`str` of `d`
+registers); Poletto and Sarkar 1999 (linear scan); Aho, Lam, Sethi and Ullman (inlining). Nothing copied from LLVM,
+GCC, Cranelift or any other compiler. Possible IP conflicts: none found.

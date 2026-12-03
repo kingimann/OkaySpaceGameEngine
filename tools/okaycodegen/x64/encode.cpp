@@ -37,31 +37,18 @@ std::string loadName(int width, bool uns) {
     return std::string(uns ? "movzx" : "movsx") + " rax, " + sizeName(width) + " ";
 }
 
+// The general registers' names by size (Intel SDM vol. 1, 3.4.1 and 3.7.2.1): row 0 64-bit, 1 32-bit, 2 16-bit, 3 8-bit.
+const char* const kRegNames[4][16] = {
+    {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"},
+    {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"},
+    {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"},
+    {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"}};
 }  // namespace
 
-std::string r64(int reg) {
-    static const char* const k[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
-                                    "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
-    return k[reg & 15];
-}
-
-std::string r32(int reg) {
-    static const char* const k[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
-                                    "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"};
-    return k[reg & 15];
-}
-
-std::string r16(int reg) {
-    static const char* const k[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di",
-                                    "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"};
-    return k[reg & 15];
-}
-
-std::string r8(int reg) {
-    static const char* const k[] = {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil",
-                                    "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"};
-    return k[reg & 15];
-}
+std::string r64(int reg) { return kRegNames[0][reg & 15]; }
+std::string r32(int reg) { return kRegNames[1][reg & 15]; }
+std::string r16(int reg) { return kRegNames[2][reg & 15]; }
+std::string r8(int reg) { return kRegNames[3][reg & 15]; }
 
 std::string rbpAt(int disp) {
     if (disp < 0) return "[rbp-" + std::to_string(-static_cast<long long>(disp)) + "]";

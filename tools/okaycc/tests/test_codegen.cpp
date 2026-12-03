@@ -87,7 +87,8 @@ int main() {
             "}\n"
             "int main() { return hot(4); }\n";
         auto stackIn = [](const std::string& as) {
-            std::string begin = "hot_while0_cond:";
+            // the loop: its body to its end (the test is rotated to the bottom of the body, opt/cfg.cpp)
+            std::string begin = "hot_while0_body:";
             std::string end = "hot_while0_end:";
             auto i = as.find(begin);
             auto j = i == std::string::npos ? std::string::npos : as.find(end, i);

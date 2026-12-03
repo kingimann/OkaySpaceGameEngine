@@ -110,6 +110,7 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
 "$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
+"$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -I "$ROOT/engine/include" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
   "$B/obj/okayscript_native_src_ModuleParser.o"
@@ -152,6 +153,11 @@ if [[ "${1:-}" == "--test" ]]; then
     "$HERE/$B/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$HERE/$B/okayscript" || status=1
+  # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
+  # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
+  # tests/bench/baseline.txt; more than the allowed rise fails.
+  python3 -I tests/bench/bench_check.py --okayscript "$HERE/$B/okayscript" --arm64-run "$HERE/$B/arm64_run" \
+    --count-insns "$HERE/$B/count_insns" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

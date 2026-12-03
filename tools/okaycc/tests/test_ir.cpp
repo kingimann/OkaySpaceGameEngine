@@ -41,20 +41,21 @@ int main() {
             "int main() {\n"
             "  return fact(5);\n"
             "}\n",
-            // The optimizer (OkayCodegen opt/, design note section 25) joins entry with the loop head and inlines the
-            // small fact into main.
+            // The optimizer (OkayCodegen opt/, design note sections 25 and 32) rotates the loop (its test copied to the
+            // bottom, so a turn runs one branch), writes the product straight into r ("t = r * n; r = t" coalesced:
+            // the narrowing copy to int is gone, the return reads only the low 4 bytes), and inlines the small fact
+            // into main, where the first test (5 > 1) is decided. n's narrowing copy stays: the compare reads all of n.
             "func fact\n"
             "entry:\n"
             "  mov v1, 1\n"
-            "while0_cond:\n"
             "  cgt v2, v0, 1\n"
             "  br v2, while0_body, while0_end\n"
             "while0_body:\n"
-            "  mul v3, v1, v0\n"
-            "  mov v1, v3\n"
+            "  mul v1, v1, v0\n"
             "  sub v4, v0, 1\n"
             "  mov v0, v4\n"
-            "  jmp while0_cond\n"
+            "  cgt v5, v0, 1\n"
+            "  br v5, while0_body, while0_end\n"
             "while0_end:\n"
             "  ret v1\n"
             // main: fact is small enough to inline (opt/inline.cpp), its blocks renamed inl0.*
@@ -62,18 +63,14 @@ int main() {
             "entry:\n"
             "  mov v1, 5\n"
             "  mov v2, 1\n"
-            "inl0.while0_cond:\n"
-            "  cgt v3, v1, 1\n"
-            "  br v3, inl0.while0_body, inl0.while0_end\n"
             "inl0.while0_body:\n"
-            "  mul v4, v2, v1\n"
-            "  mov v2, v4\n"
+            "  mul v2, v2, v1\n"
             "  sub v5, v1, 1\n"
             "  mov v1, v5\n"
-            "  jmp inl0.while0_cond\n"
+            "  cgt v6, v1, 1\n"
+            "  br v6, inl0.while0_body, inl0.while0_end\n"
             "inl0.while0_end:\n"
-            "  mov v0, v2\n"
-            "  ret v0\n");
+            "  ret v2\n");
 
     checkIr("dead",
             "int main(){int x; int y; x=1; y=2; return y;}\n",

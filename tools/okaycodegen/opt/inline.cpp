@@ -6,8 +6,9 @@
 // Only calls that are safe to replace are: a direct call of a function in this module, arguments in registers only
 // (integer and float), one result at most, and a callee that
 //   - is small and does not call itself,
-//   - has no stack local, no address of a register or of the frame (Local, Lea, LeaFrame) so no address can escape
-//     or be compared across the call,
+//   - takes no address of a register or of the frame (Lea, LeaFrame), so no address can escape or be compared
+//     across the call (a stack local, Local, is copied: it becomes a slot of the caller's frame; one call's slot is
+//     dead once the call returns, so a copy in a loop may reuse it),
 //   - is not variadic, and does not call setjmp or longjmp, alloca or the frame builtins.
 // Float code is inlined like the rest: a float argument is copied (all 8 bytes, a plain Mov) into the copy's float
 // parameter register, a float result back into the call's register the same way; the float operations themselves are
@@ -22,7 +23,7 @@ namespace okaycodegen {
 namespace opt {
 namespace {
 
-constexpr int kMaxCalleeInsts = 40;
+constexpr int kMaxCalleeInsts = 160;  // instructions outside panic blocks
 // The cost of a callee is its instruction count, with each call inside it counted as kCallCost (a call is several
 // instructions once its arguments are placed, and a copy of one in every caller is what makes code grow).
 constexpr int kCallCost = 8;
@@ -31,9 +32,36 @@ constexpr int kInlineConstArg = 26;   // a dearer one only where an argument is 
 // A leaf (a callee that calls nothing) up to this size: its call costs the caller the most (every caller-saved value,
 // all floats on System V, is written to the stack and read back around it), and it cannot grow the code further.
 constexpr int kInlineLeaf = 40;
-constexpr int kMaxCalleeBlocks = 14;
+// A callee given the address of one of the caller's stack slots (a value passed or returned through memory) up to this
+// size: once inlined, opt/promote.cpp can keep that value in registers instead of storing and loading it around the
+// call (design note 32).
+constexpr int kInlineSlotArg = 120;
+// A leaf called inside a loop up to this size: the call runs every turn, and inlined, the loop's values stay in
+// registers across it and the callee's loads and stores can be merged with the loop's (opt/cse.cpp).
+constexpr int kInlineLoopLeaf = 80;
+constexpr int kMaxCalleeBlocks = 24;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
-constexpr int kMaxGrowthPerCaller = 400;  // instructions added to one caller in one pass
+constexpr int kMaxGrowthPerCaller = 1200;  // instructions added to one caller in one pass
+
+// The blocks inside a loop, by block order: a jump from block t back to block h <= t puts h..t in a loop.
+std::set<std::string> loopBlocks(const Function& f) {
+    std::map<std::string, std::size_t> at;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) at[f.blocks[i].name] = i;
+    std::vector<char> in(f.blocks.size(), 0);
+    for (std::size_t t = 0; t < f.blocks.size(); ++t)
+        for (const Inst& x : f.blocks[t].code) {
+            if (x.op != Inst::Op::Jmp && x.op != Inst::Op::Br) continue;
+            for (const std::string* l : {&x.label, &x.label2}) {
+                auto it = at.find(*l);
+                if (it != at.end() && it->second <= t)
+                    for (std::size_t h = it->second; h <= t; ++h) in[h] = 1;
+            }
+        }
+    std::set<std::string> names;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i)
+        if (in[i]) names.insert(f.blocks[i].name);
+    return names;
+}
 
 bool refusedName(const std::string& n) {
     static const char* const names[] = {"setjmp", "_setjmp", "sigsetjmp", "__okay_setjmp", "__okay_longjmp", "longjmp",
@@ -56,6 +84,13 @@ bool reachesLocalData(const Function& f, const std::set<std::string>& localData)
     return false;
 }
 
+// A block that calls a function that never returns (a panic) only runs on the way out: it is not counted.
+bool coldBlock(const Block& b) {
+    for (const Inst& in : b.code)
+        if (in.op == Inst::Op::Call && in.noReturn) return true;
+    return false;
+}
+
 bool candidate(const Function& f, const std::set<std::string>& localData) {
     if (f.weakSym && reachesLocalData(f, localData)) return false;
     if (!understood(f) || f.varIntNamed >= 0 || f.params > kMaxRegsPassed) return false;
@@ -65,12 +100,12 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     std::set<std::string> blockNames;
     for (const Block& b : f.blocks) blockNames.insert(b.name);
     for (const Block& b : f.blocks) {
+        const bool cold = coldBlock(b);
         for (const Inst& in : b.code) {
-            ++size;
+            if (!cold) ++size;
             if (in.op == Inst::Op::Jmp && !blockNames.count(in.label)) return false;
             if (in.op == Inst::Op::Br && (!blockNames.count(in.label) || !blockNames.count(in.label2))) return false;
             switch (in.op) {
-            case Inst::Op::Local:
             case Inst::Op::Lea:
             case Inst::Op::LeaFrame:
                 return false;
@@ -114,6 +149,7 @@ void shiftOperand(Operand& o, int base) {
 void splice(Function& caller, std::size_t bi, std::size_t k, const Function& callee, int& nextReg, int& serial,
             std::set<std::string>& names) {
     const Inst call = caller.blocks[bi].code[k];
+    caller.plainLoads = caller.plainLoads && callee.plainLoads;  // the copy's loads keep their callee's promise
     const int base = nextReg;
     nextReg += registerCount(callee);
 
@@ -205,11 +241,26 @@ void inlineCalls(Module& m) {
     if (body.empty()) return;
     for (Function& caller : m.funcs) {
         if (!understood(caller)) continue;
+        // registers that hold the address of one of the caller's stack slots, or a fixed distance into one
+        std::vector<char> slotAddr(static_cast<std::size_t>(registerCount(caller)), 0);
+        auto isSlot = [&](const Operand& o) {
+            return o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < static_cast<int>(slotAddr.size()) &&
+                   slotAddr[static_cast<std::size_t>(o.reg)];
+        };
+        for (int pass = 0; pass < 2; ++pass)
+            for (const Block& b : caller.blocks)
+                for (const Inst& in : b.code) {
+                    if (in.dst < 0 || in.fp) continue;
+                    if (in.op == Inst::Op::Local || (in.op == Inst::Op::Mov && in.extra == 8 && isSlot(in.a)) ||
+                        (in.op == Inst::Op::Add && isSlot(in.a) && in.b.kind == Operand::Kind::Imm))
+                        slotAddr[static_cast<std::size_t>(in.dst)] = 1;
+                }
         int nextReg = registerCount(caller);
         int serial = 0;
         int growth = 0;
         std::set<std::string> names;
         for (const Block& b : caller.blocks) names.insert(b.name);
+        std::set<std::string> loops = loopBlocks(caller);
         for (std::size_t bi = 0; bi < caller.blocks.size(); ++bi) {
             for (std::size_t k = 0; k < caller.blocks[bi].code.size(); ++k) {
                 const Inst& in = caller.blocks[bi].code[k];
@@ -218,18 +269,26 @@ void inlineCalls(Module& m) {
                 if (it == body.end() || !callable(in, it->second, caller)) continue;
                 int size = 0;
                 bool leaf = true;
-                for (const Block& cb : it->second.blocks)
+                for (const Block& cb : it->second.blocks) {
+                    if (coldBlock(cb)) continue;
                     for (const Inst& ci : cb.code) {
                         size += ci.op == Inst::Op::Call ? kCallCost : 1;
                         leaf = leaf && ci.op != Inst::Op::Call;
                     }
-                bool constArg = false;
-                for (const Operand& o : in.args) constArg = constArg || o.kind == Operand::Kind::Imm;
-                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf))
+                }
+                bool constArg = false, slotArg = false;
+                for (const Operand& o : in.args) {
+                    constArg = constArg || o.kind == Operand::Kind::Imm;
+                    slotArg = slotArg || isSlot(o);
+                }
+                const bool hot = loops.count(caller.blocks[bi].name) > 0;
+                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf) &&
+                    !(slotArg && size <= kInlineSlotArg) && !(hot && leaf && size <= kInlineLoopLeaf))
                     continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;
                 splice(caller, bi, k, it->second, nextReg, serial, names);
+                loops = loopBlocks(caller);
                 break;  // the rest of this block is now in a new block, which the loop reaches later
             }
         }

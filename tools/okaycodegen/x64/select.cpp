@@ -8,6 +8,7 @@
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -498,6 +499,235 @@ void loadRegCall(Image& im, int r, const Operand& o, const std::vector<int>& spi
     else loadReg(im, r, o);
 }
 
+// The index register of a folded address (foldAddresses), in rdx when it has no register of its own; -1 for none.
+int memIndex(Image& im, const Inst& in) {
+    if (in.scale <= 0 || in.args.empty()) return -1;
+    int r = intReg(in.args[0]);
+    if (r < 0) {
+        loadReg(im, Rdx, in.args[0]);
+        r = Rdx;
+    }
+    return r;
+}
+
+// Address folding (x86-64 addressing modes, Intel SDM vol. 2, 2.1.5: base + index * scale + disp32). In straight-line
+// code (a run of blocks, each entered only from the one before), a Load or Store whose address register was set once,
+// earlier in the run, by "a = b + c" (c a constant: a
+// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) reads b and i
+// itself, when neither changes in between; then the add and shift, read by nothing else, go. Runs on selection's own
+// copy of the function, before registers are assigned (the folded registers are then read at the memory access).
+void foldAddresses(Function& f) {
+    int regs = f.params;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            regs = std::max(regs, in.dst + 1);
+            for (const Operand* o : {&in.a, &in.b})
+                if (o->kind == Operand::Kind::Reg) regs = std::max(regs, o->reg + 1);
+            for (const Operand& o : in.args)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+            for (const Operand& o : in.memArgs)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+            for (const Operand& o : in.fpArgs)
+                if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+        }
+    for (int r : f.fpParams) regs = std::max(regs, r + 1);
+    std::vector<int> defs(static_cast<std::size_t>(regs), 0);
+    std::vector<char> taken(static_cast<std::size_t>(regs), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) defs[static_cast<std::size_t>(in.dst)] += 1;
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) defs[static_cast<std::size_t>(in.b.reg)] += 2;
+            if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) taken[static_cast<std::size_t>(in.a.reg)] = 1;
+        }
+    for (int r = 0; r < f.params && r < regs; ++r) defs[static_cast<std::size_t>(r)] += 1;
+    for (int r : f.fpParams) defs[static_cast<std::size_t>(r)] += 1;
+    auto plain = [&](const Operand& o) {
+        return o.kind == Operand::Kind::Reg && o.reg >= 0 && !taken[static_cast<std::size_t>(o.reg)];
+    };
+    std::set<int> folded;  // the registers of the adds and shifts read by a folded address
+    // Runs of blocks where each one after the first is entered only from the one before it (by falling in or a
+    // branch): straight-line code, whatever the branches out to other blocks (a bounds check's panic) do.
+    std::map<std::string, int> preds;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        bool falls = true;
+        for (const Inst& in : b.code) {
+            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) {
+                preds[in.label] += 1;
+                if (in.op == Inst::Op::Br && in.label2 != in.label) preds[in.label2] += 1;
+            }
+            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                falls = false;
+                break;
+            }
+        }
+        if (falls && bi + 1 < f.blocks.size()) preds[f.blocks[bi + 1].name] += 1;
+    }
+    std::vector<std::vector<Inst*>> runs;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        Block& b = f.blocks[bi];
+        bool joins = bi > 0 && !runs.empty() && preds[b.name] == 1;
+        if (joins) {  // the one predecessor must be the block before
+            joins = false;
+            const Block& prev = f.blocks[bi - 1];
+            bool falls = true;
+            for (const Inst& in : prev.code) {
+                if ((in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) && (in.label == b.name || in.label2 == b.name))
+                    joins = true;
+                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                    falls = false;
+                    break;
+                }
+            }
+            joins = joins || falls;
+        }
+        if (!joins) runs.emplace_back();
+        for (Inst& in : b.code) runs.back().push_back(&in);
+    }
+    for (std::vector<Inst*>& code : runs) {
+        auto defAt = [&](int r, std::size_t before) -> int {  // the instruction before `before` that sets r, or -1
+            for (std::size_t k = before; k-- > 0;)
+                if (code[k]->dst == r) return static_cast<int>(k);
+            return -1;
+        };
+        auto unchanged = [&](int r, std::size_t from, std::size_t to) {  // r not set in (from, to)
+            for (std::size_t k = from + 1; k < to; ++k) {
+                const Inst& in = *code[k];
+                if (in.dst == r || (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg && in.b.reg == r)) return false;
+            }
+            return true;
+        };
+        for (std::size_t p = 0; p < code.size(); ++p) {
+            Inst& m = *code[p];
+            if ((m.op != Inst::Op::Load && m.op != Inst::Op::Store) || m.scale != 0 || m.disp != 0 || !plain(m.a)) continue;
+            const int t = m.a.reg;
+            if (defs[static_cast<std::size_t>(t)] != 1) continue;
+            int k = defAt(t, p);
+            if (k < 0) continue;
+            const Inst& add = *code[static_cast<std::size_t>(k)];
+            if (add.op != Inst::Op::Add || add.fp || !plain(add.a)) continue;
+            Operand base = add.a, index = Operand::none();
+            int scale = 0;
+            std::int64_t disp = 0;
+            if (add.b.kind == Operand::Kind::Imm) {
+                disp = add.b.imm;
+            } else if (plain(add.b)) {
+                index = add.b;
+                scale = 1;
+                // a shifted index: "i << k" set once, earlier in the run
+                int s = defAt(add.b.reg, static_cast<std::size_t>(k));
+                if (s >= 0 && defs[static_cast<std::size_t>(add.b.reg)] == 1) {
+                    const Inst& sh = *code[static_cast<std::size_t>(s)];
+                    if (sh.op == Inst::Op::Shl && !sh.fp && plain(sh.a) && sh.b.kind == Operand::Kind::Imm && sh.b.imm >= 0 &&
+                        sh.b.imm <= 3 && unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
+                        index = sh.a;
+                        scale = 1 << sh.b.imm;
+                    }
+                }
+            } else {
+                continue;
+            }
+            if (disp < INT32_MIN / 2 || disp > INT32_MAX / 2) continue;
+            if (!unchanged(base.reg, static_cast<std::size_t>(k), p)) continue;
+            if (scale > 0 && index.reg == add.b.reg && !unchanged(index.reg, static_cast<std::size_t>(k), p)) continue;
+            folded.insert(t);
+            if (scale > 0 && add.b.kind == Operand::Kind::Reg) folded.insert(add.b.reg);
+            m.a = base;
+            m.disp = static_cast<int>(disp);
+            m.scale = scale;
+            if (scale > 0) m.args = {index};
+        }
+    }
+    // the folded adds and shifts now read by nothing: gone
+    for (bool again = true; again;) {
+        again = false;
+        std::vector<int> uses(static_cast<std::size_t>(regs), 0);
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) {
+                auto use = [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg >= 0) uses[static_cast<std::size_t>(o.reg)] += 1;
+                };
+                use(in.a);
+                if (in.op != Inst::Op::Call) use(in.b);
+                for (const Operand& o : in.args) use(o);
+                for (const Operand& o : in.memArgs) use(o);
+                for (const Operand& o : in.fpArgs) use(o);
+            }
+        for (Block& b : f.blocks) {
+            std::vector<Inst> kept;
+            for (Inst& in : b.code) {
+                bool dead = (in.op == Inst::Op::Add || in.op == Inst::Op::Shl) && !in.fp && in.dst >= 0 &&
+                            folded.count(in.dst) &&
+                            defs[static_cast<std::size_t>(in.dst)] == 1 && !taken[static_cast<std::size_t>(in.dst)] &&
+                            uses[static_cast<std::size_t>(in.dst)] == 0;
+                if (dead) again = true;
+                else kept.push_back(std::move(in));
+            }
+            b.code = std::move(kept);
+        }
+    }
+}
+
+// Unsigned division by a constant d as a multiply by a "magic" number (Granlund and Montgomery, "Division by Invariant
+// Integers using Multiplication", PLDI 1994, sections 4 and 5; Warren, "Hacker's Delight", 10-8 and 10-9), worked out
+// here by long division. With m = ceil(2^(64+s) / d), q = floor(n * m / 2^(64+s)) for every 64-bit n when
+// m * d - 2^(64+s) <= 2^s (their theorem 4.2): q is the high half of n * m shifted right by s. When no such m fits in
+// 64 bits, the 65-bit one is used through its low 64 bits m' (with l = ceil(log2 d)): t = high(n * m'),
+// q = (t + (n - t) / 2) >> (l - 1) (their figure 4.1). d is kept below 2^31 so n - q * d needs one imul; powers of two
+// are shifts already (opt/scalar.cpp).
+struct DivMagic {
+    std::uint64_t m = 0;
+    int s = 0;
+    bool add = false;  // the 65-bit form
+};
+// floor(2^k / d) mod 2^64 and whether it is 2^64 or more, by binary long division.
+std::uint64_t powDiv(int k, std::uint64_t d, bool& big) {
+    std::uint64_t q = 0, r = 1;
+    big = false;
+    for (int i = 0; i < k; ++i) {
+        if (q >> 63) big = true;
+        q <<= 1;
+        r <<= 1;
+        if (r >= d) {
+            r -= d;
+            q |= 1;
+        }
+    }
+    return q;
+}
+std::uint64_t powRem(int k, std::uint64_t d) {
+    std::uint64_t r = 1;
+    for (int i = 0; i < k; ++i) {
+        r <<= 1;
+        if (r >= d) r -= d;
+    }
+    return r;
+}
+bool unsignedMagic(std::uint64_t d, DivMagic& out) {
+    if (d < 3 || d >= (1ull << 31) || (d & (d - 1)) == 0) return false;
+    int l = 0;
+    while ((1ull << l) < d) ++l;  // ceil(log2 d); d is not a power of two
+    for (int s = 0; s <= l; ++s) {
+        bool big = false;
+        std::uint64_t q = powDiv(64 + s, d, big);
+        std::uint64_t r = powRem(64 + s, d);  // never 0: d is odd or not a power of two times one
+        if (big || q == ~0ull || r == 0) continue;
+        // m = q + 1, and m * d - 2^(64+s) = d - r
+        if (d - r <= (1ull << s)) {
+            out.m = q + 1;
+            out.s = s;
+            out.add = false;
+            return true;
+        }
+    }
+    bool big = false;
+    std::uint64_t q = powDiv(64 + l, d, big);  // between 2^64 and 2^65: q mod 2^64 is m' - 1
+    out.m = q + 1;
+    out.s = l - 1;
+    out.add = true;
+    return true;
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
     if (in.fp && in.op == Inst::Op::Cvt) {
@@ -650,10 +880,15 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Or:
     case Inst::Op::Xor:
     case Inst::Op::Mul: {
-        int acc = intAcc(in);
-        loadReg(im, acc, in.a);
-        aluWith(im, in.op, acc, in.b);
-        storeReg(im, in.dst, acc);
+        // a commutative operation whose result shares b's register (ir/ir.cpp's register hint): b op a in place
+        Inst x = in;
+        if (x.op != Inst::Op::Sub && intRegOf(x.dst) >= 0 && intReg(x.b) == intRegOf(x.dst) &&
+            !(x.a.kind == Operand::Kind::Reg && x.a.reg == x.b.reg))
+            std::swap(x.a, x.b);
+        int acc = intAcc(x);
+        loadReg(im, acc, x.a);
+        aluWith(im, x.op, acc, x.b);
+        storeReg(im, x.dst, acc);
         break;
     }
     case Inst::Op::Shl:
@@ -671,7 +906,32 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         break;
     }
     case Inst::Op::Div:
-    case Inst::Op::Mod:
+    case Inst::Op::Mod: {
+        DivMagic mg;
+        if (in.uns && in.b.kind == Operand::Kind::Imm && unsignedMagic(static_cast<std::uint64_t>(in.b.imm), mg)) {
+            // n / d by a multiply (rcx = n, rdx = the high half of n * m), then n % d = n - q * d
+            loadRcx(im, in.a);
+            movImm(im, Rax, static_cast<std::int64_t>(mg.m));
+            unaryF7(im, Rcx, 4);  // MUL /4: rdx:rax = rax * rcx
+            if (!mg.add) {
+                if (mg.s > 0) shiftImm(im, Rdx, 5, mg.s);
+            } else {
+                movReg(im, Rax, Rcx);
+                aluReg(im, 0x29, Rax, Rdx);  // sub rax, rdx
+                shiftImm(im, Rax, 5, 1);
+                aluReg(im, 0x01, Rax, Rdx);  // add rax, rdx
+                if (mg.s > 0) shiftImm(im, Rax, 5, mg.s);
+                movReg(im, Rdx, Rax);
+            }
+            if (in.op == Inst::Op::Div) {
+                storeReg(im, in.dst, Rdx);
+            } else {
+                imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
+                aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
+                storeReg(im, in.dst, Rcx);
+            }
+            break;
+        }
         loadRax(im, in.a);
         note(im, [&] { return std::string(in.uns ? "xor edx, edx" : "cqo"); });
         if (in.uns) {
@@ -685,6 +945,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         unaryF7(im, Rcx, in.uns ? 6 : 7);  // DIV /6, IDIV /7
         storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
+    }
     case Inst::Op::Neg:
     case Inst::Op::Not: {
         int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
@@ -954,14 +1215,15 @@ void emitMem(Image& im, const Inst& in, int localOff) {
             loadReg(im, Rax, in.a);
             base = Rax;
         }
+        const int index = memIndex(im, in);
         if (fpHome(in.dst) >= 0 && (in.extra == 4 || in.extra == 8)) {
             // a float value straight into its xmm home (for 4 bytes the upper half is unspecified, as it is for every
             // 4-byte float value: float operations leave it so)
-            xmmBase(im, fpHome(in.dst), base, 0, in.extra, false);
+            xmmBase(im, fpHome(in.dst), base, in.disp, in.extra, false, index, in.scale);
             break;
         }
         int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
-        loadMem(im, d, base, 0, in.extra, in.uns);
+        loadMem(im, d, base, in.disp, in.extra, in.uns, index, in.scale);
         storeReg(im, in.dst, d);
         break;
     }
@@ -971,18 +1233,20 @@ void emitMem(Image& im, const Inst& in, int localOff) {
             loadReg(im, Rax, in.a);
             base = Rax;
         }
+        const int index = memIndex(im, in);
         const int width = in.extra == 0 ? 8 : in.extra;
         if (fpHome(in.b) >= 0 && (width == 4 || width == 8)) {
-            xmmBase(im, fpHome(in.b), base, 0, width, true);
+            xmmBase(im, fpHome(in.b), base, in.disp, width, true, index, in.scale);
         } else if (in.b.kind == Operand::Kind::Imm && (width < 8 || isImm32(in.b))) {
-            storeMemImm(im, base, 0, static_cast<std::int32_t>(in.b.imm), width);  // the low bytes of the constant
+            // the low bytes of the constant
+            storeMemImm(im, base, in.disp, static_cast<std::int32_t>(in.b.imm), width, index, in.scale);
         } else {
             int r = intReg(in.b);
             if (r < 0) {
                 loadReg(im, Rcx, in.b);
                 r = Rcx;
             }
-            storeMem(im, base, 0, r, width);
+            storeMem(im, base, in.disp, r, width, index, in.scale);
         }
         break;
     }
@@ -1001,7 +1265,9 @@ void emitMem(Image& im, const Inst& in, int localOff) {
 
 }  // namespace
 
-void selectFunction(Image& im, const Function& f, Target target) {
+void selectFunction(Image& im, const Function& original, Target target) {
+    Function f = original;
+    foldAddresses(f);
     curTarget = target;
     const bool win = onWin();
     RegHomes homes = assignRegs(f, floatPool(target));

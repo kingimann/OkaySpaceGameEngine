@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace okayscript {
@@ -1236,7 +1237,11 @@ std::vector<Token> SplitRanges(std::vector<Token> in) {
     std::vector<Token> out;
     auto number = [](const std::string& text, const Token& at, int col) {
         Token t{Tok::Number, text, 0.0, at.line};
-        t.number = std::stod(text);
+        try {
+            t.number = std::stod(text);
+        } catch (const std::out_of_range&) {  // the end of a range too large for a double (the lexer's own message)
+            Fail("OS1001", at.line, col, "number out of range");
+        }
         t.column = col;
         return t;
     };

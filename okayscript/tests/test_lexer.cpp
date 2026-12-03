@@ -98,6 +98,22 @@ int main() {
         CHECK_EQ(err("\n$\"never closed", line, col), std::string("unterminated string"));
         CHECK_EQ(line, 2);
     }
+    TEST("a number too large or too close to zero for a double is a lexer error at the number");
+    {
+        // std::stod throws std::out_of_range for these; it used to escape the lexer (the native compiler stopped with
+        // an uncaught exception; the CLI said "bad number: stod" with no line).
+        auto err = [](const std::string& s, int& line, int& col) {
+            try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
+            catch (const std::exception& e) { return std::string("other exception: ") + e.what(); }
+            return std::string("no error");
+        };
+        int line = 0, col = 0;
+        CHECK_EQ(err("x = 1\n  y = " + std::string(400, '9') + ".5", line, col), std::string("number out of range"));
+        CHECK_EQ(line, 2); CHECK_EQ(col, 7);
+        CHECK_EQ(err("0." + std::string(400, '0') + "1", line, col), std::string("number out of range"));
+        CHECK_EQ(line, 1); CHECK_EQ(col, 1);
+        CHECK_EQ(err("0." + std::string(400, '0') + " 1e309 " + std::string(308, '9'), line, col), std::string("no error"));
+    }
     TEST("a lexer error from a whole program is a SyntaxError with the line");
     CHECK_EQ(oktest::Run("print(1)\nprint(2)\nvar q = 5 ` 3"), std::string("ERROR syntax 3: unexpected character '`'"));
     TEST_RESULT();

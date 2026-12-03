@@ -18,6 +18,8 @@
 #include "okay/Render/OkayShader.hpp"     // Custom (.okayshader) surfaces
 
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain
+#include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Debug/GpuTimer.hpp"        // the frame's GPU timer scopes (HardwareTimer or a host timer)
 #include "okay/Debug/RenderStats.hpp"     // the frame's draw / upload / switch counts
 #include "GLRendererInternal.hpp"
@@ -120,6 +122,11 @@ bool GLRenderer::LoadGL(GLGetProc gp) {
     load(g.QueryCounter, gp, "glQueryCounter");
     load(g.GetQueryObjectiv, gp, "glGetQueryObjectiv");
     load(g.GetQueryObjectui64v, gp, "glGetQueryObjectui64v");
+    // Optional: instanced draws for the RHI (core names from GL 3.1 / 3.3, else the ARB extensions' names).
+    if (!load(g.VertexAttribDivisor, gp, "glVertexAttribDivisor")) load(g.VertexAttribDivisor, gp, "glVertexAttribDivisorARB");
+    if (!load(g.DrawArraysInstanced, gp, "glDrawArraysInstanced")) load(g.DrawArraysInstanced, gp, "glDrawArraysInstancedARB");
+    if (!load(g.DrawElementsInstanced, gp, "glDrawElementsInstanced")) load(g.DrawElementsInstanced, gp, "glDrawElementsInstancedARB");
+    load(g.VertexAttrib4fv, gp, "glVertexAttrib4fv");
     g.ok = r;
     if (!r) Log::Error("[gl] required OpenGL entry points missing — using software renderer");
     return r;
@@ -133,6 +140,61 @@ GLRenderer::~GLRenderer() {
     // GL objects are freed by Destroy() with the context current; without it the RHI device must not touch GL.
     if (m_rhi) rhi::AbandonGLDevice(*m_rhi);
     FreeHardwareTimer(false);
+}
+
+// Particles inside the frame: the RHI particle pass on this renderer's RHI device, drawing into the scene target
+// (m_fbo: the multisampled colour and depth renderbuffers, wrapped with WrapGLFramebuffer) after the meshes, so the
+// real depth buffer hides them and the post chain (bloom, tonemapping) sees them. Pictures come from the renderer's
+// own texture cache (WrapGLTexture), with the renderer's sampling put back afterwards.
+void GLRenderer::DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h,
+                                    bool linear) {
+    m_lastParticles = m_lastParticleBatches = 0;
+    bool any = false;   // nothing made or wrapped for a scene without live particles
+    for (const auto& up : scene.Objects()) {
+        const ParticleSystem* ps = up ? up->GetComponent<ParticleSystem>() : nullptr;
+        if (ps && ps->AliveCount() > 0) { any = true; break; }
+    }
+    if (!any || m_particlesFailed) return;
+    if (!m_rhi) m_rhi = rhi::CreateOpenGLDevice();
+    if (!m_rhi) { m_particlesFailed = true; return; }
+    if (!m_rhiParticles) {
+        m_rhiParticles.reset(new rhi::ParticlePass());
+        if (!m_rhiParticles->Init(*m_rhi)) {
+            Log::Error("[gl] RHI particle pass: ", m_rhi->LastError());
+            m_rhiParticles.reset();
+            m_particlesFailed = true;   // not again every frame; Destroy() lets it try again
+            return;
+        }
+    }
+    m_rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear));
+    std::vector<std::pair<unsigned int, rhi::TextureHandle>> wraps;   // GL texture -> its wrap, this frame only
+    m_rhiParticles->AddScene(scene, [&](const std::string& name) {
+        const unsigned int id = TextureFor(name);
+        if (!id) return rhi::TextureHandle{};
+        for (const auto& wr : wraps) if (wr.first == id) return wr.second;
+        rhi::TextureDesc td; td.width = 1; td.height = 1; td.sampled = true;   // the size is not used for sampling
+        const rhi::TextureHandle t = rhi::WrapGLTexture(*m_rhi, id, td);
+        wraps.push_back({id, t});
+        return t;
+    }, ignore);
+    m_lastParticles = m_rhiParticles->Instances();
+    m_lastParticleBatches = m_rhiParticles->Batches();
+    if (m_lastParticles) {
+        rhi::TextureHandle color, depth;
+        if (!rhi::WrapGLFramebuffer(*m_rhi, m_fbo, w, h, true, color, depth) || !m_rhiParticles->Draw(color, depth))
+            Log::Error("[gl] RHI particles: ", m_rhi->LastError());
+        m_rhi->Destroy(color); m_rhi->Destroy(depth);   // the wraps only: the framebuffer stays the renderer's
+    }
+    for (const auto& wr : wraps) {
+        m_rhi->Destroy(wr.second);
+        g.ActiveTexture(GL_TEXTURE0);
+        g.BindTexture(GL_TEXTURE_2D, wr.first);   // the RHI sampler changed its filter and wrap: put the picture's back
+        auto ti = m_texInfo.find(wr.first);
+        ApplyTextureSampling(ti != m_texInfo.end() ? ti->second : TextureSampling{});
+    }
+    g.BindTexture(GL_TEXTURE_2D, 0);
+    g.Enable(GL_DEPTH_TEST);   // Submit leaves the depth test off; the passes after the meshes expect it on
+    if (m_vao && g.BindVertexArray) g.BindVertexArray(m_vao);
 }
 
 bool GLRenderer::EnsureRhiBloom() {
@@ -859,6 +921,13 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     frameMarks.End();
     LastCullCounters().drawn = drawn;
     g.DisableVertexAttribArray(5); g.DisableVertexAttribArray(6);   // skin inputs off for the post passes
+    if (m_drawParticles) {
+        frameMarks.Begin("Particles");
+        DrawSceneParticles(scene, vp, eye, ignore, w, h, hdrOut);
+        frameMarks.End();
+    } else {
+        m_lastParticles = m_lastParticleBatches = 0;
+    }
     frameMarks.Begin("Post");
     // Resolve MSAA into the single-sample texture.
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, m_fbo);
@@ -1095,8 +1164,10 @@ void GLRenderer::DestroyTargets() {
 void GLRenderer::Destroy() {
     FreeHardwareTimer(true);
     m_rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    m_rhiParticles.reset();
     m_rhi.reset();
     m_rhiFailed = false;
+    m_particlesFailed = false;
     for (SizeSet& ps : m_parkedSets) DeleteSizeSet(ps);
     m_parkedSets.clear();
     DestroyTargets();

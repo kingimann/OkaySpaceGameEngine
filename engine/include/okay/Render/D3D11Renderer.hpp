@@ -92,6 +92,15 @@ public:
     /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
     GpuTimer* HardwareTimer();
 
+    /// Draw the scene's Particle Systems INSIDE the 3D frame (rhi::ParticlePass): one instanced draw per system,
+    /// depth-tested against the frame's depth buffer, before the post chain. Off by default; a host that turns it on
+    /// stops drawing particles itself (GLRenderer::SetDrawParticles is the same switch). UNVERIFIED on Windows.
+    /// Before Init() the switch is not kept.
+    void SetDrawParticles(bool on);
+    bool DrawsParticles() const;
+    std::size_t LastParticleCount() const;   ///< particles the last frame drew
+    std::size_t LastParticleDraws() const;   ///< their draw calls (one per system)
+
     /// Release all D3D resources + the device.
     void Destroy();
     ~D3D11Renderer();

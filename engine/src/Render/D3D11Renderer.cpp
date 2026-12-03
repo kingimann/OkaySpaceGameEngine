@@ -27,6 +27,8 @@
 #include "okay/Core/Time.hpp"
 #include "okay/Render/OkayShader.hpp"   // Custom (.okayshader) surfaces
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain, on the RHI (docs/rendering/rhi.md)
+#include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Debug/GpuTimer.hpp"          // HardwareTimer: timestamp queries
 #include "okay/Debug/RenderStats.hpp"       // the frame's draws, uploads, constants, read-backs
 
@@ -442,6 +444,11 @@ struct D3D11Renderer::Impl {
     std::unique_ptr<rhi::Device> rhiDev;
     std::unique_ptr<rhi::BloomPass> rhiBloom;
     bool rhiFailed = false;
+    // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on rhiDev, made on first use. UNVERIFIED on Windows.
+    std::unique_ptr<rhi::ParticlePass> rhiParticles;
+    bool drawParticles = false, particlesFailed = false;
+    std::size_t lastParticles = 0, lastParticleBatches = 0;
+    void DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h, bool linear);
     bool EnsureRhiBloom() {
         if (rhiBloom) return true;
         if (rhiFailed || !dev) return false;
@@ -456,6 +463,51 @@ struct D3D11Renderer::Impl {
         return false;
     }
 };
+
+// Particles inside the frame: the RHI particle pass on the RHI device made on this device, drawing into the scene target
+// (the multisampled render target and depth-stencil views, wrapped with WrapD3D11Targets) after the meshes, so the real
+// depth buffer hides them and the post chain sees them. Pictures are the renderer's own cached views (WrapD3D11ShaderView).
+// The RHI's Submit saves and restores the context state it touches. UNVERIFIED on Windows (compile-checked with MinGW).
+void D3D11Renderer::Impl::DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore,
+                                             int w, int h, bool linear) {
+    lastParticles = lastParticleBatches = 0;
+    bool any = false;
+    for (const auto& up : scene.Objects()) {
+        const ParticleSystem* ps = up ? up->GetComponent<ParticleSystem>() : nullptr;
+        if (ps && ps->AliveCount() > 0) { any = true; break; }
+    }
+    if (!any || particlesFailed || !dev) return;
+    if (!rhiDev) rhiDev = rhi::CreateD3D11Device(dev);
+    if (!rhiDev) { particlesFailed = true; return; }
+    if (!rhiParticles) {
+        rhiParticles.reset(new rhi::ParticlePass());
+        if (!rhiParticles->Init(*rhiDev)) {
+            Log::Error("[d3d11] RHI particle pass: ", rhiDev->LastError());
+            rhiParticles.reset();
+            particlesFailed = true;
+            return;
+        }
+    }
+    rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear));
+    std::vector<std::pair<ID3D11ShaderResourceView*, rhi::TextureHandle>> wraps;   // this frame only
+    rhiParticles->AddScene(scene, [&](const std::string& name) {
+        ID3D11ShaderResourceView* srv = TextureFor(name);
+        if (!srv) return rhi::TextureHandle{};
+        for (const auto& wr : wraps) if (wr.first == srv) return wr.second;
+        const rhi::TextureHandle t = rhi::WrapD3D11ShaderView(*rhiDev, srv, 1, 1);   // the size is not used for sampling
+        wraps.push_back({srv, t});
+        return t;
+    }, ignore);
+    lastParticles = rhiParticles->Instances();
+    lastParticleBatches = rhiParticles->Batches();
+    if (lastParticles) {
+        rhi::TextureHandle color, depth;
+        if (!rhi::WrapD3D11Targets(*rhiDev, rtv, dsv, w, h, color, depth) || !rhiParticles->Draw(color, depth))
+            Log::Error("[d3d11] RHI particles: ", rhiDev->LastError());
+        rhiDev->Destroy(color); rhiDev->Destroy(depth);   // the wraps only
+    }
+    for (const auto& wr : wraps) rhiDev->Destroy(wr.second);
+}
 
 D3D11Renderer::Impl::CustomPS* D3D11Renderer::Impl::EnsureCustomPS(const std::string& path) {
     const oshader::ShaderFile sf = oshader::LoadShaderFile(path);
@@ -1951,6 +2003,13 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
     }
     frameMarks.End();
     LastCullCounters().drawn = drawnN;
+    if (p->drawParticles) {
+        frameMarks.Begin("Particles");
+        p->DrawSceneParticles(scene, vp, eye, ignore, w, h, hdrOut);
+        frameMarks.End();
+    } else {
+        p->lastParticles = p->lastParticleBatches = 0;
+    }
     frameMarks.Begin("Post");
 
     const bool useChain = chain && p->EnsurePostTargets();
@@ -2248,6 +2307,11 @@ bool D3D11Renderer::RenderToTexture(const Scene& scene, const Mat4& vp, const Ve
     return ok;
 }
 
+void D3D11Renderer::SetDrawParticles(bool on) { if (m_impl) m_impl->drawParticles = on; }
+bool D3D11Renderer::DrawsParticles() const { return m_impl && m_impl->drawParticles; }
+std::size_t D3D11Renderer::LastParticleCount() const { return m_impl ? m_impl->lastParticles : 0; }
+std::size_t D3D11Renderer::LastParticleDraws() const { return m_impl ? m_impl->lastParticleBatches : 0; }
+
 GpuTimer* D3D11Renderer::HardwareTimer() {
     if (!m_impl || !m_impl->dev || !m_impl->ctx) return nullptr;
     if (!m_impl->hwTimer) m_impl->hwTimer.reset(new D3D11GpuTimer(m_impl->dev, m_impl->ctx));
@@ -2279,6 +2343,8 @@ void D3D11Renderer::Destroy() {
     for (auto& kv : p->meshVB) if (kv.second.vbuf) kv.second.vbuf->Release();
     p->meshVB.clear();
     p->rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    p->rhiParticles.reset();
+    p->particlesFailed = false;
     p->rhiDev.reset();     // drops its references to dev and ctx (released below)
     p->sunAtlas.Release();
     p->localAtlas.Release();

@@ -287,39 +287,19 @@ public struct Channel<T> {
     }
 }
 
-// ---- Shared<T>: one T on the heap that several threads read; it ends when the last Shared of it ends. Clone() makes
-// another owner (the count is atomic). Get() lends the T to read; change it only through what it holds (an Atomic, a
-// Mutex, a Channel).
-public struct Shared<T> {
-    ptr<u8> block  // [0] the owner count, [16] the T
+// ---- Shared<T>: one T on the heap that several threads read; it ends when the last Shared of it ends. A
+// `shareable class` (design note 38): copying a Shared, or Clone(), is another owner (the count is atomic). Get() lends
+// the T to read; change it only through what it holds (an Atomic, a Mutex, a Channel).
+public shareable class Shared<T> {
+    T value
 
-    public void Init(ref this, own T value) {
-        unsafe {
-            block = mem.Alloc(16 + SizeOf<T>())
-            (block as ptr<u64>)[0] = 1
-            *((block + 16) as ptr<T>) = value
-        }
+    public void Init(ref this, own T v) {
+        value = v
     }
     public Shared<T> Clone(this) {
-        unsafe {
-            sys.AtomicAdd(block as ptr<u64>, 1)
-            return Shared<T> { block = block }
-        }
+        return this
     }
     public ref T Get(this) {
-        unsafe {
-            return *((block + 16) as ptr<T>)
-        }
-    }
-    void Cleanup(ref this) {
-        unsafe {
-            if (block as u64 != 0) {
-                if (sys.AtomicAdd(block as ptr<u64>, 18446744073709551615) == 1) {  // adds -1 (wraps)
-                    CleanupAt((block + 16) as ptr<T>)
-                    mem.Free(block, 16 + SizeOf<T>())
-                }
-                block = 0 as ptr<u8>
-            }
-        }
+        return value
     }
 }

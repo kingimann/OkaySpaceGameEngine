@@ -1,8 +1,0 @@
-module class_struct_literal
-class Point {
-    i64 x
-    i64 y
-}
-void main() {
-    Point p = Point { x = 1, y = 2 }
-}

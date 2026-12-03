@@ -97,7 +97,8 @@ typedef struct okay_view_picture {
 int okay_view_render_scaled(okay_engine* e, int width, int height, float scale, int mode, okay_view_picture* out);
 /* How okay_view_render_scaled draws a moving view: `moving_scale` pixels per point (0 = automatic: as many as fit
  * `budget_ms` per picture, from what the last pictures cost), sharp again after `settle_seconds` without a move (0 to 5;
- * 0 = always sharp). The defaults are 0, 0.15 and 20. Since version 7. */
+ * 0 = always sharp). The defaults are 0, 0.15 and 20. While the game plays, the automatic budget is at most 8 ms, so the
+ * rest of a 60-a-second frame fits. Since version 7. */
 int okay_view_quality(okay_engine* e, float moving_scale, float settle_seconds, float budget_ms);
 int okay_view_orbit(okay_engine* e, float yaw_degrees, float pitch_degrees); /* turn the camera around what it looks at */
 int okay_view_pan(okay_engine* e, float dx, float dy);                       /* slide it: the scene follows (dx, dy) pixels */

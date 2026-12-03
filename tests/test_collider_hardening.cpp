@@ -400,5 +400,54 @@ int main() {
         // 500 km away a float position moves in steps of 3 cm, more than the 5 mm march step: passes 1 m above, a miss.
         CHECK(!hf->RayShape({-500000.0f, 1.0f, 0.0f}, {1, 0, 0}, 1.0e6f, tHit, n));
     }
+    // #888 finding 157: a collider layer outside 0..31 in a scene file is stored as the layer the collision matrix uses
+    // (modulo 32), with a warning, like the object's own layer; it used to be kept as 40 and act as layer 8.
+    {
+        const char* text =
+            "okayscene 3\n"
+            "gameobject 0 \"Wide\"\n"
+            "  active 1\n"
+            "  parent -1\n"
+            "  transform 0 0 0 0 0 0 1 1 1 1\n"
+            "  boxcollider3d 1 1 1 0 0 0 0 40 0\n"
+            "  boxcollider2d 1 1 0 0 0 33\n"
+            "end\n";
+        Scene t("layer_range"); std::string err; std::vector<std::string> warnings;
+        CHECK(SceneSerializer::Deserialize(t, text, &err, &warnings));
+        GameObject* g = t.Find("Wide");
+        auto* b3 = g ? g->GetComponent<BoxCollider3D>() : nullptr;
+        auto* b2 = g ? g->GetComponent<BoxCollider2D>() : nullptr;
+        CHECK(b3 && b3->layer == 8);
+        CHECK(b2 && b2->layer == 1);
+        int layerWarnings = 0;
+        for (const std::string& w : warnings) if (w.find("collider layer out of range") != std::string::npos) ++layerWarnings;
+        CHECK(layerWarnings == 2);
+    }
+    // #888 finding 152: physics reads each collider's layer. Moving the object to a layer (the Inspector's Layer, SetLayer,
+    // script set_layer) moves its colliders that were on the same layer; one set on purpose to another layer keeps it.
+    {
+        Scene s("layer_follow");
+        GameObject* g = Obj(s, "Target", {0, 0, 0});
+        auto* box = g->AddComponent<BoxCollider3D>();
+        auto* own = g->AddComponent<SphereCollider3D>();
+        own->layer = 3;                          // chosen on purpose
+        auto* flat = g->AddComponent<BoxCollider2D>();
+        s.Start();
+        CHECK(g->SetLayer(8));
+        CHECK(g->layer == 8);
+        CHECK(box->layer == 8);                  // followed the object
+        CHECK(flat->layer == 8);
+        CHECK(own->layer == 3);                  // kept its own layer
+        auto r = s.physics3D().Raycast(s, {0, 5, 0}, {0, -1, 0}, 10, nullptr, 1u << 8);
+        CHECK(r.hit);                            // a mask for layer 8 finds the object put on layer 8
+        CHECK(!g->SetLayer(40));                 // out of range: nothing changes
+        CHECK(box->layer == 8);
+        GameObject* child = Obj(s, "Child", {0, 0, 0});
+        child->transform->SetParent(g->transform);
+        auto* cb = child->AddComponent<BoxCollider3D>();
+        CHECK(g->SetLayer(5, true));             // with children
+        CHECK(cb->layer == 5 && box->layer == 5 && own->layer == 3);
+    }
+
     TEST_MAIN_RESULT();
 }

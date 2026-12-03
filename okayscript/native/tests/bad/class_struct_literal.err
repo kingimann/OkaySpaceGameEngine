@@ -1,1 +1,0 @@
-bad/class_struct_literal.okay:7:15: error OS2096: a Point object is made with Point() or Point(args) (its Init method), which give a reference to it (design note 38)

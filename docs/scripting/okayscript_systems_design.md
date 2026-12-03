@@ -1686,7 +1686,7 @@ error) is not done: it needs weak undefined symbols in our object writer.
 
 Not done: `--lib`/`--shared`, a panic hook (windows-x64 objects: done in section 33; linux-arm64 objects with AAPCS64 and
 `.eh_frame`: done in section 37),
-variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
+calls of variadic C functions (done in section 40), function pointers across the boundary (done in section 41), `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
 generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
 with <cmath> within a stated error), `const` arrays in read-only data (the gradient tables are writable module variables), inlining and xmm register
@@ -3180,7 +3180,7 @@ panic_in_host` checks the message and the exit code.
 ### 33.5 Not done
 
 `.pdata` in OkayScript's own `.exe` files (okay-link writes no exception directory yet; a C++ exception never passes
-through them); `export "C"` in a windows-x64 executable (OS2040); variadic C functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
+through them); `export "C"` in a windows-x64 executable (OS2040); calls of variadic C functions (done in section 40) and function pointers across the boundary (done in section 41); MSVC's `link.exe` was not tried (only MinGW's ld).
 
 ### 33.6 Written from, and IP
 
@@ -3587,10 +3587,9 @@ controls beyond the source the compiler already checks.
 - Real ARM64 hardware: the g++ run of the interop programs is in `okaycodegen-run`'s ARM64 job (unverified until it
   runs). Here the C++ side is compiled by okay-cc, which passes structs its own way on AArch64 (18.1), so abi,
   vec3_compare and noise_compare (struct arguments and results, HFAs, x8) run only on real ARM64 (`.only`).
-- `--lib`/`--shared`: the objects are for static linking. A shared library would need `-fPIC`-style code (GOT loads)
-  for global data references.
-- x18 (the platform register) is never used, as AAPCS64 asks for Linux and Android; variadic C functions and function
-  pointers across the boundary (as on the other targets).
+- `--lib`/`--shared`: done in section 42 (every object can go into a shared library).
+- x18 (the platform register) is never used, as AAPCS64 asks for Linux and Android; calls of variadic C functions (done in section 40) and function
+  pointers across the boundary (done in section 41).
 - Unwind tables in OkayScript's own executables.
 
 ### 37.8 Written from, and IP
@@ -3669,7 +3668,8 @@ shareable class Stats {            // atomic counts: may go to other threads
   drop flags, `Inflight` for half-made calls and literals).
 - **Debug builds** count live objects (`std.mem.LiveObjects()`) and `main` ends with `ClassLeakCheck` (std.core): when
   objects are still alive it writes `leak check: N class object(s) still alive at the end of main (a cycle of strong
-  references? make one side `weak`)` on standard error. Release builds count nothing.
+  references? make one side `weak`)` on standard error, then one line per place that made them (38.7). Release builds
+  count nothing.
 - **A program without classes** compiles to the same bytes as before (the leak check, LiveObjects and its counter are
   only put in a program that uses classes or calls them): checked on all 155 non-class run programs, debug and
   release, on linux-x64, windows-x64 and linux-arm64, the `tests/compare` programs, and `--emit obj` objects.
@@ -3709,8 +3709,8 @@ Sharing makes two dangers that a value with one owner does not have; both are ch
 - interop: `tests/interop/classes` (an object whose export builds, reads and drops a tree), linux-x64 and the
   windows-x64 stand-ins. LSP: hover shows `class`/`shareable class`, `weak` fields and the object's size; document
   symbols and completion use the Class kind.
-- Debug leak report: checked by hand (a two-object cycle prints the line above with N = 2 and exit code 0); it is on
-  standard error, which the run tests keep empty, so no run test has one.
+- Debug leak report: `run/class_leak_sites` (a run program may now have a `.err` file: its standard error is compared
+  instead of having to be empty).
 
 ### 38.5 Comparison: a scene graph (`tests/compare/scene_bench`)
 
@@ -3733,13 +3733,44 @@ comes back), weak references never give an ended object, and objects with non-at
 
 ### 38.7 Not done yet / unverified
 
-- **Deep chains:** ending a chain of about a million objects linked by strong references overflows the stack in
-  recursive cleanup (100,000 is fine). The same is true of `Box<T>` chains today; cleanup with a work list is the fix
-  for both.
-- The leak report gives the count, not the line that made each object (3.1 rule 6).
-- `shareable class` and std.sync's `Shared<T>` do the same job (shared, read-only after making, atomic count);
-  `Shared<T>` could become a shareable class or go (rule 19d), which changes std.sync and its tests.
-- Class module variables (OS2060, as any value that needs cleanup), struct literals for classes, operators on classes.
+- **Deep chains: fixed (2026-12-03).** Ending a chain of a million objects linked by strong references, or a million
+  `Box<T>`, used to overflow the stack in recursive cleanup. Now a class's cleanup function puts the objects of its own
+  class that it lets go on a list and cleans them up in a loop: the list is linked through each waiting object's count
+  word, which holds `~next` (always below zero), and a weak read takes only a count above zero as alive, so a waiting
+  object is never brought back. `Box<T>`'s Cleanup uses `CleanupAndFree(p, size)`: the T is cleaned up from a work
+  stack (16 blocks in the frame, then doubled on the heap), and a `Box<T>` met inside it gives its block to the stack.
+  The order is the one nested calls gave (an object's Cleanup, then each one it let go with all of theirs, first field
+  first), checked against the old compiler. Only a class that can hold an object of its own class directly in its fields (a
+  field, a `T?`, an enum case, a struct or array held inline) gets the list and the signed weak-read test; every other
+  class compiles as before (the benchmark counts are unchanged, `scene_bench` included). A chain through k different
+  classes still nests k deep, and one through a collection (a `List<T>` of children) nests one level per object. Test:
+  `run/class_deep_chain`.
+- **The leak report names the place: done (2026-12-03).** In a debug build each place that makes an object (a call of
+  the class, a struct literal) has a writable record: how many of its objects are alive, the class name, the file, line
+  and column. An object keeps its record's address in one word after its fields (debug builds only: the fields'
+  offsets do not change, and release objects are as before), the count goes up when it is made and down when its strong
+  count reaches zero (atomically for a shareable class), and the leak check lists every record still above zero, for
+  example `  2 Node made at run/class_leak_sites.okay:13:13`. Each object is 8 bytes bigger in a debug build.
+- **Done (2026-12-03):** std.sync's `Shared<T>` is now a generic `shareable class` holding one T, so the shared,
+  atomically counted object is written once (rule 19d). `Shared<T>(v)`, `Clone()` and `Get()` keep their meaning;
+  copying a Shared is now also another owner. The thread programs that use it give the same output, the refusals
+  (OS2083) the same messages, and the benchmark counts are unchanged.
+- **Operators on classes: done (2026-12-03).** `+ - * / % ==  != < <= > >=` and unary `-` work on a class, and on a
+  struct that needs cleanup, through the same fixed method names as for value structs: the operator is a method call,
+  so operands and results are counted and cleaned up as a call's are. `==` on a class with Equals calls it; without
+  Equals it still compares which object. Test `run/operators_class` (`a + b + c` on objects and on owned text, every
+  object and block back at the end); the two refusals it replaces (`bad/class_equals_method`,
+  `bad/operator_cleanup_type`) are gone.
+- **Class module variables: done (2026-12-03).** A module variable may hold `C?` for a class C: None at the start, and
+  it ends when main ends (last declared first, None put in before its cleanup runs, then the leak check). An object
+  reached through it is pinned while a statement uses it, so a method that replaces the variable keeps running on a
+  live object (`run/class_module_var`). Still refused (OS2060): a class without `?` (a module variable starts as zeros),
+  other values that need cleanup (a List's buffer could be replaced while a foreach walks it), an object for C or C++
+  (no main), and a program that starts threads (a thread could still use the variable when main ends cleans it up).
+- **Struct literals for classes: done (2026-12-03).** `C { a = 1, b = x }` makes a new object with those fields, as a
+  struct literal makes a struct: a field left out takes its starting value (one with none must be given), a weak field
+  left out starts empty, and Init is not run. An error while a field's value is worked out lets the half-made object go
+  (its Cleanup runs). Test `run/class_literal`; `bad/class_struct_literal` (the old refusal) is gone.
 - A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
   class fields are).
 - Shareable classes use full-barrier atomic adds where release/acquire would do.
@@ -3784,6 +3815,12 @@ changed (`tools/okaycodegen/`, `okayscript/native/src/`); `okayscript/std/math.o
    and reload through the slot); on System V x86-64 floats also live in xmm2-xmm7 after xmm8-xmm15 (a call reads such
    an argument from its slot, and a parameter whose home is another parameter's incoming register goes through its slot).
 6. **`okayscript build --asm`** (linux-x64) prints the selected x86-64 code, with the pool, for this work.
+
+Tried and dropped (2026-12-03): letting promotion keep a lent slot in registers around a call whose result is a
+plain number (a front-end promise that the result is no address into the slot). Sin's `DD` stayed out of memory, but
+every lent field is then stored before and loaded after each such call, and `map_bench` (lookups in a loop, each with a
+lent key) became 7.4% slower in the benchmark check; Sin's count moved by 1%. A slot should be kept in registers only
+where it is not lent in a loop: a future change, with the benchmark check deciding.
 
 Not done: struct results in registers (item 4 of the brief; the `DD` slot of Sin and the others still lives in
 memory because promotion refuses a slot passed to a call with an integer result, `ReduceHuge`), swapping float
@@ -3836,3 +3873,120 @@ the System V AMD64 psABI 3.2.1 and 3.2.3 (xmm registers); IEEE 754-2019; P. Cous
 interpretation" (1977) and R. E. Moore, "Interval Analysis" (1966); general compiler techniques (binary search
 lowering of a switch, tail duplication of a branch, liveness at calls). Our own code; nothing taken from GCC, LLVM or
 any other compiler or library. Possible IP conflicts: none found.
+
+## 40. C functions with `...` (2026-12-03)
+
+**What.** An `extern "C"` declaration may end its parameters with `...` (a C function that takes further arguments,
+such as `printf`): `extern "C" { f64 host_mix(i32 count, ptr<u8> kinds, ...) }`. A call passes the named arguments as
+before and any number after them. This was one of the C interop gaps of 21.7, 33.5 and 37.7.
+
+- **The further arguments** are numbers, bools, chars, plain enums and pointers, passed with C's default argument
+  promotions (ISO C17 6.5.2.2): an f32 goes as a double, a whole number, bool or char narrower than 32 bits as an int
+  (its register already holds it sign- or zero-extended), a whole-number literal as an i32 if it fits, else an i64 (as
+  a C integer constant). A struct, str, slice, class or closure is refused (OS2040), as are `ref` and `own` there
+  (OS2048); fewer arguments than the named parameters says "takes at least N arguments" (OS2005). `...` is refused on
+  a function that is not `extern "C"` and as the only parameter (OS2040).
+- **linux-x64** (System V AMD64 ABI 3.2.3, 3.5.7): the further arguments go where named ones of their type would, and
+  `al` holds how many vector registers carry arguments (OkayCodegen already did this for okay-cc's calls).
+- **windows-x64 objects** (Microsoft x64 convention for varargs): a double in positions 0 to 3 goes in its xmm
+  register and its bits in the integer register of the same position, since the callee may read either.
+- **linux-arm64** (AAPCS64 as Linux uses it): further arguments are passed exactly as named ones (Apple's platforms put
+  them on the stack; not a target here).
+- `okayscript lsp` shows `, ...` in such a function's signature.
+
+**Tests.** `interop/varargs` (OkayScript calls a C++ function with `...` with 3, 6, 23 and 6 arguments: promotions of
+i8, u8, bool, char, f32, i16, u16, a pointer, an i64 literal, more integers and doubles than registers; the C++ side
+reads them with `va_arg` and makes the same calls itself, and both answers are printed side by side): linux-x64 and
+the windows-stand-ins run (GCC's `ms_abi` with its `__builtin_ms_va_*` built-ins); linux-arm64 in our simulator with
+okay-cc compiling the C++ side (`linux-arm64-okaycc`, all four lines the same); real ARM64 and real Windows runs are
+okaycodegen-run's jobs (unverified until they run). `bad/varargs_not_extern`, `bad/varargs_struct_arg`,
+`bad/varargs_too_few`.
+
+**Not done.** An OkayScript function that itself takes `...` (`export "C"` with `...`, reading the arguments: a
+`va_list` in the language); function pointers across the boundary (done in section 41).
+
+**Written from**, and IP: ISO C17 6.5.2.2 and 7.16 (default argument promotions, `<stdarg.h>`); the System V AMD64
+psABI 3.2.3 and 3.5.7; Microsoft's x64 calling convention documentation (varargs); AAPCS64 6.4 and the Linux use of it.
+Our own code. Possible IP conflicts: none found.
+
+## 41. C function pointers across the boundary (2026-12-03)
+
+**What.** A new type, `extern "C" (T, U) => R`: the address of a function that follows the target's C calling
+convention, 8 bytes. It closes the other C interop gap of 21.7, 33.5 and 37.7 (with section 40).
+
+- **Made from** the name of an `export "C"` or `extern "C"` function used as a value (before this, OS2011 refused
+  that): `host_sort(&items[0], 5, okay_descending)`. It may also start a module variable (`extern "C" (f64, i32) =>
+  f64 saved = okay_scale_twice`: the address is a relocation in the data). A plain OkayScript function or a lambda
+  cannot be one (they use this program's own convention and may carry captures): "only an `export "C"` or `extern
+  "C"` function has a C address" (OS2002).
+- **Passed** to and from C as a parameter or result of `extern "C"` and `export "C"` functions, kept in locals,
+  struct fields and module variables.
+- **Called** with `f(args)`, `s.f(args)` or through a module variable, inside `unsafe` (OS2009: C's code runs), with
+  the C convention of the target: System V on linux-x64 (`call` through a register), the Microsoft x64 convention in
+  windows-x64 objects, AAPCS64 on linux-arm64.
+- **Limits:** its parameters and result are numbers, bools, pointers and other C function pointers (OS2041 for a
+  struct: an AAPCS64 HFA or an x8 result needs the edge stub of 37.2, which is per named function today); no zero
+  value (OS2050's "has no zero"), no `==`; a C function with `...` cannot be named as one yet.
+- Also: a call through a module variable that holds a function value (closure or C pointer) now works (it was
+  "unknown name"), and `okayscript lsp` writes function types as `(T) => R` and `extern "C" (T) => R` (it wrote
+  `<T>` before).
+
+**Tests.** `interop/cfunc`: OkayScript's compare function given to a C++ insertion sort; C++ calling back through a
+pointer; a pointer C returns, called from a local, a struct field and a module variable; a C++ pointer and an
+OkayScript one passed in and called with an f64 and an i32 argument. Passes on linux-x64, the windows-stand-ins run
+(`ms_abi` pointers) and linux-arm64 in our simulator with okay-cc; real Windows and ARM64 in okaycodegen-run
+(unverified until it runs). `bad/cfunc_needs_unsafe`, `bad/cfunc_struct_param`, `bad/cfunc_from_plain`.
+
+**Not done.** Structs through C function pointers; a null test (C may hand over a null pointer; calling it crashes as
+in C); OkayScript closures given to C with a context pointer (the usual `void* user` pattern can be written by hand).
+
+**Written from**, and IP: the System V AMD64 psABI 3.2.3, Microsoft's x64 calling convention documentation, AAPCS64
+6.4; ISO C17 6.3.2.1 and 6.5.2.2 (function designators and calls through pointers). Our own code. Possible IP
+conflicts: none found.
+
+## 42. Objects for shared libraries (2026-12-03)
+
+**What.** OkayScript's ELF objects (linux-x64 and linux-arm64, `--emit obj`) can now be linked into a shared library
+(`g++ -shared`, an Android `.so`, a plugin) as well as into a program. Before, `ld -shared` refused them ("relocation
+R_X86_64_PC32 against symbol `okay_descending' can not be used when making a shared object; recompile with -fPIC");
+it is the `--lib`/`--shared` gap of 21.7 and 37.7. There is no new option: every object is written this way, and a
+program links the same as before.
+
+The code was already position-independent apart from two kinds of reference, which the object writer
+(`tools/okaycodegen/obj/elf.cpp`) now writes differently:
+
+- **To a function or variable this object defines and exports** (`export "C"`): the relocation is against the
+  section's own symbol plus the offset, not the global name. A global with default visibility can be replaced by
+  another library's copy at load time ("preempted"), so a linker refuses a PC-relative reference to it in a shared
+  library; a reference to the section is local. The exported name is still exported. A weak definition keeps its
+  name (another object's strong one must win). One effect: inside the library, the function's address is its own,
+  while a non-PIE program that takes the address itself may get a PLT stub's address; OkayScript has no `==` on C
+  function pointers (section 41), and a PIE program (the default on current Linux and on Android) gets the same one.
+- **The address of a C function the object does not define** (section 41, `host_apply(host_double, 21)`): loaded
+  from the GOT, the table of addresses the loader fills in. x86-64: the `lea r, [rip+s]` becomes
+  `mov r, [rip+s@GOTPCREL]` (opcode 8D to 8B, `R_X86_64_REX_GOTPCRELX`); AArch64: `adrp` + `add :lo12:` becomes
+  `adrp :got:` + `ldr :got_lo12:` (`R_AARCH64_ADR_GOT_PAGE`, `R_AARCH64_LD64_GOT_LO12_NC`). Linking a program, GNU
+  ld turns them back into the direct form; our own linker (okay-ld, `tools/okaycodegen/link/link.cpp`) does the same
+  (it keeps no GOT). Calls of outside functions were already `PLT32` and `CALL26`, which work in a shared library.
+
+Data that holds addresses (string tables, class tables, `extern "C"` pointers in module variables) uses 64-bit
+absolute relocations in `.data`, which the loader fills in (`R_X86_64_RELATIVE` once linked). There are no TLS
+relocations: in an object, OkayScript never reads `fs` or `tpidr_el0` (its thread pointer is 0 there, `ThreadPointer`
+in `Lower.cpp`), so nothing needs a TLS model that a shared library cannot use.
+
+**Tests.** A new interop run, `OKAY_INTEROP_TARGET=linux-x64-shared` (in `build.sh --test`): each program's
+OkayScript objects linked into `lib<NAME>.so`, the C++ program linked against it and run; 11 programs pass, the same
+output as the static run. `interop/cfunc` gained the GOT case (`named: 43008`), which passes on linux-x64, the shared
+run, the windows-stand-ins run and linux-arm64 in our simulator through okay-ld's relaxation. Not run: an AArch64
+shared library (no AArch64 linker here; okaycodegen-run's ARM64 job links statically), and an Android `.so` on a
+device (unverified). Windows COFF objects are unchanged (a DLL needs no GOT).
+
+**Speed.** A program's code is unchanged except a C function named as a value (one `mov` from the GOT, which a static
+link turns back into the `lea`); the benchmark counts cannot move (none of them names a C function).
+**Security.** No text relocations: the code stays read-only in a shared library. The writer changes a `lea` or an
+`add` only when the bytes are exactly that instruction; otherwise it leaves the relocation as before.
+
+**Written from**, and IP: the System V AMD64 psABI 4.4 (relocation types, GOTPCRELX and its relaxation), ELF for
+the Arm 64-bit Architecture 5.7.3 (GOT relocations), the Arm Architecture Reference Manual's ADD (immediate) and LDR
+(immediate, unsigned offset) encodings, the System V gABI (symbol binding and visibility, section symbols). Our own
+code. Possible IP conflicts: none found.

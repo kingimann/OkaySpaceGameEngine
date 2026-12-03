@@ -256,18 +256,63 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         ai64(r, addend);
     };
     bool arm = im.arch == Arch::Arm64;
+    // So the object can also go into a shared library (`-shared`, an Android .so; design note 42), two kinds of
+    // reference are written the way position-independent code needs them, and work in a program just the same:
+    // - to a strong global this object defines: against its section's symbol (1-3) plus its offset, so the
+    //   reference is local (a global with default visibility can be preempted in a shared library, and the linker
+    //   refuses a PC-relative reference to it: "recompile with -fPIC"). A weak definition stays against its name,
+    //   since another object's strong one replaces it.
+    // - the address of a symbol no object here defines (a C function named as a value, design note 41): loaded
+    //   from the GOT, the table of addresses the dynamic loader fills in. x86-64: `lea r, [rip+s]` becomes
+    //   `mov r, [rip+s@GOTPCREL]` (opcode 8D to 8B, R_X86_64_REX_GOTPCRELX 42; System V AMD64 psABI 4.4); AArch64:
+    //   `adrp` + `add :lo12:` becomes `adrp :got:` + `ldr :got_lo12:` (R_AARCH64_ADR_GOT_PAGE 311 and
+    //   R_AARCH64_LD64_GOT_LO12_NC 312; ELF for the Arm 64-bit Architecture 5.7.3). A linker making a program may
+    //   turn them back into the direct form.
+    std::map<std::string, const Image::Pub*> strong;
+    for (const Image::Pub& p : im.pubs)
+        if (p.global && !p.weak && p.sec >= 1 && p.sec <= 3) strong[p.name] = &p;
     for (const Fix& f : im.fixes) {
         if (f.kind == FixKind::Rel32 || isA64Local(f.kind)) continue;
         std::uint32_t sym = ensure(f.target);
+        std::int64_t add = 0;
+        auto own = strong.find(f.target);
+        if (own != strong.end()) {
+            sym = static_cast<std::uint32_t>(own->second->sec);
+            add = static_cast<std::int64_t>(own->second->off);
+        }
+        bool undefined = own == strong.end() && !im.labels.count(f.target);
         if (f.kind == FixKind::Abs64) {
             std::uint32_t abs = arm ? a64RelocType(FixKind::Abs64) : 1u;
             if (f.at >= im.dataStart && f.at < im.dataEnd)
-                addRela(relaData, f.at - im.dataStart, sym, abs, 0);
+                addRela(relaData, f.at - im.dataStart, sym, abs, add);
             else if (f.at >= im.roStart && f.at < im.roEnd)
-                addRela(relaRo, f.at - im.roStart, sym, abs, 0);
+                addRela(relaRo, f.at - im.roStart, sym, abs, add);
         } else if (f.at < im.textEnd) {
-            if (isA64(f.kind)) addRela(relaText, f.at, sym, a64RelocType(f.kind), 0);
-            else addRela(relaText, f.at, sym, f.kind == FixKind::Plt32 ? 4u : 2u, -4);
+            if (isA64(f.kind)) {
+                std::uint32_t type = a64RelocType(f.kind);
+                if (undefined && f.kind == FixKind::A64AdrpHi21) {
+                    type = 311;
+                } else if (undefined && f.kind == FixKind::A64AddLo12 && f.at + 4 <= text.size()) {
+                    std::uint32_t w = static_cast<std::uint32_t>(text[f.at]) | static_cast<std::uint32_t>(text[f.at + 1]) << 8 |
+                                      static_cast<std::uint32_t>(text[f.at + 2]) << 16 |
+                                      static_cast<std::uint32_t>(text[f.at + 3]) << 24;
+                    if ((w & 0xFFC00000u) == 0x91000000u) {  // add xd, xn, #imm (64-bit, no shift)
+                        w = 0xF9400000u | (w & 0x3FFu);         // ldr xd, [xn, #imm] (64-bit, unsigned offset)
+                        for (int i = 0; i < 4; ++i) text[f.at + static_cast<std::size_t>(i)] = static_cast<unsigned char>(w >> (8 * i));
+                        type = 312;
+                    }
+                }
+                addRela(relaText, f.at, sym, type, add);
+            } else {
+                std::uint32_t type = f.kind == FixKind::Plt32 ? 4u : 2u;
+                // lea with RIP + disp32: REX.W (48 or 4C), 8D, ModRM with mod 00 and rm 101.
+                if (undefined && f.kind == FixKind::Pc32 && f.at >= 3 && text[f.at - 2] == 0x8D &&
+                    (text[f.at - 1] & 0xC7) == 0x05 && (text[f.at - 3] & 0xFB) == 0x48) {
+                    text[f.at - 2] = 0x8B;
+                    type = 42;
+                }
+                addRela(relaText, f.at, sym, type, add - 4);
+            }
         }
     }
     // .eh_frame's pc_begin fields: place-relative 32-bit values against the .text section symbol (index 1),

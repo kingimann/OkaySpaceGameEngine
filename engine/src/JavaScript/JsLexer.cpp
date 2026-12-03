@@ -5,6 +5,7 @@
 // whole source is tokenized first (the parser looks ahead to find arrow functions);
 // template substitutions are tracked with a stack of open braces.
 #include "JsInternal.hpp"
+#include "okay/Core/Utf8.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -30,36 +31,7 @@ std::u16string AsciiTo16(const char* s) {
     return o;
 }
 
-std::u16string Utf8To16(std::string_view s) {
-    std::u16string o;
-    o.reserve(s.size());
-    std::size_t i = 0;
-    while (i < s.size()) {
-        unsigned char c = (unsigned char)s[i];
-        std::uint32_t cp;
-        int n;
-        if (c < 0x80) { cp = c; n = 1; }
-        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; }
-        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 4; }
-        else { o += (char16_t)0xFFFD; ++i; continue; }
-        if (i + (std::size_t)n > s.size()) { o += (char16_t)0xFFFD; break; }
-        bool bad = false;
-        for (int k = 1; k < n; ++k) {
-            unsigned char d = (unsigned char)s[i + (std::size_t)k];
-            if ((d & 0xC0) != 0x80) { bad = true; break; }
-            cp = (cp << 6) | (d & 0x3F);
-        }
-        if (bad) { o += (char16_t)0xFFFD; ++i; continue; }
-        i += (std::size_t)n;
-        if (cp >= 0x10000) {
-            cp -= 0x10000;
-            o += (char16_t)(0xD800 + (cp >> 10));
-            o += (char16_t)(0xDC00 + (cp & 0x3FF));
-        } else o += (char16_t)cp;
-    }
-    return o;
-}
+std::u16string Utf8To16(std::string_view s) { return okay::utf8::ToUtf16(s.data(), s.size()); }   // malformed bytes: U+FFFD
 
 std::string Utf16To8(const std::u16string& s) {
     std::string o;
@@ -116,14 +88,10 @@ struct Lexer {
         return false;
     }
     // A code point at i (UTF-8), and its byte length.
-    std::uint32_t PeekCp(std::size_t at, int* len) const {
-        unsigned char c = (unsigned char)s[at];
-        if (c < 0x80) { *len = 1; return c; }
-        int n = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
-        if (at + (std::size_t)n > s.size()) { *len = 1; return 0xFFFD; }
-        std::uint32_t cp = n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
-        for (int k = 1; k < n; ++k) cp = (cp << 6) | ((unsigned char)s[at + (std::size_t)k] & 0x3F);
-        *len = n;
+    std::uint32_t PeekCp(std::size_t at, int* len) const {   // malformed bytes: U+FFFD (okay::utf8::Next)
+        const char* p = s.data() + at;
+        const std::uint32_t cp = okay::utf8::Next(p, s.data() + s.size());
+        *len = (int)(p - (s.data() + at));
         return cp;
     }
     static bool IsLineTerm(std::uint32_t c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }

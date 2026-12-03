@@ -341,6 +341,15 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
     }
     const int version = S.version;
     auto warn = [&](const std::string& what) { S.warnings.push_back(what); };
+    // A collider's layer, 0..31. The collision matrix reads it modulo 32; say so and store what it uses, as for the
+    // object's own layer (#888 finding 157: 40 was kept and silently acted as layer 8).
+    auto colliderLayer = [&](int l, const GameObject* g) {
+        if (l < 0 || l > 31) {
+            warn("collider layer out of range on '" + (g ? g->name : std::string()) + "': " + std::to_string(l) + " (used " + std::to_string(l & 31) + ")");
+            l &= 31;
+        }
+        return l;
+    };
     // An unknown record is read with ReadRecordLine (one per line, a quoted value that spans lines is part of it),
     // so it can be stepped over, and kept, without knowing what its values mean.
     auto& byIndex = S.byIndex;
@@ -1543,7 +1552,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> layer; // optional
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;    // optional autoFit
                     auto* bc = go->AddComponent<BoxCollider2D>();
-                    bc->size = sz; bc->offset = off; bc->isTrigger = (trig != 0); bc->layer = layer;
+                    bc->size = sz; bc->offset = off; bc->isTrigger = (trig != 0); bc->layer = colliderLayer(layer, go);
                     bc->autoFit = (af != 0);
                 } else if (field == "circlecollider2d") {
                     float r = 0.5f; Vec2 off; int trig = 0, layer = 0, af = 0;
@@ -1551,7 +1560,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> layer; // optional
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;    // optional autoFit
                     auto* cc = go->AddComponent<CircleCollider2D>();
-                    cc->radius = r; cc->offset = off; cc->isTrigger = (trig != 0); cc->layer = layer;
+                    cc->radius = r; cc->offset = off; cc->isTrigger = (trig != 0); cc->layer = colliderLayer(layer, go);
                     cc->autoFit = (af != 0);
                 } else if (field == "capsulecollider2d") {
                     Vec2 sz{1, 2}, off; int dir = 0, trig = 0, layer = 0, af = 0;
@@ -1560,13 +1569,13 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;    // optional autoFit
                     auto* cap = go->AddComponent<CapsuleCollider2D>();
                     cap->size = sz; cap->direction = (CapsuleCollider2D::Direction)dir;
-                    cap->offset = off; cap->isTrigger = (trig != 0); cap->layer = layer;
+                    cap->offset = off; cap->isTrigger = (trig != 0); cap->layer = colliderLayer(layer, go);
                     cap->autoFit = (af != 0);
                 } else if (field == "edgecollider2d") {
                     Vec2 off, n{0, 1}; int trig = 0, layer = 0, ow = 0; std::size_t count = 0;
                     in >> off.x >> off.y >> trig >> layer >> ow >> n.x >> n.y >> count;
                     auto* ec = go->AddComponent<EdgeCollider2D>();
-                    ec->offset = off; ec->isTrigger = (trig != 0); ec->layer = layer;
+                    ec->offset = off; ec->isTrigger = (trig != 0); ec->layer = colliderLayer(layer, go);
                     ec->oneWay = (ow != 0); ec->oneWayNormal = n;
                     ec->points.clear();
                     for (std::size_t k = 0; k < count && in; ++k) { Vec2 p; in >> p.x >> p.y; ec->points.push_back(p); }
@@ -1574,7 +1583,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     Vec2 off; int trig = 0, layer = 0; std::size_t count = 0;
                     in >> off.x >> off.y >> trig >> layer >> count;
                     auto* pc = go->AddComponent<PolygonCollider2D>();
-                    pc->offset = off; pc->isTrigger = (trig != 0); pc->layer = layer;
+                    pc->offset = off; pc->isTrigger = (trig != 0); pc->layer = colliderLayer(layer, go);
                     pc->points.clear();
                     for (std::size_t k = 0; k < count && in; ++k) { Vec2 p; in >> p.x >> p.y; pc->points.push_back(p); }
                 } else if (field == "rigidbody3d") {
@@ -1908,7 +1917,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> layer;
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;
                     auto* bc = go->AddComponent<BoxCollider3D>();
-                    bc->size = sz; bc->offset = off; bc->isTrigger = (trig != 0); bc->layer = layer;
+                    bc->size = sz; bc->offset = off; bc->isTrigger = (trig != 0); bc->layer = colliderLayer(layer, go);
                     bc->autoFit = (af != 0);
                 } else if (field == "spherecollider3d") {
                     float r = 0.5f; Vec3 off; int trig = 0, layer = 0, af = 0;
@@ -1916,7 +1925,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> layer;
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;
                     auto* sc = go->AddComponent<SphereCollider3D>();
-                    sc->radius = r; sc->offset = off; sc->isTrigger = (trig != 0); sc->layer = layer;
+                    sc->radius = r; sc->offset = off; sc->isTrigger = (trig != 0); sc->layer = colliderLayer(layer, go);
                     sc->autoFit = (af != 0);
                 } else if (field == "capsulecollider3d") {
                     float r = 0.5f, h = 2.0f; int ax = 1; Vec3 off; int trig = 0, layer = 0, af = 0;
@@ -1925,7 +1934,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;
                     auto* cap = go->AddComponent<CapsuleCollider3D>();
                     cap->radius = r; cap->height = h; cap->axis = ax;
-                    cap->offset = off; cap->isTrigger = (trig != 0); cap->layer = layer;
+                    cap->offset = off; cap->isTrigger = (trig != 0); cap->layer = colliderLayer(layer, go);
                     cap->autoFit = (af != 0);
                 } else if (field == "meshcollider3d") {
                     Vec3 sz{1, 1, 1}, off; int trig = 0, layer = 0, af = 0;
@@ -1933,7 +1942,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> layer;
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;
                     auto* mc = go->AddComponent<MeshCollider3D>();
-                    mc->size = sz; mc->offset = off; mc->isTrigger = (trig != 0); mc->layer = layer;
+                    mc->size = sz; mc->offset = off; mc->isTrigger = (trig != 0); mc->layer = colliderLayer(layer, go);
                     mc->autoFit = (af != 0);
                 } else if (field == "cylindercollider3d") {
                     float r = 0.5f, h = 2.0f; int ax = 1; Vec3 off; int trig = 0, layer = 0, af = 0;
@@ -1942,7 +1951,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     in >> std::ws; if (std::isdigit(in.peek())) in >> af;
                     auto* cy = go->AddComponent<CylinderCollider3D>();
                     cy->radius = r; cy->height = h; cy->axis = ax;
-                    cy->offset = off; cy->isTrigger = (trig != 0); cy->layer = layer;
+                    cy->offset = off; cy->isTrigger = (trig != 0); cy->layer = colliderLayer(layer, go);
                     cy->autoFit = (af != 0);
                 } else if (field == "script") {
                     std::string lang = ReadQuoted(in);

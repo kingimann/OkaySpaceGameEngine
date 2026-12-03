@@ -1,0 +1,1 @@
+bad/cfunc_needs_unsafe.okay:9:12: error OS2009: a call through a C function pointer needs an `unsafe` block

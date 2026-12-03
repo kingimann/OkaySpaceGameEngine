@@ -1,0 +1,27 @@
+module class_leak_sites
+import std.mem
+
+// The leak check of a debug build names where the objects still alive were made (design note 38.7): two cycles of
+// strong references, made at two places, and objects that end normally (not listed).
+
+class Node {
+    i64 id
+    Node? next
+}
+
+void Pair(i64 a, i64 b) {
+    var x = Node { id = a, next = Optional<Node>.None }
+    var y = Node { id = b, next = Optional<Node>.None }
+    x.next = Optional<Node>.Has(y)
+    y.next = Optional<Node>.Has(x)  // a cycle: neither ends
+}
+
+void main() {
+    Pair(1, 2)
+    Pair(3, 4)
+    var ring = Node { id = 5, next = Optional<Node>.None }
+    ring.next = Optional<Node>.Has(ring)  // a cycle of one
+    var fine = Node { id = 6, next = Optional<Node>.None }
+    print(fine.id)
+    print(mem.LiveObjects())
+}

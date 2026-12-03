@@ -25,6 +25,10 @@
 #                                           ../build/arm64_run). Only for programs whose C++ side okay-cc compiles with
 #                                           AAPCS64's own layout: okay-cc passes structs its own way on AArch64 (design
 #                                           note 18.1), so the programs that pass structs leave this run out (.only).
+#   OKAY_INTEROP_TARGET=linux-x64-shared    the linux-x64 objects linked into a shared library (g++ -shared, lib<NAME>.so)
+#                                           that the C++ program is linked against and loads when it starts: the
+#                                           objects are position-independent (design note 42), as an Android .so or a
+#                                           plugin needs.
 #   OKAY_INTEROP_OBJECTS=<dir>              use the objects in <dir> (NAME_<source>.o, written by an earlier run with
 #                                           OKAY_INTEROP_KEEP=<dir>) instead of building them: the ARM64 machine has no
 #                                           okayscript compiler.
@@ -32,6 +36,7 @@ set -u
 cd "$(dirname "$0")"
 ROOT="$(cd ../../.. && pwd)"
 source ./interop_sources.sh
+source ./expected_result.sh
 OK="${1:-../build/okayscript}"
 CXX="${CXX:-g++}"
 OBJDIR="${OKAY_INTEROP_OBJECTS:-}"
@@ -52,7 +57,7 @@ trap 'rm -rf "$OUT"' EXIT
 [[ -n "$KEEP" ]] && mkdir -p "$KEEP"
 if [[ "$RUN" == windows-stand-ins ]]; then
   EXTRA+=(--target windows-x64 --windows-stand-ins)
-  CXXDEFS=("-DOKAY_C=__attribute__((ms_abi))")
+  CXXDEFS=("-DOKAY_C=__attribute__((ms_abi))" -DOKAY_MS_STANDINS)
 elif [[ "$RUN" == linux-arm64 ]]; then
   EXTRA+=(--target linux-arm64)
   CXX="${OKAY_ARM64_CXX:-g++}"
@@ -115,6 +120,13 @@ for cpp in interop/*.cpp; do
     elif ! "$OKLD" -o "$exe" "$OUT/$name.cc.o" "${objs[@]}" "${LIBC[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(head -n 1 "$OUT/$name.lerr")"
     fi
+  elif [[ -z "$problem" && "$RUN" == linux-x64-shared ]]; then
+    if ! "$CXX" -shared -Wl,--fatal-warnings -o "$OUT/lib$name.so" "${objs[@]}" 2> "$OUT/$name.lerr"; then
+      problem="shared library did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
+    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+         "-L$OUT" "-l$name" "-Wl,-rpath,$OUT" 2> "$OUT/$name.lerr"; then
+      problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
+    fi
   elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
          "${objs[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
@@ -122,15 +134,7 @@ for cpp in interop/*.cpp; do
   if [[ -z "$problem" ]]; then
     "${RUNNER[@]}" "$exe" > "$exe.got" 2> "$exe.goterr"
     code=$?
-    want_code=0
-    [[ -f "$base.code" ]] && want_code="$(tr -d '[:space:]' < "$base.code")"
-    [[ "$code" != "$want_code" ]] && problem="exit code $code, expected $want_code"
-    cmp -s "$exe.got" "$base.out" || problem="$problem; stdout differs: $(diff "$exe.got" "$base.out" | head -n 6 | tr '\n' '|')"
-    if [[ -f "$base.err" ]]; then
-      cmp -s "$exe.goterr" "$base.err" || problem="$problem; stderr differs: $(diff "$exe.goterr" "$base.err" | head -n 6 | tr '\n' '|')"
-    elif [[ -s "$exe.goterr" ]]; then
-      problem="$problem; stderr not empty: $(head -n 1 "$exe.goterr")"
-    fi
+    expected_result "$base" "$exe" "$code"
   fi
   if [[ -n "$problem" ]]; then
     echo "FAIL interop/$name: $problem"

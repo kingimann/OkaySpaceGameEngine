@@ -107,4 +107,19 @@ grep -q "Tower.okaymesh" "$work/dry_report.txt" || fail "dry run: shipped asset 
 need "$proj/Logs/build_report.txt"   # the project's Logs folder since the project layout change (#1350)
 echo "dry run: ok"
 
+# ---- the project's own settings (#888 finding 151): --build-game reads project.okayproj like the editor's Build ----
+# Before the fix the headless build ignored it and shipped the defaults (company OkaySpace, 1280x720, 50 steps per
+# second, smoothing on, the default loading-screen colour).
+proj2="$work/proj2"
+mkdir -p "$proj2/Assets"
+cp "$here"/vs_export.okayscene "$here"/*.okayvs "$here"/Tower.okaymesh "$proj2/Assets/"
+printf 'company=ZetaCo\nversion=3.1.4\nwidth=800\nheight=450\nphysics_hz=120\nphysics_smooth=0\nsplash_bg_top=0.8 0.1 0.1\n' > "$proj2/project.okayproj"
+(cd "$work" && "$editor" --build-game "$proj2/Assets/vs_export.okayscene" "$work/settings_game" --name SettingsGame) > "$work/settings.txt"
+cfg="$work/settings_game/SettingsGame_Data/game.okayconfig"
+need "$cfg"
+for want in "company=ZetaCo" "version=3.1.4" "width=800" "height=450" "physics_hz=120" "physics_smooth=0" "boot_bg_top=0.8 0.1 0.1"; do
+    grep -qx "$want" "$cfg" || fail "project settings: game.okayconfig lacks '$want' (has: $(grep -E '^(company|version|width|height|physics_hz|physics_smooth|boot_bg_top)=' "$cfg" | tr '\n' ' '))"
+done
+echo "project settings: ok"
+
 echo "build layout check passed"

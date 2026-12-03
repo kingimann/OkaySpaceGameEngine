@@ -31,6 +31,9 @@ int main() {
         // moving, 10 ms per million pixels, 390 x 844 points (0.33 Mpx at 1x): 20 ms fits 2 Mpx -> 2.47x -> 2.25 (quarter steps)
         CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 10.0f, 390, 844, 0.0f) == 2.25f);
         CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 1.0f, 390, 844, 0.0f) == 3.0f);      // cheap: never above the screen's scale
+        // while the game plays the picture may cost at most 8 ms (FrameQuality), so the same cost picks fewer pixels
+        CHECK(sv::FrameQuality(q, false).budgetMs == q.budgetMs && sv::FrameQuality(q, true).budgetMs == 8.0f);
+        CHECK(sv::PickRenderScale(sv::FrameQuality(q, true), 3.0f, true, 0.0f, 10.0f, 390, 844, 0.0f) == 1.5f);
         CHECK(sv::PickRenderScale(q, 3.0f, true, 0.0f, 5000.0f, 390, 844, 0.0f) == 0.5f);   // very slow: never below half a pixel per point
         CHECK(sv::PickRenderScale(q, 0.5f, true, 0.0f, 5000.0f, 390, 844, 0.0f) == 0.5f);
         // a quarter step up from the last moving scale keeps it (no resize every frame); a step down is taken at once

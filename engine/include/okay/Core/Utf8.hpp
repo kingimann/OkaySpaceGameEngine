@@ -192,11 +192,11 @@ inline int CellWidth(std::uint32_t cp) {
 // ---- UTF-16, UTF-32 and wide strings ------------------------------------------------------------
 
 /// The text as UTF-16. A malformed sequence becomes U+FFFD.
-inline std::u16string ToUtf16(const std::string& s) {
+inline std::u16string ToUtf16(const char* data, std::size_t size) {
     std::u16string out;
-    out.reserve(s.size());
-    const char* p = s.data();
-    const char* end = p + s.size();
+    out.reserve(size);
+    const char* p = data;
+    const char* end = p + size;
     while (p < end) {
         const std::uint32_t cp = Next(p, end);
         if (cp >= 0x10000) {
@@ -209,6 +209,7 @@ inline std::u16string ToUtf16(const std::string& s) {
     }
     return out;
 }
+inline std::u16string ToUtf16(const std::string& s) { return ToUtf16(s.data(), s.size()); }
 
 /// UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
 inline std::string FromUtf16(const std::u16string& w) {

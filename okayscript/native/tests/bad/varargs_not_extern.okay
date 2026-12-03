@@ -1,0 +1,10 @@
+module varargs_not_extern
+
+// `...` is only for a C function declared with extern "C" (design note 40).
+i32 Sum(i32 first, ...) {
+    return first
+}
+
+void main() {
+    print(Sum(1))
+}

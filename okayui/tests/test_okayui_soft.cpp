@@ -3,6 +3,9 @@
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
 #include "okay/Graphics/Font.hpp"
+#include "../soft/OkayUI_SoftRaster.hpp"   // raster::Triangle and raster::Sample directly
+#include <cmath>
+#include <random>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -157,6 +160,48 @@ int main() {
         const UI::DrawData d = UI::GetDrawData();
         bool clipped = false; for (int i = 0; i < d.cmdCount; ++i) clipped |= d.cmds[i].clipOn;
         CHECK(clipped);
+    }
+    {   // A picture drawn straight but scaled (the game picture in the app's touch editor) takes the column / row table path in
+        // raster::Triangle. Each pixel must match raster::Sample at its centre: exact for nearest, within 1 level for linear (the
+        // weights are whole numbers in 1/65536). The offsets keep pixel centres off texel borders, where either texel is right.
+        namespace R = OkayUI::soft::raster;
+        std::mt19937 rng(11);
+        int worstLinear = 0, nearestOff = 0;
+        for (int round = 0; round < 40; ++round) {
+            const int tw = 3 + (int)(rng() % 40), th = 3 + (int)(rng() % 40), W = 96, H = 80;
+            std::vector<std::uint8_t> tex((std::size_t)tw * th * 4);
+            for (auto& b : tex) b = (std::uint8_t)rng();
+            for (std::size_t i = 3; i < tex.size(); i += 4) tex[i] = 255;
+            const bool linear = (round & 1) != 0;
+            const unsigned char tint = (round & 2) ? 255 : 180;
+            const float x0 = 3.25f + (float)(rng() % 7), y0 = 2.375f + (float)(rng() % 5);
+            const float x1 = x0 + 37.0f + (float)(rng() % 40) + 0.125f, y1 = y0 + 29.0f + (float)(rng() % 30) + 0.0625f;
+            std::vector<std::uint8_t> px((std::size_t)W * H * 4, 0);
+            R::Surface surf{px.data(), W, H};
+            R::Clip clip{0, 0, W, H};
+            R::Tex t; t.w = tw; t.h = th; t.rgba = tex.data(); t.linear = linear;
+            const UI::DrawVertex a{x0, y0, tint, tint, tint, 255, 0, 0}, b{x1, y0, tint, tint, tint, 255, 1, 0};
+            const UI::DrawVertex c{x1, y1, tint, tint, tint, 255, 1, 1}, d{x0, y1, tint, tint, tint, 255, 0, 1};
+            R::Triangle(surf, clip, &t, false, a, b, c);
+            R::Triangle(surf, clip, &t, false, a, c, d);
+            for (int y = (int)std::ceil(y0) + 1; y < (int)y1 - 1; ++y)
+                for (int x = (int)std::ceil(x0) + 1; x < (int)x1 - 1; ++x) {
+                    const double u = ((double)x + 0.5 - x0) / (double)(x1 - x0), v = ((double)y + 0.5 - y0) / (double)(y1 - y0);
+                    int want[4];
+                    R::Sample(t, u, v, want);
+                    const std::uint8_t* got = &px[((std::size_t)y * W + x) * 4];
+                    for (int k = 0; k < 3; ++k) {
+                        const int diff = std::abs((int)got[k] - R::Div255(tint * want[k]));
+                        // a centre within 1e-6 of a texel border may take either texel (both are right)
+                        const double bu = u * tw - std::floor(u * tw + 0.5), bv = v * th - std::floor(v * th + 0.5);
+                        const bool border = std::fabs(bu) < 1e-6 || std::fabs(bv) < 1e-6;
+                        if (linear) worstLinear = std::max(worstLinear, diff);
+                        else if (diff && !border) { ++nearestOff; if (nearestOff < 4) std::printf("  nearest off at %d,%d: u*w=%.9f v*h=%.9f\n", x, y, u * tw, v * th); }
+                    }
+                }
+        }
+        CHECK(worstLinear <= 1);
+        CHECK(nearestOff == 0);
     }
     TEST_MAIN_RESULT();
 }

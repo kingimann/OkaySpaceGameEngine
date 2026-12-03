@@ -1,0 +1,1 @@
+bad/varargs_too_few.okay:9:21: error OS2005: `host_log` takes at least 2 arguments, got 1

@@ -40,6 +40,8 @@
 #include <string>
 #include <vector>
 
+#include "okay/Core/ImageWrite.hpp"
+
 namespace okay::inflate {
 
 namespace detail {
@@ -474,7 +476,7 @@ template <class Output>
 inline bool FixedBlock(BitReader& br, Output& out, const Options& op, std::string& why) {
     // Built on first use (a function-local static). C++11 makes that initialisation thread-safe, but this has not been
     // proven under MinGW's "win32" thread model; nothing here uses <mutex>, <thread> or call_once (CLAUDE.md rule 21a).
-    // If it ever matters, build FixedCodes at compile time like CrcTable, or construct it per call (it is small).
+    // If it ever matters, build FixedCodes at compile time like ImageWrite's CRC-32 table, or construct it per call (it is small).
     static const FixedCodes fixed;
     return RunBlock(br, fixed.lit, fixed.dist, out, op, why);
 }
@@ -523,24 +525,9 @@ inline bool DynamicBlock(BitReader& br, Output& out, const Options& op, std::str
 }
 
 // ---- checksums ----------------------------------------------------------------------------------------
-struct CrcTable {
-    uint32_t t[256];
-    constexpr CrcTable() : t{} {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            t[i] = c;
-        }
-    }
-};
-inline constexpr CrcTable kCrc{};   // computed at compile time: no run-time initialisation, no data race
-
-inline uint32_t Crc32(const uint8_t* p, size_t n) {
-    uint32_t c = 0xffffffffu;
-    for (size_t i = 0; i < n; ++i) c = kCrc.t[(c ^ p[i]) & 0xff] ^ (c >> 8);
-    return c ^ 0xffffffffu;
-}
-inline uint32_t Crc32(const std::string& s) { return Crc32(reinterpret_cast<const uint8_t*>(s.data()), s.size()); }
+// CRC-32: the engine's one copy, okay::ImageWrite::Crc32 (docs/engine/shared_code.md).
+inline uint32_t Crc32(const uint8_t* p, size_t n) { return okay::ImageWrite::Crc32(p, n); }
+inline uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }
 
 inline uint32_t Adler32(const uint8_t* p, size_t n) {
     constexpr uint32_t kMod = 65521;

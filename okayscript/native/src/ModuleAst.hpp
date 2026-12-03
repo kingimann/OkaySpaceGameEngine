@@ -23,6 +23,7 @@ struct TypeRef {
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
     std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`); Func: parameters
+    bool cFunc = false;  // Func written `extern "C" (T, U) => R`: a C function pointer (design note 41)
     int line = 0;
     int col = 0;
     TypeRef();   // defined below Expr, which the size member needs complete
@@ -212,6 +213,9 @@ struct FuncDecl {
     // the platform's C calling convention; `extern "C"` declares a C function defined elsewhere (no body).
     bool cExport = false;
     bool cExtern = false;
+    // `extern "C"` only: the parameter list ends with `...` (a C function that takes further arguments, such as
+    // printf); a call may pass more arguments after the named ones, with C's default promotions (design note 40).
+    bool variadic = false;
     // A method (a function written inside a struct): how it takes the struct it is called on. Without a `this`
     // parameter it borrows it to read (Read); `ref this` borrows it to change; `own this` takes it.
     bool isMethod = false;

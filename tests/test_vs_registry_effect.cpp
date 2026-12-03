@@ -72,9 +72,9 @@ static const char* kKnownUnproven[] = {
 // proven above. This list is a ratchet: a new silent binding fails the test, and a proven one must leave.
 static const char* kKnownSilentBindings[] = {
     // The OkayEngine API (okay_api.json): these change what this probe does not watch (a store, a listener, a camera
-    // follow, a setting, a stopped or paused sound on a silent source, a layer or parent that is already the default).
+    // follow, a setting, a stopped or paused sound on a silent source, Resume with nothing paused (#888 finding 148), a layer or parent that is already the default).
     // Not proven by this probe; tests/test_okay_api.cpp covers the areas (stores, listeners, camera, audio, objects).
-    "Okay.Audio.Pause/0", "Okay.Audio.Set3d/1", "Okay.Audio.Stop/0", "Okay.Camera.Follow/1", "Okay.Camera.Follow/2",
+    "Okay.Audio.Pause/0", "Okay.Audio.Resume/0", "Okay.Audio.Set3d/1", "Okay.Audio.Stop/0", "Okay.Camera.Follow/1", "Okay.Camera.Follow/2",
     "Okay.Camera.SetMain/0", "Okay.Events.Ignore/2", "Okay.Events.Listen/2", "Okay.Inventory.EmptyOut/0", "Okay.Net.Leave/0",
     "Okay.Objects.KeepAcrossLoads/0", "Okay.Objects.SetLayer/1", "Okay.Objects.SetParent/1", "Okay.Physics.Twist/1",
     "Okay.Save.SetSetting/2", "Okay.Store.Erase/1", "Okay.Store.Set/2", "Okay.Store.SetGlobal/2", "Okay.UI.SetImage/1",

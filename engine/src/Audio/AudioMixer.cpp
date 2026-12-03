@@ -260,7 +260,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
     bool voiceActive = false;
     if (duckMusicUnderVoice)
         for (AudioSource* src : sources)
-            if (src->group == AudioGroup::Voice && Sounding(*src, src->m_playing, !src->m_shots.empty())) { voiceActive = true; break; }
+            if (src->group == AudioGroup::Voice && Sounding(*src, src->m_playing, !src->m_paused && !src->m_shots.empty())) { voiceActive = true; break; }
     const float duckFrom = duckGain;
     const float duckTarget = (duckMusicUnderVoice && voiceActive) ? Mathf::Clamp(duckLevel, 0.0f, 1.0f) : 1.0f;
     const float duckTime = duckTarget < duckGain ? duckAttack : duckRelease;
@@ -290,7 +290,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
     std::vector<float> bufL(static_cast<std::size_t>(frames)), bufR(static_cast<std::size_t>(frames));
     int mixed = 0;
     for (AudioSource* src : sources) {
-        if (!Sounding(*src, src->m_playing, !src->m_shots.empty())) continue;
+        if (!Sounding(*src, src->m_playing, !src->m_paused && !src->m_shots.empty())) continue;
 
         float vol = src->volume * GroupGain(src->group);
         float pan = src->pan;

@@ -1,0 +1,15 @@
+module varargs_struct_arg
+
+// An argument for a C function's `...` is a number, bool, char, plain enum or pointer (C's default promotions);
+// a struct has no meaning there (design note 40).
+struct P { i32 x; i32 y }
+
+extern "C" {
+    i32 host_log(ptr<u8> what, ...)
+}
+
+export "C" i32 okay_log() {
+    str w = "p"
+    var p = P { x = 1, y = 2 }
+    unsafe { return host_log(w.Data(), p) }
+}

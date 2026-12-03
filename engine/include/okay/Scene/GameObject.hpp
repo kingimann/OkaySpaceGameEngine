@@ -120,10 +120,12 @@ public:
     };
     /// The overrides this instance remembers (instance ROOT only, with prefabSource).
     std::vector<PrefabOverride> prefabOverrides;
-    /// Render/physics layer (0-31). A camera's cullingMask selects which layers it
-    /// draws (bit 1<<layer); also used by the physics collision matrix.
+    /// The object's layer (0-31). A camera's cullingMask selects which layers it draws (bit 1<<layer).
+    /// Physics reads each collider's own `layer`, not this one: change it with SetLayer, which moves the
+    /// colliders that were on the same layer along with the object.
     int layer = 0;
-    /// Put this object on `newLayer`, and with `includeChildren` every object below it too.
+    /// Put this object on `newLayer`, and with `includeChildren` every object below it too. Its 2D and 3D
+    /// colliders that were on the old layer move too; a collider set to a different layer keeps it.
     /// Returns false and changes nothing when the layer is not 0-31.
     bool SetLayer(int newLayer, bool includeChildren = false);
     /// The names of the objects from the top of the hierarchy down to this one, joined with

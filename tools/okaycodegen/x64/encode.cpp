@@ -93,27 +93,30 @@ void movReg(Image& im, int dst, int src) { opReg(im, 0x89, dst, src); }
 
 void sext(Image& im, int width, bool uns) { sextReg(im, Rax, width, uns); }
 
-void sextReg(Image& im, int reg, int width, bool uns) {
+void sextReg(Image& im, int reg, int width, bool uns) { sextFrom(im, reg, reg, width, uns); }
+
+void sextFrom(Image& im, int dst, int src, int width, bool uns) {
     if (width != 1 && width != 2 && width != 4) return;
     note(im, [&] {
-        std::string r = r64(reg);
-        if (width == 4) return uns ? "mov " + r32(reg) + ", " + r32(reg) : "movsxd " + r + ", " + r32(reg);
-        return std::string(uns ? "movzx " : "movsx ") + r + ", " + (width == 1 ? r8(reg) : r16(reg));
+        std::string r = r64(dst);
+        if (width == 4) return uns ? "mov " + r32(dst) + ", " + r32(src) : "movsxd " + r + ", " + r32(src);
+        return std::string(uns ? "movzx " : "movsx ") + r + ", " + (width == 1 ? r8(src) : r16(src));
     });
     if (uns && width == 4) {
-        if (reg & 8) u8(im, 0x45);
+        // MOV r/m32, r32 (89 /r): writing a 32-bit register clears the upper half
+        if ((src & 8) || (dst & 8)) u8(im, 0x40 | ((src & 8) ? 4 : 0) | ((dst & 8) ? 1 : 0));
         u8(im, 0x89);
-        u8(im, modrm(3, reg, reg));
+        u8(im, modrm(3, src, dst));
         return;
     }
-    rexW(im, reg, reg);
+    rexW(im, dst, src);
     if (!uns && width == 4) {
         u8(im, 0x63);
     } else {
         u8(im, 0x0F);
         u8(im, uns ? (width == 1 ? 0xB6 : 0xB7) : (width == 1 ? 0xBE : 0xBF));
     }
-    u8(im, modrm(3, reg, reg));
+    u8(im, modrm(3, dst, src));
 }
 
 // The shortest move of a constant: mov r32, imm32 (zero-extends) for 0..2^32-1, mov r/m64, imm32 (sign-extends)

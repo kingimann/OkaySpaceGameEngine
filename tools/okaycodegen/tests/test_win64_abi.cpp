@@ -150,9 +150,17 @@ int main() {
         const int regs[4] = {x64::Rcx, x64::Rdx, x64::R8, x64::R9};
         bool all = true;
         for (int i = 0; i < 4; ++i) {
+            // to its home (a mov from the register) or to its slot [rbp - 8 * (i + 1)]
+            bool seen = false;
+            for (int d = 0; d < 16 && !seen; ++d) {
+                Image e;
+                x64::movReg(e, d, regs[i]);
+                seen = find(b, e.bytes) != kNone;
+            }
             Image e;
-            x64::movReg(e, x64::Rax, regs[i]);
-            all = all && find(b, e.bytes) != kNone;
+            x64::movDisp(e, -8 * (i + 1), regs[i], true);
+            seen = seen || find(b, e.bytes) != kNone;
+            all = all && seen;
         }
         check("parameters 1 to 4 read from rcx, rdx, r8, r9", all);
         Image e;

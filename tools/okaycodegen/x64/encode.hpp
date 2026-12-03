@@ -39,6 +39,7 @@ void opReg(Image& im, int opcode, int dstRm, int srcReg);
 void movReg(Image& im, int dst, int src);
 void sext(Image& im, int width, bool uns);
 void sextReg(Image& im, int reg, int width, bool uns);  // sext on any register
+void sextFrom(Image& im, int dst, int src, int width, bool uns);  // dst = src narrowed and extended (movsxd, movzx, ...)
 void movImm(Image& im, int dst, std::int64_t v);
 void aluReg(Image& im, int opcode, int dst, int src);
 void aluImm(Image& im, int dst, std::int32_t imm, int ext);

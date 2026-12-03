@@ -596,8 +596,12 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             break;
         }
         int acc = d >= 0 ? d : Rax;
-        loadReg(im, acc, in.a);
-        if (narrows) sextReg(im, acc, in.extra, in.uns);
+        if (narrows && intReg(in.a) >= 0) {
+            sextFrom(im, acc, intReg(in.a), in.extra, in.uns);  // one instruction from the source register
+        } else {
+            loadReg(im, acc, in.a);
+            if (narrows) sextReg(im, acc, in.extra, in.uns);
+        }
         storeReg(im, in.dst, acc);
         break;
     }
@@ -1023,28 +1027,57 @@ void selectFunction(Image& im, const Function& f, Target target) {
         movupsFrame(im, kFpWin[homes.fsaved[i]], fpSaveDisp[i], true);
     const int regLimit = intArgRegCount();
     int nreg = f.params < regLimit ? f.params : regLimit;
-    for (int i = 0; i < nreg; ++i) {
-        movReg(im, Rax, intArgReg(i));
-        movDisp(im, slotDisp(i), Rax, true);
-    }
-    if (f.varIntNamed >= 0 && !localOff.empty()) {
-        int base = localOff[0];
-        for (int i = 0; i < 8; ++i) {
-            note(im, [&] { return "movdqu " + rbpAt(base + 48 + 16 * i) + ", xmm" + std::to_string(i); });
-            u8(im, 0xF3);
-            u8(im, 0x0F);
-            u8(im, 0x7F);
-            u8(im, modrm(2, i, Rbp));
-            i32(im, base + 48 + 16 * i);
+    if (f.varIntNamed >= 0) {
+        // A variadic function: every parameter through its slot (the save area below reads the argument registers).
+        for (int i = 0; i < nreg; ++i) {
+            movReg(im, Rax, intArgReg(i));
+            movDisp(im, slotDisp(i), Rax, true);
         }
-        for (int i = 0; i < 6; ++i) movDisp(im, base + 8 * i, kSysvIntArgs[i], true);
-    }
-    for (int i = 0; i < nreg; ++i) {
-        int h = homeOf(i);
-        if (fpHome(i) >= 0) xmmMem(im, fpHome(i), slotDisp(i), 8, false);  // an integer parameter used as a float
-        if (h < 0) continue;
-        movDisp(im, slotDisp(i), Rax, false);
-        movReg(im, kPhys[h], Rax);
+        if (!localOff.empty()) {
+            int base = localOff[0];
+            for (int i = 0; i < 8; ++i) {
+                note(im, [&] { return "movdqu " + rbpAt(base + 48 + 16 * i) + ", xmm" + std::to_string(i); });
+                u8(im, 0xF3);
+                u8(im, 0x0F);
+                u8(im, 0x7F);
+                u8(im, modrm(2, i, Rbp));
+                i32(im, base + 48 + 16 * i);
+            }
+            for (int i = 0; i < 6; ++i) movDisp(im, base + 8 * i, kSysvIntArgs[i], true);
+        }
+        for (int i = 0; i < nreg; ++i) {
+            int h = homeOf(i);
+            if (fpHome(i) >= 0) xmmMem(im, fpHome(i), slotDisp(i), 8, false);  // an integer parameter used as a float
+            if (h < 0) continue;
+            movDisp(im, slotDisp(i), Rax, false);
+            movReg(im, kPhys[h], Rax);
+        }
+    } else {
+        // Each parameter register straight to its home (or its slot). A home that is itself an argument register
+        // (rsi, rdi, r8, r9) could still hold a parameter not yet moved: those go through their slots, read back last.
+        auto isArgReg = [&](int r) {
+            for (int j = 0; j < nreg; ++j)
+                if (intArgReg(j) == r) return true;
+            return false;
+        };
+        std::vector<int> later;
+        for (int i = 0; i < nreg; ++i) {
+            const int from = intArgReg(i);
+            const int h = intRegOf(i);
+            if (h < 0 || fpHome(i) >= 0) {
+                movDisp(im, slotDisp(i), from, true);
+            } else if (h == from) {
+                // already there
+            } else if (!isArgReg(h)) {
+                movReg(im, h, from);
+            } else {
+                movDisp(im, slotDisp(i), from, true);
+                later.push_back(i);
+            }
+        }
+        for (int i : later) movDisp(im, slotDisp(i), intRegOf(i), false);
+        for (int i = 0; i < nreg; ++i)
+            if (fpHome(i) >= 0) xmmMem(im, fpHome(i), slotDisp(i), 8, false);  // an integer parameter used as a float
     }
     for (int i = regLimit; i < f.params; ++i) {
         // above the saved rbp and the return address (and, on Windows, the caller's 32-byte shadow space)

@@ -3,12 +3,15 @@
 // arguments are copied into the copy's parameter registers, and each return becomes a copy of the result into the
 // call's register and a jump to the code after the call.
 //
-// Only calls that are safe to replace are: a direct call of a function in this module, integer arguments in
-// registers only, and a callee that
+// Only calls that are safe to replace are: a direct call of a function in this module, arguments in registers only
+// (integer and float), one result at most, and a callee that
 //   - is small and does not call itself,
 //   - has no stack local, no address of a register or of the frame (Local, Lea, LeaFrame) so no address can escape
-//     or be compared across the call, and no float code,
+//     or be compared across the call,
 //   - is not variadic, and does not call setjmp or longjmp, alloca or the frame builtins.
+// Float code is inlined like the rest: a float argument is copied (all 8 bytes, a plain Mov) into the copy's float
+// parameter register, a float result back into the call's register the same way; the float operations themselves are
+// copied unchanged, so the results are the same bits.
 // The callee itself is never removed: other files may still call it.
 #include "opt/opt.hpp"
 
@@ -25,6 +28,9 @@ constexpr int kMaxCalleeInsts = 40;
 constexpr int kCallCost = 8;
 constexpr int kAlwaysInline = 14;     // a callee this cheap costs about what the call does
 constexpr int kInlineConstArg = 26;   // a dearer one only where an argument is a constant, so the copy shrinks
+// A leaf (a callee that calls nothing) up to this size: its call costs the caller the most (every caller-saved value,
+// all floats on System V, is written to the stack and read back around it), and it cannot grow the code further.
+constexpr int kInlineLeaf = 40;
 constexpr int kMaxCalleeBlocks = 14;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
 constexpr int kMaxGrowthPerCaller = 400;  // instructions added to one caller in one pass
@@ -52,7 +58,8 @@ bool reachesLocalData(const Function& f, const std::set<std::string>& localData)
 
 bool candidate(const Function& f, const std::set<std::string>& localData) {
     if (f.weakSym && reachesLocalData(f, localData)) return false;
-    if (!understood(f) || f.varIntNamed >= 0 || !f.fpParams.empty() || f.params > kMaxRegsPassed) return false;
+    if (!understood(f) || f.varIntNamed >= 0 || f.params > kMaxRegsPassed) return false;
+    if (f.fpParams.size() > static_cast<std::size_t>(kMaxRegsPassed)) return false;
     if (f.blocks.size() > static_cast<std::size_t>(kMaxCalleeBlocks)) return false;
     int size = 0;
     std::set<std::string> blockNames;
@@ -60,22 +67,19 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     for (const Block& b : f.blocks) {
         for (const Inst& in : b.code) {
             ++size;
-            if (in.fp) return false;
             if (in.op == Inst::Op::Jmp && !blockNames.count(in.label)) return false;
             if (in.op == Inst::Op::Br && (!blockNames.count(in.label) || !blockNames.count(in.label2))) return false;
             switch (in.op) {
             case Inst::Op::Local:
             case Inst::Op::Lea:
             case Inst::Op::LeaFrame:
-            case Inst::Op::Cvt:
-            case Inst::Op::Sqrt:
                 return false;
             case Inst::Op::Call:
-                if (in.func == f.name || refusedName(in.func) || in.variadic || !in.fpArgs.empty() || in.b.kind != Operand::Kind::None)
+                if (in.func == f.name || refusedName(in.func) || in.variadic || in.b.kind != Operand::Kind::None)
                     return false;
                 break;
             case Inst::Op::Ret:
-                if (in.b.kind != Operand::Kind::None) return false;
+                if (in.b.kind != Operand::Kind::None || in.fpB) return false;
                 break;
             default:
                 break;
@@ -85,10 +89,20 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     return size <= kMaxCalleeInsts;
 }
 
+// A float result: the callee's returns carry it in xmm0 (Ret with fp), and the call reads it so (Call with fp).
+bool returnsFloat(const Function& f) {
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) return in.fp;
+    return false;
+}
+
 bool callable(const Inst& c, const Function& callee, const Function& caller) {
-    return c.op == Inst::Op::Call && !c.func.empty() && c.func == callee.name && callee.name != caller.name && !c.fp &&
-           !c.variadic && c.memArgs.empty() && c.fpArgs.empty() && c.b.kind == Operand::Kind::None &&
-           static_cast<int>(c.args.size()) == callee.params;
+    if (!(c.op == Inst::Op::Call && !c.func.empty() && c.func == callee.name && callee.name != caller.name &&
+          !c.variadic && c.memArgs.empty() && c.b.kind == Operand::Kind::None && !c.fpB &&
+          static_cast<int>(c.args.size()) == callee.params && c.fpArgs.size() == callee.fpParams.size()))
+        return false;
+    return c.dst < 0 || c.fp == returnsFloat(callee);
 }
 
 void shiftOperand(Operand& o, int base) {
@@ -123,6 +137,14 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
         mv.pos = call.pos;
         caller.blocks[bi].code.push_back(mv);
     }
+    for (std::size_t i = 0; i < callee.fpParams.size(); ++i) {
+        Inst mv;
+        mv.op = Inst::Op::Mov;
+        mv.dst = base + callee.fpParams[i];
+        mv.a = call.fpArgs[i];
+        mv.pos = call.pos;
+        caller.blocks[bi].code.push_back(mv);
+    }
 
     std::vector<Block> copies;
     for (const Block& cb : callee.blocks) {
@@ -135,6 +157,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
             shiftOperand(in.b, base);
             for (Operand& o : in.args) shiftOperand(o, base);
             for (Operand& o : in.memArgs) shiftOperand(o, base);
+            for (Operand& o : in.fpArgs) shiftOperand(o, base);
             if (in.op == Inst::Op::Jmp) in.label = rename.at(in.label);
             if (in.op == Inst::Op::Br) {
                 in.label = rename.at(in.label);
@@ -146,7 +169,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
                     mv.op = Inst::Op::Mov;
                     mv.dst = call.dst;
                     mv.a = in.a;
-                    mv.extra = in.extra;  // a narrow return value is narrowed, as the return did
+                    mv.extra = in.fp ? 8 : in.extra;  // a narrow integer is narrowed, as the return did; a float is copied
                     mv.uns = in.uns;
                     mv.pos = in.pos;
                     nb.code.push_back(mv);
@@ -194,11 +217,16 @@ void inlineCalls(Module& m) {
                 auto it = body.find(in.func);
                 if (it == body.end() || !callable(in, it->second, caller)) continue;
                 int size = 0;
+                bool leaf = true;
                 for (const Block& cb : it->second.blocks)
-                    for (const Inst& ci : cb.code) size += ci.op == Inst::Op::Call ? kCallCost : 1;
+                    for (const Inst& ci : cb.code) {
+                        size += ci.op == Inst::Op::Call ? kCallCost : 1;
+                        leaf = leaf && ci.op != Inst::Op::Call;
+                    }
                 bool constArg = false;
                 for (const Operand& o : in.args) constArg = constArg || o.kind == Operand::Kind::Imm;
-                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg)) continue;
+                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf))
+                    continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;
                 splice(caller, bi, k, it->second, nextReg, serial, names);

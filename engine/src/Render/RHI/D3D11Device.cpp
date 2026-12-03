@@ -313,6 +313,7 @@ public:
         if (!bytes) return true;
         D3D11_BOX box; box.left = (UINT)offset; box.right = (UINT)(offset + bytes); box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
         m_ctx->UpdateSubresource(it->second.buf, 0, &box, data, 0, 0);
+        CountUpload(bytes);
         return true;
     }
     bool UpdateTexture(TextureHandle h, const void* pixels) override {
@@ -321,6 +322,7 @@ public:
         const DTex& t = it->second;
         std::vector<unsigned char> px; ToGpu(t.fmt, pixels, t.w, t.h, px);
         m_ctx->UpdateSubresource(t.tex, 0, nullptr, px.data(), (UINT)(t.w * GpuBytesPerPixel(t.fmt)), 0);
+        CountUpload(px.size());
         return true;
     }
     bool ReadTexture(TextureHandle h, std::vector<std::uint8_t>& out) override {
@@ -337,6 +339,7 @@ public:
         if (FAILED(m_ctx->Map(st, 0, D3D11_MAP_READ, 0, &ms))) { st->Release(); SetError("ReadTexture: Map failed"); return false; }
         const int cpuBpp = BytesPerPixel(t.fmt);
         out.assign((std::size_t)t.w * t.h * cpuBpp, 0);
+        CountReadback(out.size());
         for (int y = 0; y < t.h; ++y) {
             const unsigned char* src = static_cast<const unsigned char*>(ms.pData) + (std::size_t)y * ms.RowPitch;
             unsigned char* dst = out.data() + (std::size_t)y * t.w * cpuBpp;
@@ -586,7 +589,7 @@ bool D3D11Device::Submit(const CommandList& list) {
                 c->OMSetDepthStencilState(pipe->depth, 0);
                 c->RSSetState(pipe->raster);
                 vbDirty = uniformsDirty = true;
-                ++m_stats.pipelineBinds;
+                CountPipelineBind(cmd.a);
                 break;
             }
             case CommandList::Op::VertexBuffer: {
@@ -654,8 +657,7 @@ bool D3D11Device::Submit(const CommandList& list) {
                 }
                 if (indexed) c->DrawIndexed(count, cmd.b, (INT)(std::int32_t)cmd.c);
                 else c->Draw(count, cmd.b);
-                ++m_stats.draws;
-                m_stats.trianglesIn += count / 3;
+                CountDraw(count);
                 break;
             }
         }

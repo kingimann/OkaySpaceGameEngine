@@ -22,6 +22,7 @@ struct Item {
     Mat4 model;
     int lod = -1;           ///< -1 when the object has no LOD Group
     bool batched = false;   ///< mesh is already in world space; model is identity
+    std::uint64_t materialKey = 0;   ///< equal for objects that draw with the same material values and pictures
 };
 
 struct Frame {

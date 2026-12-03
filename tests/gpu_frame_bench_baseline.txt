@@ -1,0 +1,43 @@
+# Counts of one steady frame per scene of tests/bench_gpu_frame.cpp (OpenGL renderer, 320x180, Mesa llvmpipe under Xvfb).
+# The gpu_frame_bench test fails when a count goes ABOVE its line: more draws, constants set, switches or bytes
+# uploaded per frame for the same scene. Times are never compared (they depend on the machine). When a change lowers a
+# count, the test prints "better" and the line here is lowered in the same change. Format: scene metric value.
+# Taken 2026-12-03 with the measurement only (step 1 of docs/rendering/rhi.md "Upgrade round"): the old behaviour.
+# static600 uploads: the old code merged the static batches again every frame into new arrays, and the cache
+# re-uploaded them unless malloc happened to hand back the same addresses (2 to 4 of the 4 batches a frame seen).
+cubes400 constants 11151
+cubes400 draws 1551
+cubes400 materialSwitches 400
+cubes400 programSwitches 2
+cubes400 readbacks 1
+cubes400 textureSwitches 1
+cubes400 triangles 157752
+cubes400 uploadBytes 0
+cubes400 uploads 0
+static600 constants 1710
+static600 draws 1614
+static600 materialSwitches 4
+static600 programSwitches 2
+static600 readbacks 1
+static600 textureSwitches 1
+static600 triangles 26292
+static600 uploadBytes 1174656
+static600 uploads 4
+textured240 constants 6960
+textured240 draws 960
+textured240 materialSwitches 240
+textured240 programSwitches 2
+textured240 readbacks 1
+textured240 textureSwitches 240
+textured240 triangles 11520
+textured240 uploadBytes 0
+textured240 uploads 0
+glass60 constants 1588
+glass60 draws 64
+glass60 materialSwitches 61
+glass60 programSwitches 2
+glass60 readbacks 1
+glass60 textureSwitches 1
+glass60 triangles 768
+glass60 uploadBytes 0
+glass60 uploads 0

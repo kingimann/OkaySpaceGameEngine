@@ -311,6 +311,8 @@ struct Caps {
 struct Stats {
     std::uint64_t submits = 0, draws = 0, passes = 0, transitions = 0, pipelineBinds = 0;
     std::uint64_t trianglesIn = 0;     ///< triangles given to draws
+    std::uint64_t uploads = 0, uploadBytes = 0;       ///< buffer and texture uploads after creation (UpdateBuffer/UpdateTexture)
+    std::uint64_t readbacks = 0, readbackBytes = 0;   ///< ReadTexture calls
 };
 
 // ---- Device ------------------------------------------------------------------------
@@ -367,6 +369,12 @@ protected:
     /// CreatePipeline's common checks (shader known to the backend, ValidatePipelineDesc); sets the error.
     bool CheckPipeline(const PipelineDesc& d, bool shaderKnown);
     void ReleaseAllDeferred();
+    /// Count work into m_stats and into the frame's render statistics (Debug/RenderStats.hpp, the global collector),
+    /// so RHI passes show up in the same draw / upload / read-back numbers as the renderer that runs them.
+    void CountDraw(std::uint64_t vertexOrIndexCount);
+    void CountPipelineBind(std::uint32_t pipelineId);
+    void CountUpload(std::size_t bytes);
+    void CountReadback(std::size_t bytes);
     Stats m_stats;
 private:
     void Defer(Kind k, std::uint32_t id);

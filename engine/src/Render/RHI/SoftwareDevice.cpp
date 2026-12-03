@@ -510,7 +510,7 @@ bool SoftwareDevice::Submit(const CommandList& list) {
                 auto sh = m_shaders.find(it->second.desc.shader.id);
                 if (sh == m_shaders.end()) { SetError("Submit: the pipeline's shader was destroyed"); return false; }
                 s.pipe = &it->second; s.shader = &sh->second;
-                ++m_stats.pipelineBinds;
+                CountPipelineBind(c.a);
                 break;
             }
             case CommandList::Op::VertexBuffer: {
@@ -538,8 +538,7 @@ bool SoftwareDevice::Submit(const CommandList& list) {
                 const bool indexed = c.op == CommandList::Op::DrawIndexed;
                 if (indexed && !s.ib) { SetError("Submit: DrawIndexed without an index buffer"); return false; }
                 const std::uint32_t count = c.a - c.a % 3;
-                ++m_stats.draws;
-                m_stats.trianglesIn += count / 3;
+                CountDraw(count);
                 for (std::uint32_t i = 0; i < count; i += 3) {
                     ClipVert v[3];
                     for (int k = 0; k < 3; ++k) {

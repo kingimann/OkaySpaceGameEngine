@@ -300,13 +300,14 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
             it.mesh = &st.owned[(std::size_t)slot];
             it.model = Mat4::Identity();
             it.lod = batches[(std::size_t)slot].lod;
+            it.materialKey = cands[(std::size_t)i].key;
             it.batched = true;
             st.frame.items.push_back(it);
             continue;
         }
         const Cand& c = cands[(std::size_t)i];
         Item it;
-        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod;
+        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod; it.materialKey = c.key;
         st.frame.items.push_back(it);
     }
     // Transparents after opaques so a blended surface is not covered by a later solid.

@@ -3,6 +3,7 @@
 // docs/rendering/rhi.md. Written by us; see RHI.hpp for the sources.
 #include "okay/Render/RHI/RHI.hpp"
 #include "okay/Platform/Hardware.hpp"   // hw::RendererInfo (ToHardwareInfo)
+#include "okay/Debug/RenderStats.hpp"    // CountDraw & co. feed the frame's statistics
 
 #include <algorithm>
 #include <cstring>
@@ -252,6 +253,26 @@ void Device::Defer(Kind k, std::uint32_t id) {
     const int fif = GetCaps().framesInFlight;
     if (fif <= 1) { Release(k, id); return; }
     m_pending.push_back({k, id, m_frame});
+}
+
+void Device::CountDraw(std::uint64_t n) {
+    ++m_stats.draws;
+    m_stats.trianglesIn += n / 3;
+    RenderStatsCollector::Global().DrawCall(n / 3, n);
+}
+void Device::CountPipelineBind(std::uint32_t id) {
+    ++m_stats.pipelineBinds;
+    RenderStatsCollector::Global().BindShader(0x52484900000000ull | id);   // "RHI" + id: never equal to a renderer's program id
+}
+void Device::CountUpload(std::size_t bytes) {
+    ++m_stats.uploads;
+    m_stats.uploadBytes += bytes;
+    RenderStatsCollector::Global().Upload(bytes);
+}
+void Device::CountReadback(std::size_t bytes) {
+    ++m_stats.readbacks;
+    m_stats.readbackBytes += bytes;
+    RenderStatsCollector::Global().Readback(bytes);
 }
 
 void Device::EndFrame() {

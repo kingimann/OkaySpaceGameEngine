@@ -17,7 +17,10 @@
 #include "okay/Core/Time.hpp"
 #include "okay/Render/OkayShader.hpp"     // Custom (.okayshader) surfaces
 
+#include "okay/Debug/GpuTimer.hpp"      // HardwareTimer: GL timestamp queries
+#include "okay/Debug/RenderStats.hpp"   // counted uploads, program switches, draws, per-object constants
 #include "GLRendererInternal.hpp"
+#include <cstdio>
 
 namespace okay {
 using namespace gl_render;
@@ -218,9 +221,9 @@ unsigned int GLRenderer::TextureFor(const std::string& name) {
     return tex;
 }
 
-gputex::Caps GLRenderer::QueryTextureCaps() {
+// The current context's extension names: GL 3.0+ lists them one by one, GL 2.1 in one space-separated string.
+static std::vector<std::string> ContextExtensions() {
     std::vector<std::string> ext;
-    const char* version = g.GetString ? reinterpret_cast<const char*>(g.GetString(GL_VERSION)) : nullptr;
     GLint n = 0;
     if (g.GetStringi && g.GetIntegerv) g.GetIntegerv(0x821D /*GL_NUM_EXTENSIONS*/, &n);
     if (n > 0 && n < 100000) {
@@ -240,7 +243,12 @@ gputex::Caps GLRenderer::QueryTextureCaps() {
         }
     }
     if (g.GetError) for (int i = 0; i < 16 && g.GetError() != 0; ++i) {}
-    return gputex::CapsFrom(version, ext);
+    return ext;
+}
+
+gputex::Caps GLRenderer::QueryTextureCaps() {
+    const char* version = g.GetString ? reinterpret_cast<const char*>(g.GetString(GL_VERSION)) : nullptr;
+    return gputex::CapsFrom(version, ContextExtensions());
 }
 
 const GLRenderer::TextureUploadInfo* GLRenderer::UploadInfo(const std::string& name) const {
@@ -431,7 +439,7 @@ GLRenderer::MeshVB* GLRenderer::EnsureMeshVB(const Mesh& mesh, std::uint64_t ver
     if (!e.vbo) g.GenBuffers(1, &e.vbo);
     if (!e.vbo) { e.vertCount = 0; return nullptr; }
     g.BindBuffer(GL_ARRAY_BUFFER, e.vbo);
-    g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)),
+    CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)),
                  m_verts.data(), version ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     return &e;
 }
@@ -480,7 +488,7 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
         }
         if (!mv->skinVbo) g.GenBuffers(1, &mv->skinVbo);
         g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
-        g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);
+        CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);
         mv->skinFor = mv->vbo; mv->skinVer = mv->buildSerial;
     }
     g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
@@ -495,6 +503,106 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
         for (int r = 0; r < 3; ++r) { *o++ = M.m[r]; *o++ = M.m[4 + r]; *o++ = M.m[8 + r]; *o++ = M.m[12 + r]; }
     g.Uniform4fv(uBones, (GLsizei)(skin->palette.size() * 3), m_boneRows.data());
     g.Uniform1f(uSkin, 1.0f);
+}
+
+
+// ---- Counted calls (Debug/RenderStats.hpp) ----------------------------------------------------------------------
+void gl_render::CountedBufferData(GLenum target, GLsizeiptrOK bytes, const void* data, GLenum usage) {
+    g.BufferData(target, bytes, data, usage);
+    RenderStatsCollector::Global().Upload(bytes > 0 ? (std::uint64_t)bytes : 0u);
+}
+void gl_render::CountedUseProgram(GLuint program) {
+    g.UseProgram(program);
+    RenderStatsCollector::Global().BindShader(program);
+}
+void gl_render::CountedDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    g.DrawArrays(mode, first, count);
+    RenderStatsCollector::Global().DrawCall(mode == GL_TRIANGLES ? (std::uint64_t)count / 3 : 0u, (std::uint64_t)count);
+}
+void gl_render::CountedDrawElements(GLenum mode, GLsizei count, GLenum type, const void* offset) {
+    g.DrawElements(mode, count, type, offset);
+    RenderStatsCollector::Global().DrawCall(mode == GL_TRIANGLES ? (std::uint64_t)count / 3 : 0u, (std::uint64_t)count);
+}
+
+void GLRenderer::ObjU1f(int loc, float x) { g.Uniform1f(loc, x); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU2f(int loc, float x, float y) { g.Uniform2f(loc, x, y); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU3f(int loc, float x, float y, float z) { g.Uniform3f(loc, x, y, z); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU1i(int loc, int v) { g.Uniform1i(loc, v); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjMat4(int loc, const float* m) { g.UniformMatrix4fv(loc, 1, GL_FALSE, m); RenderStatsCollector::Global().UniformSets(); }
+
+// ---- GPU timer: GL timestamp queries ------------------------------------------------------------------------------
+// Written from the OpenGL 3.3 core specification, "Timer Queries" (glQueryCounter with GL_TIMESTAMP; glGetQueryObject
+// with GL_QUERY_RESULT_AVAILABLE, then GL_QUERY_RESULT in nanoseconds). The ring and scopes are TimestampGpuTimer's.
+namespace {
+constexpr GLenum kGlTimestamp = 0x8E28, kGlQueryResult = 0x8866, kGlQueryResultAvailable = 0x8867;
+
+class GLGpuTimer final : public TimestampGpuTimer {
+public:
+    ~GLGpuTimer() override { Free(); }
+    const char* Name() const override { return "gl-timestamp"; }
+    /// Without a current context (the renderer is destroyed late): forget the query names, delete nothing.
+    void Abandon() { for (auto& q : m_q) q.clear(); }
+    void Free() {
+        for (auto& q : m_q) {
+            if (!q.empty() && g.DeleteQueries) g.DeleteQueries((GLsizei)q.size(), q.data());
+            q.clear();
+        }
+    }
+
+protected:
+    bool Stamp(int slot, int index) override {
+        std::vector<GLuint>& q = m_q[slot];
+        while ((int)q.size() <= index) {
+            GLuint id = 0;
+            g.GenQueries(1, &id);
+            if (!id) return false;
+            q.push_back(id);
+        }
+        g.QueryCounter(q[(std::size_t)index], kGlTimestamp);
+        return true;
+    }
+    bool Read(int slot, int count, std::vector<std::uint64_t>& ticks, double& perSecond, bool& invalid) override {
+        const std::vector<GLuint>& q = m_q[slot];
+        if (count > (int)q.size()) { invalid = true; return true; }
+        for (int i = 0; i < count; ++i) {
+            GLint avail = 0;
+            g.GetQueryObjectiv(q[(std::size_t)i], kGlQueryResultAvailable, &avail);
+            if (!avail) return false;
+        }
+        ticks.assign((std::size_t)count, 0);
+        for (int i = 0; i < count; ++i) g.GetQueryObjectui64v(q[(std::size_t)i], kGlQueryResult, &ticks[(std::size_t)i]);
+        perSecond = 1.0e9;   // GL timestamps are nanoseconds
+        return true;
+    }
+
+private:
+    std::vector<GLuint> m_q[kSlots];
+};
+} // namespace
+
+GpuTimer* GLRenderer::HardwareTimer() {
+    if (m_hwTimer || m_hwTimerTried) return m_hwTimer.get();
+    m_hwTimerTried = true;
+    if (!g.ok || !g.GenQueries || !g.DeleteQueries || !g.QueryCounter || !g.GetQueryObjectiv || !g.GetQueryObjectui64v || !g.GetString)
+        return nullptr;
+    // A loaded pointer is not proof of support (GLX hands out any name): GL 3.3, or the extension.
+    const char* v = reinterpret_cast<const char*>(g.GetString(GL_VERSION));
+    int major = 0, minor = 0;
+    if (!v || std::sscanf(v, "%d.%d", &major, &minor) != 2) return nullptr;   // OpenGL ES ("OpenGL ES 3.0") has no timer queries
+    bool ok = major > 3 || (major == 3 && minor >= 3);
+    if (!ok) for (const std::string& e : ContextExtensions()) if (e == "GL_ARB_timer_query") { ok = true; break; }
+    if (!ok) return nullptr;
+    m_hwTimer.reset(new GLGpuTimer());
+    return m_hwTimer.get();
+}
+
+void GLRenderer::FreeHardwareTimer(bool contextCurrent) {
+    if (!m_hwTimer) { m_hwTimerTried = false; return; }
+    if (ActiveGpuTimer() == m_hwTimer.get()) SetActiveGpuTimer(nullptr);
+    auto* t = static_cast<GLGpuTimer*>(m_hwTimer.get());
+    if (contextCurrent) t->Free(); else t->Abandon();
+    m_hwTimer.reset();
+    m_hwTimerTried = false;
 }
 
 } // namespace okay

@@ -39,6 +39,7 @@
 namespace okay {
 
 class SkinnedMesh;
+class GpuTimer;
 namespace rhi { class Device; class BloomPass; }
 
 class GLRenderer {
@@ -95,8 +96,24 @@ public:
     /// The environment variable OKAY_GL_NO_COMPRESSED=1 makes the renderer ignore it (every .dds decoded on the CPU).
     static gputex::Caps QueryTextureCaps();
 
+    /// A GPU timer on this renderer's context (Debug/GpuTimer.hpp) that reads GL timestamp queries
+    /// (GL 3.3 or GL_ARB_timer_query): RenderToPixels stamps the frame and its passes, and the results are
+    /// read a frame or more later, never waiting for the GPU. Null when the context has no timer queries.
+    /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
+    /// A GL context must be current.
+    GpuTimer* HardwareTimer();
+
 private:
     bool EnsureProgram();
+    // Per-object uniform sets in the mesh passes, counted into the frame's RenderStats (uniformSets).
+    void ObjU1f(int loc, float x);
+    void ObjU2f(int loc, float x, float y);
+    void ObjU3f(int loc, float x, float y, float z);
+    void ObjU1i(int loc, int v);
+    void ObjMat4(int loc, const float* m);
+    std::unique_ptr<GpuTimer> m_hwTimer;
+    bool m_hwTimerTried = false;
+    void FreeHardwareTimer(bool contextCurrent);   // Destroy(): delete the queries; the destructor: forget them
     bool EnsureDepthProgram();      // depth-only program for the shadow-map pass
     // (Re)create a depth-only FBO + compare-mode depth texture of w x h.
     bool EnsureDepthTarget(unsigned int& fbo, unsigned int& tex, int& curW, int& curH, int w, int h);

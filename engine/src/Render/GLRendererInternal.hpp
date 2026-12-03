@@ -182,6 +182,12 @@ typedef void   (*PFNDrawElements)(GLenum, GLsizei, GLenum, const void*);
 typedef void   (*PFNBlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum);
 typedef void   (*PFNBufferSubData)(GLenum, GLsizeiptrOK, GLsizeiptrOK, const void*);
 typedef void   (*PFNClearDepth)(GLdouble);
+// GPU timing (GL 3.3 core / GL_ARB_timer_query): timestamp queries read a frame or more later.
+typedef void   (*PFNGenQueries)(GLsizei, GLuint*);
+typedef void   (*PFNDeleteQueries)(GLsizei, const GLuint*);
+typedef void   (*PFNQueryCounter)(GLuint, GLenum);
+typedef void   (*PFNGetQueryObjectiv)(GLuint, GLenum, GLint*);
+typedef void   (*PFNGetQueryObjectui64v)(GLuint, GLenum, std::uint64_t*);
 
 struct GL {
     PFNCreateShader CreateShader; PFNShaderSource ShaderSource; PFNCompileShader CompileShader;
@@ -217,6 +223,9 @@ struct GL {
     // optional: the RHI OpenGL backend (it refuses to start without ColorMask, CullFace and DrawElements)
     PFNColorMask ColorMask = nullptr; PFNCullFace CullFace = nullptr; PFNDrawElements DrawElements = nullptr;
     PFNBlendFuncSeparate BlendFuncSeparate = nullptr; PFNBufferSubData BufferSubData = nullptr; PFNClearDepth ClearDepth = nullptr;
+    // optional: GPU timestamps (GLRenderer::HardwareTimer)
+    PFNGenQueries GenQueries = nullptr; PFNDeleteQueries DeleteQueries = nullptr; PFNQueryCounter QueryCounter = nullptr;
+    PFNGetQueryObjectiv GetQueryObjectiv = nullptr; PFNGetQueryObjectui64v GetQueryObjectui64v = nullptr;
     bool ok = false;
 };
 extern GL g;   // resolved entry points (defined in GLRendererShaders.cpp)
@@ -249,6 +258,12 @@ GLuint compile(GLenum type, const char* src);
 GLuint buildQuadProgram(const char* fragSrc);
 bool makeColorTarget(unsigned int& fbo, unsigned int& tex, int w, int h, bool hdr);
 std::uint64_t MeshKey(const SkinnedMesh* skin);   // defined with the mesh cache (GLRendererResources.cpp)
+// The same GL calls, counted into the frame's render statistics (Debug/RenderStats.hpp: buffer uploads and bytes,
+// program switches, draw calls with their triangles). Defined in GLRendererResources.cpp.
+void CountedBufferData(GLenum target, GLsizeiptrOK bytes, const void* data, GLenum usage);
+void CountedUseProgram(GLuint program);
+void CountedDrawArrays(GLenum mode, GLint first, GLsizei count);
+void CountedDrawElements(GLenum mode, GLsizei count, GLenum type, const void* offset);
 int GpuTextureCategory();
 const float kSsaoFar = 150.0f;   // linear-depth range; AO fades out beyond this
 

@@ -173,6 +173,7 @@ public:
         else if (offset == 0 && bytes == it->second.size) g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)bytes, data, GL_DYNAMIC_DRAW);
         else { g.BindBuffer(GL_ARRAY_BUFFER, 0); SetError("UpdateBuffer: glBufferSubData missing"); return false; }
         g.BindBuffer(GL_ARRAY_BUFFER, 0);
+        CountUpload(bytes);
         return true;
     }
     bool UpdateTexture(TextureHandle h, const void* pixels) override {
@@ -184,6 +185,7 @@ public:
         g.BindTexture(GL_TEXTURE_2D, t.id);
         g.TexImage2D(GL_TEXTURE_2D, 0, internal, t.w, t.h, 0, format, type, pixels);
         g.BindTexture(GL_TEXTURE_2D, 0);
+        CountUpload((std::size_t)t.w * t.h * BytesPerPixel(t.fmt));
         return true;
     }
     bool ReadTexture(TextureHandle h, std::vector<std::uint8_t>& out) override {
@@ -196,6 +198,7 @@ public:
         const bool fl = t.fmt != Format::RGBA8;
         out.assign((std::size_t)t.w * t.h * (fl ? 16 : 4), 0);
         g.ReadPixels(0, 0, t.w, t.h, GL_RGBA, fl ? GL_FLOAT : GL_UNSIGNED_BYTE, out.data());
+        CountReadback(out.size());
         g.BindFramebuffer(GL_FRAMEBUFFER, 0);
         return true;
     }
@@ -402,7 +405,7 @@ bool GLDevice::Submit(const CommandList& list) {
                 if (d.cull == CullMode::None) g.Disable(GL_CULL_FACE);
                 else { g.Enable(GL_CULL_FACE); g.CullFace(d.cull == CullMode::Back ? GL_BACK : GL_FRONT); }
                 vbDirty = uniformsDirty = true;
-                ++m_stats.pipelineBinds;
+                CountPipelineBind(c.a);
                 break;
             }
             case CommandList::Op::VertexBuffer: {
@@ -485,8 +488,7 @@ bool GLDevice::Submit(const CommandList& list) {
                 } else {
                     g.DrawArrays(GL_TRIANGLES, (GLint)c.b, (GLsizei)count);
                 }
-                ++m_stats.draws;
-                m_stats.trianglesIn += count / 3;
+                CountDraw(count);
                 break;
             }
         }

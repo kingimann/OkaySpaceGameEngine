@@ -1229,6 +1229,17 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# GPU frame benchmark (OpenGL on a hidden window; Mesa llvmpipe under Xvfb here): per scene draws, uploads, constants
+# set, program / material / texture switches, CPU ms and GPU ms (GL timestamp queries). The ctest below is the check:
+# a count above its line in tests/gpu_frame_bench_baseline.txt fails it (times are only reported). Skips (77) without
+# Xvfb or GL. docs/rendering/rhi.md "Upgrade round".
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(bench_gpu_frame bench_gpu_frame.cpp)
+    target_link_libraries(bench_gpu_frame PRIVATE okay::engine okay::platform)
+    add_test(NAME gpu_frame_bench COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:bench_gpu_frame>
+             --frames 3 --warmup 3 --check ${CMAKE_CURRENT_SOURCE_DIR}/gpu_frame_bench_baseline.txt)
+    set_tests_properties(gpu_frame_bench PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 
 # Physics broad phase: the sort-and-sweep pair finder gives the brute force pair list in the same order, and whole 2D and 3D
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)

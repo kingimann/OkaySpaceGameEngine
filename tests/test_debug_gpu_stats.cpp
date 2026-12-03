@@ -12,6 +12,35 @@
 
 using namespace okay;
 
+// A TimestampGpuTimer over a fake device: stamps are ticks the test sets, and a frame is "ready" only once the
+// test says the GPU got that far (so the ring's never-wait and drop rules can be checked without a GPU).
+class FakeTimestampTimer final : public TimestampGpuTimer {
+public:
+    const char* Name() const override { return "fake"; }
+    std::uint64_t now = 0;              // the next stamp's tick
+    int readyThrough = 0;               // slots of frames up to this frame number are readable
+    std::vector<std::uint64_t> stamps[kSlots];
+    std::uint64_t slotFrame[kSlots] = {};
+    std::uint64_t frames = 0;
+    bool disjointNext = false;
+    bool invalid[kSlots] = {};
+protected:
+    bool Stamp(int slot, int index) override {
+        if ((int)stamps[slot].size() <= index) stamps[slot].resize((std::size_t)index + 1);
+        stamps[slot][(std::size_t)index] = now;
+        now += 1000;                    // 1000 ticks between stamps unless the test moves `now`
+        return true;
+    }
+    void FrameBegun(int slot) override { slotFrame[slot] = ++frames; invalid[slot] = disjointNext; disjointNext = false; }
+    bool Read(int slot, int count, std::vector<std::uint64_t>& ticks, double& perSecond, bool& bad) override {
+        if ((int)slotFrame[slot] > readyThrough) return false;
+        ticks.assign(stamps[slot].begin(), stamps[slot].begin() + count);
+        perSecond = 1.0e6;              // 1000 ticks = 1 ms
+        bad = invalid[slot];
+        return true;
+    }
+};
+
 static bool Balanced(const std::string& s) {
     int curly = 0, square = 0; bool inStr = false;
     for (size_t i = 0; i < s.size(); ++i) {
@@ -200,6 +229,65 @@ int main() {
         rs.Reset();
         CHECK(rs.Frame() == 0 && rs.Last().drawCalls == 0 && rs.History().empty() && rs.Current().textureBytes == 0);
         CHECK(&RenderStatsCollector::Global() == &RenderStatsCollector::Global());
+    }
+
+    // ---- the hardware timers' ring (TimestampGpuTimer): nested scopes, never waiting, dropped frames -----
+    {
+        FakeTimestampTimer t;
+        CHECK(t.IsHardware() && t.Enabled());
+        GpuFrameTiming out;
+        t.BeginFrame();                         // stamp 0 at tick 0
+        t.BeginScope("Shadows");                // 1000
+        t.EndScope();                           // 2000
+        t.BeginScope("Post");                   // 3000
+        t.BeginScope("Bloom");                  // 4000
+        t.EndScope();                           // 5000
+        t.EndScope();                           // 6000
+        t.EndFrame();                           // 7000
+        CHECK(!t.Poll(out));                    // the GPU is not there yet: nothing, and no waiting
+        t.readyThrough = 1;
+        CHECK(t.Poll(out));
+        CHECK(out.fromHardware && out.frame == 1);
+        CHECK_NEAR(out.totalMs, 7.0, 1e-9);
+        CHECK(out.scopes.size() == 3);
+        if (out.scopes.size() == 3) {
+            CHECK(out.scopes[0].name == "Shadows" && out.scopes[0].depth == 0);
+            CHECK_NEAR(out.scopes[0].ms, 1.0, 1e-9);
+            CHECK(out.scopes[2].name == "Bloom" && out.scopes[2].depth == 1);
+            CHECK_NEAR(out.scopes[1].ms, 3.0, 1e-9);
+        }
+        CHECK(!t.Poll(out));
+        // Frames the GPU never finishes are dropped when their slot comes round again, never waited for.
+        for (int i = 0; i < TimestampGpuTimer::kSlots + 2; ++i) { t.BeginFrame(); t.EndFrame(); }
+        CHECK(t.DroppedFrames() == 2);
+        t.readyThrough = 1000;
+        int got = 0;
+        while (t.Poll(out)) ++got;
+        CHECK(got == TimestampGpuTimer::kSlots);
+        // A frame the device marks unusable (Direct3D's disjoint flag) is dropped, not reported.
+        t.disjointNext = true;
+        t.BeginFrame(); t.EndFrame();
+        CHECK(!t.Poll(out));
+        CHECK(t.DroppedFrames() == 3);
+        // Disabled: nothing is stamped.
+        t.SetEnabled(false);
+        const std::uint64_t before = t.now;
+        t.BeginFrame(); t.BeginScope("x"); t.EndScope(); t.EndFrame();
+        CHECK(t.now == before && !t.Poll(out));
+    }
+
+    // ---- per-frame traffic counters: uploads, read-backs, constants -----
+    {
+        RenderStatsCollector rs;
+        rs.BeginFrame();
+        rs.Upload(100); rs.Upload(28); rs.Readback(64); rs.UniformSets(3); rs.UniformSets();
+        rs.EndFrame();
+        const GpuFrameStats s = rs.Last();
+        CHECK(s.bufferUploads == 2 && s.uploadBytes == 128 && s.readbacks == 1 && s.readbackBytes == 64 && s.uniformSets == 4);
+        CHECK(rs.Last().ToJson().find("\"uploadBytes\":128") != std::string::npos);
+        CHECK(rs.Last().ToText().find("uploads 2") != std::string::npos);
+        rs.BeginFrame(); rs.EndFrame();
+        CHECK(rs.Last().bufferUploads == 0 && rs.Last().uniformSets == 0);   // per frame, not totals
     }
 
 #ifndef _WIN32

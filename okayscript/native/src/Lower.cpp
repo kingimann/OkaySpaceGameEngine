@@ -1489,6 +1489,10 @@ private:
         if (out.size() > 8) return false;
         switch (t->kind) {
         case Type::Kind::Struct:
+            if (t->isClass) {
+                out.push_back({off, 8});  // a class value is one word: the object's address (design note 38)
+                return out.size() <= 8;
+            }
             for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
                 if (!Leaves(fi.type, off + fi.offset, out)) return false;
             return out.size() <= 8;

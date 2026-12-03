@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1784 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1788 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -498,6 +498,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `device_acceleration` | `Fn.device_acceleration` |
 | `device_allow_orientations` | `Fn.device_allow_orientations` |
 | `device_allowed_orientations` | `Fn.device_allowed_orientations` |
+| `device_cancel_notification` | `Fn.device_cancel_notification` |
 | `device_cancel_vibration` | `Fn.device_cancel_vibration` |
 | `device_gyro` | `Fn.device_gyro` |
 | `device_hide_keyboard` | `Fn.device_hide_keyboard` |
@@ -505,7 +506,10 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `device_kind` | `Fn.device_kind` |
 | `device_lock_orientation` | `Fn.device_lock_orientation` |
 | `device_model` | `Fn.device_model` |
+| `device_notify` | `Fn.device_notify` |
+| `device_notify_later` | `Fn.device_notify_later` |
 | `device_open_app_settings` | `Fn.device_open_app_settings` |
+| `device_open_url` | `Fn.device_open_url` |
 | `device_permission` | `Fn.device_permission` |
 | `device_permission_rationale` | `Fn.device_permission_rationale` |
 | `device_request_permission` | `Fn.device_request_permission` |

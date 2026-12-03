@@ -270,7 +270,7 @@ Area 40 (OkayUI) is a different, immediate-mode toolkit; read it first if the qu
 - **Parts:**
   - 12.11.1 Scene UI pass - `UI/UIRenderer` - `RenderSceneUI(scene, painter, w, h, options)` sorts by canvas, draw order and hierarchy; options for edit-time resting state and world labels
   - 12.11.2 Painter interface - `UI/UIPainter` - SDL-free drawing surface (rects, lines, textures, geometry, clip, colour mods)
-  - 12.11.3 Window painter - `Platform/Painter` - `okay::platform::Painter` extends `ui2d::Painter` with textures, clear and present: the OpenGL painter (`engine/src/Platform/GLPainter.cpp`) or the software one (`okayui/soft`); the old SDL painter `UI/UIPainterSDL` was deleted with SDL
+  - 12.11.3 Window painter - `Platform/Painter` - `okay::platform::Painter` extends `ui2d::Painter` with textures, clear and present: the OpenGL painter (`engine/src/Platform/GLPainter.cpp`) or the software one (`okayui/soft`; a picture drawn straight but scaled, like the game picture in the app's touch editor, works out each column's and row's texels once per triangle instead of per pixel, with whole-number bilinear weights: about 3x faster paint); the old SDL painter `UI/UIPainterSDL` was deleted with SDL
   - 12.11.4 Batch painter - `UI/UIBatcher` - one vertex buffer and atlas, few draw calls (target: 500 widgets under 1 ms and 20 calls)
   - 12.11.5 Drawing helpers - `UI/UIRenderer` - FillUIShape, rings, shadows, TTF text, minimap raster helpers shared with inventory and loading overlays
   - 12.11.6 Golden scenes - `tests/ui_golden_scenes.hpp` - scenes drawn and compared with `tests/golden/ui/*.png`

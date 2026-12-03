@@ -17,12 +17,12 @@ Back to the [code index](../code_index.md). 2 headers, 18 names.
 - `LClosure` struct, line 147
 - `UData` struct, line 154: Full userdata. The engine binding keeps an object id or a vector in it.
 - `Frame` struct, line 164: One active function call.
-- `CoStatus` enum, line 182
-- `Coroutine` struct, line 184
-- `LuaError` struct, line 203: A Lua error being raised: the error value is kept in State::errorValue (so it
-- `LuaFatal` struct, line 206: The run budget ran out (or memory did): pcall can not catch this one, so an
-- `SyntaxError` struct, line 209: A compiled chunk's syntax error.
-- `State` class, line 215
+- `CoStatus` enum, line 184
+- `Coroutine` struct, line 186
+- `LuaError` struct, line 205: A Lua error being raised: the error value is kept in State::errorValue (so it
+- `LuaFatal` struct, line 208: The run budget ran out (or memory did): pcall can not catch this one, so an
+- `SyntaxError` struct, line 211: A compiled chunk's syntax error.
+- `State` class, line 217
 
 ## `engine/include/okay/Lua/LuaScriptVM.hpp`
 

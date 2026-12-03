@@ -19,7 +19,6 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a .dae/.3ds file will not import without Assimp | [3.6](03-modeling-import.md#36-model-import) Model import |
 | a 10,000-row list is slow | [40.8](40-okayui-library.md#408-porting-helpers-tooltip-scope-style-fields-mapping-layer-list-clipper) Porting helpers: tooltip scope, style fields, mapping layer, list clipper |
 | a 2D level is made of flat coloured squares | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
-| a [SerializeField] private field is missing in the Inspector | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a ball does not bounce | [6.1](06-physics.md#61-2d-bodies-and-colliders) 2D bodies and colliders |
 | a ban banner on the launcher with an Appeal button | [39.6](39-security-anticheat.md#396-reports-bans-appeals-and-the-hardware-hash) Reports, bans, appeals and the hardware hash |
 | a banned player can still join a server that doesn't require tickets | [39.3](39-security-anticheat.md#393-session-tickets-and-the-ticket-service) Session tickets and the ticket service |
@@ -28,7 +27,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a bevel leaves a hole at a corner | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
 | a big message never arrives | [16.1](16-networking.md#161-transport-sealed-channels-packets) Transport, sealed channels, packets |
 | a big message takes seconds on a bad connection | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
-| a black or empty canvas | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-engines-script-api-in-a-plain-web-page) okay.js web library (the engine's script API in a plain web page) |
+| a black or empty canvas | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-okayengine-script-api-in-a-plain-web-page) okay.js web library (the OkayEngine script API in a plain web page) |
 | a black window on start | [15.15](15-editor.md#1515-editor-shell-startup-and-lifecycle) Editor shell, startup and lifecycle |
 | a block cannot be wired in the app | [14.9](14-visual-scripting.md#149-visual-script-app-and-program) Visual Script app and program |
 | a body spins when it should stay upright | [6.1](06-physics.md#61-2d-bodies-and-colliders) 2D bodies and colliders |
@@ -40,6 +39,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a box stands on its corner or never settles | [6.2](06-physics.md#62-3d-bodies-and-colliders-collider-fit) 3D bodies and colliders, collider fit |
 | a branch goes the wrong way | [14.3](14-visual-scripting.md#143-functions-loops-control-flow) Functions, loops, control flow |
 | a breakpoint does not stop | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
+| a breakpoint in a script does not stop | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | a bridge says the loops need the same edge count | [3.2](03-modeling-import.md#32-edge-and-loop-tools) Edge and loop tools |
 | a bug cannot be reproduced | [46.1](43-proposals.md#461-input-recording-and-playback) Input recording and playback |
 | a bug fixed twice because there was no test | [33.1](20-35-planned.md#331-play-mode-tests) Play-mode tests |
@@ -55,7 +55,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a button does nothing on click | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | a button drifts when the window resizes | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
 | a button in a world panel cannot be clicked | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
-| a C# script says "C# feature 'try / catch / finally' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
+| a C# script says "'Debug.Log' is not part of the OkayEngine API | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a camera follow lags or oscillates | [36.3](36-math-geometry.md#363-scalars-interpolation-and-easing) Scalars, interpolation and easing |
 | a camera follow overshoots or lags | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | a camera glides forever toward a target | [36.1](36-math-geometry.md#361-vectors-and-colours) Vectors and colours |
@@ -85,7 +85,6 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a component's settings are lost after save and load | [1.5](01-core-scene.md#15-scene-serializer) Scene serializer |
 | a condition node always takes the false path | [10.2](10-story-cinematics.md#102-dialogue-graphs-and-dialogue-runner) Dialogue graphs and Dialogue Runner |
 | a controller or the audio device behaves differently with the own backend | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
-| a coroutine never runs ("Calling X() on its own doesn't run the coroutine") | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | a coroutine stops early | [13.1](13-scripting.md#131-okayscript-vm) OkayScript VM |
 | a crash loses work | [15.9](15-editor.md#159-layout-undo-autosave) Layout, undo, autosave |
 | a CSS rule does nothing | [12.5](12-ingame-ui.md#125-html-ui) HTML UI |
@@ -142,6 +141,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a grenade does not push crates | [6.8](06-physics.md#68-forces-explosions-and-body-push-out) Forces, explosions and body push-out |
 | a gunshot cuts off the previous one | [7.3](07-audio.md#73-audio-sources-and-music-player) Audio sources and music player |
 | a hand snaps to a new target | [5.6](05-animation-ik.md#56-foot-limb-and-chain-ik) Foot, limb and chain IK |
+| a handler OnTriggerEnter is refused | [13.11](13-scripting.md#1311-the-okayengine-script-api) The OkayEngine script API |
 | a handler still runs after it unsubscribed | [1.9](01-core-scene.md#19-event-bus) Event bus |
 | a hat floats | [30.3](20-35-planned.md#303-clothing) Clothing |
 | a health bar does not follow hp | [12.13](12-ingame-ui.md#1213-data-binding-ui-animation-and-script-control) Data binding, UI animation and script control |
@@ -277,6 +277,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a save file edit is not kept | [15.13](15-editor.md#1513-content-editors-and-tool-windows) Content editors and tool windows |
 | a save from a newer version is rejected | [1.7](01-core-scene.md#17-saves-and-prefs) Saves and prefs |
 | a save in the external IDE does not reload | [13.5](13-scripting.md#135-script-editor-autocomplete-errors-rename-format) Script editor: autocomplete, errors, rename, format |
+| a saved script does not change the running game | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | a scene file will not open or opens half-empty | [1.5](01-core-scene.md#15-scene-serializer) Scene serializer |
 | a scene file with a stray NaN would not open | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a scene has no camera and renders black | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
@@ -294,7 +295,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | A script needs a class | [13.2](13-scripting.md#132-c-style-language-core) C#-style language core |
 | a script reads or writes files outside the game folder (should be refused with a Console line) | [17.11](17-launcher-platform.md#1711-security-plan-sec1) Security plan SEC1 |
 | a script stops with "ran past its instruction budget | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
-| a script that works in the engine fails in a web page | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-engines-script-api-in-a-plain-web-page) okay.js web library (the engine's script API in a plain web page) |
+| a script that works in the engine fails in a web page | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-okayengine-script-api-in-a-plain-web-page) okay.js web library (the OkayEngine script API in a plain web page) |
 | a script UI window and a scene HUD overlap | [40.5](40-okayui-library.md#405-how-okayui-relates-to-scene-ui) How OkayUI relates to scene UI |
 | a script's file call returns false or does nothing for an absolute path | [39.9](39-security-anticheat.md#399-script-and-file-path-safety) Script and file path safety |
 | a scroll list shows items outside its box | [12.1](12-ingame-ui.md#121-canvas-anchors-flex-layout-safe-area) Canvas, anchors, flex layout, safe area |
@@ -358,12 +359,14 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a UI golden test differs by a few pixels | [40.6](40-okayui-library.md#406-headless-software-backend-and-test-harness) Headless software backend and test harness |
 | a UI tween freezes with the game pause | [1.2](01-core-scene.md#12-timers-and-tweens) Timers and tweens |
 | a value edited in Play cannot be kept | [1.19](01-core-scene.md#119-property-reflection) Property reflection |
+| a value resets after saving | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | a variable differs between players | [16.11](16-networking.md#1611-rpc-syncvars-spawning-and-chat) RPC, SyncVars, spawning and chat |
 | a variable is empty after loading another scene | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
 | a version in "Open with" that does not start | [18.21](18-build-export-release.md#1821-okayinstaller-long-paths-a-damaged-journal-recovery-at-launcher-start-stage-7) OkayInstaller: long paths, a damaged journal, recovery at launcher start (stage 7) |
 | a version with four numbers | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | a very deep hierarchy crashed or hung | [1.3](01-core-scene.md#13-scene-graph) Scene graph |
 | a very quick tap is lost | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
+| a visual script with an old node still loads | [13.11](13-scripting.md#1311-the-okayengine-script-api) The OkayEngine script API |
 | a voice call won't connect | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | a Wait node never resumes | [14.3](14-visual-scripting.md#143-functions-loops-control-flow) Functions, loops, control flow |
 | a wall floats after its base is shot out | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
@@ -440,8 +443,9 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an object survives (or does not survive) a scene change | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | an old C# script does nothing and the Console says the language is no longer supported | [13.3](13-scripting.md#133-lua-scripts-our-own-interpreter-and-the-removed-c-mono-backend) Lua scripts (our own interpreter) and the removed C# (Mono) backend |
 | an old client can't join a server with replay protection | [39.2](39-security-anticheat.md#392-transport-security-encryption-replay-protection-sealed-join-host-keys) Transport security: encryption, replay protection, sealed join, host keys |
-| an old Mono-era script says it must extend MonoBehaviour | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | an old object with Actions behaves differently in the graph | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| an old script says it derives from Script | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
+| an old script that used Start / Update no longer loads | [13.11](13-scripting.md#1311-the-okayengine-script-api) The OkayEngine script API |
 | an old Windows SDK | [18.17](18-build-export-release.md#1817-okayinstaller-development-tools-and-sdks-stage-5) OkayInstaller: development tools and SDKs (stage 5) |
 | an option has no effect | [41.1](41-build-tools-infra.md#411-cmake-project-layout-and-options) CMake project layout and options |
 | an overlay is reported as an unknown module | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
@@ -476,7 +480,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | bullets pass through thin walls or do no damage | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | buttons sit under the notch | [12.9](12-ingame-ui.md#129-mobile-scaling) Mobile scaling |
 | bytecode: the checksum does not match | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
-| C# type 'Quaternion' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
+| C# feature 'async' isn't supported yet | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | call button does nothing | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | calls work for me but not for a friend behind a strict router | [16.7](16-networking.md#167-voice-chat-server) Voice chat server |
 | camera cuts instead of blending | [4.8](04-characters-cameras.md#48-virtual-cameras-and-dollies) Virtual cameras and dollies |
@@ -656,6 +660,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | German text overflows buttons | [31.3](20-35-planned.md#313-language-previews) Language previews |
 | GIF search empty | [17.4](17-launcher-platform.md#174-chat-dms-groups-voice-notes-calls-polls-gifs-emoji) Chat: DMs, groups, voice notes, calls, polls, GIFs, emoji |
 | gizmo handles are hard to hit or move the wrong axis | [15.3](15-editor.md#153-scene-and-game-views-gizmos-spline-tools) Scene and Game views, gizmos, spline tools |
+| Go to Definition is slow in a big project | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | GPU stall in the editor view | [38.3](38-render-backends.md#383-direct3d-11-backend) Direct3D 11 backend |
 | graph edits lost after continuing | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | ground never gets slippery | [53.2](43-proposals.md#532-weather-gameplay-effects) Weather gameplay effects |
@@ -739,7 +744,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | jump feels floaty | [4.3](04-characters-cameras.md#43-2d-and-25d-controllers) 2D and 2.5D controllers |
 | jump plays when stepping off a curb | [5.3](05-animation-ik.md#53-model-clip-player-and-locomotion) Model clip player and locomotion |
 | jump pressed just before landing is ignored | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
-| keys do nothing in the page | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-engines-script-api-in-a-plain-web-page) okay.js web library (the engine's script API in a plain web page) |
+| keys do nothing in the page | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-okayengine-script-api-in-a-plain-web-page) okay.js web library (the OkayEngine script API in a plain web page) |
 | knockback is too weak or too strong | [6.8](06-physics.md#68-forces-explosions-and-body-push-out) Forces, explosions and body push-out |
 | labels or favourites vanish | [20.1](20-35-planned.md#201-asset-browser) Asset browser |
 | lathe shape is inside out | [3.9](03-modeling-import.md#39-generate-and-whole-mesh-operations) Generate and whole-mesh operations |
@@ -877,6 +882,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | other players slide without walking animation | [16.8](16-networking.md#168-network-player-spawning-and-avatar-motion) Network player spawning and avatar motion |
 | other players stutter or teleport | [16.2](16-networking.md#162-server-authority-prediction-lag-compensation) Server authority, prediction, lag compensation |
 | others can't see my showcase | [17.7](17-launcher-platform.md#177-profiles-badges-achievements) Profiles, badges, achievements |
+| OutOfAmmo: need 3" with "at T.Fire() line 30" in the Console | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
 | paint colour is muddy because it multiplies with the material | [3.8](03-modeling-import.md#38-sculpt-and-paint-brushes) Sculpt and paint brushes |
 | particles show through walls in the editor | [2.7](02-rendering-world.md#27-particles-and-lines) Particles and lines |
 | particles show through walls only with a GPU backend | [38.10](38-render-backends.md#3810-frame-and-present-path) Frame and present path |
@@ -1079,7 +1085,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the camera shakes forever | [2.10](02-rendering-world.md#210-cameras-and-the-camera-stack) Cameras and the camera stack |
 | the camera sits inside the roof | [4.5](04-characters-cameras.md#45-vehicles) Vehicles |
 | the camera view is mirrored | [36.2](36-math-geometry.md#362-quaternions-and-matrices) Quaternions and matrices |
-| the canvas does not follow the window | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-engines-script-api-in-a-plain-web-page) okay.js web library (the engine's script API in a plain web page) |
+| the canvas does not follow the window | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-okayengine-script-api-in-a-plain-web-page) okay.js web library (the OkayEngine script API in a plain web page) |
 | the canvas is slow with many nodes | [14.1](14-visual-scripting.md#141-graph-editor) Graph editor |
 | the car skates sideways | [4.5](04-characters-cameras.md#45-vehicles) Vehicles |
 | the chair pose floats above the seat | [4.11](04-characters-cameras.md#411-seats-and-sitting) Seats and sitting |
@@ -1100,7 +1106,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the context menu lacks an entry | [15.1](15-editor.md#151-hierarchy) Hierarchy |
 | the controller does not shake on a hit or explosion | [8.6](08-input.md#86-rumble-and-haptics) Rumble and haptics |
 | the conversation does not end | [10.2](10-story-cinematics.md#102-dialogue-graphs-and-dialogue-runner) Dialogue graphs and Dialogue Runner |
-| the cube is not lit | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-engines-script-api-in-a-plain-web-page) okay.js web library (the engine's script API in a plain web page) |
+| the cube is not lit | [18.12](18-build-export-release.md#1812-okayjs-web-library-the-okayengine-script-api-in-a-plain-web-page) okay.js web library (the OkayEngine script API in a plain web page) |
 | the cursor does not come back after Esc | [8.4](08-input.md#84-cursor-and-touch) Cursor and touch |
 | the cursor stays visible during mouse-look or escapes the window | [8.4](08-input.md#84-cursor-and-touch) Cursor and touch |
 | the curve flips or twists | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
@@ -1117,6 +1123,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the editor closed by itself | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |
 | the editor crashes or shows a black screen | [15.9](15-editor.md#159-layout-undo-autosave) Layout, undo, autosave |
 | the editor exe is huge | [18.1](18-build-export-release.md#181-windows-build-and-installer) Windows build and installer |
+| the editor hangs opening a big script | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | the editor opens to an empty scene with no direction | [51.3](43-proposals.md#513-welcome-screen-and-tips) Welcome screen and tips |
 | the editor opens twice or the second launch does nothing | [15.15](15-editor.md#1515-editor-shell-startup-and-lifecycle) Editor shell, startup and lifecycle |
 | the editor says "GPU renderer failing | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
@@ -1140,6 +1147,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the game asks for the camera and the App Store refuses the build | [37.10](37-platform-windowing.md#3710-mobile-the-shared-phone-and-tablet-layer) Mobile (the shared phone and tablet layer) |
 | the game closes in Enforce mode with "debugger detected | [39.5](39-security-anticheat.md#395-runtime-checks-and-the-clock-heartbeat) Runtime checks and the clock heartbeat |
 | the game ends for everyone when the host quits | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
+| the game freezes and does not resume | [13.12](13-scripting.md#1312-script-debugger-hot-reload-loading-bars-and-the-scripting-examples) Script debugger, hot reload, loading bars and the scripting examples |
 | the game freezes and the editor hangs | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | the game is loud again after restart | [7.4](07-audio.md#74-saved-volume-settings) Saved volume settings |
 | the game jumps ahead after a window drag | [1.1](01-core-scene.md#11-loop-and-time) Loop and time |
@@ -1367,6 +1375,8 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | update downloaded from a tampered server is refused | [17.11](17-launcher-platform.md#1711-security-plan-sec1) Security plan SEC1 |
 | update signature check: OFF" in About | [17.11](17-launcher-platform.md#1711-security-plan-sec1) Security plan SEC1 |
 | updating a pack overwrites my edits | [25.4](20-35-planned.md#254-dependency-management) Dependency management |
+| use 'Okay.Log | [13.10](13-scripting.md#1310-c-scripts-our-own-interpreter) C# scripts (our own interpreter) |
+| use 'Y | [13.11](13-scripting.md#1311-the-okayengine-script-api) The OkayEngine script API |
 | using the software renderer briefly | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | V does not switch view or the camera pops | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | vague one-letter names | [19.4](19-docs-tests-health.md#194-splitting-the-largest-files-subsystem-boundaries-and-naming-engine-wide-modularization) Splitting the largest files, subsystem boundaries and naming (engine-wide modularization) |
@@ -1408,6 +1418,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | wrong cell of the atlas | [5.10](05-animation-ik.md#510-sprite-animation) Sprite animation |
 | wrong move speed after attaching a model | [4.1](04-characters-cameras.md#41-player-controller) Player Controller |
 | wrong theme or text size | [17.1](17-launcher-platform.md#171-launcher-shell-and-updater) Launcher shell and updater |
+| X' is not part of the OkayEngine API | [13.11](13-scripting.md#1311-the-okayengine-script-api) The OkayEngine script API |
 | Xbox (exp.)" in Build Settings | [18.10](18-build-export-release.md#1810-xbox-one-export-experimental-developer-mode-uwp) Xbox One export (experimental, Developer Mode, UWP) |
 | {"error":"rate_limited"}` with `Retry-After | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |
 | {"error":"revoked_api_key"} | [39.15](39-security-anticheat.md#3915-okaygateway-our-own-api-gateway-in-front-of-the-supabase-backend) OkayGateway: our own API gateway in front of the Supabase backend |

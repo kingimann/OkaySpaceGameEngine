@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 87 headers, 1152 names.
+Back to the [code index](../code_index.md). 88 headers, 1157 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -1245,16 +1245,19 @@ Back to the [code index](../code_index.md). 87 headers, 1152 names.
 
 ## `shared/ScriptIdeApp.hpp`
 
-- `AppSettings` struct, line 32: What the Script Editor keeps between runs (one small JSON file, read with the engine's okay::json). Shared by the program and the
-- `CheckScript` function, line 58: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
-- `TestRunResult` struct, line 64: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
-- `DefaultWordsFor` function, line 70: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
-- `CompletionItem` struct, line 73: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
-- `DocumentSpec` struct, line 86: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
-- `ApiEntry` struct, line 97: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
-- `AppCommand` struct, line 100: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
-- `SceneScript` struct, line 103: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
-- `ScriptIdeApp` class, line 110
+- `AppSettings` struct, line 33: What the Script Editor keeps between runs (one small JSON file, read with the engine's okay::json). Shared by the program and the
+- `CheckScript` function, line 59: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
+- `TestRunResult` struct, line 65: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
+- `DefaultWordsFor` function, line 71: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
+- `CompletionItem` struct, line 74: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
+- `DocumentSpec` struct, line 87: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
+- `DebugVar` struct, line 99: What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
+- `DebugFrameRow` struct, line 100
+- `DebugView` struct, line 101
+- `ApiEntry` struct, line 112: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
+- `AppCommand` struct, line 115: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
+- `SceneScript` struct, line 118: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
+- `ScriptIdeApp` class, line 125
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
@@ -1409,10 +1412,15 @@ Back to the [code index](../code_index.md). 87 headers, 1152 names.
 
 ## `shared/VisualScriptApp.hpp`
 
-- `AppSettings` struct, line 39: What the Visual Script app keeps between runs (one small JSON file, read with the engine's okay::json).
-- `AppCommand` struct, line 61: A command for the host's menus: its title, its keys as text ("" = none), what it does.
-- `VisualScriptApp` class, line 63
+- `AppSettings` struct, line 40: What the Visual Script app keeps between runs (one small JSON file, read with the engine's okay::json).
+- `AppCommand` struct, line 62: A command for the host's menus: its title, its keys as text ("" = none), what it does.
+- `VisualScriptApp` class, line 64
 
 ## `shared/VisualScriptAppImpl.hpp`
 
-- `VisualScriptApp` struct, line 55
+- `VisualScriptApp` struct, line 58
+
+## `shared/WorkProgress.hpp`
+
+- `WorkProgress` struct, line 15
+- `SlicedJob` class, line 33

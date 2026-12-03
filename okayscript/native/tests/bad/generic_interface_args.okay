@@ -1,0 +1,7 @@
+module generic_interface_args
+// A generic interface is named with its type arguments.
+interface Source<T> {
+    bool Next(ref this, ref T out)
+}
+void Use(Source s) {}
+void main() {}

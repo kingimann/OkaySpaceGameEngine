@@ -352,7 +352,8 @@ public:
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
             if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
-        for (std::size_t i = 0; i < P.ifaces.size(); ++i) InFile(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
+        for (std::size_t i = 0; i < P.ifaces.size(); ++i)
+            if (!P.ifaces[i].isGeneric) InFile(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
             if (!P.funcs[i].isGeneric && P.funcs[i].classDropOf < 0) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         signaturesDone = true;
@@ -368,7 +369,7 @@ public:
             if (!constrained) continue;
             std::vector<const Type*> args;
             InFile(f.file, [&] {
-                for (const TypeParam& tp : f.decl->typeParams) args.push_back(ParamType(tp, ScopeOf(f.module)));
+                args = ParamTypes(f.decl->typeParams, ScopeOf(f.module));
             });
             InstFunc(static_cast<int>(i), args, "");
         }
@@ -735,9 +736,21 @@ private:
         if (n == "string") n = "String";  // the script files' name for std.text's String (design note 1.2)
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
-        if (r.args.empty()) {  // an interface
+        {  // an interface (a generic one makes the instance for its type arguments)
             int ii = n.find('.') == std::string::npos && ms.ifaces.count(n) ? ms.ifaces.at(n) : FindNamed(n, ms, kFindIface, r.line, r.col);
-            if (ii >= 0) return P.ifaces[static_cast<std::size_t>(ii)].type;
+            if (ii >= 0) {
+                const IfaceInfo& in = P.ifaces[static_cast<std::size_t>(ii)];
+                const std::vector<TypeParam>& tps = in.decl->typeParams;
+                if (!in.isGeneric && !r.args.empty()) Fail("OS2056", r.line, r.col, "`" + in.name + "` takes no type arguments");
+                if (in.isGeneric && r.args.size() != tps.size())
+                    Fail("OS2056", r.line, r.col,
+                         "`" + in.name + "` takes " + Plural(tps.size(), "type argument") + " (" + in.name + "<" +
+                             ParamList(tps) + ">), got " + std::to_string(r.args.size()));
+                if (!in.isGeneric) return in.type;
+                std::vector<const Type*> args;
+                for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+                return InstIface(ii, args);
+            }
         }
         // the module's own names first (an `enum List` of the module hides std's List), then the prelude's
         int sid = -1, eid = -1;
@@ -794,6 +807,13 @@ private:
     void IfaceMethods(IfaceInfo& ii) {
         if (ii.state == 2) return;
         const ModScope& ms = ScopeOf(ii.module);
+        const auto* savedBind = bind;
+        bind = ii.tbind.empty() ? nullptr : &ii.tbind;  // an instance of a generic interface reads T as its argument
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
         if (ii.state == 1) Fail("OS2004", ii.decl->line, ii.decl->col, ii.name + " extends itself (through the interfaces it extends)");
         ii.state = 1;
         std::set<std::string> names;
@@ -903,7 +923,9 @@ private:
                                                                 ii.name + "'s default `" + want.name + "`");
                     si.defaultDecls.push_back(std::make_shared<FuncDecl>(CloneFunc(dd)));
                     int idx = -1;
-                    InFile(ScopeOf(oi.module).file, [&] { idx = DeclareMethod(sid, *si.defaultDecls.back(), ScopeOf(oi.module)); });
+                    InFile(ScopeOf(oi.module).file, [&] {
+                        idx = DeclareMethod(sid, *si.defaultDecls.back(), ScopeOf(oi.module), oi.tbind.empty() ? nullptr : &oi.tbind);
+                    });
                     P.funcs[static_cast<std::size_t>(idx)].defaultOf = ii.owner[k];
                     m = si.methods.find(want.name);
                 }
@@ -949,16 +971,31 @@ private:
         return false;
     }
     // A type parameter as a generic body is checked against its constraints.
-    const Type* ParamType(const TypeParam& tp, const ModScope& ms) {
-        auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::Param;
-        t->name = tp.name;
-        t->size = 8;
-        t->align = 8;
-        for (const auto& c : tp.constraints) t->bounds.push_back(Constraint(*c, ms)->ifaceId);
-        const Type* r = t.get();
-        P.typeStore.push_back(std::move(t));
-        return r;
+    // The type parameters of a generic as types of their own, each with its constraints' interfaces. A constraint may
+    // name the other parameters (`M: Keyed<K, V>`), so all are made first and the constraints read with them bound.
+    std::vector<const Type*> ParamTypes(const std::vector<TypeParam>& tps, const ModScope& ms) {
+        std::vector<Type*> made;
+        std::map<std::string, const Type*> b;
+        for (const TypeParam& tp : tps) {
+            auto t = std::make_unique<Type>();
+            t->kind = Type::Kind::Param;
+            t->name = tp.name;
+            t->size = 8;
+            t->align = 8;
+            made.push_back(t.get());
+            b[tp.name] = t.get();
+            P.typeStore.push_back(std::move(t));
+        }
+        const auto* savedBind = bind;
+        bind = &b;
+        struct Restore {
+            const std::map<std::string, const Type*>*& r;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { r = v; }
+        } restore{bind, savedBind};
+        for (std::size_t i = 0; i < tps.size(); ++i)
+            for (const auto& c : tps[i].constraints) made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+        return std::vector<const Type*>(made.begin(), made.end());
     }
     const Type* Constraint(const TypeRef& r, const ModScope& ms) {
         const Type* it = Resolve(r, ms);
@@ -969,10 +1006,19 @@ private:
     // The type arguments of a generic meet its constraints: each implements the interfaces its parameter lists.
     void NeedConstraints(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args, const std::string& module,
                          const std::string& what, const std::string& at) {
+        const std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
+        const auto* savedBind = bind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& r;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { r = v; }
+        } restore{bind, savedBind};
         for (std::size_t i = 0; i < tps.size() && i < args.size(); ++i)
             for (const auto& c : tps[i].constraints) {
                 const Type* it = nullptr;
+                bind = &b;
                 InFile(ScopeOf(module).file, [&] { it = Constraint(*c, ScopeOf(module)); });
+                bind = savedBind;
                 if (!HasIface(args[i], it->ifaceId)) {
                     std::string msg = args[i]->name + " does not implement " + it->name + ", which " + what + " needs of `" +
                                       tps[i].name + "`" + (at.empty() ? "" : " (used at " + at + ")");
@@ -1007,6 +1053,42 @@ private:
 
     // ---- generics (design note 2.2): one instance per template and list of type arguments, made on first use
     std::map<std::pair<int, std::vector<const Type*>>, int> structInst, enumInst, funcInst;
+
+    // `Container<i64>`: an interface of its own, made from the template's declaration with T read as i64.
+    std::map<std::pair<int, std::vector<const Type*>>, int> ifaceInst;
+    const Type* InstIface(int templ, const std::vector<const Type*>& args) {
+        auto key = std::make_pair(templ, args);
+        auto it = ifaceInst.find(key);
+        if (it != ifaceInst.end()) return P.ifaces[static_cast<std::size_t>(it->second)].type;
+        const IfaceInfo& tp = P.ifaces[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<InterfaceDecl>();
+        decl->name = tp.decl->name;
+        decl->line = tp.decl->line;
+        decl->col = tp.decl->col;
+        decl->isPublic = tp.decl->isPublic;
+        decl->base = tp.decl->base;
+        for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
+        IfaceInfo ii;
+        ii.name = tp.name + "<" + ArgNames(args) + ">";
+        ii.module = tp.module;
+        ii.decl = decl.get();
+        ii.ownDecl = decl;
+        ii.templ = templ;
+        ii.tbind = Bindings(tp.decl->typeParams, args);
+        auto ty = std::make_unique<Type>();
+        ty->kind = Type::Kind::Iface;
+        ty->name = ii.name;
+        ty->size = 16;
+        ty->align = 8;
+        const int id = static_cast<int>(P.ifaces.size());
+        ty->ifaceId = id;
+        ii.type = ty.get();
+        P.typeStore.push_back(std::move(ty));
+        P.ifaces.push_back(std::move(ii));
+        ifaceInst[key] = id;
+        InFile(ScopeOf(P.ifaces[static_cast<std::size_t>(id)].module).file, [&] { IfaceMethods(P.ifaces[static_cast<std::size_t>(id)]); });
+        return P.ifaces[static_cast<std::size_t>(id)].type;
+    }
 
     const Type* InstStruct(int templ, const std::vector<const Type*>& args) {
         auto key = std::make_pair(templ, args);
@@ -1229,6 +1311,7 @@ private:
             ii.name = id.name;
             ii.module = ms.name;
             ii.decl = &id;
+            ii.isGeneric = !id.typeParams.empty();
             auto t = std::make_unique<Type>();
             t->kind = Type::Kind::Iface;
             t->name = id.name;
@@ -1339,7 +1422,7 @@ private:
 
     // A method of struct `sid` (a non-generic struct, or an instance of a generic one): a function whose first
     // parameter is `this`, named "Struct.Method" in messages and "module.Struct.Method" in the executable.
-    int DeclareMethod(int sid, const FuncDecl& md, const ModScope& ms) {
+    int DeclareMethod(int sid, const FuncDecl& md, const ModScope& ms, const std::map<std::string, const Type*>* ifaceBind = nullptr) {
         StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
         auto dup = si.methods.find(md.name);
         if (dup != si.methods.end())
@@ -1366,7 +1449,9 @@ private:
         fi.isUnsafe = md.isUnsafe;
         fi.methodOf = sid;
         fi.tbind = si.tbind;
-        fi.lazy = si.templ >= 0 && md.name != "Cleanup";
+        if (ifaceBind)  // a default body of a generic interface's instance: its T (the struct's own are out of its sight)
+            for (const auto& b : *ifaceBind) fi.tbind[b.first] = b.second;
+        fi.lazy = (si.templ >= 0 || ifaceBind) && md.name != "Cleanup";
         fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
         int idx = static_cast<int>(P.funcs.size());
         si.methods[md.name] = idx;

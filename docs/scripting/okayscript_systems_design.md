@@ -1936,7 +1936,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done (section 22); constraints `T: I` done (section 29) |
 | 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
 | 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 correctly rounded for every input since section 27 |
-| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend` and generic structs that implement an interface not yet |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend`, bases, generic interfaces and generic implementers done (section 47) |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register (no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
@@ -1946,7 +1946,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
-| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
+| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
 | 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
@@ -2611,8 +2611,8 @@ value; inlining a lambda that captures nothing (row 25) would win it back.
 
 ### 29.3 Not done, and limits
 
-- Generic interfaces (OS2011). Default bodies, `extend`, an interface that extends another and a generic struct that
-  implements an interface: built in section 47.
+- Default bodies, `extend`, an interface that extends another, a generic struct that implements an interface and
+  generic interfaces: built in section 47.
 - `as` only for structs without cleanup; use `if (x is T name)`.
 - Lambda parameters are read only; a function value cannot be compared or printed.
 - A panic inside a default argument taken from another module shows the caller's file with the callee's line.
@@ -4175,9 +4175,9 @@ division that picks c remain.
 exact sums and products (T. J. Dekker, "A floating-point technique for extending the available precision", 1971);
 Sterbenz's lemma. Our own code. Possible IP conflicts: none found.
 
-## 47. `do` loops, interface default bodies, `extend`, interfaces that extend another, generic implementers (2026-12-03)
+## 47. `do` loops and the rest of interfaces: default bodies, `extend`, bases, generics (2026-12-03)
 
-The language parts that 2.3 and 29.3 listed as not built, except generic interfaces (still OS2011).
+The language parts that 2.3 and 29.3 listed as not built: with this section all of them are.
 
 - **`do <body> while (condition)`.** The body runs once, then the condition decides whether it runs again; `continue`
   goes to the condition, `break` leaves. A body without braces ends at `while` (`do m += 7 while (m < 20)`). What the
@@ -4208,6 +4208,12 @@ The language parts that 2.3 and 29.3 listed as not built, except generic interfa
   vtable needs them, and a default body is copied into the instance like any method. An instance without a method
   the interface needs is refused when it is first used (OS2063, naming `Box<i32>`). `extend` of a generic type is still
   OS2011.
+- **Generic interfaces** (`interface Source<T>`, `interface Keyed<K, V>`, `interface Sink<T> : Source<T>`). Each list of
+  type arguments is an interface of its own (`Source<i64>`), made on first use from the template's declaration, like
+  a generic struct's instance; a struct implements `Source<i64>`, a generic struct `Sink<T>` (each instance its own),
+  and constraints name them (`M: Keyed<K, V>`: a constraint may now use the generic's other type parameters, for the
+  declaration check and at each instance). A default body reads T as the instance's argument. Without its type
+  arguments the name is refused (OS2056); a constraint on an interface's own type parameter is OS2011.
 
 **Tests.** `run/do_while.okay` (false at the start, counting, `continue` and `break`, the condition called once per
 round, a body without braces, a variable first set in the body, nested loops), `run/interface_default.okay` (defaults
@@ -4215,9 +4221,46 @@ calling other interface methods, a struct that overrides some, a class, dynamic 
 interface values), `run/extend_local.okay` and `run/extend_modules/` (a library's struct and class given the
 program's interface and new methods), `run/interface_extends.okay` (a three-level chain, Solid to Shape, `is` through
 the base, a constraint by Solid), `run/generic_implements.okay` (two generic structs, several instances in one list of
-interface values, a default through an instance, `is Stack<str>`); 14 bad programs, one per refusal above. The old `bad/interface_method_body` (a body
+interface values, a default through an instance, `is Stack<str>`), `run/generic_interface.okay` (one and two type
+arguments, a generic base, a default with T, a constraint using the other parameters); 16 bad programs. The old `bad/interface_method_body` (a body
 was refused) is gone: a body is now a default.
 
 **Written from**, and IP: design note 2.3 and the general ideas of interfaces with default methods and of vtables whose
 prefix serves a base interface (single inheritance laid out as a prefix is textbook, e.g. Appel, "Modern Compiler
 Implementation", 14.2). Names and rules are our own. Possible IP conflicts: none found.
+
+## 48. `when`: choices made while compiling (2026-12-03)
+
+23.2 row 20 and the decision in 23.4 ("`when` blocks on build constants, no text preprocessor"), as built.
+
+```
+when os == windows {                 // at the top of a file: functions, structs, constants... for one target
+    const i64 kSep = 92
+} else when os == linux {
+    const i64 kSep = 47
+}
+void main() {
+    when debug { print("debug build") } else { print("release build") }   // inside a function: a block
+}
+```
+
+- **The build constants:** `os` (`linux`, `windows`), `arch` (`x64`, `arm64`) from `--target`, and `release` / `debug`
+  from `--release`. A condition is made of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `!`,
+  `&&`, `||` and parentheses. Any other name, or a value that is not one of the constant's (a misspelling such as
+  `linxu`), is refused (OS2099), so a typo cannot quietly turn a branch off.
+- **Where:** among the items of a file (any item, also nested `when`; not `import`, which stays at the top) and as a
+  statement. `else when` and `else` chain; the first true branch is kept, none if no branch is true and there is no
+  `else`. Inside a function the kept branch is a block of its own: names declared in it end with it (OS2001 after it).
+- **Parsed, not checked:** every branch is parsed (a syntax error anywhere is an error on every target), but only the
+  kept one is checked and compiled, so a branch may call what only another target has. This is decided in the parser
+  (`ModuleParser.cpp`, `BuildConstants`), which the front end gives the target and `--release`; the checker and the
+  lowering never see a `when`. The language server parses as a Linux x86-64 debug build.
+- **`when` is not reserved:** it is the word only at the start of an item or statement and followed by a name, `!` or
+  `(`, so the standard library's variables named `when` stay as they are.
+- Tests: `run/when_build.okay` with one expected output per target (`when_build.out`, `.out.linux-arm64`,
+  `.out.windows-x64`; `expected_result.sh` now takes `<base>.out.<target>` when it is there), `run/when_release.okay`
+  (built with `--release`), and 5 bad programs (an unknown constant, an unknown value, a syntax error in a branch not
+  taken, a mistake in the taken branch, a name used after its `when` block).
+
+**Written from**, and IP: design note 23.4; the idea of compile-time conditions on target constants is general (C's
+`#if`, conditional compilation in many languages); the syntax and rules are our own. Possible IP conflicts: none found.

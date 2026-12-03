@@ -67,7 +67,7 @@ struct LoadFailure {
 
 // Read every file `files[index]` imports, and what those import, once each. `chain` is the modules being read.
 void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::string& rootDir, Target target,
-                 const ReadSource& read, std::vector<std::string>& chain) {
+                 const ReadSource& read, std::vector<std::string>& chain, const BuildConstants& build) {
     chain.push_back(files[index].tree->name);
     for (std::size_t k = 0; k < files[index].tree->imports.size(); ++k) {
         const ImportDecl im = files[index].tree->imports[k];
@@ -97,7 +97,7 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
         const int self = static_cast<int>(files.size()) - 1;
         try {
             files[static_cast<std::size_t>(self)].tree = std::make_unique<ModuleFile>(
-                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path));
+                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path, build));
         } catch (const CompileError& e) {
             throw LoadFailure{self, e};
         }
@@ -105,7 +105,7 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
             throw LoadFailure{self, CompileError("OS2029", 1, 1,
                                                  "this file is imported as `" + im.path + "` but says `module " +
                                                      files[static_cast<std::size_t>(self)].tree->name + "`")};
-        LoadImports(files, static_cast<std::size_t>(self), rootDir, target, read, chain);
+        LoadImports(files, static_cast<std::size_t>(self), rootDir, target, read, chain, build);
     }
     chain.pop_back();
 }
@@ -122,8 +122,12 @@ void SetError(FrontendResult& r, int file, const CompileError& e) {
 }  // namespace
 
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read) {
+                           const ReadSource& read, bool release) {
     FrontendResult r;
+    BuildConstants build;  // what `when` blocks test (design note 48)
+    build.os = target == Target::WindowsX64 ? "windows" : "linux";
+    build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
+    build.release = release;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -140,7 +144,7 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
     files[1].source = core->text;
     for (std::size_t i = 0; i < 2; ++i) {
         try {
-            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path));
+            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path, build));
         } catch (const CompileError& e) {
             SetError(r, static_cast<int>(i), e);
             return r;
@@ -148,9 +152,9 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
     }
     try {
         std::vector<std::string> chain;
-        LoadImports(files, 0, DirectoryOf(path), target, read, chain);
+        LoadImports(files, 0, DirectoryOf(path), target, read, chain, build);
         chain.clear();
-        LoadImports(files, 1, DirectoryOf(path), target, read, chain);
+        LoadImports(files, 1, DirectoryOf(path), target, read, chain, build);
     } catch (const LoadFailure& f) {
         SetError(r, f.index, f.error);
         return r;

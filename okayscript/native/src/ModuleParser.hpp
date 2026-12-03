@@ -22,7 +22,15 @@ namespace native {
 std::vector<Token> LexModule(const std::string& source);
 
 // Lex and parse one module file. `path` is only for the tree (messages are printed by the driver).
-ModuleFile ParseModule(const std::string& source, const std::string& path);
+// The build constants a `when` block tests (design note 23.4, 48): what the program is built for. The language server
+// parses with the defaults (a Linux x86-64 debug build).
+struct BuildConstants {
+    std::string os = "linux";  // linux, windows
+    std::string arch = "x64";  // x64, arm64
+    bool release = false;      // `okayscript build --release`
+};
+
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build = BuildConstants());
 
 // True when the source's first token is `module` followed by a name on the same line (design note 1.1: a script
 // whose first line is `module = 5` stays a script). False also when the lexer refuses the source.

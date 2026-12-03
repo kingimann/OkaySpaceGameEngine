@@ -32,7 +32,7 @@ const char* LaterStage(const std::string& word) {
 
 class Parser {
 public:
-    explicit Parser(const std::vector<Token>& toks) : t_(toks) {
+    Parser(const std::vector<Token>& toks, const BuildConstants& build) : t_(toks), build_(build) {
         // Struct names, so `Name {` can be read as a struct literal; struct and enum names, so `Name<` can be read as
         // the start of a type.
         for (std::size_t i = 0; i + 1 < t_.size(); ++i)
@@ -72,12 +72,109 @@ public:
             EndOfStatement();
             m.imports.push_back(std::move(im));
         }
-        while (Peek().type != Tok::End) Item(m);
+        while (Peek().type != Tok::End) TopItem(m);
         return m;
+    }
+
+    // ---- `when` (design note 23.4, 48): a choice made while compiling, from the build constants. Every branch is
+    // parsed (so each is at least well formed); only the chosen one is kept, so the others may name what exists only
+    // on another target.
+    bool AtWhen() const {
+        return IsWord("when") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::Not || Peek(1).type == Tok::LParen);
+    }
+    // or := and ('||' and)*; and := not ('&&' not)*; not := '!' not | '(' or ')' | release | debug | name (== | !=) value
+    bool WhenOr() {
+        bool v = WhenAnd();
+        while (Is(Tok::Or)) {
+            Next();
+            bool r = WhenAnd();
+            v = v || r;
+        }
+        return v;
+    }
+    bool WhenAnd() {
+        bool v = WhenNot();
+        while (Is(Tok::And)) {
+            Next();
+            bool r = WhenNot();
+            v = v && r;
+        }
+        return v;
+    }
+    bool WhenNot() {
+        if (Is(Tok::Not)) {
+            Next();
+            return !WhenNot();
+        }
+        if (Is(Tok::LParen)) {
+            Next();
+            bool v = WhenOr();
+            Expect(Tok::RParen);
+            return v;
+        }
+        const Token& name = Peek();
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release` or `debug`)");
+        Next();
+        if (name.text == "release") return build_.release;
+        if (name.text == "debug") return !build_.release;
+        const bool isOs = name.text == "os";
+        if (!isOs && name.text != "arch")
+            Fail("OS2099", name.line, name.column,
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`");
+        if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
+        const bool eq = Is(Tok::Eq);
+        Next();
+        const Token& value = Peek();
+        if (value.type != Tok::Ident) Expected("a value of `" + name.text + "`");
+        Next();
+        const bool known = isOs ? (value.text == "linux" || value.text == "windows") : (value.text == "x64" || value.text == "arm64");
+        if (!known)
+            Fail("OS2099", value.line, value.column,
+                 "`" + value.text + "` is not a value of `" + name.text + "` (" +
+                     (isOs ? std::string("linux or windows") : std::string("x64 or arm64")) + ")");
+        const bool same = value.text == (isOs ? build_.os : build_.arch);
+        return eq ? same : !same;
+    }
+    // Reads `when c { A } else when d { B } else { C }`, calling branch(chosen) for each block in turn; exactly one
+    // call (or none, with no else) gets chosen = true.
+    template <class Branch>
+    void WhenChain(Branch branch) {
+        bool taken = false;
+        for (;;) {
+            Next();  // when
+            ++depth_;
+            bool c = WhenOr();
+            --depth_;
+            branch(c && !taken);
+            taken = taken || c;
+            if (!Is(Tok::Else)) return;
+            Next();
+            if (AtWhen()) continue;
+            branch(!taken);
+            return;
+        }
+    }
+    void TopItem(ModuleFile& m) {
+        if (!AtWhen()) {
+            Item(m);
+            return;
+        }
+        WhenChain([&](bool chosen) {
+            ModuleFile skipped;
+            ModuleFile& into = chosen ? m : skipped;
+            Expect(Tok::LBrace);
+            while (!Is(Tok::RBrace)) {
+                if (Is(Tok::End)) Expected("'}'");
+                if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
+                TopItem(into);
+            }
+            Next();
+        });
     }
 
 private:
     const std::vector<Token>& t_;
+    BuildConstants build_;
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
     // How deep the parse is right now: one for every expression, unary operator, statement, type or pattern being read
@@ -606,7 +703,12 @@ private:
         d.line = Peek().line;
         d.col = Peek().column;
         d.name = ExpectPlainIdent("an interface name");
-        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a generic interface is not in the language yet");
+        if (Is(Tok::Lt)) {  // `interface Container<T>`
+            d.typeParams = TypeParams();
+            for (const TypeParam& tp : d.typeParams)
+                if (!tp.constraints.empty())
+                    Fail("OS2011", tp.line, tp.col, "a constraint on an interface's type parameter is not in the language yet");
+        }
         if (Is(Tok::Colon)) {  // the interface it extends
             Next();
             d.base = std::shared_ptr<TypeRef>(Type(false).release());
@@ -875,6 +977,15 @@ private:
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
+        if (AtWhen()) {  // the chosen block, as a block of its own (its names end with it); an empty one if none is chosen
+            StmtP kept = NewStmt(StmtKind::Block, at);
+            WhenChain([&](bool chosen) {
+                if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+                StmtP b = Block();
+                if (chosen) kept = std::move(b);
+            });
+            return kept;
+        }
         if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
             Next();
             StmtP s = Block();
@@ -1868,9 +1979,9 @@ std::vector<Token> Lex(const std::string& source) {
 
 std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 
-ModuleFile ParseModule(const std::string& source, const std::string& path) {
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
     std::vector<Token> toks = Lex(source);
-    Parser p(toks);
+    Parser p(toks, build);
     return p.File(path);
 }
 

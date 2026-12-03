@@ -100,7 +100,7 @@ static const int kClOrder[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}
 
 inline uint32_t Crc32(const std::vector<uint8_t>& d) {   // RFC 1952 8.1.1, one bit at a time
     uint32_t c = 0xffffffffu;
-    for (uint8_t b : d) { c ^= b; for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : (c >> 1); }
+    for (uint8_t b : d) { c ^= b; for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : (c >> 1); }   // dup-allow: the deliberately separate bit-at-a-time reference the fast CRC is checked against
     return ~c;
 }
 inline uint32_t Adler32(const std::vector<uint8_t>& d) {   // RFC 1950 8.2, the definition

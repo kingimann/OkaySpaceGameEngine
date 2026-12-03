@@ -4044,6 +4044,7 @@ add_test(NAME dev_log COMMAND test_dev_log)
 
 add_executable(test_image_write test_image_write.cpp)
 target_link_libraries(test_image_write PRIVATE okay::engine)
+target_include_directories(test_image_write PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/src)   # OkfDecode.hpp, Render/ZipLite.hpp (one CRC-32 check)
 add_test(NAME image_write COMMAND test_image_write)
 
 # Our own image decoder (Core/ImageDecode): PNG / JPEG / BMP / TGA / GIF / HDR / PSD fixtures vs reference pixels

@@ -7,6 +7,7 @@
 // multi-disk archives and other compression methods are refused with a message. Entry names are only compared,
 // never used as file system paths, so there is no path traversal.
 #include "okay/Core/ImageDecode.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -107,16 +108,7 @@ public:
         return true;
     }
 
-    static std::uint32_t Crc32(const std::string& s) {
-        static const std::vector<std::uint32_t> table = [] {
-            std::vector<std::uint32_t> t(256);
-            for (std::uint32_t i = 0; i < 256; ++i) { std::uint32_t c = i; for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[i] = c; }
-            return t;
-        }();
-        std::uint32_t c = 0xFFFFFFFFu;
-        for (unsigned char ch : s) c = table[(c ^ ch) & 255] ^ (c >> 8);
-        return c ^ 0xFFFFFFFFu;
-    }
+    static std::uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }   // the engine's one CRC-32
 
 private:
     const std::string* data_ = nullptr;

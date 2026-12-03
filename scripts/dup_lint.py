@@ -109,7 +109,7 @@ RULES = [
          rx=r"\b(?:0x811c9dc5|16777619|0x01000193|2166136261|0xcbf29ce484222325|1099511628211|0x100000001b3|14695981039346656037)" + _U + r"\b",
          allowed=["engine/include/okay/Core/StringId.hpp"], use="okay::StringId::HashOf (Core/StringId.hpp)"),
     dict(id="crc32", what="CRC-32 polynomial (a CRC table)", fams=ALL, rx=r"(?i)\b0x(?:EDB88320|04C11DB7)" + _U + r"\b",
-         allowed=["engine/src/Core/ImageWrite.cpp"], use="okay::ImageWrite::Crc32 (Core/ImageWrite.hpp)"),
+         allowed=["engine/include/okay/Core/ImageWrite.hpp"], use="okay::ImageWrite::Crc32 (Core/ImageWrite.hpp)"),
     dict(id="base64", what="Base64 alphabet or decode table", fams=ALL,
          rx=r"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789|-\s*'a'\s*\+\s*26\b",
          allowed=["engine/include/okay/Core/Base64.hpp"], use="okay::base64 (Core/Base64.hpp)"),

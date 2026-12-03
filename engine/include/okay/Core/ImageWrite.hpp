@@ -10,8 +10,33 @@
 namespace okay {
 namespace ImageWrite {
 
-/// CRC-32 (IEEE, as used by PNG). Pass a previous result as `crc` to continue a running checksum.
-std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc = 0);
+namespace detail {
+// The CRC-32 table (ISO 3309 / ITU-T V.42, the reflected polynomial used by PNG, gzip and ZIP), made at compile time:
+// no start-up work and no data race. The engine's one CRC-32 (docs/engine/shared_code.md); header-only so code that
+// links no engine library (shared/, the Xbox tool, tests) uses it too.
+struct Crc32Table {
+    std::uint32_t t[256];
+    constexpr Crc32Table() : t{} {
+        for (std::uint32_t n = 0; n < 256; ++n) {
+            std::uint32_t c = n;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            t[n] = c;
+        }
+    }
+};
+inline constexpr Crc32Table kCrc32Table{};
+} // namespace detail
+
+/// CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as `crc` to continue a running checksum.
+inline std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc = 0) {
+    crc = ~crc;
+    for (std::size_t i = 0; i < size; ++i) crc = detail::kCrc32Table.t[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    return ~crc;
+}
+/// The same over the bytes of a string.
+inline std::uint32_t Crc32(const std::string& s, std::uint32_t crc = 0) {
+    return Crc32(reinterpret_cast<const std::uint8_t*>(s.data()), s.size(), crc);
+}
 /// Adler-32 (zlib). Pass a previous result as `adler` to continue.
 std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1);
 /// Raw DEFLATE stream (RFC 1951).

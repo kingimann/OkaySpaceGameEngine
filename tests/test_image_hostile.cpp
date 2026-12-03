@@ -108,11 +108,7 @@ static Bytes ReadFile(const std::string& p) { std::ifstream f(p, std::ios::binar
 static void Put(Bytes& b, std::size_t at, std::uint64_t v, int n) { for (int i = 0; i < n && at + (std::size_t)i < b.size(); ++i) b[at + (std::size_t)i] = (std::uint8_t)((v >> (8 * i)) & 255); }
 static void PutBE(Bytes& b, std::size_t at, std::uint64_t v, int n) { for (int i = 0; i < n && at + (std::size_t)i < b.size(); ++i) b[at + (std::size_t)i] = (std::uint8_t)((v >> (8 * (n - 1 - i))) & 255); }
 
-static std::uint32_t Crc32(const std::uint8_t* d, std::size_t n) {
-    static std::uint32_t t[256]; static bool init = false;
-    if (!init) { for (std::uint32_t i = 0; i < 256; ++i) { std::uint32_t c = i; for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[i] = c; } init = true; }
-    std::uint32_t c = 0xFFFFFFFFu; for (std::size_t i = 0; i < n; ++i) c = t[(c ^ d[i]) & 255] ^ (c >> 8); return c ^ 0xFFFFFFFFu;
-}
+static std::uint32_t Crc32(const std::uint8_t* d, std::size_t n) { return okay::ImageWrite::Crc32(d, n); }
 static void PngChunk(Bytes& out, const char* type, const Bytes& body, bool goodCrc = true) {
     const std::size_t at = out.size(); out.resize(at + 8); PutBE(out, at, body.size(), 4); std::memcpy(&out[at + 4], type, 4);
     out.insert(out.end(), body.begin(), body.end());

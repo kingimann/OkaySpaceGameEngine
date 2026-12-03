@@ -29,6 +29,7 @@
 // the data and has an independent Python reader; tests/test_embedded_font.cpp pins the decoded bytes by SHA-256.
 #include <cstddef>
 #include "okay/Core/Base64.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,17 +38,7 @@ namespace okf {
 
 constexpr std::size_t kMaxRaw = 64u * 1024u * 1024u;   // refuse absurd sizes in a damaged header
 
-inline std::uint32_t Crc32(const std::uint8_t* p, std::size_t n) {
-    std::uint32_t table[256];
-    for (std::uint32_t i = 0; i < 256; ++i) {
-        std::uint32_t c = i;
-        for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        table[i] = c;
-    }
-    std::uint32_t crc = 0xFFFFFFFFu;
-    for (std::size_t i = 0; i < n; ++i) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFFu;
-}
+inline std::uint32_t Crc32(const std::uint8_t* p, std::size_t n) { return okay::ImageWrite::Crc32(p, n); }   // the engine's one CRC-32
 
 // Base64 (RFC 4648) of the concatenated lines -> bytes: okay/Core/Base64.hpp's strict padded decoder. False on any
 // character outside the alphabet, on misplaced or missing padding, or on a length that is not a multiple of 4.

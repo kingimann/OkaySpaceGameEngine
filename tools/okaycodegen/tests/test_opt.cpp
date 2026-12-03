@@ -1147,7 +1147,19 @@ void redundancyTests() {
     }
 }
 
+// opt/scalar.cpp coalesceCopies: "t = i + 1; i = t; test t" is "i = i + 1; test i".
+void coalesceTests() {
+    Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(0)), op(Op::Mov, 2, n(0)), jmp("loop")}),
+                                 block("loop", {op(Op::Add, 2, v(2), v(1)), op(Op::Add, 3, v(1), n(1)), op(Op::Mov, 1, v(3)),
+                                                op(Op::Clt, 4, v(3), v(0)), br(v(4), "loop", "out")}),
+                                 block("out", {ret(v(2))})}));
+    optimizeModule(m, 1);
+    check("coalesce: the counter's copy is gone", countOp(m.funcs[0], Op::Mov) <= 2, text(m));
+    check("coalesce: runs", runFunction(m, "f", {5}).value == 10, text(m));
+}
+
 int main() {
+    coalesceTests();
     redundancyTests();
     promoteTests();
     foldingTests();

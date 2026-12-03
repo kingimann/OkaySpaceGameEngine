@@ -554,6 +554,60 @@ void relaxNarrowing(Function& f, const std::vector<char>& taken) {
             }
 }
 
+// Copy propagation the other way (the copy coalescing of Chaitin's allocator, done on the IR, Muchnick 16.3.6):
+// "t = E; x = t" where t is set only there and read only by the copy and later in the same block, before x changes,
+// becomes "x = E", and those reads of t read x. A loop's "i2 = i + 1; i = i2; test i2" is then "i = i + 1; test i":
+// one register, no copy.
+void coalesceCopies(Function& f, const std::vector<char>& taken) {
+    const int regs = registerCount(f);
+    std::vector<int> defs(static_cast<std::size_t>(regs), 0), uses(static_cast<std::size_t>(regs), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            forDefs(in, [&](int d) { defs[static_cast<std::size_t>(d)] += 1; });
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0) uses[static_cast<std::size_t>(o.reg)] += 1;
+            });
+        }
+    for (Block& b : f.blocks) {
+        for (std::size_t k = 0; k + 1 < b.code.size(); ++k) {
+            Inst& e = b.code[k];
+            const Inst& mv = b.code[k + 1];
+            if (e.dst < 0 || e.op == Inst::Op::Call || e.op == Inst::Op::Local || e.op == Inst::Op::Lea ||
+                isTerminator(e.op))
+                continue;
+            if (mv.op != Inst::Op::Mov || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.extra < 8 ||
+                mv.fp != e.fp || mv.dst < 0 || mv.dst == e.dst)
+                continue;
+            const int t = e.dst;
+            const int x = mv.dst;
+            if (isTaken(taken, t) || isTaken(taken, x) || defs[static_cast<std::size_t>(t)] != 1) continue;
+            int seen = 1;  // the copy
+            std::size_t end = k + 2;
+            for (; end < b.code.size(); ++end) {
+                const Inst& in = b.code[end];
+                forUses(in, [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg == t) ++seen;
+                });
+                bool setsX = false;
+                forDefs(in, [&](int d) { setsX = setsX || d == x; });
+                if (setsX || isTerminator(in.op)) {
+                    ++end;
+                    break;
+                }
+            }
+            if (seen != uses[static_cast<std::size_t>(t)]) continue;
+            for (std::size_t j = k + 2; j < end && j < b.code.size(); ++j)
+                forUses(b.code[j], [&](Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg == t) o.reg = x;
+                });
+            e.dst = x;
+            b.code.erase(b.code.begin() + static_cast<std::ptrdiff_t>(k + 1));
+            defs[static_cast<std::size_t>(t)] = 0;
+            uses[static_cast<std::size_t>(t)] = 0;
+        }
+    }
+}
+
 }  // namespace
 
 void foldAndPropagate(Function& f) {
@@ -561,6 +615,7 @@ void foldAndPropagate(Function& f) {
     std::vector<char> taken = addressTaken(f);
     relaxNarrowing(f, taken);
     if (!propagate(f, taken)) foldLocal(f, taken);
+    coalesceCopies(f, taken);
 }
 
 }  // namespace opt

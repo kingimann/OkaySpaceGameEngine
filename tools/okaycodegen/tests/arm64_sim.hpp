@@ -5,8 +5,15 @@
 // ARM64 hardware. It decodes only the instructions the back end emits (the A64 families of the
 // Arm Architecture Reference Manual: data processing immediate and register, loads and stores,
 // branches, scalar floating point, SVC) and answers the Linux arm64 system calls exit (93),
-// exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid (172) with 1; a caller may
-// answer more (Machine::hook; okayscript/native/tests/arm64_run.cpp passes files and processes on to the host).
+// exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid and gettid (172, 178) with
+// Machine::pid; a caller may answer more (Machine::hook; arm64_host.hpp passes files, sockets and processes on to the
+// host). Signals the program sends itself are modelled here as Linux delivers them (signal(7), sigaction(2)): kill
+// and tgkill to its own pid, rt_sigaction, rt_sigprocmask, rt_sigtimedwait of a pending signal and rt_sigreturn. A
+// signal is delivered when the system call that made it ready returns: a handler runs on the program's stack with
+// x0 the signal (SA_SIGINFO: x1 a siginfo with si_signo, si_code SI_USER and si_pid; x2, the ucontext, is 0, not
+// modelled) and returns through the restorer it gave (SA_RESTORER) to rt_sigreturn, which puts every register back;
+// a default action that ends the program ends the run with Result::signal. Not modelled: signals from outside the
+// program (another process, a timer), stop and continue, and waiting for a signal that is not already pending.
 // Machine::stackBytes sets the size of the stack (1 MiB unless set). Written from the manual's instruction descriptions and decode
 // tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, one
 // thread, exclusive stores always succeed, floating point uses the host's IEEE arithmetic).
@@ -28,6 +35,7 @@ struct Result {
     std::string out2;     // and to 2 alone (standard error)
     std::string error;    // why it stopped when !ok
     std::uint64_t steps = 0;
+    int signal = 0;       // the signal whose default action ended it (ok, exitCode 128 + signal), or 0
 };
 
 class Machine {
@@ -41,6 +49,8 @@ public:
     // call (and put the result in x0). It may use reg() and bytes(); a bad address there stops the run as one here does.
     bool (*hook)(Machine& m, void* context) = nullptr;
     void* hookContext = nullptr;
+    // The process number getpid and gettid answer; kill and tgkill to it are signals to the program itself.
+    long pid = 1;
     std::uint64_t& reg(unsigned r) { return x_[r]; }
     // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
     unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
@@ -68,6 +78,22 @@ private:
     static constexpr std::uint64_t kHeapMax = 256ULL << 20;
     std::size_t heap_ = 0;                                      // the brk area's index in regions_
     std::uint64_t mmapNext_ = 0x40000000ULL;                    // where the next anonymous mmap goes
+    std::uint64_t resumePc_ = 0;  // where the program goes on after the system call being answered
+
+    // Signals (see the top): each one's action as rt_sigaction gave it, the blocked and pending sets (bit sig - 1),
+    // and what a running handler interrupted, for rt_sigreturn.
+    struct SigAction {
+        std::uint64_t handler = 0, flags = 0, restorer = 0, mask = 0;
+    };
+    struct Interrupted {
+        std::uint64_t x[31], sp, pc, f[32][2], blocked;
+        bool n, z, c, v;
+    };
+    SigAction sig_[65];
+    std::uint64_t blocked_ = 0, pending_ = 0;
+    std::vector<Interrupted> handlers_;
+    bool signalCall(std::uint64_t nr);
+    void deliver();
 
     [[noreturn]] void fail(const std::string& why) { throw Fault{why}; }
 
@@ -187,8 +213,12 @@ private:
 };
 
 inline void Machine::syscall() {
-    if (hook && hook(*this, hookContext)) return;
+    resumePc_ = pc_ + 4;
     std::uint64_t nr = x_[8];
+    if (signalCall(nr) || (hook && hook(*this, hookContext))) {
+        deliver();
+        return;
+    }
     if (nr == 93 || nr == 94) {
         res_.ok = true;
         res_.exitCode = static_cast<int>(x_[0] & 0xFF);
@@ -213,8 +243,8 @@ inline void Machine::syscall() {
         } else {
             x_[0] = static_cast<std::uint64_t>(-9);  // EBADF
         }
-    } else if (nr == 172) {  // getpid
-        x_[0] = 1;
+    } else if (nr == 172 || nr == 178) {  // getpid, gettid: one thread
+        x_[0] = static_cast<std::uint64_t>(pid);
     } else if (nr == 214) {  // brk(addr): an address outside the area just asks where it ends
         Region& h = regions_[heap_];
         std::uint64_t cur = h.base + h.data.size();
@@ -237,6 +267,8 @@ inline void Machine::syscall() {
         }
     } else if (nr == 226 || nr == 215 || nr == 57) {  // mprotect, munmap, close: nothing to do
         x_[0] = 0;
+    } else if (nr == 233 && x_[2] <= 3) {  // madvise NORMAL, RANDOM, SEQUENTIAL, WILLNEED: no change to the memory
+        x_[0] = 0;
     } else if (nr == 63) {  // read: every descriptor is at its end
         x_[0] = 0;
     } else if (nr == 56) {  // openat: there are no files
@@ -244,6 +276,149 @@ inline void Machine::syscall() {
     } else {
         x_[0] = static_cast<std::uint64_t>(-38);  // ENOSYS
     }
+    deliver();
+}
+
+// The signal calls about this program itself (true: answered, result in x0).
+inline bool Machine::signalCall(std::uint64_t nr) {
+    const std::uint64_t kUnblockable = (1ULL << 8) | (1ULL << 18);  // SIGKILL, SIGSTOP
+    auto self = [&](std::uint64_t p) { return static_cast<std::int32_t>(p) == static_cast<std::int32_t>(pid); };
+    auto bit = [](std::uint64_t sig) { return 1ULL << (sig - 1); };
+    std::uint64_t sig = 0;
+    switch (nr) {
+    case 129:  // kill(pid, sig): to itself (or its process group, 0)
+        if (!self(x_[0]) && static_cast<std::int32_t>(x_[0]) != 0) return false;
+        sig = x_[1];
+        break;
+    case 131:  // tgkill(pid, tid, sig)
+        if (!self(x_[0])) return false;
+        sig = x_[2];
+        break;
+    case 134: {  // rt_sigaction(sig, act, old, 8): { handler, flags, restorer, mask }
+        sig = x_[0];
+        if (sig < 1 || sig > 64 || ((sig == 9 || sig == 19) && x_[1])) {
+            x_[0] = static_cast<std::uint64_t>(-22);  // EINVAL
+            return true;
+        }
+        SigAction& a = sig_[sig];
+        if (x_[2]) {
+            write(x_[2], a.handler, 8);
+            write(x_[2] + 8, a.flags, 8);
+            write(x_[2] + 16, a.restorer, 8);
+            write(x_[2] + 24, a.mask, 8);
+        }
+        if (x_[1]) {
+            a.handler = read(x_[1], 8);
+            a.flags = read(x_[1] + 8, 8);
+            a.restorer = read(x_[1] + 16, 8);
+            a.mask = read(x_[1] + 24, 8) & ~kUnblockable;
+        }
+        x_[0] = 0;
+        return true;
+    }
+    case 135: {  // rt_sigprocmask(how, set, old, 8)
+        std::uint64_t old = blocked_;
+        if (x_[1]) {
+            std::uint64_t set = read(x_[1], 8) & ~kUnblockable;
+            if (x_[0] == 0) blocked_ |= set;
+            else if (x_[0] == 1) blocked_ &= ~set;
+            else if (x_[0] == 2) blocked_ = set;
+            else {
+                x_[0] = static_cast<std::uint64_t>(-22);
+                return true;
+            }
+        }
+        if (x_[2]) write(x_[2], old, 8);
+        x_[0] = 0;
+        return true;
+    }
+    case 137: {  // rt_sigtimedwait(set, info, timeout, 8): a signal already pending, or none at once
+        std::uint64_t ready = pending_ & read(x_[0], 8);
+        if (!ready) {
+            if (!x_[2] || read(x_[2], 8) != 0 || read(x_[2] + 8, 8) != 0)
+                fail("rt_sigtimedwait would wait for a signal from outside the program (not modelled)");
+            x_[0] = static_cast<std::uint64_t>(-11);  // EAGAIN
+            return true;
+        }
+        sig = static_cast<std::uint64_t>(__builtin_ctzll(ready)) + 1;
+        pending_ &= ~bit(sig);
+        if (x_[1]) {
+            for (int k = 0; k < 128; k += 8) write(x_[1] + k, 0, 8);
+            write(x_[1], sig, 4);
+            write(x_[1] + 16, static_cast<std::uint64_t>(pid), 4);
+        }
+        x_[0] = sig;
+        return true;
+    }
+    case 139: {  // rt_sigreturn: back to what the handler interrupted
+        if (handlers_.empty()) fail("rt_sigreturn with no signal handler running");
+        const Interrupted& i = handlers_.back();
+        std::memcpy(x_, i.x, sizeof x_);
+        std::memcpy(f_, i.f, sizeof f_);
+        sp_ = i.sp;
+        resumePc_ = i.pc;
+        blocked_ = i.blocked;
+        n_ = i.n;
+        z_ = i.z;
+        c_ = i.c;
+        v_ = i.v;
+        handlers_.pop_back();
+        return true;
+    }
+    default: return false;
+    }
+    // kill or tgkill to itself
+    if (sig > 64) {
+        x_[0] = static_cast<std::uint64_t>(-22);
+        return true;
+    }
+    if (sig) pending_ |= bit(sig);
+    x_[0] = 0;
+    return true;
+}
+
+// The lowest pending signal that is not blocked, as the system call returns.
+inline void Machine::deliver() {
+    std::uint64_t ready = pending_ & ~blocked_;
+    if (done_ || !ready) return;
+    std::uint64_t sig = static_cast<std::uint64_t>(__builtin_ctzll(ready)) + 1;
+    pending_ &= ~(1ULL << (sig - 1));
+    SigAction& a = sig_[sig];
+    if (a.handler == 1) return;  // SIG_IGN
+    if (a.handler == 0) {        // SIG_DFL: ignored (SIGCHLD, SIGCONT, SIGURG, SIGWINCH) or the end of the program
+        if (sig == 17 || sig == 18 || sig == 23 || sig == 28) return;
+        if (sig >= 19 && sig <= 22) fail("a stop signal (not modelled)");
+        res_.ok = true;
+        res_.signal = static_cast<int>(sig);
+        res_.exitCode = 128 + static_cast<int>(sig);
+        done_ = true;
+        return;
+    }
+    if (!(a.flags & 0x04000000)) fail("a signal handler with no restorer (SA_RESTORER)");
+    Interrupted i;
+    std::memcpy(i.x, x_, sizeof x_);
+    std::memcpy(i.f, f_, sizeof f_);
+    i.sp = sp_;
+    i.pc = resumePc_;
+    i.blocked = blocked_;
+    i.n = n_;
+    i.z = z_;
+    i.c = c_;
+    i.v = v_;
+    handlers_.push_back(i);
+    std::uint64_t info = (sp_ - 128) & ~15ULL;  // the siginfo, below what the program was using
+    for (int k = 0; k < 128; k += 8) write(info + k, 0, 8);
+    write(info, sig, 4);
+    write(info + 16, static_cast<std::uint64_t>(pid), 4);
+    blocked_ |= a.mask | ((a.flags & 0x40000000) ? 0 : (1ULL << (sig - 1)));  // SA_NODEFER
+    std::uint64_t handler = a.handler, restorer = a.restorer;
+    if (a.flags & 0x80000000) a.handler = 0;  // SA_RESETHAND
+    x_[0] = sig;
+    x_[1] = (a.flags & 4) ? info : 0;  // SA_SIGINFO
+    x_[2] = 0;
+    x_[30] = restorer;
+    sp_ = info - 16;
+    resumePc_ = handler;
 }
 
 inline void Machine::loadStorePair(std::uint32_t w) {
@@ -456,6 +631,7 @@ inline void Machine::step() {
         next = target;
     } else if ((w >> 21) == 0x6A0 && (w & 0x1F) == 1) {  // SVC
         syscall();
+        next = resumePc_;
     } else if ((w >> 21) == 0x6A1 && (w & 0x1F) == 0) {  // BRK
         fail("brk executed");
     } else if (((w >> 24) & 0x3F) == 0x08) {  // exclusive load/store

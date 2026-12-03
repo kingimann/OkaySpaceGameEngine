@@ -27,7 +27,8 @@ objs+=(../okaycodegen/build/obj/*.o)
 if [[ "${OKAYCC_ONLY:-}" == "arm64" ]]; then
   # Only the ARM64 programs test (.github/workflows/okaycodegen-run.yml writes the executables with it; set
   # OKAY_ARM64_CC_OUT=<folder> to keep them).
-  "$CXX" "${FLAGS[@]}" -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
+  # -O2: the AArch64 interpreter runs every program; at -O0 it is several times slower.
+  "$CXX" "${FLAGS[@]}" -O2 -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
   ./build/test_arm64
   exit 0
 fi
@@ -43,7 +44,7 @@ fi
 "$CXX" "${FLAGS[@]}" -o build/test_link tests/test_link.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_libc tests/test_libc.cpp "${objs[@]}"
 "$CXX" "${FLAGS[@]}" -o build/test_var tests/test_var.cpp "${objs[@]}"
-"$CXX" "${FLAGS[@]}" -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
+"$CXX" "${FLAGS[@]}" -O2 -o build/test_arm64 tests/test_arm64.cpp "${objs[@]}"
 
 ./build/test_lexer
 ./build/test_preproc

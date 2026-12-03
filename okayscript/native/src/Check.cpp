@@ -557,45 +557,27 @@ private:
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
     // a parameter: never a field, an array element, a variable of the module, or a result.
-    // A function type (section 29): one Type per list of parameter types and result.
-    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result) {
+    // A function type (section 29): one Type per list of parameter types and result. With `c`, a C function pointer
+    // type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows the target's C calling
+    // convention (an OkayScript function value is 16: code and captures).
+    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result, bool c = false) {
         auto key = std::make_pair(params, result);
-        auto it = funcTypes.find(key);
-        if (it != funcTypes.end()) return it->second;
-        std::string name = "(";
+        auto& types = c ? cFuncTypes : funcTypes;
+        auto it = types.find(key);
+        if (it != types.end()) return it->second;
+        std::string name = c ? "extern \"C\" (" : "(";
         for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
         name += ") => " + result->name;
         auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::Func;
+        t->kind = c ? Type::Kind::CFunc : Type::Kind::Func;
         t->name = name;
-        t->size = 16;
+        t->size = c ? 8 : 16;
         t->align = 8;
         t->fparams = params;
         t->fresult = result;
         const Type* r = t.get();
         P.typeStore.push_back(std::move(t));
-        funcTypes[key] = r;
-        return r;
-    }
-    // A C function pointer type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows
-    // the target's C calling convention.
-    const Type* CFuncOf(const std::vector<const Type*>& params, const Type* result) {
-        auto key = std::make_pair(params, result);
-        auto it = cFuncTypes.find(key);
-        if (it != cFuncTypes.end()) return it->second;
-        std::string name = "extern \"C\" (";
-        for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
-        name += ") => " + result->name;
-        auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::CFunc;
-        t->name = name;
-        t->size = 8;
-        t->align = 8;
-        t->fparams = params;
-        t->fresult = result;
-        const Type* r = t.get();
-        P.typeStore.push_back(std::move(t));
-        cFuncTypes[key] = r;
+        types[key] = r;
         return r;
     }
     // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
@@ -691,7 +673,7 @@ private:
             }
             const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
             if (res != voidT) NeedCPointerValue(res, r.elem->line, r.elem->col);
-            return CFuncOf(ps, res);
+            return FuncOf(ps, res, true);
         }
         if (r.kind == TypeRef::Kind::Func) {
             std::vector<const Type*> ps;
@@ -1618,7 +1600,7 @@ private:
                 refuse("its result " + g.result->name + " cannot come through a C function pointer yet");
             e.builtin = kCFuncName;
             e.callee = fi;
-            return CFuncOf(g.params, g.result);
+            return FuncOf(g.params, g.result, true);
         }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");
@@ -1632,41 +1614,36 @@ private:
         P.funcs[static_cast<std::size_t>(fi)].used = true;
         return FuncOf(g.params, g.result);
     }
-    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result).
+    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result): an
+    // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
+    // `extern "C"` function is (the code is C's) and passes its arguments by value with the C convention.
     const Type* CallValue(Expr& e, const Type* ft) {
         Expr& callee = *e.kids[0];
+        const bool c = ft->kind == Type::Kind::CFunc;
         std::size_t nargs = e.kids.size() - 1;
+        if (c && unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
         if (nargs != ft->fparams.size())
             FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
                                          std::to_string(nargs));
         Consume(callee, false);
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
-            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a function value's parameters are read only: leave `ref` and `own` out");
+            if (arg.refArg || arg.ownArg)
+                FailAt("OS2048", arg, c ? "a C function takes its arguments by value: leave `ref` and `own` out"
+                                        : "a function value's parameters are read only: leave `ref` and `own` out");
             Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
             Consume(arg, false);
         }
-        e.builtin = kCallValue;
+        e.builtin = c ? kCallCValue : kCallValue;
         return ft->fresult;
     }
-    // A call through a C function pointer (design note 41): unsafe, as a call of an `extern "C"` function is (the code
-    // is C's); arguments by value with the C convention.
-    const Type* CallCValue(Expr& e, const Type* ft) {
+    // `name(args)` where name is a local, a captured variable or a module variable: its value must be a function.
+    const Type* CallVariable(Expr& e) {
         Expr& callee = *e.kids[0];
-        std::size_t nargs = e.kids.size() - 1;
-        if (unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
-        if (nargs != ft->fparams.size())
-            FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
-                                         std::to_string(nargs));
-        Consume(callee, false);
-        for (std::size_t i = 0; i < nargs; ++i) {
-            Expr& arg = *e.kids[i + 1];
-            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a C function takes its arguments by value: leave `ref` and `own` out");
-            Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
-            Consume(arg, false);
-        }
-        e.builtin = kCallCValue;
-        return ft->fresult;
+        const Type* ft = Check(callee, nullptr);
+        if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+            Fail("OS2002", callee.line, callee.col, "`" + callee.text + "` is a variable, not a function");
+        return CallValue(e, ft);
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -4072,8 +4049,8 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
             const Type* ft = Check(callee, nullptr);
-            if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-            if (ft->kind != Type::Kind::Func) FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
+            if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+                FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
             return CallValue(e, ft);
         }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
@@ -4092,19 +4069,9 @@ private:
             const std::string& name = callee.text;
             int cv = Lookup(name);
             if (cv == -1) cv = Capture(name);
-            if (cv >= 0) {
-                const Type* ft = Check(callee, nullptr);
-                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
-                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
-            }
+            if (cv >= 0) return CallVariable(e);
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
-            if (mod->globals.count(name) && !mod->funcs.count(name)) {  // a module variable holding a function value
-                const Type* ft = Check(callee, nullptr);
-                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
-                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
-            }
+            if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
@@ -4225,7 +4192,7 @@ private:
                     if (f.name != member || (f.type->kind != Type::Kind::Func && f.type->kind != Type::Kind::CFunc)) continue;
                     base.prechecked = true;  // `s.f(args)`: the field's function value is called
                     const Type* ft = Check(callee, nullptr);
-                    return ft->kind == Type::Kind::CFunc ? CallCValue(e, ft) : CallValue(e, ft);
+                    return CallValue(e, ft);
                 }
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }

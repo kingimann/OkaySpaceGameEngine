@@ -36,6 +36,7 @@ set -u
 cd "$(dirname "$0")"
 ROOT="$(cd ../../.. && pwd)"
 source ./interop_sources.sh
+source ./expected_result.sh
 OK="${1:-../build/okayscript}"
 CXX="${CXX:-g++}"
 OBJDIR="${OKAY_INTEROP_OBJECTS:-}"
@@ -133,15 +134,7 @@ for cpp in interop/*.cpp; do
   if [[ -z "$problem" ]]; then
     "${RUNNER[@]}" "$exe" > "$exe.got" 2> "$exe.goterr"
     code=$?
-    want_code=0
-    [[ -f "$base.code" ]] && want_code="$(tr -d '[:space:]' < "$base.code")"
-    [[ "$code" != "$want_code" ]] && problem="exit code $code, expected $want_code"
-    cmp -s "$exe.got" "$base.out" || problem="$problem; stdout differs: $(diff "$exe.got" "$base.out" | head -n 6 | tr '\n' '|')"
-    if [[ -f "$base.err" ]]; then
-      cmp -s "$exe.goterr" "$base.err" || problem="$problem; stderr differs: $(diff "$exe.goterr" "$base.err" | head -n 6 | tr '\n' '|')"
-    elif [[ -s "$exe.goterr" ]]; then
-      problem="$problem; stderr not empty: $(head -n 1 "$exe.goterr")"
-    fi
+    expected_result "$base" "$exe" "$code"
   fi
   if [[ -n "$problem" ]]; then
     echo "FAIL interop/$name: $problem"

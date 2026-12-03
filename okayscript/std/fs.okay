@@ -19,13 +19,26 @@ public i64 ReadAll(str path, ref String out) {
     if (r < 0) {
         return r
     }
+    // Room for the whole file at once when Stat gives its size (one block, no copying as it grows; the size is only a
+    // hint: a file that grows meanwhile is read to its end all the same), else 4096 bytes to start. Each read fills
+    // the room that is left, so a file that fits takes one read, and one more that sees the end.
+    var info = Info { size = 0, isDir = false, modifiedNs = 0 }
+    u64 spare = 4096
+    if (Stat(path, ref info) == 0 && info.size > 0) {
+        spare = (info.size as u64) + 1  // + 1: the read that sees the end asks for at least one byte
+    }
+    out.Reserve(out.Length() + spare)
     while (true) {
-        i64 n = f.Read(ref out, 65536)
+        i64 n = f.Read(ref out, spare)
         if (n <= 0) {
             if (n < 0) {
                 return n
             }
             return f.Close()
+        }
+        spare = spare - n as u64
+        if (spare == 0) {
+            spare = 65536
         }
     }
     return 0

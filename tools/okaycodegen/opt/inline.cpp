@@ -23,7 +23,7 @@ namespace okaycodegen {
 namespace opt {
 namespace {
 
-constexpr int kMaxCalleeInsts = 40;
+constexpr int kMaxCalleeInsts = 160;  // instructions outside panic blocks
 // The cost of a callee is its instruction count, with each call inside it counted as kCallCost (a call is several
 // instructions once its arguments are placed, and a copy of one in every caller is what makes code grow).
 constexpr int kCallCost = 8;
@@ -32,9 +32,13 @@ constexpr int kInlineConstArg = 26;   // a dearer one only where an argument is 
 // A leaf (a callee that calls nothing) up to this size: its call costs the caller the most (every caller-saved value,
 // all floats on System V, is written to the stack and read back around it), and it cannot grow the code further.
 constexpr int kInlineLeaf = 40;
-constexpr int kMaxCalleeBlocks = 14;
+// A callee given the address of one of the caller's stack slots (a value passed or returned through memory) up to this
+// size: once inlined, opt/promote.cpp can keep that value in registers instead of storing and loading it around the
+// call (design note 32).
+constexpr int kInlineSlotArg = 120;
+constexpr int kMaxCalleeBlocks = 24;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
-constexpr int kMaxGrowthPerCaller = 400;  // instructions added to one caller in one pass
+constexpr int kMaxGrowthPerCaller = 1200;  // instructions added to one caller in one pass
 
 bool refusedName(const std::string& n) {
     static const char* const names[] = {"setjmp", "_setjmp", "sigsetjmp", "__okay_setjmp", "__okay_longjmp", "longjmp",
@@ -213,6 +217,20 @@ void inlineCalls(Module& m) {
     if (body.empty()) return;
     for (Function& caller : m.funcs) {
         if (!understood(caller)) continue;
+        // registers that hold the address of one of the caller's stack slots, or a fixed distance into one
+        std::vector<char> slotAddr(static_cast<std::size_t>(registerCount(caller)), 0);
+        auto isSlot = [&](const Operand& o) {
+            return o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < static_cast<int>(slotAddr.size()) &&
+                   slotAddr[static_cast<std::size_t>(o.reg)];
+        };
+        for (int pass = 0; pass < 2; ++pass)
+            for (const Block& b : caller.blocks)
+                for (const Inst& in : b.code) {
+                    if (in.dst < 0 || in.fp) continue;
+                    if (in.op == Inst::Op::Local || (in.op == Inst::Op::Mov && in.extra == 8 && isSlot(in.a)) ||
+                        (in.op == Inst::Op::Add && isSlot(in.a) && in.b.kind == Operand::Kind::Imm))
+                        slotAddr[static_cast<std::size_t>(in.dst)] = 1;
+                }
         int nextReg = registerCount(caller);
         int serial = 0;
         int growth = 0;
@@ -233,9 +251,13 @@ void inlineCalls(Module& m) {
                         leaf = leaf && ci.op != Inst::Op::Call;
                     }
                 }
-                bool constArg = false;
-                for (const Operand& o : in.args) constArg = constArg || o.kind == Operand::Kind::Imm;
-                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf))
+                bool constArg = false, slotArg = false;
+                for (const Operand& o : in.args) {
+                    constArg = constArg || o.kind == Operand::Kind::Imm;
+                    slotArg = slotArg || isSlot(o);
+                }
+                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf) &&
+                    !(slotArg && size <= kInlineSlotArg))
                     continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;

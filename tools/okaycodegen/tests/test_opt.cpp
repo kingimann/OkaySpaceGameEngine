@@ -261,7 +261,24 @@ struct Gen {
             in.uns = rng.below(2) == 0 && !in.arith;
         if (in.op == Op::Mul && rng.below(3) == 0) in.b = n(1LL << rng.below(6));
         emit(in);
+        if (rng.below(4) == 0) {  // the same computation again (opt/cse.cpp), into another register
+            Inst again = in;
+            again.dst = rng.below(6);
+            emit(again);
+        }
+        if (rng.below(6) == 0) {  // a temporary set once, read by a copy of its computation and the next instruction
+            int t = 30 + temp++;
+            Inst first = op(o == Op::Mov ? Op::Add : o, t, pick(), pick());
+            if (first.op == Op::Div || first.op == Op::Mod) first.b = n(1 + rng.below(9));
+            if (first.op == Op::Neg || first.op == Op::Not) first.b = Operand::none();
+            Inst second = first;
+            second.dst = t + 100;
+            emit(first);
+            emit(second);
+            emit(op(Op::Add, rng.below(6), v(t), v(t + 100)));
+        }
     }
+    int temp = 0;
     void memory() {
         // store a value to a local slot then load it back with a width
         int slot = 6;
@@ -273,6 +290,24 @@ struct Gen {
         ld.extra = w;
         ld.uns = rng.below(2) == 0;
         emit(ld);
+    }
+    // The slot at v23 (16 bytes) stays in memory (touch gets its address, with no promise): its loads and stores run
+    // as written, so merging two loads with a store or call between them would be seen (opt/cse.cpp).
+    void memorySlot() {
+        static const int widths[] = {1, 2, 4, 8};
+        for (int i = 0; i < 2 + rng.below(3); ++i) {
+            int r = rng.below(5);
+            if (r == 0) {
+                emit(store(v(23), pick(), widths[rng.below(4)]));
+            } else if (r == 1 && useCalls) {
+                emit(call("touch", -1, {v(23), pick()}));
+            } else {
+                Inst ld = op(Op::Load, rng.below(6), v(23));
+                ld.extra = widths[rng.below(4)];
+                ld.uns = rng.below(2) == 0;
+                emit(ld);
+            }
+        }
     }
     void callHelper() {
         emit(call("helper", rng.below(6), {pick(), pick()}));
@@ -304,7 +339,8 @@ struct Gen {
             if (k < 5 || depth >= 2) {
                 assign();
             } else if (k == 5) {
-                memory();
+                if (rng.below(2)) memory();
+                else memorySlot();
             } else if (k == 6 && useCalls) {
                 if (rng.below(2)) callHelper();
                 else slotOp();
@@ -322,6 +358,20 @@ struct Gen {
         emit(br(v(11), t, e));
         ++depth;
         start(t);
+        // a compare the branch decided (opt/cse.cpp), the same, swapped or opposite
+        if (rng.below(2)) {
+            const Block& before = blocks[blocks.size() - 2];
+            const Inst test = before.code[before.code.size() - 2];
+            Inst c = test;
+            c.dst = rng.below(6);
+            if (rng.below(2) && test.op == Op::Clt) {
+                c.op = Op::Cgt;
+                std::swap(c.a, c.b);
+            } else if (rng.below(2)) {
+                c.op = test.op == Op::Ceq ? Op::Cne : test.op == Op::Cne ? Op::Ceq : test.op == Op::Clt ? Op::Cge : Op::Cle;
+            }
+            emit(c);
+        }
         statements(1 + rng.below(3));
         emit(jmp(j));
         start(e);
@@ -356,6 +406,8 @@ Module randomModule(std::uint64_t seed) {
         g.emit(slot);
         g.emit(op(Op::Add, 21, v(20), n(8)));
         g.emit(op(Op::Add, 22, v(20), n(16)));
+        g.emit(op(Op::Local, 23, n(16)));
+        g.emit(store(v(23), n(static_cast<long long>(g.rng.below(1000))), 8));
         static const int widths[] = {1, 2, 4, 8};
         for (int k = 0; k < 3; ++k) {
             g.slotWidth[k] = widths[g.rng.below(4)];
@@ -371,6 +423,11 @@ Module randomModule(std::uint64_t seed) {
     for (int k = 0; k < 3; ++k) {  // the slot's fields count in the result
         Inst ld = op(Op::Load, 7, v(20 + k));
         ld.extra = g.slotWidth[k];
+        g.emit(ld);
+        g.emit(op(Op::Xor, 6, acc, v(7)));
+    }
+    {
+        Inst ld = op(Op::Load, 7, v(23));
         g.emit(ld);
         g.emit(op(Op::Xor, 6, acc, v(7)));
     }
@@ -934,6 +991,13 @@ void promoteTests() {
         optimizeModule(m, 1);
         check("promote: overlapping widths stay", countOp(m.funcs[0], Op::Local) == 1, text(m));
         check("promote: overlapping widths run", runFunction(m, "f", {0x1ffffffffLL}).value == -1, text(m));
+    }
+    {  // a field read before it is written: the slot stays (the bytes the stack had are what the program reads)
+        Module m = one(func("f", 1, {block("entry", {slot8, withExtra(op(Op::Load, 3, v(1)), 8), store(v(1), v(0), 8),
+                                                     withExtra(op(Op::Load, 4, v(1)), 8), op(Op::Add, 5, v(3), v(4)),
+                                                     ret(v(5))})}));
+        optimizeModule(m, 1);
+        check("promote: read before written stays", countOp(m.funcs[0], Op::Local) == 1, text(m));
     }
     {  // the address stored as a value: stays
         Module m = one(func("f", 1, {block("entry", {slot8, op(Op::Local, 2, n(8)), store(v(2), v(1), 8),

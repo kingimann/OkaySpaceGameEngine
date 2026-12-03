@@ -72,8 +72,7 @@ int main() {
             "  mov v1, v5\n"
             "  jmp inl0.while0_cond\n"
             "inl0.while0_end:\n"
-            "  mov v0, v2\n"
-            "  ret v0\n");
+            "  ret v2\n");  // the int result's narrowing copy is gone: the return reads only its low 4 bytes
 
     checkIr("dead",
             "int main(){int x; int y; x=1; y=2; return y;}\n",

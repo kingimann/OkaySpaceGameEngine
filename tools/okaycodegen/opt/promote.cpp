@@ -7,7 +7,8 @@
 //   - an argument of a call, when the front end promised that calls do not keep the address (Inst::noEscape on the
 //     Local: OkayScript's borrows end when the call returns) and the call has no integer result that could be an
 //     address into the slot. Around such a call every field is stored to the slot before it and read back after it.
-// Anything else (the address stored as a value, compared, returned, given to a call without the promise, fields that
+// A field read before it is surely written also keeps the slot (and, without the promise, one handed to a call
+// unwritten). Anything else (the address stored as a value, compared, returned, given to a call without the promise, fields that
 // overlap with different widths) leaves the slot in memory. A Load becomes a Mov of the field's register narrowed to
 // the load's width (a narrowing Mov, as the load would have extended), a Store becomes a Mov into it; DCE then removes
 // the slot when nothing else needs it. Nothing reads memory that is not written in the original program, and every
@@ -153,6 +154,78 @@ void promoteLocals(Function& f) {
         for (const auto& fw : s.fields) {
             if (fw.first < end) s.bad = true;
             end = fw.first + fw.second;
+        }
+    }
+    // A field read (or handed to a call) before it is surely written keeps its slot in memory: the register would
+    // hold something else than the bytes the stack happened to have there (a C program reading memory it never set
+    // must keep seeing those bytes). Forward "surely written" sets, met by intersection (Aho, Lam, Sethi, Ullman,
+    // available expressions).
+    {
+        std::vector<std::map<long long, int>> bit(slots.size());
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            int k = 0;
+            for (const auto& fw : slots[i].fields) bit[i][fw.first] = k++;
+        }
+        auto allOf = [&](std::size_t i) {
+            return slots[i].fields.size() >= 32 ? ~0u : (1u << slots[i].fields.size()) - 1u;
+        };
+        const Cfg g = buildCfg(f);
+        const std::size_t n = slots.size();
+        // in[b][i]: the fields of slot i surely written on every path into block b
+        std::vector<std::vector<unsigned>> in(static_cast<std::size_t>(g.n), std::vector<unsigned>(n, ~0u));
+        std::vector<std::vector<unsigned>> out = in;
+        std::vector<unsigned> none(n, 0u);
+        auto step = [&](const Inst& ins, std::vector<unsigned>& w, bool check) {
+            if (ins.op == Inst::Op::Store && !ins.fp) {
+                if (const Derived* d = derivedOf(ins.a))
+                    if (!slots[static_cast<std::size_t>(d->slot)].bad)
+                        w[static_cast<std::size_t>(d->slot)] |= 1u << bit[static_cast<std::size_t>(d->slot)].at(d->off);
+            } else if (ins.op == Inst::Op::Load && !ins.fp) {
+                if (const Derived* d = derivedOf(ins.a)) {
+                    const std::size_t si = static_cast<std::size_t>(d->slot);
+                    if (check && !slots[si].bad && !(w[si] & (1u << bit[si].at(d->off)))) slots[si].bad = true;
+                }
+            } else if (ins.op == Inst::Op::Call) {
+                for (const Operand& o : ins.args)
+                    if (const Derived* d = derivedOf(o)) {
+                        const std::size_t si = static_cast<std::size_t>(d->slot);
+                        if (slots[si].bad) continue;
+                        // (a noEscape slot may go to a call unwritten: OkayScript's result slots are written by
+                        // the callee, and the language reads no memory it has not set)
+                        if (check && !slots[si].noEscape && (w[si] & allOf(si)) != allOf(si)) slots[si].bad = true;
+                        w[si] = ~0u;  // read back after the call
+                    }
+            }
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (int b = 0; b < g.n; ++b) {
+                std::vector<unsigned> w = b == 0 ? none : std::vector<unsigned>(n, ~0u);
+                if (b != 0) {
+                    bool anyPred = false;
+                    for (int p : g.pred[static_cast<std::size_t>(b)]) {
+                        anyPred = true;
+                        for (std::size_t i = 0; i < n; ++i) w[i] &= out[static_cast<std::size_t>(p)][i];
+                    }
+                    if (!anyPred) w = none;
+                }
+                in[static_cast<std::size_t>(b)] = w;
+                for (const Inst& ins : f.blocks[static_cast<std::size_t>(b)].code) {
+                    step(ins, w, false);
+                    if (isTerminator(ins.op)) break;
+                }
+                if (w != out[static_cast<std::size_t>(b)]) {
+                    out[static_cast<std::size_t>(b)] = w;
+                    changed = true;
+                }
+            }
+        }
+        for (int b = 0; b < g.n; ++b) {
+            std::vector<unsigned> w = in[static_cast<std::size_t>(b)];
+            for (const Inst& ins : f.blocks[static_cast<std::size_t>(b)].code) {
+                step(ins, w, true);
+                if (isTerminator(ins.op)) break;
+            }
         }
     }
     bool any = false;

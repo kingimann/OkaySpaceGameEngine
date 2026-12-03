@@ -18,9 +18,11 @@
 #include "arm64/linux_elf.hpp"
 #include "ir/build.hpp"
 #include "obj/eh_frame.hpp"
+#include "obj/elf.hpp"
 #include "x64/encode.hpp"
 #include "x64/linux_elf.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -222,23 +224,35 @@ Sec section(const Bytes& o, const std::string& name) {
     return Sec();
 }
 
+// g, and `caller` calling it: with one parameter it passes that on (an object's function), with none it passes 7
+// (a program's main).
+Module gAndCaller(const std::string& caller, int params) {
+    using namespace build;
+    Module m;
+    m.funcs.push_back(func("g", 1, {block("entry", {ret(v(0))})}));
+    if (params == 1) m.funcs.push_back(func(caller, 1, {block("entry", {call("g", 1, {v(0)}), ret(v(1))})}));
+    else m.funcs.push_back(func(caller, 0, {block("entry", {call("g", 0, {n(7)}), ret(v(0))})}));
+    return m;
+}
+
+// Each machine with its name, for the checks' tags: (false, "x64 <what>: "), then (true, "a64 <what>: ").
+template <typename F> void forBothMachines(const std::string& what, F body) {
+    for (int arch = 0; arch < 2; ++arch) body(arch == 1, std::string(arch == 1 ? "a64 " : "x64 ") + what + ": ");
+}
+
 // Two functions (f calls g); both machines' objects with unwind tables: .eh_frame (SHF_ALLOC; SHT_X86_64_UNWIND on
 // x86-64, SHT_PROGBITS on AArch64) and .rela.eh_frame with one place-relative relocation per function, against the .text
 // section symbol (1), the addend the function's offset.
 void objects() {
     using namespace build;
-    Module m;
-    m.funcs.push_back(func("g", 1, {block("entry", {ret(v(0))})}));
-    m.funcs.push_back(func("f", 1, {block("entry", {call("g", 1, {v(0)}), ret(v(1))})}));
-    for (int arch = 0; arch < 2; ++arch) {
-        const bool a64 = arch == 1;
-        const std::string tag = a64 ? "a64 object: " : "x64 object: ";
+    const Module m = gAndCaller("f", 1);
+    forBothMachines("object", [&](bool a64, const std::string& tag) {
         ObjectOptions oo;
         oo.unwindTables = true;
         std::string error;
         Bytes o = a64 ? arm64::elfObject(m, error, oo, {}) : x64::elfObject(m, error, oo);
         check(tag + "written", !o.empty(), error);
-        if (o.empty()) continue;
+        if (o.empty()) return;
         Sec eh = section(o, ".eh_frame"), rela = section(o, ".rela.eh_frame");
         check(tag + ".eh_frame", eh.index != 0 && eh.flags == 2 && eh.type == (a64 ? 1u : 0x70000001u));
         check(tag + ".rela.eh_frame", rela.index != 0 && rela.type == 4 && rela.info == eh.index && rela.size == 2 * 24);
@@ -252,7 +266,7 @@ void objects() {
         // Without the option, no .eh_frame (okay-cc's objects keep their bytes).
         Bytes plain = a64 ? arm64::elfObject(m, error) : x64::elfObject(m, error);
         check(tag + "off by default", section(plain, ".eh_frame").index == 0);
-    }
+    });
     // An AArch64 object with an export stub: the stub's symbol is global, the body local, the call a CALL26 relocation.
     Module e;
     Function body = func("__okay_cbody.big", 0, {block("entry", {ret(Operand::none())})});
@@ -272,6 +286,71 @@ void objects() {
     check("a64 edge object: two FDEs", eh.size == 2 * 24);
 }
 
+// Executables with unwind tables (ExecutableOptions::unwindTables): main calls g, both machines. The payload still starts
+// at the same address (the code does not move); .eh_frame and .eh_frame_hdr are loaded (SHF_ALLOC, inside the PT_LOAD);
+// the program header table is two entries at e_phoff, PT_LOAD then PT_GNU_EH_FRAME over .eh_frame_hdr; each FDE's
+// pc_begin, resolved here, is a function's address; the search table is sorted and names each FDE.
+void executables() {
+    const Module m = gAndCaller("main", 0);
+    forBothMachines("executable", [&](bool a64, const std::string& tag) {
+        ExecutableOptions xo;
+        xo.unwindTables = true;
+        std::string error;
+        Bytes o = a64 ? arm64::elfExecutable(m, error, xo) : x64::elfExecutable(m, error, xo);
+        Bytes plain = a64 ? arm64::elfExecutable(m, error) : x64::elfExecutable(m, error);
+        check(tag + "written", !o.empty() && !plain.empty(), error);
+        if (o.empty() || plain.empty()) return;
+        const std::uint64_t base = executablePayloadAddress();
+        check(tag + "same entry and code", rd(o, 24, 8) == rd(plain, 24, 8) && rd(plain, 96, 8) <= o.size() &&
+                                               slice(o, 120, rd(plain, 96, 8) - 120) == slice(plain, 120, rd(plain, 96, 8) - 120));
+        check(tag + "plain: one program header, no .eh_frame", rd(plain, 56, 2) == 1 && rd(plain, 32, 8) == 64 &&
+                                                                   rd(plain, 40, 8) == 0);
+        const std::size_t ph = rd(o, 32, 8);
+        check(tag + "two program headers", rd(o, 56, 2) == 2 && ph % 8 == 0 && ph + 112 <= rd(o, 96, 8));
+        check(tag + "PT_LOAD copied", slice(o, ph, 56) == slice(o, 64, 56) && rd(o, ph, 4) == 1 && rd(o, ph + 32, 8) == ph + 112);
+        Sec eh = section(o, ".eh_frame"), hdr = section(o, ".eh_frame_hdr");
+        check(tag + ".eh_frame loaded", eh.index != 0 && eh.flags == 2 && eh.type == (a64 ? 1u : 0x70000001u) &&
+                                            rd(o, rd(o, 40, 8) + 64 * eh.index + 16, 8) == 0x400000 + eh.off);
+        check(tag + ".eh_frame_hdr loaded", hdr.index != 0 && hdr.flags == 2 && hdr.type == 1 && hdr.off + hdr.size <= ph);
+        check(tag + "PT_GNU_EH_FRAME", rd(o, ph + 56, 4) == 0x6474e550u && rd(o, ph + 60, 4) == 4 &&
+                                           rd(o, ph + 64, 8) == hdr.off && rd(o, ph + 72, 8) == 0x400000 + hdr.off &&
+                                           rd(o, ph + 88, 8) == hdr.size);
+        if (eh.index == 0 || hdr.index == 0) return;
+        checkBytes(tag + "CIE", slice(o, eh.off, 24), a64 ? kCieA64 : kCieX64);
+        check(tag + "terminator", rd(o, eh.off + eh.size - 4, 4) == 0);
+        // Walk the FDEs: each pc_begin (place-relative) is inside the code, after the headers.
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> fdes;  // (function address, FDE address)
+        for (std::size_t at = eh.off + 24; rd(o, at, 4) != 0; at += 4 + rd(o, at, 4)) {
+            const std::uint64_t place = 0x400000 + at + 8;
+            const std::int32_t rel = static_cast<std::int32_t>(rd(o, at + 8, 4));
+            fdes.push_back({place + rel, 0x400000 + at});
+        }
+        check(tag + "one FDE per function and the start code", fdes.size() == 3);
+        // The last FDE (the start code, at the entry point): DW_CFA_undefined of the return address column first.
+        std::size_t last = eh.off + 24;
+        for (std::size_t at = last; rd(o, at, 4) != 0; at += 4 + rd(o, at, 4)) last = at;
+        check(tag + "start code outermost", fdes.size() == 3 && fdes[2].first == rd(o, 24, 8) && o[last + 16] == 0 &&
+                                                o[last + 17] == 0x07 && o[last + 18] == (a64 ? 30 : 16));
+        bool inCode = true;
+        for (const auto& f : fdes) inCode = inCode && f.first >= base && f.first < 0x400000 + eh.off;
+        check(tag + "pc_begin in the code", inCode);
+        check(tag + "g at the payload start", !fdes.empty() && fdes[0].first == base);
+        // .eh_frame_hdr: version 1, encodings 0x1b 0x03 0x3b, eh_frame_ptr, count, sorted (pc, FDE) pairs.
+        const std::uint64_t h = 0x400000 + hdr.off;
+        check(tag + "hdr encodings", o[hdr.off] == 1 && o[hdr.off + 1] == 0x1b && o[hdr.off + 2] == 0x03 && o[hdr.off + 3] == 0x3b);
+        check(tag + "hdr eh_frame_ptr", h + 4 + static_cast<std::int32_t>(rd(o, hdr.off + 4, 4)) == 0x400000 + eh.off);
+        check(tag + "hdr count and size", rd(o, hdr.off + 8, 4) == fdes.size() && hdr.size == 12 + 8 * fdes.size());
+        std::sort(fdes.begin(), fdes.end());
+        bool table = true;
+        for (std::size_t i = 0; i < fdes.size(); ++i) {
+            const std::size_t e = hdr.off + 12 + 8 * i;
+            table = table && h + static_cast<std::int32_t>(rd(o, e, 4)) == fdes[i].first &&
+                    h + static_cast<std::int32_t>(rd(o, e + 4, 4)) == fdes[i].second;
+        }
+        check(tag + "hdr table sorted, names each FDE", table);
+    });
+}
+
 }  // namespace
 
 int main() {
@@ -280,5 +359,6 @@ int main() {
     a64Frame();
     edgeStubs();
     objects();
+    executables();
     return okaycodegen_test::finish("eh_frame");
 }

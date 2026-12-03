@@ -205,6 +205,10 @@ EhFrame ehFrame(const Image& im) {
     for (const Image::Frame& f : frames) {
         if (f.end <= f.start) continue;
         Rules r(mc, f.start);
+        if (f.outermost) {
+            r.out.push_back(0x07);  // DW_CFA_undefined: the return address column
+            uleb(r.out, static_cast<std::uint64_t>(mc.returnColumn));
+        }
         // The depth of the whole prologue: from the stack pointer it ends with up to the CFA.
         int total = mc.entryOff;
         for (const Image::FrameStep& s : f.prolog) total += s.kind == Image::FrameStep::Push ? 8 : s.kind == Image::FrameStep::Alloc ? s.bytes : 0;

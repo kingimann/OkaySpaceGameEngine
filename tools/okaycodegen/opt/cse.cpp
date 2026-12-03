@@ -79,16 +79,14 @@ bool isCompare(Inst::Op op) {
 bool eligible(const Inst& in, bool plainLoads) {
     if (in.dst < 0) return false;
     switch (in.op) {
-    case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div: case Inst::Op::Mod:
-    case Inst::Op::And: case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr:
-    case Inst::Op::Neg: case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt:
-    case Inst::Op::Cle: case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::LeaSym: case Inst::Op::Cvt:
-    case Inst::Op::Sqrt:
+    case Inst::Op::Mov: case Inst::Op::Lea: case Inst::Op::LeaFrame: case Inst::Op::Local:
+        return false;  // copies are copy propagation's; frame addresses are not values to share
+    case Inst::Op::Div: case Inst::Op::Mod:
         return true;
     case Inst::Op::Load: case Inst::Op::GLoad:
         return plainLoads;
     default:
-        return false;
+        return pureOp(in);
     }
 }
 

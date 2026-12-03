@@ -272,7 +272,7 @@ void hoistInvariants(Function& f) {
 // register in the block in front of the loop, and the loop reads the copy: a short, dense range that the allocator keeps
 // in a register while the long one may sit on the stack. At most kSplitPerLoop registers per loop, the most read first.
 // Runs last (no pass after it would copy-propagate the copy away).
-void splitLoopInvariants(Function& f) {
+void copyInvariantsIntoLoops(Function& f) {
     constexpr int kSplitPerLoop = 8;
     if (!understood(f)) return;
     Cfg g = buildCfg(f);

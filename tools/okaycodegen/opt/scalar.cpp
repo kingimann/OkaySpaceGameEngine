@@ -277,17 +277,22 @@ void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& ta
         defReg(st, in.dst, kMany);
         return;
     }
-    if (in.fp) {  // a float copy (all 8 bytes) is a copy; any other float result is not known here
-        if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg)) {
-            Cell now{2, 0, in.a.reg};
-            if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
-                const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
-                if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
-            }
-            defReg(st, in.dst, now);
-            return;
+    // a copy of all 8 bytes of a register nobody takes the address of
+    auto fullCopy = [&] {
+        return in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg);
+    };
+    // what the copy's result is: the source's constant (integers only) or the register the source copies
+    auto copied = [&](bool constants) {
+        Cell now{2, 0, in.a.reg};
+        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
+            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
+            if (constants && s.kind == 1) now = Cell{1, s.n, -1};
+            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
         }
-        defReg(st, in.dst, kMany);
+        return now;
+    };
+    if (in.fp) {  // a float copy (all 8 bytes) is a copy; any other float result is not known here
+        defReg(st, in.dst, fullCopy() ? copied(false) : kMany);
         return;
     }
     if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm) {
@@ -296,14 +301,8 @@ void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& ta
     }
     // A narrowing move (extra below 8: the low bytes, sign- or zero-extended) is not a copy: (unsigned
     // char)c of a char parameter c kept c's sign bits, (int)v of a long v all of v.
-    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg)) {
-        Cell now{2, 0, in.a.reg};
-        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
-            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
-            if (s.kind == 1) now = Cell{1, s.n, -1};
-            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
-        }
-        defReg(st, in.dst, now);
+    if (fullCopy()) {
+        defReg(st, in.dst, copied(true));
         return;
     }
     defReg(st, in.dst, kMany);

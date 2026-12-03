@@ -35,8 +35,12 @@ std::string RelativePath(std::string module) {
     return module + ".okay";
 }
 
+// The operating system layer (design note 8 and 28): one module name, one file per operating system; the target picks
+// the file. std.os and std.fs import it and never name an OS.
+const char* const kOsLayer = "std.os.layer";
+
 // `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
-bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir,
+bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir, Target target,
                 const ReadSource& read, std::string& path, std::string& text) {
     const std::string rel = RelativePath(module);
     for (const std::string& dir : {DirectoryOf(importer), rootDir}) {
@@ -45,6 +49,7 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     }
     if (module.compare(0, 4, "std.") == 0) {
         std::string stdRel = rel.substr(4);
+        if (module == kOsLayer) stdRel = target == Target::WindowsX64 ? "os/windows.okay" : "os/linux.okay";
         for (const StdFile& f : StdFiles())
             if (stdRel == f.name) {
                 path = "std/" + stdRel;
@@ -61,8 +66,8 @@ struct LoadFailure {
 };
 
 // Read every file `files[index]` imports, and what those import, once each. `chain` is the modules being read.
-void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::string& rootDir, const ReadSource& read,
-                 std::vector<std::string>& chain) {
+void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::string& rootDir, Target target,
+                 const ReadSource& read, std::vector<std::string>& chain) {
     chain.push_back(files[index].tree->name);
     for (std::size_t k = 0; k < files[index].tree->imports.size(); ++k) {
         const ImportDecl im = files[index].tree->imports[k];
@@ -83,7 +88,7 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
             if (f.tree->name == im.path) have = true;
         if (have) continue;
         SourceFile f;
-        if (!FindModule(im.path, files[index].path, rootDir, read, f.path, f.source))
+        if (!FindModule(im.path, files[index].path, rootDir, target, read, f.path, f.source))
             throw LoadFailure{static_cast<int>(index),
                               CompileError("OS2027", im.line, im.col,
                                            "cannot find module `" + im.path + "` (looked for " +
@@ -100,7 +105,7 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
             throw LoadFailure{self, CompileError("OS2029", 1, 1,
                                                  "this file is imported as `" + im.path + "` but says `module " +
                                                      files[static_cast<std::size_t>(self)].tree->name + "`")};
-        LoadImports(files, static_cast<std::size_t>(self), rootDir, read, chain);
+        LoadImports(files, static_cast<std::size_t>(self), rootDir, target, read, chain);
     }
     chain.pop_back();
 }
@@ -143,9 +148,9 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
     }
     try {
         std::vector<std::string> chain;
-        LoadImports(files, 0, DirectoryOf(path), read, chain);
+        LoadImports(files, 0, DirectoryOf(path), target, read, chain);
         chain.clear();
-        LoadImports(files, 1, DirectoryOf(path), read, chain);
+        LoadImports(files, 1, DirectoryOf(path), target, read, chain);
     } catch (const LoadFailure& f) {
         SetError(r, f.index, f.error);
         return r;

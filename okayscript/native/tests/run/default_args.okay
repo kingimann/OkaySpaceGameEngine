@@ -1,0 +1,54 @@
+module default_args
+// Default argument values (design note 1.4 `param`, 23.4: yes; no function overloading; section 29). A call may leave
+// out the last arguments whose parameters have default values; each value is worked out at the call, in the module of
+// the function (so `LIMIT` below is this module's constant even when another module calls).
+
+const LIMIT = 9
+
+struct Vec2 {
+    f32 x
+    f32 y
+    void Init(ref this, f32 ax = 1.0, f32 ay = 2.0) {
+        x = ax
+        y = ay
+    }
+    f32 Sum(this, f32 scale = 1.0) {
+        return (x + y) * scale
+    }
+}
+
+i32 Clamp(i32 v, i32 lo = 0, i32 hi = LIMIT) {
+    if (v < lo) return lo
+    if (v > hi) return hi
+    return v
+}
+
+T Pick<T>(T a, T b, bool second = false) {
+    if (second) return b
+    return a
+}
+
+String Label(str text = "none", own String suffix = String("!")) {
+    String s = String(text)
+    s.Append(suffix.AsStr())
+    return s
+}
+
+void main() {
+    print(Clamp(20))           // 9
+    print(Clamp(-3))           // 0
+    print(Clamp(-3, -10))      // -3
+    print(Clamp(20, 0, 15))    // 15
+    print(Pick(3, 4))          // 3
+    print(Pick(3, 4, true))    // 4
+    Vec2 a = Vec2()            // Init with both defaults
+    print(a.x)
+    print(a.y)
+    Vec2 b = Vec2(5.0)
+    print(b.Sum())             // 7
+    print(b.Sum(2.0))          // 14
+    print(Label().AsStr())
+    print(Label("hi").AsStr())
+    print(Label("hi", String("?")).AsStr())
+    print(LiveBlocks())        // 0
+}

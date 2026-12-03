@@ -1,8 +1,0 @@
-module os_args_on_windows
-import std.os
-
-// std.os's Args on windows-x64: refused while compiling (OS2031, in std/os.okay) until GetCommandLineW is done
-// (design note 27).
-void main() {
-    print(os.Args().Length())
-}

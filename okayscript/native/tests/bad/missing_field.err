@@ -1,1 +1,1 @@
-bad/missing_field.okay:6:13: error OS2010: field `y` of Vec2 is not set
+bad/missing_field.okay:6:13: error OS2010: field `y` of Vec2 is not set (and has no starting value)

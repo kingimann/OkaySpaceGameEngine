@@ -6,7 +6,9 @@
 # Writes <out dir>/<target>/NAME(.exe), NAME.out (standard output), NAME.err (standard error) and expect.txt, one
 # "NAME exit-code" line per program. The programs: hello, float printing, an exit code from main and from a system
 # call, a raw write, imports (a program of two files), long output, deep recursion, and panics with their stack traces
-# (also across files) and exit code 70. Their expected files are the exit test's own (run/, panic/).
+# (also across files) and exit code 70, and std.os/std.fs (design note 28: the Windows command-line rules, clocks and
+# the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
+# starting itself with arguments that need quoting). Their expected files are the exit test's own (run/, panic/).
 set -euo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 mkdir -p "$2"
@@ -14,7 +16,8 @@ OUT="$(cd "$2" && pwd)"
 cd "$(dirname "$0")"
 PROGRAMS=(run/hello run/float_print_shortest run/float_basic run/float_functions run/exit_code run/exit_via_syscall
           run/syscall_direct run/m_basic/main run/large_output run/deep_recursion run/factorial
-          panic/index_high panic/add_overflow panic/frames_three_deep panic/frames_across_files/main)
+          panic/index_high panic/add_overflow panic/frames_three_deep panic/frames_across_files/main
+          run/os_cmdline run/os_clock run/fs_files run/os_process)
 for t in windows-x64 linux-arm64; do
   mkdir -p "$OUT/$t"
   : > "$OUT/$t/expect.txt"

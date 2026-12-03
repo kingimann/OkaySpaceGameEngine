@@ -1,0 +1,811 @@
+module standins
+import std.arch.linux_x64 as sys
+import std.os.layer as linux
+import std.os.cmdline as cmdline
+
+// Stand-ins for the kernel32.dll functions std.os.layer's Windows file (okayscript/std/os/windows.okay) imports, so that
+// `okayscript build --target windows-x64 --windows-stand-ins` programs run on Linux for the tests (design note 28). The
+// compiler builds this file into itself and compiles it for linux-x64 into the stand-in program only
+// (okayscript/native/src/Driver.cpp, AddStandIns); the real .exe never holds it. OkayCodegen's stand-in for kernel32
+// function Name checks the Microsoft x64 convention (stack alignment, shadow space) and calls __okay_standin_Name with
+// the address of the argument slots, 8 bytes each (x64/windows_pe.hpp). Each does the documented job of the function
+// with Linux system calls (mostly through std.os.layer, which for linux-x64 is std/os/linux.okay), and sets the last
+// error as Windows would. Handles are Linux file descriptors (GetStdHandle's stand-in gives 0, 1 and 2); a process and
+// its thread get handles above 2^40 that hold the process id. What is not modelled: handle inheritance flags
+// (SetHandleInformation; every pipe end is closed in a started program except those put on its descriptors 0 to 2),
+// FILE_SHARE flags, file times other than the last write (all three FILETIMEs are the modification time), sizes and
+// times in WIN32_FIND_DATAW (only the attributes and the name are filled: what the layer reads), wait times other
+// than INFINITE, and Windows' search for a program (only a path, or PATH with the name as given).
+// Started programs get their exact command line through the environment variable OKAY_STANDIN_COMMAND_LINE (a Linux
+// program gets argv, not one line); GetCommandLineW gives it back, and GetEnvironmentStringsW leaves it out.
+// Our own code, written from Microsoft's Win32 API reference pages of these functions and "System Error Codes", and
+// the Linux man pages of the system calls.
+
+const u64 kProcess = 1099511627776   // 2^40: a process handle is this plus the process id
+const u64 kThread = 2199023255552    // 2^41: its thread's handle
+str LineVar() {
+    return "OKAY_STANDIN_COMMAND_LINE"
+}
+
+u64 lastError = 0
+u64 startStack = 0      // what Linux started the program with: argc, argv, 0, the environment, 0
+u64 commandLine = 0     // GetCommandLineW's UTF-16 text, made once
+i64[64] waitedPid       // processes waited for, and their exit codes
+i64[64] waitedCode
+u64 waited = 0
+
+export "C" void __okay_standin_start(ptr<u64> sp) {
+    unsafe {
+        startStack = sp as u64
+    }
+}
+
+// ---- helpers
+
+// A Linux error (negative) as the Windows error code kernel32 would set ("System Error Codes").
+u64 WinError(i64 e) {
+    match (-e) {
+        2 => return 2       // ERROR_FILE_NOT_FOUND
+        1 => return 5       // ERROR_ACCESS_DENIED
+        13 => return 5
+        21 => return 5      // a folder opened as a file
+        9 => return 6       // ERROR_INVALID_HANDLE
+        12 => return 8      // ERROR_NOT_ENOUGH_MEMORY
+        24 => return 4      // ERROR_TOO_MANY_OPEN_FILES
+        17 => return 183    // ERROR_ALREADY_EXISTS
+        18 => return 17     // ERROR_NOT_SAME_DEVICE
+        16 => return 32     // ERROR_SHARING_VIOLATION
+        20 => return 267    // ERROR_DIRECTORY
+        22 => return 87     // ERROR_INVALID_PARAMETER
+        28 => return 112    // ERROR_DISK_FULL
+        32 => return 109    // ERROR_BROKEN_PIPE
+        36 => return 206    // ERROR_FILENAME_EXCED_RANGE
+        39 => return 145    // ERROR_DIR_NOT_EMPTY
+        8 => return 193     // ERROR_BAD_EXE_FORMAT
+        _ => return 31      // ERROR_GEN_FAILURE
+    }
+}
+
+i64 Fail(u64 code) {
+    lastError = code
+    return 0
+}
+
+i64 FailErrno(i64 e) {
+    lastError = WinError(e)
+    return 0
+}
+
+unsafe u64 WideLength(ptr<u16> p) {
+    u64 n = 0
+    while (p[n] != 0) {
+        n++
+    }
+    return n
+}
+
+// A UTF-16 path as UTF-8, with '\' as '/'.
+unsafe String Path(u64 w) {
+    String out = String("")
+    ptr<u16> p = w as ptr<u16>
+    out.AppendUtf16(p, WideLength(p))
+    String fixed = String("")
+    str s = out.AsStr()
+    for (u64 i = 0; i < s.length; i++) {
+        if (s[i] == 92) {
+            fixed.PushByte(47)
+        } else {
+            fixed.PushByte(s[i])
+        }
+    }
+    return fixed
+}
+
+// `text` as UTF-16 and a 0 unit in a new block from the heap that is never freed (what Windows keeps for the process).
+unsafe u64 KeepWide(str text) {
+    List<u16> w = List<u16>()
+    AppendUtf16(ref w, text)
+    w.Push(0 as u16)
+    ptr<u16> block = Alloc(w.Length() * 2) as ptr<u16>
+    for (u64 i = 0; i < w.Length(); i++) {
+        block[i] = w.Get(i)
+    }
+    return block as u64
+}
+
+// `text` as UTF-16 into the caller's buffer of `room` units: the length without the 0 when it fits, else the room it
+// needs with the 0 (GetCurrentDirectoryW's and GetEnvironmentVariableW's rule).
+unsafe i64 PutWide(str text, u64 buffer, u64 room) {
+    List<u16> w = List<u16>()
+    AppendUtf16(ref w, text)
+    if (w.Length() + 1 > room) {
+        return (w.Length() + 1) as i64
+    }
+    ptr<u16> p = buffer as ptr<u16>
+    for (u64 i = 0; i < w.Length(); i++) {
+        p[i] = w.Get(i)
+    }
+    p[w.Length()] = 0 as u16
+    return w.Length() as i64
+}
+
+unsafe void Zero(u64 at, u64 n) {
+    ptr<u8> p = at as ptr<u8>
+    for (u64 i = 0; i < n; i++) {
+        p[i] = 0
+    }
+}
+
+unsafe void AppendCString(ref String out, ptr<u8> p) {
+    u64 n = 0
+    while (p[n] != 0) {
+        n++
+    }
+    out.AppendBytes(p, n)
+}
+
+// The environment Linux started the program with ("NAME=value" texts).
+List<String> Environment() {
+    List<String> out = List<String>()
+    if (startStack == 0) {
+        return out
+    }
+    unsafe {
+        ptr<u64> sp = startStack as ptr<u64>
+        u64 i = sp[0] + 2  // argc, the arguments, their 0
+        while (sp[i] != 0) {
+            String one = String("")
+            AppendCString(ref one, sp[i] as ptr<u8>)
+            out.Push(one)
+            i++
+        }
+    }
+    return out
+}
+
+// Is `entry` "NAME=..." for `name`, with ASCII letters compared without case (as Windows does)?
+bool IsVar(str entry, str name) {
+    if (entry.length <= name.length || entry[name.length] != 61) {
+        return false
+    }
+    for (u64 i = 0; i < name.length; i++) {
+        u8 a = entry[i]
+        u8 b = name[i]
+        if (a >= 97 && a <= 122) {
+            a = a - 32
+        }
+        if (b >= 97 && b <= 122) {
+            b = b - 32
+        }
+        if (a != b) {
+            return false
+        }
+    }
+    return true
+}
+
+// ---- the process
+
+export "C" i64 __okay_standin_GetLastError(ptr<u64> a) {
+    return lastError as i64
+}
+
+export "C" i64 __okay_standin_SetLastError(ptr<u64> a) {
+    unsafe {
+        lastError = a[0] & 4294967295
+    }
+    return 0
+}
+
+// The command line: the one the starting program gave (OKAY_STANDIN_COMMAND_LINE), else argv joined by the rules
+// std.os.cmdline.Split reads back.
+export "C" i64 __okay_standin_GetCommandLineW(ptr<u64> a) {
+    if (commandLine != 0) {
+        return commandLine as i64
+    }
+    List<String> env = Environment()
+    for (u64 i = 0; i < env.Length(); i++) {
+        if (IsVar(env.Get(i).AsStr(), LineVar())) {
+            unsafe {
+                commandLine = KeepWide(env.Get(i).AsStr()[LineVar().length + 1..env.Get(i).Length()])
+            }
+            return commandLine as i64
+        }
+    }
+    List<String> args = List<String>()
+    String program = String("")
+    unsafe {
+        ptr<u64> sp = startStack as ptr<u64>
+        for (u64 i = 0; i < sp[0]; i++) {
+            String one = String("")
+            AppendCString(ref one, sp[i + 1] as ptr<u8>)
+            if (i == 0) {
+                program = one
+            } else {
+                args.Push(one)
+            }
+        }
+        String line = cmdline.Join(program.AsStr(), args)
+        commandLine = KeepWide(line.AsStr())
+    }
+    return commandLine as i64
+}
+
+// "NAME=value" texts, each ended by a 0 unit, the last by two; the block's size is kept in front of it for
+// FreeEnvironmentStringsW.
+export "C" i64 __okay_standin_GetEnvironmentStringsW(ptr<u64> a) {
+    List<String> env = Environment()
+    List<u16> w = List<u16>()
+    for (u64 i = 0; i < env.Length(); i++) {
+        if (!IsVar(env.Get(i).AsStr(), LineVar())) {
+            AppendUtf16(ref w, env.Get(i).AsStr())
+            w.Push(0 as u16)
+        }
+    }
+    w.Push(0 as u16)
+    unsafe {
+        u64 bytes = w.Length() * 2 + 16
+        ptr<u64> block = Alloc(bytes) as ptr<u64>
+        block[0] = bytes
+        ptr<u16> p = (block as ptr<u8> + 16) as ptr<u16>
+        for (u64 i = 0; i < w.Length(); i++) {
+            p[i] = w.Get(i)
+        }
+        return p as i64
+    }
+}
+
+export "C" i64 __okay_standin_FreeEnvironmentStringsW(ptr<u64> a) {
+    unsafe {
+        ptr<u8> block = (a[0] - 16) as ptr<u8>
+        Free(block, (block as ptr<u64>)[0])
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_GetEnvironmentVariableW(ptr<u64> a) {
+    String name = String("")
+    unsafe {
+        ptr<u16> p = a[0] as ptr<u16>
+        name.AppendUtf16(p, WideLength(p))
+    }
+    List<String> env = Environment()
+    for (u64 i = 0; i < env.Length(); i++) {
+        if (IsVar(env.Get(i).AsStr(), name.AsStr()) && !IsVar(env.Get(i).AsStr(), LineVar())) {
+            unsafe {
+                return PutWide(env.Get(i).AsStr()[name.Length() + 1..env.Get(i).Length()], a[1], a[2] & 4294967295)
+            }
+        }
+    }
+    return Fail(203)  // ERROR_ENVVAR_NOT_FOUND
+}
+
+export "C" i64 __okay_standin_QueryPerformanceCounter(ptr<u64> a) {
+    unsafe {
+        (a[0] as ptr<i64>)[0] = linux.MonotonicNs()
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_QueryPerformanceFrequency(ptr<u64> a) {
+    unsafe {
+        (a[0] as ptr<i64>)[0] = 1000000000  // the counter counts nanoseconds
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_GetSystemTimePreciseAsFileTime(ptr<u64> a) {
+    unsafe {
+        (a[0] as ptr<i64>)[0] = linux.UnixTimeNs() / 100 + 116444736000000000
+    }
+    return 0
+}
+
+export "C" i64 __okay_standin_Sleep(ptr<u64> a) {
+    unsafe {
+        linux.SleepMs((a[0] & 4294967295) as i64)
+    }
+    return 0
+}
+
+export "C" i64 __okay_standin_GetCurrentDirectoryW(ptr<u64> a) {
+    String cwd = String("")
+    i64 r = linux.CurrentDir(ref cwd)
+    if (r < 0) {
+        return FailErrno(r)
+    }
+    unsafe {
+        return PutWide(cwd.AsStr(), a[1], a[0] & 4294967295)
+    }
+}
+
+// SYSTEM_INFO (48 bytes): dwPageSize at 4, dwNumberOfProcessors at 32 (here: the CPUs this process may use).
+export "C" i64 __okay_standin_GetSystemInfo(ptr<u64> a) {
+    unsafe {
+        Zero(a[0], 48)
+        ((a[0] + 4) as ptr<u32>)[0] = 4096
+        ((a[0] + 32) as ptr<u32>)[0] = linux.CpuCount() as u32
+    }
+    return 0
+}
+
+// ---- files
+
+export "C" i64 __okay_standin_ReadFile(ptr<u64> a) {
+    unsafe {
+        if (a[4] != 0) {
+            panic("ReadFile stand-in: overlapped reads are not modelled")
+        }
+        ptr<u32> done = a[3] as ptr<u32>
+        done[0] = 0
+        i64 n = linux.Read(a[0] as i64, a[1] as ptr<u8>, a[2] & 4294967295)
+        if (n < 0) {
+            return FailErrno(n)
+        }
+        if (n == 0 && a[2] != 0) {
+            // the end: a pipe whose writer is gone fails with ERROR_BROKEN_PIPE on Windows, a file gives 0 bytes
+            u64[32] st
+            i64 r = sys.Syscall5(sys.STATX, a[0] as i64, "".Data() as i64, 4096, 2047, &st[0] as i64)  // AT_EMPTY_PATH
+            if (r == 0 && (((&st[0] as ptr<u8> + 28) as ptr<u16>)[0] & 61440) == 4096) {  // S_IFIFO
+                return Fail(109)
+            }
+        }
+        done[0] = n as u32
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_WriteFile(ptr<u64> a) {
+    unsafe {
+        if (a[4] != 0) {
+            panic("WriteFile stand-in: overlapped writes are not modelled")
+        }
+        ptr<u32> done = a[3] as ptr<u32>
+        done[0] = 0
+        i64 n = linux.Write(a[0] as i64, a[1] as ptr<u8>, a[2] & 4294967295)
+        if (n < 0) {
+            return FailErrno(n)
+        }
+        done[0] = n as u32
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_CloseHandle(ptr<u64> a) {
+    unsafe {
+        if (a[0] >= kProcess) {
+            return 1  // a process or thread handle: nothing to close here
+        }
+        i64 r = linux.Close(a[0] as i64)
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+// CreateFileW(name, access, share, security, disposition, flags, template) as openat(2). A folder cannot be opened
+// without FILE_FLAG_BACKUP_SEMANTICS (ERROR_ACCESS_DENIED), as on Windows.
+export "C" i64 __okay_standin_CreateFileW(ptr<u64> a) {
+    unsafe {
+        String path = Path(a[0])
+        u64 access = a[1] & 4294967295
+        u64 disposition = a[4] & 4294967295
+        i64 flags = 524288  // O_CLOEXEC
+        bool reads = (access & 2147483648) != 0
+        bool writes = (access & 1073741824) != 0
+        bool appends = (access & 4) != 0 && !writes
+        if (writes || appends) {
+            if (reads) {
+                flags = flags | 2   // O_RDWR
+            } else {
+                flags = flags | 1   // O_WRONLY
+            }
+        }
+        if (appends) {
+            flags = flags | 1024    // O_APPEND
+        }
+        match (disposition) {
+            1 => flags = flags | 64 | 128   // CREATE_NEW: O_CREAT | O_EXCL
+            2 => flags = flags | 64 | 512   // CREATE_ALWAYS: O_CREAT | O_TRUNC
+            3 => {}                         // OPEN_EXISTING
+            4 => flags = flags | 64         // OPEN_ALWAYS: O_CREAT
+            5 => flags = flags | 512        // TRUNCATE_EXISTING
+            _ => {
+                Fail(87)
+                return -1
+            }
+        }
+        path.PushByte(0)
+        i64 fd = sys.Syscall4(sys.OPENAT, -100, path.AsStr().Data() as i64, flags, 438)
+        if (fd < 0) {
+            FailErrno(fd)
+            return -1  // INVALID_HANDLE_VALUE
+        }
+        if ((a[5] & 33554432) == 0) {  // no FILE_FLAG_BACKUP_SEMANTICS: a folder is refused
+            u64[32] st
+            i64 r = sys.Syscall5(sys.STATX, fd, "".Data() as i64, 4096, 2047, &st[0] as i64)
+            if (r == 0 && (((&st[0] as ptr<u8> + 28) as ptr<u16>)[0] & 61440) == 16384) {
+                linux.Close(fd)
+                Fail(5)
+                return -1
+            }
+        }
+        return fd
+    }
+}
+
+// WIN32_FILE_ATTRIBUTE_DATA (36 bytes): attributes, three FILETIMEs (all the last write here), size high and low.
+export "C" i64 __okay_standin_GetFileAttributesExW(ptr<u64> a) {
+    unsafe {
+        if ((a[1] & 4294967295) != 0) {
+            return Fail(87)  // only GetFileExInfoStandard
+        }
+        String path = Path(a[0])
+        i64 size = 0
+        bool isDir = false
+        i64 when = 0
+        i64 r = linux.Stat(path.AsStr(), ref size, ref isDir, ref when)
+        if (r < 0) {
+            return FailErrno(r)
+        }
+        ptr<u32> d = a[2] as ptr<u32>
+        d[0] = 128  // FILE_ATTRIBUTE_NORMAL
+        if (isDir) {
+            d[0] = 16  // FILE_ATTRIBUTE_DIRECTORY
+        }
+        u64 ft = (when / 100 + 116444736000000000) as u64
+        for (u64 k = 0; k < 3; k++) {
+            d[1 + 2 * k] = (ft & 4294967295) as u32
+            d[2 + 2 * k] = (ft >> 32) as u32
+        }
+        d[7] = ((size as u64) >> 32) as u32
+        d[8] = ((size as u64) & 4294967295) as u32
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_CreateDirectoryW(ptr<u64> a) {
+    unsafe {
+        String path = Path(a[0])
+        i64 r = linux.MakeDir(path.AsStr())
+        if (r == -2) {
+            return Fail(3)  // ERROR_PATH_NOT_FOUND: the parent is missing
+        }
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_DeleteFileW(ptr<u64> a) {
+    unsafe {
+        String path = Path(a[0])
+        path.PushByte(0)
+        i64 r = sys.Syscall3(sys.UNLINKAT, -100, path.AsStr().Data() as i64, 0)
+        if (r < 0) {
+            return FailErrno(r)  // a folder: EISDIR, ERROR_ACCESS_DENIED as on Windows
+        }
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_RemoveDirectoryW(ptr<u64> a) {
+    unsafe {
+        String path = Path(a[0])
+        path.PushByte(0)
+        i64 r = sys.Syscall3(sys.UNLINKAT, -100, path.AsStr().Data() as i64, 512)  // AT_REMOVEDIR
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+// MoveFileExW(from, to, flags): without MOVEFILE_REPLACE_EXISTING (1) an existing `to` is ERROR_ALREADY_EXISTS
+// (renameat2's RENAME_NOREPLACE).
+export "C" i64 __okay_standin_MoveFileExW(ptr<u64> a) {
+    unsafe {
+        String from = Path(a[0])
+        String to = Path(a[1])
+        from.PushByte(0)
+        to.PushByte(0)
+        i64 noReplace = 1
+        if ((a[2] & 1) != 0) {
+            noReplace = 0
+        }
+        i64 r = sys.Syscall5(sys.RENAMEAT2, -100, from.AsStr().Data() as i64, -100, to.AsStr().Data() as i64, noReplace)
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+// A find handle: a heap block { fd, next record, end of records, 8192 bytes of getdents64 records }.
+const u64 kFindBytes = 8216
+
+// The next directory entry into WIN32_FIND_DATAW (592 bytes: attributes at 0, the name at 44, 260 units); false when
+// there are no more.
+unsafe bool NextEntry(ptr<u64> find, u64 data) {
+    if (find[1] >= find[2]) {
+        i64 n = sys.Syscall3(sys.GETDENTS64, find[0] as i64, (find as u64 + 24) as i64, 8192)
+        if (n <= 0) {
+            return false
+        }
+        find[1] = 0
+        find[2] = n as u64
+    }
+    ptr<u8> rec = find as ptr<u8> + 24 + find[1]
+    find[1] = find[1] + ((rec + 16) as ptr<u16>)[0] as u64
+    Zero(data, 592)
+    ptr<u32> d = data as ptr<u32>
+    d[0] = 128
+    if (rec[18] == 4) {  // DT_DIR
+        d[0] = 16
+    }
+    String name = String("")
+    AppendCString(ref name, rec + 19)
+    List<u16> w = List<u16>()
+    AppendUtf16(ref w, name.AsStr())
+    ptr<u16> out = (data + 44) as ptr<u16>
+    for (u64 i = 0; i < w.Length() && i < 259; i++) {
+        out[i] = w.Get(i)
+    }
+    return true
+}
+
+// FindFirstFileW(pattern, data): only the pattern "folder\*" (or "folder/*", or "*"), every name in the folder.
+export "C" i64 __okay_standin_FindFirstFileW(ptr<u64> a) {
+    unsafe {
+        String pattern = Path(a[0])
+        str p = pattern.AsStr()
+        String dir = String(".")
+        if (p.length >= 2 && p[p.length - 1] == 42 && p[p.length - 2] == 47) {
+            dir = String(p[0..p.length - 2])
+            if (dir.Length() == 0) {
+                dir = String("/")
+            }
+        } else if (!(p.length == 1 && p[0] == 42)) {
+            Fail(87)
+            return -1
+        }
+        i64 fd = linux.Open(dir.AsStr(), 0)
+        if (fd < 0) {
+            FailErrno(fd)
+            return -1
+        }
+        ptr<u64> find = Alloc(kFindBytes) as ptr<u64>
+        find[0] = fd as u64
+        find[1] = 0
+        find[2] = 0
+        i64 n = sys.Syscall3(sys.GETDENTS64, fd, (find as u64 + 24) as i64, 8192)
+        if (n < 0) {
+            linux.Close(fd)
+            Free(find as ptr<u8>, kFindBytes)
+            FailErrno(n)
+            return -1
+        }
+        find[2] = n as u64
+        if (!NextEntry(find, a[1])) {
+            linux.Close(fd)
+            Free(find as ptr<u8>, kFindBytes)
+            Fail(2)  // ERROR_FILE_NOT_FOUND: nothing matched
+            return -1
+        }
+        return find as i64
+    }
+}
+
+export "C" i64 __okay_standin_FindNextFileW(ptr<u64> a) {
+    unsafe {
+        if (!NextEntry(a[0] as ptr<u64>, a[1])) {
+            return Fail(18)  // ERROR_NO_MORE_FILES
+        }
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_FindClose(ptr<u64> a) {
+    unsafe {
+        ptr<u64> find = a[0] as ptr<u64>
+        linux.Close(find[0] as i64)
+        Free(find as ptr<u8>, kFindBytes)
+    }
+    return 1
+}
+
+// ---- processes
+
+export "C" i64 __okay_standin_CreatePipe(ptr<u64> a) {
+    i32[2] fds
+    unsafe {
+        i64 r = sys.Syscall2(sys.PIPE2, &fds[0] as i64, 524288)  // O_CLOEXEC
+        if (r < 0) {
+            return FailErrno(r)
+        }
+        (a[0] as ptr<u64>)[0] = fds[0] as u64
+        (a[1] as ptr<u64>)[0] = fds[1] as u64
+    }
+    return 1
+}
+
+export "C" i64 __okay_standin_SetHandleInformation(ptr<u64> a) {
+    return 1  // inheritance is not modelled (see the top)
+}
+
+// The program a command line's first word names: a path as it is, else the first PATH folder that has it.
+String FindProgram(str name) {
+    for (u64 i = 0; i < name.length; i++) {
+        if (name[i] == 47) {
+            return String(name)
+        }
+    }
+    List<String> env = Environment()
+    for (u64 i = 0; i < env.Length(); i++) {
+        str e = env.Get(i).AsStr()
+        if (e.length > 5 && e[0..5] == "PATH=") {
+            u64 from = 5
+            for (u64 k = 5; k <= e.length; k++) {
+                if (k == e.length || e[k] == 58) {
+                    String candidate = String(e[from..k])
+                    candidate.Append("/")
+                    candidate.Append(name)
+                    i64 size = 0
+                    bool isDir = false
+                    i64 when = 0
+                    if (linux.Stat(candidate.AsStr(), ref size, ref isDir, ref when) == 0 && !isDir) {
+                        return candidate
+                    }
+                    from = k + 1
+                }
+            }
+        }
+    }
+    return String(name)
+}
+
+// CreateProcessW(application, commandLine, ..., inherit, flags, environment, folder, startup, info): only a NULL
+// application, the caller's environment and folder. The command line is split by std.os.cmdline's rules into argv,
+// and handed to the program whole in OKAY_STANDIN_COMMAND_LINE; with STARTF_USESTDHANDLES the three handles become its
+// descriptors 0, 1 and 2. clone(2) with SIGCHLD and execve(2); an execve failure comes back through a pipe.
+export "C" i64 __okay_standin_CreateProcessW(ptr<u64> a) {
+    unsafe {
+        if (a[0] != 0 || a[6] != 0 || a[7] != 0) {
+            return Fail(87)
+        }
+        String line = String("")
+        ptr<u16> w = a[1] as ptr<u16>
+        line.AppendUtf16(w, WideLength(w))
+        List<String> args = cmdline.Split(line.AsStr())
+        String program = String("")
+        str first = args.Get(0).AsStr()
+        for (u64 i = 0; i < first.length; i++) {
+            if (first[i] == 92) {
+                program.PushByte(47)
+            } else {
+                program.PushByte(first[i])
+            }
+        }
+        String path = FindProgram(program.AsStr())
+        path.PushByte(0)
+        // argv and the environment as 0-ended arrays of 0-ended texts
+        List<String> texts = List<String>()
+        for (u64 i = 0; i < args.Length(); i++) {
+            String one = String(args.Get(i).AsStr())
+            one.PushByte(0)
+            texts.Push(one)
+        }
+        u64 argc = texts.Length()
+        List<String> env = Environment()
+        for (u64 i = 0; i < env.Length(); i++) {
+            if (!IsVar(env.Get(i).AsStr(), LineVar())) {
+                String one = String(env.Get(i).AsStr())
+                one.PushByte(0)
+                texts.Push(one)
+            }
+        }
+        String mine = String(LineVar())
+        mine.Append("=")
+        mine.Append(line.AsStr())
+        mine.PushByte(0)
+        texts.Push(mine)
+        u64 words = texts.Length() + 2
+        ptr<u64> block = Alloc(words * 8) as ptr<u64>
+        for (u64 i = 0; i < argc; i++) {
+            block[i] = texts.Get(i).AsStr().Data() as u64
+        }
+        block[argc] = 0
+        for (u64 i = argc; i < texts.Length(); i++) {
+            block[i + 1] = texts.Get(i).AsStr().Data() as u64
+        }
+        block[texts.Length() + 1] = 0
+        ptr<u8> si = a[8] as ptr<u8>
+        bool std = (((si + 60) as ptr<u32>)[0] & 256) != 0  // STARTF_USESTDHANDLES
+        i32[2] fail
+        i64 r = sys.Syscall2(sys.PIPE2, &fail[0] as i64, 524288)
+        if (r < 0) {
+            Free(block as ptr<u8>, words * 8)
+            return FailErrno(r)
+        }
+        i64 pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)
+        if (pid == 0) {
+            if (std) {
+                for (u64 k = 0; k < 3; k++) {
+                    i64 h = ((si + 80) as ptr<u64>)[k] as i64
+                    if (h != k as i64) {
+                        sys.Syscall3(sys.DUP3, h, k as i64, 0)
+                    }
+                }
+            }
+            i64 e = sys.Syscall3(sys.EXECVE, path.AsStr().Data() as i64, block as i64, (block as u64 + (argc + 1) * 8) as i64)
+            i64 why = -e
+            sys.Syscall3(sys.WRITE, fail[1] as i64, &why as i64, 8)
+            sys.Syscall1(sys.EXIT_GROUP, 127)
+        }
+        Free(block as ptr<u8>, words * 8)
+        sys.Syscall1(sys.CLOSE, fail[1] as i64)
+        if (pid < 0) {
+            sys.Syscall1(sys.CLOSE, fail[0] as i64)
+            return FailErrno(pid)
+        }
+        i64 why = 0
+        i64 got = linux.Read(fail[0] as i64, &why as ptr<u8>, 8)
+        sys.Syscall1(sys.CLOSE, fail[0] as i64)
+        if (got == 8) {
+            i32 st = 0
+            sys.Syscall4(sys.WAIT4, pid, &st as i64, 0, 0)
+            return FailErrno(-why)
+        }
+        ptr<u64> info = a[9] as ptr<u64>
+        info[0] = kProcess + pid as u64
+        info[1] = kThread + pid as u64
+        info[2] = (pid as u64) | ((pid as u64) << 32)  // dwProcessId, dwThreadId
+    }
+    return 1
+}
+
+// WaitForSingleObject(process, INFINITE): wait4(2), keeping the exit code for GetExitCodeProcess. WAIT_OBJECT_0 (0).
+export "C" i64 __okay_standin_WaitForSingleObject(ptr<u64> a) {
+    unsafe {
+        if (a[0] < kProcess || a[0] >= kThread || (a[1] & 4294967295) != 4294967295) {
+            lastError = 87
+            return 4294967295  // WAIT_FAILED
+        }
+        i64 pid = (a[0] - kProcess) as i64
+        for (u64 i = 0; i < waited; i++) {
+            if (waitedPid[i] == pid) {
+                return 0
+            }
+        }
+        i32 st = 0
+        while (sys.Syscall4(sys.WAIT4, pid, &st as i64, 0, 0) == -4) {
+        }
+        i64 status = st as i64
+        i64 code = (status >> 8) & 255
+        if ((status & 127) != 0) {
+            code = 128 + (status & 127)
+        }
+        if (waited < 64) {
+            waitedPid[waited] = pid
+            waitedCode[waited] = code
+            waited++
+        }
+    }
+    return 0
+}
+
+export "C" i64 __okay_standin_GetExitCodeProcess(ptr<u64> a) {
+    unsafe {
+        i64 pid = (a[0] - kProcess) as i64
+        ptr<u32> out = a[1] as ptr<u32>
+        out[0] = 259  // STILL_ACTIVE
+        for (u64 i = 0; i < waited; i++) {
+            if (waitedPid[i] == pid) {
+                out[0] = waitedCode[i] as u32
+            }
+        }
+    }
+    return 1
+}

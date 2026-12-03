@@ -1,0 +1,1 @@
+bad/func_value_not_zeroable.okay:7:11: error OS2054: S cannot start as zeros: a function value has no zero (it must name a function or be a lambda)

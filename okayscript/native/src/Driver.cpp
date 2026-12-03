@@ -19,6 +19,7 @@
 #include "Frontend.hpp"
 #include "Lower.hpp"
 #include "Lsp.hpp"
+#include "StdFiles.hpp"
 #include "Target.hpp"
 #include "WindowsOs.hpp"
 
@@ -32,6 +33,9 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -90,15 +94,10 @@ void Report(const std::string& path, const std::string& source, const CompileErr
     }
 }
 
-// Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
-int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
-            std::vector<std::string>& moduleNames, std::vector<MapEntry>& map) {
-    std::string source;
-    if (!ReadFileFromDisk(o.input, source)) {
-        std::cerr << "okayscript: can't read " << o.input << "\n";
-        return 66;
-    }
-    FrontendResult r = CheckSource(o.input, source, o.target, o.emitObj);
+// Read, parse and check one program through the one front end (Frontend.hpp): 0, or the exit code after reporting
+// the mistake. `r` keeps the sources the Program points into.
+int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r) {
+    r = CheckSource(input, source, target, objectMode);
     if (r.status == 70) {
         std::cerr << "okayscript: " << r.message << "\n";
         return 70;
@@ -108,10 +107,84 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         Report(sf.path, sf.source, CompileError(r.code, r.line, r.col, r.message));
         return 2;
     }
+    return 0;
+}
+
+// The kernel32.dll functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp),
+// then the program's `extern "C"` functions (std.os.layer's Windows file, design note 28), each once; with the argument
+// counts of those that take more than 6 (their adapters copy the rest from the stack).
+std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string, int>& args) {
+    std::vector<std::string> names = WindowsImports();
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.isExtern) continue;
+        bool have = false;
+        for (const std::string& n : names) have = have || n == fi.symbol;
+        if (!have) names.push_back(fi.symbol);
+        if (fi.decl->params.size() > 6) args[fi.symbol] = static_cast<int>(fi.decl->params.size());
+    }
+    return names;
+}
+
+// --windows-stand-ins for a program that imports more than the compiler's own layer does: the stand-ins of those
+// kernel32 functions are OkayScript (okayscript/native/src/kernel32_standins.okay, built into the compiler), compiled
+// here for linux-x64 as an object (its `export "C"` functions are `__okay_standin_<Name>`, which OkayCodegen's stand-in
+// ELF calls, windows_pe.hpp) and added to the module. Its other names get the prefix `__okay_si.`, so its own copy of
+// the standard library (with Linux system calls) does not meet the program's (with Windows calls). Test code only: the
+// real .exe never has it. 0, or the exit code after a mistake.
+int AddStandIns(okaycodegen::Module& m) {
+    FrontendResult r;
+    int rc = CheckOrReport("kernel32_standins.okay", StandInSource(), Target::LinuxX64, true, r);
+    if (rc != 0) return rc;
     std::unique_ptr<Program> p = std::move(r.program);
-    moduleName = p->files[0]->name;
+    std::vector<MapEntry> map;
+    LowerOptions lower;
+    lower.objectFile = true;
+    lower.target = Target::LinuxX64;
+    okaycodegen::Module s = LowerProgram(*p, map, lower);
+    okaycodegen::optimizeModule(s, 1);
+    std::set<std::string> own;
+    for (const okaycodegen::Function& f : s.funcs) own.insert(f.name);
+    for (const okaycodegen::Global& g : s.globals) own.insert(g.name);
+    auto rename = [&](std::string& name) {
+        if (own.count(name) && name.compare(0, std::strlen(okaycodegen::x64::kStandInPrefix),
+                                            okaycodegen::x64::kStandInPrefix) != 0)
+            name = "__okay_si." + name;
+    };
+    const int fileBase = static_cast<int>(m.files.size());
+    for (const std::string& f : s.files) m.files.push_back("standins/" + f);
+    for (okaycodegen::Function& f : s.funcs) {
+        rename(f.name);
+        for (okaycodegen::Block& b : f.blocks)
+            for (okaycodegen::Inst& in : b.code) {
+                if (!in.func.empty()) rename(in.func);
+                if (in.pos.file >= 0) in.pos.file += fileBase;
+            }
+        m.funcs.push_back(std::move(f));
+    }
+    for (okaycodegen::Global& g : s.globals) {
+        rename(g.name);
+        if (!g.reloc.empty()) rename(g.reloc);
+        for (auto& r : g.relocs) rename(r.second);
+        m.globals.push_back(std::move(g));
+    }
+    return 0;
+}
+
+// Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
+int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
+            std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32) {
+    std::string source;
+    if (!ReadFileFromDisk(o.input, source)) {
+        std::cerr << "okayscript: can't read " << o.input << "\n";
+        return 66;
+    }
+    FrontendResult r;
+    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r);
+    if (rc != 0) return rc;
+    std::unique_ptr<Program> p = std::move(r.program);
     moduleNames.clear();
     for (const auto& f : p->files) moduleNames.push_back(f->name);
+    moduleName = moduleNames[0];
     if (o.command == "check") return 0;
     LowerOptions lower;
     lower.overflowChecks = !o.release;
@@ -135,8 +208,13 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         // System V inside, kernel32 through adapters (windows_pe.hpp); an 8 MiB stack as Linux gives by default.
         okaycodegen::x64::PeOptions po;
         po.systemVInside = true;
-        po.imports = WindowsImports();
+        po.imports = Kernel32Imports(*p, po.importArgs);
         po.stackReserve = 8u << 20;
+        kernel32 = po.imports;
+        if (o.standIns && po.imports.size() > WindowsImports().size()) {
+            rc = AddStandIns(m);
+            if (rc != 0) return rc;
+        }
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
     } else {
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
@@ -297,7 +375,8 @@ int NativeMain(int argc, char** argv) {
     std::string moduleName;
     std::vector<std::string> moduleNames;
     std::vector<MapEntry> map;
-    int rc = Compile(o, exe, moduleName, moduleNames, map);
+    std::vector<std::string> kernel32;
+    int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32);
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
         if (o.output.empty()) o.output = DefaultOutput(o.input, o.target) + (o.emitObj ? ".o" : "");
@@ -312,7 +391,7 @@ int NativeMain(int argc, char** argv) {
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             if (!o.emitObj) mf << "start _start okaycodegen\n";
             if (o.target == Target::WindowsX64)
-                for (const std::string& n : WindowsImports()) mf << "import " << n << " kernel32.dll\n";
+                for (const std::string& n : kernel32) mf << "import " << n << " kernel32.dll\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

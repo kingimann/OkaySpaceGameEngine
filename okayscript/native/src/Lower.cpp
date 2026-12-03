@@ -10,6 +10,7 @@
 
 #include "x64/abi_sysv.hpp"
 #include "WindowsOs.hpp"
+#include "x64/windows_pe.hpp"
 
 #include "obj/image.hpp"
 
@@ -234,6 +235,19 @@ struct Owned {
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
+// The vtable of struct `sid` as interface `iid` (section 29): [cleanup, size, sid, methods in the interface's order].
+// `owned`: an interface value that owns its block (the cleanup frees it); else one that only looks (no cleanup).
+std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
+    return std::string(owned ? "vtable." : "vtable.lent.") + p.structs[static_cast<std::size_t>(sid)].module + "." +
+           p.structs[static_cast<std::size_t>(sid)].name + "." + p.ifaces[static_cast<std::size_t>(iid)].name;
+}
+// A function only checked, never compiled: a generic body checked against its constraints, with type parameters as
+// its type arguments (and what it uses with them).
+bool CheckOnly(const FuncInfo& f) {
+    for (const auto& b : f.tbind)
+        if (b.second->kind == Type::Kind::Param) return true;
+    return false;
+}
 
 class FnLower {
 public:
@@ -243,6 +257,8 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        if (F.closureOf >= 0) return ClosureCleanup();
+        if (F.boxDropOf >= 0) return BoxCleanup();
         bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
         std::vector<int> preg(F.params.size(), -1);
         const bool keepArgs = KeepsArgs();
@@ -260,6 +276,7 @@ public:
         // main of a program that asks for its arguments (ProcessArgs, design note 27): the start code passes argc and
         // argv as main's first two arguments; main keeps them in __okay_args at its entry.
         if (keepArgs && ints < 2) ints = 2;
+        if (F.isLambda) envReg = ints++;  // the closure's env comes after the other integer arguments
         f_.params = ints;
         next_ = ints;
         for (std::size_t i : inXmm) {
@@ -294,6 +311,13 @@ public:
                 varReg_[i] = r;
             }
         }
+        for (std::size_t k = 0; k < F.capVars.size(); ++k) {
+            // a captured name: its place in the env (an owning one) or the address the env holds (a borrowing one)
+            std::size_t v = static_cast<std::size_t>(F.capVars[k]);
+            if (F.envKind == 2) varReg_[v] = Bin(Op::Add, R(envReg), I(F.capOffsets[k]));
+            else varReg_[v] = Load(Plus(R(envReg), F.capOffsets[k]), 8, true);
+            varMem_[v] = 1;
+        }
         flagOf_.assign(F.vars.size(), -1);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             // an `own` parameter is the function's to clean up (unless it moves on)
@@ -311,6 +335,102 @@ public:
     }
 
 private:
+    int envReg = -1;  // a lambda: the vreg of its env
+    // ---- function values and closures (section 29)
+    // The cleanup of an owning closure's env (its one argument): the captures that need it, then the block itself.
+    Function ClosureCleanup() {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(F.closureOf)];
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        for (std::size_t k = 0; k < L.capVars.size(); ++k)
+            DropAt(Plus(R(0), L.capOffsets[k]), L.vars[static_cast<std::size_t>(L.capVars[k])].type);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        in.args.push_back(R(0));
+        in.args.push_back(I(L.envSize));
+        Emit(in);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // The cleanup of a struct's block owned by an interface value (its one argument): the struct's, then the block.
+    Function BoxCleanup() {
+        const Type* t = P.structs[static_cast<std::size_t>(F.boxDropOf)].type;
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl ? F.decl->line : 1, F.decl ? F.decl->col : 1};
+        DropAt(R(0), t);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        in.args.push_back(R(0));
+        in.args.push_back(I(t->size > 0 ? t->size : 1));
+        Emit(in);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // The address of an interface value: a place's, or the new value's (its temporary).
+    Operand BoxOf(const Expr& e) { return RefersToStorage(e) ? Address(e) : Value(e); }
+    // `x is S`: whether the vtable of the interface value at box is S's.
+    Operand HoldsStruct(Operand box, const Type* st) {
+        int vt = Load(Plus(box, 8), 8, true);
+        int id = Load(Plus(R(vt), 16), 8, true);
+        return R(Bin(Op::Ceq, R(id), I(st->structId), true));
+    }
+    // A struct value v of type st as an interface value: a block of its own that it moves into (owned), or its address
+    // (lent: the vtable has no cleanup).
+    Operand ToIface(const Expr& e, Operand v) {
+        const Type* st = e.ty;
+        int box = Local(16);
+        if (e.boxOwn) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            in.args.push_back(I(st->size > 0 ? st->size : 1));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            int p = Emit(in).dst;
+            Copy(R(p), v, st->size);
+            Store(R(box), R(p), 8);
+        } else {
+            Store(R(box), v, 8);
+        }
+        Store(Plus(R(box), 8), R(SymAddr(VtableSymbol(P, st->structId, e.boxTo->ifaceId, e.boxOwn))), 8);
+        return R(box);
+    }
+    // A lambda's value: {its code, its env}. A borrowing env (in this frame) holds the addresses of what it captures;
+    // an owning one (a block from std.mem) holds its cleanup function, then the values moved or copied in.
+    Operand LambdaValue(const Expr& e) {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(e.callee)];
+        int tmp = Local(16);
+        Store(R(tmp), R(SymAddr(L.symbol)), 8);
+        if (L.envKind == 0) {
+            Store(Plus(R(tmp), 8), I(0), 8);
+            return R(tmp);
+        }
+        int env = -1;
+        if (L.envKind == 1) {
+            env = Local(L.envSize);
+            Store(R(env), I(0), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k) Store(Plus(R(env), L.capOffsets[k]), Address(*e.kids[k]), 8);
+        } else {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            in.args.push_back(I(L.envSize));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            env = Emit(in).dst;
+            Store(R(env), R(SymAddr(P.funcs[static_cast<std::size_t>(L.dropFn)].symbol)), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k)
+                StoreValue(Plus(R(env), L.capOffsets[k]), Value(*e.kids[k]), e.kids[k]->ty);
+        }
+        Store(Plus(R(tmp), 8), R(env), 8);
+        return R(tmp);
+    }
     // ---- C interop (section 21)
     // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
@@ -391,6 +511,9 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
+        // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
+        if (g.isExtern && opt_.target == Target::WindowsX64) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         int result = -1;
         if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
         std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
@@ -857,6 +980,40 @@ private:
     // case it holds; an array: each element).
     void DropAt(Operand addr, const Type* t) {
         if (!TypeNeedsCleanup(P, t)) return;
+        if (t->kind == Type::Kind::Iface) {  // the vtable's cleanup (0 for one that only looks) with the data
+            int vt = Load(Plus(addr, 8), 8, true);
+            std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
+            Branch(R(vt), has, end);
+            StartBlock(has);
+            int drop = Load(R(vt), 8, true);
+            Branch(R(drop), call, end);
+            StartBlock(call);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(drop);
+            in.args.push_back(R(Load(addr, 8, true)));
+            Emit(in);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
+        if (t->kind == Type::Kind::Func) {  // a closure whose env has a cleanup function: call it with the env
+            int env = Load(Plus(addr, 8), 8, true);
+            std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
+            Branch(R(env), has, end);
+            StartBlock(has);
+            int drop = Load(R(env), 8, true);
+            Branch(R(drop), call, end);
+            StartBlock(call);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(drop);
+            in.args.push_back(R(env));
+            Emit(in);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         if (t->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             auto m = si.methods.find("Cleanup");
@@ -901,6 +1058,41 @@ private:
                 StartBlock(next);
             }
             Jump(end);
+            StartBlock(end);
+        }
+    }
+    // Set the field starting values of the zero-filled value of type t at addr (section 29): the struct's `$init`
+    // method, then the fields that hold such values themselves (an array: each element).
+    void InitDefaults(Operand addr, const Type* t) {
+        if (!TypeHasInits(P, t)) return;
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto m = si.methods.find("$init");
+            if (m != si.methods.end()) {
+                Inst in;
+                in.op = Op::Call;
+                in.func = P.funcs[static_cast<std::size_t>(m->second)].symbol;
+                in.args.push_back(addr);
+                Emit(in);
+            }
+            for (std::size_t k = 0; k < si.fields.size(); ++k)
+                if (!si.decl->fields[k].init) InitDefaults(Plus(addr, si.fields[k].offset), si.fields[k].type);
+        } else if (t->kind == Type::Kind::Array) {
+            int size = t->elem->size;
+            if (t->count <= 4) {
+                for (long long k = 0; k < t->count; ++k) InitDefaults(Plus(addr, static_cast<int>(k) * size), t->elem);
+                return;
+            }
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
+            Jump(cond);
+            StartBlock(cond);
+            Branch(R(Bin(Op::Clt, R(i), I(t->count), true)), body, end);
+            StartBlock(body);
+            InitDefaults(R(Bin(Op::Add, addr, Scaled(R(i), size))), t->elem);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cond);
             StartBlock(end);
         }
     }
@@ -955,7 +1147,10 @@ private:
                 } else {
                     varReg_[v] = Local(t->size);
                     if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t->size);
-                    else if (t->kind == Type::Kind::Array) ZeroFill(R(varReg_[v]), t->size);
+                    else if (t->kind == Type::Kind::Array) {
+                        ZeroFill(R(varReg_[v]), t->size);
+                        InitDefaults(R(varReg_[v]), t);
+                    }
                 }
             } else if (F.vars[v].addrTaken) {
                 varMem_[v] = 1;
@@ -1419,6 +1614,7 @@ private:
         if (e.moveFrom && flagOf_[static_cast<std::size_t>(e.var)] >= 0)
             Store(R(flagOf_[static_cast<std::size_t>(e.var)]), I(0), 8);  // the value moved out: its variable has none
         if (e.convTo && !e.isConst) v = FCvt(v, e.ty->size, e.convTo->size);  // f32 used as f64
+        if (e.boxTo) return ToIface(e, v);
         if (!e.toSlice) return v;
         int tmp = Local(16);
         Store(R(tmp), v, 8);
@@ -1437,7 +1633,22 @@ private:
             Store(Plus(R(tmp), 8), I(static_cast<std::int64_t>(e.text.size())), 8);
             return R(tmp);
         }
+        case ExprKind::Lambda: return LambdaValue(e);
+        case ExprKind::IsType: {
+            Operand box = BoxOf(*e.kids[0]);
+            if (e.var >= 0) {  // `if (x is S name)`: name is the struct inside (its address)
+                varReg_[static_cast<std::size_t>(e.var)] = Load(box, 8, true);
+                varMem_[static_cast<std::size_t>(e.var)] = 1;
+            }
+            return HoldsStruct(box, e.made);
+        }
         case ExprKind::Name: {
+            if (e.builtin == kFuncName) {  // a function as a value: its code, no env
+                int tmp = Local(16);
+                Store(R(tmp), R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol)), 8);
+                Store(Plus(R(tmp), 8), I(0), 8);
+                return R(tmp);
+            }
             if (e.global >= 0) return LoadOrAddress(Address(e), e.ty);
             std::size_t v = static_cast<std::size_t>(e.var);
             const Type* t = F.vars[v].type;
@@ -1479,6 +1690,22 @@ private:
             return R(tmp);
         }
         case ExprKind::Cast: {
+            if (e.kids[0]->ty->kind == Type::Kind::Iface) {  // `x as S`: an S? (Optional<S>)
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(e.ty->enumId)];
+                int tmp = Local(e.ty->size);
+                ZeroFill(R(tmp), e.ty->size);
+                Operand box = BoxOf(*e.kids[0]);
+                std::string yes = NewLabel(), no = NewLabel(), done = NewLabel();
+                Branch(HoldsStruct(box, e.made), yes, no);
+                for (const VariantInfo& vi : en.variants) {
+                    StartBlock(vi.fields.empty() ? no : yes);
+                    Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+                    if (!vi.fields.empty()) Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made->size);
+                    Jump(done);
+                }
+                StartBlock(done);
+                return R(tmp);
+            }
             Operand v = Value(*e.kids[0]);
             const Type* to = e.ty;
             const Type* from = e.kids[0]->ty;
@@ -1760,13 +1987,49 @@ private:
         if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
             made = Local(e.made->size);
             ZeroFill(R(made), e.made->size);
+            InitDefaults(R(made), e.made);
             if (e.callee < 0) return R(made);
+        }
+        if (e.builtin == kIfaceCall) {  // through the vtable: the method's code, with the struct's address as `this`
+            Operand box = BoxOf(*e.kids[0]->kids[0]);
+            Operand data = R(Load(box, 8, true));
+            int vt = Load(Plus(box, 8), 8, true);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(Load(Plus(R(vt), 24 + 8 * e.variant), 8, true));
+            const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
+            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
+        }
+        if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
+            Operand fv = Value(*e.kids[0]);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(Load(fv, 8, true));
+            Operand env = R(Load(Plus(fv, 8), 8, true));
+            const Type* ft = e.kids[0]->ty;
+            std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
+            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env);
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
         if (g.cAbi) return CallC(e, g);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr);
+    }
+    // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
+    // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
+    // last integer argument.
+    Operand CallWith(const Expr& e, Inst& in, const std::vector<const Type*>& params, const std::vector<ParamMode>& modes,
+                     const Type* res, bool refResult, int made, bool method, const Operand* env,
+                     const Operand* self = nullptr) {
+        struct Sig {
+            const std::vector<const Type*>& params;
+            const std::vector<ParamMode>& modes;
+            const Type* result;
+            bool refResult;
+            bool isMethod;
+        } g{params, modes, res, refResult, method};
         int result = -1;
         bool aggregate = g.result->IsAggregate() && !g.refResult;  // a `ref` result comes back as an address
         if (aggregate) {
@@ -1774,10 +2037,13 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
-        if (made >= 0) {
+        if (self) {  // `this` given (an interface method's: the struct inside the interface value)
+            in.args.push_back(*self);
+            first = 1;
+        } else if (made >= 0) {
             in.args.push_back(R(made));
             first = 1;
-        } else if (g.methodOf >= 0) {
+        } else if (g.isMethod) {
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
@@ -1811,6 +2077,7 @@ private:
                 in.args.push_back(v);
             }
         }
+        if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
         if (scalar && g.result->IsFloat() && !g.refResult) {
@@ -1837,6 +2104,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isGeneric) continue;  // a template: its instances are lowered
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
+        if (CheckOnly(fi)) continue;
         FnLower fl(p, fi, strs, sites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
@@ -1869,6 +2137,24 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
+    for (const auto& vt : p.vtables) {
+        const StructInfo& si = p.structs[static_cast<std::size_t>(vt.first)];
+        const IfaceInfo& ii = p.ifaces[static_cast<std::size_t>(vt.second)];
+        for (bool owned : {true, false}) {
+            Global g;
+            g.name = VtableSymbol(p, vt.first, vt.second, owned);
+            g.rodata = true;
+            g.localSym = true;
+            g.size = static_cast<int>(8 * (3 + ii.methods.size()));
+            g.bytes.assign(static_cast<std::size_t>(g.size), 0);
+            if (owned) g.relocs.push_back({0, p.funcs[static_cast<std::size_t>(si.boxDrop)].symbol});
+            PutWord(g.bytes, 8, static_cast<std::uint64_t>(si.type->size));
+            PutWord(g.bytes, 16, static_cast<std::uint64_t>(vt.first));
+            for (std::size_t k = 0; k < ii.methods.size(); ++k)
+                g.relocs.push_back({static_cast<int>(24 + 8 * k), p.funcs[static_cast<std::size_t>(si.methods.at(ii.methods[k].name))].symbol});
+            m.globals.push_back(std::move(g));
+        }
+    }
     for (const GlobalInfo& gi : p.globals) {
         Global g;
         g.name = gi.symbol;

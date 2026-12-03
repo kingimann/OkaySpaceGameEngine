@@ -13,5 +13,9 @@ struct StdFile {
 
 const std::vector<StdFile>& StdFiles();
 
+// okayscript/native/src/kernel32_standins.okay: the OkayScript stand-ins of the kernel32 functions std.os.layer's Windows
+// file imports, for `--windows-stand-ins` builds only (Driver.cpp, AddStandIns; design note 28).
+const char* StandInSource();
+
 }  // namespace native
 }  // namespace okayscript

@@ -1,0 +1,5 @@
+panic: index out of bounds (index 4, length 4)
+  at main.lambda (panic/sort_comparator_panic.okay:12:13)
+  at std.collections.List<i32>.SortRange (std/collections.okay:182:24)
+  at std.collections.List<i32>.SortBy (std/collections.okay:153:13)
+  at main (panic/sort_comparator_panic.okay:10:8)

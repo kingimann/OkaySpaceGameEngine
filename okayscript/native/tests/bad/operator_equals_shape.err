@@ -1,0 +1,1 @@
+bad/operator_equals_shape.okay:8:13: error OS2065: `P.Equals` cannot be the `==` operator: it must return bool

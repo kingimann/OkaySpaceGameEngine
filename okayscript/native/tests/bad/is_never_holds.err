@@ -1,0 +1,1 @@
+bad/is_never_holds.okay:15:13: error OS2062: Rock does not implement Shape: a Shape never holds one

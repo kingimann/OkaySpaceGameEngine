@@ -455,10 +455,10 @@ int main() {
             float x, y; sc.Project(q.pos, x, y);
             return (int)one[((std::size_t)y * sc.W + (std::size_t)x) * 4 + k];
         };
-        auto near = [](int a, int b, int tol) { return a - b <= tol && b - a <= tol; };
+        auto within = [](int a, int b, int tol) { return a - b <= tol && b - a <= tol; };
         // In front of the wall: the puff's core is the particle's colour. Behind it: the wall, untouched.
         const rhi::ParticleInstance& red = sc.puffs[1]; const rhi::ParticleInstance& blue = sc.puffs[2];
-        for (int k = 0; k < 3; ++k) CHECK(near(px(red, k), red.color[k], 1));
+        for (int k = 0; k < 3; ++k) CHECK(within(px(red, k), red.color[k], 1));
         for (int k = 0; k < 3; ++k) CHECK(px(blue, k) == sc.wall[k]);
         // Sorted back to front: the green one (far) first, the yellow one (near, given first) over it.
         const rhi::ParticleInstance& yel = sc.puffs[0]; const rhi::ParticleInstance& grn = sc.puffs[3];
@@ -468,16 +468,16 @@ int main() {
             const float right = yel.color[k] * ay + g1 * (1 - ay);
             const float y1 = yel.color[k] * ay + sc.bg[k] * (1 - ay);
             const float wrong = grn.color[k] * ag + y1 * (1 - ag);
-            CHECK(near(px(yel, k), (int)std::lround(right), 2));
-            if (std::fabs(right - wrong) > 6) CHECK(!near(px(yel, k), (int)std::lround(wrong), 2));
+            CHECK(within(px(yel, k), (int)std::lround(right), 2));
+            if (std::fabs(right - wrong) > 6) CHECK(!within(px(yel, k), (int)std::lround(wrong), 2));
         }
         // Additive: both glows added onto what is behind them, the wall (clamped).
         const rhi::ParticleInstance& gl0 = sc.glow[0];
         for (int k = 0; k < 3; ++k) {
             const float add = gl0.color[k] * (gl0.color[3] / 255.0f);
             const int want = (int)std::min(255L, std::lround(sc.wall[k] + add + add));
-            if (!near(px(gl0, k), want, 3)) std::printf("  additive channel %d: %d, expected %d\n", k, px(gl0, k), want);
-            CHECK(near(px(gl0, k), want, 3));
+            if (!within(px(gl0, k), want, 3)) std::printf("  additive channel %d: %d, expected %d\n", k, px(gl0, k), want);
+            CHECK(within(px(gl0, k), want, 3));
         }
         CHECK(dev->LiveResources() == 0);
 

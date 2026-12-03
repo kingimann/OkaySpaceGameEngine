@@ -2132,6 +2132,10 @@ are unchanged and get the new passes.
 | `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |
 | `opt/licm.cpp` | loop-invariant code motion of pure operations to a preheader (natural loops from back edges) | Aho, Lam, Sethi, Ullman |
 
+Later passes (section 32): `opt/promote.cpp` (stack slots in registers), `opt/cse.cpp` (redundancy elimination and
+store-to-load forwarding), loop rotation, copy coalescing, loads out of loops and live-range splitting at loops, and
+larger inlining limits for leaves in loops and callees given a caller's slot.
+
 **Levels in `okayscript build`.** A normal build uses level 1 (no inlining, no loop-invariant code motion), so a
 panic's stack trace still lists every frame; with level 2 two panic tests lost the frame of the small function they
 panic in (`panic/in_a_called_function`, `panic/char_invalid_value`). `--release` uses level 2: faster, and an inlined
@@ -2287,7 +2291,9 @@ programs built for those targets print the same output as on linux-x64.
 
 Not done: the AArch64 integer selection and compare-branch fusion of 26.1 step 2 (AArch64 got the float homes only);
 a float constant pool; argument-register hints for homes; common subexpression elimination; bounds-check and
-overflow-check removal; inlining at the default level; struct results in registers (native compiler).
+overflow-check removal; inlining at the default level; struct results in registers (native compiler). Since done
+(section 32): common subexpression elimination, removal of a bounds check a loop test decides, register hints for
+copies and dying operands; the benchmark ratios of section 32.2 replace this section's Noise table as the measure.
 
 ### 26.5 Written from, and IP
 
@@ -2888,6 +2894,164 @@ RFC 3986 (percent-encoding), Microsoft's documented `CommandLineToArgvW` rules. 
 LSP client, extension or packaging tool. Possible conflicts: none found. "VS Code" and "Visual Studio Code" are
 Microsoft's trademarks, used only to say what the extension is for; the extension's name and display name are
 "okayscript" / "OkayScript".
+
+## 32. Performance (2026-12-03): compiled OkayScript within 2x of g++ -O2
+
+**Why.** Owner, 2026-12-03: "can we also focus on performance of the language make sure its fast", then "i want speed
+to be up to par before we move on" (CLAUDE.md rule 2b). Target: `okayscript build --release` against `g++ -std=c++17
+-O2` on the benchmark set (`okayscript/native/tests/compare/`, each `NAME.okay` with a C++ twin that prints the same
+checksums): every benchmark within 2x, the geometric mean within 1.3x, the output the same byte for byte. **Met.**
+Almost all of the work is in OkayCodegen (`tools/okaycodegen/`), so okay-cc gets it too; the native compiler's only
+change is one line in `Lower.cpp` (`Function::plainLoads`, below).
+
+### 32.1 What changed, in the order the time was found
+
+Each step is one commit; the tests of 32.4 passed at each.
+
+1. **Stack slots in registers** (`opt/promote.cpp`, new; scalar replacement of aggregates): a local whose address is
+   used only to load and store fields at fixed offsets gets one register per field. The native compiler marks its
+   locals `noEscape` (calls may read and write them but do not keep the address), so a struct handed to a method by
+   `this` still qualifies; around such a call the fields are stored and read back. **Calls that never return**
+   (`Inst::noReturn`, the panic of a failed bounds or overflow check) are not counted against inlining, and their
+   blocks are moved after the hot code (`placeColdBlocks`). **Inlining of callees with locals** (the slot becomes
+   the caller's), and of callees given a caller's slot up to 120 instructions, so the slot can then be promoted.
+2. **Demanded bytes** (Hacker's Delight 2-1): a narrowing move whose result is read only in its low bytes is a copy;
+   float copies are propagated like integer ones.
+3. **Loop rotation** (`opt/cfg.cpp` `rotateLoops`): a back edge to a loop test of at most four pure instructions and
+   a branch gets a copy of the test, so each turn runs one conditional branch instead of a jump and a branch.
+4. **Spill weights** (`ir/ir.cpp`): uses weigh 8^loop depth; when the linear scan must spill, the range with the
+   least weight per instruction it covers goes to memory (Poletto and Sarkar 1999, with spill weights).
+5. **Redundancy elimination** (`opt/cse.cpp`, new; Muchnick 13.1, scoped value numbering over the dominator tree):
+   repeated computations and loads are merged; a branch on a compare decides the same, swapped or opposite compare
+   below it, so a bounds check right after a loop test of the same index is gone. Loads count only with
+   **`Function::plainLoads`**, the front end's promise that memory is plain (OkayScript has no `volatile`; another
+   thread's writes are seen only through std.sync's calls, and atomics are calls, which end every memory fact).
+   okay-cc does not set it, so C loads are never merged or moved. **Loads out of loops** (`opt/licm.cpp`): a loop
+   that writes no memory has its invariant loads moved to the preheader, when the load runs on every turn.
+6. **Copy coalescing on the IR** (`opt/scalar.cpp` `coalesceCopies`): "t = E; x = t" is "x = E" when t has no
+   other use, so a loop counter is one register.
+7. **Division by a constant** (x86-64, `x64/select.cpp`; Granlund and Montgomery 1994, Hacker's Delight 10-8 and
+   10-9): unsigned `n / d` and `n % d` become a multiply by a "magic" number and a shift, with the 65-bit form when
+   no 64-bit one is exact. `AppendU64`'s `x / 10` no longer runs a 64-bit `div`.
+8. **Inlining of leaves called in loops** up to 80 instructions (`kInlineLoopLeaf`): `Particle.Step` in
+   particles_bench, whose loads and stores then meet the loop's in step 5.
+9. **Store-to-load forwarding** (`opt/cse.cpp`): a load after a store to the same address reads the stored value
+   (an integer load as a narrowing move, so width and sign extension stay exact); a store forgets only the loads it
+   may overlap (base register set once plus a constant offset; two ranges of one base that do not overlap are apart).
+10. **Live-range splitting at innermost loops** (`opt/licm.cpp` `copyInvariantsIntoLoops`; Cooper and Simpson 1998):
+    an innermost loop with no calls reads copies, made in its preheader, of up to 8 registers it only reads, so the
+    allocator can keep the loop's short range in a register while the long one sits on the stack.
+11. **Addressing modes** (x86-64): selection works on its own copy of each function and folds an add of a constant
+    or of a register shifted by 0 to 3 into the load or store that uses it (`[base + index * scale + disp]`, the
+    SIB byte and REX.X; Intel SDM vol. 2, 2.1.3 and 2.1.5), over runs of blocks with one predecessor.
+12. **Register hints** (`ir/ir.cpp`): a value made by a copy or an integer operation (a float add, sub, mul, div or
+    copy: operand a only, so two NaNs still give the first one's payload) whose operand dies there takes that
+    operand's register; x86-64 swaps a commutative operation's operands when the result shares b's register.
+    Executed x86-64 instructions (callgrind): vec3 -19%, particles -15%, matmul -6%, string -5%.
+
+### 32.2 Results (linux-x64, CPU seconds, best of 11; a shared 4-core machine, other builds running)
+
+| Benchmark | before | after (3 runs) |
+|---|---|---|
+| crc | 1.21 | 0.98, 1.04, 0.98 |
+| dispatch | 1.71 | 1.26, 1.15, 0.99 |
+| lexer | 2.79 | 1.26, 1.57, 1.37 |
+| list | 1.90 | 1.26, 1.32, 1.32 |
+| map | 0.55 | 0.42, 0.38, 0.38 |
+| matmul | 17.85 | 1.53, 1.38, 1.19 |
+| noise | 1.75 | 1.09, 1.15, 1.10 |
+| particles | 2.73 | 1.32, 1.25, 1.48 |
+| string | 2.48 | 0.73, 0.86, 1.12 |
+| thread_sum | (not in the set yet) | 1.14, 1.17, 1.24 |
+| vec3 | 8.27 | 0.99, 1.03, 1.30 |
+| **geometric mean** | **2.52** | **1.04, 1.06, 1.08** |
+
+Ratio = OkayScript `--release` / g++ -O2. "Before" is the compiler and standard library at the benchmark set's commit
+(bf398f64c), built and run on the same machine minutes before the third "after" run (its script then timed the wall
+clock). Single runs move by up to 20 % on this machine, so the counts below are the steadier measure. All 11 outputs
+are the same bytes as C++'s. The standard library also got faster in the same days (section 34), so "after" includes
+that; the executed-instruction counts below separate them only roughly.
+
+Executed instructions at the benchmark check's sizes (32.5), before and after:
+
+| Benchmark | x86-64 before | x86-64 after | AArch64 before | AArch64 after |
+|---|---|---|---|---|
+| crc | 164.7 M | 53.1 M | 332.0 M | 188.4 M |
+| dispatch | 98.5 M | 63.8 M | 167.3 M | 127.2 M |
+| lexer | 89.0 M | 28.4 M | 170.2 M | 77.5 M |
+| list | 114.3 M | 25.4 M | 201.4 M | 64.9 M |
+| map | 110.9 M | 51.9 M | 238.4 M | 162.6 M |
+| matmul | 1,241.7 M | 144.7 M | 1,997.2 M | 497.5 M |
+| noise | 164.3 M | 97.7 M | 257.3 M | 190.9 M |
+| particles | 288.5 M | 106.2 M | 429.4 M | 218.4 M |
+| string | 87.1 M | 32.8 M | 170.0 M | 92.1 M |
+| vec3 | 211.3 M | 29.0 M | 318.1 M | 27.7 M |
+
+AArch64 gains less: steps 7 and 11 are x86-64 selection only, and its integer selection still goes through scratch
+registers (26.4).
+
+**std.math against glibc** (`tests/math/run_math.sh --bench`, linux-x64, `--release`): wall clock, geometric mean over
+the 56 functions, 3.6 times `<cmath>` (6.0 in section 34.2). Executed instructions per call (callgrind, the difference
+of 30 and 10 passes over 4,096 inputs, the call through `fns.Run` and `math_ref`'s switch included on both sides):
+geometric mean over the 56 functions 2.7 times `<cmath>` (6.0 in 34.2); over the 28 transcendental ones 3.5 times
+(6.6). Examples: Sin 252 against 119, Atan 359 against 95, Log 265 against 81, Exp 182 against 92, Sqrt 36 against
+33. Still outside the 2x target; what is left is mostly 34.4's items 2 (struct results through memory), 5 (no float
+constant pool) and 6 (`f64 as i64` checks).
+
+### 32.3 Where the remaining time is
+
+- matmul (1.2 to 1.5): the inner loop keeps two bounds checks (`c[i*n+j]`, `b[k*n+j]`): the loop test is on `j`, the
+  checks are on `i*n+j`, which no fact decides. Loop versioning (one check of the whole range before the loop) would
+  remove them.
+- list and dispatch (about 1.3): `SortBy` and `Fold` call a function value per element; specializing a generic
+  function for a known function value would inline it.
+- lexer (1.3 to 1.6): byte classification goes through `String.At` with its bounds check, and `bool` results of
+  inlined compares are still materialised (34.4 item 4).
+
+### 32.4 Tests
+
+- `tools/okaycodegen/build.sh --test`: 16 suites pass. `test_opt` (98): directed tests for each pass, and random
+  programs (1,200 per level) run before and after optimization at levels 1 and 2, which now repeat computations,
+  re-test decided compares, and load and store a slot that stays in memory at 4 and 8 bytes. Broken on purpose,
+  each turned them red: a wrong branch fact, a store that does not clear the table, "two addresses are always apart",
+  a wrong extension in forwarding. `test_encode`: 7 hand-derived SIB encodings.
+- `okayscript/native/build.sh --test`: linux-x64, linux-arm64 and windows-x64 each 148 programs, 37 panic and 209 bad
+  programs pass; interop 5 + 5, selfhost, thread stress, fs compare, lsp, std.math on all three; the benchmark check.
+  `tests/run/div_by_constant` checks 14 divisors (both magic forms) on 40,006 values against a divisor the compiler
+  cannot see (a magic shift off by one fails it).
+- okay-cc (`tools/okaycc/build.sh`): see the report of this change for the counts; `test_ir`'s `fact` expectation now
+  shows the rotated loop and the coalesced copy, and `test_codegen`'s "hot loop stack" scan starts at the loop body
+  (rotation removed the separate test block). Both are the correct optimized output.
+
+### 32.5 The benchmark check (CLAUDE.md rule 2b: the speed is kept)
+
+`okayscript/native/tests/bench/bench_check.py` builds every benchmark at a smaller size (a table of loop bounds in
+the script; a benchmark without an entry fails) and counts executed instructions, which do not depend on the
+machine's load: AArch64 in OkayCodegen's simulator (`arm64_run`, `OKAY_ARM64_STEPS=1`; exact everywhere) and x86-64
+under callgrind when valgrind is installed. A count more than 2 % above `tests/bench/baseline.txt` fails, and every
+change is printed. `--update-baseline` rewrites the file and is used only in a change that says why (as with
+dup_lint's baseline). It takes about 35 seconds and runs from `okayscript/native/build.sh --test` and from
+`scripts/precheck.sh` (step 4c) when a change touches `okayscript/native/`, `okayscript/std/` or
+`tools/okaycodegen/`. Checked by turning the register hint (32.1 step 12) off: vec3 +23.7 % and particles +17.0 %
+x86-64 instructions, both reported. The AArch64 count barely moved for that change (a copy costs little there), which
+is why both counts are kept.
+
+### 32.6 Unverified and not done
+
+Unverified: the AArch64 and Windows x64 code was run only in our simulator and with the kernel32 stand-ins, not on a
+real ARM64 machine or Windows PC; the benchmark timings are from one shared Linux machine. Not done: loop versioning
+for bounds checks, specialization for function values, AArch64 division by a constant and addressing modes, a float
+constant pool, struct results in registers, and a timed run of the check's sizes on GitHub's runners.
+
+### 32.7 Written from, and IP
+
+Muchnick, "Advanced Compiler Design and Implementation" (13.1 value numbering, 14 loop optimizations); Aho, Lam, Sethi
+and Ullman (dominators, natural loops, code motion); Briggs, Cooper and Simpson, "Value Numbering" (1997, the scoped
+table idea); Cooper and Simpson, "Live Range Splitting in a Graph Coloring Register Allocator" (1998); Poletto and
+Sarkar, "Linear Scan Register Allocation" (1999); Granlund and Montgomery, "Division by Invariant Integers using
+Multiplication" (PLDI 1994); Warren, "Hacker's Delight" (2-1, 10-8, 10-9); Intel SDM vol. 2 (ModRM, SIB, REX). The
+magic numbers are worked out by long division in our code and checked by tests. Nothing copied from GCC, LLVM,
+Cranelift or any other compiler. Possible IP conflicts: none found.
 
 ## 33. Windows objects (2026-12-03): `okayscript build --target windows-x64 --emit obj`
 

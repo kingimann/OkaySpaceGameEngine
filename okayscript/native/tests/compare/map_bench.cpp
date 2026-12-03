@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <unordered_map>
 
-static std::uint64_t Step(std::uint64_t x) { return x * 6364136223846793005ULL + 1442695040888963407ULL; }
+// The same sequence as the .okay side, which cannot call okay::Random.
+static std::uint64_t Step(std::uint64_t x) {
+    return x * 6364136223846793005ULL + 1442695040888963407ULL;  // dup-allow: must match the .okay side
+}
 
 int main() {
     const std::uint64_t n = 1000000;

@@ -224,6 +224,8 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+// The checked place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
+bool BehindRawPointer(const Expr& e);
 
 }  // namespace native
 }  // namespace okayscript

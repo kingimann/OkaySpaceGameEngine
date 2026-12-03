@@ -888,16 +888,9 @@ private:
             StartBlock(end);
         }
     }
-    // The address of the place an assignment changes is behind a raw pointer (unsafe code writes there without
-    // cleaning up what was there: it may be memory that holds nothing yet).
-    static bool RawPlace(const Expr& e) {
-        const Expr* r = &e;
-        while (r->kind == ExprKind::Field ||
-               (r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Array))
-            r = r->kids[0].get();
-        if (r->kind == ExprKind::Unary && r->op == "*") return true;
-        return r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Ptr;
-    }
+    // The place an assignment changes is behind a raw pointer: unsafe code writes there without cleaning up what was
+    // there (it may be memory that holds nothing yet).
+    static bool RawPlace(const Expr& e) { return BehindRawPointer(e); }
 
     // Where a variable lives: a register, or stack memory for aggregates and variables whose address is taken.
     void AllocVar(std::size_t v) {

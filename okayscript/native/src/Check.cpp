@@ -15,6 +15,17 @@
 
 namespace okayscript {
 namespace native {
+// The checked place `e` is behind a raw pointer: `*p`, `p[i]`, or a field or array element of one (unsafe code; the
+// checker does not track moves there and the lowering does not clean up what an assignment overwrites there).
+bool BehindRawPointer(const Expr& e) {
+    const Expr* r = &e;
+    while (r->kind == ExprKind::Field ||
+           (r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Array))
+        r = r->kids[0].get();
+    if (r->kind == ExprKind::Unary && r->op == "*") return true;
+    return r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Ptr;
+}
+
 // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
@@ -2932,15 +2943,7 @@ private:
         FailAt("OS2058", e, "a " + t->name + " cannot move out of a field, an element or a place a call lends: it stays "
                             "with its owner (put another value in its place, or call a method that takes it out)");
     }
-    // The place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
-    static bool RawRoot(const Expr& e) {
-        const Expr* r = &e;
-        while (r->kind == ExprKind::Field ||
-               (r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Array))
-            r = r->kids[0].get();
-        if (r->kind == ExprKind::Unary && r->op == "*") return true;
-        return r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Ptr;
-    }
+    static bool RawRoot(const Expr& e) { return BehindRawPointer(e); }
     // `return e` in a function with a `ref` result: e must be a place inside a parameter that the caller lent (a
     // `ref` one when the result may be changed through; a read one is enough otherwise, for an aggregate, which is
     // passed by its address), or behind a pointer in `unsafe` code, or such a place lent by another call of this kind

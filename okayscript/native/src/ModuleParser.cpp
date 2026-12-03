@@ -494,6 +494,25 @@ private:
         m.funcs.push_back(std::move(f));
     }
 
+    // `[ref] R Name(params) { body }` inside a struct, or without the body inside an interface.
+    FuncDecl Method(bool isPublic, bool isUnsafe, bool bodyless) {
+        FuncDecl f;
+        f.isMethod = true;
+        f.isPublic = isPublic;
+        f.isUnsafe = isUnsafe;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+            Next();
+            f.refResult = true;
+        }
+        if (IsWord("void") && !f.refResult) Next();
+        else f.result = Type();
+        f.line = Peek().line;
+        f.col = Peek().column;
+        f.name = ExpectPlainIdent("a method name");
+        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
+        FuncRest(f, bodyless);
+        return f;
+    }
     // interface Name { R Method(this, T a) ... } (section 29): method declarations without bodies.
     void Interface(ModuleFile& m, bool isPublic) {
         Next();  // interface
@@ -507,18 +526,8 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
-            FuncDecl f;
-            f.isMethod = true;
-            f.isPublic = true;
-            if (IsWord("ref") && Peek(1).type == Tok::Ident)
-                Fail("OS2063", Peek().line, Peek().column, "an interface method cannot return a `ref` place");
-            if (IsWord("void")) Next();
-            else f.result = Type();
-            f.line = Peek().line;
-            f.col = Peek().column;
-            f.name = ExpectPlainIdent("a method name");
-            if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
-            FuncRest(f, true);
+            FuncDecl f = Method(true, false, true);
+            if (f.refResult) Fail("OS2063", f.line, f.col, "an interface method cannot return a `ref` place");
             d.methods.push_back(std::move(f));
         }
         Next();
@@ -555,24 +564,7 @@ private:
                 memberUnsafe = true;
             }
             if (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident)) {
-                // a method
-                FuncDecl f;
-                f.isMethod = true;
-                f.isPublic = memberPublic;
-                f.isUnsafe = memberUnsafe;
-                if (IsWord("ref") && Peek(1).type == Tok::Ident) {
-                    Next();
-                    f.refResult = true;
-                }
-                if (IsWord("void") && !f.refResult) Next();
-                else f.result = Type();
-                f.line = Peek().line;
-                f.col = Peek().column;
-                f.name = ExpectPlainIdent("a method name");
-                if (Is(Tok::Lt))
-                    Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
-                FuncRest(f);
-                s.methods.push_back(std::move(f));
+                s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
                 continue;
             }
             FieldDecl fd;

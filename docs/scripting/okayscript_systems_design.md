@@ -434,6 +434,9 @@ i32 main() {
 - **Static dispatch:** a generic parameter with an interface constraint. Calls are direct.
 - **Dynamic dispatch:** the interface's name used as a type, behind `ref`, `Box<>` or a class. The value is then a
   data pointer plus a vtable pointer (a table of function addresses per type and interface).
+- As built in compiled OkayScript (section 29): the interface's name is a type of its own (no `Box<>` needed); its
+  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies and
+  `extend` are not built yet.
 - Built-in capability interfaces, worked out by the compiler from the fields: `Copyable`, `Transferable` (may move to
   another thread), `Shareable` (may be read from several threads). See section 5.
 
@@ -1896,21 +1899,21 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
-| 5 | Methods on structs, and field starting values | 4 | all | methods done (section 22); field starting values next |
+| 5 | Methods on structs, and field starting values | 4 | all | done (sections 22 and 29) |
 | 6 | Enums, enums with data, `match` with coverage check | 4 | all | done (section 22) |
-| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done without constraints (section 22; constraints need row 10) |
+| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done (section 22); constraints `T: I` done (section 29) |
 | 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
 | 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 not correctly rounded for every input |
-| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
-| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend` and generic structs that implement an interface not yet |
+| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | after 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
-| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | after 7 |
-| 19 | Default argument values | new (23.4) | most engine APIs | with 5 |
+| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
+| 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
@@ -1945,7 +1948,10 @@ Features no stage had planned. Picked by rule 1 (safe default, said, carried on)
   yes**, which covers most of today's overloads.
 - **Compile-time choices: `when` blocks on build constants** (`when os == windows { ... }`), checked and evaluated by
   the compiler; no text preprocessor.
-- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values.
+- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values. Built (section 29), plus `if (x is T name)`;
+  `as` only for structs without cleanup (a copy of one with cleanup would own what the interface value owns).
+- **Operator method names (section 29):** `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`
+  (`==`, `!=`), `Compare` (one method for `<`, `<=`, `>`, `>=`), `Get` and `At` (`x[i]`, to read and to change).
 - **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
 - **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
   threads. No copies of C intrinsic names.
@@ -2134,3 +2140,68 @@ this optimizer cannot remove without range analysis.
 elimination, moving panic blocks out of the hot path (needs a hook in `x64/select` that omits the jump to the next block),
 signed divide by 2^k, the 10-benchmark set against g++ `-O2`, the Windows and ARM64 targets run with the optimizer on
 real machines (their program tests pass here).
+
+## 29. Stage 4 completion: interfaces, closures, operators (2026-12-03)
+
+Rows 5, 10, 11, 18 and 19 of 23.2, with the decisions of 23.4. Every part has run, panic and bad tests, run on
+linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins and the PE structure check). Our own code, written from
+this design note; no other compiler's or language's code or names were used.
+
+### 29.1 What works
+
+- **Field starting values** (`i32 hp = 100` in a struct). The checker gives the struct a hidden `$init` method that
+  sets them; `T()`, `T(args)` (before Init), arrays without a value and struct literals that leave a field out use
+  them. The value is worked out in the struct's module. A panic in one is reported in `S.$init`.
+- **Default argument values** (`void Hit(i32 n = 1, str why = "")`). Only the last parameters; never on `ref`
+  (OS2066). Each value is checked where it is written and again at each call that leaves it out, in the module of
+  the function (so a constant there is that module's). No function overloading (23.4).
+- **Operators on value structs** as methods with fixed names (23.4): `Plus`, `Minus`, `Times`, `Divide`,
+  `Remainder`, `Negate`, `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=` all from one method that returns a
+  signed number), and `Get`/`At` for `x[i]` (At where the place is changed; `List` and `Map` have them, so
+  `list[i] = v` works). `a += b` is `a = a + b`. Arithmetic and comparison are refused on a struct that needs cleanup
+  (OS2065): they would copy it. Indexing is allowed on any struct, as it lends a place and copies nothing.
+- **Function values and lambdas.** `(i32, i32) => bool` is a type. A function named on its own is a value (not a
+  generic, unsafe, C-convention or `ref`-parameter one). `(i32 a) => a + 1`, `(a, b) => a < b` (types from the function
+  type it goes to), `() => { ... }`. A lambda borrows the names it uses and can change them; it can only be passed to a
+  parameter or kept in a local variable (OS2064 otherwise), and a name a kept lambda borrows cannot move out while the
+  lambda lives. `own (..) => ..` (or `own` before a lambda argument) keeps copies, moving in the ones that need
+  cleanup; it can be returned, stored in a field and given away. A value is 16 bytes {code, env}: env is 0, the
+  addresses of what it borrows (in the frame), or a block from `std.mem` that starts with its cleanup function. A call
+  through a value passes env as the last integer argument (a plain function ignores it). `export "C"` refuses
+  function values (OS2041): C cannot call a closure.
+- **`List.SortBy(before)`**: `Sort()` is now `SortBy((a, b) => a < b)`, one sort (introsort, as before). The sort now
+  only swaps items, so a list of `String`s can be sorted too.
+- **Interfaces** (2.3). `interface Shape { f64 Area(this) void Grow(ref this, f64 by) }`; `struct Circle : Shape,
+  Named` must have each method with the same `this`, parameters and result (OS2063). A value of type `Shape` owns its
+  struct in a block of its own (like `Box`, so the struct's Cleanup runs) and calls through a vtable [cleanup, size,
+  struct, methods in the interface's order]. Given to a read parameter, a struct is only looked at (a vtable without
+  cleanup, no block). Constraints: `f64 AreaOf<T: Shape>(T s)`, `T: Shape + Named`, also on generic structs; a generic
+  function with constraints is checked once with `T` having only the interfaces' methods, then each instance is
+  compiled with direct calls; a type argument must implement them (OS2062). `x is Circle`, `if (x is Circle c)` (c
+  reads the struct inside) and `x as Circle`, which gives `Circle?`: `T?` is std.core's new `Optional<T>`
+  (`None`, `Has(T value)`).
+
+### 29.2 The Vec3 port and comparison
+
+`okayscript/engine/math/vec3.okay` ports `okay::Vec3` with the operators and a default argument (`SmoothDamp`'s
+`maxSpeed`). `tests/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
+inputs each (zero vectors, values near `Mathf::Epsilon`, large values, negative zero): **0 differ** on every
+function, bit for bit. Not ported: Angle, SignedAngle and Slerp (they use the C library's acos, sin and cos, which
+std.math does not match bit for bit).
+
+Timings (this machine, best of 5; `OKAY_INTEROP_TIMING=1`): a 1,000,000-step loop of SmoothDamp, Cross, Normalized,
+Dot, Reflect and Distance: **C++ -O2 0.014 s, OkayScript 0.32 s (about 22 times slower)**, the same with
+`--release`. Every Vec3 is passed and returned through memory and every method is a call; row 25 (floats in
+registers, inlining) is what closes this. `List.Sort` through a comparator: `tests/compare/list_bench` went from
+0.138 s to 0.207 s (C++ 0.065 to 0.081 s on the same runs), because each comparison is now a call through a function
+value; inlining a lambda that captures nothing (row 25) would win it back.
+
+### 29.3 Not done, and limits
+
+- Interface default bodies, `extend`, generic interfaces, an interface that extends another, a generic struct that
+  implements an interface (OS2011 for each).
+- `as` only for structs without cleanup; use `if (x is T name)`.
+- Lambda parameters are read only; a function value cannot be compared or printed.
+- A panic inside a default argument taken from another module shows the caller's file with the callee's line.
+- A lambda that borrows a name and is passed in the same call that moves that name is not caught.
+- The constraint error (OS2062) points at the constraint, with "used at" the call.

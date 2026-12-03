@@ -5,6 +5,8 @@
 // on both sides (to standard error, so the expected output stays fixed). Our own code.
 #include "okay/Math/Vec3.hpp"
 
+#include "compare_util.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -67,11 +69,6 @@ Vec3 V() {
     if (r % 32 == 0) return Vec3{};  // the zero vector
     return Vec3{Num(), Num(), Num()};
 }
-uint32_t Bits(float f) {
-    uint32_t b;
-    std::memcpy(&b, &f, 4);
-    return b;
-}
 
 constexpr int kCount = 100000;
 int differ = 0;
@@ -80,12 +77,7 @@ void Report(const char* name, int bad) {
     std::printf("%s: %d compared, %d differ\n", name, kCount, bad);
     differ += bad;
 }
-bool SameF(float a, float b, const char* name, int i) {
-    if (Bits(a) == Bits(b)) return true;
-    static int shown = 0;
-    if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
-    return false;
-}
+bool SameF(float a, float b, const char* name, int i) { return SameBits(a, b, name, i); }
 bool SameV(const Vec3& a, const Vec3& b, const char* name, int i) {
     bool ok = SameF(a.x, b.x, name, i);
     ok = SameF(a.y, b.y, name, i) && ok;

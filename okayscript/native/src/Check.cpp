@@ -347,6 +347,7 @@ public:
             mods.push_back(ms);
         }
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
@@ -791,10 +792,32 @@ private:
     // ---- interfaces (design note 2.3, section 29)
     // The methods an interface lists: each one's parameters and result, as a FuncInfo that calls are checked against.
     void IfaceMethods(IfaceInfo& ii) {
+        if (ii.state == 2) return;
         const ModScope& ms = ScopeOf(ii.module);
+        if (ii.state == 1) Fail("OS2004", ii.decl->line, ii.decl->col, ii.name + " extends itself (through the interfaces it extends)");
+        ii.state = 1;
         std::set<std::string> names;
+        if (ii.decl->base) {  // `interface Solid : Shape`: Shape's methods first, so a Solid vtable starts as a Shape one
+            const TypeRef& br = *ii.decl->base;
+            const Type* bt = Resolve(br, ms);
+            if (bt->kind != Type::Kind::Iface) Fail("OS2062", br.line, br.col, "`" + bt->name + "` is not an interface");
+            IfaceInfo& bi = P.ifaces[static_cast<std::size_t>(bt->ifaceId)];
+            InFile(ScopeOf(bi.module).file, [&] { IfaceMethods(bi); });
+            ii.base = bt->ifaceId;
+            for (std::size_t k = 0; k < bi.methods.size(); ++k) {
+                FuncInfo g = bi.methods[k];
+                g.params[0] = ii.type;
+                names.insert(g.name);
+                ii.methods.push_back(std::move(g));
+                ii.owner.push_back(bi.owner[k]);
+            }
+        }
+        const int self = ii.type->ifaceId;
         for (const FuncDecl& md : ii.decl->methods) {
-            if (!names.insert(md.name).second) Fail("OS2004", md.line, md.col, "method `" + md.name + "` is already in " + ii.name);
+            if (!names.insert(md.name).second)
+                Fail("OS2004", md.line, md.col,
+                     "method `" + md.name + "` is already in " + ii.name +
+                         (ii.base >= 0 ? " (from " + P.ifaces[static_cast<std::size_t>(ii.base)].name + ")" : std::string()));
             if (md.thisMode == ParamMode::Own)
                 Fail("OS2063", md.line, md.col, "an interface method takes `this` or `ref this` (the interface value keeps its struct)");
             FuncInfo g;
@@ -811,23 +834,79 @@ private:
                 g.modes.push_back(p.mode);
             }
             ii.methods.push_back(std::move(g));
+            ii.owner.push_back(self);
         }
+        ii.state = 2;
+    }
+    // Whether interface a is b or extends it (directly or through others).
+    bool IfaceIs(int a, int b) const {
+        for (int i = a; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
+            if (i == b) return true;
+        return false;
     }
     // `struct S : I, J`: S has each method of I and J, with the same `this`, parameters and result.
+    // `extend S : I { methods }` (design note 2.3): S gets the methods (checked in this module) and, in Implements,
+    // the interfaces.
+    void DeclareExtends(const ModScope& ms, const ModuleFile& file) {
+        for (const ExtendDecl& ed : file.extends) {
+            if (!ed.target->args.empty() || ed.target->kind != TypeRef::Kind::Named)
+                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+            const Type* t = Resolve(*ed.target, ms);
+            if (t->kind != Type::Kind::Struct)
+                Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended, not `" + t->name + "`");
+            StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (si.isGeneric || si.templ >= 0)
+                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+            const int sid = t->structId;
+            for (const FuncDecl& md : ed.methods) {
+                if (md.name == "Init" || md.name == "Cleanup")
+                    Fail("OS2046", md.line, md.col, "`" + md.name + "` belongs in the declaration of " + si.name + ", not in `extend`");
+                DeclareMethod(sid, md, ms);
+            }
+            for (const auto& r : ed.implements) P.structs[static_cast<std::size_t>(sid)].extendImplements.push_back({r, ms.name});
+        }
+    }
+    // A generic struct's instances each implement the interfaces (the template itself is never laid out); the
+    // interface names are read with the instance's type arguments.
     void Implements(int sid) {
         StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
-        if (si.decl->implements.empty() || si.templ >= 0) return;
-        if (si.isGeneric)
-            Fail("OS2011", si.decl->line, si.decl->col, "a generic struct that implements an interface is not in the language yet");
-        const ModScope& ms = ScopeOf(si.module);
-        for (const auto& r : si.decl->implements) {
+        if ((si.decl->implements.empty() && si.extendImplements.empty()) || si.isGeneric || si.implementsDone) return;
+        si.implementsDone = true;
+        const auto* savedBind = bind;
+        bind = si.tbind.empty() ? nullptr : &si.tbind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
+        std::vector<std::pair<std::shared_ptr<TypeRef>, std::string>> all;
+        for (const auto& r : si.decl->implements) all.push_back({r, si.module});
+        for (const auto& e : si.extendImplements) all.push_back(e);
+        for (const auto& [r, inModule] : all) InFile(ScopeOf(inModule).file, [&, r = r, inModule = inModule] {
+            const ModScope& ms = ScopeOf(inModule);
             const Type* it = Resolve(*r, ms);
             if (it->kind != Type::Kind::Iface) Fail("OS2062", r->line, r->col, "`" + it->name + "` is not an interface");
             const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(it->ifaceId)];
-            for (const FuncInfo& want : ii.methods) {
+            for (std::size_t k = 0; k < ii.methods.size(); ++k) {
+                const FuncInfo& want = ii.methods[k];
                 auto m = si.methods.find(want.name);
-                if (m == si.methods.end())
-                    Fail("OS2063", r->line, r->col, si.name + " does not have `" + want.name + "`, which " + ii.name + " needs");
+                if (m == si.methods.end()) {
+                    const FuncDecl& dd = *want.decl;
+                    const IfaceInfo& oi = P.ifaces[static_cast<std::size_t>(ii.owner[k])];
+                    if (!dd.body)
+                        Fail("OS2063", r->line, r->col, si.name + " does not have `" + want.name + "`, which " + ii.name + " needs");
+                    // The interface's default body (design note 2.3): S gets its own copy, checked and compiled as a
+                    // method of S that sees only the interface's methods, so it means the same for every struct.
+                    for (const FieldDecl& fd : si.decl->fields)
+                        if (fd.name == want.name)
+                            Fail("OS2063", r->line, r->col, si.name + " has a field `" + want.name + "`, so it cannot take " +
+                                                                ii.name + "'s default `" + want.name + "`");
+                    si.defaultDecls.push_back(std::make_shared<FuncDecl>(CloneFunc(dd)));
+                    int idx = -1;
+                    InFile(ScopeOf(oi.module).file, [&] { idx = DeclareMethod(sid, *si.defaultDecls.back(), ScopeOf(oi.module)); });
+                    P.funcs[static_cast<std::size_t>(idx)].defaultOf = ii.owner[k];
+                    m = si.methods.find(want.name);
+                }
                 const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
                 if (have.error)
                     Fail("OS2095", have.decl->line, have.decl->col,
@@ -845,7 +924,11 @@ private:
             for (int done : si.implements)
                 if (done == it->ifaceId) Fail("OS2004", r->line, r->col, si.name + " already implements " + ii.name);
             si.implements.push_back(it->ifaceId);
-        }
+        });
+        // implementing Solid (which extends Shape) is implementing Shape too: Shape's methods are among Solid's
+        for (std::size_t i = 0, n = si.implements.size(); i < n; ++i)
+            for (int b = P.ifaces[static_cast<std::size_t>(si.implements[i])].base; b >= 0; b = P.ifaces[static_cast<std::size_t>(b)].base)
+                if (std::find(si.implements.begin(), si.implements.end(), b) == si.implements.end()) si.implements.push_back(b);
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
     static std::string Shape(const FuncInfo& want, const std::string&) {
@@ -862,7 +945,7 @@ private:
         }
         if (t->kind == Type::Kind::Param)
             for (int i : t->bounds)
-                if (i == iface) return true;
+                if (IfaceIs(i, iface)) return true;
         return false;
     }
     // A type parameter as a generic body is checked against its constraints.
@@ -943,6 +1026,7 @@ private:
         decl->isShareable = tp.decl->isShareable;
         decl->fields = CloneFields(tp.decl->fields);
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
+        decl->implements = tp.decl->implements;  // read with the instance's type arguments (Implements)
         StructInfo si;
         si.name = tp.name + "<" + ArgNames(args) + ">";
         si.module = tp.module;
@@ -971,6 +1055,8 @@ private:
         const ModScope& ms = ScopeOf(P.structs[static_cast<std::size_t>(id)].module);
         Layout(id);
         for (const FuncDecl& md : P.structs[static_cast<std::size_t>(id)].ownDecl->methods) DeclareMethod(id, md, ms);
+        // an instance made once signatures are known checks its interfaces now; earlier ones wait for Run's pass
+        if (signaturesDone) InFile(ms.file, [&] { Implements(id); });
         return P.structs[static_cast<std::size_t>(id)].type;
     }
 
@@ -2397,10 +2483,42 @@ private:
     // Inside a method, the field `name` of the struct it belongs to, or null.
     const FieldDecl* ThisField(const std::string& name) const {
         const FuncInfo* o = Outermost();
-        if (!o || o->methodOf < 0) return nullptr;
+        if (!o || o->methodOf < 0 || o->defaultOf >= 0) return nullptr;  // a default body sees no fields
         for (const FieldDecl& fd : P.structs[static_cast<std::size_t>(o->methodOf)].decl->fields)
             if (fd.name == name) return &fd;
         return nullptr;
+    }
+    // Inside a method made from an interface's default body: whether it may use the method `name` of `this` (only the
+    // interface's own methods; everything else of the struct is out of its sight).
+    bool DefaultSees(const std::string& name) const {
+        const FuncInfo* o = Outermost();
+        if (!o || o->defaultOf < 0) return true;
+        for (const FuncInfo& m : P.ifaces[static_cast<std::size_t>(o->defaultOf)].methods)
+            if (m.name == name) return true;
+        return false;
+    }
+    // A name that is a field or method of the struct, used on its own inside a default body: say why it is not seen.
+    void DefaultUnseenField(const std::string& name, int line, int col) {
+        const FuncInfo* o = Outermost();
+        if (!o || o->defaultOf < 0) return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(o->methodOf)];
+        bool isField = false;
+        for (const FieldDecl& fd : si.decl->fields) isField = isField || fd.name == name;
+        if (!isField && !si.methods.count(name)) return;
+        Expr self;
+        self.kind = ExprKind::Name;
+        self.text = "this";
+        DefaultMember(self, name, line, col);
+    }
+    // `this.member` inside a default body: refused unless member is one of the interface's methods.
+    void DefaultMember(const Expr& base, const std::string& member, int line, int col) {
+        const FuncInfo* o = Outermost();
+        if (!o || o->defaultOf < 0 || base.kind != ExprKind::Name || base.text != "this" || !base.qual.empty() ||
+            DefaultSees(member))
+            return;
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(o->defaultOf)];
+        Fail("OS2063", line, col,
+             "a default body of " + ii.name + " sees only " + ii.name + "'s methods, not `" + member + "` of the struct");
     }
     // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
     bool ToThisField(Expr& e) {
@@ -2619,6 +2737,21 @@ private:
             LoopMoves(before, flow, outer);
             flow = before;
             // `while (true)` is only left by `break` or `return`.
+            if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
+            for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
+            return;
+        }
+        case StmtKind::DoWhile: {
+            // The body runs at least once, so what it sets is set after the loop; `continue` goes to the condition.
+            Flow before = flow;
+            std::size_t outer = fn->vars.size();
+            loops.emplace_back();
+            Scoped(*s.loop);
+            LoopCtx ctx = std::move(loops.back());
+            loops.pop_back();
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            Condition(*s.expr);
+            LoopMoves(before, flow, outer);
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
@@ -3165,6 +3298,8 @@ private:
             e.toSlice = true;
             return;
         }
+        if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
+            return;  // a Solid value is a Shape value as it is: its vtable starts with Shape's methods, in Shape's order
         if (to->kind == Type::Kind::Iface && HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
             e.boxTo = to;
             UseVtable(from, to);
@@ -3669,6 +3804,7 @@ private:
                 if (fi >= 0) return FuncName(e, fi);
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
+                DefaultUnseenField(e.text, e.line, e.col);
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
@@ -3708,6 +3844,7 @@ private:
                 return u64;
             }
             if (bt->kind == Type::Kind::Struct) {
+                DefaultMember(base, e.text, e.line, e.col);
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
                 for (const FieldInfo& f : si.fields) {
                     if (f.name == e.text) {
@@ -4055,7 +4192,8 @@ private:
         }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
             !(fn && fn->isLambda && Capture(callee.text) >= 0) &&
-            P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text)) {
+            P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text) &&
+            DefaultSees(callee.text)) {
             // inside a method, another method of the same struct is called on its own: `Other()` is `this.Other()`
             auto self = std::make_unique<Expr>();
             self->kind = ExprKind::Name;
@@ -4095,6 +4233,7 @@ private:
             }
             if (const Type* t = Intrinsic(e, callee)) return t;
             if (const Type* t = TypeCallee(e, callee)) return t;
+            DefaultUnseenField(name, callee.line, callee.col);
             Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
@@ -4185,6 +4324,7 @@ private:
         }
         if (bt->kind == Type::Kind::Iface || bt->kind == Type::Kind::Param) return IfaceCall(e, bt);
         if (bt->kind == Type::Kind::Struct) {
+            DefaultMember(base, member, callee.line, callee.col);
             const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
             auto m = si.methods.find(member);
             if (m == si.methods.end()) {

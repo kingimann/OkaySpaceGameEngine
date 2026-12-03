@@ -1,0 +1,1 @@
+bad/interface_default_field.okay:5:21: error OS2063: a default body of Named sees only Named's methods, not `label` of the struct

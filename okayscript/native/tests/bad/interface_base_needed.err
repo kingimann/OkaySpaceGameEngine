@@ -1,0 +1,1 @@
+bad/interface_base_needed.okay:9:14: error OS2063: Box does not have `Area`, which Solid needs

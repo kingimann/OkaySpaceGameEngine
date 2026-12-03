@@ -435,8 +435,8 @@ i32 main() {
 - **Dynamic dispatch:** the interface's name used as a type, behind `ref`, `Box<>` or a class. The value is then a
   data pointer plus a vtable pointer (a table of function addresses per type and interface).
 - As built in compiled OkayScript (section 29): the interface's name is a type of its own (no `Box<>` needed); its
-  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies and
-  `extend` are not built yet.
+  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies,
+  `extend` and interfaces that extend another: built in section 47.
 - Built-in capability interfaces, worked out by the compiler from the fields: `Copyable`, `Transferable` (may move to
   another thread), `Shareable` (may be read from several threads). See section 5.
 
@@ -2611,8 +2611,8 @@ value; inlining a lambda that captures nothing (row 25) would win it back.
 
 ### 29.3 Not done, and limits
 
-- Interface default bodies, `extend`, generic interfaces, an interface that extends another, a generic struct that
-  implements an interface (OS2011 for each).
+- Generic interfaces (OS2011). Default bodies, `extend`, an interface that extends another and a generic struct that
+  implements an interface: built in section 47.
 - `as` only for structs without cleanup; use `if (x is T name)`.
 - Lambda parameters are read only; a function value cannot be compared or printed.
 - A panic inside a default argument taken from another module shows the caller's file with the callee's line.
@@ -4174,3 +4174,50 @@ division that picks c remain.
 **Written from**, and IP: the identity atan u - atan c = atan((u - c) / (1 + u c)); Veltkamp's splitting and Dekker's
 exact sums and products (T. J. Dekker, "A floating-point technique for extending the available precision", 1971);
 Sterbenz's lemma. Our own code. Possible IP conflicts: none found.
+
+## 47. `do` loops, interface default bodies, `extend`, interfaces that extend another, generic implementers (2026-12-03)
+
+The language parts that 2.3 and 29.3 listed as not built, except generic interfaces (still OS2011).
+
+- **`do <body> while (condition)`.** The body runs once, then the condition decides whether it runs again; `continue`
+  goes to the condition, `break` leaves. A body without braces ends at `while` (`do m += 7 while (m < 20)`). What the
+  body sets is set after the loop (it always ran once); a value moved in the body and not set again is refused (OS2059)
+  as in the other loops. `do` without `while` after its body is OS1002. `do` is no longer reserved as "stage 3".
+- **Default bodies.** An interface method may have a body: a struct or class that implements the interface and does not
+  write that method gets the default. The default is copied into each struct that takes it and compiled as a method of
+  that struct (so its calls are direct and it fills the struct's vtable slot), but it sees only the interface's own
+  methods: a field of the struct, or a method that only the struct has, named on its own or after `this.`, is refused
+  (OS2063, "a default body of I sees only I's methods"). So a default means the same for every struct, which is what
+  checking it once at the interface would give. Names inside it resolve in the module of the interface that declares
+  it. A struct with a field of the method's name cannot take the default (OS2063).
+- **`extend S : I, J { methods }`.** Methods and interfaces added to a struct or class declared elsewhere, maybe in
+  another module, so a library type can get the program's interface. The methods are checked in the module that writes
+  the `extend` and are methods of S everywhere (`public` as usual for use from other modules); no fields. An `extend`
+  without `: I` only adds methods; several may extend the same struct. Refused: a type that is not a struct or class
+  (OS2062), a generic type (OS2011), a method S already has (OS2004), `Init` or `Cleanup` (OS2046: they belong to S's own
+  declaration), an interface whose methods S still lacks (OS2063, unless it has a default).
+- **`interface Solid : Shape`.** Solid has Shape's methods, then its own. Its vtable is [cleanup, size, struct id, Shape's
+  methods in Shape's order, Solid's own], so a Solid value is a Shape value as it is: `Shape s = solid` copies the two
+  words, and `is`/`as` still work (they read the struct id). A struct that implements Solid implements Shape too, and a
+  type parameter `T: Solid` has Shape's methods. One base per interface (more than one: OS2011, since the second base's
+  methods would not start the vtable); a chain is fine (`Labeled : Solid : Shape`). Refused: a cycle (OS2004), a method
+  of the base listed again (OS2004), a Shape value where a Solid is wanted (OS2002). A default body of Shape taken
+  through Solid still sees only Shape's methods.
+- **A generic struct that implements an interface** (`struct Stack<T> : Sized`). Each instance implements it: the
+  interface names are read with the instance's type arguments, its methods (made only when used) are marked used when a
+  vtable needs them, and a default body is copied into the instance like any method. An instance without a method
+  the interface needs is refused when it is first used (OS2063, naming `Box<i32>`). `extend` of a generic type is still
+  OS2011.
+
+**Tests.** `run/do_while.okay` (false at the start, counting, `continue` and `break`, the condition called once per
+round, a body without braces, a variable first set in the body, nested loops), `run/interface_default.okay` (defaults
+calling other interface methods, a struct that overrides some, a class, dynamic and static dispatch, a list of
+interface values), `run/extend_local.okay` and `run/extend_modules/` (a library's struct and class given the
+program's interface and new methods), `run/interface_extends.okay` (a three-level chain, Solid to Shape, `is` through
+the base, a constraint by Solid), `run/generic_implements.okay` (two generic structs, several instances in one list of
+interface values, a default through an instance, `is Stack<str>`); 14 bad programs, one per refusal above. The old `bad/interface_method_body` (a body
+was refused) is gone: a body is now a default.
+
+**Written from**, and IP: design note 2.3 and the general ideas of interfaces with default methods and of vtables whose
+prefix serves a base interface (single inheritance laid out as a prefix is textbook, e.g. Appel, "Modern Compiler
+Implementation", 14.2). Names and rules are our own. Possible IP conflicts: none found.

@@ -89,6 +89,10 @@ struct StructInfo {
     std::map<std::string, const Type*> tbind;  // an instance: type parameter name -> type argument
     std::shared_ptr<StructDecl> ownDecl;
     std::vector<int> implements;  // the interfaces it implements (index into Program::ifaces)
+    std::vector<std::shared_ptr<FuncDecl>> defaultDecls;
+    bool implementsDone = false;  // Implements has run (an instance may be made before or after the pass)
+    // interfaces added by `extend S : I` (design note 2.3), each with the module that wrote it (names resolve there)
+    std::vector<std::pair<std::shared_ptr<TypeRef>, std::string>> extendImplements;  // its copies of interface default bodies it did not write
     int boxDrop = -1;             // the cleanup function of a block that an interface value owns (see Type::Iface)
     // A `class` (design note 38): fields sit after the 16-byte object header (their offsets count it); objSize is the
     // whole object's size. weakUsed: some `weak` field refers to this class, so the object's memory waits for its weak
@@ -155,6 +159,7 @@ struct FuncInfo {
     bool isUnsafe = false;
     std::vector<ParamMode> modes;  // per parameter
     int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
+    int defaultOf = -1;            // a method made from an interface's default body: the interface (sees only its methods)
     std::string display;           // as messages print it: f, Vec2.Length, Max<i32>
     // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type
     // arguments makes one instance with its own copy of the declaration, checked and lowered like any function.
@@ -202,7 +207,10 @@ struct IfaceInfo {
     std::string module;
     const InterfaceDecl* decl = nullptr;
     Type* type = nullptr;
-    std::vector<FuncInfo> methods;
+    std::vector<FuncInfo> methods;  // the base interface's first, then its own: the vtable order
+    std::vector<int> owner;         // per method: the interface that declares it (whose default body it is)
+    int base = -1;                  // `interface Solid : Shape`: Shape
+    int state = 0;                  // 0 methods not worked out, 1 in progress, 2 done
 };
 
 // A module-level `const` (its value is known while compiling) or variable.

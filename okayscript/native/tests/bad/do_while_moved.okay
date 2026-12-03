@@ -1,0 +1,13 @@
+module dowhilemoved
+
+void Keep(own String s) {
+}
+
+void main() {
+    String s = String("x")
+    i32 i = 0
+    do {
+        Keep(s)
+        i++
+    } while (i < 3)
+}

@@ -2668,6 +2668,22 @@ private:
             StartBlock(end);
             return;
         }
+        case StmtKind::DoWhile: {
+            std::string body = NewLabel(), cond = NewLabel(), end = NewLabel();
+            Jump(body);
+            StartBlock(body);
+            PushLoop(end, cond);
+            Statement(*s.loop);
+            loops_.pop_back();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            Operand c = Value(*s.expr);
+            CleanTo(mark, true);
+            Branch(c, body, end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::For: {
             if (s.init) Statement(*s.init);
             std::size_t inner = owned_.size();

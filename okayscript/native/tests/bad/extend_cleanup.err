@@ -1,0 +1,1 @@
+bad/extend_cleanup.okay:7:10: error OS2046: `Cleanup` belongs in the declaration of P, not in `extend`

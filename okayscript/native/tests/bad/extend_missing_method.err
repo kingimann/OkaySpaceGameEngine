@@ -1,0 +1,1 @@
+bad/extend_missing_method.okay:9:12: error OS2063: S does not have `Area`, which Shape needs

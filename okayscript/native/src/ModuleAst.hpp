@@ -109,6 +109,7 @@ struct Expr {
 
 enum class StmtKind {
     Block, Unsafe, VarDecl, Assign, IncDec, ExprStmt, If, While, Return,
+    DoWhile,   // do loop while (expr): the body runs once before the condition is first tested
     For,       // init (may be null), expr = the condition (may be null), step (may be null), loop = the body
     ForEach,   // name (the item) [and idxName, the index], expr = the array or slice, loop = the body
     Break, Continue,
@@ -150,7 +151,7 @@ struct Stmt {
     std::string op;                // Assign: "=", "+=", ...; IncDec: "++" or "--"
     std::unique_ptr<Stmt> thenS;   // If
     std::unique_ptr<Stmt> elseS;   // If (may be null)
-    std::unique_ptr<Stmt> loop;    // While, For, ForEach body
+    std::unique_ptr<Stmt> loop;    // While, DoWhile, For, ForEach body
     std::unique_ptr<Stmt> init;    // For
     std::unique_ptr<Stmt> step;    // For
     int opLine = 0, opCol = 0;     // Assign, IncDec: where the operator is (panic messages point there)
@@ -258,7 +259,19 @@ struct InterfaceDecl {
     int line = 0;
     int col = 0;
     bool isPublic = false;
-    std::vector<FuncDecl> methods;  // no bodies
+    std::shared_ptr<TypeRef> base;  // `interface Solid : Shape`: the interface it extends (its methods come first)
+    std::vector<FuncDecl> methods;  // a body is the method's default (design note 2.3)
+};
+
+// `extend Circle : Shape { methods }` (design note 2.3): methods and interfaces added to a struct or class declared
+// elsewhere, maybe in another module (so a library type can get our interface). The methods are checked in the module
+// that writes the `extend`; no fields can be added.
+struct ExtendDecl {
+    std::unique_ptr<TypeRef> target;
+    int line = 0;
+    int col = 0;
+    std::vector<std::shared_ptr<TypeRef>> implements;
+    std::vector<FuncDecl> methods;
 };
 
 // One case of an enum: `Name`, `Name(T a, U b)` (a case with data), or `Name = 5` (a plain enum's number).
@@ -308,6 +321,7 @@ struct ModuleFile {
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
     std::vector<InterfaceDecl> interfaces;
+    std::vector<ExtendDecl> extends;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
 };

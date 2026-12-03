@@ -1,0 +1,1 @@
+bad/interface_extends_cycle.okay:3:11: error OS2004: A extends itself (through the interfaces it extends)

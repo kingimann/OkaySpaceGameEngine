@@ -26,8 +26,6 @@ using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
 const char* LaterStage(const std::string& word) {
-    if (word == "do") return "stage 3";
-    if (word == "extend") return "stage 4, its interface part";
     if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
@@ -107,6 +105,7 @@ private:
     std::set<std::string> structs_;
     std::set<std::string> types_;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
+    bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
 
     const Token& Peek(int o = 0) const {
@@ -155,6 +154,7 @@ private:
         }
         if (Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Else) || AtLineStart()) return;  // `if (c) a() else b()`
         if (inArm_ && Is(Tok::Comma)) return;
+        if (doBody_ && Is(Tok::While)) return;  // `do x++ while (c)`
         Expected("the end of the statement");
     }
     void CheckLaterStage(const Token& tk) {
@@ -359,8 +359,11 @@ private:
             if (!Is(Tok::Ident)) Expected("the error type after `throws` (an enum: `throws IoError`)");
             f.errorType = Type(false);
         }
-        if (bodyless) {  // an interface method: what implements it has the body
-            if (Is(Tok::LBrace)) Fail("OS2063", Peek().line, Peek().column, "an interface method has no body: the structs that implement it have one");
+        if (bodyless) {  // an interface method: what implements it has the body, or this one is its default (design note 2.3)
+            if (Is(Tok::LBrace)) {
+                f.body = Block();
+                return;
+            }
             EndOfStatement();
             return;
         }
@@ -483,6 +486,11 @@ private:
             Interface(m, isPublic);
             return;
         }
+        if (IsWord("extend") && Peek(1).type == Tok::Ident) {
+            if (isPublic) Fail("OS1002", Peek().line, Peek().column, "`public` goes with the methods inside `extend`, not with `extend`");
+            Extend(m);
+            return;
+        }
         if (IsWord("unsafe")) {
             Next();
             isUnsafe = true;
@@ -599,7 +607,12 @@ private:
         d.col = Peek().column;
         d.name = ExpectPlainIdent("an interface name");
         if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a generic interface is not in the language yet");
-        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "an interface that extends another is not in the language yet");
+        if (Is(Tok::Colon)) {  // the interface it extends
+            Next();
+            d.base = std::shared_ptr<TypeRef>(Type(false).release());
+            if (Is(Tok::Comma))
+                Fail("OS2011", Peek().line, Peek().column, "an interface that extends more than one other is not in the language yet");
+        }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
@@ -609,6 +622,39 @@ private:
         }
         Next();
         m.interfaces.push_back(std::move(d));
+    }
+
+    // extend Name [: I, J] { methods }
+    void Extend(ModuleFile& m) {
+        Next();  // extend
+        ExtendDecl d;
+        d.line = Peek().line;
+        d.col = Peek().column;
+        d.target = Type(false);
+        if (Is(Tok::Colon)) {
+            Next();
+            for (;;) {
+                d.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+        }
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            bool memberPublic = false, memberUnsafe = false;
+            if (IsWord("public")) {
+                Next();
+                memberPublic = true;
+            }
+            if (IsWord("unsafe")) {
+                Next();
+                memberUnsafe = true;
+            }
+            d.methods.push_back(Method(memberPublic, memberUnsafe, false));
+        }
+        Next();
+        m.extends.push_back(std::move(d));
     }
 
     void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
@@ -861,6 +907,24 @@ private:
             --depth_;
             Expect(Tok::RParen);
             s->loop = Statement();
+            return s;
+        }
+        if (IsWord("do") && (Peek(1).type == Tok::LBrace || Peek(1).type == Tok::Ident)) {
+            // do <statement> while (condition): the body runs first, then the condition decides whether it runs again.
+            StmtP s = NewStmt(StmtKind::DoWhile, at);
+            Next();
+            bool outerDo = doBody_;
+            doBody_ = !Is(Tok::LBrace);
+            s->loop = Statement();
+            doBody_ = outerDo;
+            if (!Is(Tok::While)) Expected("`while (condition)` after the body of `do`");
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            s->expr = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            EndOfStatement();
             return s;
         }
         if (Is(Tok::For)) return ForStatement(at);

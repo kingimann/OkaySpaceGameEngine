@@ -1,0 +1,9 @@
+module dowithoutwhile
+
+void main() {
+    i32 a = 0
+    do {
+        a++
+    }
+    print(a)
+}

@@ -1402,7 +1402,7 @@ private:
         static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
-                                            "try", "catch", "throw", "throws",
+                                            "try", "catch", "throw", "throws", "do", "interface", "extend",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});
         static const char* const types[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",

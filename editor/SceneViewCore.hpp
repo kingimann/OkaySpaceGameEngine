@@ -54,6 +54,9 @@ struct ViewQuality {
     float movingScale = 0.0f;     ///< pixels per point while moving; 0 = automatic: as many as fit `budgetMs`
     float settleSeconds = 0.15f;  ///< how long the camera must be still before the sharp picture is drawn
     float budgetMs = 20.0f;       ///< automatic: what a moving frame may cost (about 50 pictures a second)
+    /// automatic, while the game plays: what the picture may cost. Smaller than budgetMs because a game frame also paints and
+    /// shows the whole screen (about 12 ms at iPhone size with the software painter), and 60 frames a second leave 16.7 ms.
+    float playBudgetMs = 8.0f;
 };
 
 /// The pixels per point to draw at. `full` is the screen's scale; `moving` is true while the camera moves (or the game
@@ -76,6 +79,12 @@ inline float PickRenderScale(const ViewQuality& q, float full, bool moving, floa
     s = s < lo ? lo : (s > full ? full : s);
     if (prev >= lo && prev < s && s - prev <= 0.25f + 1e-4f) s = prev;
     return s;
+}
+
+/// The quality a frame is drawn with: while the game plays the budget is at most `playBudgetMs`, so the rest of the frame fits.
+inline ViewQuality FrameQuality(ViewQuality q, bool playing) {
+    if (playing && q.playBudgetMs < q.budgetMs) q.budgetMs = q.playBudgetMs;
+    return q;
 }
 
 /// What a picture costs, from the last few pictures (`mpx[i]` million pixels took `ms[i]`): a straight line, ms = fixedMs +

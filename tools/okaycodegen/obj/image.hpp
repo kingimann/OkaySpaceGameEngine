@@ -112,6 +112,10 @@ struct Image {
         int frameReg = -1;
         std::size_t frameRegAt = 0;
         std::size_t epilog = 0;
+        // The program's start code, which no one called: its return address is undefined (DW_CFA_undefined), so an
+        // unwinder stops there instead of guessing a caller. Only the ELF executable writers add one (x64 and arm64
+        // linux_elf.cpp).
+        bool outermost = false;
     };
     std::vector<Frame> frames;
     // writeElfObject adds .eh_frame (a CIE and one FDE per entry of `frames`, obj/eh_frame.hpp) and its relocations:

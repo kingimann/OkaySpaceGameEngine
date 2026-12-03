@@ -10,6 +10,7 @@
 
 #include "obj/eh_frame.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -40,14 +41,15 @@ void au64(std::vector<unsigned char>& o, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) o.push_back(static_cast<unsigned char>((v >> (8 * i)) & 0xffu));
 }
 void ai64(std::vector<unsigned char>& o, std::int64_t v) { au64(o, static_cast<std::uint64_t>(v)); }
+void ai32(std::vector<unsigned char>& o, std::int64_t v) { au32(o, static_cast<std::uint32_t>(v)); }
 
 void shdr(std::vector<unsigned char>& o, std::uint32_t name, std::uint32_t type, std::uint64_t flags,
           std::uint64_t off, std::uint64_t size, std::uint32_t link, std::uint32_t info, std::uint64_t align,
-          std::uint64_t entsize) {
+          std::uint64_t entsize, std::uint64_t addr = 0) {
     au32(o, name);
     au32(o, type);
     au64(o, flags);
-    au64(o, 0);
+    au64(o, addr);
     au64(o, off);
     au64(o, size);
     au32(o, link);
@@ -448,9 +450,10 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 
 std::uint64_t executablePayloadAddress() { return kBase + kLoadOff; }
 
-std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
-                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
-    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, arch);
+namespace {
+
+// An executable `o` with the section header table of `extras` added after it (see writeElfExecutable with extras).
+std::vector<unsigned char> withSections(std::vector<unsigned char> o, const std::vector<ElfExtraSection>& extras) {
     if (extras.empty()) return o;
     StrTab names;
     std::vector<std::uint32_t> nameAt;
@@ -458,6 +461,10 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     std::uint32_t shstrName = names.add(".shstrtab");
     std::vector<std::uint64_t> offsets;
     for (const ElfExtraSection& e : extras) {
+        if (e.addr != 0) {
+            offsets.push_back(e.addr - kBase);  // already in the segment, which maps file offset 0 at kBase
+            continue;
+        }
         offsets.push_back(o.size());
         o.insert(o.end(), e.bytes.begin(), e.bytes.end());
     }
@@ -467,8 +474,11 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     std::uint64_t shoff = o.size();
     std::vector<unsigned char> headers;
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    for (std::size_t i = 0; i < extras.size(); ++i)
-        shdr(headers, nameAt[i], 1, 0, offsets[i], extras[i].bytes.size(), 0, 0, 1, 0);  // SHT_PROGBITS, not allocated
+    for (std::size_t i = 0; i < extras.size(); ++i) {
+        const ElfExtraSection& e = extras[i];
+        if (e.addr != 0) shdr(headers, nameAt[i], e.type, 2, offsets[i], e.size, 0, 0, 4, 0, e.addr);  // SHF_ALLOC
+        else shdr(headers, nameAt[i], e.type, 0, offsets[i], e.bytes.size(), 0, 0, 1, 0);           // not allocated
+    }
     shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
     o.insert(o.end(), headers.begin(), headers.end());
     put(o, 40, shoff, 8);                // e_shoff
@@ -476,6 +486,13 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
     put(o, 60, extras.size() + 2, 2);    // e_shnum
     put(o, 62, extras.size() + 1, 2);    // e_shstrndx
     return o;
+}
+
+}  // namespace
+
+std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& payload, std::size_t entryOff,
+                                              const std::vector<ElfExtraSection>& extras, Arch arch) {
+    return withSections(writeElfExecutable(payload, entryOff, arch), extras);
 }
 
 std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entryOff, std::size_t codeEnd,
@@ -487,7 +504,73 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
         s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
         extras.push_back(std::move(s));
     }
-    return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+    if (!options.unwindTables || im.frames.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+    EhFrame eh = ehFrame(im);
+    if (!eh.error.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);  // a frame it cannot describe
+    // The loaded tail after the code and data: .eh_frame (its pc_begin fields resolved here, 4-byte place-relative), the
+    // 4-byte zero terminator that ends the section, .eh_frame_hdr, then the two program headers.
+    const std::uint64_t base = executablePayloadAddress();
+    std::vector<unsigned char> payload = im.bytes;
+    while (payload.size() % 8) payload.push_back(0);
+    const std::size_t ehOff = payload.size();
+    payload.insert(payload.end(), eh.bytes.begin(), eh.bytes.end());
+    for (const auto& ref : eh.textRefs) {
+        std::int64_t v = static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(ehOff + ref.first);
+        put(payload, ehOff + ref.first, static_cast<std::uint64_t>(v), 4);
+    }
+    au32(payload, 0);
+    const std::size_t ehSize = payload.size() - ehOff;
+    // .eh_frame_hdr (Linux Standard Base Core, ".eh_frame_hdr"): version 1; eh_frame_ptr pc-relative sdata4 (0x1b);
+    // fde_count udata4 (0x03); the table data-relative sdata4 (0x3b, from the start of .eh_frame_hdr): one
+    // (initial location, FDE address) pair per FDE, sorted by initial location.
+    const std::size_t hdrOff = payload.size();
+    std::vector<std::pair<std::int64_t, std::int64_t>> table;
+    for (const auto& ref : eh.textRefs)  // an FDE starts 8 bytes before its pc_begin (length, CIE pointer)
+        table.push_back({static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(hdrOff),
+                         static_cast<std::int64_t>(ehOff + ref.first - 8) - static_cast<std::int64_t>(hdrOff)});
+    std::sort(table.begin(), table.end());
+    payload.push_back(1);
+    payload.push_back(0x1b);
+    payload.push_back(0x03);
+    payload.push_back(0x3b);
+    ai32(payload, static_cast<std::int64_t>(ehOff) - static_cast<std::int64_t>(hdrOff + 4));
+    au32(payload, static_cast<std::uint32_t>(table.size()));
+    for (const auto& t : table) {
+        ai32(payload, t.first);
+        ai32(payload, t.second);
+    }
+    const std::size_t hdrSize = payload.size() - hdrOff;
+    while (payload.size() % 8) payload.push_back(0);
+    const std::size_t phOff = payload.size();
+    payload.resize(payload.size() + 2 * kPhdr, 0);
+    std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, std::vector<ElfExtraSection>(), im.arch);
+    // Two program headers at the end of the segment: its PT_LOAD (as written at kHeader, now covering the tail) and
+    // PT_GNU_EH_FRAME (0x6474e550, read only) over .eh_frame_hdr. e_phoff points at them; they are loaded, so AT_PHDR
+    // is the address of a mapped table.
+    const std::size_t at = kLoadOff + phOff;
+    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = o[kHeader + i];
+    put(o, at + kPhdr, 0x6474e550u, 4);
+    put(o, at + kPhdr + 4, 4, 4);
+    put(o, at + kPhdr + 8, kLoadOff + hdrOff, 8);
+    put(o, at + kPhdr + 16, base + hdrOff, 8);
+    put(o, at + kPhdr + 24, base + hdrOff, 8);
+    put(o, at + kPhdr + 32, hdrSize, 8);
+    put(o, at + kPhdr + 40, hdrSize, 8);
+    put(o, at + kPhdr + 48, 4, 8);
+    put(o, 32, at, 8);  // e_phoff
+    put(o, 56, 2, 2);   // e_phnum
+    ElfExtraSection ehs;
+    ehs.name = ".eh_frame";
+    ehs.addr = base + ehOff;
+    ehs.size = ehSize;
+    ehs.type = im.arch == Arch::Arm64 ? 1u : 0x70000001u;  // SHT_X86_64_UNWIND on x86-64 (psABI), PROGBITS on AArch64
+    ElfExtraSection hdr;
+    hdr.name = ".eh_frame_hdr";
+    hdr.addr = base + hdrOff;
+    hdr.size = hdrSize;
+    extras.push_back(ehs);
+    extras.push_back(hdr);
+    return withSections(std::move(o), extras);
 }
 
 namespace {

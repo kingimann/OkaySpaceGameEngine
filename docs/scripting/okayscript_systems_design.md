@@ -2241,6 +2241,12 @@ before this change, `claude/okaycodegen-opt` merged with the interop and std.mat
 
 So Noise went from 3 to 11 times slower than g++ to 1.1 to 2.9 times with `--release` (2 to 4 times by default).
 
+Re-measured later on 2026-12-03, after sections 32 and 39 (`--release`, ns per call, the middle of three runs, load
+about 2; output still identical): hash 3.6 / 3.9 (1.1), value2 15.9 / 29.4 (1.6 to 2.1, the C++ side varies),
+value3 38.7 / 44.4 (1.1), perlin2 14.9 / 33.6 (2.3), perlin3 32.2 / 78.5 (2.4), simplex2 77.8 / 122 (1.6), simplex3
+103.5 / 156.6 (1.5), worley2 54.8 / 92.4 (1.7), worley3 169.6 / 288.5 (1.7), layer2 353.3 / 522.7 (1.5), layer3 526.2 /
+783.8 (1.5). So Noise is now 1.1 to 2.4 times g++ (1.6 on the geometric mean); only perlin2 and perlin3 are above 2x.
+
 `std.math` (`run_math.sh --bench`, ns per call; new = best of 3 runs, old = one run). Accuracy: `run_math.sh` without
 `--bench` prints exactly the same lines as before (the file compared byte for byte), and the `--quick` runs on all three
 targets pass.
@@ -3317,7 +3323,7 @@ lists). `print` makes one `write` system call per line (no buffer).
 A table-driven shortest float printer (Grisu or Ryu style: our own table of powers of ten from a script) would bring
 `AppendF64` of non-whole numbers near C++; not done (the digits must stay exactly the same, which needs care with
 ties). `ParseF64` for 17 to 19 digits with large exponents still takes the big-integer path (an Eisel-Lemire style
-128-bit table would fix it). The f32 functions still compute in f64. `std.math`'s algorithms (polynomials, reductions)
+128-bit table would fix it). The f32 functions computed in f64 until section 43. `std.math`'s algorithms (polynomials, reductions)
 are unchanged: their results had to stay the same, and the time now goes to the code generator (34.4).
 
 ### 34.6 Written from, and IP
@@ -3538,8 +3544,8 @@ stub, for both machines:
 
 The FDE's pc_begin is relocated with R_X86_64_PC32 or R_AARCH64_PREL32 against `.text`; the section is
 SHT_X86_64_UNWIND on x86-64 and PROGBITS on AArch64, as the psABIs ask. OkayScript frames have no personality routine:
-an exception passing through runs no OkayScript cleanups (as in C). OkayScript's own executables have no `.eh_frame`
-(no C++ code throws through them).
+an exception passing through runs no OkayScript cleanups (as in C). OkayScript's own executables have them too
+since section 44 (for debuggers and profilers).
 
 ### 37.4 Panics
 
@@ -3990,3 +3996,103 @@ link turns back into the `lea`); the benchmark counts cannot move (none of them 
 the Arm 64-bit Architecture 5.7.3 (GOT relocations), the Arm Architecture Reference Manual's ADD (immediate) and LDR
 (immediate, unsigned offset) encodings, the System V gABI (symbol binding and visibility, section symbols). Our own
 code. Possible IP conflicts: none found.
+
+## 43. std.math f32 functions in their own precision (2026-12-03)
+
+**What.** Before this change the f32 functions of `std.math` (`SinF32` to `HypotF32`, 14 of them) converted to f64,
+called the f64 function with its double-double work for 0.5 ulp f64 results, and rounded back: the f32 answer
+needs about 24 good bits, the f64 path computes 53. They now compute with f64 arithmetic and short polynomials sized
+for f32 (`okayscript/std/math.okay`, four shared cores):
+
+- `TrigF32` (sin, cos, tan): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
+  for sin and r^12 for cos on |r| <= pi/4 (the first terms of the f64 functions' `SIN_C`/`COS_C` coefficients); the quadrant picks sin, cos or their quotient. Inputs with |x| >= 524288
+  (where three parts no longer reduce exactly enough) go to the f64 functions, as do -0 for sin and tan.
+- `Exp2F32Core` (exp, exp2, pow): `2^w = 2^(n/64) * 2^r` with the existing 64-entry table and a degree-4 polynomial.
+- `Log2F32Core` (log, log2, log10, pow): exponent and mantissa from the bits, mantissa in [sqrt(2)/2, sqrt(2)),
+  `log(m) = 2 atanh(s)` with `s = (m-1)/(m+1)`, series to s^13.
+- `AtanPosF32` (atan, asin, acos, atan2): 1/a above 1, the sqrt(3) step and pi/6 above tan(pi/12), series to t^15.
+  `asin(a) = atan(a / sqrt((1-a)(1+a)))`, `acos(v) = 2 atan(sqrt((1-v)/(1+v)))`.
+
+`HypotF32` is `sqrt(a*a + b*b)` in f64 (no overflow or loss is possible for f32 inputs). Every function sends NaN,
+infinities, zeros and the edge of its range to the f64 function, so special cases give the same answers as before.
+
+**Accuracy.** Same rule as the f64 functions (32.3): each result within 1 ulp of glibc's `float` function or closer
+to the exact value. `tests/math/run_math.sh` on the 14 functions: 1,000,000 records on linux-x64, 100,000 on
+linux-arm64 (our simulator) and windows-x64 (stand-ins), 0 failures. The polynomials' error bounds were worked out
+for f32 and checked against the f64 functions over the whole reduced range: largest error 0.500 f32 ulp after
+rounding for sin and tan (0.528 and 0.541 before `SIN_C4`/`COS_C4` were added).
+
+**Speed (linux-x64, instructions per call, 1024 calls through the same loop as 39.2):**
+
+| Function | Before | After |
+|---|---:|---:|
+| SinF32 | 155 | 120 |
+| CosF32 | 156 | 117 |
+| TanF32 | 246 | 122 |
+| AsinF32 | 308 | 102 |
+| AcosF32 | 323 | 95 |
+| AtanF32 | 248 | 83 |
+| Atan2F32 | 295 | 128 |
+| ExpF32 | 74 | 73 |
+| Exp2F32 | 140 | 72 |
+| LogF32 | 172 | 89 |
+| Log2F32 | 206 | 88 |
+| Log10F32 | 206 | 89 |
+| PowF32 | 352 | 137 |
+| HypotF32 | 163 | 58 |
+
+Measured by a direct loop per function (1,024 calls minus 0 calls through the same loop on both sides, our ptrace
+single-step counter in the scratchpad, the old and new compiler run side by side): the 14 functions went from 1.64 to
+3.45 times `<cmath>`'s `float` functions to 0.71 to 1.58 (SinF32 1.58 and CosF32 1.53 are the two above 1.25). Over all
+56 functions the geometric mean went from **1.50 to 1.25** times `<cmath>`, and over the 28 transcendental ones from
+1.88 to 1.29. This harness has no dispatch switch, so its numbers are lower than 39.2's (2.24 there, which counted
+`fns.Run`'s 56-way switch in every call); 39.2's harness was not re-run. The f64 functions' code is unchanged.
+Wall clock (`run_math.sh --bench --count 2000`, `--release`, the best of two runs each, the old and new compiler run in
+turn on a shared machine): geometric mean over the 56 from **3.00 to 2.34** times `<cmath>` (3.00 is 39.2's number
+again), over the 28 f32 functions from 3.91 to 2.40; AsinF32 81 to 19 ns, AcosF32 83 to 13, TanF32 46 to 13, LogF32 25
+to 9 (`<cmath>` 6.3, 6.7, 11.4 and 2.6). Still above the 2x goal; what is left is mostly the f64 functions'
+double-double work (32.3) and the call and conversion overhead of the short ones.
+
+The f64 functions and every benchmark are unchanged (`bench_check.py`: no benchmark above its baseline).
+
+**Written from**, and IP: Taylor series of sin, cos, atanh and atan, and of 2^r; W. J. Cody and W. Waite, "Software
+Manual for the Elementary Functions" (1980, the split constant reduction); the identities asin(a) = atan(a/sqrt(1-a^2)),
+acos(v) = 2 atan(sqrt((1-v)/(1+v))), atan(a) = pi/2 - atan(1/a) and atan(a) = pi/6 + atan((a sqrt3 - 1)/(a + sqrt3));
+IEEE 754-2019. The exp, log and atan coefficients are 1/n! and 1/n; sin and cos reuse the f64 functions' existing constants. Our own code; nothing taken from glibc, musl, fdlibm or any
+other library. Possible IP conflicts: none found.
+
+## 44. Unwind tables in OkayScript's own programs (2026-12-03)
+
+**What.** `okayscript build` for linux-x64 and linux-arm64 now puts `.eh_frame` and `.eh_frame_hdr` into the program,
+so gdb, perf and other tools that walk the stack can go through OkayScript frames. Before, only objects had them
+(section 37.3): in a program, `gdb`'s `bt` stopped at the first frame (`#1 0x0 in ?? ()`). Now, at a panic's
+`exit_group`, it lists the panic routine, each `Deep` frame, `main` and the start code, by address (the program has no
+symbol table; the panic's own stack trace names them).
+
+The tables are the ones objects get (`obj/eh_frame.cpp`, one CIE and one FDE per function, adapter and stub). The
+executable writer (`writeElfExecutable` for an Image, `obj/elf.cpp`, `ExecutableOptions::unwindTables`) puts them in
+the loaded segment after the code and data, resolves each FDE's place-relative `pc_begin` itself (there is no linker),
+ends the section with a 4-byte zero, and writes `.eh_frame_hdr`: version 1, `eh_frame_ptr` pc-relative sdata4, the FDE
+count, and a table of (start address, FDE address) pairs sorted by start address, data-relative to the header, which
+unwinders search by binary search. A `PT_GNU_EH_FRAME` program header points at it. The code does not move: the payload
+still starts right after the first program header, and the program header table (now two entries, the `PT_LOAD` and
+`PT_GNU_EH_FRAME`) is written at the end of the loaded bytes, where `e_phoff` points; it is inside the segment, so the
+kernel's `AT_PHDR` is a mapped address. Both sections are named in the section header table with their addresses
+(`SHF_ALLOC`; `SHT_X86_64_UNWIND` on x86-64).
+
+**Cost.** No instruction changes, so the benchmark counts cannot move. The file grows by about 40 bytes per function (its
+FDE) plus 8 in the search table (a small test program: 171,080 to 190,152 bytes, 11 %). Windows
+programs are unchanged (they have no tables yet; a PE `.pdata` is a separate job). The start code gets an FDE of its own
+whose return address is undefined (`DW_CFA_undefined`, `Image::Frame::outermost`), so a debugger stops there instead
+of guessing a caller.
+
+**Tests.** `tools/okaycodegen/tests/test_eh_frame.cpp`, `executables()`: for both machines, the same entry and code
+bytes as without the option, two program headers (the `PT_LOAD` copied, `PT_GNU_EH_FRAME` over `.eh_frame_hdr`), both
+sections loaded, the CIE bytes, the terminator, each FDE's resolved `pc_begin` inside the code and the first one at
+the payload's start, the start code's FDE marking it outermost, and the search table sorted and naming each FDE (36 checks). `build.sh --test` runs every native,
+panic and bad program on all three targets with the new layout (the ARM64 simulator loads it). By hand: `readelf
+--debug-dump=frames` decodes the tables, and gdb's backtrace above.
+
+**Written from**, and IP: the System V gABI (program headers, section headers), the Linux Standard Base Core
+specification (`.eh_frame`, `.eh_frame_hdr` and its pointer encodings, `PT_GNU_EH_FRAME`), DWARF 5 chapter 6.4, the x86-64
+psABI (`SHT_X86_64_UNWIND`). Our own code. Possible IP conflicts: none found.

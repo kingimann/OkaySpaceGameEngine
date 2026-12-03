@@ -1632,41 +1632,36 @@ private:
         P.funcs[static_cast<std::size_t>(fi)].used = true;
         return FuncOf(g.params, g.result);
     }
-    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result).
+    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result): an
+    // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
+    // `extern "C"` function is (the code is C's) and passes its arguments by value with the C convention.
     const Type* CallValue(Expr& e, const Type* ft) {
         Expr& callee = *e.kids[0];
+        const bool c = ft->kind == Type::Kind::CFunc;
         std::size_t nargs = e.kids.size() - 1;
+        if (c && unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
         if (nargs != ft->fparams.size())
             FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
                                          std::to_string(nargs));
         Consume(callee, false);
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
-            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a function value's parameters are read only: leave `ref` and `own` out");
+            if (arg.refArg || arg.ownArg)
+                FailAt("OS2048", arg, c ? "a C function takes its arguments by value: leave `ref` and `own` out"
+                                        : "a function value's parameters are read only: leave `ref` and `own` out");
             Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
             Consume(arg, false);
         }
-        e.builtin = kCallValue;
+        e.builtin = c ? kCallCValue : kCallValue;
         return ft->fresult;
     }
-    // A call through a C function pointer (design note 41): unsafe, as a call of an `extern "C"` function is (the code
-    // is C's); arguments by value with the C convention.
-    const Type* CallCValue(Expr& e, const Type* ft) {
+    // `name(args)` where name is a local, a captured variable or a module variable: its value must be a function.
+    const Type* CallVariable(Expr& e) {
         Expr& callee = *e.kids[0];
-        std::size_t nargs = e.kids.size() - 1;
-        if (unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
-        if (nargs != ft->fparams.size())
-            FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
-                                         std::to_string(nargs));
-        Consume(callee, false);
-        for (std::size_t i = 0; i < nargs; ++i) {
-            Expr& arg = *e.kids[i + 1];
-            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a C function takes its arguments by value: leave `ref` and `own` out");
-            Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
-            Consume(arg, false);
-        }
-        e.builtin = kCallCValue;
-        return ft->fresult;
+        const Type* ft = Check(callee, nullptr);
+        if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+            Fail("OS2002", callee.line, callee.col, "`" + callee.text + "` is a variable, not a function");
+        return CallValue(e, ft);
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -4072,8 +4067,8 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
             const Type* ft = Check(callee, nullptr);
-            if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-            if (ft->kind != Type::Kind::Func) FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
+            if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+                FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
             return CallValue(e, ft);
         }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
@@ -4092,19 +4087,9 @@ private:
             const std::string& name = callee.text;
             int cv = Lookup(name);
             if (cv == -1) cv = Capture(name);
-            if (cv >= 0) {
-                const Type* ft = Check(callee, nullptr);
-                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
-                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
-            }
+            if (cv >= 0) return CallVariable(e);
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
-            if (mod->globals.count(name) && !mod->funcs.count(name)) {  // a module variable holding a function value
-                const Type* ft = Check(callee, nullptr);
-                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
-                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
-                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
-            }
+            if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
@@ -4225,7 +4210,7 @@ private:
                     if (f.name != member || (f.type->kind != Type::Kind::Func && f.type->kind != Type::Kind::CFunc)) continue;
                     base.prechecked = true;  // `s.f(args)`: the field's function value is called
                     const Type* ft = Check(callee, nullptr);
-                    return ft->kind == Type::Kind::CFunc ? CallCValue(e, ft) : CallValue(e, ft);
+                    return CallValue(e, ft);
                 }
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }

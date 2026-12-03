@@ -33,6 +33,7 @@
 # Expected outputs were worked out by hand (the comments in the programs say how where it is not obvious).
 set -u
 cd "$(dirname "$0")"
+source ./expected_result.sh
 OK="${1:-../build/okayscript}"
 CHECK="${2:-../build/check_exe}"
 DWARF="${3:-../build/check_dwarf}"
@@ -114,17 +115,7 @@ for base in $(programs run); do
     fail=$((fail + 1)); failed+=("run/$name"); continue
   fi
   exe="$OUT/$(echo "$base" | tr / _)"
-  want_code=0
-  [[ -f "$base.code" ]] && want_code="$(tr -d '[:space:]' < "$base.code")"
-  if [[ "$code" != "$want_code" ]]; then problem="$problem; exit code $code, expected $want_code"; fi
-  if ! cmp -s "$exe.got" "$base.out"; then
-    problem="$problem; stdout differs: $(diff "$exe.got" "$base.out" | head -n 6 | tr '\n' '|')"
-  fi
-  if [[ -f "$base.err" ]]; then  # a run program whose standard error is part of its result (the leak check)
-    cmp -s "$exe.goterr" "$base.err" || problem="$problem; stderr differs: $(diff "$exe.goterr" "$base.err" | head -n 6 | tr '\n' '|')"
-  elif [[ -s "$exe.goterr" ]]; then
-    problem="$problem; stderr not empty: $(head -n 1 "$exe.goterr")"
-  fi
+  expected_result "$base" "$exe" "$code"  # .err: a run program whose standard error is part of its result (the leak check)
   if [[ -n "$problem" ]]; then
     echo "FAIL run/$name: $problem"
     fail=$((fail + 1)); failed+=("run/$name")

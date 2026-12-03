@@ -226,13 +226,15 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Parts:**
   - 38.11.1 Today - `Core/Profiler`, `Render/Culling` - a synchronous render-time proxy (`Prof().Gpu`) and the drawn/culled object counts
   - 38.11.2 Data layers - (#574) `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Debug/FrameHistory`, `Debug/MemoryTracker`, `Debug/DebugStatsOverlay`: GPU scopes with a CPU-fence fallback, per-frame render counters, a one-frame draw list, memory categories and an overlay text builder
-- **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`
-- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `DrawCallRecorder`
+  - 38.11.3 Renderer hooks - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/RHI/RHI` - `RenderFrameMarks` per frame with pass scopes (Shadows, Sky, Meshes, Post, Readback); draws, uploads and bytes, per-object constants, switches and read-backs counted; `TimestampGpuTimer` ring with `GLRenderer::HardwareTimer` (GL timestamp queries) and `D3D11Renderer::HardwareTimer` (compile-checked only)
+  - 38.11.4 GPU frame benchmark - `tests/bench_gpu_frame.cpp` - four fixed scenes through the OpenGL renderer: counts, CPU ms, GPU ms; the `gpu_frame_bench` test gates the counts against `tests/gpu_frame_bench_baseline.txt`
+- **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Render/GLRenderer`, `Render/D3D11Renderer`
+- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`
 - **Editor:** Stats and Profiler windows (editor/main.cpp)
-- **Docs:** `docs/engine/debug_tools.md`
-- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`
-- **Status:** Partial - the data layers are on main (#574, tests above) but no backend calls them ("No renderer calls the hooks yet", per docs; grep finds no `GpuScope` outside `Debug/`); the live "GPU" number is still the synchronous render-time proxy
-- **Open:** wiring real GPU timers into each backend; a frame debugger window (area 23)
+- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round")
+- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`
+- **Status:** Partial - the OpenGL and Direct3D 11 renderers and the RHI feed the render stats and GPU timer scopes; GL timestamps run on Mesa llvmpipe here (software GL, not real GPU numbers); Direct3D 11 is compile-checked only; the editor and player do not show the hardware timer yet (their "GPU" number is still the synchronous render-time proxy)
+- **Open:** show `HardwareTimer` results in the editor Stats window and the player overlay; Direct3D 12 timer; run the Direct3D 11 timer on Windows; a frame debugger window (area 23)
 - **Related:** 1.10, 23, 38.9
 - **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw
 - **Seen as:** cannot tell whether the CPU or GPU is the bottleneck

@@ -2,8 +2,8 @@
 // Per-frame render statistics (feature map 23.1): draw calls, triangles, state
 // switches and a texture memory estimate. Renderers feed a RenderStatsCollector
 // through a handful of one-line calls; the debug overlay and the editor read the
-// result. No renderer is modified by this file: add the calls where noted in
-// docs/engine/debug_tools.md.
+// result. GLRenderer, D3D11Renderer and the RHI devices make these calls; other
+// renderers add them where noted in docs/engine/debug_tools.md.
 //
 //     RenderStatsCollector& rs = RenderStatsCollector::Global();
 //     rs.BeginFrame();

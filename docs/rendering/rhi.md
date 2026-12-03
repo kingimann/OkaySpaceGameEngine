@@ -146,3 +146,46 @@ one; it stays until step 7, when the owner chooses one look (the RHI pass makes 
   source for GLSL, HLSL and the CPU program, so the hand-written twins in `BloomPass.cpp` go); HLSL for OkayShader
   surfaces (`ShaderFromSurface`: its property cbuffer is at b4 with its own layout, the RHI has one block at b0);
   a real Direct3D 11 swap chain (DXGI, a window).
+
+## Upgrade round (wave 1A: measure GPU frames, cheaper mesh path)
+
+- Step 1, measurement. `Debug/GpuTimer` and `Debug/RenderStats` are now fed by the renderers. `GLRenderer` and
+  `D3D11Renderer` bracket each `RenderToPixels` with `RenderFrameMarks` and scope the passes (Shadows, Sky, Meshes,
+  Post, Readback). Counted per frame: draws and triangles, buffer uploads and bytes, per-object constants set,
+  program / material / base-texture switches, read-backs. `TimestampGpuTimer` is the shared ring of timestamp frames,
+  read a frame or more later and never waited for; `GLRenderer::HardwareTimer()` (GL 3.3 or `GL_ARB_timer_query`,
+  written from the GL 3.3 specification's timer queries) and `D3D11Renderer::HardwareTimer()` (`D3D11_QUERY_TIMESTAMP`
+  inside `D3D11_QUERY_TIMESTAMP_DISJOINT`, from Microsoft's public Direct3D 11 documentation) sit on it. RHI devices
+  count draws, pipeline binds, uploads and read-backs into the same statistics (`Device::CountDraw` and friends).
+  `tests/bench_gpu_frame.cpp` renders four fixed scenes through `GLRenderer`; the `gpu_frame_bench` test fails when a
+  count goes above `tests/gpu_frame_bench_baseline.txt`. Times are reported, never gated.
+- Step 2, static batches kept. `Visibility` merged every static batch again each frame into new arrays, so the GL
+  buffer cache re-uploaded them (static600: 2 to 4 uploads, 0.6 to 1.2 MB a frame). A batch is now kept while its
+  members, mesh arrays, sampled contents and transforms stay the same (exact contents checked about once a second);
+  a change merges it again into the same `Mesh`. static600: 0 uploads, same picture.
+- Step 3, GL mesh path. Items come in `optimize::DrawOrder` (PlanBatches' rules, now shared): opaque grouped by program,
+  material and mesh, then front to back; transparent last, back to front (opaque order kept while flat ground shadows
+  are drawn). `GLRenderer` skips per-object constants that did not change (matrices always sent), and draws static
+  meshes through an index buffer over de-duplicated vertices (bit-for-bit the same values, so the same picture).
+- Numbers (bench_gpu_frame, 320x180, Mesa llvmpipe under Xvfb, before step 1 behaviour -> after step 3):
+
+  | scene | constants | material switches | texture switches | uploads/frame | CPU ms | GPU ms |
+  |---|---|---|---|---|---|---|
+  | cubes400 | 11151 -> 1989 | 400 -> 9 | 1 -> 1 | 0 -> 0 | ~111 -> ~62 | ~112 -> ~61 |
+  | static600 | 1710 -> 1644 | 4 -> 4 | 1 -> 1 | 2-4 (0.6-1.2 MB) -> 0 | ~60 -> ~42 | ~58 -> ~41 |
+  | textured240 | 6960 -> 1224 | 240 -> 4 | 240 -> 4 | 0 -> 0 | ~39 -> ~22 | ~39 -> ~20 |
+  | glass60 | 1588 -> 328 | 61 -> 61 | 1 -> 1 | 0 -> 0 | ~34 -> ~21 | ~35 -> ~21 |
+
+  Draw counts did not change (cubes400 1551, static600 1614, textured240 960, glass60 64). llvmpipe is a software GL:
+  its "GPU" is the CPU and `RenderToPixels` waits for it, so CPU ms and GPU ms are about equal and are not
+  graphics-card numbers; the machine was shared with another build, so times are rough (about +-20 percent).
+  Much of cubes400's time gain is front-to-back order letting llvmpipe skip hidden pixels.
+- Pictures: identical (frame hash) for static600 and textured240; glass60 changed on purpose (back to front, test
+  `gl_draw_order`); cubes400 differs in 1 pixel of 57600, a tie between two surfaces at exactly the same depth (a box
+  resting on the ground), which the new opaque order resolves the other way.
+- Unverified / not done: everything Direct3D 11 is compile-checked with MinGW only (its timer, counters, and the new
+  item order it walks); no real GPU was used. Not done: indexed buffers and redundant-constant skipping in
+  `D3D11Renderer` (its per-object constant buffer also carries the lights, so it is rewritten whole each draw); skipping
+  repeated texture binds and `glTexParameteri` calls in GL; uniform blocks (GL 3.1) for the per-object constants;
+  shadow-pass casters are still drawn one by one (not batched); the editor's "GPU ms" still shows CPU wall time
+  (wiring `HardwareTimer` into the editor and player is presentation work, `editor/main.cpp` / `player/PlayerRun.cpp`).

@@ -2,9 +2,10 @@
 // GPU timing abstraction (feature map 23.1). A renderer brackets its passes with
 // GpuTimer scopes; the timer reports how long each took, possibly a few frames
 // later (real GPU timestamp queries resolve asynchronously). This file ships the
-// interface, a CPU-fence fallback that works on every renderer, and a null timer.
-// No renderer is modified: the hook points are listed below and in
-// docs/engine/debug_tools.md for whoever wires them.
+// interface, a CPU-fence fallback that works on every renderer, a null timer, and
+// TimestampGpuTimer, the base of the hardware timers. GLRenderer and D3D11Renderer
+// call the hooks (RenderFrameMarks in RenderStats.hpp) and give a hardware timer
+// (HardwareTimer()); the hook points below are where they are, the others are to do.
 //
 //     // renderer, once per frame
 //     if (GpuTimer* t = ActiveGpuTimer()) t->BeginFrame();

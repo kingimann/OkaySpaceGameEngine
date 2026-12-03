@@ -1754,6 +1754,16 @@ private:
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
+            } else if (t->kind == Type::Kind::Struct) {
+                // `a += b` on a struct: `a = a + b` (the operator's method, section 26)
+                auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
+                sum->op = s.op.substr(0, 1);
+                sum->kids.push_back(CloneExpr(&target));
+                sum->kids.push_back(std::move(s.expr));
+                s.expr = std::move(sum);
+                s.op = "=";
+                Require(*s.expr, Check(*s.expr, t), t);
+                Consume(*s.expr, true);
             } else {
                 std::string op = s.op.substr(0, 1);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
@@ -2202,6 +2212,29 @@ private:
                 break;
             }
         }
+        if (root->kind == ExprKind::Call && root->refPlace && root->fromIndex &&
+            !P.funcs[static_cast<std::size_t>(root->callee)].refChangeable) {
+            // `x[i]` where the place is changed: x.At(i) (a `ref this` method) instead of x.Get(i)
+            Expr& call = const_cast<Expr&>(*root);
+            Expr& recv = *call.kids[0]->kids[0];
+            const StructInfo& si = P.structs[static_cast<std::size_t>(recv.ty->structId)];
+            auto at = si.methods.find("At");
+            if (at == si.methods.end())
+                FailAt("OS2006", call, "`[ ]` on " + si.name + " lends its items to be read only (it has no `At` method)");
+            FuncInfo& g = P.funcs[static_cast<std::size_t>(at->second)];
+            if (!g.refResult || g.modes[0] != ParamMode::Ref || g.decl->params.size() != 1)
+                FailAt("OS2065", call, "`" + g.display + "` cannot be the `[ ]` operator for a change: it is written `ref T At(ref this, I index)`");
+            if (!IsTemporary(recv)) {
+                int r = Changeable(recv);
+                if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
+            }
+            call.callee = at->second;
+            call.thisMode = static_cast<int>(ParamMode::Ref);
+            call.kids[0]->text = "At";
+            if (g.lazy && !g.used) g.usedAt = Where(call);
+            g.used = true;
+            return -1;
+        }
         if (root->kind == ExprKind::Call && root->refPlace) {
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
             if (!g.refChangeable)
@@ -2489,6 +2522,10 @@ private:
 
     // ---- expressions
     const Type* Check(Expr& e, const Type* want) {
+        if (e.prechecked) {  // looked at already (an operator's left side): its annotations stand
+            e.prechecked = false;
+            return e.ty;
+        }
         if (IsLiteralConst(e)) {
             if (want && want->IsFloat()) return FloatConstAt(e, want);
             return ConstAt(e, want && want->IsInt() ? want : i32);
@@ -2737,6 +2774,25 @@ private:
         }
         case ExprKind::Index: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            if (bt->kind == Type::Kind::Struct) {
+                // x[i] on a struct: x.Get(i), a place to read; Changeable turns it into x.At(i) where it is changed
+                const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+                bool hasGet = si.methods.count("Get") != 0, hasAt = si.methods.count("At") != 0;
+                if (!hasGet && !hasAt)
+                    Fail("OS2012", e.line, e.col, "`[ ]` on " + si.name + " needs a method `Get` (to read) or `At` (to change)");
+                const std::string method = hasGet ? "Get" : "At";
+                const FuncInfo& g = P.funcs[static_cast<std::size_t>(si.methods.at(method))];
+                if (!g.refResult || g.decl->params.size() != 1)
+                    Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `[ ]` operator: it is written `ref T " + method +
+                                                      "(" + (method == "At" ? "ref this" : "this") + ", I index)`");
+                e.kids[0]->prechecked = true;
+                std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+                std::vector<std::unique_ptr<Expr>> args;
+                args.push_back(std::move(e.kids[1]));
+                ToMethodCall(e, std::move(recv), method, std::move(args));
+                e.fromIndex = true;
+                return CheckInner(e, want);
+            }
             Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
             if (bt->kind == Type::Kind::Ptr) {
@@ -2821,6 +2877,10 @@ private:
         if (e.op == "-") {
             const Type* t = Check(k, want);
             if (t->IsFloat()) return t;
+            if (t->kind == Type::Kind::Struct) {
+                k.prechecked = true;
+                return OperatorCall(e, t, want);
+            }
             if (!t->IsInt() || !t->isSigned)
                 Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float, found " + t->name);
             return t;
@@ -2868,6 +2928,11 @@ private:
             return boolT;
         }
         bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+        if (!IsAnyLiteral(l) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
+            const Type* lt = Check(l, cmp ? nullptr : want);
+            l.prechecked = true;
+            if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
+        }
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
@@ -2936,6 +3001,83 @@ private:
             Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + t->name);
         if ((op == "/" || op == "%") && t->IsInt() && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
         return t;
+    }
+
+    // ---- operators on structs (23.4: only value structs; arithmetic, comparison and indexing; each one a method with
+    // a fixed name; section 26). `a + b` is a.Plus(b), `-a` a.Negate(), `a == b` a.Equals(b), `a != b` !a.Equals(b),
+    // `a < b` a.Compare(b) < 0 (and <=, >, >= the same way: Compare gives a negative number, 0 or a positive one), and
+    // `x[i]` x.Get(i), or x.At(i) where the place is changed. The left side is the one the method is called on, and
+    // it is worked out first, as for numbers.
+    static Expr MakeNode(ExprKind k, int line, int col) {
+        Expr n;
+        n.kind = k;
+        n.line = line;
+        n.col = col;
+        return n;
+    }
+    // `recv.method(args...)`: e becomes the call (recv and args are moved in).
+    static void ToMethodCall(Expr& e, std::unique_ptr<Expr> recv, const std::string& method, std::vector<std::unique_ptr<Expr>> args) {
+        auto f = std::make_unique<Expr>(MakeNode(ExprKind::Field, e.line, e.col));
+        f->text = method;
+        f->kids.push_back(std::move(recv));
+        std::vector<std::unique_ptr<Expr>> kids;
+        kids.push_back(std::move(f));
+        for (auto& a : args) kids.push_back(std::move(a));
+        e.kind = ExprKind::Call;
+        e.op.clear();
+        e.kids = std::move(kids);
+    }
+    const Type* OperatorCall(Expr& e, const Type* lt, const Type* want) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(lt->structId)];
+        const std::string op = e.op;
+        const bool unary = e.kind == ExprKind::Unary;
+        static const std::map<std::string, std::string> names = {
+            {"+", "Plus"}, {"-", "Minus"}, {"*", "Times"}, {"/", "Divide"}, {"%", "Remainder"},
+            {"==", "Equals"}, {"!=", "Equals"}, {"<", "Compare"}, {"<=", "Compare"}, {">", "Compare"}, {">=", "Compare"}};
+        const std::string method = unary ? "Negate" : names.at(op);
+        auto m = si.methods.find(method);
+        if (m == si.methods.end())
+            Fail("OS2012", e.line, e.col,
+                 "`" + op + "` on " + si.name + " needs a method `" + method + "` (operators on structs are methods with fixed " +
+                     "names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At)");
+        if (NeedsCleanup(lt))
+            Fail("OS2065", e.line, e.col,
+                 "`" + op + "` is for value structs, and " + si.name + " needs cleanup: call " + si.name + "." + method + " by name");
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
+        const std::size_t want1 = unary ? 0 : 1;
+        if (g.decl->params.size() != want1 || g.modes[0] != ParamMode::Read || g.refResult)
+            Fail("OS2065", e.line, e.col,
+                 "`" + g.display + "` cannot be the `" + op + "` operator: it is written `T " + method + "(this" +
+                     (unary ? "" : ", T other") + ")`");
+        if (method == "Equals" && g.result != boolT)
+            Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `" + op + "` operator: it must return bool");
+        if (method == "Compare" && !(g.result->IsInt() && g.result->isSigned))
+            Fail("OS2065", e.line, e.col,
+                 "`" + g.display + "` cannot be the `" + op + "` operator: it must return a signed integer (below 0, 0 or above 0)");
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        std::vector<std::unique_ptr<Expr>> args;
+        if (!unary) args.push_back(std::move(e.kids[1]));
+        if (method == "Equals" && op == "!=") {
+            auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, e.line, e.col));
+            ToMethodCall(*call, std::move(recv), method, std::move(args));
+            e.kind = ExprKind::Unary;
+            e.op = "!";
+            e.kids.clear();
+            e.kids.push_back(std::move(call));
+            return CheckInner(e, want);
+        }
+        if (method == "Compare") {
+            auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, e.line, e.col));
+            ToMethodCall(*call, std::move(recv), method, std::move(args));
+            auto zero = std::make_unique<Expr>(MakeNode(ExprKind::Int, e.line, e.col));
+            zero->text = "0";
+            e.kids.clear();
+            e.kids.push_back(std::move(call));
+            e.kids.push_back(std::move(zero));
+            return CheckInner(e, want);  // still the comparison op, now of two numbers
+        }
+        ToMethodCall(e, std::move(recv), method, std::move(args));
+        return CheckInner(e, want);
     }
 
     const Type* Call(Expr& e) {

@@ -1,0 +1,1 @@
+bad/operator_index_read_only.okay:8:5: error OS2006: `[ ]` on Row lends its items to be read only (it has no `At` method)

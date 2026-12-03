@@ -83,6 +83,8 @@ struct Expr {
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
     bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
     bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 26)
+    bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
+    bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)
 };
 
 enum class StmtKind {

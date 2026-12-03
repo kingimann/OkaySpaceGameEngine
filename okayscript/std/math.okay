@@ -97,9 +97,16 @@ public f32 FromBitsF32(u32 v) {
 
 // ---- classification, sign, min and max
 public bool IsNan(f64 x) { return x != x }
-public bool IsInf(f64 x) { return (Bits(x) & ABS_MASK) == INF_BITS }
+// IsInf and Abs compare floats rather than cast bits where the answer is the same (Bits and FromBits go
+// through memory and are calls; section 34): only a NaN's sign needs the bits.
+public bool IsInf(f64 x) { return x == INF || x == -INF }
 public bool IsFinite(f64 x) { return (Bits(x) & ABS_MASK) < INF_BITS }
-public f64 Abs(f64 x) { return FromBits(Bits(x) & ABS_MASK) }
+public f64 Abs(f64 x) {
+    if (x != x) {
+        return FromBits(Bits(x) & ABS_MASK)  // a NaN with its sign cleared
+    }
+    return AbsNumber(x)
+}
 // x with the sign of s (also for zeros and NaNs).
 public f64 CopySign(f64 x, f64 s) { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
 // |x| with float operations only, for the functions below: the same value as Abs for every x that is not a NaN (also
@@ -971,9 +978,17 @@ public f64 Acos(f64 x) {
 // an f64 ulp, so the f32 result is the correctly rounded one except when the true value is within about 2^-29 of an
 // f32 ulp from a halfway point.
 public bool IsNanF32(f32 x) { return x != x }
-public bool IsInfF32(f32 x) { return (BitsF32(x) & 2147483647) == 2139095040 }
+public bool IsInfF32(f32 x) { return x == INF_F32 || x == -INF_F32 }
 public bool IsFiniteF32(f32 x) { return (BitsF32(x) & 2147483647) < 2139095040 }
-public f32 AbsF32(f32 x) { return FromBitsF32(BitsF32(x) & 2147483647) }
+public f32 AbsF32(f32 x) {
+    if (x != x) {
+        return FromBitsF32(BitsF32(x) & 2147483647)
+    }
+    if (x <= 0.0) {
+        return 0.0 - x
+    }
+    return x
+}
 public f32 CopySignF32(f32 x, f32 s) { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
 public f32 MinF32(f32 a, f32 b) { return Min(a, b) as f32 }
 public f32 MaxF32(f32 a, f32 b) { return Max(a, b) as f32 }

@@ -125,6 +125,13 @@ void makeCopy(Inst& in, const Operand& from) {
 }
 
 bool isReg(const Operand& o) { return o.kind == Operand::Kind::Reg; }
+// The float constant v (an f32's bits in the low 32 bits when width is 4) is a NaN: all exponent bits set and a
+// fraction that is not zero (IEEE 754-2019 3.4).
+bool floatImmIsNan(std::int64_t v, int width) {
+    const auto u = static_cast<std::uint64_t>(v);
+    if (width == 4) return ((u >> 23) & 0xff) == 0xff && (u & 0x7fffff) != 0;
+    return ((u >> 52) & 0x7ff) == 0x7ff && (u & 0xfffffffffffffull) != 0;
+}
 bool isImmOf(const Operand& o, std::int64_t v) { return o.kind == Operand::Kind::Imm && o.imm == v; }
 bool sameReg(const Operand& a, const Operand& b) { return isReg(a) && isReg(b) && a.reg == b.reg; }
 
@@ -139,6 +146,14 @@ void simplify(Inst& in) {
             in.a = Operand::none();
         }
         return;
+    }
+    if (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Mul) && in.a.kind == Operand::Kind::Imm && isReg(in.b) &&
+        !floatImmIsNan(in.a.imm, in.extra)) {
+        // A float sum or product is the same value in either order (IEEE 754-2019 6.3 and 5.4.1: also the sign of a
+        // zero); with one NaN operand the result is that NaN either way, so only a constant that is not a NaN moves.
+        // The constant goes second: the register can then share the result's register (ir/ir.cpp's hint) and the
+        // constant be the instruction's memory operand (x86-64's constant pool).
+        std::swap(in.a, in.b);
     }
     if (in.fp || in.dst < 0) return;
     std::int64_t folded = 0;

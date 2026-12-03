@@ -1,0 +1,36 @@
+module floattoi64
+
+// `f64 as i64` (design note 17: toward zero, clamped to i64's range, a NaN gives 0). The conversion is done first and
+// only i64's lowest value is checked further (Lower.cpp FloatToInt), so the values around the limits, the NaNs, the
+// infinities and -2^63 itself are what this tests; each is also compared with the same rule written as tests.
+
+i64 Conv(f64 x) { return x as i64 }
+
+i64 Rule(f64 x) {
+    if (x != x) { return 0 }
+    if (x >= 9223372036854775808.0) { return 9223372036854775807 }
+    if (x <= -9223372036854775808.0) { return -9223372036854775807 - 1 }
+    return x as i64
+}
+
+void main() {
+    f64[16] xs = [0.0, -0.0, 1.5, -1.5, 9223372036854775807.0, -9223372036854775808.0, 9.3e18, -9.3e18, 1.0e300,
+                  -1.0e300, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 4.4e18, 9223372036854774784.0, -9223372036854774784.0]
+    i64 i = 0
+    while (i < 16) {
+        print(Conv(xs[i]))
+        i++
+    }
+    // the NaN with its sign bit set, and a step through the doubles around 2^63 and -2^63
+    print(Conv(-(0.0 / 0.0)))
+    i64 wrong = 0
+    f64 x = 9223372036854765568.0
+    i64 k = 0
+    while (k < 40) {
+        if (Conv(x) != Rule(x)) { wrong++ }
+        if (Conv(-x) != Rule(-x)) { wrong++ }
+        x = x + 1024.0
+        k++
+    }
+    print(wrong)
+}

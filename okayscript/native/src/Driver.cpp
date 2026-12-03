@@ -1,5 +1,5 @@
 // The `okayscript` command with the native compiler (design note 6.6, 10 and 20):
-//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt] [--release]
+//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
 //   okayscript check <file.okay> [--target <t>]
 //   okayscript run <file.okay> [args...]
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
@@ -26,6 +26,7 @@
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
 #include "x64/linux_elf.hpp"
+#include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
 
 #include <cstdio>
@@ -60,6 +61,7 @@ struct Options {
     std::string output;
     std::string mapPath;
     bool printIr = false;
+    bool printAsm = false;  // --asm: the x86-64 listing (OkayCodegen x64/listing.hpp; linux-x64 only)
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
@@ -70,8 +72,8 @@ struct Options {
 
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
-    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--no-opt]"
-                 " [--release]\n"
+    std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
+                 " [--no-opt] [--release]\n"
                  "                        [--emit exe|obj]\n"
                  "       okayscript check <file.okay> [--target <t>]\n"
                  "       okayscript run <file.okay> [args...]\n"
@@ -195,6 +197,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
+    if (o.printAsm && o.target == Target::LinuxX64) std::cout << okaycodegen::x64::listing(m);
     std::string error;
     okaycodegen::ExecutableOptions xo;
     xo.debugLine = true;
@@ -354,6 +357,8 @@ int NativeMain(int argc, char** argv) {
             o.mapPath = argv[++i];
         } else if (a == "--ir" && o.command == "build") {
             o.printIr = true;
+        } else if (a == "--asm" && o.command == "build") {
+            o.printAsm = true;
         } else if (a == "--no-opt" && o.command != "check") {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {

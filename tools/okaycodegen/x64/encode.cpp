@@ -215,11 +215,14 @@ void popReg(Image& im, int reg) {
 
 void leaRaxRbp(Image& im, std::int32_t disp) { leaRbp(im, Rax, disp); }
 
-void leaRaxRip(Image& im, const std::string& target) {
-    note(im, [&] { return "lea rax, [rip+" + target + "]"; });
-    rexW(im, Rax, Rbp);
+void leaRaxRip(Image& im, const std::string& target) { leaRip(im, Rax, target); }
+
+// lea dst, [rip + target]: REX.W 8D /r with ModRM mod 00, rm 101 (RIP + disp32; Intel SDM vol. 2, 2.2.1.6).
+void leaRip(Image& im, int dst, const std::string& target) {
+    note(im, [&] { return "lea " + r64(dst) + ", [rip+" + target + "]"; });
+    rexW(im, dst, Rbp);
     u8(im, 0x8D);
-    u8(im, modrm(0, Rax, Rbp));
+    u8(im, modrm(0, dst, Rbp));
     rel32(im, target, FixKind::Pc32);
 }
 
@@ -491,6 +494,13 @@ void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int 
     sseHead(im, prefix, opcode, reg, Rbp, false);
     u8(im, modrm(2, reg & 7, Rbp));
     i32(im, disp);
+}
+
+void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label) {
+    note(im, [&] { return std::string(name) + " " + xmmName(reg) + ", [rip+" + label + "]"; });
+    sseHead(im, prefix, opcode, reg, Rbp, false);
+    u8(im, modrm(0, reg & 7, Rbp));
+    rel32(im, label, FixKind::Rel32);
 }
 
 void movupsFrame(Image& im, int xmm, int disp, bool store) {

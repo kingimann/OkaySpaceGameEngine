@@ -1,0 +1,1 @@
+bad/lambda_param_count.okay:4:19: error OS2002: expected () => i32, found a lambda with 1 parameter

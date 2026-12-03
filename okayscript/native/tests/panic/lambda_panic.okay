@@ -1,0 +1,10 @@
+module lambda_panic
+// A run-time check fails inside a lambda: the trace names the lambda and the function it is written in.
+i32 Apply((i32) => i32 f, i32 x) {
+    return f(x)
+}
+void main() {
+    i32 d = 0
+    print(Apply((i32 x) => x + 1, 1))
+    print(Apply((i32 x) => x / d, 1))
+}

@@ -85,6 +85,7 @@ private:
     std::set<std::string> structs_;
     std::set<std::string> types_;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
+    bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
 
     const Token& Peek(int o = 0) const {
         std::size_t i = pos_ + static_cast<std::size_t>(o);
@@ -148,6 +149,24 @@ private:
         auto ty = std::make_unique<TypeRef>();
         ty->line = Peek().line;
         ty->col = Peek().column;
+        if (Is(Tok::LParen)) {
+            // a function type (design note 2.1): `(T, U) => R`, `() => void`
+            ty->kind = TypeRef::Kind::Func;
+            Next();
+            ++depth_;
+            while (!Is(Tok::RParen)) {
+                ty->args.push_back(Type());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RParen);
+            if (!Is(Tok::Arrow)) Expected("'=>' (a function type is written `(T, U) => R`)");
+            Next();
+            if (IsWord("void")) Next();
+            else ty->elem = Type(dims);
+            return ty;
+        }
         if (!Is(Tok::Ident)) Expected("a type");
         std::string word = Next().text;
         if (word == "ptr" && Is(Tok::Lt)) {
@@ -236,7 +255,7 @@ private:
                 if (IsWord("ref") && Peek(1).type == Tok::Ident) {
                     Next();
                     p.mode = ParamMode::Ref;
-                } else if (IsWord("own") && Peek(1).type == Tok::Ident) {
+                } else if (IsWord("own") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen)) {  // `own (T) => R f`
                     Next();
                     p.mode = ParamMode::Own;
                 }
@@ -549,7 +568,21 @@ private:
     }
 
     // `Name name`, `ptr<T> name`, and with array types `T[3] name`, `T[] name`, `T[2][3] name`.
+    // `(` at offset `o` closes with a `)` (any brackets between) that `=>` follows: a lambda or a function type.
+    bool ArrowAfterParens(int o = 0) const {
+        if (Peek(o).type != Tok::LParen) return false;
+        int depth = 0;
+        for (int k = o;; ++k) {
+            Tok t = Peek(k).type;
+            if (t == Tok::End) return false;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::LBrace) ++depth;
+            if (t == Tok::RParen || t == Tok::RBracket || t == Tok::RBrace) {
+                if (--depth == 0) return Peek(k + 1).type == Tok::Arrow;
+            }
+        }
+    }
     bool StartsDeclaration() const {
+        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
@@ -822,7 +855,10 @@ private:
             if (Is(Tok::If)) {
                 Next();
                 ++depth_;
+                bool saved = noLambda_;
+                noLambda_ = true;
                 arm.guard = Expression();
+                noLambda_ = saved;
                 --depth_;
             }
             if (!Is(Tok::Arrow)) Expected("'=>'");
@@ -1039,7 +1075,8 @@ private:
             if (Is(Tok::LParen) && Continues()) {
                 Token open = Next();
                 ExprP call = NewExpr(ExprKind::Call, e->line, e->col);
-                if (e->kind != ExprKind::Name && e->kind != ExprKind::Field)
+                if (e->kind != ExprKind::Name && e->kind != ExprKind::Field && e->kind != ExprKind::Call &&
+                    e->kind != ExprKind::Index && !e->parens)  // the others: a function value (section 26)
                     Fail("OS1002", open.line, open.column, "only a function can be called");
                 call->kids.push_back(std::move(e));
                 ++depth_;
@@ -1158,6 +1195,7 @@ private:
             return e;
         }
         case Tok::LParen: {
+            if (!noLambda_ && ArrowAfterParens()) return Lambda(at, false);
             Next();
             ++depth_;
             ExprP e = Expression();
@@ -1168,6 +1206,10 @@ private:
         }
         case Tok::Ident: {
             CheckLaterStage(at);
+            if (at.text == "own" && !noLambda_ && ArrowAfterParens(1)) {  // own (..) => ..: a lambda that keeps copies
+                Next();
+                return Lambda(Peek(), true);
+            }
             Next();
             std::size_t dot = at.text.find('.');
             std::string head = at.text.substr(0, dot);
@@ -1216,6 +1258,52 @@ private:
         default:
             Expected("an expression");
         }
+    }
+
+    // (T a, U b) => expr, (a, b) => { statements }, () => expr: a lambda (design note 2.1, section 26). A parameter's
+    // type may be left out where the lambda goes to a known function type. An expression body is a `return` of it
+    // (marked with op "=>": the checker makes it a plain statement when the result is void).
+    ExprP Lambda(const Token& at, bool owning) {
+        ExprP e = NewExpr(ExprKind::Lambda, at.line, at.column);
+        auto d = std::make_shared<FuncDecl>();
+        d->name = "lambda";
+        d->line = at.line;
+        d->col = at.column;
+        Expect(Tok::LParen);
+        ++depth_;
+        while (!Is(Tok::RParen)) {
+            Param p;
+            p.line = Peek().line;
+            p.col = Peek().column;
+            if (IsWord("ref") || IsWord("own"))
+                Fail("OS2048", p.line, p.col, "a lambda's parameters are read only (no `ref` or `own`)");
+            if (!(Is(Tok::Ident) && (Peek(1).type == Tok::Comma || Peek(1).type == Tok::RParen))) p.type = Type();
+            p.line = Peek().line;
+            p.col = Peek().column;
+            p.name = ExpectPlainIdent("a parameter name");
+            d->params.push_back(std::move(p));
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        if (!Is(Tok::Arrow)) Expected("'=>'");
+        Next();
+        bool savedArm = inArm_;
+        inArm_ = false;
+        if (Is(Tok::LBrace)) {
+            d->body = Block();
+        } else {
+            d->body = NewStmt(StmtKind::Block, Peek());
+            StmtP r = NewStmt(StmtKind::Return, Peek());
+            r->op = "=>";
+            r->expr = Expression();
+            d->body->body.push_back(std::move(r));
+        }
+        inArm_ = savedArm;
+        e->lambda = std::move(d);
+        e->owning = owning;
+        return e;
     }
 
     ExprP StructLiteral(const Token& name) {

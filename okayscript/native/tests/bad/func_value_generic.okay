@@ -1,0 +1,8 @@
+module func_value_generic
+// A generic function is not one function: it cannot be a value (section 26).
+T Id<T>(T x) {
+    return x
+}
+void main() {
+    (i32) => i32 f = Id
+}

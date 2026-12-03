@@ -1,0 +1,9 @@
+module closure_escape_field
+// A lambda that borrows cannot be stored in a field (section 26).
+struct S {
+    () => i32 f
+}
+void main() {
+    i32 k = 2
+    S s = S { f = () => k }
+}

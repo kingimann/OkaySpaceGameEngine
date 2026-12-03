@@ -30,7 +30,7 @@ bool BehindRawPointer(const Expr& e) {
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
-    bool need = false;
+    bool need = t->kind == Type::Kind::Func;  // a closure may own its captures (section 26)
     if (t->kind == Type::Kind::Array) {
         need = TypeNeedsCleanup(P, t->elem);
     } else if (t->kind == Type::Kind::Struct) {
@@ -105,6 +105,7 @@ void StartPos(const Expr& e, int& line, int& col) {
 std::unique_ptr<TypeRef> CloneType(const TypeRef* t);
 std::unique_ptr<Expr> CloneExpr(const Expr* e);
 std::unique_ptr<Stmt> CloneStmt(const Stmt* s);
+FuncDecl CloneFunc(const FuncDecl& f);
 
 std::vector<std::unique_ptr<TypeRef>> CloneTypes(const std::vector<std::unique_ptr<TypeRef>>& v) {
     std::vector<std::unique_ptr<TypeRef>> out;
@@ -143,6 +144,8 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->ownArg = e->ownArg;
     c->typeArgs = CloneTypes(e->typeArgs);
     c->qual = e->qual;
+    if (e->lambda) c->lambda = std::make_shared<FuncDecl>(CloneFunc(*e->lambda));
+    c->owning = e->owning;
     return c;
 }
 Pattern ClonePattern(const Pattern& p) {
@@ -395,6 +398,7 @@ private:
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
+    std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> funcTypes;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
     bool signaturesDone = false;
@@ -422,6 +426,9 @@ private:
         std::vector<Flow> continues;
     };
     std::vector<LoopCtx> loops;
+    // Lambdas being checked (section 26), outermost first: each keeps the context around it and the names it captures.
+    struct LambdaFrame;
+    std::vector<LambdaFrame> frames;
 
     // ---- types
     const Type* Make(Type::Kind k, const std::string& name, int size, int align) {
@@ -482,6 +489,26 @@ private:
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
     // a parameter: never a field, an array element, a variable of the module, or a result.
+    // A function type (section 26): one Type per list of parameter types and result.
+    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result) {
+        auto key = std::make_pair(params, result);
+        auto it = funcTypes.find(key);
+        if (it != funcTypes.end()) return it->second;
+        std::string name = "(";
+        for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
+        name += ") => " + result->name;
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Func;
+        t->name = name;
+        t->size = 16;
+        t->align = 8;
+        t->fparams = params;
+        t->fresult = result;
+        const Type* r = t.get();
+        P.typeStore.push_back(std::move(t));
+        funcTypes[key] = r;
+        return r;
+    }
     static bool ContainsSlice(const Type* t) {
         if (t->kind == Type::Kind::Slice) return true;
         return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
@@ -539,6 +566,18 @@ private:
     }
 
     const Type* Resolve(const TypeRef& r, const ModScope& ms) {
+        if (r.kind == TypeRef::Kind::Func) {
+            std::vector<const Type*> ps;
+            for (const auto& a : r.args) {
+                const Type* t = Resolve(*a, ms);
+                if (t == voidT) Fail("OS2002", a->line, a->col, "a parameter cannot be void");
+                if (ContainsSlice(t)) Fail("OS2011", a->line, a->col, "a slice parameter of a function type is not in the language yet");
+                ps.push_back(t);
+            }
+            const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
+            if (ContainsSlice(res)) Fail("OS2011", r.elem->line, r.elem->col, "returning a slice is not in the language yet (stage 5: borrows)");
+            return FuncOf(ps, res);
+        }
         if (r.kind == TypeRef::Kind::Array || r.kind == TypeRef::Kind::Slice) {
             const Type* el = Resolve(*r.elem, ms);
             if (ContainsSlice(el))
@@ -751,6 +790,11 @@ private:
         case TypeRef::Kind::Slice:
         case TypeRef::Kind::Array:
             if (actual->kind == Type::Kind::Array || actual->kind == Type::Kind::Slice) Unify(*pat.elem, actual->elem, tps, ms, out);
+            return;
+        case TypeRef::Kind::Func:
+            if (actual->kind != Type::Kind::Func || actual->fparams.size() != pat.args.size()) return;
+            for (std::size_t i = 0; i < pat.args.size(); ++i) Unify(*pat.args[i], actual->fparams[i], tps, ms, out);
+            if (pat.elem) Unify(*pat.elem, actual->fresult, tps, ms, out);
             return;
         case TypeRef::Kind::Named: break;
         }
@@ -983,6 +1027,209 @@ private:
         localConsts.clear();
         loops.clear();
         bind = nullptr;
+    }
+    struct LambdaFrame {
+        Context outside;  // the context the lambda is written in
+        FuncInfo* lam = nullptr;
+        std::vector<std::string> names;  // what it captures, in order (capVars holds the matching variables)
+        bool owning = false;
+    };
+    // The function whose body is being checked, outside any lambda in it.
+    FuncInfo* Outermost() const { return frames.empty() ? fn : frames.front().outside.fn; }
+    // ---- lambdas and the names they capture (section 26)
+    // `name` is not a local of the lambda being checked: a local of the code around it becomes a capture, or -1.
+    int Capture(const std::string& name) {
+        if (frames.empty() || !fn || fn != frames.back().lam) return -1;  // (a default value is checked outside)
+        return CaptureAt(frames.size() - 1, name);
+    }
+    int CaptureAt(std::size_t k, const std::string& name) {
+        LambdaFrame& fr = frames[k];
+        for (std::size_t i = 0; i < fr.names.size(); ++i)
+            if (fr.names[i] == name) return fr.lam->capVars[i];
+        int ov = -1;
+        for (auto it = fr.outside.scopes.rbegin(); it != fr.outside.scopes.rend() && ov == -1; ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) ov = f->second;
+        }
+        if (ov <= -2 || !fr.outside.fn) return -1;  // a local constant: not captured (it is not a variable)
+        if (ov == -1) {
+            if (k == 0) return -1;
+            ov = CaptureAt(k - 1, name);  // the lambda around this one captures it first
+            if (ov < 0) return -1;
+        }
+        VarInfo& outer = fr.outside.fn->vars[static_cast<std::size_t>(ov)];
+        if (!fr.owning) outer.addrTaken = true;  // borrowed: it must live in memory
+        VarInfo v;
+        v.name = name;
+        v.type = outer.type;
+        v.line = outer.line;
+        v.isParam = outer.isParam;
+        v.mode = outer.mode;
+        v.readOnly = outer.readOnly || fr.owning;  // an owning lambda's copies are read only
+        v.ownCopy = fr.owning;
+        v.borrowed = true;
+        int idx = static_cast<int>(fr.lam->vars.size());
+        fr.lam->vars.push_back(v);
+        fr.lam->capVars.push_back(idx);
+        fr.names.push_back(name);
+        // the lambda's own scope and flow: the current ones for the innermost lambda, else the saved ones
+        bool innermost = k + 1 == frames.size();
+        auto& sc = innermost ? scopes : frames[k + 1].outside.scopes;
+        Flow& fl = innermost ? flow : frames[k + 1].outside.flow;
+        sc.front()[name] = idx;
+        if (static_cast<std::size_t>(idx) >= fl.set.size()) fl.set.resize(static_cast<std::size_t>(idx) + 1, 0);
+        fl.set[static_cast<std::size_t>(idx)] = 1;
+        return idx;
+    }
+    static std::string CapturedNames(const Expr& e) {
+        std::string out;
+        for (std::size_t i = 0; i < e.kids.size(); ++i)
+            out += (i ? (i + 1 == e.kids.size() ? " and " : ", ") : "") + ("`" + e.kids[i]->text + "`");
+        return out;
+    }
+    // (T a, U b) => body: a function of its own (checked here, in a context of its own) and a value of a function type.
+    const Type* LambdaExpr(Expr& e, const Type* want) {
+        FuncDecl& d = *e.lambda;
+        const Type* wf = want && want->kind == Type::Kind::Func ? want : nullptr;
+        if (wf && wf->fparams.size() != d.params.size())
+            FailAt("OS2002", e, "expected " + wf->name + ", found a lambda with " + Plural(d.params.size(), "parameter"));
+        FuncInfo* outer = Outermost();
+        P.funcs.emplace_back();
+        const int li = static_cast<int>(P.funcs.size() - 1);
+        FuncInfo& L = P.funcs.back();
+        L.name = "lambda";
+        L.module = mod->name;
+        L.file = outer ? outer->file : mod->file;
+        L.decl = &d;
+        L.ownDecl = e.lambda;
+        L.display = (outer ? outer->display : std::string("?")) + ".lambda";
+        L.symbol = UniqueSymbol((outer ? outer->symbol : mod->name) + ".lambda");
+        L.isLambda = true;
+        L.checked = true;  // checked here, not by the loop over functions
+        if (outer) {
+            L.tbind = outer->tbind;
+            L.usedAt = outer->usedAt;
+        }
+        for (std::size_t i = 0; i < d.params.size(); ++i) {
+            const Param& p = d.params[i];
+            const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : nullptr;
+            if (!t) Fail("OS2002", p.line, p.col, "the type of `" + p.name + "` is not known here: write it (`i32 " + p.name + "`)");
+            if (wf && t != wf->fparams[i])
+                Fail("OS2002", p.line, p.col, "expected " + wf->fparams[i]->name + " for `" + p.name + "`, found " + t->name);
+            if (outer) CheckNewName(p.name, p.line, p.col);
+            L.params.push_back(t);
+            L.modes.push_back(ParamMode::Read);
+            VarInfo v;
+            v.name = p.name;
+            v.type = t;
+            v.isParam = true;
+            v.line = p.line;
+            v.borrowed = true;
+            L.vars.push_back(v);
+        }
+        L.result = wf ? wf->fresult : nullptr;  // null: from its `return`s
+        e.owning = e.owning || e.ownArg;  // `own (..) => ..` as an argument: an owning lambda given away
+        frames.push_back(LambdaFrame{SaveContext(), &L, {}, e.owning});
+        try {
+            fn = &L;
+            scopes.assign(1, {});
+            flow = Flow{};
+            flow.set.assign(L.vars.size(), 1);
+            for (std::size_t i = 0; i < L.vars.size(); ++i) scopes[0][L.vars[i].name] = static_cast<int>(i);
+            unsafeDepth = 0;
+            localConsts.clear();
+            loops.clear();
+            BlockStmts(*d.body);
+            if (!L.result) L.result = voidT;
+            if (!flow.dead && L.result != voidT)
+                Fail("OS2008", d.line, d.col, "this lambda can reach its end without returning a value");
+        } catch (...) {
+            RestoreContext(frames.back().outside);
+            frames.pop_back();
+            throw;
+        }
+        LambdaFrame fr = std::move(frames.back());
+        frames.pop_back();
+        RestoreContext(fr.outside);
+        e.callee = li;
+        // what it captures, as the code around it sees them: set and not moved; an owning lambda moves them in
+        for (const std::string& name : fr.names) {
+            auto n = std::make_unique<Expr>(MakeNode(ExprKind::Name, e.line, e.col));
+            n->text = name;
+            Check(*n, nullptr);
+            if (e.owning) Consume(*n, true);
+            e.kids.push_back(std::move(n));
+        }
+        if (!fr.names.empty()) {
+            L.envKind = e.owning ? 2 : 1;
+            e.borrowing = !e.owning;
+            int off = 8;
+            for (int v : L.capVars) {
+                const Type* t = L.vars[static_cast<std::size_t>(v)].type;
+                if (e.owning) {
+                    off = (off + t->align - 1) / t->align * t->align;
+                    L.capOffsets.push_back(off);
+                    off += t->size;
+                } else {
+                    L.capOffsets.push_back(off);
+                    off += 8;
+                }
+            }
+            L.envSize = (off + 7) / 8 * 8;
+            if (e.owning) {
+                const ModScope& mem = ScopeOf("std.mem");
+                P.memAlloc = mem.funcs.at("Alloc");
+                P.memFree = mem.funcs.at("Free");
+                P.funcs.emplace_back();
+                FuncInfo& D = P.funcs.back();
+                FuncInfo& Lr = P.funcs[static_cast<std::size_t>(li)];
+                D.name = "lambda cleanup";
+                D.module = Lr.module;
+                D.file = Lr.file;
+                D.decl = Lr.decl;
+                D.display = Lr.display + " cleanup";
+                D.symbol = UniqueSymbol(Lr.symbol + ".cleanup");
+                D.result = voidT;
+                D.closureOf = li;
+                D.checked = true;
+                Lr.dropFn = static_cast<int>(P.funcs.size() - 1);
+            }
+        }
+        const FuncInfo& Ld = P.funcs[static_cast<std::size_t>(li)];
+        return FuncOf(Ld.params, Ld.result);
+    }
+    // A function named as a value (section 26): {its code, no env}. Only a plain function of this program's own
+    // convention, with read parameters, can be called through a value.
+    const Type* FuncName(Expr& e, int fi) {
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
+        auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
+        if (g.isGeneric) refuse("it is generic (a value names one function; wrap a call in a lambda)");
+        if (g.cAbi) refuse("it uses the C calling convention (export or extern \"C\"); wrap a call in a lambda");
+        if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
+        if (g.refResult) refuse("it returns a `ref` place");
+        for (ParamMode m : g.modes)
+            if (m != ParamMode::Read) refuse("a function value's parameters are read only, and it has a `ref` or `own` parameter");
+        e.builtin = kFuncName;
+        e.callee = fi;
+        P.funcs[static_cast<std::size_t>(fi)].used = true;
+        return FuncOf(g.params, g.result);
+    }
+    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result).
+    const Type* CallValue(Expr& e, const Type* ft) {
+        Expr& callee = *e.kids[0];
+        std::size_t nargs = e.kids.size() - 1;
+        if (nargs != ft->fparams.size())
+            FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
+                                         std::to_string(nargs));
+        Consume(callee, false);
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& arg = *e.kids[i + 1];
+            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a function value's parameters are read only: leave `ref` and `own` out");
+            Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
+            Consume(arg, false);
+        }
+        e.builtin = kCallValue;
+        return ft->fresult;
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -1485,6 +1732,10 @@ private:
                 }
             }
         }
+        if (t->kind == Type::Kind::Func)
+            Fail("OS2041", line, col,
+                 "a function value (" + t->name + ") cannot cross the C boundary: a closure carries its captures, which "
+                 "C cannot call with; export a plain function and call it from C instead");
         if (!ok)
             Fail("OS2041", line, col,
                  t->name + " cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> "
@@ -1605,22 +1856,35 @@ private:
         else if (raw <= -2) prev = localConsts[static_cast<std::size_t>(-2 - raw)].line;
         else if (mod->consts.count(name)) prev = P.consts[static_cast<std::size_t>(mod->consts.at(name))].decl->line;
         else if (mod->globals.count(name)) prev = P.globals[static_cast<std::size_t>(mod->globals.at(name))].decl->line;
+        else if (const VarInfo* ov = OuterVar(name)) prev = ov->line;
         else if (const FieldDecl* fd = ThisField(name))
-            Fail("OS2004", line, col, "`" + name + "` is already a field of " + P.structs[static_cast<std::size_t>(fn->methodOf)].name +
+            Fail("OS2004", line, col, "`" + name + "` is already a field of " + P.structs[static_cast<std::size_t>(Outermost()->methodOf)].name +
                                           " (line " + std::to_string(fd->line) + ")");
         else return;
         Fail("OS2004", line, col, "`" + name + "` is already defined (line " + std::to_string(prev) + ")");
     }
+    // Inside a lambda, a variable of the code around it called `name` (a lambda's names do not hide those), or null.
+    const VarInfo* OuterVar(const std::string& name) const {
+        if (frames.empty() || !fn || fn != frames.back().lam) return nullptr;
+        for (const LambdaFrame& fr : frames)
+            for (const auto& sc : fr.outside.scopes) {
+                auto f = sc.find(name);
+                if (f != sc.end() && f->second >= 0) return &fr.outside.fn->vars[static_cast<std::size_t>(f->second)];
+            }
+        return nullptr;
+    }
     // Inside a method, the field `name` of the struct it belongs to, or null.
     const FieldDecl* ThisField(const std::string& name) const {
-        if (!fn || fn->methodOf < 0) return nullptr;
-        for (const FieldDecl& fd : P.structs[static_cast<std::size_t>(fn->methodOf)].decl->fields)
+        const FuncInfo* o = Outermost();
+        if (!o || o->methodOf < 0) return nullptr;
+        for (const FieldDecl& fd : P.structs[static_cast<std::size_t>(o->methodOf)].decl->fields)
             if (fd.name == name) return &fd;
         return nullptr;
     }
     // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
     bool ToThisField(Expr& e) {
         if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !ThisField(e.text)) return false;
+        if (fn && fn->isLambda && Capture(e.text) != -1) return false;
         auto self = std::make_unique<Expr>();
         self->kind = ExprKind::Name;
         self->text = "this";
@@ -1720,7 +1984,12 @@ private:
                 t = Check(*s.expr, nullptr);
                 if (t == voidT) FailAt("OS2002", *s.expr, "expected a value, found void");
             }
-            if (s.expr) Consume(*s.expr, true);
+            bool keepsBorrow = s.expr && s.expr->kind == ExprKind::Lambda && s.expr->borrowing;
+            if (s.expr && !keepsBorrow) Consume(*s.expr, true);
+            if (keepsBorrow)  // a lambda that borrows, kept here: what it borrows cannot move while it may run
+                for (const auto& k : s.expr->kids)
+                    if (k->var >= 0 && !fn->vars[static_cast<std::size_t>(k->var)].lentToClosure)
+                        fn->vars[static_cast<std::size_t>(k->var)].lentToClosure = s.nameLine;
             if (!s.expr && t->kind == Type::Kind::Array && NeedsCleanup(t)) {
                 std::string why;
                 if (!Zeroable(t, why))
@@ -1729,6 +1998,7 @@ private:
             }
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false);
+            if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
             else if (static_cast<std::size_t>(s.var) < flow.set.size()) flow.set[static_cast<std::size_t>(s.var)] = 0;
@@ -1927,6 +2197,27 @@ private:
             return;
         }
         case StmtKind::Return: {
+            if (s.op == "=>" && s.expr && fn->result == voidT) {  // `(..) => f(x)` where nothing is returned
+                s.kind = StmtKind::ExprStmt;
+                Statement(s);
+                return;
+            }
+            if (!fn->result) {  // a lambda with no known result type: its first `return` says it
+                if (!s.expr) {
+                    fn->result = voidT;
+                } else {
+                    const Type* rt = Check(*s.expr, nullptr);
+                    if (rt == voidT && s.op == "=>") {
+                        fn->result = voidT;
+                        s.kind = StmtKind::ExprStmt;
+                        Consume(*s.expr, false);
+                        return;
+                    }
+                    if (rt == voidT) FailAt("OS2002", *s.expr, "expected a value, found void");
+                    fn->result = rt;
+                    s.expr->prechecked = true;
+                }
+            }
             if (fn->result == voidT) {
                 if (s.expr)
                     FailAt("OS2017", *s.expr, "`" + fn->name + "` returns nothing: `return` takes no value here");
@@ -2177,6 +2468,7 @@ private:
         }
         if (e.kind == ExprKind::Name) {
             int raw = Lookup(e.text);
+            if (raw == -1) raw = Capture(e.text);
             if (raw <= -2 || (raw == -1 && mod->consts.count(e.text)))
                 FailAt("OS2022", e, "`" + e.text + "` is a constant: it cannot be changed");
             if (raw >= 0) {
@@ -2257,6 +2549,9 @@ private:
             Fail("OS2006", line, col, "this method borrows `this` to read: write `ref this` to change it");
         if (vi.isParam && vi.mode == ParamMode::Read)
             Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)");
+        if (vi.ownCopy)
+            Fail("OS2006", line, col, "`" + vi.name + "` is the copy an `own` lambda keeps: it can be read, not changed (a "
+                                      "lambda without `own` borrows it and can change it)");
         if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
     }
 
@@ -2692,6 +2987,7 @@ private:
         case ExprKind::Name: {
             if (!e.qual.empty()) return QualifiedName(e);
             int v = Lookup(e.text);
+            if (v == -1) v = Capture(e.text);
             if (v == -1 && ToThisField(e)) return CheckInner(e, want);
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
@@ -2716,8 +3012,8 @@ private:
                 return P.globals[static_cast<std::size_t>(gi->second)].type;
             }
             if (v < 0) {
-                if (mod->funcs.count(e.text))
-                    Fail("OS2011", e.line, e.col, "function values are not in the language yet (stage 4)");
+                int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
+                if (fi >= 0) return FuncName(e, fi);
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
@@ -2731,6 +3027,7 @@ private:
         }
         case ExprKind::Unary: return Unary(e, want);
         case ExprKind::Binary: return Binary(e, want);
+        case ExprKind::Lambda: return LambdaExpr(e, want);
         case ExprKind::Call: return Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
@@ -3083,8 +3380,14 @@ private:
     const Type* Call(Expr& e) {
         Expr& callee = *e.kids[0];
         std::size_t nargs = e.kids.size() - 1;
-        if (callee.kind == ExprKind::Name && fn && fn->methodOf >= 0 && Lookup(callee.text) == -1 &&
-            P.structs[static_cast<std::size_t>(fn->methodOf)].methods.count(callee.text)) {
+        if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
+            const Type* ft = Check(callee, nullptr);
+            if (ft->kind != Type::Kind::Func) FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
+            return CallValue(e, ft);
+        }
+        if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
+            !(fn && fn->isLambda && Capture(callee.text) >= 0) &&
+            P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text)) {
             // inside a method, another method of the same struct is called on its own: `Other()` is `this.Other()`
             auto self = std::make_unique<Expr>();
             self->kind = ExprKind::Name;
@@ -3096,7 +3399,13 @@ private:
         }
         if (callee.kind == ExprKind::Name) {
             const std::string& name = callee.text;
-            if (Lookup(name) >= 0) Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
+            int cv = Lookup(name);
+            if (cv == -1) cv = Capture(name);
+            if (cv >= 0) {
+                const Type* ft = Check(callee, nullptr);
+                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
+                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
+            }
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
@@ -3186,7 +3495,15 @@ private:
         if (bt->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
             auto m = si.methods.find(member);
-            if (m == si.methods.end()) Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
+            if (m == si.methods.end()) {
+                for (const FieldInfo& f : si.fields) {
+                    if (f.name != member || f.type->kind != Type::Kind::Func) continue;
+                    base.prechecked = true;  // `s.f(args)`: the field's function value is called
+                    const Type* ft = Check(callee, nullptr);
+                    return CallValue(e, ft);
+                }
+                Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
+            }
             if (member == "Cleanup")
                 Fail("OS2045", callee.line, callee.col,
                      "Cleanup runs by itself when the owner of the value ends; it is not called by hand");
@@ -3224,6 +3541,9 @@ private:
     void Consume(Expr& e, bool move) {
         const Type* t = e.ty;
         if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (move && e.kind == ExprKind::Lambda && e.borrowing)
+            FailAt("OS2064", e, "this lambda borrows " + CapturedNames(e) + ": it can only be passed to a parameter "
+                                "or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)");
         if (IsTemporary(e) || e.builtin == kEnumMake) {
             if (!move) e.dropAfter = true;
             return;
@@ -3231,6 +3551,12 @@ private:
         if (!move) return;
         if (e.kind == ExprKind::Name && e.var >= 0) {
             VarInfo& v = fn->vars[static_cast<std::size_t>(e.var)];
+            if (v.borrowingClosure)
+                FailAt("OS2064", e, "`" + e.text + "` holds a lambda that borrows names: it cannot move out of this "
+                                    "function's variables (write `own (..) => ..` to keep copies)");
+            if (v.lentToClosure)
+                FailAt("OS2064", e, "`" + e.text + "` is borrowed by the lambda kept on line " + std::to_string(v.lentToClosure) +
+                                    ": its value cannot move out while that lambda may still use it");
             if (v.borrowed)
                 FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
                                         (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
@@ -3354,7 +3680,8 @@ private:
     }
 
     static bool IsTemporary(const Expr& e) {
-        return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit;
+        return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit ||
+               e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName);
     }
 
     // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
@@ -3423,6 +3750,7 @@ private:
             return false;
         }
         case Type::Kind::Slice: why = "a slice"; return false;
+        case Type::Kind::Func: why = "a function value has no zero (it must name a function or be a lambda)"; return false;
         default: return true;
         }
     }

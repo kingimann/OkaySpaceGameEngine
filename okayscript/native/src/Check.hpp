@@ -24,7 +24,7 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -33,7 +33,11 @@ struct Type {
     int structId = -1;           // Struct
     int enumId = -1;             // Enum
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
-    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>
+    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
+    // Func (section 26): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
+    // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
+    std::vector<const Type*> fparams;
+    const Type* fresult = nullptr;
     mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
     mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
@@ -44,7 +48,7 @@ struct Type {
     // length, 16 bytes).
     bool IsAggregate() const {
         return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
-               (kind == Kind::Enum && payload);
+               (kind == Kind::Enum && payload) || kind == Kind::Func;
     }
     bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
@@ -107,6 +111,9 @@ struct VarInfo {
     bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names
     bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
     bool everMoved = false;  // some statement moves its value out (the lowering then keeps a drop flag for it)
+    bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
+    bool borrowingClosure = false;  // holds a lambda that borrows names (section 26): it cannot move
+    int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
 };
 
 struct FuncInfo {
@@ -141,6 +148,16 @@ struct FuncInfo {
     // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
     bool cAbi = false;
     bool isExtern = false;
+    // A lambda's body (section 26): it takes the closure's env as one more integer argument after the others.
+    // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
+    // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
+    bool isLambda = false;
+    int envKind = 0;
+    int envSize = 0;
+    std::vector<int> capVars;
+    std::vector<int> capOffsets;
+    int closureOf = -1;  // the cleanup function of an owning lambda's env: the lambda's index (no body of its own)
+    int dropFn = -1;     // an owning lambda: its env's cleanup function
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -195,7 +212,10 @@ enum Builtin {
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
     // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
-    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34
+    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
+    // Function values (section 26)
+    kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
+    kFuncName = 41      // a function named as a value (Expr::callee): {its code, 0}
 };
 
 struct Program {
@@ -212,6 +232,7 @@ struct Program {
     std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
     // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
     bool objectMode = false;
+    int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the

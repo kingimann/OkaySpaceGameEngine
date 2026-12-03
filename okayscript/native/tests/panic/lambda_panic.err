@@ -1,0 +1,4 @@
+panic: division by zero
+  at main.lambda#2 (panic/lambda_panic.okay:9:30)
+  at lambda_panic.Apply (panic/lambda_panic.okay:4:12)
+  at main (panic/lambda_panic.okay:9:11)

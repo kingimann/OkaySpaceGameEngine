@@ -15,13 +15,14 @@ namespace native {
 
 struct Type;  // Check.hpp
 struct Expr;
+struct FuncDecl;
 
 struct TypeRef {
-    enum class Kind { Named, Ptr, Array, Slice } kind = Kind::Named;
+    enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
     std::string name;               // Named: i32, bool, Vec2, ...
-    std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]
+    std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
-    std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`)
+    std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`); Func: parameters
     int line = 0;
     int col = 0;
     TypeRef();   // defined below Expr, which the size member needs complete
@@ -44,6 +45,8 @@ enum class ExprKind {
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
     ArrayLit,   // [a, b, c]: kids are the elements
     Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
+    Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
+                // captures (as the code around it sees them)
 };
 
 struct Expr {
@@ -85,6 +88,9 @@ struct Expr {
     bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 26)
     bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
     bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)
+    std::shared_ptr<FuncDecl> lambda;  // Lambda: its parameters (a parameter's type may be left out) and body
+    bool owning = false;     // Lambda written `own (..) => ..`: it keeps copies of what it captures (section 26)
+    bool borrowing = false;  // Lambda (filled by the checker): it captures names by reference, so it cannot be kept
 };
 
 enum class StmtKind {

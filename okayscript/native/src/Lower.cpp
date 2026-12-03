@@ -240,6 +240,7 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        if (F.closureOf >= 0) return ClosureCleanup();
         bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
         std::vector<int> preg(F.params.size(), -1);
         if (F.cAbi) {
@@ -253,6 +254,7 @@ public:
             if (F.params[i]->IsFloat() && F.modes[i] != ParamMode::Ref && inXmm.size() < 8) inXmm.push_back(i);  // a `ref` one is an address
             else preg[i] = ints++;
         }
+        if (F.isLambda) envReg = ints++;  // the closure's env comes after the other integer arguments
         f_.params = ints;
         next_ = ints;
         for (std::size_t i : inXmm) {
@@ -282,6 +284,13 @@ public:
                 varReg_[i] = r;
             }
         }
+        for (std::size_t k = 0; k < F.capVars.size(); ++k) {
+            // a captured name: its place in the env (an owning one) or the address the env holds (a borrowing one)
+            std::size_t v = static_cast<std::size_t>(F.capVars[k]);
+            if (F.envKind == 2) varReg_[v] = Bin(Op::Add, R(envReg), I(F.capOffsets[k]));
+            else varReg_[v] = Load(Plus(R(envReg), F.capOffsets[k]), 8, true);
+            varMem_[v] = 1;
+        }
         flagOf_.assign(F.vars.size(), -1);
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             // an `own` parameter is the function's to clean up (unless it moves on)
@@ -299,6 +308,56 @@ public:
     }
 
 private:
+    int envReg = -1;  // a lambda: the vreg of its env
+    // ---- function values and closures (section 26)
+    // The cleanup of an owning closure's env (its one argument): the captures that need it, then the block itself.
+    Function ClosureCleanup() {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(F.closureOf)];
+        f_.params = 1;
+        next_ = 1;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        for (std::size_t k = 0; k < L.capVars.size(); ++k)
+            DropAt(Plus(R(0), L.capOffsets[k]), L.vars[static_cast<std::size_t>(L.capVars[k])].type);
+        Inst in;
+        in.op = Op::Call;
+        in.func = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        in.args.push_back(R(0));
+        in.args.push_back(I(L.envSize));
+        Emit(in);
+        Ret(Operand::none(), 8, false);
+        return std::move(f_);
+    }
+    // A lambda's value: {its code, its env}. A borrowing env (in this frame) holds the addresses of what it captures;
+    // an owning one (a block from std.mem) holds its cleanup function, then the values moved or copied in.
+    Operand LambdaValue(const Expr& e) {
+        const FuncInfo& L = P.funcs[static_cast<std::size_t>(e.callee)];
+        int tmp = Local(16);
+        Store(R(tmp), R(SymAddr(L.symbol)), 8);
+        if (L.envKind == 0) {
+            Store(Plus(R(tmp), 8), I(0), 8);
+            return R(tmp);
+        }
+        int env = -1;
+        if (L.envKind == 1) {
+            env = Local(L.envSize);
+            Store(R(env), I(0), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k) Store(Plus(R(env), L.capOffsets[k]), Address(*e.kids[k]), 8);
+        } else {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            in.args.push_back(I(L.envSize));
+            in.dst = NewReg();
+            pos_ = SrcPos{F.file, e.line, e.col};
+            env = Emit(in).dst;
+            Store(R(env), R(SymAddr(P.funcs[static_cast<std::size_t>(L.dropFn)].symbol)), 8);
+            for (std::size_t k = 0; k < e.kids.size(); ++k)
+                StoreValue(Plus(R(env), L.capOffsets[k]), Value(*e.kids[k]), e.kids[k]->ty);
+        }
+        Store(Plus(R(tmp), 8), R(env), 8);
+        return R(tmp);
+    }
     // ---- C interop (section 21)
     // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
@@ -841,6 +900,23 @@ private:
     // case it holds; an array: each element).
     void DropAt(Operand addr, const Type* t) {
         if (!TypeNeedsCleanup(P, t)) return;
+        if (t->kind == Type::Kind::Func) {  // a closure whose env has a cleanup function: call it with the env
+            int env = Load(Plus(addr, 8), 8, true);
+            std::string has = NewLabel(), call = NewLabel(), end = NewLabel();
+            Branch(R(env), has, end);
+            StartBlock(has);
+            int drop = Load(R(env), 8, true);
+            Branch(R(drop), call, end);
+            StartBlock(call);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(drop);
+            in.args.push_back(R(env));
+            Emit(in);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         if (t->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             auto m = si.methods.find("Cleanup");
@@ -1459,7 +1535,14 @@ private:
             Store(Plus(R(tmp), 8), I(static_cast<std::int64_t>(e.text.size())), 8);
             return R(tmp);
         }
+        case ExprKind::Lambda: return LambdaValue(e);
         case ExprKind::Name: {
+            if (e.builtin == kFuncName) {  // a function as a value: its code, no env
+                int tmp = Local(16);
+                Store(R(tmp), R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol)), 8);
+                Store(Plus(R(tmp), 8), I(0), 8);
+                return R(tmp);
+            }
             if (e.global >= 0) return LoadOrAddress(Address(e), e.ty);
             std::size_t v = static_cast<std::size_t>(e.var);
             const Type* t = F.vars[v].type;
@@ -1781,11 +1864,35 @@ private:
             InitDefaults(R(made), e.made);
             if (e.callee < 0) return R(made);
         }
+        if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
+            Operand fv = Value(*e.kids[0]);
+            Inst in;
+            in.op = Op::Call;
+            in.a = R(Load(fv, 8, true));
+            Operand env = R(Load(Plus(fv, 8), 8, true));
+            const Type* ft = e.kids[0]->ty;
+            std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
+            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env);
+        }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
         if (g.cAbi) return CallC(e, g);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr);
+    }
+    // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
+    // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
+    // last integer argument.
+    Operand CallWith(const Expr& e, Inst& in, const std::vector<const Type*>& params, const std::vector<ParamMode>& modes,
+                     const Type* res, bool refResult, int made, bool method, const Operand* env) {
+        struct Sig {
+            const std::vector<const Type*>& params;
+            const std::vector<ParamMode>& modes;
+            const Type* result;
+            bool refResult;
+            bool isMethod;
+        } g{params, modes, res, refResult, method};
         int result = -1;
         bool aggregate = g.result->IsAggregate() && !g.refResult;  // a `ref` result comes back as an address
         if (aggregate) {
@@ -1796,7 +1903,7 @@ private:
         if (made >= 0) {
             in.args.push_back(R(made));
             first = 1;
-        } else if (g.methodOf >= 0) {
+        } else if (g.isMethod) {
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
@@ -1830,6 +1937,7 @@ private:
                 in.args.push_back(v);
             }
         }
+        if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
         if (scalar && g.result->IsFloat() && !g.refResult) {

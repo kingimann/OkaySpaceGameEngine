@@ -13,12 +13,7 @@ namespace x64 {
 // `error` (undefined names stay relocations for the linker, link/link.hpp).
 std::vector<unsigned char> elfObject(const Module& m, std::string& error);
 
-// What an object carries beyond its code (additive: elfObject(m, error) is the same as options all off).
-//  - noteGnuStack: an empty .note.GNU-stack section, so the GNU linkers keep the stack of the program it is linked into
-//    not executable (obj/image.hpp, Image::noteGnuStack). For objects that g++/ld link into a C or C++ program.
-struct ObjectOptions {
-    bool noteGnuStack = false;
-};
+// What an object carries beyond its code (obj/elf.hpp ObjectOptions; elfObject(m, error) is the same as all off).
 std::vector<unsigned char> elfObject(const Module& m, std::string& error, const ObjectOptions& options);
 
 // A whole module as a static ELF64 executable on its own (no linker): start code that runs the

@@ -1,0 +1,1 @@
+bad/class_threads_race.okay:12:24: error OS2082: a Counter cannot go to another thread (`c` of Bump): Counter is a class whose reference count is not atomic: write `shareable class Counter` to use its objects from several threads

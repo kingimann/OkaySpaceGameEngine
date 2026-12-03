@@ -32,3 +32,13 @@ void main() {
     print(total + area(b))
     print(math.PI)
 }
+
+class Node {
+    i32 depth
+    weak Node up
+}
+
+i32 climb(Node n) {
+    Node m = n
+    return m.depth
+}

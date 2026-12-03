@@ -18,6 +18,7 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
 std::vector<unsigned char> elfObject(const Module& m, std::string& error, const ObjectOptions& options) {
     Image im;
     im.noteGnuStack = options.noteGnuStack;
+    im.unwindTables = options.unwindTables;
     for (const Function& f : m.funcs) selectFunction(im, f);
     im.textEnd = im.bytes.size();
     layoutData(im, m);
@@ -25,7 +26,9 @@ std::vector<unsigned char> elfObject(const Module& m, std::string& error, const 
         error = im.why;
         return {};
     }
-    return writeElfObject(im);
+    std::vector<unsigned char> out = writeElfObject(im);
+    if (out.empty()) error = im.why;
+    return out;
 }
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {

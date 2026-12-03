@@ -1,0 +1,10 @@
+module class_no_zero
+class Part {
+    i64 n
+}
+class Machine {
+    Part main
+}
+void main() {
+    Machine m = Machine()
+}

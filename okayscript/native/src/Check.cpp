@@ -31,9 +31,12 @@ bool BehindRawPointer(const Expr& e) {
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
-    // a closure may own its captures, an interface value its struct, a type parameter anything (section 29)
-    bool need = t->kind == Type::Kind::Func || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param;
-    if (t->kind == Type::Kind::Array) {
+    // a closure may own its captures, an interface value its struct, a type parameter anything (section 29); a class
+    // reference and a weak one hold a count of their object (section 38)
+    bool need = t->kind == Type::Kind::Func || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param ||
+                t->kind == Type::Kind::Weak || t->isClass;
+    if (t->isClass) {
+    } else if (t->kind == Type::Kind::Array) {
         need = TypeNeedsCleanup(P, t->elem);
     } else if (t->kind == Type::Kind::Struct) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -50,7 +53,8 @@ bool TypeNeedsCleanup(const Program& P, const Type* t) {
 bool TypeHasInits(const Program& P, const Type* t) {
     if (t->inits >= 0) return t->inits == 1;
     bool has = false;
-    if (t->kind == Type::Kind::Array) {
+    if (t->isClass) {  // a reference: the object's starting values are set when it is made (section 38)
+    } else if (t->kind == Type::Kind::Array) {
         has = TypeHasInits(P, t->elem);
     } else if (t->kind == Type::Kind::Struct) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -242,6 +246,7 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.line = f.line;
         c.col = f.col;
         c.init = CloneExpr(f.init.get());
+        c.isWeak = f.isWeak;
         out.push_back(std::move(c));
     }
     return out;
@@ -311,6 +316,8 @@ struct ModScope {
 
 // The most bytes one array type may hold: an array lives in a stack frame or in the executable's data.
 constexpr long long kMaxArrayBytes = 1 << 20;
+// A class object's header (design note 38): the strong count (8 bytes), the weak count (4), the busy word (4).
+constexpr int kObjectHeader = 16;
 
 class Checker {
 public:
@@ -346,7 +353,7 @@ public:
             if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.ifaces.size(); ++i) InFile(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
-            if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+            if (!P.funcs[i].isGeneric && P.funcs[i].classDropOf < 0) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         signaturesDone = true;
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             InFile(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
@@ -373,6 +380,8 @@ public:
             printFn[n] = it->second;
         }
         P.panicFn = printFn["PanicSite"];
+        auto leak = core.funcs.find("ClassLeakCheck");  // design note 38: the leak report at the end of main
+        if (leak != core.funcs.end()) P.preludeFn["ClassLeakCheck"] = leak->second;
         for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
@@ -462,6 +471,7 @@ private:
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
     bool bindIs = false;  // the `if` condition being checked may name what `is` finds
+    bool returning_ = false;  // the value being consumed is a `return`'s
 
     // ---- types
     const Type* Make(Type::Kind k, const std::string& name, int size, int align) {
@@ -485,6 +495,24 @@ private:
         const_cast<Type*>(t)->elem = elem;
         ptrs[elem] = t;
         return t;
+    }
+    // The type of a `weak` field that refers to class `cls` (design note 38): one word, read as `cls?`.
+    std::map<const Type*, const Type*> weaks;
+    const Type* WeakOf(const Type* cls) {
+        auto it = weaks.find(cls);
+        if (it != weaks.end()) return it->second;
+        const Type* t = Make(Type::Kind::Weak, "weak " + cls->name, 8, 8);
+        const_cast<Type*>(t)->elem = cls;
+        weaks[cls] = t;
+        return t;
+    }
+    // `T?` (std.core's Optional<T>), laid out.
+    const Type* OptionalOf(const Type* t, int line, int col) {
+        int opt = FindNamed("Optional", ScopeOf("std.core"), kFindEnum, line, col);
+        if (opt < 0) Fail("OS2001", line, col, "std.core has no Optional");
+        const Type* r = InstEnum(opt, {t});
+        LayoutEnum(r->enumId);
+        return r;
     }
 
     // "i32" with [3] gives "i32[3]"; with [2] on "i32[3]" gives "i32[2][3]": the new size goes next to the base type.
@@ -775,7 +803,7 @@ private:
                 bool same = have.result == want.result && !have.refResult && have.params.size() == want.params.size() &&
                             !have.isUnsafe;
                 for (std::size_t k = 0; same && k < want.params.size(); ++k)
-                    same = have.modes[k] == want.modes[k] && (k == 0 || have.params[k] == want.params[k]);
+                    same = (have.modes[k] == want.modes[k] || (k == 0 && si.isClass)) && (k == 0 || have.params[k] == want.params[k]);
                 if (!same)
                     Fail("OS2063", have.decl->line, have.decl->col,
                          "`" + have.display + "` does not match " + ii.name + "." + want.name + ": it must be written " +
@@ -878,6 +906,8 @@ private:
         decl->line = tp.decl->line;
         decl->col = tp.decl->col;
         decl->isPublic = tp.decl->isPublic;
+        decl->isClass = tp.decl->isClass;
+        decl->isShareable = tp.decl->isShareable;
         decl->fields = CloneFields(tp.decl->fields);
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
         StructInfo si;
@@ -888,9 +918,17 @@ private:
         si.templ = templ;
         si.targs = args;
         si.tbind = Bindings(tp.decl->typeParams, args);
+        si.isClass = tp.decl->isClass;
+        si.isShareable = tp.decl->isShareable;
         auto t = std::make_unique<Type>();
         t->kind = Type::Kind::Struct;
         t->name = si.name;
+        if (si.isClass) {
+            t->isClass = true;
+            t->shareable = si.isShareable;
+            t->size = 8;
+            t->align = 8;
+        }
         int id = static_cast<int>(P.structs.size());
         t->structId = id;
         si.type = t.get();
@@ -1038,10 +1076,18 @@ private:
             si.module = ms.name;
             si.decl = &sd;
             si.isGeneric = !sd.typeParams.empty();
+            si.isClass = sd.isClass;
+            si.isShareable = sd.isShareable;
             auto t = std::make_unique<Type>();
             t->kind = Type::Kind::Struct;
             t->name = sd.name;
             t->structId = static_cast<int>(P.structs.size());
+            if (sd.isClass) {  // a reference: one word (design note 38)
+                t->isClass = true;
+                t->shareable = sd.isShareable;
+                t->size = 8;
+                t->align = 8;
+            }
             si.type = t.get();
             P.typeStore.push_back(std::move(t));
             int id = static_cast<int>(P.structs.size());
@@ -1117,12 +1163,12 @@ private:
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
-            // windows-x64: objects only (section 33: the Microsoft x64 convention at the edge of an object).
-            if ((fd.cExport || fd.cExtern) && !kernel32 &&
-                (target == Target::LinuxArm64 || (target == Target::WindowsX64 && !P.objectMode)))
+            // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
+            // edge stubs, at the edge of an object).
+            if ((fd.cExport || fd.cExtern) && !kernel32 && target != Target::LinuxX64 && !P.objectMode)
                 Fail("OS2040", fd.line, fd.col,
-                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for windows-x64 objects (`--emit obj`), so "
-                     "far (sections 21 and 33)");
+                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
+                     "(`--emit obj`) (sections 21, 33 and 37)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
                 Fail("OS2040", fd.line, fd.col,
                      "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
@@ -1189,6 +1235,9 @@ private:
             Fail("OS2046", md.line, md.col, "a Cleanup method is written `void Cleanup(ref this)`");
         if (md.name == "Init" && (md.thisMode != ParamMode::Ref || md.result))
             Fail("OS2046", md.line, md.col, "an Init method is written `void Init(ref this, ...)`");
+        if (si.isClass && md.thisMode == ParamMode::Own)
+            Fail("OS2096", md.line, md.col, "a method of the class " + si.name + " cannot take `own this`: `this` is a "
+                                            "reference to the object, which other references may share");
         FuncInfo fi;
         fi.name = md.name;
         fi.display = si.name + "." + md.name;
@@ -1492,7 +1541,7 @@ private:
         const Type* it = k.ty;
         if (to->kind != Type::Kind::Struct || !HasIface(to, it->ifaceId))
             FailAt("OS2062", e, to->name + " does not implement " + it->name + ": `as` on a " + it->name + " gives one of the structs that implement it");
-        if (NeedsCleanup(to))
+        if (NeedsCleanup(to) && !to->isClass)  // a class reference is copied with its count (design note 38)
             FailAt("OS2065", e, "`as " + to->name + "` would copy a value that needs cleanup: write `if (x is " + to->name + " name)` to look at it");
         Consume(k, false);
         int opt = FindNamed("Optional", *mod, kFindEnum, e.line, e.col);
@@ -1588,7 +1637,10 @@ private:
             return;
         }
         if (t->kind != Type::Kind::Struct) return;
-        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        UseStructInits(P.structs[static_cast<std::size_t>(t->structId)]);
+    }
+    // A struct's (or class's) `$init` method is compiled, and those of its fields' types.
+    void UseStructInits(const StructInfo& si) {
         auto m = si.methods.find("$init");
         if (m != si.methods.end()) P.funcs[static_cast<std::size_t>(m->second)].used = true;
         for (const FieldInfo& f : si.fields) UseInits(f.type);
@@ -1889,6 +1941,7 @@ private:
     void Layout(int id) {
         StructInfo& si = P.structs[static_cast<std::size_t>(id)];
         if (si.state == 2) return;
+        if (si.state == 1 && si.isClass) return;  // a reference to an object being laid out: its size is a word (section 38)
         if (si.state == 1) Fail("OS2018", si.decl->line, si.decl->col, "struct " + si.name + " contains itself");
         si.state = 1;
         const ModScope& ms = ScopeOf(si.module);
@@ -1899,17 +1952,36 @@ private:
             const std::map<std::string, const Type*>* v;
             ~Restore() { b = v; }
         } restore{bind, savedBind};
-        int offset = 0;
-        int align = 1;
+        // a class's fields come after the object header (design note 38): the strong count, the weak count, the busy word
+        int offset = si.isClass ? kObjectHeader : 0;
+        int align = si.isClass ? 8 : 1;
         std::set<std::string> names;
         for (const FieldDecl& fd : si.decl->fields) {
             if (!names.insert(fd.name).second)
                 Fail("OS2004", fd.line, fd.col, "field `" + fd.name + "` is already defined in " + si.name);
             const Type* ft = Resolve(*fd.type, ms);
+            if (fd.isWeak) {
+                if (!ft->isClass)
+                    Fail("OS2096", fd.line, fd.col, "`weak` goes with a reference to a class, not a " + ft->name +
+                                                        " (a weak reference reads as `" + ft->name + "?` once the object is gone)");
+                if (fd.init)
+                    FailAt("OS2096", *fd.init, "a `weak` field has no starting value: it starts empty (reading it gives none)");
+                StructInfo& target = P.structs[static_cast<std::size_t>(ft->structId)];
+                target.weakUsed = true;
+                ft = WeakOf(ft);
+            }
             if (si.module != "std.sync") GuardStays(ft, "a field of " + si.name, fd.line, fd.col);
             if (ContainsSlice(ft))
                 Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
-            if (ft->kind == Type::Kind::Struct) Layout(ft->structId);
+            if (si.isShareable) {
+                // every field of a shareable class is reached by several threads at once (design note 38)
+                std::string why;
+                const Type* seen = ft->kind == Type::Kind::Weak ? ft->elem : ft;
+                if (!ThreadSafe(seen, why, true))
+                    Fail("OS2097", fd.line, fd.col, "a field of the shareable class " + si.name + " must be safe to use from "
+                                                        "several threads at once, and " + seen->name + " is not: " + why);
+            }
+            if (ft->kind == Type::Kind::Struct && !ft->isClass) Layout(ft->structId);
             if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
@@ -1917,8 +1989,14 @@ private:
             if (ft->align > align) align = ft->align;
         }
         if (offset % align) offset += align - offset % align;
-        si.type->size = offset;
-        si.type->align = align;
+        if (si.isClass) {  // the value is the reference; the object is on the heap
+            si.objSize = offset;
+            si.objAlign = align;
+            ClassDrop(id);
+        } else {
+            si.type->size = offset;
+            si.type->align = align;
+        }
         si.state = 2;
     }
 
@@ -2034,6 +2112,10 @@ private:
     }
     void NeedCType(const Type* t, int line, int col) {
         bool ok = CLayout(t, false);
+        if (t->isClass)
+            Fail("OS2041", line, col,
+                 "a reference to a class object (" + t->name + ") cannot cross the C boundary: C does not keep the object's "
+                 "count; pass numbers or a struct of them (design note 38)");
         if (t->kind == Type::Kind::Struct) {
             Layout(t->structId);
             ok = true;
@@ -2044,7 +2126,7 @@ private:
                 for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(s->structId)].fields) {
                     const Type* ft = fi.type;
                     while (ft->kind == Type::Kind::Array) ft = ft->elem;
-                    if (ft->kind == Type::Kind::Struct) todo.push_back(ft);
+                    if (ft->kind == Type::Kind::Struct && !ft->isClass) todo.push_back(ft);
                     else if (!CLayout(ft, true)) ok = false;
                 }
             }
@@ -2093,15 +2175,18 @@ private:
         if (f.methodOf >= 0) {
             // `this`: the struct the method is called on (passed by its address unless the method takes it with `own`)
             const StructInfo& si = P.structs[static_cast<std::size_t>(f.methodOf)];
+            // a class's method gets the reference itself in every mode (design note 38): its fields are the object's,
+            // changeable through any reference; `ref this` (Init, Cleanup) says nothing more there
+            const ParamMode tm = si.isClass ? ParamMode::Read : f.decl->thisMode;
             f.params.push_back(si.type);
-            f.modes.push_back(f.decl->thisMode);
+            f.modes.push_back(tm);
             VarInfo v;
             v.name = "this";
             v.type = si.type;
             v.isParam = true;
-            v.mode = f.decl->thisMode;
-            v.isRef = f.decl->thisMode == ParamMode::Ref;
-            v.borrowed = f.decl->thisMode != ParamMode::Own;
+            v.mode = tm;
+            v.isRef = tm == ParamMode::Ref;
+            v.borrowed = tm != ParamMode::Own;
             v.line = f.decl->line;
             f.vars.push_back(v);
         }
@@ -2376,6 +2461,17 @@ private:
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             const Type* t = Target(target, plain);
+            if (target.weakField) {
+                // `x.parent = p` (design note 38): the weak field refers to p's object without keeping it; `= none` (a
+                // `T?`) empties it
+                if (!plain) FailAt("OS2096", target, "a `weak` field is only set with `=`");
+                const Type* cls = P.enums[static_cast<std::size_t>(t->enumId)].targs[0];
+                const Type* rt = Check(*s.expr, t);
+                if (rt != cls && rt != t) Require(*s.expr, rt, cls);
+                Consume(*s.expr, false);
+                ClassLendCheck(target, *s.expr);
+                return;
+            }
             if (s.kind == StmtKind::IncDec) {
                 if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
             } else if (plain) {
@@ -2405,6 +2501,7 @@ private:
                         FailAt("OS2015", *s.expr, "division by zero");
                 }
             }
+            if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
             return;
         }
@@ -2626,7 +2723,9 @@ private:
                     RefResultPlace(*s.expr, *s.expr);
                 } else {
                     Require(*s.expr, rt, fn->result);
+                    returning_ = true;  // a class reference in a local moves out instead of being counted (design note 38)
                     Consume(*s.expr, true);
+                    returning_ = false;
                 }
             }
             flow.dead = true;
@@ -2892,6 +2991,14 @@ private:
         for (;;) {
             if (root->kind == ExprKind::Field) {
                 if (root->isLength) FailAt("OS2019", *root, "`length` cannot be changed");
+                const Type* bt = root->kids[0]->ty;
+                if (bt && bt->isClass) {  // a field of a class object: changeable through any reference (design note 38)
+                    if (bt->shareable && !InOwnInit(bt))
+                        FailAt("OS2098", *root, "`" + root->text + "` is a field of the shareable class " + bt->name +
+                                                    ": it is set by Init and then only read, as several threads may read it "
+                                                    "at once (keep what changes in an Atomic or a Mutex field)");
+                    return -1;
+                }
                 root = root->kids[0].get();
             } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array) {
                 root = root->kids[0].get();
@@ -2939,7 +3046,15 @@ private:
             FailAt("OS2022", *root, "`" + root->text + "` is a constant: it cannot be changed");
         return -1;
     }
+    // The function being checked is the Init (or the starting values) of class t, which sets its fields.
+    bool InOwnInit(const Type* t) const {
+        const FuncInfo* o = Outermost();
+        return o && o->methodOf == t->structId && (o->name == "Init" || o->name == "$init");
+    }
     void ReadOnlyCheck(const VarInfo& vi, int line, int col) {
+        if (vi.isParam && vi.name == "this" && vi.type->isClass)
+            Fail("OS2006", line, col, "`this` refers to the object the method was called on: it cannot be changed (its "
+                                      "fields can)");
         if (vi.isParam && vi.mode == ParamMode::Read && vi.name == "this")
             Fail("OS2006", line, col, "this method borrows `this` to read: write `ref this` to change it");
         if (vi.isParam && vi.mode == ParamMode::Read)
@@ -3515,6 +3630,10 @@ private:
                 for (const FieldInfo& f : si.fields) {
                     if (f.name == e.text) {
                         e.fieldOffset = f.offset;
+                        if (f.type->kind == Type::Kind::Weak) {  // read as `T?` (design note 38)
+                            e.weakField = true;
+                            return OptionalOf(f.type->elem, e.line, e.col);
+                        }
                         return f.type;
                     }
                 }
@@ -3685,6 +3804,16 @@ private:
         if (!IsAnyLiteral(l) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
             const Type* lt = Check(l, cmp ? nullptr : want);
             l.prechecked = true;
+            if (lt->isClass && (op == "==" || op == "!=") &&
+                !P.structs[static_cast<std::size_t>(lt->structId)].methods.count("Equals")) {
+                // two references to class objects: the same object or not (design note 38)
+                const Type* rt = Check(r, lt);
+                if (rt != lt) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + lt->name + " and " + rt->name);
+                Consume(l, false);
+                Consume(r, false);
+                e.builtin = kClassSame;
+                return boolT;
+            }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
         }
         if (cmp) {
@@ -3794,6 +3923,10 @@ private:
             Fail("OS2012", e.line, e.col,
                  "`" + op + "` on " + si.name + " needs a method `" + method + "` (operators on structs are methods with fixed " +
                      "names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At)");
+        if (lt->isClass)  // design note 38: `==` and `!=` on a class without Equals compare which object
+            Fail("OS2065", e.line, e.col,
+                 "`" + op + "` on the class " + si.name + " is not an operator call: call " + si.name + "." + method +
+                     " by name" + (method == "Equals" ? " (`==` compares which object only for a class without Equals)" : ""));
         if (NeedsCleanup(lt))
             Fail("OS2065", e.line, e.col,
                  "`" + op + "` is for value structs, and " + si.name + " needs cleanup: call " + si.name + "." + method + " by name");
@@ -4026,6 +4159,20 @@ private:
         if (e.boxTo) e.boxOwn = move;  // given away: the interface value owns it; only lent: it looks at it
         const Type* t = e.ty;
         if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (t->isClass && move && !IsTemporary(e) && e.builtin != kEnumMake && !RawRoot(e)) {
+            // A class reference is shared (design note 38): taking one from a place copies it and adds one to the count.
+            // It moves only out of a variable of this function's own that ends anyway: `return x`, or `own x` written at
+            // the call (then x cannot be read again until it is set again).
+            bool moves = false;
+            if (e.kind == ExprKind::Name && e.var >= 0 && (returning_ || e.ownArg)) {
+                const VarInfo& v = fn->vars[static_cast<std::size_t>(e.var)];
+                moves = !v.borrowed && !v.isRef && !v.ownCopy && !v.lentToClosure && !v.borrowingClosure;
+            }
+            if (!moves) {
+                e.retain = true;
+                return;
+            }
+        }
         if (move && e.kind == ExprKind::Lambda && e.borrowing)
             FailAt("OS2064", e, "this lambda borrows " + CapturedNames(e) + ": it can only be passed to a parameter "
                                 "or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)");
@@ -4166,7 +4313,9 @@ private:
 
     static bool IsTemporary(const Expr& e) {
         return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit ||
-               e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName);
+               e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
+               e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
+               (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
     }
 
     // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
@@ -4188,6 +4337,9 @@ private:
                 if (!arg.refArg)
                     FailAt("OS2048", arg, "`" + g.display + "` changes this argument: write `ref` before it");
                 const Type* at = done ? done : Check(arg, nullptr);
+                if (arg.weakField)
+                    FailAt("OS2096", arg, "a `weak` field cannot be lent with `ref`: it is read as a new " + at->name +
+                                              " (set it with `=`)");
                 if (at != pt)
                     FailAt("OS2002", arg, "expected " + pt->name + ", found " + at->name +
                                               " (a `ref` argument has exactly the parameter's type)");
@@ -4214,14 +4366,18 @@ private:
         case Type::Kind::Array: return Zeroable(t->elem, why);
         case Type::Kind::Struct: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (t->isClass) {
+                why = "a " + si.name + " always refers to an object: give it one (" + si.name + "(..)), or write " + si.name +
+                      "? for one that may be none";
+                return false;
+            }
             if (si.methods.count("Init")) {
                 why = si.name + " is made by its Init method: write " + si.name + "(..) with Init's arguments";
                 return false;
             }
-            for (const FieldInfo& f : si.fields)
-                if (!Zeroable(f.type, why)) return false;
-            return true;
+            return FieldsZeroable(si, why);
         }
+        case Type::Kind::Weak: return true;  // none
         case Type::Kind::Enum: {
             const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
             if (t->payload) {
@@ -4240,6 +4396,39 @@ private:
         case Type::Kind::Param: why = "a type parameter's zero is not known"; return false;
         default: return true;
         }
+    }
+    // A new object of class t is made here (design note 38): its starting values are compiled, and the heap is used.
+    void MakesObject(const Type* t) {
+        P.usesClasses = true;
+        UseStructInits(P.structs[static_cast<std::size_t>(t->structId)]);
+    }
+    // Every class that is laid out gets the function that cleans up and frees one of its objects when its strong count
+    // reaches zero (design note 38; the lowering writes its body), and the program uses std.mem's Alloc and Free.
+    void ClassDrop(int sid) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        if (P.classDrop.count(sid)) return;
+        const ModScope& mem = ScopeOf("std.mem");
+        P.memAlloc = mem.funcs.at("Alloc");
+        P.memFree = mem.funcs.at("Free");
+        FuncInfo d;
+        d.name = si.name + " object cleanup";
+        d.module = si.module;
+        d.file = ScopeOf(si.module).file;
+        d.decl = nullptr;
+        d.display = d.name;
+        d.symbol = UniqueSymbol(si.module + "." + si.name + ".$drop");
+        d.result = voidT;
+        d.classDropOf = sid;
+        d.checked = true;
+        P.classDrop[sid] = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(d));
+    }
+    // The fields of a new value start as zeros, then their starting values (`$init`): a class reference with a
+    // starting value is set there (design note 38); the other fields must allow zeros.
+    bool FieldsZeroable(const StructInfo& si, std::string& why) {
+        for (std::size_t k = 0; k < si.fields.size(); ++k)
+            if (!(si.decl->fields[k].init && si.fields[k].type->isClass) && !Zeroable(si.fields[k].type, why)) return false;
+        return true;
     }
     // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
     const Type* TypeCallee(Expr& e, Expr& callee) {
@@ -4286,6 +4475,7 @@ private:
         e.builtin = kMake;
         e.made = t;
         UseInits(t);
+        if (t->isClass) MakesObject(t);
         std::size_t nargs = e.kids.size() - 1;
         if (t->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
@@ -4309,6 +4499,12 @@ private:
                  "`" + t->name + "()` makes a value that starts as zeros and takes no arguments" +
                      (t->kind == Type::Kind::Struct ? " (" + t->name + " has no Init method)" : std::string()));
         std::string why;
+        if (t->isClass) {  // a new object: zeros, then the field starting values (design note 38)
+            if (!FieldsZeroable(P.structs[static_cast<std::size_t>(t->structId)], why))
+                Fail("OS2054", callee.line, callee.col, "the fields of a new " + t->name + " cannot start as zeros: " + why +
+                                                            " (give the field a starting value, or " + t->name + " an Init method)");
+            return t;
+        }
         if (!Zeroable(t, why)) Fail("OS2054", callee.line, callee.col, t->name + " cannot start as zeros: " + why);
         if (!t->IsAggregate()) {  // a number, bool, char, plain enum or pointer: the constant 0
             e.isConst = true;
@@ -4360,7 +4556,14 @@ private:
             why = "a slice (" + t->name + ") borrows an array";
             return false;
         case Type::Kind::Array: return ThreadSafe(t->elem, why, shared);
+        case Type::Kind::Weak: return ThreadSafe(t->elem, why, shared);
         default: break;
+        }
+        if (t->isClass) {  // design note 38: only a shareable class counts its references with atomic operations
+            if (t->shareable) return true;  // its fields were checked when it was laid out
+            why = t->name + " is a class whose reference count is not atomic: write `shareable class " +
+                  P.structs[static_cast<std::size_t>(t->structId)].name + "` to use its objects from several threads";
+            return false;
         }
         if (visiting_.count(t)) return true;  // a recursive type (through a Box): decided by its other parts
         visiting_.insert(t);
@@ -4792,7 +4995,64 @@ private:
             if (!pa[i].empty() && !pb[i].empty() && pa[i] != pb[i]) return false;
         return true;
     }
+    // Design note 38: a variable lent to be changed (`ref a`, or a lambda that borrows it) could be given another object
+    // while the call runs, and the old object could end with it: so nothing else in the same call may reach through
+    // that variable into a class object (the lowering does not keep a count for such places).
+    static int OwnRoot(const Expr* e) {  // the variable whose own storage the place is in (not through an object), or -1
+        while (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
+                                              e->kids[0]->ty->kind == Type::Kind::Array)) {
+            if (e->kind == ExprKind::Field && e->kids[0]->ty && e->kids[0]->ty->isClass) return -1;
+            e = e->kids[0].get();
+        }
+        return e->kind == ExprKind::Name ? e->var : -1;
+    }
+    static int ClassRoot(const Expr* e) {  // the variable a place reaches a class object through, or -1
+        bool crossed = e->ty && e->ty->isClass;
+        for (;;) {
+            if (e->kind == ExprKind::Field && e->variant < 0 && !e->isLength && !e->kids.empty()) {
+                if (e->kids[0]->ty && e->kids[0]->ty->isClass) crossed = true;
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array) {
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Call && e->refPlace && e->kids[0]->kind == ExprKind::Field && e->thisMode >= 0) {
+                e = e->kids[0]->kids[0].get();
+            } else {
+                break;
+            }
+        }
+        return crossed && e->kind == ExprKind::Name ? e->var : -1;
+    }
+    static void RefRoots(const Expr& e, std::set<int>& out) {
+        if (e.refArg) {
+            int r = OwnRoot(&e);
+            if (r >= 0) out.insert(r);
+        }
+        if (e.kind == ExprKind::Lambda && e.borrowing)
+            for (const auto& k : e.kids)
+                if (k && k->var >= 0) out.insert(k->var);
+        for (const auto& k : e.kids)
+            if (k) RefRoots(*k, out);
+        if (e.orElse) RefRoots(*e.orElse, out);
+    }
+    void ClassLendCheck(const Expr& place, const Expr& other) {
+        int r = ClassRoot(&place);
+        if (r < 0) return;
+        std::set<int> roots;
+        RefRoots(other, roots);
+        if (roots.count(r))
+            FailAt("OS2049", place, "`" + fn->vars[static_cast<std::size_t>(r)].name + "` is lent to be changed in this " +
+                                        "statement, so the object it refers to cannot be used in it (it could be replaced "
+                                        "and end while it is used)");
+    }
     void ExclusiveCheck(const Expr& call, const Expr* refThis) {
+        if (fn) {
+            std::vector<const Expr*> places;
+            if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0) places.push_back(call.kids[0]->kids[0].get());
+            for (std::size_t i = 1; i < call.kids.size(); ++i) places.push_back(call.kids[i].get());
+            for (const Expr* p : places)
+                for (const Expr* o : places)
+                    if (o != p) ClassLendCheck(*p, *o);
+        }
         std::vector<std::pair<int, const Expr*>> lent;
         if (refThis) lent.push_back({RootVar(refThis), refThis});
         for (std::size_t i = 1; i < call.kids.size(); ++i)
@@ -4996,6 +5256,9 @@ private:
             found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
         }
         const StructInfo& si = *found;
+        if (si.isClass)
+            Fail("OS2096", e.line, e.col, "a " + si.name + " object is made with " + si.name + "() or " + si.name +
+                                              "(args) (its Init method), which give a reference to it (design note 38)");
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
             const std::string& n = e.fieldNames[i];
@@ -5004,12 +5267,19 @@ private:
                 if (fi.name == n) f = &fi;
             if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
             if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+            if (f->type->kind == Type::Kind::Weak) {  // a weak field: given the object (or a `T?`) it refers to
+                const Type* opt = OptionalOf(f->type->elem, e.line, e.col);
+                const Type* rt = Check(*e.kids[i], opt);
+                if (rt != opt) Require(*e.kids[i], rt, f->type->elem);
+                Consume(*e.kids[i], false);
+                continue;
+            }
             Require(*e.kids[i], Check(*e.kids[i], f->type), f->type);
             Consume(*e.kids[i], true);
         }
         for (std::size_t k = 0; k < si.fields.size(); ++k) {
             const FieldInfo& fi = si.fields[k];
-            if (seen.count(fi.name)) continue;
+            if (seen.count(fi.name) || fi.type->kind == Type::Kind::Weak) continue;  // a weak field left out starts empty
             const FieldDecl& fd = si.decl->fields[k];
             if (!fd.init)
                 Fail("OS2010", e.line, e.col, "field `" + fi.name + "` of " + si.name + " is not set (and has no starting value)");

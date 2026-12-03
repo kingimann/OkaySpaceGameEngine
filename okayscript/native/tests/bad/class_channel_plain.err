@@ -1,0 +1,1 @@
+bad/class_channel_plain.okay:7:19: error OS2082: Channel<Node>: what it holds goes from one thread to another, and a Node cannot: Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

@@ -1,5 +1,5 @@
 module interface_moved
-// An interface value owns its struct: it moves, it is not copied (section 26).
+// An interface value owns its struct: it moves, it is not copied (section 29).
 interface Shape {
     f64 Area(this)
 }

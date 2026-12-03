@@ -1,5 +1,5 @@
 module func_value_generic
-// A generic function is not one function: it cannot be a value (section 26).
+// A generic function is not one function: it cannot be a value (section 29).
 T Id<T>(T x) {
     return x
 }

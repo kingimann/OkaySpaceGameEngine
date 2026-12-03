@@ -1,5 +1,5 @@
 module as_needs_cleanup
-// `as` copies the struct out, so it is only for structs without cleanup (section 26).
+// `as` copies the struct out, so it is only for structs without cleanup (section 29).
 interface Shape {
     f64 Area(this)
 }

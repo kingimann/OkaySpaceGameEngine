@@ -232,7 +232,7 @@ struct Owned {
     int flag = -1;
 };
 
-// The vtable of struct `sid` as interface `iid` (section 26): [cleanup, size, sid, methods in the interface's order].
+// The vtable of struct `sid` as interface `iid` (section 29): [cleanup, size, sid, methods in the interface's order].
 // `owned`: an interface value that owns its block (the cleanup frees it); else one that only looks (no cleanup).
 std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
     return std::string(owned ? "vtable." : "vtable.lent.") + p.structs[static_cast<std::size_t>(sid)].module + "." +
@@ -324,7 +324,7 @@ public:
 
 private:
     int envReg = -1;  // a lambda: the vreg of its env
-    // ---- function values and closures (section 26)
+    // ---- function values and closures (section 29)
     // The cleanup of an owning closure's env (its one argument): the captures that need it, then the block itself.
     Function ClosureCleanup() {
         const FuncInfo& L = P.funcs[static_cast<std::size_t>(F.closureOf)];
@@ -1042,7 +1042,7 @@ private:
             StartBlock(end);
         }
     }
-    // Set the field starting values of the zero-filled value of type t at addr (section 26): the struct's `$init`
+    // Set the field starting values of the zero-filled value of type t at addr (section 29): the struct's `$init`
     // method, then the fields that hold such values themselves (an array: each element).
     void InitDefaults(Operand addr, const Type* t) {
         if (!TypeHasInits(P, t)) return;

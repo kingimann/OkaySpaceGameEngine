@@ -494,7 +494,7 @@ private:
         m.funcs.push_back(std::move(f));
     }
 
-    // interface Name { R Method(this, T a) ... } (section 26): method declarations without bodies.
+    // interface Name { R Method(this, T a) ... } (section 29): method declarations without bodies.
     void Interface(ModuleFile& m, bool isPublic) {
         Next();  // interface
         InterfaceDecl d;
@@ -580,7 +580,7 @@ private:
             fd.line = Peek().line;
             fd.col = Peek().column;
             fd.name = ExpectPlainIdent("a field name");
-            if (Is(Tok::LParen) || Is(Tok::Lt)) {
+            if ((Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
                 FuncDecl f;
                 f.isMethod = true;
                 f.isPublic = memberPublic;
@@ -1145,7 +1145,7 @@ private:
                 Token open = Next();
                 ExprP call = NewExpr(ExprKind::Call, e->line, e->col);
                 if (e->kind != ExprKind::Name && e->kind != ExprKind::Field && e->kind != ExprKind::Call &&
-                    e->kind != ExprKind::Index && !e->parens)  // the others: a function value (section 26)
+                    e->kind != ExprKind::Index && !e->parens)  // the others: a function value (section 29)
                     Fail("OS1002", open.line, open.column, "only a function can be called");
                 call->kids.push_back(std::move(e));
                 ++depth_;
@@ -1329,7 +1329,7 @@ private:
         }
     }
 
-    // (T a, U b) => expr, (a, b) => { statements }, () => expr: a lambda (design note 2.1, section 26). A parameter's
+    // (T a, U b) => expr, (a, b) => { statements }, () => expr: a lambda (design note 2.1, section 29). A parameter's
     // type may be left out where the lambda goes to a known function type. An expression body is a `return` of it
     // (marked with op "=>": the checker makes it a plain statement when the result is void).
     ExprP Lambda(const Token& at, bool owning) {

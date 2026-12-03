@@ -1,5 +1,5 @@
 module interface_not_implemented
-// A struct is an interface value only if it says it implements it (section 26).
+// A struct is an interface value only if it says it implements it (section 29).
 interface Shape {
     f64 Area(this)
 }

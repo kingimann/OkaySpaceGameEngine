@@ -138,7 +138,7 @@ public struct List<T> {
     public void Sort(ref this) {
         SortBy((a, b) => a < b)
     }
-    // Sort so that no item comes after one it goes `before` (section 26: a lambda or a function value; `before(a, b)`
+    // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
     // is true when a must come first, as `<` is for Sort). Introsort: quicksort with the median of three as the pivot,
     // insertion sort for short runs, and heapsort when the quicksort goes too deep, so it is O(n log n) for every
     // input. Not stable. Items are only swapped, never copied, so any T can be sorted.

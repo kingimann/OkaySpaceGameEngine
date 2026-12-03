@@ -1,5 +1,5 @@
 module lambda_missing_return
-// A lambda with a result must return on every path (section 26).
+// A lambda with a result must return on every path (section 29).
 void main() {
     (i32) => i32 f = (i32 x) => {
         if (x > 0) {

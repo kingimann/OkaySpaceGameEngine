@@ -1,5 +1,5 @@
 module is_name_outside_if
-// A name after `is` is only for `if (x is T name)` (section 26).
+// A name after `is` is only for `if (x is T name)` (section 29).
 interface Shape {
     f64 Area(this)
 }

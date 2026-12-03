@@ -1,5 +1,5 @@
 module lambda_param_type_unknown
-// A lambda parameter needs a type unless the lambda goes to a known function type (section 26).
+// A lambda parameter needs a type unless the lambda goes to a known function type (section 29).
 void main() {
     print(((a) => a + 1)(2))
 }

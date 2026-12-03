@@ -1,5 +1,5 @@
 module operators
-// Operators on structs (23.4, section 26): methods with fixed names. Plus, Minus, Times, Divide, Remainder, Negate,
+// Operators on structs (23.4, section 29): methods with fixed names. Plus, Minus, Times, Divide, Remainder, Negate,
 // Equals (== and !=), Compare (< <= > >=), and Get / At for `x[i]` (At where the place is changed).
 
 struct V2 {

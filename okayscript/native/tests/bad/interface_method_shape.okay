@@ -1,5 +1,5 @@
 module interface_method_shape
-// An implementing method has the same result, parameters and this (OS2063, section 26).
+// An implementing method has the same result, parameters and this (OS2063, section 29).
 interface Shape {
     f64 Area(this)
 }

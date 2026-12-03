@@ -1,5 +1,5 @@
 module is_never_holds
-// `is` names a struct that implements the interface (section 26).
+// `is` names a struct that implements the interface (section 29).
 interface Shape {
     f64 Area(this)
 }

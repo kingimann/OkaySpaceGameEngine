@@ -30,7 +30,7 @@ bool BehindRawPointer(const Expr& e) {
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
-    // a closure may own its captures, an interface value its struct, a type parameter anything (section 26)
+    // a closure may own its captures, an interface value its struct, a type parameter anything (section 29)
     bool need = t->kind == Type::Kind::Func || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param;
     if (t->kind == Type::Kind::Array) {
         need = TypeNeedsCleanup(P, t->elem);
@@ -242,7 +242,7 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
     return out;
 }
 
-// `$init`, the method that sets a struct's field starting values (design note 1.4 `field`, section 26): one
+// `$init`, the method that sets a struct's field starting values (design note 1.4 `field`, section 29): one
 // `this.f = value` per field written with a starting value. Made from the declaration, so the instances of a generic
 // struct get their own copy; the lowering calls it after a new value is zero-filled (TypeHasInits).
 FuncDecl MakeInitMethod(const StructDecl& sd) {
@@ -445,7 +445,7 @@ private:
         std::vector<Flow> continues;
     };
     std::vector<LoopCtx> loops;
-    // Lambdas being checked (section 26), outermost first: each keeps the context around it and the names it captures.
+    // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
     bool bindIs = false;  // the `if` condition being checked may name what `is` finds
@@ -509,7 +509,7 @@ private:
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
     // a parameter: never a field, an array element, a variable of the module, or a result.
-    // A function type (section 26): one Type per list of parameter types and result.
+    // A function type (section 29): one Type per list of parameter types and result.
     const Type* FuncOf(const std::vector<const Type*>& params, const Type* result) {
         auto key = std::make_pair(params, result);
         auto it = funcTypes.find(key);
@@ -697,7 +697,7 @@ private:
         return b;
     }
 
-    // ---- interfaces (design note 2.3, section 26)
+    // ---- interfaces (design note 2.3, section 29)
     // The methods an interface lists: each one's parameters and result, as a FuncInfo that calls are checked against.
     void IfaceMethods(IfaceInfo& ii) {
         const ModScope& ms = ScopeOf(ii.module);
@@ -1212,7 +1212,7 @@ private:
     };
     // The function whose body is being checked, outside any lambda in it.
     FuncInfo* Outermost() const { return frames.empty() ? fn : frames.front().outside.fn; }
-    // ---- lambdas and the names they capture (section 26)
+    // ---- lambdas and the names they capture (section 29)
     // `name` is not a local of the lambda being checked: a local of the code around it becomes a capture, or -1.
     int Capture(const std::string& name) {
         if (frames.empty() || !fn || fn != frames.back().lam) return -1;  // (a default value is checked outside)
@@ -1452,7 +1452,7 @@ private:
         LayoutEnum(r->enumId);
         return r;
     }
-    // A function named as a value (section 26): {its code, no env}. Only a plain function of this program's own
+    // A function named as a value (section 29): {its code, no env}. Only a plain function of this program's own
     // convention, with read parameters, can be called through a value.
     const Type* FuncName(Expr& e, int fi) {
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
@@ -1504,7 +1504,7 @@ private:
         }
     }
 
-    // ---- values written in a declaration and used elsewhere (section 26): default argument values and field starting
+    // ---- values written in a declaration and used elsewhere (section 29): default argument values and field starting
     // values are checked where they are used, but in the module (and the generic instance) they were written in, with
     // no local names in sight, as a module-level constant is.
     const Type* CheckOutside(Expr& e, const Type* want, const std::string& module,
@@ -2280,7 +2280,7 @@ private:
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
             } else if (t->kind == Type::Kind::Struct) {
-                // `a += b` on a struct: `a = a + b` (the operator's method, section 26)
+                // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
                 sum->op = s.op.substr(0, 1);
                 sum->kids.push_back(CloneExpr(&target));
@@ -3572,7 +3572,7 @@ private:
     }
 
     // ---- operators on structs (23.4: only value structs; arithmetic, comparison and indexing; each one a method with
-    // a fixed name; section 26). `a + b` is a.Plus(b), `-a` a.Negate(), `a == b` a.Equals(b), `a != b` !a.Equals(b),
+    // a fixed name; section 29). `a + b` is a.Plus(b), `-a` a.Negate(), `a == b` a.Equals(b), `a != b` !a.Equals(b),
     // `a < b` a.Compare(b) < 0 (and <=, >, >= the same way: Compare gives a negative number, 0 or a positive one), and
     // `x[i]` x.Get(i), or x.At(i) where the place is changed. The left side is the one the method is called on, and
     // it is worked out first, as for numbers.
@@ -3677,6 +3677,7 @@ private:
                 if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
                 Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
             }
+            if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));

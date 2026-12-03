@@ -1,5 +1,5 @@
 module default_args
-// Default argument values (design note 1.4 `param`, 23.4: yes; no function overloading; section 26). A call may leave
+// Default argument values (design note 1.4 `param`, 23.4: yes; no function overloading; section 29). A call may leave
 // out the last arguments whose parameters have default values; each value is worked out at the call, in the module of
 // the function (so `LIMIT` below is this module's constant even when another module calls).
 

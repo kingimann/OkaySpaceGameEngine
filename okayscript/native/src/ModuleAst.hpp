@@ -86,13 +86,13 @@ struct Expr {
     bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
     bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
-    bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 26)
+    bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 29)
     bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
     bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)
     std::shared_ptr<FuncDecl> lambda;  // Lambda: its parameters (a parameter's type may be left out) and body
     const Type* boxTo = nullptr;  // filled by the checker: this struct value becomes a value of this interface
     bool boxOwn = true;      // boxTo: the interface value owns the struct (moved in); else it only looks at it (lent)
-    bool owning = false;     // Lambda written `own (..) => ..`: it keeps copies of what it captures (section 26)
+    bool owning = false;     // Lambda written `own (..) => ..`: it keeps copies of what it captures (section 29)
     bool borrowing = false;  // Lambda (filled by the checker): it captures names by reference, so it cannot be kept
 };
 
@@ -181,7 +181,7 @@ struct TypeParam {
     std::string name;
     int line = 0;
     int col = 0;
-    // `T: Shape` (section 26): the interfaces a type argument must implement. Shared, so declarations copy cheaply.
+    // `T: Shape` (section 29): the interfaces a type argument must implement. Shared, so declarations copy cheaply.
     std::vector<std::shared_ptr<TypeRef>> constraints;
 };
 
@@ -224,10 +224,10 @@ struct StructDecl {
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
     std::vector<TypeParam> typeParams;  // a generic struct
-    std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 26)
+    std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 29)
 };
 
-// `interface Shape { f32 Area(this) void Grow(ref this, f32 by) }` (design note 2.3, section 26): methods without bodies
+// `interface Shape { f32 Area(this) void Grow(ref this, f32 by) }` (design note 2.3, section 29): methods without bodies
 // that a struct implementing it must have, with the same parameters, result, and `this` or `ref this`.
 struct InterfaceDecl {
     std::string name;

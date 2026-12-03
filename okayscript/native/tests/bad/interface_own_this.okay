@@ -1,5 +1,5 @@
 module interface_own_this
-// An interface method takes `this` or `ref this` (section 26).
+// An interface method takes `this` or `ref this` (section 29).
 interface Shape {
     f64 Area(this)
 }

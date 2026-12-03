@@ -35,11 +35,11 @@ struct Type {
     int enumId = -1;             // Enum
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
-    // Func (section 26): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
+    // Func (section 29): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
     // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
     std::vector<const Type*> fparams;
     const Type* fresult = nullptr;
-    // Iface (section 26): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
+    // Iface (section 29): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
     // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
     int ifaceId = -1;
     // Param: a type parameter while a generic body is checked against its constraints (never compiled): what it must
@@ -123,7 +123,7 @@ struct VarInfo {
     bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
     bool everMoved = false;  // some statement moves its value out (the lowering then keeps a drop flag for it)
     bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
-    bool borrowingClosure = false;  // holds a lambda that borrows names (section 26): it cannot move
+    bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
     int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
 };
 
@@ -159,7 +159,7 @@ struct FuncInfo {
     // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
     bool cAbi = false;
     bool isExtern = false;
-    // A lambda's body (section 26): it takes the closure's env as one more integer argument after the others.
+    // A lambda's body (section 29): it takes the closure's env as one more integer argument after the others.
     // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
     // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
     bool isLambda = false;
@@ -172,7 +172,7 @@ struct FuncInfo {
     int dropFn = -1;     // an owning lambda: its env's cleanup function
 };
 
-// An interface (section 26). Each method is described by a FuncInfo that is never compiled (params[0] is the
+// An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
 // interface itself, as `this`), so calls are checked like a method's.
 struct IfaceInfo {
     std::string name;
@@ -235,7 +235,7 @@ enum Builtin {
     // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
     kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
-    // Function values (section 26)
+    // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
     kIfaceCall = 42     // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
@@ -271,7 +271,7 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
-// Whether a new value of type `t` has field starting values to set after it is zero-filled (section 26): a struct with
+// Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
 // a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
 bool TypeHasInits(const Program& p, const Type* t);
 // The checked place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).

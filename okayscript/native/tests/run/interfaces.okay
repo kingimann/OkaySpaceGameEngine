@@ -1,5 +1,5 @@
 module interfaces
-// Interfaces (design note 2.3, 23.4, section 26). A struct says which interfaces it implements and has their methods.
+// Interfaces (design note 2.3, 23.4, section 29). A struct says which interfaces it implements and has their methods.
 // A value of an interface type owns a struct that implements it (in a block of its own; its cleanup runs when the
 // interface value ends) and calls its methods through a vtable. `T: Shape` on a generic is checked once against the
 // interface and then compiled per type with direct calls. `x is S`, `if (x is S name)` and `x as S` (an S?) look

@@ -1,5 +1,5 @@
 module closure_kept_moved
-// A variable that holds a borrowing lambda cannot move (section 26).
+// A variable that holds a borrowing lambda cannot move (section 29).
 void Take(own () => i32 f) {}
 void main() {
     i32 k = 1

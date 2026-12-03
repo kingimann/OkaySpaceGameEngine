@@ -1,5 +1,5 @@
 module func_value_used_after_move
-// A function value moves (it may own its captures) (section 26).
+// A function value moves (it may own its captures) (section 29).
 void main() {
     () => i32 f = () => 1
     () => i32 g = f

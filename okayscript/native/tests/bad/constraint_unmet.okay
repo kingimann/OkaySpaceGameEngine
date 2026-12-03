@@ -1,5 +1,5 @@
 module constraint_unmet
-// A type argument must implement the constraint (OS2062, section 26).
+// A type argument must implement the constraint (OS2062, section 29).
 interface Shape {
     f64 Area(this)
 }

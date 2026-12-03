@@ -1,5 +1,5 @@
 module interface_method_body
-// An interface method has no body (section 26).
+// An interface method has no body (section 29).
 interface Shape {
     f64 Area(this) { return 1.0 }
 }

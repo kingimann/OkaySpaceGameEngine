@@ -1,5 +1,5 @@
 module interface_no_zero
-// An interface value has no zero: it always holds a struct (section 26).
+// An interface value has no zero: it always holds a struct (section 29).
 interface Shape {
     f64 Area(this)
 }

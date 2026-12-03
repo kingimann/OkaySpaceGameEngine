@@ -1,5 +1,5 @@
 module constraint_no_operator
-// A type parameter has no operators unless an interface gives them (section 26).
+// A type parameter has no operators unless an interface gives them (section 29).
 interface Shape {
     f64 Area(this)
 }

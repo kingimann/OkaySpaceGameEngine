@@ -1,5 +1,5 @@
 module interface_method_missing
-// A struct that implements an interface has all its methods (OS2063, section 26).
+// A struct that implements an interface has all its methods (OS2063, section 29).
 interface Shape {
     f64 Area(this)
 }

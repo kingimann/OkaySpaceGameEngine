@@ -1,5 +1,5 @@
 module func_value_ref_param
-// A function value has read parameters only (section 26).
+// A function value has read parameters only (section 29).
 void Bump(ref i32 x) {
     x += 1
 }

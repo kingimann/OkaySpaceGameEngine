@@ -1,5 +1,5 @@
 module field_starting_values
-// Field starting values (design note 1.4 `field`, section 26): `T()`, `T(args)` (before Init), a struct literal that
+// Field starting values (design note 1.4 `field`, section 29): `T()`, `T(args)` (before Init), a struct literal that
 // leaves a field out, arrays without a value, nested structs, generic structs and module variables.
 
 const BASE = 40

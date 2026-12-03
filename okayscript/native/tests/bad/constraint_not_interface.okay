@@ -1,5 +1,5 @@
 module constraint_not_interface
-// A constraint is an interface (section 26).
+// A constraint is an interface (section 29).
 interface Shape {
     f64 Area(this)
 }

@@ -217,18 +217,26 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
     // straight (text baked at its pixel size and drawn on whole pixels: the common glyph), each pixel's sample is one texel found by
     // adding a fixed offset: bilinear filtering at a texel's centre gives that texel (the neighbours' weights are within 1e-4 of 0,
     // which moves the result by under 0.03 of a level, so the rounding gives the same byte), nearest sampling the same texel too.
+    // For the two fast paths below: the texture coordinate's change per pixel along a row and down a column, and its value at the
+    // box's first pixel centre (normalised coordinates; the paths scale them to texels).
+    const bool sampled = textured && !uni.on && flat && tex->rgba;
+    double dudx = 0, dudy = 0, dvdx = 0, dvdy = 0, u00 = 0, v00 = 0;
+    const double ex = (double)(x1 - x0), ey = (double)(y1 - y0);
+    if (sampled) {
+        dudx = (e0.a * a->u + e1.a * b->u + e2.a * c->u) * invAr; dudy = (e0.b * a->u + e1.b * b->u + e2.b * c->u) * invAr;
+        dvdx = (e0.a * a->v + e1.a * b->v + e2.a * c->v) * invAr; dvdy = (e0.b * a->v + e1.b * b->v + e2.b * c->v) * invAr;
+        const double px = (double)x0 + 0.5, py = (double)y0 + 0.5;
+        const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
+        u00 = (w0 * a->u + w1 * b->u + w2 * c->u) * invAr; v00 = (w0 * a->v + w1 * b->v + w2 * c->v) * invAr;
+    }
     bool direct = false; std::int64_t offX = 0, offY = 0;
-    if (textured && !uni.on && flat && tex->rgba) {
-        const double dudx = (e0.a * a->u + e1.a * b->u + e2.a * c->u) * invAr * tex->w, dudy = (e0.b * a->u + e1.b * b->u + e2.b * c->u) * invAr * tex->w;
-        const double dvdx = (e0.a * a->v + e1.a * b->v + e2.a * c->v) * invAr * tex->h, dvdy = (e0.b * a->v + e1.b * b->v + e2.b * c->v) * invAr * tex->h;
+    if (sampled) {
+        const double tdudx = dudx * tex->w, tdudy = dudy * tex->w, tdvdx = dvdx * tex->h, tdvdy = dvdy * tex->h;
         // how far the coordinate can drift from "texel = pixel + offset" across the triangle's box: kept under 1e-5 of a texel
-        const double ex = (double)(x1 - x0), ey = (double)(y1 - y0);
-        if (std::fabs(dudx - 1.0) * ex + std::fabs(dudy) * ey < 1e-5 && std::fabs(dvdy - 1.0) * ey + std::fabs(dvdx) * ex < 1e-5) {
+        if (std::fabs(tdudx - 1.0) * ex + std::fabs(tdudy) * ey < 1e-5 && std::fabs(tdvdy - 1.0) * ey + std::fabs(tdvdx) * ex < 1e-5) {
             // the texel coordinate at pixel (0, 0)'s centre, minus the sampling offset: texel = pixel + off
-            const double px = (double)x0 + 0.5, py = (double)y0 + 0.5;
-            const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
-            const double fu = (w0 * a->u + w1 * b->u + w2 * c->u) * invAr * tex->w - (tex->linear ? 0.5 : 0.0) - (double)x0;
-            const double fv = (w0 * a->v + w1 * b->v + w2 * c->v) * invAr * tex->h - (tex->linear ? 0.5 : 0.0) - (double)y0;
+            const double fu = u00 * tex->w - (tex->linear ? 0.5 : 0.0) - (double)x0;
+            const double fv = v00 * tex->h - (tex->linear ? 0.5 : 0.0) - (double)y0;
             const double ru = tex->linear ? std::floor(fu + 0.5) : std::floor(fu), rv = tex->linear ? std::floor(fv + 0.5) : std::floor(fv);
             // linear: within 1e-4 of a texel centre; nearest: at least 1e-4 away from a texel edge (the drift above stays inside it)
             const bool ok = tex->linear ? (std::fabs(fu - ru) < 1e-4 && std::fabs(fv - rv) < 1e-4)
@@ -241,17 +249,11 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
     // triangle and each row's once, with Sample's own formula, instead of three divisions and a full Sample per pixel.
     bool axis = false;
     double colU0 = 0, colDu = 0, rowV0 = 0, rowDv = 0;   // u at column x's centre = colU0 + colDu * x; v at row y's = rowV0 + rowDv * y
-    if (textured && !uni.on && flat && tex->rgba && !direct) {
-        const double dudx = (e0.a * a->u + e1.a * b->u + e2.a * c->u) * invAr, dudy = (e0.b * a->u + e1.b * b->u + e2.b * c->u) * invAr;
-        const double dvdx = (e0.a * a->v + e1.a * b->v + e2.a * c->v) * invAr, dvdy = (e0.b * a->v + e1.b * b->v + e2.b * c->v) * invAr;
-        const double ex = (double)(x1 - x0), ey = (double)(y1 - y0);
+    if (sampled && !direct) {
         // the cross terms move a sample by under 1e-6 of a texel over the whole box
         if (std::fabs(dudy) * ey * tex->w < 1e-6 && std::fabs(dvdx) * ex * tex->h < 1e-6 && std::isfinite(dudx) && std::isfinite(dvdy)) {
-            const double px = (double)x0 + 0.5, py = (double)y0 + 0.5;
-            const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
-            const double u0 = (w0 * a->u + w1 * b->u + w2 * c->u) * invAr, v0 = (w0 * a->v + w1 * b->v + w2 * c->v) * invAr;
-            colDu = dudx; colU0 = u0 - dudx * (double)x0;
-            rowDv = dvdy; rowV0 = v0 - dvdy * (double)y0;
+            colDu = dudx; colU0 = u00 - dudx * (double)x0;
+            rowDv = dvdy; rowV0 = v00 - dvdy * (double)y0;
             axis = std::isfinite(colU0) && std::isfinite(rowV0);
         }
     }

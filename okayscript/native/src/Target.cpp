@@ -30,6 +30,9 @@ const std::vector<OsCall>& OsCalls() {
         {"WRITE", 1, 64, "__okay_os_write", 3, nullptr},
         {"OPEN", 2, -1, nullptr, 3, "arm64 has only openat"},
         {"CLOSE", 3, 57, nullptr, 1, nullptr},
+        // openat(dirfd, path, flags, mode): std.os.layer's Linux file opens files and folders with it (AT_FDCWD -100
+        // for a path from the current folder); x86-64 257, arm64 56. Windows: CreateFileW in std/os/windows.okay.
+        {"OPENAT", 257, 56, nullptr, 4, nullptr},
         {"WRITEV", 20, 66, "__okay_os_writev", 3, nullptr},
         {"GETPID", 39, 172, "__okay_os_getpid", 0, nullptr},
         {"EXIT", 60, 93, "__okay_os_exit", 1, nullptr},
@@ -37,6 +40,24 @@ const std::vector<OsCall>& OsCalls() {
         // the heap's pages (std.mem): mmap(addr, length, prot, flags, fd, offset) and munmap(addr, length)
         {"MMAP", 9, 222, "__okay_os_mmap", 6, nullptr},
         {"MUNMAP", 11, 215, "__okay_os_munmap", 2, nullptr},
+        // std.os.layer's Linux file (okayscript/std/os/linux.okay, design note 28): files, folders, clocks, processes.
+        // Windows does these through kernel32 in the layer's Windows file (std/os/windows.okay), so they have no
+        // Windows function here. Calls arm64 lacks are not used: fork (clone with SIGCHLD does it on both), dup2
+        // (dup3), renameat (renameat2), stat/newfstatat (statx: one layout on every architecture).
+        {"GETDENTS64", 217, 61, nullptr, 3, nullptr},
+        {"STATX", 332, 291, nullptr, 5, nullptr},
+        {"MKDIRAT", 258, 34, nullptr, 3, nullptr},
+        {"UNLINKAT", 263, 35, nullptr, 3, nullptr},
+        {"RENAMEAT2", 316, 276, nullptr, 5, nullptr},
+        {"GETCWD", 79, 17, nullptr, 2, nullptr},
+        {"CLOCK_GETTIME", 228, 113, nullptr, 2, nullptr},
+        {"NANOSLEEP", 35, 101, nullptr, 2, nullptr},
+        {"SCHED_GETAFFINITY", 204, 123, nullptr, 3, nullptr},
+        {"PIPE2", 293, 59, nullptr, 2, nullptr},
+        {"DUP3", 292, 24, nullptr, 3, nullptr},
+        {"CLONE", 56, 220, nullptr, 5, nullptr},
+        {"EXECVE", 59, 221, nullptr, 3, nullptr},
+        {"WAIT4", 61, 260, nullptr, 4, nullptr},
     };
     return calls;
 }

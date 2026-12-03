@@ -1,5 +1,5 @@
 #pragma once
-// The module-file parser: the tokens of OkayScript's own lexer (okayscript/src/Lexer.cpp, called, not changed) to a
+// The module-file parser: the tokens of OkayScript's own lexer (okayscript/src/Lexer.cpp, called) to a
 // ModuleFile (ModuleAst.hpp). Grammar: design note 1.4, the part stage 2 accepts (docs/scripting/
 // okayscript_native_reference.md). Throws CompileError (Diag.hpp) at the first mistake. Our own code.
 //
@@ -8,11 +8,18 @@
 // parser; open PR #1517 rewrites Parser.cpp, so this one waits here and folds into it after #1517 merges.
 // dup-allow: the module grammar waits outside okayscript/src/Parser.cpp until PR #1517 merges (design note 6.1)
 #include "ModuleAst.hpp"
+#include "okayscript/Token.hpp"
 
 #include <string>
+#include <vector>
 
 namespace okayscript {
 namespace native {
+
+// The tokens of one module file: okayscript/src/Lexer.cpp's, then the module lexer's fixes (range dots, hex, binary and
+// exponent literals, character literals, escapes). Throws CompileError OS1001 at the first mistake. ParseModule reads
+// these; the OkayScript port of the lexer (okayscript/native/selfhost/lexer.okay, design note 27) is compared with them.
+std::vector<Token> LexModule(const std::string& source);
 
 // Lex and parse one module file. `path` is only for the tree (messages are printed by the driver).
 ModuleFile ParseModule(const std::string& source, const std::string& path);

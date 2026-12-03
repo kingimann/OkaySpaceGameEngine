@@ -41,6 +41,8 @@ int main() {
             "int main() {\n"
             "  return fact(5);\n"
             "}\n",
+            // The optimizer (OkayCodegen opt/, design note section 25) joins entry with the loop head and inlines the
+            // small fact into main.
             "func fact\n"
             "entry:\n"
             "  mov v1, 1\n"

@@ -6,6 +6,7 @@
 // it does not run a PE file (that needs Windows, see test_win64_pe.cpp for the file's structure).
 #include "check.hpp"
 
+#include "float_programs.hpp"
 #include "win64_programs.hpp"
 #include "x64/select.hpp"
 #include "x64/windows_pe.hpp"
@@ -62,6 +63,28 @@ Module runtimeWithCapture() {
     }
     return m;
 }
+
+// Called by generated code with a double: fills every xmm register with all-ones bits (a NaN) before it returns 3 * a, as
+// a callee may (System V: all of them are caller-saved; for the Microsoft one the compiler keeps xmm6-xmm15 itself, as
+// that convention says).
+#define CLOBBER_XMM                                                                                                   \
+    asm volatile("pcmpeqd %%xmm0, %%xmm0\n\tpcmpeqd %%xmm1, %%xmm1\n\tpcmpeqd %%xmm2, %%xmm2\n\tpcmpeqd %%xmm3, %%xmm3\n\t" \
+                 "pcmpeqd %%xmm4, %%xmm4\n\tpcmpeqd %%xmm5, %%xmm5\n\tpcmpeqd %%xmm6, %%xmm6\n\tpcmpeqd %%xmm7, %%xmm7\n\t" \
+                 "pcmpeqd %%xmm8, %%xmm8\n\tpcmpeqd %%xmm9, %%xmm9\n\tpcmpeqd %%xmm10, %%xmm10\n\t"                       \
+                 "pcmpeqd %%xmm11, %%xmm11\n\tpcmpeqd %%xmm12, %%xmm12\n\tpcmpeqd %%xmm13, %%xmm13\n\t"                    \
+                 "pcmpeqd %%xmm14, %%xmm14\n\tpcmpeqd %%xmm15, %%xmm15" ::                                                \
+                     : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", \
+                       "xmm12", "xmm13", "xmm14", "xmm15")
+__attribute__((noinline)) double tripleSysv(double a) {
+    CLOBBER_XMM;
+    return 3 * a;
+}
+__attribute__((noinline)) MS double tripleMs(double a) {
+    CLOBBER_XMM;
+    return 3 * a;
+}
+
+bool sameBits(double a, double b) { return std::memcmp(&a, &b, 8) == 0; }
 
 // Maps the code into executable memory; returns the address of `entry`, or null.
 void* load(Image& im, const std::string& entry, std::size_t& size) {
@@ -207,6 +230,131 @@ int main() {
                 }
             }
             check("the number printer: 0, 7, -7, 1000000 and the 64-bit limits", all);
+        }
+    }
+    {
+        // Float registers (RegHomes::fhome): more float values alive than either target has float homes, so some are
+        // spilled; a call in the middle that destroys every caller-saved xmm register; the bits of the result must be
+        // the host's, computed in the same order.
+        using namespace float_programs;
+        const double xs[] = {1.5, -0.375, 1e300, 3.0e-310};
+        struct Case {
+            const char* name;
+            x64::Target target;
+        };
+        const Case cases[] = {{"System V", x64::Target::SysV}, {"Windows x64", x64::Target::Win64}};
+        for (const Case& c : cases) {
+            const bool win = c.target == x64::Target::Win64;
+            Function plain = pressFunction("press");
+            Function withCall = pressFunction("pressCall", "",
+                                              win ? reinterpret_cast<std::intptr_t>(&tripleMs)
+                                                  : reinterpret_cast<std::intptr_t>(&tripleSysv));
+            Image im;
+            x64::selectFunction(im, plain, c.target);
+            x64::selectFunction(im, withCall, c.target);
+            check(std::string(c.name) + ": float pressure selected", !im.bad, im.why);
+            std::size_t size = 0;
+            void* p = load(im, "press", size);
+            void* q = p ? static_cast<unsigned char*>(p) - im.labels.at("press") + im.labels.at("pressCall") : nullptr;
+            check(std::string(c.name) + ": float pressure loaded", p != nullptr);
+            if (!p) continue;
+            bool same = true, sameCall = true;
+            for (double x : xs) {
+                double got = win ? reinterpret_cast<MS double (*)(double)>(p)(x) : reinterpret_cast<double (*)(double)>(p)(x);
+                double gotCall =
+                    win ? reinterpret_cast<MS double (*)(double)>(q)(x) : reinterpret_cast<double (*)(double)>(q)(x);
+                same = same && sameBits(got, pressExpected(x));
+                sameCall = sameCall && sameBits(gotCall, pressExpected(x, [](double a) { return 3 * a; }));
+            }
+            check(std::string(c.name) + ": " + std::to_string(kLive) + " float values alive at once, the bits of the sum",
+                  same);
+            check(std::string(c.name) + ": the values survive a call that destroys the caller-saved xmm registers",
+                  sameCall);
+            RegHomes h = assignRegs(withCall, win ? FloatPool{10, 2} : FloatPool{0, 8});
+            int homed = 0;
+            for (int x : h.fhome) homed += x >= 0;
+            check(std::string(c.name) + ": float values get registers, the rest stay in slots",
+                  homed > 0 && homed < kLive, std::to_string(homed));
+        }
+        {
+            // Windows x64: xmm6-xmm15 are callee-saved (all 128 bits). The caller below fills them with known bytes,
+            // calls the generated pressCall (which keeps values in them), and reads them back.
+            Function withCall = pressFunction("pressCall", "", reinterpret_cast<std::intptr_t>(&tripleMs));
+            check("Windows x64: the function uses callee-saved xmm registers",
+                  !assignRegs(withCall, FloatPool{10, 2}).fsaved.empty());
+            Image im;
+            x64::selectFunction(im, withCall, x64::Target::Win64);
+            std::size_t size = 0;
+            void* fn = load(im, "pressCall", size);
+            check("Windows x64: pressCall loaded", fn != nullptr);
+            if (fn) {
+                unsigned char in[160], out[160];
+                for (int i = 0; i < 160; ++i) in[i] = static_cast<unsigned char>(i * 7 + 3);
+                std::memset(out, 0, sizeof out);
+                double arg = 2.5, res = 0;
+                asm volatile(
+                    "pushq %%rbp\n\t"
+                    "movq %%rsp, %%rbp\n\t"
+                    "subq $256, %%rsp\n\t"
+                    "andq $-16, %%rsp\n\t"
+                    "movdqu 0(%[in]), %%xmm6\n\tmovdqu 16(%[in]), %%xmm7\n\tmovdqu 32(%[in]), %%xmm8\n\t"
+                    "movdqu 48(%[in]), %%xmm9\n\tmovdqu 64(%[in]), %%xmm10\n\tmovdqu 80(%[in]), %%xmm11\n\t"
+                    "movdqu 96(%[in]), %%xmm12\n\tmovdqu 112(%[in]), %%xmm13\n\tmovdqu 128(%[in]), %%xmm14\n\t"
+                    "movdqu 144(%[in]), %%xmm15\n\t"
+                    "movsd (%[arg]), %%xmm0\n\t"
+                    "call *%[fn]\n\t"
+                    "movdqu %%xmm6, 0(%[out])\n\tmovdqu %%xmm7, 16(%[out])\n\tmovdqu %%xmm8, 32(%[out])\n\t"
+                    "movdqu %%xmm9, 48(%[out])\n\tmovdqu %%xmm10, 64(%[out])\n\tmovdqu %%xmm11, 80(%[out])\n\t"
+                    "movdqu %%xmm12, 96(%[out])\n\tmovdqu %%xmm13, 112(%[out])\n\tmovdqu %%xmm14, 128(%[out])\n\t"
+                    "movdqu %%xmm15, 144(%[out])\n\t"
+                    "movsd %%xmm0, (%[res])\n\t"
+                    "movq %%rbp, %%rsp\n\t"
+                    "popq %%rbp"
+                    :
+                    : [in] "r"(in), [out] "r"(out), [arg] "r"(&arg), [res] "r"(&res), [fn] "r"(fn)
+                    : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+                      "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "memory", "cc");
+                check("Windows x64: xmm6-xmm15 come back as they were, all 16 bytes", std::memcmp(in, out, 160) == 0);
+                check("Windows x64: and the result is right",
+                      sameBits(res, float_programs::pressExpected(2.5, [](double a) { return 3 * a; })));
+            }
+        }
+        {
+            // A small float function is inlined (opt/inline.cpp) and gives the same bits: lerp(a, b, t) = a + (b - a) * t.
+            using namespace float_programs;
+            Function lerp = func("lerp", 0, {block("entry", {fop(Inst::Op::Sub, 3, v(1), v(0)), fop(Inst::Op::Mul, 4, v(3), v(2)),
+                                                             fop(Inst::Op::Add, 5, v(0), v(4)), op(Inst::Op::Ret, -1, v(5))})});
+            lerp.blocks[0].code.back().fp = true;
+            lerp.blocks[0].code.back().extra = 8;
+            lerp.fpParams = {0, 1, 2};
+            lerp.fpParamWidths = {8, 8, 8};
+            Inst c = call("lerp", 1, {});
+            c.fpArgs = {v(0), dbl(10.0), dbl(0.25)};
+            c.fpWidths = {8, 8, 8};
+            c.fp = true;
+            c.extra = 8;
+            Inst r = op(Inst::Op::Ret, -1, v(1));
+            r.fp = true;
+            r.extra = 8;
+            Function user = func("user", 0, {block("entry", {c, r})});
+            user.fpParams = {0};
+            user.fpParamWidths = {8};
+            Module m;
+            m.funcs = {lerp, user};
+            optimizeModule(m, 2);
+            int calls = 0;
+            for (const Block& b : m.funcs[1].blocks)
+                for (const Inst& in : b.code) calls += in.op == Inst::Op::Call;
+            check("a float function is inlined", calls == 0, printModule(m));
+            Image im;
+            for (const Function& f : m.funcs) x64::selectFunction(im, f, x64::Target::SysV);
+            std::size_t size = 0;
+            void* fn = load(im, "user", size);
+            check("the inlined lerp loaded", fn != nullptr);
+            if (fn) {
+                double got = reinterpret_cast<double (*)(double)>(fn)(2.0);
+                check("the inlined lerp gives 2 + (10 - 2) * 0.25 = 4", sameBits(got, 2.0 + (10.0 - 2.0) * 0.25));
+            }
         }
     }
     return okaycodegen_test::finish("win64_exec");

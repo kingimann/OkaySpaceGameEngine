@@ -1,0 +1,39 @@
+module os_clock
+import std.os
+import std.fs
+
+// std.os's clocks, sleeping, CPU count, current folder and environment on every target (design note 28). The values
+// differ from machine to machine, so only their relations are printed.
+
+void main() {
+    i64 t0 = os.MonotonicNs()
+    os.SleepMs(30)
+    i64 t1 = os.MonotonicNs()
+    print(t1 - t0 >= 25000000)   // at least the 30 ms asked (25 allows a coarse clock's rounding)
+    print(t1 - t0 < 5000000000)  // and not wildly more
+    os.SleepMs(0)
+    os.SleepMs(-5)
+    i64 now = os.UnixTimeNs()
+    print(now > 1764547200000000000)  // after 2025-12-01
+    print(now < 4102444800000000000)  // before 2100
+    print(os.CpuCount() >= 1)
+    String cwd = String("")
+    print(os.CurrentDir(ref cwd))
+    print(cwd.Length() > 0)
+    print(fs.IsDir(cwd.AsStr()))
+    String path = String("")
+    print(os.Env("PATH", ref path))        // every system has one
+    print(path.Length() > 0)
+    String nothing = String("")
+    print(os.Env("OKAY_SURELY_NOT_SET_42", ref nothing))
+    List<String> env = os.EnvList()
+    bool found = false
+    for (u64 i = 0; i < env.Length(); i++) {
+        str e = env.Get(i).AsStr()
+        if (e.length > 5 && (e[0..5] == "PATH=" || e[0..5] == "Path=")) {
+            found = true
+        }
+    }
+    print(found)
+    print(os.Args().Length() >= 1)
+}

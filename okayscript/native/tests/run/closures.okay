@@ -1,0 +1,109 @@
+module closures
+// Function values and closures (design note 2.1, 23.4, section 29). A function type is written `(T, U) => R`; a
+// value is a function named on its own or a lambda. A lambda borrows the names it uses (it can change them, and it
+// cannot outlive them: it is passed to a parameter or kept in a local variable); `own (..) => ..` keeps copies (moved
+// in when they need cleanup), so it can be returned, stored and given away.
+import std.mem
+
+i32 Add(i32 a, i32 b) {
+    return a + b
+}
+i32 Apply((i32, i32) => i32 f, i32 x, i32 y) {
+    return f(x, y)
+}
+(i32) => i32 MakeAdder(i32 n) {
+    return own (i32 x) => x + n
+}
+(i32) => i32 Twice(own (i32) => i32 f) {
+    return own (i32 x) => f(f(x))
+}
+struct Holder {
+    (i32) => i32 f
+    i32 base
+}
+struct Counter {
+    i32 n
+    void Run(ref this, i32 times) {
+        (i32) => void add = (i32 k) => { n += k }  // borrows `this` (the field n) and changes it
+        for (i32 i = 0; i < times; i += 1) {
+            add(i)
+        }
+    }
+}
+struct Big {
+    i64 a
+    i64 b
+    i64 c
+}
+Big Grow(Big x) {
+    return Big { a = x.a + 1, b = x.b * 2, c = x.c - 3 }
+}
+f64 Mix(f64 a, f32 b, i32 c) {
+    return a * 2.0 + (b as f64) + (c as f64)
+}
+void main() {
+    print(Apply(Add, 2, 3))
+    print(Apply((a, b) => a * b, 4, 5))
+    i32 total = 10
+    print(Apply((a, b) => a + b + total, 1, 2))
+    i32 count = 0
+    (i32) => void bump = (i32 k) => { count += k }
+    bump(3)
+    bump(4)
+    print(count)
+    (i32) => i32 add5 = MakeAdder(5)
+    print(add5(10))
+    print(MakeAdder(7)(1))
+    Holder h = Holder { f = MakeAdder(100), base = 1 }
+    print(h.f(h.base))
+    Counter c = Counter { n = 0 }
+    c.Run(5)
+    print(c.n)
+    (i32) => i32 t = Twice(own (i32 x) => x * 3)
+    print(t(2))
+    // aggregates and floats through a function value
+    (Big) => Big grow = Grow
+    Big g = grow(Big { a = 1, b = 2, c = 3 })
+    print(g.a + g.b + g.c)
+    (f64, f32, i32) => f64 mix = Mix
+    print(mix(1.5, 0.25, 2))
+    // nested lambdas: the inner one captures through the outer one
+    i32 base = 3
+    (i32) => i32 outer = (i32 a) => {
+        (i32) => i32 inner = (i32 b) => a + b + base
+        return inner(1)
+    }
+    print(outer(10))
+    // an owning lambda takes a String with it; moving the lambda moves it
+    {
+        String s = String("abc")
+        () => u64 len = own () => s.Length()
+        () => u64 len2 = len
+        print(len2())
+    }
+    // sorting with a comparator (List.SortBy; List.Sort is SortBy with `<`)
+    List<i32> xs = List<i32>()
+    for (i32 i = 0; i < 40; i += 1) {
+        xs.Push((i * 17) % 40)
+    }
+    xs.SortBy((a, b) => a > b)
+    print(xs[0])
+    print(xs[39])
+    xs.Sort()
+    print(xs[0])
+    List<String> words = List<String>()
+    words.Push(String("pear"))
+    words.Push(String("fig"))
+    words.Push(String("banana"))
+    words.Push(String("kiwi"))
+    i32 compared = 0
+    words.SortBy((a, b) => {
+        compared += 1
+        return a.Length() < b.Length()
+    })
+    print(words[0].Length())
+    print(words[3].Length())
+    print(compared > 0)
+    // still alive: the envs of add5, t and h.f (3), xs (1), words and its 4 Strings (5)
+    print(mem.LiveBlocks())
+}

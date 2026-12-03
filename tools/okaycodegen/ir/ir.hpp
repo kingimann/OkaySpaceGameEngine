@@ -127,17 +127,38 @@ void optimizeModule(Module& m, int level);
 // scratch. home[v] is -1 when v stays in its stack slot, otherwise an index into
 // that list (0..4 are callee-saved). saved lists the callee-saved indices the
 // prologue must preserve. spill and reload name the caller-saved homes to write
-// to the stack before a call and to read back after it. Address-taken values and
-// floating-point values stay on the stack.
+// to the stack before a call and to read back after it (integer and float homes
+// alike: a selector looks at fhome to tell them apart). Address-taken values stay
+// on the stack.
+//
+// Float registers: a value that any instruction uses as a float (an `fp` operation's
+// operand or result, a float argument, parameter or result) is a float value. With a
+// FloatPool that is not empty, float values get homes of their own in fhome, from a
+// second linear scan over the target's float registers: indexes 0..callee-1 survive a
+// call (the ABI's callee-saved float registers; fsaved lists the ones used, for the
+// prologue), the next `caller` do not (spilled and reloaded around calls). Each target
+// maps the indexes to its registers (x64/select.cpp, arm64/select.cpp). An integer
+// instruction that reads or writes a float value moves its bits between the float
+// register and an integer one. A function that calls __okay_setjmp keeps its floats on
+// the stack (setjmp saves only the integer registers). Linear scan after Poletto and
+// Sarkar, "Linear Scan Register Allocation" (1999); the register classes from the
+// System V AMD64 psABI 3.2.1, the Microsoft x64 conventions and AAPCS64 5.1.2.
+struct FloatPool {
+    int callee = 0;  // float homes that survive a call
+    int caller = 0;  // float homes that a call destroys
+};
 struct RegHomes {
     std::vector<int> home;
     std::vector<int> saved;
     std::vector<std::vector<std::vector<int>>> spill;
     std::vector<std::vector<std::vector<int>>> reload;
+    std::vector<int> fhome;   // -1, or an index into the target's float registers
+    std::vector<int> fsaved;  // callee-saved float indexes the prologue must preserve
+    FloatPool pool;
+    bool calleeSavedFloat(int index) const { return index >= 0 && index < pool.callee; }
 };
-RegHomes assignRegs(const Function& f);
-
-// Tests turn this off to count stack traffic with every value in its slot.
+RegHomes assignRegs(const Function& f, FloatPool pool = FloatPool());
+// Tests turn this off to count stack traffic with every value in its slot (integer and float).
 void setAllocateRegisters(bool on);
 
 }  // namespace okaycodegen

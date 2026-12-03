@@ -1,0 +1,1 @@
+bad/interface_method_shape.okay:15:9: error OS2063: `Bad.Area` does not match Shape.Area: it must be written `f64 Area(this)`

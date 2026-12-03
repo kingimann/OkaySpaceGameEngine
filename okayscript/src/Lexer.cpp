@@ -2,6 +2,7 @@
 // project; no other project's code). Only the class split into Lexer.hpp (declarations) and this file changed.
 #include "okayscript/Lexer.hpp"
 #include <cctype>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -85,6 +86,7 @@ void Lexer::SkipTrivia() {
 }
 
 Token Lexer::Number() {
+    const int sl = m_line, sc = m_col;
     std::string s;
     while (std::isdigit((unsigned char)Peek()) || Peek() == '.') s += Advance();
     // Accept C# numeric suffixes (5f, 1.0f, 2d) so pasted code runs; every
@@ -97,7 +99,16 @@ Token Lexer::Number() {
         Advance();
         isLong = true;
     }
-    Token t{Tok::Number, s, std::stod(s), m_line};
+    // std::stod reads the longest number at the start of s ("1.2.3" is 1.2). It throws std::out_of_range when the
+    // value is too large for a double, or so close to zero that it lost precision (C's ERANGE); that is the lexer's
+    // error at the number, not an exception that escapes the lexer.
+    double value = 0.0;
+    try {
+        value = std::stod(s);
+    } catch (const std::out_of_range&) {
+        throw ScriptError("number out of range", sl, sc);
+    }
+    Token t{Tok::Number, s, value, m_line};
     t.suffix = suffix;
     t.isLong = isLong;
     return t;

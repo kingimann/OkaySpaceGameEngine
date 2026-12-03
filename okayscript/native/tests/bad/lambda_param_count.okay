@@ -1,0 +1,5 @@
+module lambda_param_count
+// The lambda must take as many parameters as the function type (section 29).
+void main() {
+    () => i32 f = (a) => a
+}

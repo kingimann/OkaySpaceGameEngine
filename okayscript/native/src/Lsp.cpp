@@ -1,0 +1,1459 @@
+// `okayscript lsp` (Lsp.hpp, design note 31). Written from the Language Server Protocol specification 3.17 (base
+// protocol: headers and JSON-RPC 2.0 content; the lifecycle, document synchronization and language feature requests
+// named in Lsp.hpp). JSON is read and written with the language's own JSON code (okayscript/CoreBuiltins.hpp,
+// detail::JsonReader and detail::JsonEscape), not a second JSON library. Our own code.
+#include "Lsp.hpp"
+
+#include "Check.hpp"
+#include "Frontend.hpp"
+#include "ModuleParser.hpp"
+#include "StdFiles.hpp"
+#include "Target.hpp"
+
+#include "okayscript/Complete.hpp"
+#include "okayscript/CoreBuiltins.hpp"
+#include "okayscript/Parser.hpp"
+#include "okayscript/Value.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace okayscript {
+namespace native {
+namespace {
+
+using Json = okayscript::Value;
+
+// ---- JSON helpers
+
+const Json* Get(const Json& v, const char* key) {
+    auto m = v.AsMap();
+    if (!m) return nullptr;
+    auto it = m->find(key);
+    return it == m->end() ? nullptr : &it->second;
+}
+std::string GetStr(const Json& v, const char* key) {
+    const Json* x = Get(v, key);
+    return x && x->IsString() ? x->AsString() : std::string();
+}
+int GetInt(const Json& v, const char* key) {
+    const Json* x = Get(v, key);
+    return x && x->IsNumber() ? static_cast<int>(x->AsFloat()) : 0;
+}
+std::string Q(const std::string& s) {
+    std::string out;
+    detail::JsonEscape(s, out);
+    return out;
+}
+
+// ---- Base protocol: "Content-Length: N\r\n" headers, an empty line, N bytes of JSON.
+
+bool ReadMessage(std::string& body) {
+    long long length = -1;
+    for (;;) {
+        std::string line;
+        int c;
+        while ((c = std::getchar()) != EOF && c != '\n') line += static_cast<char>(c);
+        if (c == EOF) return false;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) {
+            if (length >= 0) break;
+            continue;  // stray blank line before the headers
+        }
+        const char* name = "content-length:";
+        if (line.size() > std::strlen(name)) {
+            bool match = true;
+            for (std::size_t i = 0; i < std::strlen(name); ++i)
+                if (std::tolower(static_cast<unsigned char>(line[i])) != name[i]) match = false;
+            if (match) length = std::atoll(line.c_str() + std::strlen(name));
+        }
+    }
+    if (length > (256LL << 20)) return false;
+    body.assign(static_cast<std::size_t>(length), '\0');
+    return length == 0 || std::fread(&body[0], 1, body.size(), stdin) == body.size();
+}
+
+void WriteMessage(const std::string& json) {
+    std::string header = "Content-Length: " + std::to_string(json.size()) + "\r\n\r\n";
+    std::fwrite(header.data(), 1, header.size(), stdout);
+    std::fwrite(json.data(), 1, json.size(), stdout);
+    std::fflush(stdout);
+}
+
+// ---- Text: lines, words, and the UTF-16 columns the protocol counts in (positionEncoding utf-16, its default).
+
+int LineCount(const std::string& text) {
+    int n = 1;
+    for (char c : text) n += c == '\n';
+    return n;
+}
+// Line `line` (1-based) of `text` without its line break; "" past the end.
+std::string LineAt(const std::string& text, int line) {
+    std::size_t at = 0;
+    for (int k = 1; k < line; ++k) {
+        at = text.find('\n', at);
+        if (at == std::string::npos) return std::string();
+        ++at;
+    }
+    if (line < 1) return std::string();
+    std::size_t end = text.find('\n', at);
+    std::string out = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    if (!out.empty() && out.back() == '\r') out.pop_back();
+    return out;
+}
+
+// UTF-16 units of the first `bytes` bytes of `line`.
+int Utf16Col(const std::string& line, int bytes) {
+    int units = 0;
+    for (int i = 0; i < bytes && i < static_cast<int>(line.size()); ++i) {
+        unsigned char c = static_cast<unsigned char>(line[static_cast<std::size_t>(i)]);
+        if ((c & 0xC0) == 0x80) continue;  // continuation byte
+        units += c >= 0xF0 ? 2 : 1;        // a 4-byte sequence is a surrogate pair
+    }
+    return units;
+}
+// The byte offset in `line` of UTF-16 column `units`.
+int ByteCol(const std::string& line, int units) {
+    int u = 0;
+    std::size_t i = 0;
+    while (i < line.size() && u < units) {
+        unsigned char c = static_cast<unsigned char>(line[i]);
+        int n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        u += n == 4 ? 2 : 1;
+        i += static_cast<std::size_t>(n);
+    }
+    return static_cast<int>(std::min(i, line.size()));
+}
+
+bool IsWordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+// The identifier at byte `at` of `line` (or just before it): [start, end). False when there is none.
+bool WordAt(const std::string& line, int at, int& start, int& end) {
+    int n = static_cast<int>(line.size());
+    if (at > n) at = n;
+    if ((at >= n || !IsWordChar(line[static_cast<std::size_t>(at)])) && at > 0 && IsWordChar(line[static_cast<std::size_t>(at - 1)]))
+        --at;
+    if (at >= n || !IsWordChar(line[static_cast<std::size_t>(at)])) return false;
+    start = end = at;
+    while (start > 0 && IsWordChar(line[static_cast<std::size_t>(start - 1)])) --start;
+    while (end < n && IsWordChar(line[static_cast<std::size_t>(end)])) ++end;
+    return true;
+}
+
+// A range in protocol form for 1-based `line` and byte column `col` of `text`, covering the word there (or one
+// character when there is no word).
+std::string RangeJson(int line0, int startUnits, int endUnits) {
+    return "{\"start\":{\"line\":" + std::to_string(line0) + ",\"character\":" + std::to_string(startUnits) +
+           "},\"end\":{\"line\":" + std::to_string(line0) + ",\"character\":" + std::to_string(endUnits) + "}}";
+}
+std::string WordRange(const std::string& text, int line, int col) {
+    int l = std::max(1, std::min(line, LineCount(text)));
+    const std::string s = LineAt(text, l);
+    int b = std::max(0, std::min(col - 1, static_cast<int>(s.size())));
+    int ws, we;
+    int endByte = b < static_cast<int>(s.size()) ? b + 1 : b;
+    if (WordAt(s, b, ws, we) && ws <= b) {
+        b = ws;
+        endByte = we;
+    }
+    while (endByte < static_cast<int>(s.size()) && (static_cast<unsigned char>(s[static_cast<std::size_t>(endByte)]) & 0xC0) == 0x80)
+        ++endByte;
+    return RangeJson(l - 1, Utf16Col(s, b), Utf16Col(s, endByte));
+}
+
+// ---- Paths and URIs (RFC 8089 file URIs; the percent-encoding of RFC 3986).
+
+int HexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+std::string UriToPath(const std::string& uri) {
+    std::string p = uri.compare(0, 7, "file://") == 0 ? uri.substr(7) : uri;
+    std::string out;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        if (p[i] == '%' && i + 2 < p.size() && HexValue(p[i + 1]) >= 0 && HexValue(p[i + 2]) >= 0) {
+            out += static_cast<char>(HexValue(p[i + 1]) * 16 + HexValue(p[i + 2]));
+            i += 2;
+        } else {
+            out += p[i];
+        }
+    }
+    // file:///c:/dir/a.okay is the Windows path c:/dir/a.okay
+    if (out.size() >= 3 && out[0] == '/' && std::isalpha(static_cast<unsigned char>(out[1])) && out[2] == ':') out.erase(0, 1);
+    return out;
+}
+std::string PathToUri(std::string path) {
+    for (char& c : path)
+        if (c == '\\') c = '/';
+    std::string out = "file://";
+    if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') out += '/';
+    static const char* hex = "0123456789ABCDEF";
+    for (unsigned char c : path) {
+        if (std::isalnum(c) || std::strchr("/-._~:", c)) {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+
+bool FileExists(const std::string& path) {
+    std::string text;
+    return ReadFileFromDisk(path, text);
+}
+
+// The folder of this program (okayscript.exe on Windows), with a trailing slash.
+std::string ExeDir() {
+#ifdef _WIN32
+    char buf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
+    if (n == 0 || n >= sizeof buf) return std::string();
+    return DirectoryOf(std::string(buf, n));
+#else
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return std::string();
+    return DirectoryOf(std::string(buf, static_cast<std::size_t>(n)));
+#endif
+}
+
+// Where the standard library's files are on disk, for go to definition (compiling does not need them: they are
+// inside the compiler, StdFiles.hpp): $OKAYSCRIPT_STD, else std/ beside the program (the test build's
+// Tools/std/), else the source tree's okayscript/std when the program is okayscript/native/build/okayscript.
+std::string StdDir() {
+    std::vector<std::string> tries;
+    if (const char* env = std::getenv("OKAYSCRIPT_STD"))
+        if (*env) {
+            std::string d = env;
+            if (d.back() != '/' && d.back() != '\\') d += '/';
+            tries.push_back(d);
+        }
+    std::string exe = ExeDir();
+    if (!exe.empty()) {
+        tries.push_back(exe + "std/");
+        tries.push_back(exe + "../../std/");
+        tries.push_back(exe + "../../../std/");
+    }
+    for (const std::string& d : tries)
+        if (FileExists(d + "core.okay")) return d;
+    return std::string();
+}
+
+// ---- What the compiler knows about one open document
+
+struct Document {
+    std::string uri;
+    std::string path;
+    std::string text;
+    bool isModule = false;
+    // The last version that parsed (for symbols and names) and the last one that checked (types, hover, definition).
+    std::unique_ptr<ModuleFile> parsed;
+    std::unique_ptr<FrontendResult> good;
+    std::set<std::string> published;  // URIs this document's diagnostics went to
+};
+
+// The standard library's files, parsed once (completion after `alias.` and of the prelude's names).
+const ModuleFile* StdTree(const std::string& module) {
+    static std::map<std::string, std::unique_ptr<ModuleFile>> cache;
+    auto it = cache.find(module);
+    if (it != cache.end()) return it->second.get();
+    std::unique_ptr<ModuleFile> tree;
+    if (module.compare(0, 4, "std.") == 0) {
+        std::string rel = module.substr(4);
+        for (char& c : rel)
+            if (c == '.') c = '/';
+        rel += ".okay";
+        for (const StdFile& f : StdFiles())
+            if (rel == f.name) {
+                try {
+                    tree = std::make_unique<ModuleFile>(ParseModule(f.text, "std/" + rel));
+                } catch (...) {
+                }
+            }
+    }
+    const ModuleFile* out = tree.get();
+    cache[module] = std::move(tree);
+    return out;
+}
+
+std::string TypeRefText(const TypeRef* t) {
+    if (!t) return "void";
+    switch (t->kind) {
+    case TypeRef::Kind::Ptr: return "ptr<" + TypeRefText(t->elem.get()) + ">";
+    case TypeRef::Kind::Slice: return TypeRefText(t->elem.get()) + "[]";
+    case TypeRef::Kind::Array:
+        return TypeRefText(t->elem.get()) + "[" +
+               (t->size && t->size->kind == ExprKind::Int ? t->size->text : t->size ? t->size->text : std::string()) + "]";
+    default: {
+        std::string s = t->name;
+        if (!t->args.empty()) {
+            s += "<";
+            for (std::size_t i = 0; i < t->args.size(); ++i) s += (i ? ", " : "") + TypeRefText(t->args[i].get());
+            s += ">";
+        }
+        return s;
+    }
+    }
+}
+
+std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
+
+std::string TypeParams(const std::vector<TypeParam>& tps) {
+    if (tps.empty()) return "";
+    std::string s = "<";
+    for (std::size_t i = 0; i < tps.size(); ++i) s += (i ? ", " : "") + tps[i].name;
+    return s + ">";
+}
+
+std::string Signature(const FuncDecl& f, const std::string& owner = "") {
+    std::string s;
+    if (f.isPublic) s += "public ";
+    if (f.isUnsafe) s += "unsafe ";
+    if (f.refResult) s += "ref ";
+    s += TypeRefText(f.result.get()) + " " + (owner.empty() ? "" : owner + ".") + f.name + TypeParams(f.typeParams) + "(";
+    bool first = true;
+    if (f.isMethod && f.thisMode != ParamMode::Read) {
+        s += ModeWord(f.thisMode) + "this";
+        first = false;
+    }
+    for (const Param& p : f.params) {
+        if (!first) s += ", ";
+        first = false;
+        s += ModeWord(p.mode) + TypeRefText(p.type.get()) + " " + p.name;
+    }
+    return s + ")";
+}
+
+std::string StructText(const StructDecl& d) {
+    std::string s = (d.isPublic ? "public struct " : "struct ") + d.name + TypeParams(d.typeParams) + " {";
+    for (const FieldDecl& f : d.fields) s += "\n    " + TypeRefText(f.type.get()) + " " + f.name;
+    return s + (d.fields.empty() ? "}" : "\n}");
+}
+
+std::string VariantText(const EnumDecl& e, const VariantDecl& v) {
+    std::string s = e.name + "." + v.name;
+    if (!v.fields.empty()) {
+        s += "(";
+        for (std::size_t i = 0; i < v.fields.size(); ++i)
+            s += (i ? ", " : "") + TypeRefText(v.fields[i].type.get()) + " " + v.fields[i].name;
+        s += ")";
+    }
+    return s;
+}
+
+std::string EnumText(const EnumDecl& e) {
+    std::string s = (e.isPublic ? "public enum " : "enum ") + e.name + TypeParams(e.typeParams) + " {";
+    for (const VariantDecl& v : e.variants) s += "\n    " + VariantText(e, v).substr(e.name.size() + 1);
+    return s + (e.variants.empty() ? "}" : "\n}");
+}
+
+// ---- Finding what a word of the program file is: walks the checked syntax tree (the checker's annotations).
+
+struct Hit {
+    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly } kind = None;
+    int func = -1;   // Var: the function
+    int index = -1;  // Var: the variable; Func, Global, Const, Struct, Enum: the program's index; Module: the file
+    int sub = -1;    // Field: the field (in the struct's fields); Variant: the case
+    const Type* type = nullptr;
+};
+
+int FileOfModule(const Program& p, const std::string& module) {
+    for (std::size_t i = 0; i < p.files.size(); ++i)
+        if (p.files[i]->name == module) return static_cast<int>(i);
+    return -1;
+}
+
+class Finder {
+public:
+    Finder(const Program& p, int line, int col) : P(p), line_(line), col_(col) {}
+
+    Hit Run() {
+        const ModuleFile& file = *P.files[0];
+        for (std::size_t i = 0; i < P.funcs.size() && hit.kind == Hit::None; ++i) {
+            const FuncInfo& f = P.funcs[i];
+            if (f.file != 0 || !f.decl || f.isGeneric || (!f.checked && !f.isExtern)) continue;
+            fn_ = static_cast<int>(i);
+            Func(f);
+        }
+        if (hit.kind != Hit::None) return hit;
+        // declarations of the file that no checked function covers
+        for (const FuncDecl& d : file.funcs) {
+            if (At(d.line, d.col, d.name)) return FuncNamed(d.name, "");
+            for (const Param& p : d.params) TypeAt(p.type.get());
+            TypeAt(d.result.get());
+        }
+        for (const StructDecl& s : file.structs) {
+            if (At(s.line, s.col, s.name)) return StructNamed(s.name, file.name);
+            int sid = StructIndex(s.name, file.name);
+            for (std::size_t k = 0; k < s.fields.size(); ++k) {
+                if (At(s.fields[k].line, s.fields[k].col, s.fields[k].name) && sid >= 0) {
+                    hit.kind = Hit::Field;
+                    hit.index = sid;
+                    hit.sub = FieldIndex(sid, s.fields[k].name);
+                    return hit;
+                }
+                TypeAt(s.fields[k].type.get());
+            }
+            for (const FuncDecl& m : s.methods)
+                if (At(m.line, m.col, m.name)) return FuncNamed(m.name, s.name);
+            if (hit.kind != Hit::None) return hit;
+        }
+        for (const EnumDecl& e : file.enums) {
+            if (At(e.line, e.col, e.name)) return EnumNamed(e.name, file.name);
+            for (std::size_t k = 0; k < e.variants.size(); ++k)
+                if (At(e.variants[k].line, e.variants[k].col, e.variants[k].name)) {
+                    hit.kind = Hit::Variant;
+                    hit.index = EnumIndex(e.name, file.name);
+                    hit.sub = static_cast<int>(k);
+                    return hit;
+                }
+        }
+        for (std::size_t g = 0; g < file.globals.size(); ++g) {
+            const GlobalDecl& d = file.globals[g];
+            if (At(d.line, d.col, d.name)) return GlobalNamed(d.name, file.name, d.isConst);
+            TypeAt(d.type.get());
+            if (d.init) Expression(*d.init);
+        }
+        for (const ImportDecl& im : file.imports) {
+            if (line_ == im.line && col_ > im.col + 6) {  // the path after `import `
+                hit.kind = Hit::Module;
+                hit.index = FileOfModule(P, im.path);
+                return hit;
+            }
+        }
+        return hit;
+    }
+
+private:
+    const Program& P;
+    int line_, col_;
+    int fn_ = -1;
+    Hit hit;
+
+    // The cursor's word starts at (line, col) of this name.
+    bool At(int l, int c, const std::string& name) const {
+        return l == line_ && col_ >= c && col_ < c + static_cast<int>(std::max<std::size_t>(1, name.size()));
+    }
+
+    int StructIndex(const std::string& name, const std::string& module) const {
+        int any = -1;
+        for (std::size_t i = 0; i < P.structs.size(); ++i) {
+            const StructInfo& s = P.structs[i];
+            if (s.name != name || s.templ >= 0) continue;
+            if (s.module == module) return static_cast<int>(i);
+            if (any < 0) any = static_cast<int>(i);
+        }
+        return any;
+    }
+    int EnumIndex(const std::string& name, const std::string& module) const {
+        int any = -1;
+        for (std::size_t i = 0; i < P.enums.size(); ++i) {
+            const EnumInfo& e = P.enums[i];
+            if (e.name != name || e.templ >= 0) continue;
+            if (e.module == module) return static_cast<int>(i);
+            if (any < 0) any = static_cast<int>(i);
+        }
+        return any;
+    }
+    int FieldIndex(int sid, const std::string& name) const {
+        const StructInfo& s = P.structs[static_cast<std::size_t>(sid)];
+        for (std::size_t k = 0; k < s.fields.size(); ++k)
+            if (s.fields[k].name == name) return static_cast<int>(k);
+        return -1;
+    }
+    // A qualified name `alias.Name` of file 0: the module the alias names.
+    std::string ModuleOf(const std::string& qualified, std::string& plain) const {
+        std::size_t dot = qualified.rfind('.');
+        plain = dot == std::string::npos ? qualified : qualified.substr(dot + 1);
+        if (dot == std::string::npos) return P.files[0]->name;
+        std::string alias = qualified.substr(0, dot);
+        for (const ImportDecl& im : P.files[0]->imports) {
+            std::string a = im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias;
+            if (a == alias) return im.path;
+        }
+        return P.files[0]->name;
+    }
+    Hit StructNamed(const std::string& name, const std::string& module) {
+        hit.kind = Hit::Struct;
+        hit.index = StructIndex(name, module);
+        if (hit.index < 0) hit.kind = Hit::None;
+        return hit;
+    }
+    Hit EnumNamed(const std::string& name, const std::string& module) {
+        hit.kind = Hit::Enum;
+        hit.index = EnumIndex(name, module);
+        if (hit.index < 0) hit.kind = Hit::None;
+        return hit;
+    }
+    Hit FuncNamed(const std::string& name, const std::string& owner) {
+        for (std::size_t i = 0; i < P.funcs.size(); ++i) {
+            const FuncInfo& f = P.funcs[i];
+            if (f.file != 0 || f.name != name) continue;
+            if (!owner.empty() && (f.methodOf < 0 || P.structs[static_cast<std::size_t>(f.methodOf)].name != owner)) continue;
+            if (owner.empty() && f.methodOf >= 0) continue;
+            hit.kind = Hit::Func;
+            hit.index = static_cast<int>(i);
+            return hit;
+        }
+        return hit;
+    }
+    Hit GlobalNamed(const std::string& name, const std::string& module, bool isConst) {
+        if (isConst) {
+            for (std::size_t i = 0; i < P.consts.size(); ++i)
+                if (P.consts[i].name == name && P.consts[i].module == module) {
+                    hit.kind = Hit::Const;
+                    hit.index = static_cast<int>(i);
+                    return hit;
+                }
+        } else {
+            for (std::size_t i = 0; i < P.globals.size(); ++i)
+                if (P.globals[i].name == name && P.globals[i].module == module) {
+                    hit.kind = Hit::Global;
+                    hit.index = static_cast<int>(i);
+                    return hit;
+                }
+        }
+        return hit;
+    }
+    void TypeHit(const Type* t) {
+        if (!t) return;
+        if (t->kind == Type::Kind::Struct && t->structId >= 0) {
+            hit.kind = Hit::Struct;
+            hit.index = t->structId;
+        } else if (t->kind == Type::Kind::Enum && t->enumId >= 0) {
+            hit.kind = Hit::Enum;
+            hit.index = t->enumId;
+        } else {
+            hit.kind = Hit::TypeOnly;
+            hit.type = t;
+        }
+    }
+
+    void TypeAt(const TypeRef* t) {
+        if (!t || hit.kind != Hit::None) return;
+        if (t->kind == TypeRef::Kind::Named && At(t->line, t->col, t->name)) {
+            std::string plain;
+            std::string module = ModuleOf(t->name, plain);
+            if (StructIndex(plain, module) >= 0) StructNamed(plain, module);
+            else if (EnumIndex(plain, module) >= 0) EnumNamed(plain, module);
+            return;
+        }
+        TypeAt(t->elem.get());
+        for (const auto& a : t->args) TypeAt(a.get());
+        if (t->size) Expression(*t->size);
+    }
+
+    void Func(const FuncInfo& f) {
+        const FuncDecl& d = *f.decl;
+        if (At(d.line, d.col, d.name)) {
+            hit.kind = Hit::Func;
+            hit.index = fn_;
+            return;
+        }
+        std::size_t shift = f.params.size() >= d.params.size() ? f.params.size() - d.params.size() : 0;
+        for (std::size_t i = 0; i < d.params.size(); ++i) {
+            if (At(d.params[i].line, d.params[i].col, d.params[i].name)) {
+                hit.kind = Hit::Var;
+                hit.func = fn_;
+                hit.index = static_cast<int>(i + shift);
+                return;
+            }
+            TypeAt(d.params[i].type.get());
+        }
+        TypeAt(d.result.get());
+        if (d.body) Statement(*d.body);
+    }
+
+    void VarAt(int l, int c, const std::string& name, int var) {
+        if (hit.kind == Hit::None && var >= 0 && At(l, c, name)) {
+            hit.kind = Hit::Var;
+            hit.func = fn_;
+            hit.index = var;
+        }
+    }
+
+    void Pat(const Pattern& p, const Type* t) {
+        if (hit.kind != Hit::None) return;
+        if (p.kind == Pattern::Kind::Bind) VarAt(p.line, p.col, p.name, p.var);
+        if (p.kind == Pattern::Kind::Literal && p.literal) Expression(*p.literal);
+        if (p.kind == Pattern::Kind::Variant && t && t->kind == Type::Kind::Enum && t->enumId >= 0 && p.variant >= 0) {
+            std::size_t dot = p.name.rfind('.');
+            int at = dot == std::string::npos ? p.col : p.col + static_cast<int>(dot) + 1;
+            std::string plain = dot == std::string::npos ? p.name : p.name.substr(dot + 1);
+            if (At(p.line, at, plain)) {
+                hit.kind = Hit::Variant;
+                hit.index = t->enumId;
+                hit.sub = p.variant;
+                return;
+            }
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            if (static_cast<std::size_t>(p.variant) < en.variants.size()) {
+                const VariantInfo& v = en.variants[static_cast<std::size_t>(p.variant)];
+                for (std::size_t k = 0; k < p.subs.size() && k < v.fields.size(); ++k) Pat(p.subs[k], v.fields[k].type);
+            }
+        }
+    }
+
+    void Statement(const Stmt& s) {
+        if (hit.kind != Hit::None) return;
+        if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const) VarAt(s.nameLine, s.nameCol, s.name, s.var);
+        if (s.kind == StmtKind::ForEach) {
+            VarAt(s.nameLine, s.nameCol, s.name, s.var);
+            if (!s.idxName.empty()) VarAt(s.idxLine, s.idxCol, s.idxName, s.idxVar);
+        }
+        TypeAt(s.declType.get());
+        for (const auto& b : s.body)
+            if (b) Statement(*b);
+        if (s.init) Statement(*s.init);
+        if (s.expr) Expression(*s.expr);
+        if (s.target) Expression(*s.target);
+        if (s.step) Statement(*s.step);
+        if (s.thenS) Statement(*s.thenS);
+        if (s.elseS) Statement(*s.elseS);
+        if (s.loop) Statement(*s.loop);
+        for (const auto& cv : s.caseValues)
+            for (const auto& v : cv)
+                if (v) Expression(*v);
+        for (const MatchArm& a : s.arms) {
+            Pat(a.pattern, s.expr ? s.expr->ty : nullptr);
+            if (a.guard) Expression(*a.guard);
+            if (a.body) Statement(*a.body);
+        }
+    }
+
+    void Expression(const Expr& e) {
+        if (hit.kind != Hit::None) return;
+        switch (e.kind) {
+        case ExprKind::Name:
+            if (At(e.line, e.col, e.text)) {
+                if (e.var >= 0 && fn_ >= 0) {
+                    hit.kind = Hit::Var;
+                    hit.func = fn_;
+                    hit.index = e.var;
+                } else if (e.global >= 0) {
+                    hit.kind = Hit::Global;
+                    hit.index = e.global;
+                } else {
+                    GlobalNamed(e.text, e.qual.empty() ? P.files[0]->name : e.qual, true);
+                    if (hit.kind == Hit::None && e.ty) {
+                        hit.kind = Hit::TypeOnly;
+                        hit.type = e.ty;
+                    }
+                }
+                return;
+            }
+            break;
+        case ExprKind::Field:
+            if (At(e.line, e.col, e.text)) {
+                const Type* bt = e.kids.empty() ? nullptr : e.kids[0]->ty;
+                if (e.variant >= 0 && e.ty && e.ty->kind == Type::Kind::Enum) {
+                    hit.kind = Hit::Variant;
+                    hit.index = e.ty->enumId;
+                    hit.sub = e.variant;
+                } else if (bt && bt->kind == Type::Kind::Struct && bt->structId >= 0 && FieldIndex(bt->structId, e.text) >= 0) {
+                    hit.kind = Hit::Field;
+                    hit.index = bt->structId;
+                    hit.sub = FieldIndex(bt->structId, e.text);
+                } else if (e.ty) {
+                    hit.kind = Hit::TypeOnly;
+                    hit.type = e.ty;
+                }
+                if (hit.kind != Hit::None) return;
+            }
+            break;
+        case ExprKind::Call: {
+            const Expr& callee = *e.kids[0];
+            if ((callee.kind == ExprKind::Name || callee.kind == ExprKind::Field) && At(callee.line, callee.col, callee.text)) {
+                if (e.callee >= 0) {
+                    hit.kind = Hit::Func;
+                    hit.index = e.callee;
+                    return;
+                }
+                if (e.builtin == kEnumMake && e.ty && e.ty->kind == Type::Kind::Enum && e.variant >= 0) {
+                    hit.kind = Hit::Variant;
+                    hit.index = e.ty->enumId;
+                    hit.sub = e.variant;
+                    return;
+                }
+                if (e.made) {
+                    TypeHit(e.made);
+                    return;
+                }
+            }
+            for (const auto& t : callee.typeArgs) TypeAt(t.get());
+            break;
+        }
+        case ExprKind::StructLit:
+            if (At(e.line, e.col, e.text) && e.ty) {
+                TypeHit(e.ty);
+                return;
+            }
+            for (std::size_t k = 0; k < e.fieldNames.size() && k < e.fieldLines.size() && k < e.fieldCols.size(); ++k)
+                if (At(e.fieldLines[k], e.fieldCols[k], e.fieldNames[k]) && e.ty && e.ty->kind == Type::Kind::Struct) {
+                    hit.kind = Hit::Field;
+                    hit.index = e.ty->structId;
+                    hit.sub = FieldIndex(e.ty->structId, e.fieldNames[k]);
+                    if (hit.sub < 0) hit.kind = Hit::None;
+                    return;
+                }
+            break;
+        case ExprKind::Cast: TypeAt(e.type.get()); break;
+        default: break;
+        }
+        for (const auto& k : e.kids)
+            if (k) Expression(*k);
+    }
+};
+
+// Where a variable of function `fi` is declared: (line, col), from the declaring statement.
+class VarDeclFinder {
+public:
+    VarDeclFinder(int var) : var_(var) {}
+    bool Run(const FuncDecl& d, int& line, int& col) {
+        if (d.body) Statement(*d.body);
+        line = line_;
+        col = col_;
+        return line_ > 0;
+    }
+
+private:
+    int var_;
+    int line_ = 0, col_ = 0;
+    void Found(int l, int c) {
+        if (line_ == 0) {
+            line_ = l;
+            col_ = c;
+        }
+    }
+    void Pat(const Pattern& p) {
+        if (p.kind == Pattern::Kind::Bind && p.var == var_) Found(p.line, p.col);
+        for (const Pattern& s : p.subs) Pat(s);
+    }
+    void Statement(const Stmt& s) {
+        if ((s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::ForEach) && s.var == var_)
+            Found(s.nameLine, s.nameCol);
+        if (s.kind == StmtKind::ForEach && s.idxVar == var_) Found(s.idxLine, s.idxCol);
+        for (const auto& b : s.body)
+            if (b) Statement(*b);
+        for (const Stmt* k : {s.init.get(), s.step.get(), s.thenS.get(), s.elseS.get(), s.loop.get()})
+            if (k) Statement(*k);
+        for (const MatchArm& a : s.arms) {
+            Pat(a.pattern);
+            if (a.body) Statement(*a.body);
+        }
+    }
+};
+
+// ---- The server
+
+class Server {
+public:
+    int Run() {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        std::string body;
+        while (ReadMessage(body)) {
+            Json msg;
+            try {
+                detail::JsonReader<Json> reader(body);
+                msg = reader.Parse();
+            } catch (...) {
+                msg = Json();
+            }
+            if (!msg.AsMap()) {
+                WriteMessage("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}");
+                continue;
+            }
+            const std::string method = GetStr(msg, "method");
+            const Json* id = Get(msg, "id");
+            const Json* params = Get(msg, "params");
+            static const Json empty = Json::MakeMap();
+            const Json& p = params ? *params : empty;
+            if (method == "exit") return shutdown_ ? 0 : 1;
+            if (!id) {
+                try {
+                    Notification(method, p);
+                } catch (...) {
+                }
+                continue;
+            }
+            const std::string idText = id->IsString() ? Q(id->AsString()) : id->AsString();
+            std::string result, error;
+            int code = 0;
+            try {
+                if (method.empty()) {
+                    continue;  // a response to a request of ours: none are sent
+                } else if (!initialized_ && method != "initialize") {
+                    code = -32002;
+                    error = "the server is not initialized";
+                } else if (shutdown_) {
+                    code = -32600;
+                    error = "the server is shutting down";
+                } else {
+                    result = Request(method, p, code, error);
+                }
+            } catch (const std::exception& e) {
+                code = -32603;
+                error = std::string("internal error: ") + e.what();
+            } catch (...) {
+                code = -32603;
+                error = "internal error";
+            }
+            if (code != 0)
+                WriteMessage("{\"jsonrpc\":\"2.0\",\"id\":" + idText + ",\"error\":{\"code\":" + std::to_string(code) +
+                             ",\"message\":" + Q(error) + "}}");
+            else
+                WriteMessage("{\"jsonrpc\":\"2.0\",\"id\":" + idText + ",\"result\":" + result + "}");
+        }
+        return 1;
+    }
+
+private:
+    bool initialized_ = false;
+    bool shutdown_ = false;
+    std::map<std::string, std::unique_ptr<Document>> docs_;  // by URI
+    std::string stdDir_;
+
+    std::string Request(const std::string& method, const Json& p, int& code, std::string& error) {
+        if (method == "initialize") {
+            initialized_ = true;
+            stdDir_ = StdDir();
+            return "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,"
+                   "\"change\":1,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
+                   "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true},"
+                   "\"serverInfo\":{\"name\":\"okayscript\"}}";
+        }
+        if (method == "shutdown") {
+            shutdown_ = true;
+            return "null";
+        }
+        const Json* td = Get(p, "textDocument");
+        Document* doc = td ? Find(GetStr(*td, "uri")) : nullptr;
+        const Json* pos = Get(p, "position");
+        if (method == "textDocument/hover") return doc && pos ? Hover(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "null";
+        if (method == "textDocument/definition")
+            return doc && pos ? Definition(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "null";
+        if (method == "textDocument/completion")
+            return doc && pos ? Completion(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "[]";
+        if (method == "textDocument/documentSymbol") return doc ? Symbols(*doc) : "[]";
+        code = -32601;
+        error = "unknown method " + method;
+        return "";
+    }
+
+    void Notification(const std::string& method, const Json& p) {
+        const Json* td = Get(p, "textDocument");
+        if (!td || !initialized_) return;
+        const std::string uri = GetStr(*td, "uri");
+        if (method == "textDocument/didOpen") {
+            auto d = std::make_unique<Document>();
+            d->uri = uri;
+            d->path = UriToPath(uri);
+            d->text = GetStr(*td, "text");
+            Document& ref = *d;
+            docs_[uri] = std::move(d);
+            Analyse(ref);
+        } else if (method == "textDocument/didChange") {
+            Document* d = Find(uri);
+            const Json* changes = Get(p, "contentChanges");
+            if (!d || !changes || !changes->AsArray()) return;
+            for (const Json& c : *changes->AsArray()) d->text = GetStr(c, "text");  // whole text each time (change 1)
+            Analyse(*d);
+        } else if (method == "textDocument/didClose") {
+            Document* d = Find(uri);
+            if (!d) return;
+            for (const std::string& u : d->published) Publish(u, "[]");
+            docs_.erase(uri);
+        }
+    }
+
+    Document* Find(const std::string& uri) {
+        auto it = docs_.find(uri);
+        return it == docs_.end() ? nullptr : it->second.get();
+    }
+
+    void Publish(const std::string& uri, const std::string& diagnostics) {
+        WriteMessage("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Q(uri) +
+                     ",\"diagnostics\":" + diagnostics + "}}");
+    }
+
+    static std::string Diagnostic(const std::string& range, int severity, const std::string& code, const std::string& message) {
+        std::string d = "{\"range\":" + range + ",\"severity\":" + std::to_string(severity) + ",\"source\":\"okayscript\"";
+        if (!code.empty()) d += ",\"code\":" + Q(code);
+        return d + ",\"message\":" + Q(message) + "}";
+    }
+
+    // Check the document again and publish what was found.
+    void Analyse(Document& d) {
+        std::map<std::string, std::vector<std::string>> out;  // URI -> diagnostics
+        out[d.uri];
+        d.isModule = IsModuleSource(d.text);
+        if (!d.isModule) {
+            // a script: the script language's own checks
+            for (const okayscript::Diagnostic& v : ValidateSource(d.text))
+                out[d.uri].push_back(Diagnostic(WordRange(d.text, std::max(1, v.line), std::max(1, v.column)),
+                                                v.severity == 0 ? 1 : 2, "", v.message));
+        } else {
+            try {
+                d.parsed = std::make_unique<ModuleFile>(ParseModule(d.text, d.path));
+            } catch (...) {
+            }
+            ReadSource read = [this](const std::string& path, std::string& text) {
+                for (const auto& kv : docs_)
+                    if (kv.second->path == path) {
+                        text = kv.second->text;
+                        return true;
+                    }
+                return ReadFileFromDisk(path, text);
+            };
+            auto r = std::make_unique<FrontendResult>();
+            try {
+                *r = CheckSource(d.path, d.text, HostTarget(), false, read);
+            } catch (const std::exception& e) {
+                r->status = 70;
+                r->message = std::string("the checker stopped: ") + e.what();
+            }
+            if (r->status == 70) {
+                out[d.uri].push_back(Diagnostic(RangeJson(0, 0, 0), 1, "", r->message));
+            } else if (r->status == 2) {
+                const SourceFile& sf = r->files[static_cast<std::size_t>(r->errorFile)];
+                if (r->errorFile == 0) {
+                    out[d.uri].push_back(Diagnostic(WordRange(d.text, r->line, r->col), 1, r->code, r->message));
+                } else {
+                    std::string where = sf.path + ":" + std::to_string(r->line) + ":" + std::to_string(r->col);
+                    if (sf.path.compare(0, 4, "std/") != 0)
+                        out[PathToUri(sf.path)].push_back(Diagnostic(WordRange(sf.source, r->line, r->col), 1, r->code, r->message));
+                    // and at the import that brought the file in (or the `module` line)
+                    int line = 1, col = 1;
+                    if (d.parsed) {
+                        line = d.parsed->line;
+                        col = d.parsed->col;
+                        for (const ImportDecl& im : d.parsed->imports) {
+                            std::string rel = im.path;
+                            for (char& c : rel)
+                                if (c == '.') c = '/';
+                            rel += ".okay";
+                            if (sf.path.size() >= rel.size() &&
+                                sf.path.compare(sf.path.size() - rel.size(), rel.size(), rel) == 0) {
+                                line = im.line;
+                                col = im.col;
+                            }
+                        }
+                    }
+                    out[d.uri].push_back(Diagnostic(WordRange(d.text, line, col), 1, r->code, "in " + where + ": " + r->message));
+                }
+            }
+            if (r->status == 0 && r->program) d.good = std::move(r);
+        }
+        for (const std::string& u : d.published)
+            if (!out.count(u)) out[u];
+        d.published.clear();
+        for (const auto& kv : out) {
+            std::string list = "[";
+            for (std::size_t i = 0; i < kv.second.size(); ++i) list += (i ? "," : "") + kv.second[i];
+            Publish(kv.first, list + "]");
+            if (!kv.second.empty()) d.published.insert(kv.first);
+        }
+    }
+
+    // The 1-based line and byte column of a protocol position in `text`, and that line.
+    static void ToSource(const std::string& text, int line0, int ch, int& line, int& col, std::string& lineText) {
+        line = line0 + 1;
+        lineText = LineAt(text, line);
+        col = ByteCol(lineText, ch) + 1;
+    }
+
+    // A location in protocol form for 1-based (line, col) of file `file` of the checked program.
+    std::string Location(const FrontendResult& r, int file, int line, int col, const std::string& name) {
+        if (file < 0 || file >= static_cast<int>(r.files.size()) || line <= 0) return "null";
+        const SourceFile& sf = r.files[static_cast<std::size_t>(file)];
+        std::string uri;
+        std::string text = sf.source;
+        if (file == 0) {
+            uri = PathToUri(sf.path);
+            for (const auto& kv : docs_)
+                if (kv.second->path == sf.path) uri = kv.first;
+        } else if (sf.path.compare(0, 4, "std/") == 0) {
+            if (stdDir_.empty()) return "null";
+            uri = PathToUri(stdDir_ + sf.path.substr(4));
+        } else {
+            uri = PathToUri(sf.path);
+        }
+        const std::string lt = LineAt(text, line);
+        int start = Utf16Col(lt, col - 1);
+        int end = Utf16Col(lt, col - 1 + static_cast<int>(name.size()));
+        return "{\"uri\":" + Q(uri) + ",\"range\":" + RangeJson(line - 1, start, end) + "}";
+    }
+
+    // What the word at a position is, in the last checked version of the document.
+    bool Lookup(Document& d, int line0, int ch, Hit& hit, std::string& word) {
+        if (!d.isModule || !d.good || !d.good->program) return false;
+        int line, col;
+        std::string lt;
+        ToSource(d.text, line0, ch, line, col, lt);
+        int ws, we;
+        if (!WordAt(lt, col - 1, ws, we)) return false;
+        word = lt.substr(static_cast<std::size_t>(ws), static_cast<std::size_t>(we - ws));
+        hit = Finder(*d.good->program, line, ws + 1).Run();
+        if (hit.kind == Hit::None) {
+            // an import alias anywhere in the file
+            for (const ImportDecl& im : d.good->program->files[0]->imports) {
+                std::string a = im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias;
+                if (a == word) {
+                    hit.kind = Hit::Module;
+                    hit.index = FileOfModule(*d.good->program, im.path);
+                }
+            }
+        }
+        return hit.kind != Hit::None;
+    }
+
+    std::string Hover(Document& d, int line0, int ch) {
+        Hit h;
+        std::string word;
+        if (!Lookup(d, line0, ch, h, word)) return "null";
+        const Program& P = *d.good->program;
+        std::string text;
+        switch (h.kind) {
+        case Hit::Var: {
+            const FuncInfo& f = P.funcs[static_cast<std::size_t>(h.func)];
+            const VarInfo& v = f.vars[static_cast<std::size_t>(h.index)];
+            bool param = static_cast<std::size_t>(h.index) < f.params.size();
+            text = (param ? ModeWord(v.mode) : std::string()) + (v.type ? v.type->name : "?") + " " + v.name +
+                   (param ? "   // parameter of " : "   // local of ") + f.display;
+            break;
+        }
+        case Hit::Func: {
+            const FuncInfo& f = P.funcs[static_cast<std::size_t>(h.index)];
+            std::string owner = f.methodOf >= 0 ? P.structs[static_cast<std::size_t>(f.methodOf)].name : "";
+            text = f.decl ? Signature(*f.decl, owner) : f.display;
+            if (f.module != P.files[0]->name) text += "   // " + f.module;
+            break;
+        }
+        case Hit::Global: {
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(h.index)];
+            text = (g.type ? g.type->name : "?") + " " + g.name + "   // module variable of " + g.module;
+            break;
+        }
+        case Hit::Const: {
+            const ConstInfo& c = P.consts[static_cast<std::size_t>(h.index)];
+            // a constant of a type of at most 64 bits: its value fits a long long, or an unsigned one above it
+            std::string value = c.isFloat                                   ? std::to_string(c.fvalue)
+                                : c.value >= 0 && c.value > (__int128)INT64_MAX ? std::to_string(static_cast<unsigned long long>(c.value))
+                                                                                : std::to_string(static_cast<long long>(c.value));
+            text = "const " + (c.type ? c.type->name + " " : std::string()) + c.name + " = " + value;
+            break;
+        }
+        case Hit::Struct: {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            text = s.decl ? StructText(*s.decl) : "struct " + s.name;
+            if (s.type && s.state == 2) text += "   // " + std::to_string(s.type->size) + " bytes";
+            break;
+        }
+        case Hit::Enum: {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(h.index)];
+            text = e.decl ? EnumText(*e.decl) : "enum " + e.name;
+            break;
+        }
+        case Hit::Field: {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            const FieldInfo& f = s.fields[static_cast<std::size_t>(h.sub)];
+            text = (f.type ? f.type->name : "?") + " " + s.name + "." + f.name + "   // offset " + std::to_string(f.offset);
+            break;
+        }
+        case Hit::Variant: {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(h.index)];
+            if (e.decl && h.sub >= 0 && static_cast<std::size_t>(h.sub) < e.decl->variants.size())
+                text = VariantText(*e.decl, e.decl->variants[static_cast<std::size_t>(h.sub)]);
+            else
+                text = e.name + "." + word;
+            break;
+        }
+        case Hit::Module:
+            text = "module " + (h.index >= 0 ? P.files[static_cast<std::size_t>(h.index)]->name : word);
+            break;
+        case Hit::TypeOnly: text = (h.type ? h.type->name : "?") + " " + word; break;
+        default: return "null";
+        }
+        return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + text + "\n```") + "}}";
+    }
+
+    int FileOfStruct(const Program& P, int sid) {
+        const StructInfo& s = P.structs[static_cast<std::size_t>(sid)];
+        return FileOfModule(P, s.module);
+    }
+
+    std::string Definition(Document& d, int line0, int ch) {
+        Hit h;
+        std::string word;
+        if (!Lookup(d, line0, ch, h, word)) return "null";
+        const FrontendResult& r = *d.good;
+        const Program& P = *r.program;
+        switch (h.kind) {
+        case Hit::Var: {
+            const FuncInfo& f = P.funcs[static_cast<std::size_t>(h.func)];
+            const FuncDecl& fd = *f.decl;
+            const VarInfo& v = f.vars[static_cast<std::size_t>(h.index)];
+            std::size_t shift = f.params.size() >= fd.params.size() ? f.params.size() - fd.params.size() : 0;
+            if (static_cast<std::size_t>(h.index) < f.params.size()) {
+                if (static_cast<std::size_t>(h.index) < shift) return Location(r, f.file, fd.line, fd.col, fd.name);  // `this`
+                const Param& p = fd.params[static_cast<std::size_t>(h.index) - shift];
+                return Location(r, f.file, p.line, p.col, p.name);
+            }
+            int line, col;
+            if (VarDeclFinder(h.index).Run(fd, line, col)) return Location(r, f.file, line, col, v.name);
+            return Location(r, f.file, v.line, 1, v.name);
+        }
+        case Hit::Func: {
+            const FuncInfo& f = P.funcs[static_cast<std::size_t>(h.index)];
+            if (!f.decl) return "null";
+            return Location(r, f.file, f.decl->line, f.decl->col, f.decl->name);
+        }
+        case Hit::Global: {
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(h.index)];
+            return g.decl ? Location(r, g.file, g.decl->line, g.decl->col, g.name) : "null";
+        }
+        case Hit::Const: {
+            const ConstInfo& c = P.consts[static_cast<std::size_t>(h.index)];
+            return c.decl ? Location(r, c.file, c.decl->line, c.decl->col, c.name) : "null";
+        }
+        case Hit::Struct: {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            return s.decl ? Location(r, FileOfStruct(P, h.index), s.decl->line, s.decl->col, s.decl->name) : "null";
+        }
+        case Hit::Enum: {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(h.index)];
+            return e.decl ? Location(r, FileOfModule(P, e.module), e.decl->line, e.decl->col, e.decl->name) : "null";
+        }
+        case Hit::Field: {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            const std::string& name = s.fields[static_cast<std::size_t>(h.sub)].name;
+            if (s.decl)
+                for (const FieldDecl& f : s.decl->fields)
+                    if (f.name == name) return Location(r, FileOfStruct(P, h.index), f.line, f.col, f.name);
+            return "null";
+        }
+        case Hit::Variant: {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(h.index)];
+            if (e.decl && h.sub >= 0 && static_cast<std::size_t>(h.sub) < e.decl->variants.size()) {
+                const VariantDecl& v = e.decl->variants[static_cast<std::size_t>(h.sub)];
+                return Location(r, FileOfModule(P, e.module), v.line, v.col, v.name);
+            }
+            return "null";
+        }
+        case Hit::Module:
+            if (h.index < 0) return "null";
+            return Location(r, h.index, P.files[static_cast<std::size_t>(h.index)]->line,
+                            P.files[static_cast<std::size_t>(h.index)]->col, "module");
+        default: return "null";
+        }
+    }
+
+    // ---- completion
+
+    struct Item {
+        std::string label;
+        int kind;
+        std::string detail;
+    };
+
+    static void AddTree(const ModuleFile& m, bool onlyPublic, std::vector<Item>& out) {
+        for (const FuncDecl& f : m.funcs)
+            if (!onlyPublic || f.isPublic) out.push_back({f.name, 3, Signature(f)});
+        for (const StructDecl& s : m.structs)
+            if (!onlyPublic || s.isPublic) out.push_back({s.name, 22, "struct " + s.name + TypeParams(s.typeParams)});
+        for (const EnumDecl& e : m.enums)
+            if (!onlyPublic || e.isPublic) out.push_back({e.name, 13, "enum " + e.name + TypeParams(e.typeParams)});
+        for (const GlobalDecl& g : m.globals)
+            if (!onlyPublic || g.isPublic)
+                out.push_back({g.name, g.isConst ? 21 : 6,
+                               std::string(g.isConst ? "const " : "") + (g.type ? TypeRefText(g.type.get()) + " " : "") + g.name});
+    }
+
+    // The parsed tree of a module the document imports: from the last check, the standard library, or the disk.
+    const ModuleFile* ModuleTree(Document& d, const std::string& module, std::unique_ptr<ModuleFile>& keep) {
+        if (d.good && d.good->program)
+            for (const auto& f : d.good->program->files)
+                if (f->name == module) return f.get();
+        if (const ModuleFile* s = StdTree(module)) return s;
+        std::string rel = module;
+        for (char& c : rel)
+            if (c == '.') c = '/';
+        std::string text;
+        if (ReadFileFromDisk(DirectoryOf(d.path) + rel + ".okay", text)) {
+            try {
+                keep = std::make_unique<ModuleFile>(ParseModule(text, rel));
+                return keep.get();
+            } catch (...) {
+            }
+        }
+        return nullptr;
+    }
+
+    // The members of a value of type `t`.
+    static void TypeMembers(const Program& P, const Type* t, std::vector<Item>& out) {
+        if (!t) return;
+        if (t->kind == Type::Kind::Struct && t->structId >= 0) {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(t->structId)];
+            for (const FieldInfo& f : s.fields) out.push_back({f.name, 5, (f.type ? f.type->name : "?") + " " + f.name});
+            for (const auto& m : s.methods) {
+                const FuncInfo& f = P.funcs[static_cast<std::size_t>(m.second)];
+                out.push_back({m.first, 2, f.decl ? Signature(*f.decl, s.name) : m.first});
+            }
+        } else if (t->kind == Type::Kind::Str) {
+            out.push_back({"length", 10, "u64 length   // bytes"});
+            out.push_back({"find", 2, "i64 find(str t)"});
+            out.push_back({"startsWith", 2, "bool startsWith(str t)"});
+            out.push_back({"endsWith", 2, "bool endsWith(str t)"});
+        } else if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Slice) {
+            out.push_back({"length", 10, "u64 length"});
+        }
+    }
+
+    // The function of the last checked program whose declaration is the nearest above `line`.
+    static const FuncInfo* EnclosingFunc(const Program& P, int line) {
+        const FuncInfo* best = nullptr;
+        for (const FuncInfo& f : P.funcs)
+            if (f.file == 0 && f.decl && f.checked && !f.isGeneric && f.decl->line <= line &&
+                (!best || f.decl->line > best->decl->line))
+                best = &f;
+        return best;
+    }
+    static const VarInfo* FindVar(const FuncInfo* f, const std::string& name, int line) {
+        if (!f) return nullptr;
+        const VarInfo* best = nullptr;
+        for (std::size_t i = 0; i < f->vars.size(); ++i) {
+            const VarInfo& v = f->vars[i];
+            if (v.name == name && (i < f->params.size() || v.line <= line)) best = &v;
+        }
+        return best;
+    }
+
+    std::string Completion(Document& d, int line0, int ch) {
+        int line, col;
+        std::string lt;
+        ToSource(d.text, line0, ch, line, col, lt);
+        std::vector<Item> items;
+        if (!d.isModule) {
+            // a script: the script language's own completion (Complete.cpp)
+            for (const CompletionItem& c : CompleteAt(d.text, line, col)) {
+                int kind = 6;
+                switch (c.kind) {
+                case CompletionItem::Kind::Keyword: kind = 14; break;
+                case CompletionItem::Kind::Function: kind = 3; break;
+                case CompletionItem::Kind::Class: kind = 7; break;
+                case CompletionItem::Kind::Field: kind = 5; break;
+                case CompletionItem::Kind::Method: kind = 2; break;
+                case CompletionItem::Kind::Event: kind = 23; break;
+                case CompletionItem::Kind::Module: kind = 9; break;
+                default: break;
+                }
+                items.push_back({c.label, kind, c.detail});
+            }
+            return ItemsJson(items, "");
+        }
+        // the word being typed, and what is before a '.' in front of it
+        int b = std::min(col - 1, static_cast<int>(lt.size()));
+        int start = b;
+        while (start > 0 && IsWordChar(lt[static_cast<std::size_t>(start - 1)])) --start;
+        std::string prefix = lt.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(b - start));
+        std::vector<std::string> chain;  // `a.b.` -> a, b
+        int k = start;
+        while (k > 0 && lt[static_cast<std::size_t>(k - 1)] == '.') {
+            int e = k - 1, s = e;
+            while (s > 0 && IsWordChar(lt[static_cast<std::size_t>(s - 1)])) --s;
+            if (s == e) break;
+            chain.insert(chain.begin(), lt.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
+            k = s;
+        }
+        const Program* P = d.good && d.good->program ? d.good->program.get() : nullptr;
+        const ModuleFile* self = d.parsed ? d.parsed.get() : P ? P->files[0].get() : nullptr;
+        std::string head = lt.substr(0, static_cast<std::size_t>(start));
+        std::size_t firstWord = head.find_first_not_of(" \t");
+        if (firstWord != std::string::npos && head.compare(firstWord, 7, "import ") == 0) {
+            // import: the standard library's modules
+            for (const StdFile& f : StdFiles()) {
+                std::string m = std::string("std.") + f.name;
+                m.resize(m.size() - 5);
+                for (char& c : m)
+                    if (c == '/') c = '.';
+                std::string typed;
+                for (const std::string& c : chain) typed += c + ".";
+                if (m.compare(0, typed.size(), typed) == 0 && m.size() > typed.size()) {
+                    std::string rest = m.substr(typed.size());
+                    items.push_back({rest, 9, "module " + m});
+                }
+            }
+            return ItemsJson(items, prefix);
+        }
+        if (!chain.empty()) {
+            // after `alias.`: a module's public names
+            if (self && chain.size() == 1)
+                for (const ImportDecl& im : self->imports) {
+                    std::string a = im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias;
+                    if (a != chain[0]) continue;
+                    std::unique_ptr<ModuleFile> keep;
+                    if (const ModuleFile* m = ModuleTree(d, im.path, keep)) AddTree(*m, true, items);
+                    if (im.path == "std.math") {  // the compiler's own std.math calls (Check.cpp, kMathSqrt..kWrapMul)
+                        items.push_back({"Sqrt", 3, "f64 Sqrt(f64 x)   // also f32"});
+                        items.push_back({"Floor", 3, "f64 Floor(f64 x)   // also f32"});
+                        for (const char* w : {"WrappingAdd", "WrappingSub", "WrappingMul"})
+                            items.push_back({w, 3, std::string("T ") + w + "(T a, T b)   // any integer type; wraps"});
+                    }
+                    return ItemsJson(items, prefix);
+                }
+            // after `Enum.`: its cases
+            if (self && chain.size() == 1)
+                for (const EnumDecl& e : self->enums)
+                    if (e.name == chain[0]) {
+                        for (const VariantDecl& v : e.variants) items.push_back({v.name, 20, VariantText(e, v)});
+                        return ItemsJson(items, prefix);
+                    }
+            // after `value.`: the members of its type (from the last check)
+            if (P) {
+                const FuncInfo* f = EnclosingFunc(*P, line);
+                const VarInfo* v = FindVar(f, chain[0], line);
+                const Type* t = v ? v->type : nullptr;
+                if (!t)
+                    for (const GlobalInfo& g : P->globals)
+                        if (g.name == chain[0] && g.module == P->files[0]->name) t = g.type;
+                for (std::size_t i = 1; i < chain.size() && t; ++i) {
+                    const Type* next = nullptr;
+                    if (t->kind == Type::Kind::Struct && t->structId >= 0)
+                        for (const FieldInfo& fi : P->structs[static_cast<std::size_t>(t->structId)].fields)
+                            if (fi.name == chain[i]) next = fi.type;
+                    t = next;
+                }
+                TypeMembers(*P, t, items);
+            }
+            return ItemsJson(items, prefix);
+        }
+        // names in scope: locals and parameters, the file's names, imports, the prelude, keywords and types
+        if (P) {
+            const FuncInfo* f = EnclosingFunc(*P, line);
+            if (f)
+                for (std::size_t i = 0; i < f->vars.size(); ++i) {
+                    const VarInfo& v = f->vars[i];
+                    bool param = i < f->params.size();
+                    if (param || v.line <= line)
+                        items.push_back({v.name, 6, (v.type ? v.type->name : "?") + " " + v.name + (param ? "   // parameter" : "")});
+                }
+        }
+        if (self) {
+            AddTree(*self, false, items);
+            for (const ImportDecl& im : self->imports)
+                items.push_back({im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias, 9, "module " + im.path});
+        }
+        if (const ModuleFile* core = StdTree("std.core")) {
+            AddTree(*core, true, items);
+            for (const ImportDecl& im : core->imports)
+                if (const ModuleFile* m = StdTree(im.path)) AddTree(*m, true, items);
+        }
+        items.push_back({"print", 3, "void print(value)   // a number, bool, char or str"});
+        static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
+                                            "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
+                                            "match", "return", "break", "continue", "extern", "export", "ref", "own",
+                                            "this", "true", "false"};
+        for (const char* w : words) items.push_back({w, 14, "keyword"});
+        static const char* const types[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+                                            "bool", "char", "str", "void", "ptr"};
+        for (const char* t : types) items.push_back({t, 25, "type"});
+        return ItemsJson(items, prefix);
+    }
+
+    // Matching items (the typed prefix, case ignored), each label once, as a CompletionItem array.
+    static std::string ItemsJson(const std::vector<Item>& items, const std::string& prefix) {
+        std::set<std::string> seen;
+        std::string out = "[";
+        for (const Item& it : items) {
+            if (it.label.size() < prefix.size()) continue;
+            bool match = true;
+            for (std::size_t i = 0; i < prefix.size(); ++i)
+                if (std::tolower(static_cast<unsigned char>(it.label[i])) != std::tolower(static_cast<unsigned char>(prefix[i])))
+                    match = false;
+            if (!match || !seen.insert(it.label).second) continue;
+            if (out.size() > 1) out += ",";
+            out += "{\"label\":" + Q(it.label) + ",\"kind\":" + std::to_string(it.kind) + ",\"detail\":" + Q(it.detail) + "}";
+        }
+        return out + "]";
+    }
+
+    // ---- document symbols
+
+    static std::string Symbol(const std::string& text, const std::string& name, const std::string& detail, int kind, int line,
+                              int col, const std::string& children) {
+        const std::string lt = LineAt(text, line);
+        std::string range = RangeJson(line - 1, Utf16Col(lt, col - 1), Utf16Col(lt, col - 1 + static_cast<int>(name.size())));
+        std::string s = "{\"name\":" + Q(name) + ",\"detail\":" + Q(detail) + ",\"kind\":" + std::to_string(kind) +
+                        ",\"range\":" + range + ",\"selectionRange\":" + range;
+        if (!children.empty()) s += ",\"children\":[" + children + "]";
+        return s + "}";
+    }
+
+    std::string Symbols(Document& d) {
+        if (!d.isModule) return "[]";
+        const ModuleFile* m = d.parsed ? d.parsed.get() : d.good && d.good->program ? d.good->program->files[0].get() : nullptr;
+        if (!m) return "[]";
+        std::vector<std::string> list;
+        for (const StructDecl& s : m->structs) {
+            std::string kids;
+            for (const FieldDecl& f : s.fields)
+                kids += (kids.empty() ? "" : ",") + Symbol(d.text, f.name, TypeRefText(f.type.get()), 8, f.line, f.col, "");
+            for (const FuncDecl& f : s.methods)
+                kids += (kids.empty() ? "" : ",") + Symbol(d.text, f.name, Signature(f, s.name), 6, f.line, f.col, "");
+            list.push_back(Symbol(d.text, s.name, "struct", 23, s.line, s.col, kids));
+        }
+        for (const EnumDecl& e : m->enums) {
+            std::string kids;
+            for (const VariantDecl& v : e.variants)
+                kids += (kids.empty() ? "" : ",") + Symbol(d.text, v.name, VariantText(e, v), 22, v.line, v.col, "");
+            list.push_back(Symbol(d.text, e.name, "enum", 10, e.line, e.col, kids));
+        }
+        for (const FuncDecl& f : m->funcs) list.push_back(Symbol(d.text, f.name, Signature(f), 12, f.line, f.col, ""));
+        for (const GlobalDecl& g : m->globals)
+            list.push_back(Symbol(d.text, g.name, g.type ? TypeRefText(g.type.get()) : "", g.isConst ? 14 : 13, g.line, g.col, ""));
+        std::string out = "[";
+        for (std::size_t i = 0; i < list.size(); ++i) out += (i ? "," : "") + list[i];
+        return out + "]";
+    }
+};
+
+}  // namespace
+
+int RunLanguageServer() {
+    Server s;
+    return s.Run();
+}
+
+}  // namespace native
+}  // namespace okayscript

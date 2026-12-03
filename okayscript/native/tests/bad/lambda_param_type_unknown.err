@@ -1,0 +1,1 @@
+bad/lambda_param_type_unknown.okay:4:13: error OS2002: the type of `a` is not known here: write it (`i32 a`)

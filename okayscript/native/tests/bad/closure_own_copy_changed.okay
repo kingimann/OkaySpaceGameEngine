@@ -1,0 +1,6 @@
+module closure_own_copy_changed
+// An `own` lambda keeps copies, which are read only (section 29).
+void main() {
+    i32 k = 1
+    () => void f = own () => { k = 5 }
+}

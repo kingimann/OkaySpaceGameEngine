@@ -1,0 +1,16 @@
+module sort_comparator_panic
+// A comparator given to List.SortBy fails a check: the trace goes through the sort (section 29).
+void main() {
+    List<i32> xs = List<i32>()
+    for (i32 i = 0; i < 30; i += 1) {
+        xs.Push(30 - i)
+    }
+    i32[4] seen = [0, 0, 0, 0]
+    i32 calls = 0
+    xs.SortBy((a, b) => {
+        calls += 1
+        seen[calls] = 1
+        return a < b
+    })
+    print(xs[0])
+}

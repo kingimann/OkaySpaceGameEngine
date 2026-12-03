@@ -1,0 +1,1 @@
+bad/as_needs_cleanup.okay:12:14: error OS2065: `as Tag` would copy a value that needs cleanup: write `if (x is Tag name)` to look at it

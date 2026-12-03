@@ -1,0 +1,1 @@
+bad/interface_method_body.okay:4:20: error OS2063: an interface method has no body: the structs that implement it have one

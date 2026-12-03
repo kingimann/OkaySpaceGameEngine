@@ -1,0 +1,5 @@
+var count = 3
+function twice(n) {
+    return n * 2
+}
+print(twice(count))

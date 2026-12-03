@@ -29,7 +29,7 @@ struct Digits {
 
 // Write `len` bytes at `p` to file `fd` (1 standard output, 2 standard error); write(2) may take fewer than asked, so
 // it goes on until all are out.
-unsafe void WriteAll(i64 fd, ptr<u8> p, u64 len) {
+public unsafe void WriteAll(i64 fd, ptr<u8> p, u64 len) {
     ptr<u8> at = p
     u64 left = len
     while (left > 0) {
@@ -126,9 +126,11 @@ public void PrintNewline() {
 // first digit's power of ten is from -5 to 15 ("0.00001", "123456.789", "1000000000000000.0": always a point), else
 // `d.ddde[-]N` ("1e16", "1.5e-7", "5e-324"). nan, inf, -inf, 0.0 and -0.0 are written as those words. Our own code.
 
-unsafe void BigSet(ptr<u32> a, u64 v) {
+// The big numbers are `n` limbs of 32 bits, lowest first (40 for printing; std.text's ParseF64 uses more). Public for
+// std.text only.
+public unsafe void BigSet(ptr<u32> a, u64 n, u64 v) {
     u64 i = 0
-    while (i < 40) {
+    while (i < n) {
         a[i] = 0
         i = i + 1
     }
@@ -137,10 +139,10 @@ unsafe void BigSet(ptr<u32> a, u64 v) {
 }
 
 // a = a * m, for m below 2^32
-unsafe void BigMul(ptr<u32> a, u64 m) {
+public unsafe void BigMul(ptr<u32> a, u64 n, u64 m) {
     u64 carry = 0
     u64 i = 0
-    while (i < 40) {
+    while (i < n) {
         u64 t = (a[i] as u64) * m + carry
         a[i] = (t & 4294967295) as u32
         carry = t >> 32
@@ -148,35 +150,36 @@ unsafe void BigMul(ptr<u32> a, u64 m) {
     }
 }
 
-// a = a * 2^n
-unsafe void BigShl(ptr<u32> a, u64 n) {
-    u64 left = n
+// a = a * 2^k
+public unsafe void BigShl(ptr<u32> a, u64 n, u64 k) {
+    u64 left = k
     u64 chunk = 2147483648
     while (left >= 31) {
-        BigMul(a, chunk)
+        BigMul(a, n, chunk)
         left = left - 31
     }
     if (left > 0) {
         u64 one = 1
-        BigMul(a, one << left)
+        BigMul(a, n, one << left)
     }
 }
 
-// a = a * 10^n
-unsafe void BigMulPow10(ptr<u32> a, u64 n) {
-    u64 left = n
+// a = a * 10^k
+public unsafe void BigMulPow10(ptr<u32> a, u64 n, u64 k) {
+    u64 left = k
     while (left >= 9) {
-        BigMul(a, 1000000000)
+        BigMul(a, n, 1000000000)
         left = left - 9
     }
     while (left > 0) {
-        BigMul(a, 10)
+        BigMul(a, n, 10)
         left = left - 1
     }
 }
 
-unsafe i64 BigCmp(ptr<u32> a, ptr<u32> b) {
-    u64 i = 40
+// -1, 0 or 1 as a is below, equal to or above b
+public unsafe i64 BigCmp(ptr<u32> a, ptr<u32> b, u64 n) {
+    u64 i = n
     while (i > 0) {
         i = i - 1
         if (a[i] > b[i]) {
@@ -190,10 +193,10 @@ unsafe i64 BigCmp(ptr<u32> a, ptr<u32> b) {
 }
 
 // dst = a + b (dst may be a or b)
-unsafe void BigAdd(ptr<u32> dst, ptr<u32> a, ptr<u32> b) {
+public unsafe void BigAdd(ptr<u32> dst, ptr<u32> a, ptr<u32> b, u64 n) {
     u64 carry = 0
     u64 i = 0
-    while (i < 40) {
+    while (i < n) {
         u64 t = (a[i] as u64) + (b[i] as u64) + carry
         dst[i] = (t & 4294967295) as u32
         carry = t >> 32
@@ -202,10 +205,10 @@ unsafe void BigAdd(ptr<u32> dst, ptr<u32> a, ptr<u32> b) {
 }
 
 // a = a - b, where a is not below b
-unsafe void BigSub(ptr<u32> a, ptr<u32> b) {
+public unsafe void BigSub(ptr<u32> a, ptr<u32> b, u64 n) {
     u64 borrow = 0
     u64 i = 0
-    while (i < 40) {
+    while (i < n) {
         u64 x = a[i] as u64
         u64 y = (b[i] as u64) + borrow
         if (x >= y) {
@@ -217,6 +220,34 @@ unsafe void BigSub(ptr<u32> a, ptr<u32> b) {
         }
         i = i + 1
     }
+}
+
+// a = a / 2, rounded down
+public unsafe void BigShr1(ptr<u32> a, u64 n) {
+    u64 i = 0
+    while (i + 1 < n) {
+        a[i] = (a[i] >> 1) | ((a[i + 1] & 1) << 31)
+        i = i + 1
+    }
+    a[n - 1] = a[n - 1] >> 1
+}
+
+// How many bits a needs (0 for zero)
+public unsafe u64 BigBitLength(ptr<u32> a, u64 n) {
+    u64 i = n
+    while (i > 0) {
+        i = i - 1
+        u32 top = a[i]
+        if (top != 0) {
+            u64 bits = 0
+            while (top != 0) {
+                bits = bits + 1
+                top = top >> 1
+            }
+            return i * 32 + bits
+        }
+    }
+    return 0
 }
 
 // The shortest digits of f * 2^e (f is below 2^p; hiBit is 2^(p-1); minE the smallest e) as ASCII in `digits`: how
@@ -236,38 +267,38 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
     if (e >= 0) {
         u64 up = e as u64
         if (f != hiBit) {
-            BigSet(r, f)
-            BigShl(r, up + 1)
-            BigSet(s, 2)
-            BigSet(mp, 1)
-            BigShl(mp, up)
-            BigSet(mm, 1)
-            BigShl(mm, up)
+            BigSet(r, 40, f)
+            BigShl(r, 40, up + 1)
+            BigSet(s, 40, 2)
+            BigSet(mp, 40, 1)
+            BigShl(mp, 40, up)
+            BigSet(mm, 40, 1)
+            BigShl(mm, 40, up)
         } else {
-            BigSet(r, f)
-            BigShl(r, up + 2)
-            BigSet(s, 4)
-            BigSet(mp, 1)
-            BigShl(mp, up + 1)
-            BigSet(mm, 1)
-            BigShl(mm, up)
+            BigSet(r, 40, f)
+            BigShl(r, 40, up + 2)
+            BigSet(s, 40, 4)
+            BigSet(mp, 40, 1)
+            BigShl(mp, 40, up + 1)
+            BigSet(mm, 40, 1)
+            BigShl(mm, 40, up)
         }
     } else {
         u64 down = (0 - e) as u64
         if (e == minE || f != hiBit) {
-            BigSet(r, f)
-            BigMul(r, 2)
-            BigSet(s, 1)
-            BigShl(s, down + 1)
-            BigSet(mp, 1)
-            BigSet(mm, 1)
+            BigSet(r, 40, f)
+            BigMul(r, 40, 2)
+            BigSet(s, 40, 1)
+            BigShl(s, 40, down + 1)
+            BigSet(mp, 40, 1)
+            BigSet(mm, 40, 1)
         } else {
-            BigSet(r, f)
-            BigMul(r, 4)
-            BigSet(s, 1)
-            BigShl(s, down + 2)
-            BigSet(mp, 2)
-            BigSet(mm, 1)
+            BigSet(r, 40, f)
+            BigMul(r, 40, 4)
+            BigSet(s, 40, 1)
+            BigShl(s, 40, down + 2)
+            BigSet(mp, 40, 2)
+            BigSet(mm, 40, 1)
         }
     }
     // k: a first guess from the size of f (never above the true value, at most 1 below it), then fixed up
@@ -286,34 +317,34 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
         k = 0 - ((0 - num) / 4096)
     }
     if (k >= 0) {
-        BigMulPow10(s, k as u64)
+        BigMulPow10(s, 40, k as u64)
     } else {
         u64 up10 = (0 - k) as u64
-        BigMulPow10(r, up10)
-        BigMulPow10(mp, up10)
-        BigMulPow10(mm, up10)
+        BigMulPow10(r, 40, up10)
+        BigMulPow10(mp, 40, up10)
+        BigMulPow10(mm, 40, up10)
     }
-    BigAdd(t, r, mp)
-    i64 c = BigCmp(t, s)
+    BigAdd(t, r, mp, 40)
+    i64 c = BigCmp(t, s, 40)
     while (c > 0 || (even && c == 0)) {
-        BigMul(s, 10)
+        BigMul(s, 40, 10)
         k = k + 1
-        c = BigCmp(t, s)
+        c = BigCmp(t, s, 40)
     }
     u64 n = 0
     while (true) {
-        BigMul(r, 10)
-        BigMul(mp, 10)
-        BigMul(mm, 10)
+        BigMul(r, 40, 10)
+        BigMul(mp, 40, 10)
+        BigMul(mm, 40, 10)
         u8 d = 0
-        while (BigCmp(r, s) >= 0) {
-            BigSub(r, s)
+        while (BigCmp(r, s, 40) >= 0) {
+            BigSub(r, s, 40)
             d = d + 1
         }
-        i64 c1 = BigCmp(r, mm)
+        i64 c1 = BigCmp(r, mm, 40)
         bool tc1 = c1 < 0 || (even && c1 == 0)
-        BigAdd(t, r, mp)
-        i64 c2 = BigCmp(t, s)
+        BigAdd(t, r, mp, 40)
+        i64 c2 = BigCmp(t, s, 40)
         bool tc2 = c2 > 0 || (even && c2 == 0)
         if (!tc1 && !tc2) {
             digits[n] = 48 + d
@@ -323,8 +354,8 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
         u8 last = d
         if (tc2) {
             if (tc1) {
-                BigAdd(t, r, r)
-                if (BigCmp(t, s) >= 0) {
+                BigAdd(t, r, r, 40)
+                if (BigCmp(t, s, 40) >= 0) {
                     last = d + 1
                 }
             } else {
@@ -852,4 +883,10 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
         }
         sys.Syscall1(sys.EXIT_GROUP, 70)
     }
+}
+
+// ---- T? (design note 2.1, section 29): a value that may be missing. `x as Circle` on an interface value gives one.
+public enum Optional<T> {
+    None,
+    Has(T value)
 }

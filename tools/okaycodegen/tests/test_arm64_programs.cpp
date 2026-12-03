@@ -11,6 +11,7 @@
 #include "check.hpp"
 
 #include "arm64_sim.hpp"
+#include "float_programs.hpp"
 
 #include "arm64/linux_elf.hpp"
 
@@ -173,6 +174,32 @@ struct Fb {
 Module moduleOf(std::vector<Fb> fns) {
     Module m;
     for (Fb& f : fns) m.funcs.push_back(f.f);
+    return m;
+}
+
+
+// Float registers on AArch64: main keeps 12 doubles alive across a call of press, which keeps 28 alive (more than the
+// 24 float homes: some spill) across a call of heavy, which keeps 28 alive of its own. heavy and press use the
+// caller-saved v16-v31 freely and must save the callee-saved d8-d15 they use; main's values crossing the call live in
+// d8-d15. Exit code 0 when the result has the host's bits, 1 when not.
+Module progFloatCalls(double& expected) {
+    namespace fpp = float_programs;
+    std::vector<Inst> code;
+    const double x = 1.75;
+    for (int j = 1; j <= 12; ++j) code.push_back(fpp::fop(Op::Mul, j, fpp::dbl(x), fpp::dbl(j + 0.5)));
+    code.push_back(fpp::fcall("press", 0, 13, fpp::dbl(x)));
+    code.push_back(fpp::fop(Op::Add, 14, fpp::v(13), fpp::v(1)));
+    for (int j = 2; j <= 12; ++j) code.push_back(fpp::fop(Op::Add, 14, fpp::v(14), fpp::v(j)));
+    double want = fpp::pressExpected(x, [](double a) { return fpp::pressExpected(a); });
+    for (int j = 1; j <= 12; ++j) want += x * (j + 0.5);
+    expected = want;
+    code.push_back(fpp::fop(Op::Ceq, 15, fpp::v(14), fpp::dbl(want)));
+    code.push_back(fpp::br(fpp::v(15), "good", "bad"));
+    Module m;
+    m.funcs.push_back(fpp::func("main", 0, {fpp::block("entry", code), fpp::block("good", {fpp::ret(fpp::n(0))}),
+                                            fpp::block("bad", {fpp::ret(fpp::n(1))})}));
+    m.funcs.push_back(fpp::pressFunction("press", "heavy"));
+    m.funcs.push_back(fpp::pressFunction("heavy"));
     return m;
 }
 
@@ -573,7 +600,7 @@ std::string outDir() {
     return made ? made : "/tmp";
 }
 
-arm64sim::Result build(const std::string& dir, const std::string& name, const Module& m) {
+arm64sim::Result buildAndRun(const std::string& dir, const std::string& name, const Module& m) {
     std::string err;
     std::vector<unsigned char> exe = arm64::elfExecutable(m, err);
     arm64sim::Result res;
@@ -596,26 +623,42 @@ int main() {
     std::string dir = outDir();
     std::printf("AArch64 executables are in %s (not run on ARM64 hardware)\n", dir.c_str());
 
-    arm64sim::Result r1 = build(dir, "arm64_exit42", progExit42());
+    arm64sim::Result r1 = buildAndRun(dir, "arm64_exit42", progExit42());
     check("exit 42: runs to exit", r1.ok, r1.error);
     check("exit 42: exit code 42", r1.exitCode == 42);
 
-    arm64sim::Result r2 = build(dir, "arm64_sum_print", progSumPrint());
+    arm64sim::Result r2 = buildAndRun(dir, "arm64_sum_print", progSumPrint());
     check("sum 1..100: runs to exit", r2.ok, r2.error);
     check("sum 1..100: prints 5050", r2.out == "5050\n", "printed '" + r2.out + "'");
     check("sum 1..100: exit code 0", r2.exitCode == 0);
 
-    arm64sim::Result r3 = build(dir, "arm64_fib20", progFib());
+    arm64sim::Result r3 = buildAndRun(dir, "arm64_fib20", progFib());
     check("fib(20): runs to exit", r3.ok, r3.error);
     check("fib(20) = 6765, status 6765 & 255 = 109", r3.exitCode == 109, "exit code " + std::to_string(r3.exitCode));
 
     int checks = 0;
     Module mod = progChecks(checks);
-    arm64sim::Result r4 = build(dir, "arm64_checks", mod);
+    arm64sim::Result r4 = buildAndRun(dir, "arm64_checks", mod);
     check("checks: runs to exit", r4.ok, r4.error);
     check("checks: every one of the IR checks passed", r4.ok && r4.exitCode == 0,
           "the first failing check is number " + std::to_string(r4.exitCode) + " of " + std::to_string(checks));
     check("checks: wrote PASS", r4.out == "PASS\n", "printed '" + r4.out + "'");
     check("checks: there are many", checks >= 80, std::to_string(checks));
+    double expected = 0;
+    Module fm = progFloatCalls(expected);
+    arm64sim::Result r5 = buildAndRun(dir, "arm64_float_calls", fm);
+    check("float calls: runs to exit", r5.ok, r5.error);
+    check("float calls: 12 values across a call, 28 in each callee, the bits of the result", r5.ok && r5.exitCode == 0,
+          "exit code " + std::to_string(r5.exitCode));
+    FloatPool pool;
+    pool.callee = 8;
+    pool.caller = 16;
+    check("float calls: main keeps values in callee-saved d8-d15", [&] {
+        RegHomes h = assignRegs(fm.funcs[0], pool);
+        int callee = 0;
+        for (int x : h.fhome) callee += x >= 0 && x < 8;
+        return callee >= 8 && h.fsaved.size() == 8;
+    }());
+    check("float calls: press saves the callee-saved registers it uses", !assignRegs(fm.funcs[1], pool).fsaved.empty());
     return okaycodegen_test::finish("arm64 programs");
 }

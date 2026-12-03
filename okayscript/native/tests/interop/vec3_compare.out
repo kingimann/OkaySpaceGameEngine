@@ -1,0 +1,25 @@
+add: 100000 compared, 0 differ
+sub: 100000 compared, 0 differ
+mul: 100000 compared, 0 differ
+div: 100000 compared, 0 differ
+neg: 100000 compared, 0 differ
+equals: 100000 compared, 0 differ
+dot: 100000 compared, 0 differ
+cross: 100000 compared, 0 differ
+magnitude: 100000 compared, 0 differ
+normalized: 100000 compared, 0 differ
+distance: 100000 compared, 0 differ
+lerp: 100000 compared, 0 differ
+lerp_unclamped: 100000 compared, 0 differ
+move_towards: 100000 compared, 0 differ
+reflect: 100000 compared, 0 differ
+project: 100000 compared, 0 differ
+project_on_plane: 100000 compared, 0 differ
+clamp_magnitude: 100000 compared, 0 differ
+scale: 100000 compared, 0 differ
+min: 100000 compared, 0 differ
+max: 100000 compared, 0 differ
+abs: 100000 compared, 0 differ
+smooth_damp: 100000 compared, 0 differ
+bench: same result
+identical

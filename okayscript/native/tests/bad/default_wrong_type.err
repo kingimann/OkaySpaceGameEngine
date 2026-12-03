@@ -1,0 +1,1 @@
+bad/default_wrong_type.okay:2:19: error OS2002: expected i32, found str

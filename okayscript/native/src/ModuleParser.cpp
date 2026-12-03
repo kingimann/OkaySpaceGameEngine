@@ -726,6 +726,25 @@ private:
         m.interfaces.push_back(std::move(d));
     }
 
+    // The word w, if it is next: read it and say so.
+    bool TakeWord(const char* w) {
+        if (!IsWord(w)) return false;
+        Next();
+        return true;
+    }
+    // `: I, J` after a struct's or an `extend`'s name: the interfaces it implements (none without the colon).
+    std::vector<std::shared_ptr<TypeRef>> Implemented() {
+        std::vector<std::shared_ptr<TypeRef>> out;
+        if (!Is(Tok::Colon)) return out;
+        Next();
+        for (;;) {
+            out.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        return out;
+    }
+
     // extend Name [: I, J] { methods }
     void Extend(ModuleFile& m) {
         Next();  // extend
@@ -733,27 +752,12 @@ private:
         d.line = Peek().line;
         d.col = Peek().column;
         d.target = Type(false);
-        if (Is(Tok::Colon)) {
-            Next();
-            for (;;) {
-                d.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
-                if (!Is(Tok::Comma)) break;
-                Next();
-            }
-        }
+        d.implements = Implemented();
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
-            bool memberPublic = false, memberUnsafe = false;
-            if (IsWord("public")) {
-                Next();
-                memberPublic = true;
-            }
-            if (IsWord("unsafe")) {
-                Next();
-                memberUnsafe = true;
-            }
-            d.methods.push_back(Method(memberPublic, memberUnsafe, false));
+            const bool memberPublic = TakeWord("public");
+            d.methods.push_back(Method(memberPublic, TakeWord("unsafe"), false));
         }
         Next();
         m.extends.push_back(std::move(d));
@@ -769,14 +773,7 @@ private:
         s.col = Peek().column;
         s.name = ExpectPlainIdent(isClass ? "a class name" : "a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
-        if (Is(Tok::Colon)) {  // the interfaces it implements
-            Next();
-            for (;;) {
-                s.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
-                if (!Is(Tok::Comma)) break;
-                Next();
-            }
-        }
+        s.implements = Implemented();
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");

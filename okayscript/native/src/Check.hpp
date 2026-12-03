@@ -265,6 +265,7 @@ enum Builtin {
     kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
     kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
     kThreadsUsed = 96,  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
+    kCleanupAndFree = 97,  // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free(p, size), with a work list (Box)
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}

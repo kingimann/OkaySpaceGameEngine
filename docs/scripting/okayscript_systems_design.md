@@ -3733,9 +3733,18 @@ comes back), weak references never give an ended object, and objects with non-at
 
 ### 38.7 Not done yet / unverified
 
-- **Deep chains:** ending a chain of about a million objects linked by strong references overflows the stack in
-  recursive cleanup (100,000 is fine). The same is true of `Box<T>` chains today; cleanup with a work list is the fix
-  for both.
+- **Deep chains: fixed (2026-12-03).** Ending a chain of a million objects linked by strong references, or a million
+  `Box<T>`, used to overflow the stack in recursive cleanup. Now a class's cleanup function puts the objects of its own
+  class that it lets go on a list and cleans them up in a loop: the list is linked through each waiting object's count
+  word, which holds `~next` (always below zero), and a weak read takes only a count above zero as alive, so a waiting
+  object is never brought back. `Box<T>`'s Cleanup uses `CleanupAndFree(p, size)`: the T is cleaned up from a work
+  stack (16 blocks in the frame, then doubled on the heap), and a `Box<T>` met inside it gives its block to the stack.
+  The order is the one nested calls gave (an object's Cleanup, then each one it let go with all of theirs, first field
+  first), checked against the old compiler. Only a class that can hold an object of its own class directly in its fields (a
+  field, a `T?`, an enum case, a struct or array held inline) gets the list and the signed weak-read test; every other
+  class compiles as before (the benchmark counts are unchanged, `scene_bench` included). A chain through k different
+  classes still nests k deep, and one through a collection (a `List<T>` of children) nests one level per object. Test:
+  `run/class_deep_chain`.
 - The leak report gives the count, not the line that made each object (3.1 rule 6).
 - `shareable class` and std.sync's `Shared<T>` do the same job (shared, read-only after making, atomic count);
   `Shared<T>` could become a shareable class or go (rule 19d), which changes std.sync and its tests.

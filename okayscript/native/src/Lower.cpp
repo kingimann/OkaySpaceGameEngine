@@ -1708,6 +1708,149 @@ private:
     }
     // Take one from the strong count of the object at p (0: nothing); at zero, its cleanup function runs. Shareable:
     // an atomic add of -1 (release order at least; the full barrier also gives the acquire the cleanup needs).
+    // CleanupAndFree(p, size) (std.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
+    // same struct met on the way (the Box<T> inside a T), from a work stack, not by nested calls: a list of a million
+    // Boxes needs no stack per link (design note 38.7). The stack starts in the frame (16 blocks) and doubles on the
+    // heap. Each block's own ones are done right after it, first field first, as nested calls would.
+    int deferBox_ = -1, boxField_ = 0;       // the struct whose values are deferred, and the offset of its pointer field
+    int boxBuf_ = -1, boxLen_ = -1, boxCap_ = -1, boxLocal_ = -1;
+    void CleanupAndFree(Operand p0, Operand size, const Type* t) {
+        int sid = -1, field = 0;
+        if (F.methodOf >= 0) {  // the struct whose Cleanup this is: one pointer field to the T
+            const StructInfo& si = P.structs[static_cast<std::size_t>(F.methodOf)];
+            for (const FieldInfo& f : si.fields)
+                if (f.type->kind == Type::Kind::Ptr && f.type->elem == t) { sid = F.methodOf; field = f.offset; break; }
+        }
+        const std::string freeFn = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        const std::string allocFn = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+        if (sid < 0 || deferBox_ >= 0) {  // nothing to defer (or already inside one): as CleanupAt, then Free
+            DropAt(p0, t);
+            CallNamed(freeFn, {p0, size}, false);
+            return;
+        }
+        const int kStart = 16;
+        int saveBuf = boxBuf_, saveLen = boxLen_, saveCap = boxCap_, saveLocal = boxLocal_;
+        boxLocal_ = Local(kStart * 8);
+        boxBuf_ = NewReg();
+        boxLen_ = NewReg();
+        boxCap_ = NewReg();
+        MovTo(boxBuf_, R(boxLocal_));
+        MovTo(boxLen_, I(0));
+        MovTo(boxCap_, I(kStart));
+        std::string push0 = NewLabel(), top = NewLabel(), body = NewLabel(), out = NewLabel();
+        Branch(p0, push0, out);
+        StartBlock(push0);
+        Store(R(boxBuf_), p0, 8);
+        MovTo(boxLen_, I(1));
+        Jump(top);
+        StartBlock(top);
+        Branch(R(boxLen_), body, out);
+        StartBlock(body);
+        MovTo(boxLen_, R(Bin(Op::Sub, R(boxLen_), I(1))));
+        int p = Load(R(Bin(Op::Add, R(boxBuf_), Scaled(R(boxLen_), 8))), 8, true);
+        int mark = Mov(R(boxLen_), 8, true);
+        deferBox_ = sid;
+        boxField_ = field;
+        DropAt(R(p), t);
+        deferBox_ = -1;
+        // the blocks p let go were pushed first field first; turn that run round so the first one is done first
+        int lo = Mov(R(mark), 8, true), hi = NewReg();
+        MovTo(hi, R(Bin(Op::Sub, R(boxLen_), I(1))));
+        std::string rcond = NewLabel(), rbody = NewLabel(), rend = NewLabel();
+        Jump(rcond);
+        StartBlock(rcond);
+        Branch(R(Bin(Op::Clt, R(lo), R(hi))), rbody, rend);
+        StartBlock(rbody);
+        Operand a = R(Bin(Op::Add, R(boxBuf_), Scaled(R(lo), 8))), b = R(Bin(Op::Add, R(boxBuf_), Scaled(R(hi), 8)));
+        int va = Load(a, 8, true), vb = Load(b, 8, true);
+        Store(a, R(vb), 8);
+        Store(b, R(va), 8);
+        MovTo(lo, R(Bin(Op::Add, R(lo), I(1))));
+        MovTo(hi, R(Bin(Op::Sub, R(hi), I(1))));
+        Jump(rcond);
+        StartBlock(rend);
+        CallNamed(freeFn, {R(p), size}, false);
+        Jump(top);
+        StartBlock(out);
+        std::string heap = NewLabel(), done = NewLabel();
+        Branch(R(Bin(Op::Ceq, R(boxBuf_), R(boxLocal_))), done, heap);
+        StartBlock(heap);
+        CallNamed(freeFn, {R(boxBuf_), R(Bin(Op::Mul, R(boxCap_), I(8)))}, false);
+        Jump(done);
+        StartBlock(done);
+        (void)allocFn;
+        boxBuf_ = saveBuf; boxLen_ = saveLen; boxCap_ = saveCap; boxLocal_ = saveLocal;
+    }
+    // In CleanupAndFree: a value of the deferred struct at addr gives its block to the work stack (grown when full)
+    // and its pointer is cleared, so its own Cleanup has nothing left to do.
+    void DeferBox(Operand addr) {
+        int q = Load(Plus(addr, boxField_), 8, true);
+        std::string has = NewLabel(), grow = NewLabel(), put = NewLabel(), done = NewLabel();
+        Branch(R(q), has, done);
+        StartBlock(has);
+        Store(Plus(addr, boxField_), I(0), 8);
+        Branch(R(Bin(Op::Ceq, R(boxLen_), R(boxCap_))), grow, put);
+        StartBlock(grow);
+        {
+            const std::string freeFn = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+            const std::string allocFn = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            Operand nb = CallNamed(allocFn, {R(Bin(Op::Mul, R(boxCap_), I(16)))});
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cc = NewLabel(), cb = NewLabel(), ce = NewLabel(), fh = NewLabel(), fd = NewLabel();
+            Jump(cc);
+            StartBlock(cc);
+            Branch(R(Bin(Op::Clt, R(i), R(boxLen_))), cb, ce);
+            StartBlock(cb);
+            Store(R(Bin(Op::Add, nb, Scaled(R(i), 8))), R(Load(R(Bin(Op::Add, R(boxBuf_), Scaled(R(i), 8))), 8, true)), 8);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cc);
+            StartBlock(ce);
+            Branch(R(Bin(Op::Ceq, R(boxBuf_), R(boxLocal_))), fd, fh);
+            StartBlock(fh);
+            CallNamed(freeFn, {R(boxBuf_), R(Bin(Op::Mul, R(boxCap_), I(8)))}, false);
+            Jump(fd);
+            StartBlock(fd);
+            MovTo(boxBuf_, nb);
+            MovTo(boxCap_, R(Bin(Op::Mul, R(boxCap_), I(2))));
+        }
+        Jump(put);
+        StartBlock(put);
+        Store(R(Bin(Op::Add, R(boxBuf_), Scaled(R(boxLen_), 8))), R(q), 8);
+        MovTo(boxLen_, R(Bin(Op::Add, R(boxLen_), I(1))));
+        Jump(done);
+        StartBlock(done);
+    }
+    // Whether the cleanup of a class can meet an object of that same class directly in its fields (a class field, a `T?`,
+    // an enum case, a struct or array held inline; not through a pointer or a function such as a collection's Cleanup):
+    // only those classes get the list of DeferDrop, and only their weak reads look for a count below zero, so every
+    // other class keeps the code it had.
+    std::map<int, bool> defers_;
+    bool HoldsInline(const Type* t, int sid, std::set<const Type*>& seen) const {
+        if (!t || !seen.insert(t).second) return false;
+        if (t->isClass) return t->structId == sid;
+        if (t->kind == Type::Kind::Struct) {
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (HoldsInline(f.type, sid, seen)) return true;
+        } else if (t->kind == Type::Kind::Array) {
+            return HoldsInline(t->elem, sid, seen);
+        } else if (t->kind == Type::Kind::Enum) {
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields)
+                    if (HoldsInline(f.type, sid, seen)) return true;
+        }
+        return false;
+    }
+    bool ClassDefers(int sid) {
+        auto it = defers_.find(sid);
+        if (it != defers_.end()) return it->second;
+        std::set<const Type*> seen;
+        bool d = false;
+        for (const FieldInfo& f : P.structs[static_cast<std::size_t>(sid)].fields) d = d || HoldsInline(f.type, sid, seen);
+        return defers_[sid] = d;
+    }
+    int deferClass_ = -1;            // lowering this class's cleanup function (ClassDrop): its own objects are deferred
+    int segHead_ = -1, segTail_ = -1;  // there: the objects of that class the current one let go, in order
     void Release(Operand p, const Type* cls) {
         std::string has = NewLabel(), drop = NewLabel(), done = NewLabel();
         Branch(p, has, done);
@@ -1721,9 +1864,27 @@ private:
             Branch(R(Bin(Op::Ceq, R(c), I(0))), drop, done);
         }
         StartBlock(drop);
-        CallNamed(P.funcs[static_cast<std::size_t>(P.classDrop.at(cls->structId))].symbol, {p}, false);
+        if (cls->structId == deferClass_) DeferDrop(p);  // inside this class's own cleanup: on its list, not deeper
+        else CallNamed(P.funcs[static_cast<std::size_t>(P.classDrop.at(cls->structId))].symbol, {p}, false);
         Jump(done);
         StartBlock(done);
+    }
+    // In a class's cleanup function, an object of the same class whose count reached zero is put at the end of this
+    // object's list (segHead_/segTail_), not cleaned up by a nested call, so a long chain needs no stack per link
+    // (design note 38.7). Its count word, zero now, holds the link as ~next (always below zero): a weak read sees an
+    // object that is not alive.
+    void DeferDrop(Operand p) {
+        Store(p, I(-1), 8);  // ~0: the end of the list
+        std::string first = NewLabel(), more = NewLabel(), done = NewLabel();
+        Branch(R(segTail_), more, first);
+        StartBlock(first);
+        MovTo(segHead_, p);
+        Jump(done);
+        StartBlock(more);
+        Store(R(segTail_), R(Bin(Op::Xor, p, I(-1))), 8);
+        Jump(done);
+        StartBlock(done);
+        MovTo(segTail_, p);
     }
     // Take one from the weak count of the object at p (0: nothing); at zero its memory goes back to the heap.
     void WeakRelease(Operand p, const Type* cls) {
@@ -1763,6 +1924,19 @@ private:
         if (cls->shareable) CallNamed("__okay_atomic_xadd8", {R(g), I(by)}, false);
         else Store(R(g), R(Bin(Op::Add, R(Load(R(g), 8, true)), I(by))), 8);
     }
+    // One object of class cls whose count reached zero: its Cleanup method, its fields (the objects of class `defer` they
+    // let go wait on the list, DeferDrop; -1: none), then its memory, now or when the last weak reference ends.
+    void DropObject(Operand obj, const Type* cls, int defer) {
+        const StructInfo& si = ClassOf(cls);
+        CountObject(cls, -1);
+        auto m = si.methods.find("Cleanup");
+        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {obj}, false);
+        deferClass_ = defer;
+        for (const FieldInfo& f : si.fields) DropAt(Plus(obj, f.offset), f.type);
+        deferClass_ = -1;
+        if (si.weakUsed) WeakRelease(obj, cls);
+        else FreeObject(obj, cls);
+    }
     // The cleanup function of a class's objects (its one argument, an object whose strong count reached zero): its
     // Cleanup method, its fields, then its memory (now, or when the last weak reference ends).
     Function ClassDrop() {
@@ -1772,12 +1946,38 @@ private:
         next_ = 1;
         StartBlock("entry");
         pos_ = SrcPos{F.file, si.decl->line, si.decl->col};
-        CountObject(cls, -1);
-        auto m = si.methods.find("Cleanup");
-        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {R(0)}, false);
-        for (const FieldInfo& f : si.fields) DropAt(Plus(R(0), f.offset), f.type);
-        if (si.weakUsed) WeakRelease(R(0), cls);
-        else FreeObject(R(0), cls);
+        if (!ClassDefers(F.classDropOf)) {  // no object of this class directly inside: the plain cleanup
+            DropObject(R(0), cls, -1);
+            Ret(Operand::none(), 8, false);
+            return std::move(f_);
+        }
+        // The objects of this class that end while this one is cleaned up wait on a list and are cleaned up here, one
+        // after another, in the order a nested call would have used (each object's own ones come right after it):
+        // `cur` is the object being cleaned up, `pend` the list still to do, segHead_/segTail_ the ones `cur` let go.
+        int cur = NewReg(), pend = NewReg();
+        segHead_ = NewReg();
+        segTail_ = NewReg();
+        MovTo(cur, R(0));
+        MovTo(pend, I(0));
+        std::string top = NewLabel(), splice = NewLabel(), next = NewLabel(), more = NewLabel(), out = NewLabel();
+        Jump(top);
+        StartBlock(top);
+        MovTo(segHead_, I(0));
+        MovTo(segTail_, I(0));
+        DropObject(R(cur), cls, F.classDropOf);
+        Branch(R(segHead_), splice, next);
+        StartBlock(splice);  // cur's own ones go before the rest of the list
+        Store(R(segTail_), R(Bin(Op::Xor, R(pend), I(-1))), 8);
+        MovTo(pend, R(segHead_));
+        Jump(next);
+        StartBlock(next);
+        Branch(R(pend), more, out);
+        StartBlock(more);
+        MovTo(cur, R(pend));
+        MovTo(pend, R(Bin(Op::Xor, R(Load(R(cur), 8, true)), I(-1))));
+        Store(R(cur), I(0), 8);  // the count of an object being cleaned up is zero again
+        Jump(top);
+        StartBlock(out);
         Ret(Operand::none(), 8, false);
         return std::move(f_);
     }
@@ -1839,7 +2039,8 @@ private:
             StartBlock(loop);
             Operand n = CallNamed("__okay_atomic_load8", {R(w)});
             int seen = Mov(n, 8, true);
-            Branch(R(seen), tryUp, done);
+            if (ClassDefers(cls->structId)) Branch(R(Bin(Op::Clt, I(0), R(seen))), tryUp, done);  // below zero: waiting
+            else Branch(R(seen), tryUp, done);
             StartBlock(tryUp);
             Operand old = CallNamed("__okay_atomic_cas8", {R(w), R(seen), R(Bin(Op::Add, R(seen), I(1)))});
             std::string won = NewLabel();
@@ -1850,7 +2051,8 @@ private:
         } else {
             int n = Load(R(w), 8, true);
             std::string alive = NewLabel();
-            Branch(R(n), alive, done);
+            if (ClassDefers(cls->structId)) Branch(R(Bin(Op::Clt, I(0), R(n))), alive, done);  // below zero: a list link
+            else Branch(R(n), alive, done);
             StartBlock(alive);
             Store(R(w), R(Bin(Op::Add, R(n), I(1))), 8);
             MovTo(got, R(w));
@@ -2091,6 +2293,10 @@ private:
             return;
         }
         if (t->kind == Type::Kind::Struct) {
+            if (t->structId == deferBox_) {  // a Box<T> inside the T being cleaned up: on the work stack
+                DeferBox(addr);
+                return;
+            }
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             auto m = si.methods.find("Cleanup");
             if (m != si.methods.end()) {
@@ -3167,6 +3373,10 @@ private:
         }
         if (e.builtin == kCleanupAt) {
             DropAt(Value(*e.kids[1]), e.made);
+            return I(0);
+        }
+        if (e.builtin == kCleanupAndFree) {
+            CleanupAndFree(Value(*e.kids[1]), Value(*e.kids[2]), e.made);
             return I(0);
         }
         if (e.builtin == kPanic) {

@@ -4899,6 +4899,22 @@ private:
             e.made = pt->elem;
             return voidT;
         }
+        if (name == "CleanupAndFree") {
+            // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free of the block (unsafe, as CleanupAt). Inside a
+            // struct's Cleanup (std.mem's Box), a value of that same struct met in the cleanup is not cleaned up by a
+            // nested call: its block waits on a work list, so a long chain of Boxes needs no stack per link (38.7)
+            args(2);
+            NeedUnsafe(callee.line, callee.col, "`CleanupAndFree`");
+            const Type* pt = Check(*e.kids[1], nullptr);
+            if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAndFree` takes a pointer, found " + pt->name);
+            Require(*e.kids[2], Check(*e.kids[2], u64), u64);
+            const ModScope& mem = ScopeOf("std.mem");
+            P.memAlloc = mem.funcs.at("Alloc");
+            P.memFree = mem.funcs.at("Free");
+            e.builtin = kCleanupAndFree;
+            e.made = pt->elem;
+            return voidT;
+        }
         if (name == "panic") {
             args(1);
             if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a str literal: the message");

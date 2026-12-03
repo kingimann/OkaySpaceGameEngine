@@ -1,0 +1,98 @@
+module class_deep_chain
+import std.mem
+
+// Ending a very long chain of strong references (design note 38.7): a million class objects, each holding the next,
+// and a million Boxes through an enum. The cleanup must not use the machine stack per link, so neither overflows; at
+// the end every object and block has come back.
+
+class Link {
+    i64 id
+    Link? next
+    void Init(ref this, i64 i) {
+        id = i
+    }
+}
+
+// The order is the one nested calls gave: an object's Cleanup, then each object it let go with all of theirs, first
+// field first.
+class Node {
+    i64 id
+    Node? left
+    Node? right
+    void Init(ref this, i64 i) {
+        id = i
+    }
+    void Cleanup(ref this) {
+        print(id)
+    }
+}
+
+enum Tree {
+    Leaf,
+    Fork(i64 id, Box<Tree> left, Box<Tree> right),
+}
+
+struct Loud {
+    i64 id
+    void Init(ref this, i64 i) {
+        id = i
+    }
+    void Cleanup(ref this) {
+        print(id)
+    }
+}
+
+enum Shout {
+    Quiet,
+    Say(Loud l, Box<Shout> a, Box<Shout> b),
+}
+
+void Order() {
+    Node n1 = Node(1)
+    Node n2 = Node(2)
+    n2.left = Optional<Node>.Has(Node(4))
+    n2.right = Optional<Node>.Has(Node(5))
+    n1.left = Optional<Node>.Has(n2)
+    n1.right = Optional<Node>.Has(Node(3))
+}                                  // 1 2 4 5 3
+
+void BoxOrder() {
+    Shout s = Shout.Say(Loud(1), Box<Shout>(Shout.Say(Loud(2), Box<Shout>(Shout.Say(Loud(4), Box<Shout>(Shout.Quiet), Box<Shout>(Shout.Quiet))), Box<Shout>(Shout.Quiet))), Box<Shout>(Shout.Say(Loud(3), Box<Shout>(Shout.Quiet), Box<Shout>(Shout.Quiet))))
+}
+
+enum List {
+    End,
+    Cell(i64 value, Box<List> rest),
+}
+
+i64 ClassChain(i64 n) {
+    Link head = Link(0)
+    i64 i = 1
+    while (i < n) {
+        Link l = Link(i)
+        l.next = Optional<Link>.Has(head)
+        head = l
+        i = i + 1
+    }
+    return mem.LiveObjects()
+}
+
+i64 BoxChain(i64 n) {
+    List l = List.End
+    i64 i = 0
+    while (i < n) {
+        l = List.Cell(i, Box<List>(l))
+        i = i + 1
+    }
+    return mem.LiveBlocks()
+}
+
+void main() {
+    Order()
+    BoxOrder()
+    print(ClassChain(1000000))     // 1000000, then the whole chain ends with `head`
+    print(mem.LiveObjects())       // 0
+    print(BoxChain(1000000) > 0)   // true, then the whole list ends with `l`
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

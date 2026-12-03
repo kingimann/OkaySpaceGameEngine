@@ -1,0 +1,1 @@
+bad/deep_parens.okay:6:268: error OS1002: nested too deeply: more than 512 levels of brackets, blocks or operators in one place

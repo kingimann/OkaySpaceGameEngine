@@ -1,0 +1,50 @@
+module thread_channel_stages
+import std.thread
+import std.mem
+import std.sync
+
+// Three stages: numbers -> squares -> a sum, two Channels, each stage its own thread; Strings go through as well.
+void Numbers(own sync.Shared<sync.Channel<i64>> out, i64 n) {
+    for (i64 i = 1; i <= n; i++) {
+        out.Get().Send(i)
+    }
+    out.Get().Close()
+}
+
+void Squares(own sync.Shared<sync.Channel<i64>> inp, own sync.Shared<sync.Channel<String>> out) {
+    i64 v = 0
+    while (inp.Get().Receive(ref v)) {
+        String s = String("")
+        s.AppendI64(v * v)
+        out.Get().Send(s)
+    }
+    out.Get().Close()
+}
+
+i64 Total(own sync.Shared<sync.Channel<String>> inp) {
+    i64 sum = 0
+    String s = String("")
+    while (inp.Get().Receive(ref s)) {
+        i64 v = 0
+        if (ParseI64(s.AsStr(), ref v)) {
+            sum += v
+        }
+    }
+    return sum
+}
+
+i64 Run() {
+    var a = sync.Shared<sync.Channel<i64>>(sync.Channel<i64>(4))
+    var b = sync.Shared<sync.Channel<String>>(sync.Channel<String>(3))
+    var t3 = spawn Total(b.Clone())
+    var t2 = spawn Squares(a.Clone(), b.Clone())
+    var t1 = spawn Numbers(a.Clone(), 2000)
+    t1.Join()
+    t2.Join()
+    return t3.Join()
+}
+
+void main() {
+    print(Run())
+    print(mem.LiveBlocks())
+}

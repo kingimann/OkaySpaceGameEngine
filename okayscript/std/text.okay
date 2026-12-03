@@ -29,8 +29,13 @@ public struct String {
         if (next < need) {
             next = need
         }
+        // a new block with only the `count` bytes in use copied (Realloc would copy all `room` bytes, and after a
+        // large Reserve most of them are unused)
         unsafe {
-            bytes = Realloc(bytes, room, next)
+            ptr<u8> grown = Alloc(next)
+            CopyBytes(grown, bytes, count)
+            Free(bytes, room)
+            bytes = grown
         }
         room = next
     }
@@ -42,10 +47,31 @@ public struct String {
         count = count + s.length
     }
     // `n` bytes from `p` (the caller makes sure they are there; std.fs and std.os read the OS's bytes with it).
+    // When p is already the end of the text (the OS wrote the bytes into the room Reserve made, as File.Read does),
+    // they are only counted.
     public unsafe void AppendBytes(ref this, ptr<u8> p, u64 n) {
         Reserve(count + n)
-        CopyBytes(bytes + count, p, n)
+        if (p as u64 != (bytes + count) as u64) {
+            CopyBytes(bytes + count, p, n)
+        }
         count = count + n
+    }
+    // `n` UTF-16 code units from `p` (RFC 2781; Windows text, design note 28) as UTF-8. A surrogate without its pair
+    // becomes U+FFFD (it has no UTF-8 form).
+    public unsafe void AppendUtf16(ref this, ptr<u16> p, u64 n) {
+        u64 i = 0
+        while (i < n) {
+            u32 u = p[i] as u32
+            i++
+            if (u >= 55296 && u <= 56319 && i < n && (p[i] as u32) >= 56320 && (p[i] as u32) <= 57343) {
+                u = 65536 + ((u - 55296) << 10) + ((p[i] as u32) - 56320)  // a high and a low surrogate
+                i++
+            } else if (u >= 55296 && u <= 57343) {
+                u = 65533
+            }
+            Reserve(count + 4)
+            count = count + Utf8Encode(u, bytes + count)
+        }
     }
     // One char, as its UTF-8 bytes.
     public void Push(ref this, char c) {
@@ -73,9 +99,13 @@ public struct String {
                 break
             }
         }
-        while (n > 0) {
-            n--
-            PushByte(digits[n])
+        Reserve(count + n)  // once, not once per digit
+        unsafe {
+            while (n > 0) {
+                n--
+                bytes[count] = digits[n]
+                count++
+            }
         }
     }
     public void AppendI64(ref this, i64 v) {
@@ -180,10 +210,12 @@ public bool ParseF64(str s, ref f64 out) {
 // normal f64 after rounding to 53 bits) and not exact. `out` is set for 0 and 2.
 // How: the significant digits (the first 800 kept; a nonzero digit after them only matters as "there is more", which a
 // 1 in place 801 stands for, because a value halfway between two f64s has at most 767 significant digits) make a whole
-// number D, and the value is D * 10^exp10. Small cases are one exact f64 operation; the rest are worked out exactly on
-// big integers (std.core's Big* helpers): D * 10^exp10 is divided by 10^-exp10 to a 54-bit quotient and a remainder,
-// which give the 53-bit result, the rounding bit and whether anything is left. Our own code, from IEEE 754's rounding
-// rule and the C standard's strtod (7.22.1.3); long division one bit at a time.
+// number D, and the value is D * 10^exp10. When D is at most 2^53 and 10^|exp10| is an exact f64 (or D * 10^(exp10 -
+// 22) is still at most 2^53, Clinger's observation), one f64 multiply or divide gives the nearest f64. The rest are
+// worked out exactly on big integers (std.core's Big* helpers): D * 10^exp10 is divided by 10^-exp10 to a 54-bit
+// quotient and a remainder, which give the 53-bit result, the rounding bit and whether anything is left. Our own code,
+// from IEEE 754's rounding rule, the C standard's strtod (7.22.1.3) and W. D. Clinger, "How to read floating point
+// numbers accurately" (1990); long division one bit at a time.
 public i32 ParseF64Status(str s, ref f64 out) {
     u64 i = 0
     bool negative = false
@@ -191,8 +223,9 @@ public i32 ParseF64Status(str s, ref f64 out) {
         negative = s[0] == 45
         i = 1
     }
-    u8[801] kept
-    u64 n = 0           // significant digits kept
+    u64 start = i       // where the digits begin (the exact path reads them again from there)
+    u64 n = 0           // significant digits kept (at most 800)
+    u64 whole = 0       // the first 19 of them as a whole number (below 10^19, so it fits)
     i64 exp10 = 0       // the value is (the kept digits as a whole number) * 10^exp10
     u64 digits = 0      // every digit written, zeros too
     bool more = false   // a nonzero digit after the 800 kept
@@ -200,7 +233,9 @@ public i32 ParseF64Status(str s, ref f64 out) {
         u8 d = s[i] - 48
         if (n < 800) {
             if (n > 0 || d != 0) {
-                kept[n] = d
+                if (n < 19) {
+                    whole = whole * 10 + d as u64
+                }
                 n++
             }
         } else {
@@ -218,7 +253,9 @@ public i32 ParseF64Status(str s, ref f64 out) {
             u8 d = s[i] - 48
             if (n < 800) {
                 if (n > 0 || d != 0) {
-                    kept[n] = d
+                    if (n < 19) {
+                        whole = whole * 10 + d as u64
+                    }
                     n++
                 }
                 exp10--
@@ -263,38 +300,50 @@ public i32 ParseF64Status(str s, ref f64 out) {
     i32 status = 0
     u64 bits = 0
     if (n > 0) {
+        u64 count = n
         if (more) {
-            kept[n] = 1
-            n++
+            count++  // the 1 that stands for the digits after the 800th
             exp10--
         }
-        i64 top = (n as i64) + exp10  // the value is below 10^top and at least 10^(top - 1)
+        i64 top = (count as i64) + exp10  // the value is below 10^top and at least 10^(top - 1)
+        u64 exactLimit = 9007199254740992  // 2^53: every whole number up to it is an f64
         if (top > 310) {
             bits = 9218868437227405312  // inf
             status = 2
         } else if (top < -330) {
             status = 2  // below 10^-330: nearer to 0 than to the smallest subnormal (about 4.9e-324)
-        } else if (n <= 15 && exp10 >= -22 && exp10 <= 22) {
-            // D is below 10^15 < 2^53 and 10^|exp10| is an exact f64 (5^22 < 2^53): one rounding, so the nearest
-            u64 whole = 0
-            for (u64 k = 0; k < n; k++) {
-                whole = whole * 10 + kept[k] as u64
-            }
-            f64 v = whole as f64
+        } else if (count <= 19 && whole <= exactLimit && exp10 >= -22 && exp10 <= 37) {
+            // D is an exact f64 and so is 10^|exp10| (up to 10^22 = 2^22 * 5^22, 5^22 < 2^53): one rounding, so the
+            // nearest. Above 10^22, D * 10^(exp10 - 22) is worked out in integers first while it stays exact.
+            f64 v = 0.0
+            bool done = true
             if (exp10 < 0) {
-                v = v / Pow10(-exp10)
+                v = (whole as f64) / kPow10[-exp10]
+            } else if (exp10 <= 22) {
+                v = (whole as f64) * kPow10[exp10]
             } else {
-                v = v * Pow10(exp10)
+                u64 w = whole
+                i64 k = exp10 - 22
+                while (k > 0 && w <= exactLimit) {
+                    w = w * 10  // no overflow: w <= 2^53 before, so below 2^57 after
+                    k--
+                }
+                if (w <= exactLimit) {
+                    v = (w as f64) * kPow10[22]
+                } else {
+                    done = false
+                }
             }
-            if (negative) {
-                v = -v
+            if (done) {
+                if (negative) {
+                    v = -v
+                }
+                out = v
+                return 0
             }
-            out = v
-            return 0
+            bits = ExactF64Bits(s, start, n, more, exp10, ref status)
         } else {
-            unsafe {
-                bits = ExactF64Bits(&kept[0], n, exp10, ref status)
-            }
+            bits = ExactF64Bits(s, start, n, more, exp10, ref status)
         }
     }
     if (negative) {
@@ -308,67 +357,113 @@ public i32 ParseF64Status(str s, ref f64 out) {
     return status
 }
 
-// The bits of the f64 nearest D * 10^exp10, D being the n digits at `dig` (not starting with 0); status 2 when that
-// is out of range (see ParseF64Status). 160 limbs (5120 bits) hold every value formed for the inputs ParseF64Status
-// sends here (at most 801 digits, 10^-1131 < value < 10^310: about 3,800 bits at most).
-unsafe u64 ExactF64Bits(ptr<u8> dig, u64 n, i64 exp10, ref i32 status) {
+// The bits of the f64 nearest D * 10^exp10, D being the n significant digits written in s from `at` on (the first
+// nonzero digit and the n - 1 after it, a '.' skipped), followed by a 1 when `more`; status 2 when that is out of
+// range (see ParseF64Status). The big numbers get only the limbs the values can need: 10^d is below 2^(3.4 d), and
+// the scaling below adds at most 56 bits (at most 160 limbs, 5120 bits, for the inputs ParseF64Status sends here: at
+// most 801 digits, 10^-1131 < value < 10^310, about 3,800 bits).
+u64 ExactF64Bits(str s, u64 at, u64 n, bool more, i64 exp10, ref i32 status) {
     u32[160] aWords
     u32[160] bWords
     u32[160] tWords
-    ptr<u32> a = &aWords[0]
-    ptr<u32> b = &bWords[0]
-    ptr<u32> t = &tWords[0]
-    u64 limbs = 160
-    u64 one = 1
-    BigSet(a, limbs, 0)
-    u64 i = 0
-    while (i < n) {  // D, nine digits at a time
-        u64 chunk = 0
-        u64 scale = 1
-        u64 k = 0
-        while (k < 9 && i < n) {
-            chunk = chunk * 10 + dig[i] as u64
-            scale = scale * 10
-            k++
-            i++
-        }
-        BigMul(a, limbs, scale)
-        BigSet(t, limbs, chunk)
-        BigAdd(a, a, t, limbs)
+    u64 count = n
+    if (more) {
+        count++
     }
-    BigSet(b, limbs, 1)
+    u64 digitsA = count
+    u64 digitsB = 0
     if (exp10 >= 0) {
-        BigMulPow10(a, limbs, exp10 as u64)
+        digitsA = digitsA + exp10 as u64
     } else {
-        BigMulPow10(b, limbs, (-exp10) as u64)
+        digitsB = (-exp10) as u64
     }
-    // a / b is from 2^(d-1) up to 2^(d+1), d the difference of their bit lengths: scaled by 2^shift it is from 2^53 up
-    // to 2^55, so the quotient holds the 53 bits, the rounding bit and maybe one more.
-    i64 shift = 54 - ((BigBitLength(a, limbs) as i64) - (BigBitLength(b, limbs) as i64))
-    if (shift >= 0) {
-        BigShl(a, limbs, shift as u64)
-    } else {
-        BigShl(b, limbs, (-shift) as u64)
+    u64 bitsMost = (34 * digitsA) / 10 + 2
+    if ((34 * digitsB) / 10 + 2 > bitsMost) {
+        bitsMost = (34 * digitsB) / 10 + 2
     }
-    BigShl(b, limbs, 55)
-    u64 q = 0
-    i64 bit = 55
-    while (bit >= 0) {
-        if (BigCmp(a, b, limbs) >= 0) {
-            BigSub(a, b, limbs)
-            q = q | (one << (bit as u64))
+    u64 limbs = (bitsMost + 56) / 32 + 2
+    if (limbs > 160) {
+        limbs = 160
+    }
+    u64 one = 1
+    unsafe {
+        ptr<u32> a = &aWords[0]
+        ptr<u32> b = &bWords[0]
+        ptr<u32> t = &tWords[0]
+        BigSet(a, limbs, 0)
+        u64 i = at      // reading place in s
+        u64 taken = 0   // digits of D taken
+        bool started = false
+        while (taken < count) {  // D, nine digits at a time
+            u64 chunk = 0
+            u64 scale = 1
+            u64 k = 0
+            while (k < 9 && taken < count) {
+                u64 d = 1  // the digit after the 800th, when `more`
+                if (taken < n) {
+                    while (true) {
+                        u8 c = s[i]
+                        i++
+                        if (c != 46 && (started || c != 48)) {
+                            d = (c - 48) as u64
+                            started = true
+                            break
+                        }
+                    }
+                }
+                chunk = chunk * 10 + d
+                scale = scale * 10
+                k++
+                taken++
+            }
+            BigMul(a, limbs, scale)
+            BigSet(t, limbs, chunk)
+            BigAdd(a, a, t, limbs)
         }
-        BigShr1(b, limbs)
-        bit--
-    }
-    bool rest = BigBitLength(a, limbs) != 0  // the value is above q * 2^-shift
-    if (q >= (one << 54)) {
-        if ((q & 1) != 0) {
-            rest = true
+        BigSet(b, limbs, 1)
+        if (exp10 >= 0) {
+            BigMulPow10(a, limbs, exp10 as u64)
+        } else {
+            BigMulPow10(b, limbs, (-exp10) as u64)
         }
-        q = q >> 1
-        shift--
+        // a / b is from 2^(d-1) up to 2^(d+1), d the difference of their bit lengths: scaled by 2^shift it is from 2^53
+        // up to 2^55, so the quotient holds the 53 bits, the rounding bit and maybe one more.
+        i64 shift = 54 - ((BigBitLength(a, limbs) as i64) - (BigBitLength(b, limbs) as i64))
+        if (shift >= 0) {
+            BigShl(a, limbs, shift as u64)
+        } else {
+            BigShl(b, limbs, (-shift) as u64)
+        }
+        BigShl(b, limbs, 55)
+        u64 q = 0
+        i64 bit = 55
+        while (bit >= 0) {
+            if (BigCmp(a, b, limbs) >= 0) {
+                BigSub(a, b, limbs)
+                q = q | (one << (bit as u64))
+            }
+            BigShr1(b, limbs)
+            bit--
+        }
+        bool rest = BigBitLength(a, limbs) != 0  // the value is above q * 2^-shift
+        if (q >= (one << 54)) {
+            if ((q & 1) != 0) {
+                rest = true
+            }
+            q = q >> 1
+            shift--
+        }
+        return RoundedF64Bits(q, shift, rest, ref status)
     }
+    return 0
+}
+
+// The bits of the f64 nearest q * 2^-shift (q from 2^53 up to 2^54; `rest`: the value is a little above that); status
+// 2 when it is out of range.
+u64 RoundedF64Bits(u64 q0, i64 shift, bool rest0, ref i32 status) {
+    u64 q = q0
+    bool rest = rest0
+    u64 one = 1
     // q is from 2^53 up to 2^54: the value is q * 2^-shift, its top bit worth 2^(53 - shift)
     i64 e = 53 - shift
     u64 m = q >> 1
@@ -406,10 +501,31 @@ unsafe u64 ExactF64Bits(ptr<u8> dig, u64 n, i64 exp10, ref i32 status) {
 }
 
 // 10^k for k from 0 to 22: every one is exactly an f64 (10^22 = 2^22 * 5^22, and 5^22 < 2^53).
-f64 Pow10(i64 k) {
-    f64 p = 1.0
-    for (i64 i = 0; i < k; i++) {
-        p = p * 10.0
+f64[23] kPow10 = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+    10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0,
+    10000000000000000.0, 100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,
+    1000000000000000000000.0, 10000000000000000000000.0]
+
+// The UTF-16 code units (RFC 2781) of the UTF-8 text `s`, appended to `out` (Windows text, design note 28); false when s
+// is not valid UTF-8 (out then holds the units before the bad byte). No 0 unit is added.
+public bool AppendUtf16(ref List<u16> out, str s) {
+    u64 i = 0
+    u32 cp = 0
+    while (i < s.length) {
+        u64 n = 0
+        unsafe {
+            n = Utf8Decode(s.Data() + i, s.length - i, &cp)
+        }
+        if (cp == 65533 && n == 1) {
+            return false  // a real U+FFFD is 3 bytes; 1 byte is a byte that is not UTF-8
+        }
+        i = i + n
+        if (cp < 65536) {
+            out.Push(cp as u16)
+        } else {
+            out.Push((55296 + ((cp - 65536) >> 10)) as u16)
+            out.Push((56320 + ((cp - 65536) & 1023)) as u16)
+        }
     }
-    return p
+    return true
 }

@@ -1,0 +1,1 @@
+bad/thread_guard_in_list.okay:8:5: error OS2088: List<Guard<i64>> cannot hold a Guard<i64>: a Guard points into its Mutex, so it stays in the function that called Lock (keep it in a local variable there)

@@ -1,0 +1,1 @@
+bad/thread_spawn_str_slice.okay:10:23: error OS2082: a str cannot go to another thread (`s` of Len): a str may point into a String that ends while the thread runs (send a String, or a str literal)

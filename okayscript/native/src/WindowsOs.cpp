@@ -89,9 +89,102 @@ Function WriteV() {
                  block("done", {ret(v(3))})});
 }
 
+// ---- threads (design note 30), from Microsoft's Win32 reference pages of CreateThread, ExitThread, CloseHandle,
+// TlsAlloc, TlsGetValue, TlsSetValue, SwitchToThread, VirtualProtect, AcquireSRWLockExclusive, ReleaseSRWLockExclusive,
+// SleepConditionVariableSRW and WakeAllConditionVariable (all kernel32.dll).
+const char* const kFutexTable = "__okay_os_futex_table";  // 64 buckets of { SRWLOCK, CONDITION_VARIABLE }, zeros to start
+const char* const kTlsSlot = "__okay_os_tls_slot";        // TlsAlloc's index + 1, or 0 before the first set
+
+Inst Sym(int dst, const std::string& name) {
+    Inst i = op(Op::LeaSym, dst, n(0));
+    i.func = name;
+    return i;
+}
+
+// __okay_os_futex(addr, op, value, timeout, -, -): Linux futex(2)'s FUTEX_WAIT and FUTEX_WAKE (private or not) done with
+// a slim reader/writer lock and a condition variable per bucket of addresses. A waiter takes its bucket's lock, sleeps
+// only if the 32-bit word at addr still holds `value` (SleepConditionVariableSRW lets the lock go and sleeps in one step),
+// so a waker, which changes the word first and then takes the same lock to wake the bucket, cannot be missed. A wake
+// wakes the whole bucket: a woken waiter whose word did not change waits again, as futex callers must anyway. No
+// timeouts (INFINITE); 0, or -ENOSYS (-38) for another operation.
+Function Futex() {
+    // v0 addr, v1 op, v2 value, v3..v5 unused, v6 kind, v7 test, v8 bucket, v9 cv, v10 word, v11 value's low 32 bits
+    return func("__okay_os_futex", 6,
+                {block("entry", {op(Op::And, 6, v(1), n(127)), Sym(8, kFutexTable), op(Op::Shr, 7, v(0), n(2)),
+                                 op(Op::And, 7, v(7), n(63)), op(Op::Mul, 7, v(7), n(16)), op(Op::Add, 8, v(8), v(7)),
+                                 op(Op::Add, 9, v(8), n(8)), op(Op::Ceq, 7, v(6), n(0)), br(v(7), "wait", "other")}),
+                 block("wait", {call(kWin + "AcquireSRWLockExclusive", -1, {v(8)}), Load(10, 0, 4),
+                                op(Op::And, 11, v(2), n(0xFFFFFFFFLL)), op(Op::Ceq, 7, v(10), v(11)),
+                                br(v(7), "sleep", "done")}),
+                 block("sleep", {call(kWin + "SleepConditionVariableSRW", -1, {v(9), v(8), n(0xFFFFFFFFLL), n(0)}),
+                                 jmp("done")}),
+                 block("done", {call(kWin + "ReleaseSRWLockExclusive", -1, {v(8)}), ret(n(0))}),
+                 block("other", {op(Op::Ceq, 7, v(6), n(1)), br(v(7), "wake", "bad")}),
+                 block("wake", {call(kWin + "AcquireSRWLockExclusive", -1, {v(8)}),
+                                call(kWin + "WakeAllConditionVariable", -1, {v(9)}), jmp("done")}),
+                 block("bad", {ret(n(-38))})});
+}
+
+std::vector<Function> ThreadFunctions() {
+    std::vector<Function> fs;
+    fs.push_back(Futex());
+    // __okay_os_yield(): SwitchToThread(); 0, as sched_yield(2).
+    fs.push_back(func("__okay_os_yield", 0, {block("entry", {call(kWin + "SwitchToThread", -1, {}), ret(n(0))})}));
+    // __okay_os_mprotect(addr, length, prot): VirtualProtect with PAGE_NOACCESS (1) for PROT_NONE, else
+    // PAGE_READWRITE (4); 0, or -EINVAL (-22).
+    fs.push_back(func("__okay_os_mprotect", 3,
+                      {block("entry", {op(Op::Local, 3, n(8)), op(Op::Ceq, 4, v(2), n(0)), op(Op::Mov, 5, n(4)),
+                                       br(v(4), "none", "call")}),
+                       block("none", {op(Op::Mov, 5, n(1)), jmp("call")}),
+                       block("call", {call(kWin + "VirtualProtect", 6, {v(0), v(1), v(5), v(3)}), Low32(6, 6),
+                                      br(v(6), "ok", "bad")}),
+                       block("ok", {ret(n(0))}), block("bad", {ret(n(-22))})}));
+    // __okay_os_tp_get(): the thread pointer, kept in one TLS slot; 0 before the first __okay_os_tp_set.
+    fs.push_back(func("__okay_os_tp_get", 0,
+                      {block("entry", {Sym(0, kTlsSlot), Load(1, 0, 8), br(v(1), "get", "none")}),
+                       block("get", {op(Op::Sub, 2, v(1), n(1)), call(kWin + "TlsGetValue", 3, {v(2)}), ret(v(3))}),
+                       block("none", {ret(n(0))})}));
+    // __okay_os_tp_set(block): the slot is made on the first call (the main thread's, before any other thread runs).
+    fs.push_back(func("__okay_os_tp_set", 1,
+                      {block("entry", {Sym(1, kTlsSlot), Load(2, 1, 8), br(v(2), "set", "make")}),
+                       block("make", {call(kWin + "TlsAlloc", 3, {}), Low32(3, 3), op(Op::Add, 2, v(3), n(1)),
+                                      store(v(1), v(2), 8), jmp("set")}),
+                       block("set", {op(Op::Sub, 4, v(2), n(1)), call(kWin + "TlsSetValue", -1, {v(4), v(0)}),
+                                     ret(n(0))})}));
+    // __okay_os_thread_start(entry, block): CreateThread(NULL, 0 (the program's stack size), entry, block, 0, NULL)
+    // runs entry(block) on a new thread; the handle is closed at once (the thread runs on; it is joined through its
+    // block, std.thread). 1, or -EAGAIN (-11).
+    fs.push_back(func("__okay_os_thread_start", 2,
+                      {block("entry", {call(kWin + "CreateThread", 2, {n(0), n(0), v(0), v(1), n(0), n(0)}),
+                                       br(v(2), "ok", "bad")}),
+                       block("ok", {call(kWin + "CloseHandle", -1, {v(2)}), ret(n(1))}), block("bad", {ret(n(-11))})}));
+    // __okay_os_thread_exit(code): ExitThread(code); it does not come back.
+    fs.push_back(func("__okay_os_thread_exit", 1,
+                      {block("entry", {call(kWin + "ExitThread", -1, {v(0)}), ret(n(0))})}));
+    return fs;
+}
+
 }  // namespace
 
-std::vector<okaycodegen::Function> WindowsOsFunctions() {
+std::vector<okaycodegen::Global> WindowsOsGlobals(bool threads) {
+    std::vector<okaycodegen::Global> gs;
+    if (!threads) return gs;
+    okaycodegen::Global t;
+    t.name = kFutexTable;
+    t.localSym = true;
+    t.size = 64 * 16;
+    t.bytes.assign(static_cast<std::size_t>(t.size), 0);
+    gs.push_back(t);
+    okaycodegen::Global slot;
+    slot.name = kTlsSlot;
+    slot.localSym = true;
+    slot.size = 8;
+    slot.bytes.assign(8, 0);
+    gs.push_back(slot);
+    return gs;
+}
+
+std::vector<okaycodegen::Function> WindowsOsFunctions(bool threads) {
     std::vector<Function> fs;
     fs.push_back(ReadOrWrite(true));
     fs.push_back(ReadOrWrite(false));
@@ -114,14 +207,24 @@ std::vector<okaycodegen::Function> WindowsOsFunctions() {
                       {block("entry", {call(kWin + "VirtualFree", 2, {v(0), n(0), n(0x8000)}), Low32(2, 2),
                                        br(v(2), "ok", "bad")}),
                        block("ok", {ret(n(0))}), block("bad", {ret(n(-22))})}));
+    if (threads)
+        for (Function& f : ThreadFunctions()) fs.push_back(std::move(f));
     return fs;
 }
 
-const std::vector<std::string>& WindowsImports() {
+const std::vector<std::string>& WindowsImports(bool threads) {
     static const std::vector<std::string> names = {"GetStdHandle", "WriteFile",           "ReadFile",
                                                    "GetLastError", "GetCurrentProcessId", "ExitProcess",
                                                    "VirtualAlloc", "VirtualFree"};
-    return names;
+    static const std::vector<std::string> withThreads = [] {
+        std::vector<std::string> all = names;
+        for (const char* n : {"AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "SleepConditionVariableSRW",
+                              "WakeAllConditionVariable", "SwitchToThread", "VirtualProtect", "TlsAlloc", "TlsGetValue",
+                              "TlsSetValue", "CreateThread", "CloseHandle", "ExitThread"})
+            all.push_back(n);
+        return all;
+    }();
+    return threads ? withThreads : names;
 }
 
 }  // namespace native

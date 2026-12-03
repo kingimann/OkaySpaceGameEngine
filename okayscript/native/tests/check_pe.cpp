@@ -7,6 +7,13 @@
 // compiler writes the name), whose
 // imported names are exactly the map's "import" lines (by name, none by ordinal). No C runtime DLL or name may be in
 // the file. The map is checked as check_exe checks it (reader_util.hpp, checkMap).
+//   check_pe --linked <program.exe> <map>
+// A C or C++ program on Windows with OkayScript objects linked in (`--target windows-x64 --emit obj`, design note section
+// 33; linked by MinGW's g++): the same PE32+ console checks except the stack size; kernel32.dll is among the imported
+// DLLs and every "import" line of the object's map is imported from it (the program's C runtime may import more); and
+// the exception directory (data directory 3, .pdata) holds RUNTIME_FUNCTION entries sorted by address, not overlapping,
+// each inside an executable section, each pointing at an UNWIND_INFO of version 1 inside the file (PE Format, "The
+// .pdata Section"; Microsoft Learn, "x64 exception handling").
 // Written from Microsoft's "PE Format" document (MS-DOS stub, signature, COFF file header, optional header and its
 // data directories, section table, the .idata import directory table, import lookup table and hint/name table).
 // Our own code.
@@ -42,8 +49,51 @@ std::string CString(const std::vector<unsigned char>& b, std::size_t at) {
 
 }  // namespace
 
+// The --linked checks after the common ones (see the top of the file). `names` are every imported name, in DLL order.
+int checkLinked(const std::vector<unsigned char>& b, std::size_t opt, const std::vector<Section>& secs,
+                const std::vector<std::string>& dlls, const std::vector<std::string>& names, const char* map) {
+    bool kernel32 = false;
+    for (const std::string& d : dlls) {
+        std::string low = d;
+        for (char& c : low) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        kernel32 = kernel32 || low == "kernel32.dll";
+    }
+    if (!kernel32) return fail("kernel32.dll is not imported");
+    std::vector<std::string> mapImports;
+    const std::string mapProblem = checkMap(map, &mapImports);
+    if (!mapProblem.empty()) return fail(mapProblem);
+    for (const std::string& n : mapImports)
+        if (std::find(names.begin(), names.end(), n) == names.end()) return fail("the map's import " + n + " is not imported");
+    if (le(b, opt + 108, 4) < 4) return fail("no exception data directory");
+    const std::uint64_t pdataRva = le(b, opt + 112 + 3 * 8, 4), pdataSize = le(b, opt + 112 + 3 * 8 + 4, 4);
+    if (!pdataRva || !pdataSize || pdataSize % 12) return fail("no exception directory (.pdata), or not whole entries");
+    const std::size_t at = FileOffset(secs, pdataRva);
+    if (!at || at + pdataSize > b.size()) return fail("the exception directory is outside the sections");
+    auto executable = [&](std::uint64_t rva) {
+        for (const Section& s : secs)
+            if ((s.flags & 0x20000000u) && rva >= s.rva && rva < static_cast<std::uint64_t>(s.rva) + s.virtualSize) return true;
+        return false;
+    };
+    std::uint64_t lastEnd = 0;
+    for (std::size_t e = at; e < at + pdataSize; e += 12) {
+        const std::uint64_t begin = le(b, e, 4), end = le(b, e + 4, 4), info = le(b, e + 8, 4);
+        if (end <= begin || begin < lastEnd) return fail("exception directory entries out of order or overlapping");
+        if (!executable(begin) || !executable(end - 1)) return fail("an exception directory entry is outside the code");
+        const std::size_t u = FileOffset(secs, info & ~1ULL);
+        // The low bit set: the entry points at another RUNTIME_FUNCTION (a shared record), not at an UNWIND_INFO.
+        if (!u || (!(info & 1) && (b[u] & 7) != 1)) return fail("an UNWIND_INFO is outside the file or not version 1");
+        lastEnd = end;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 3) return fail("usage: check_pe <program.exe> <map>");
+    const bool linked = argc == 4 && std::string(argv[1]) == "--linked";
+    if (linked) {
+        ++argv;
+        --argc;
+    }
+    if (argc != 3) return fail("usage: check_pe [--linked] <program.exe> <map>");
     std::ifstream in(argv[1], std::ios::binary);
     std::vector<unsigned char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (b.size() < 0x40 || b[0] != 'M' || b[1] != 'Z') return fail("no MZ header");
@@ -59,7 +109,7 @@ int main(int argc, char** argv) {
     if (le(b, opt, 2) != 0x20B) return fail("not a PE32+ optional header");
     const std::uint64_t entry = le(b, opt + 16, 4);
     if (le(b, opt + 68, 2) != 3) return fail("subsystem is not the console (3)");
-    if (le(b, opt + 72, 8) != (8u << 20)) return fail("stack reserve is not 8 MiB");
+    if (!linked && le(b, opt + 72, 8) != (8u << 20)) return fail("stack reserve is not 8 MiB");
     if (le(b, opt + 108, 4) < 2) return fail("no import data directory");
     const std::uint64_t importRva = le(b, opt + 120, 4);
     const std::size_t secAt = opt + optSize;
@@ -103,6 +153,7 @@ int main(int argc, char** argv) {
             names.push_back(CString(b, hint + 2));
         }
     }
+    if (linked) return checkLinked(b, opt, secs, dlls, names, argv[2]);
     if (dlls.size() != 1 || dlls[0] != "kernel32.dll") {
         std::string all;
         for (const std::string& d : dlls) all += " " + d;

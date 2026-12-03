@@ -5,8 +5,9 @@
  * write 64, ...), which has no open, stat, pipe, poll, unlink, mkdir, rename, fork, pause, select, readlink,
  * chmod, access, symlink and utime: the *at forms (openat 56, newfstatat 79, pipe2 59, ppoll 73, unlinkat 35,
  * mkdirat 34, renameat 38, clone 220, readlinkat 78, fchmodat 53, faccessat 48, symlinkat 36, pselect6 72) stand
- * in for them. Written from those two public interface tables; the library files that need one of those use
- * the *at number under #ifdef __aarch64__.
+ * in for them. Written from those two public interface tables. lib/sys.c's __okay_sys_* calls (open, stat,
+ * unlink, rename, mkdir, pipe, poll, select, fork, ...) are the one place that turns the plain calls into the *at forms
+ * on AArch64; the rest of the library and <filesystem> use them.
  */
 #ifndef __OKAY_SYSNUM_H
 #define __OKAY_SYSNUM_H
@@ -78,6 +79,10 @@
 #define __NR_faccessat 48
 #define __NR_symlinkat 36
 #define __NR_clone 220
+#define __NR_renameat2 276
+#define __NR_statx 291
+#define __NR_getcwd 17
+#define __NR_chdir 49
 /* Not yet ported: calls the generic table has no number for, or whose structure differs from the x86-64 one that
  * include/sys/stat.h and the like describe. -1 is no system call: the kernel answers -ENOSYS, so the library
  * function fails with errno ENOSYS instead of doing something else. */
@@ -168,6 +173,8 @@
 #define __NR_readlink 89
 #define __NR_chmod 90
 #define __NR_fchmod 91
+#define __NR_getcwd 79
+#define __NR_chdir 80
 #endif
 
 #endif

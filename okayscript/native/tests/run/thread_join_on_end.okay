@@ -1,0 +1,21 @@
+module thread_join_on_end
+import std.thread
+import std.sync
+
+// A Handle that ends without Join waits for its thread there: after the statement or the block, the work is done.
+sync.Atomic<i64> done
+
+void Work(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        done.Add(1, sync.Order.Relaxed)
+    }
+}
+
+void main() {
+    spawn Work(30000)
+    print(done.Load(sync.Order.SeqCst))
+    {
+        var h = spawn Work(20000)
+    }
+    print(done.Load(sync.Order.SeqCst))
+}

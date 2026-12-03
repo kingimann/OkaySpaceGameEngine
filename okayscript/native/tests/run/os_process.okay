@@ -1,0 +1,43 @@
+module os_process
+import std.os
+
+// std.os's processes on every target (design note 28): the program starts itself again (os.Args()[0]) with arguments
+// that need quoting on Windows, once with its standard output captured and once without, and reads the exit codes;
+// then a program that does not exist. Linux: clone, execve, wait4 (the simulator forks itself and runs the child in
+// a new simulator); windows-x64: CreateProcessW with the command line std.os.cmdline writes (the stand-ins run it with
+// fork and execve and hand the child that exact line).
+
+void main() {
+    List<String> args = os.Args()
+    if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
+        String line = String("child got")
+        for (u64 i = 2; i < args.Length(); i++) {
+            line.Append(" [")
+            line.Append(args.Get(i).AsStr())
+            line.Append("]")
+        }
+        print(line.AsStr())
+        os.Exit(7)
+    }
+    List<String> childArgs = List<String>()
+    childArgs.Push(String("child"))
+    childArgs.Push(String("two words"))
+    childArgs.Push(String(""))
+    childArgs.Push(String("q\"uote"))
+    childArgs.Push(String("back\\slash\\"))
+    childArgs.Push(String("tab\there"))
+    childArgs.Push(String("\u{e9}t\u{e9}"))
+    String out = String("")
+    i64 code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out)
+    print(code)
+    os.Write(1, out.AsStr())
+    List<String> plain = List<String>()
+    plain.Push(String("child"))
+    plain.Push(String("not captured"))
+    print(os.Run(args.Get(0).AsStr(), plain))
+    String none = String("")
+    i64 missing = os.RunCapture("okay-no-such-program-here", plain, ref none)
+    print(missing)
+    print(os.ErrorText(missing))
+    print(none.Length())
+}

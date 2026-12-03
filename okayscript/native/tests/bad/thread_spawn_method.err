@@ -1,0 +1,1 @@
+bad/thread_spawn_method.okay:6:21: error OS2080: `spawn` of a method is not done yet: write a function that takes the value with `own`

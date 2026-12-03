@@ -304,6 +304,17 @@ void ldxr(Image& im, int rt, int rn, int size) { exclusive(im, size, 1, 31, 0, r
 void ldaxr(Image& im, int rt, int rn, int size) { exclusive(im, size, 1, 31, 1, rt, rn); }
 void stxr(Image& im, int ws, int rt, int rn, int size) { exclusive(im, size, 0, ws, 0, rt, rn); }
 void stlxr(Image& im, int ws, int rt, int rn, int size) { exclusive(im, size, 0, ws, 1, rt, rn); }
+// Load-acquire and store-release: the same class with o2 = 1 (bit 23), o0 = 1, Rs = Rt2 = 11111 (LDAR, STLR).
+void ldar(Image& im, int rt, int rn, int size) {
+    int sz = sizeLog(size);
+    if (sz < 0) return bad(im, "bad ordered size");
+    emit32(im, u(sz) << 30 | 8u << 24 | 1u << 23 | 1u << 22 | 31u << 16 | 1u << 15 | 31u << 10 | u(rn) << 5 | u(rt));
+}
+void stlr(Image& im, int rt, int rn, int size) {
+    int sz = sizeLog(size);
+    if (sz < 0) return bad(im, "bad ordered size");
+    emit32(im, u(sz) << 30 | 8u << 24 | 1u << 23 | 31u << 16 | 1u << 15 | 31u << 10 | u(rn) << 5 | u(rt));
+}
 // DMB ISH: system instruction 1101010100 0 00 011 0011 CRm op2 11111, CRm = 1011 (inner shareable,
 // loads and stores), op2 = 101.
 void dmbIsh(Image& im) { emit32(im, 0xD5033BBFu); }

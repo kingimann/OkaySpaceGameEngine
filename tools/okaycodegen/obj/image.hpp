@@ -37,7 +37,10 @@ struct Fix {
 
 struct Image {
     Arch arch = Arch::X64;
-    std::size_t dataAlign = 1;  // layoutData starts the read-only and the writable data at a multiple of this
+    // layoutData starts the read-only and the writable data at a multiple of this. 8, so every item is 8-aligned: with
+    // 1 the first writable item followed the read-only bytes at any offset, and a lock or futex word there was
+    // misaligned (futex(2) refuses it with EINVAL; a lock cmpxchg across a cache line is a split lock).
+    std::size_t dataAlign = 8;
     std::vector<unsigned char> bytes;
     std::map<std::string, std::size_t> labels;
     std::vector<Fix> fixes;
@@ -77,6 +80,30 @@ struct Image {
     // executable (without it they assume the object needs an executable stack). Off by default, so okay-cc's objects
     // keep their bytes; OkayScript's `--emit obj` turns it on.
     bool noteGnuStack = false;
+    // How each x86-64 function changes the stack, for the Windows x64 unwind tables (.pdata/.xdata, written by
+    // x64/windows_pe.cpp; Microsoft Learn "x64 exception handling"). The selector records it for every function; it
+    // does not change the bytes, and only the Windows object writer reads it.
+    //  - prolog: what the prolog did, in order, each step with the offset just past its instruction: a push of a
+    //    register, an allocation of `bytes`, or a store of a general or xmm register at `bytes` above the stack pointer
+    //    the prolog ends with.
+    //  - adjusts: a stretch [from, to) of the body where the stack pointer is `bytes` lower than at the end of the prolog
+    //    (the stack arguments of a call, pushed before it and popped after it). A return address lies inside one.
+    struct FrameStep {
+        enum Kind { Push, Alloc, SaveGp, SaveXmm } kind = Push;
+        std::size_t end = 0;
+        int reg = 0;
+        int bytes = 0;
+    };
+    struct FrameAdjust {
+        std::size_t from = 0, to = 0;
+        int bytes = 0;
+    };
+    struct Frame {
+        std::size_t start = 0, prologEnd = 0, end = 0;
+        std::vector<FrameStep> prolog;
+        std::vector<FrameAdjust> adjusts;
+    };
+    std::vector<Frame> frames;
 };
 
 // Bytes, little-endian.

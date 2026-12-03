@@ -5,6 +5,7 @@
 
 #include "Diag.hpp"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -143,6 +144,7 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->parens = e->parens;
     c->refArg = e->refArg;
     c->ownArg = e->ownArg;
+    c->spawn = e->spawn;
     c->typeArgs = CloneTypes(e->typeArgs);
     c->qual = e->qual;
     if (e->lambda) c->lambda = std::make_shared<FuncDecl>(CloneFunc(*e->lambda));
@@ -387,6 +389,7 @@ public:
                 InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
             }
         }
+        ThreadsDone();
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
@@ -534,6 +537,21 @@ private:
         return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
     }
 
+    // A std.sync Guard (or an array of them): it points into its Mutex, so it stays in the function that locked
+    // (design note 30.2): no result, field, or type argument outside std.sync may hold one (OS2088).
+    bool ContainsGuard(const Type* t) const {
+        if (t->kind == Type::Kind::Array) return ContainsGuard(t->elem);
+        if (t->kind != Type::Kind::Struct) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        return si.templ >= 0 && si.module == "std.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Guard";
+    }
+    void GuardStays(const Type* t, const std::string& where, int line, int col) {
+        if (ContainsGuard(t))
+            Fail("OS2088", line, col,
+                 where + " cannot hold a " + t->name + ": a Guard points into its Mutex, so it stays in the function " +
+                     "that called Lock (keep it in a local variable there)");
+    }
+
     // ---- constants known while compiling (design note 3.2: array sizes, `const`, `case`)
     // An array size: whole-number arithmetic over literals and constants.
     i128 SizeConst(const Expr& e, const ModScope& ms) {
@@ -676,6 +694,8 @@ private:
             }
             std::vector<const Type*> args;
             for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+            instLine_ = r.line;
+            instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
@@ -836,6 +856,9 @@ private:
         if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
         const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
         NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, "");
+        if (tp.module == "std.sync") CheckSyncInstance(tp.module + "." + tp.name, args);  // design note 30
+        else
+            for (const Type* a : args) GuardStays(a, tp.name + "<" + a->name + ">", instLine_, instCol_);
         auto decl = std::make_shared<StructDecl>();
         decl->name = tp.decl->name;
         decl->line = tp.decl->line;
@@ -871,6 +894,7 @@ private:
         auto it = enumInst.find(key);
         if (it != enumInst.end()) return P.enums[static_cast<std::size_t>(it->second)].type;
         const EnumInfo& tp = P.enums[static_cast<std::size_t>(templ)];
+        for (const Type* a : args) GuardStays(a, tp.name + "<" + a->name + ">", instLine_, instCol_);
         auto decl = std::make_shared<EnumDecl>();
         decl->name = tp.decl->name;
         decl->line = tp.decl->line;
@@ -1072,12 +1096,19 @@ private:
             fi.isUnsafe = fd.isUnsafe;
             fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
-            if (fd.cExtern && !P.objectMode)
+            // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
+            // (design note 28: std.os.layer's Windows file is written with them); the executable or object imports it.
+            // A program's own `extern "C"` is still for objects only.
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && ms.name.compare(0, 4, "std.") == 0;
+            if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
-            if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64)
+            // windows-x64: objects only (section 33: the Microsoft x64 convention at the edge of an object).
+            if ((fd.cExport || fd.cExtern) && !kernel32 &&
+                (target == Target::LinuxArm64 || (target == Target::WindowsX64 && !P.objectMode)))
                 Fail("OS2040", fd.line, fd.col,
-                     "`export \"C\"` and `extern \"C\"` are linux-x64 only so far (section 21: the System V convention)");
+                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for windows-x64 objects (`--emit obj`), so "
+                     "far (sections 21 and 33)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
                 Fail("OS2040", fd.line, fd.col,
                      "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
@@ -1091,6 +1122,7 @@ private:
                 fi.symbol = fd.name;
                 fi.cAbi = true;
                 fi.isExtern = fd.cExtern;
+                fi.kernel32 = kernel32;
             }
             symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
@@ -1660,6 +1692,14 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (d.isThreadLocal && P.objectMode)
+                    Fail("OS2087", g.decl->line, g.decl->col,
+                         "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
+                         "library owns the thread pointer there");
+                if (d.isThreadLocal && NeedsCleanup(t))
+                    Fail("OS2085", g.decl->line, g.decl->col,
+                         "a threadlocal variable cannot hold a " + t->name + ": it needs cleanup, and nothing cleans up a "
+                         "thread's variables when the thread ends (keep it in the thread's function)");
                 if (NeedsCleanup(t))
                     Fail("OS2060", g.decl->line, g.decl->col,
                          "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
@@ -1845,6 +1885,7 @@ private:
             if (!names.insert(fd.name).second)
                 Fail("OS2004", fd.line, fd.col, "field `" + fd.name + "` is already defined in " + si.name);
             const Type* ft = Resolve(*fd.type, ms);
+            if (si.module != "std.sync") GuardStays(ft, "a field of " + si.name, fd.line, fd.col);
             if (ContainsSlice(ft))
                 Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
             if (ft->kind == Type::Kind::Struct) Layout(ft->structId);
@@ -2025,6 +2066,8 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        if (f.decl->result && f.module != "std.sync")
+            GuardStays(f.result, "the result of `" + f.decl->name + "`", f.decl->result->line, f.decl->result->col);
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
@@ -2863,6 +2906,8 @@ private:
         if (target == native::Target::LinuxArm64 && c->arm64 < 0)
             FailAt("OS2031", number,
                    "system call " + std::string(c->name) + " does not exist on target " + tn + " (" + c->noArm64 + ")");
+        // the thread part of the Windows OS layer (WindowsOs.hpp) comes with a program that uses one of its calls
+        if (target == native::Target::WindowsX64 && (c->x64 == 202 || c->x64 == 24 || c->x64 == 10)) P.usesThreads = true;
         if (target == native::Target::WindowsX64 && !c->windows) {
             std::string done;  // the calls the compiler does through kernel32, from the one table (Target.cpp)
             for (const OsCall& k : OsCalls())
@@ -3302,7 +3347,7 @@ private:
         case ExprKind::Binary: return Binary(e, want);
         case ExprKind::Lambda: return LambdaExpr(e, want);
         case ExprKind::IsType: return IsType(e);
-        case ExprKind::Call: return Call(e);
+        case ExprKind::Call: return e.spawn ? Spawn(e) : Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
             if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, want, 0);
@@ -3717,6 +3762,14 @@ private:
             if (fi == t.funcs.end() && path == "std.math") {
                 if (const Type* r = MathIntrinsic(e, member, callee)) return r;
             }
+            if (fi == t.funcs.end() && t.structs.count(member)) {
+                // `sync.Shared<T>(v)`: another module's type made like a local one (its name kept qualified)
+                std::string qualified = base.text + "." + member;
+                callee.kind = ExprKind::Name;
+                callee.text = qualified;
+                callee.kids.clear();
+                if (const Type* made = TypeCallee(e, callee)) return made;
+            }
             if (fi == t.funcs.end()) {
                 if (t.structs.count(member))
                     Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is a type, not a function");
@@ -3760,12 +3813,14 @@ private:
                     Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
                 if (target == native::Target::WindowsX64)
                     Fail("OS2031", base.line, base.col,
-                         "the program's arguments are not done yet on target windows-x64 (they come from kernel32's "
-                         "GetCommandLineW, not from the start code)");
+                         "`" + full + "` has nothing on target windows-x64: Windows gives main no argc and argv (std.os's "
+                         "Args reads kernel32's GetCommandLineW there)");
                 P.usesProcessArgs = true;
                 e.builtin = kProcessArgs;
                 return PtrTo(u64);
             }
+            if (mod->imports.at(base.text) == kArchModule)
+                if (const Type* r = ThreadIntrinsic(e, member, callee, full)) return r;
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
         const Type* bt = Check(base, nullptr);
@@ -4073,6 +4128,8 @@ private:
                 Fail("OS2005", callee.line, callee.col,
                      "`" + tp.name + ".Init` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
             std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
+            instLine_ = callee.line;
+            instCol_ = callee.col;
             t = InstStruct(sid, targs);
         } else {
             TypeRef r;
@@ -4121,6 +4178,347 @@ private:
             e.fvalue = 0;
         }
         return t;
+    }
+
+    // ---- threads (design note 5 and 30): the thread intrinsics of std.arch.linux_x64, `spawn`, and the checks that
+    // keep data races out of safe code (Transferable, Shareable, module variables that threads reach).
+    ModScope* FindScope(const std::string& module) {
+        for (ModScope& ms : mods)
+            if (ms.name == module) return &ms;
+        return nullptr;
+    }
+    // "std.sync.Atomic" for an instance of std.sync's Atomic<T>, "" for any type that is not a std struct.
+    std::string StdTemplate(const Type* t) const {
+        if (t->kind != Type::Kind::Struct) return "";
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        const StructInfo& tp = si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)] : si;
+        if (tp.module.compare(0, 4, "std.") != 0) return "";
+        return tp.module + "." + tp.name;
+    }
+    std::vector<const Type*> TypeArgsOfStruct(const Type* t) const {
+        return P.structs[static_cast<std::size_t>(t->structId)].targs;
+    }
+    // A value of an atomic type: a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes.
+    static bool AtomicType(const Type* t) {
+        bool kind = t->IsInt() || t->kind == Type::Kind::Bool || t->IsChar() || t->IsPlainEnum() || t->kind == Type::Kind::Ptr;
+        return kind && (t->size == 1 || t->size == 2 || t->size == 4 || t->size == 8);
+    }
+    // Transferable (design note 5): may move to another thread. `why` says what is in the way.
+    std::set<const Type*> visiting_;
+    bool Transferable(const Type* t, std::string& why) { return ThreadSafe(t, why, false); }
+    // Shareable: several threads may read it at once (std.sync.Shared<T> hands out read-only borrows of its T).
+    bool Shareable(const Type* t, std::string& why) { return ThreadSafe(t, why, true); }
+    bool ThreadSafe(const Type* t, std::string& why, bool shared) {
+        switch (t->kind) {
+        case Type::Kind::Int: case Type::Kind::Bool: case Type::Kind::Float: case Type::Kind::Char: return true;
+        case Type::Kind::Void: return true;
+        case Type::Kind::Str:
+            why = "a str may point into a String that ends while the thread runs (send a String, or a str literal)";
+            return false;
+        case Type::Kind::Ptr:
+            why = "a raw pointer (" + t->name + ") is not checked across threads";
+            return false;
+        case Type::Kind::Slice:
+            why = "a slice (" + t->name + ") borrows an array";
+            return false;
+        case Type::Kind::Array: return ThreadSafe(t->elem, why, shared);
+        default: break;
+        }
+        if (visiting_.count(t)) return true;  // a recursive type (through a Box): decided by its other parts
+        visiting_.insert(t);
+        struct Leave {
+            std::set<const Type*>& s;
+            const Type* t;
+            ~Leave() { s.erase(t); }
+        } leave{visiting_, t};
+        if (t->kind == Type::Kind::Enum) {
+            if (!t->payload) return true;
+            LayoutEnum(t->enumId);
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields)
+                    if (!ThreadSafe(f.type, why, shared)) {
+                        why = "case " + v.name + " holds a " + f.type->name + ": " + why;
+                        return false;
+                    }
+            return true;
+        }
+        const std::string tn = StdTemplate(t);
+        // The standard library's promises (its raw pointers are owned, or the type synchronizes itself).
+        if (tn == "std.sync.Atomic" || tn == "std.sync.Mutex" || tn == "std.sync.Channel" || tn == "std.sync.Shared")
+            return true;  // what they hold was checked when the type was made (InstStruct)
+        if (tn == "std.thread.Handle") {
+            if (shared) {
+                why = "a thread's Handle is joined by its one owner";
+                return false;
+            }
+            return true;
+        }
+        if (tn == "std.mem.Box" || tn == "std.collections.List" || tn == "std.collections.Map" || tn == "std.text.String") {
+            for (const Type* a : TypeArgsOfStruct(t))
+                if (!ThreadSafe(a, why, shared)) {
+                    why = t->name + " holds " + a->name + ": " + why;
+                    return false;
+                }
+            return true;
+        }
+        Layout(t->structId);
+        for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+            if (!ThreadSafe(f.type, why, shared)) {
+                why = "its field `" + f.name + "` is a " + f.type->name + ": " + why;
+                return false;
+            }
+        return true;
+    }
+    // A module variable that threads may use without a data race: an Atomic, a Mutex, or arrays and structs of them.
+    bool SyncGlobal(const Type* t) {
+        if (t->kind == Type::Kind::Array) return SyncGlobal(t->elem);
+        if (t->kind != Type::Kind::Struct) return false;
+        const std::string tn = StdTemplate(t);
+        if (tn == "std.sync.Atomic" || tn == "std.sync.Mutex") return true;
+        if (!tn.empty()) return false;
+        Layout(t->structId);
+        const auto& fs = P.structs[static_cast<std::size_t>(t->structId)].fields;
+        for (const FieldInfo& f : fs)
+            if (!SyncGlobal(f.type)) return false;
+        return !fs.empty();
+    }
+    // Making an instance of std.sync's Atomic, Mutex, Channel or Shared checks what it may hold.
+    int instLine_ = 0, instCol_ = 0;
+    void CheckSyncInstance(const std::string& tn, const std::vector<const Type*>& args) {
+        if (args.size() != 1) return;
+        const Type* a = args[0];
+        std::string why;
+        if (tn == "std.sync.Atomic" && !AtomicType(a))
+            Fail("OS2086", instLine_, instCol_,
+                 "Atomic<" + a->name + ">: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 "
+                 "or 8 bytes (use a Mutex for anything else)");
+        if ((tn == "std.sync.Mutex" || tn == "std.sync.Channel") && !Transferable(a, why))
+            Fail("OS2082", instLine_, instCol_,
+                 tn.substr(9) + "<" + a->name + ">: what it holds goes from one thread to another, and a " + a->name +
+                     " cannot: " + why);
+        if (tn == "std.sync.Shared" && !Shareable(a, why))
+            Fail("OS2083", instLine_, instCol_,
+                 "Shared<" + a->name + ">: several threads read what it holds at once, and a " + a->name + " cannot be "
+                 "shared: " + why);
+    }
+
+    // The thread intrinsics of std.arch.linux_x64 (all need `unsafe`), or null when `member` is not one.
+    const Type* ThreadIntrinsic(Expr& e, const std::string& member, const Expr& callee, const std::string& full) {
+        static const std::map<std::string, int> kinds = {
+            {"AtomicLoad", kAtomicLoad},         {"AtomicStore", kAtomicStore},
+            {"AtomicStoreRelease", kAtomicStoreRelease}, {"AtomicExchange", kAtomicExchange},
+            {"AtomicCompareExchange", kAtomicCas}, {"AtomicAdd", kAtomicAdd},
+            {"AtomicFence", kAtomicFence},       {"SpinHint", kSpinHint},
+            {"ThreadPointer", kThreadPointer},   {"SetThreadPointer", kSetThreadPointer},
+            {"StartThread", kStartThread},       {"EndThread", kEndThread},
+            {"OnWindows", kOnWindows},           {"ThreadLocalImage", kTlsImage},
+            {"ThreadLocalSize", kTlsSize},       {"ThreadsUsed", kThreadsUsed}};
+        auto k = kinds.find(member);
+        if (k == kinds.end()) return nullptr;
+        if (unsafeDepth == 0) Fail("OS2009", callee.line, callee.col, "calling `" + full + "` needs an `unsafe` block");
+        std::size_t nargs = e.kids.size() - 1;
+        auto args = [&](std::size_t n) {
+            if (nargs != n)
+                Fail("OS2005", callee.line, callee.col, "`" + full + "` takes " + Plural(n, "argument") + ", got " + std::to_string(nargs));
+        };
+        e.builtin = k->second;
+        const int b = k->second;
+        if (b >= kAtomicLoad && b <= kAtomicAdd) {
+            const std::size_t n = b == kAtomicLoad ? 1 : b == kAtomicCas ? 3 : 2;
+            args(n);
+            const Type* pt = Check(*e.kids[1], nullptr);
+            if (pt->kind != Type::Kind::Ptr || !AtomicType(pt->elem))
+                FailAt("OS2086", *e.kids[1], "`" + full + "` takes a pointer to a whole number, bool, char, plain enum or "
+                                             "pointer of 1, 2, 4 or 8 bytes, found " + pt->name);
+            const Type* t = pt->elem;
+            if (b == kAtomicAdd && !t->IsInt())
+                FailAt("OS2086", *e.kids[1], "`" + full + "` adds whole numbers, found " + pt->name);
+            for (std::size_t i = 2; i <= n; ++i) Require(*e.kids[i], Check(*e.kids[i], t), t);
+            e.made = t;
+            return b == kAtomicStore || b == kAtomicStoreRelease ? voidT : t;
+        }
+        if (b == kAtomicFence || b == kSpinHint) {
+            args(0);
+            return voidT;
+        }
+        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (std.core's panics read it)
+        if (P.objectMode && (b == kSetThreadPointer || b == kStartThread || b == kEndThread))
+            Fail("OS2087", callee.line, callee.col,
+                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
+                 "the thread pointer there");
+        if (b == kThreadPointer || b == kTlsImage || b == kTlsSize) {
+            args(0);
+            return u64;
+        }
+        if (b == kThreadsUsed) {  // known only after the whole program is checked: Lower writes the constant
+            args(0);
+            return boolT;
+        }
+        if (b == kOnWindows) {
+            args(0);
+            e.isConst = true;
+            e.value = target == native::Target::WindowsX64 ? 1 : 0;
+            return boolT;
+        }
+        if (b == kSetThreadPointer || b == kEndThread) {
+            args(1);
+            Require(*e.kids[1], Check(*e.kids[1], u64), u64);
+            P.usesThreads = true;
+            return voidT;
+        }
+        // StartThread(entry, block, stack top, tid word address): the new thread's id (Linux) or 1 (Windows), or -errno
+        args(4);
+        for (std::size_t i = 1; i <= 4; ++i) Require(*e.kids[i], Check(*e.kids[i], u64), u64);
+        P.usesThreads = true;
+        return i64;
+    }
+
+    // `spawn F(args)`: F runs on a new thread with its own copies of the arguments; the value is a
+    // std.thread.Handle<R> whose Join() gives F's result (design note 5; section 30).
+    const Type* Spawn(Expr& e) {
+        Expr& callee = *e.kids[0];
+        ModScope* ts = FindScope("std.thread");
+        if (!ts || !ts->structs.count("Handle"))
+            Fail("OS2080", e.line, e.col, "`spawn` needs `import std.thread` (its Handle is the value of a spawn)");
+        if (P.objectMode)
+            Fail("OS2087", e.line, e.col,
+                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
+                 "the thread pointer there");
+        const Type* r = Call(e);
+        if (e.callee < 0 || e.builtin != kNoBuiltin)
+            Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.methodOf >= 0)
+            Fail("OS2080", callee.line, callee.col,
+                 "`spawn` of a method is not done yet: write a function that takes the value with `own`");
+        if (g.cAbi || g.isExtern)
+            Fail("OS2080", callee.line, callee.col, "`spawn` of a C function is not done");
+        if (g.refResult)
+            Fail("OS2081", callee.line, callee.col,
+                 "`" + g.display + "` returns a `ref` place; a thread's result cannot borrow anything");
+        for (std::size_t i = 0; i < g.params.size(); ++i) {
+            const Type* pt = g.params[i];
+            const std::string pname = g.vars[i].name;
+            const Expr& arg = *e.kids[i + 1];
+            if (g.modes[i] == ParamMode::Ref)
+                FailAt("OS2081", arg, "`spawn` cannot lend `" + pname + "` to another thread (`ref` parameter of " +
+                                          g.display + "): give the thread its own value with `own`, or share it through "
+                                          "std.sync");
+            if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
+                FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows a " + pt->name +
+                                          ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
+                                          pname + "`");
+            if (pt == strT && arg.kind == ExprKind::Str) continue;  // a literal lives as long as the program
+            std::string why;
+            if (!Transferable(pt, why))
+                FailAt("OS2082", arg, "a " + pt->name + " cannot go to another thread (`" + pname + "` of " + g.display +
+                                          "): " + why);
+        }
+        std::string why;
+        if (r != voidT && !Transferable(r, why))
+            Fail("OS2082", callee.line, callee.col,
+                 "the result of " + g.display + ", a " + r->name + ", cannot come back from another thread: " + why);
+        const Type* res = r;
+        if (r == voidT) {
+            int n = ts->structs.count("NoResult") ? ts->structs.at("NoResult") : -1;
+            if (n < 0) Fail("OS2001", e.line, e.col, "std.thread has no NoResult");
+            res = P.structs[static_cast<std::size_t>(n)].type;
+        }
+        for (const char* n : {"SpawnBlock", "SpawnStart", "ThreadEnter", "ThreadLeave"}) {
+            auto f = ts->funcs.find(n);
+            if (f == ts->funcs.end()) Fail("OS2001", e.line, e.col, std::string("std.thread has no ") + n);
+            P.funcs[static_cast<std::size_t>(f->second)].used = true;
+            P.threadFn[n] = f->second;
+        }
+        instLine_ = e.line;
+        instCol_ = e.col;
+        const Type* h = InstStruct(ts->structs.at("Handle"), {res});
+        if (std::find(P.spawns.begin(), P.spawns.end(), e.callee) == P.spawns.end()) P.spawns.push_back(e.callee);
+        spawnAt_.push_back({e.callee, fn ? fn->file : mod->file, e.line});
+        P.usesThreads = true;
+        e.builtin = kSpawn;
+        e.made = res;
+        return h;
+    }
+    struct SpawnAt {
+        int callee, file, line;
+    };
+    std::vector<SpawnAt> spawnAt_;
+
+    // After every body is checked: the thread-local variables get their places in each thread's block, and every
+    // function a spawned thread can reach is searched for module variables it uses without synchronization.
+    void ThreadsDone() {
+        int off = 0;
+        for (GlobalInfo& g : P.globals) {
+            if (!g.decl->isThreadLocal) continue;
+            int a = g.type->align > 0 ? g.type->align : 1;
+            off = (off + a - 1) / a * a;
+            g.tlsOffset = off;
+            off += g.type->size > 0 ? g.type->size : 1;
+            P.usesThreads = true;
+        }
+        P.tlsSize = (off + 15) / 16 * 16;
+        if (spawnAt_.empty()) return;
+        std::map<int, std::size_t> from;  // function -> the spawn that reaches it first
+        std::vector<int> work;
+        for (std::size_t i = 0; i < spawnAt_.size(); ++i)
+            if (!from.count(spawnAt_[i].callee)) {
+                from[spawnAt_[i].callee] = i;
+                work.push_back(spawnAt_[i].callee);
+            }
+        while (!work.empty()) {
+            int f = work.back();
+            work.pop_back();
+            const FuncInfo& fi = P.funcs[static_cast<std::size_t>(f)];
+            if (!fi.decl || !fi.decl->body) continue;
+            std::vector<int> callees;
+            InFile(fi.file, [&] { RaceWalk(*fi.decl->body, fi, fi.isUnsafe ? 1 : 0, spawnAt_[from[f]], callees); });
+            for (int c : callees)
+                if (!from.count(c)) {
+                    from[c] = from[f];
+                    work.push_back(c);
+                }
+        }
+    }
+    void RaceName(const Expr& e, const FuncInfo& f, const SpawnAt& s, bool written) {
+        const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
+        if (g.decl->isThreadLocal) return;
+        const std::string spawnFn = P.funcs[static_cast<std::size_t>(s.callee)].display;
+        const std::string where = "`" + f.display + "` runs on the thread `spawn " + spawnFn + "` starts (" +
+                                  P.files[static_cast<std::size_t>(s.file)]->path + ":" + std::to_string(s.line) + ")";
+        if (SyncGlobal(g.type)) {
+            if (!written) return;
+            Fail("OS2084", e.line, e.col,
+                 "`" + g.name + "` is shared by every thread; " + where + " and sets it whole, which races with the "
+                 "other threads' use: change it only through its methods");
+        }
+        Fail("OS2084", e.line, e.col,
+             "`" + g.name + "` is a module variable that every thread shares, and " + where + " and uses it without "
+             "synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value");
+    }
+    void RaceExpr(const Expr& e, const FuncInfo& f, int unsafe, const SpawnAt& s, std::vector<int>& callees, bool written) {
+        if (e.kind == ExprKind::Name && e.global >= 0 && unsafe == 0) RaceName(e, f, s, written);
+        if (e.callee >= 0) callees.push_back(e.callee);
+        // the place being set is the root of a field or element path: `g.x = 1` and `g[2] = 1` set g
+        const bool path = e.kind == ExprKind::Field || e.kind == ExprKind::Index;
+        for (std::size_t i = 0; i < e.kids.size(); ++i)
+            if (e.kids[i]) RaceExpr(*e.kids[i], f, unsafe, s, callees, written && path && i == 0);
+    }
+    void RaceWalk(const Stmt& st, const FuncInfo& f, int unsafe, const SpawnAt& s, std::vector<int>& callees) {
+        int u = unsafe + (st.kind == StmtKind::Unsafe ? 1 : 0);
+        if (st.expr) RaceExpr(*st.expr, f, u, s, callees, false);
+        if (st.target) RaceExpr(*st.target, f, u, s, callees, true);
+        for (const auto& b : st.body)
+            if (b) RaceWalk(*b, f, u, s, callees);
+        for (const Stmt* k : {st.thenS.get(), st.elseS.get(), st.loop.get(), st.init.get(), st.step.get()})
+            if (k) RaceWalk(*k, f, u, s, callees);
+        for (const auto& cv : st.caseValues)
+            for (const auto& c : cv)
+                if (c) RaceExpr(*c, f, u, s, callees, false);
+        for (const MatchArm& a : st.arms) {
+            if (a.guard) RaceExpr(*a.guard, f, u, s, callees, false);
+            if (a.body) RaceWalk(*a.body, f, u, s, callees);
+        }
     }
 
     // Calls the compiler answers itself (design note section 22): SizeOf<T>(), NeedsCleanup<T>().

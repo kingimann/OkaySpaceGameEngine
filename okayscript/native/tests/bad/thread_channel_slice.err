@@ -1,0 +1,1 @@
+bad/thread_channel_slice.okay:5:18: error OS2082: Channel<str>: what it holds goes from one thread to another, and a str cannot: a str may point into a String that ends while the thread runs (send a String, or a str literal)

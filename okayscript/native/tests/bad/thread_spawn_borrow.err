@@ -1,0 +1,1 @@
+bad/thread_spawn_borrow.okay:10:29: error OS2081: `spawn` cannot lend `l` to another thread (`ref` parameter of Count): give the thread its own value with `own`, or share it through std.sync

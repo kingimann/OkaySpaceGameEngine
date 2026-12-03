@@ -23,6 +23,14 @@ const char* TargetName(Target t);
 bool ParseTarget(const std::string& name, Target& t);
 // The names, for messages: "linux-x64, linux-arm64, windows-x64".
 std::string TargetNames();
+// The machine this compiler runs on, the default of --target: windows-x64 for okayscript.exe, linux-x64 otherwise.
+inline Target HostTarget() {
+#ifdef _WIN32
+    return Target::WindowsX64;
+#else
+    return Target::LinuxX64;
+#endif
+}
 
 // One system call std.arch.linux_x64 names.
 struct OsCall {

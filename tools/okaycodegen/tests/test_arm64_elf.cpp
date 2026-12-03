@@ -152,7 +152,7 @@ int main() {
     check("start code loads argc", wordAt(entry + 4) == 0xF94003F3u);
 
     // Start code ends with: mov x0, x19; mov x1, x20; mov x2, x21; bl main; mov x19, x0; mov x0, x19;
-    // movz x8, #93; svc #0. BL: 1 00101 imm26 (words from the instruction).
+    // movz x8, #94 (exit_group); svc #0. BL: 1 00101 imm26 (words from the instruction).
     std::uint64_t blAt = entry + 4 * 8;
     std::uint32_t bl = wordAt(blAt);
     check("bl main in the start code", (bl >> 26) == 0x25);
@@ -162,7 +162,7 @@ int main() {
         return at + static_cast<std::uint64_t>(imm * 4);
     };
     check("bl main reaches main", bt(blAt) == kLoad + mainOff, "target");
-    check("exit system call 93 and svc", wordAt(blAt + 12) == 0xD2800BA8u && wordAt(blAt + 16) == 0xD4000001u);  // movz x8,#93 = 0xD2800BA8
+    check("exit_group system call 94 and svc", wordAt(blAt + 12) == 0xD2800BC8u && wordAt(blAt + 16) == 0xD4000001u);  // movz x8,#94 = 0xD2800BC8
 
     // main's call to helper: find the BL inside main and decode it.
     bool callFound = false;

@@ -5,11 +5,32 @@
 // ARM64 hardware. It decodes only the instructions the back end emits (the A64 families of the
 // Arm Architecture Reference Manual: data processing immediate and register, loads and stores,
 // branches, scalar floating point, SVC) and answers the Linux arm64 system calls exit (93),
-// exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid (172) with 1.
+// exit_group (94), write (64) and writev (66, an array of { base, length }), getpid (172) with Machine::pid and gettid
+// (178) with the thread's own number (the first thread's is the pid); a caller may answer more (Machine::hook; arm64_host.hpp passes files, sockets and processes on to the
+// host). Signals the program sends itself are modelled here as Linux delivers them (signal(7), sigaction(2)): kill
+// and tgkill to its own pid, rt_sigaction, rt_sigprocmask, rt_sigtimedwait of a pending signal and rt_sigreturn. A
+// signal is delivered when the system call that made it ready returns: a handler runs on the program's stack with
+// x0 the signal (SA_SIGINFO: x1 a siginfo with si_signo, si_code SI_USER and si_pid; x2, the ucontext, is 0, not
+// modelled) and returns through the restorer it gave (SA_RESTORER) to rt_sigreturn, which puts every register back;
+// a default action that ends the program ends the run with Result::signal. Not modelled: signals from outside the
+// program (another process, a timer), stop and continue, and waiting for a signal that is not already pending. With
+// threads, actions are one table for the process, kill sends to the process and tgkill to one thread, each thread has
+// its own blocked set and handler frames, and a signal is taken by the thread whose system call returns first without
+// blocking it (a thread asleep in futex is not woken by a signal; not modelled).
 // Machine::stackBytes sets the size of the stack (1 MiB unless set). Written from the manual's instruction descriptions and decode
-// tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, one
-// thread, exclusive stores always succeed, floating point uses the host's IEEE arithmetic).
-// A real ARM64 machine remains the proof (stage 13's exit test).
+// tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, floating point uses the
+// host's IEEE arithmetic). A real ARM64 machine remains the proof (stage 13's exit test).
+//
+// Threads (OkayScript stage 10, design note 30): clone (220) with CLONE_VM | CLONE_THREAD starts another thread of the
+// same memory (CLONE_CHILD_CLEARTID: the kernel writes 0 to the tid word and wakes it when the thread ends), exit (93)
+// ends one thread, exit_group (94) all of them, futex (98) FUTEX_WAIT and FUTEX_WAKE (private or not) block and wake,
+// sched_yield (124) and YIELD give the turn away, and TPIDR_EL0 is a register of each thread (MRS and MSR). The threads
+// take turns on one host thread: each runs a slice of 1 to 64 instructions, picked by a seeded generator (Machine::seed),
+// so different seeds give different interleavings. That models every interleaving of instructions as sequentially
+// consistent memory, not the weaker ordering of real ARM64 hardware (a missing barrier is not found here; the real ARM64
+// runner is the proof). The exclusive monitor is per thread: LDXR/LDAXR set it, a turn change clears it (as the
+// kernel's exception return does), and STXR/STLXR succeed only while it is set on the same address, so another
+// thread's store between the two makes the loop go round again. All threads waiting is reported as a deadlock.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -27,12 +48,26 @@ struct Result {
     std::string out2;     // and to 2 alone (standard error)
     std::string error;    // why it stopped when !ok
     std::uint64_t steps = 0;
+    int signal = 0;       // the signal whose default action ended it (ok, exitCode 128 + signal), or 0
 };
 
 class Machine {
 public:
     Result run(const std::vector<unsigned char>& elf, std::uint64_t maxSteps = 200000000ULL);
     std::size_t stackBytes = 1u << 20;
+    std::uint64_t seed = 1;  // picks the slice lengths, so the order in which threads take turns
+    // The program's arguments and environment ("NAME=value"), laid out on the stack as Linux does (argc, argv, 0,
+    // the environment, 0, an empty auxiliary vector). No arguments: one, "prog".
+    std::vector<std::string> args, env;
+    // A system call handler of the caller's, asked first (x8 the number, x0 to x5 the arguments): true when it did the
+    // call (and put the result in x0). It may use reg() and bytes(); a bad address there stops the run as one here does.
+    bool (*hook)(Machine& m, void* context) = nullptr;
+    void* hookContext = nullptr;
+    // The process number getpid and gettid answer; kill and tgkill to it are signals to the program itself.
+    long pid = 1;
+    std::uint64_t& reg(unsigned r) { return x_[r]; }
+    // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
+    unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
 
 private:
     struct Fault {
@@ -57,6 +92,128 @@ private:
     static constexpr std::uint64_t kHeapMax = 256ULL << 20;
     std::size_t heap_ = 0;                                      // the brk area's index in regions_
     std::uint64_t mmapNext_ = 0x40000000ULL;                    // where the next anonymous mmap goes
+    std::uint64_t resumePc_ = 0;  // where the program goes on after the system call being answered
+
+    // Signals (see the top): each one's action as rt_sigaction gave it (one table for the process), the signals sent
+    // to the whole process (kill) and not taken yet, and for the running thread its blocked set, the signals sent to it
+    // alone (tgkill) and what its running handlers interrupted, for rt_sigreturn (bit sig - 1); the other threads keep
+    // theirs in threads_.
+    struct SigAction {
+        std::uint64_t handler = 0, flags = 0, restorer = 0, mask = 0;
+    };
+    struct Interrupted {
+        std::uint64_t x[31], sp, pc, f[32][2], blocked;
+        bool n, z, c, v;
+    };
+    SigAction sig_[65];
+    std::uint64_t pending_ = 0;
+    std::uint64_t blocked_ = 0, threadPending_ = 0;
+    std::vector<Interrupted> handlers_;
+    bool signalCall(std::uint64_t nr);
+    void deliver();
+
+    // Threads: the running one's registers and signal state are the members above; the others wait in threads_.
+    std::uint64_t tpidr_ = 0;
+    bool monitor_ = false;           // the exclusive monitor is set (by LDXR or LDAXR) ...
+    std::uint64_t monitorAddr_ = 0;  // ... on this address
+    struct Thread {
+        std::uint64_t x[31] = {};
+        std::uint64_t sp = 0, pc = 0, tpidr = 0;
+        bool n = false, z = false, c = false, v = false;
+        std::uint64_t f[32][2] = {};
+        bool alive = true;
+        bool waiting = false;         // in FUTEX_WAIT on waitAddr
+        std::uint64_t waitAddr = 0;
+        std::uint64_t clearTid = 0;   // CLONE_CHILD_CLEARTID's word, or 0
+        long id = 0;                  // what gettid answers: the first thread's is the pid
+        std::uint64_t blocked = 0, pending = 0;
+        std::vector<Interrupted> handlers;
+    };
+    std::vector<Thread> threads_;
+    std::size_t cur_ = 0;
+    std::uint64_t sliceLeft_ = 0;
+    std::uint64_t rng_ = 1;
+    bool switchNow_ = false;  // the running thread gave its turn away (yield, a wait, its end)
+    void saveThread(Thread& t) const {
+        for (int i = 0; i < 31; ++i) t.x[i] = x_[i];
+        t.sp = sp_;
+        t.pc = pc_;
+        t.tpidr = tpidr_;
+        t.n = n_;
+        t.z = z_;
+        t.c = c_;
+        t.v = v_;
+        std::memcpy(t.f, f_, sizeof f_);
+    }
+    void loadThread(const Thread& t) {
+        for (int i = 0; i < 31; ++i) x_[i] = t.x[i];
+        sp_ = t.sp;
+        pc_ = t.pc;
+        tpidr_ = t.tpidr;
+        n_ = t.n;
+        z_ = t.z;
+        c_ = t.c;
+        v_ = t.v;
+        std::memcpy(f_, t.f, sizeof f_);
+    }
+    std::uint64_t nextRandom() {
+        rng_ ^= rng_ << 13;  // xorshift64 (Marsaglia, "Xorshift RNGs", 2003: shifts 13, 7, 17); the state is never 0
+        rng_ ^= rng_ >> 7;
+        rng_ ^= rng_ << 17;
+        return rng_ >> 11;
+    }
+    // Give the turn to the next thread that can run (round robin from a random start), or report a deadlock.
+    void schedule() {
+        switchNow_ = false;
+        monitor_ = false;
+        sliceLeft_ = 1 + nextRandom() % 64;
+        if (threads_.size() < 2 && threads_[cur_].alive && !threads_[cur_].waiting) return;
+        saveThread(threads_[cur_]);
+        threads_[cur_].blocked = blocked_;
+        threads_[cur_].pending = threadPending_;
+        threads_[cur_].handlers = std::move(handlers_);
+        std::size_t n = threads_.size(), start = static_cast<std::size_t>(nextRandom() % n);
+        for (std::size_t k = 0; k < n; ++k) {
+            std::size_t i = (start + k) % n;
+            if (threads_[i].alive && !threads_[i].waiting) {
+                cur_ = i;
+                loadThread(threads_[i]);
+                blocked_ = threads_[i].blocked;
+                threadPending_ = threads_[i].pending;
+                handlers_ = std::move(threads_[i].handlers);
+                return;
+            }
+        }
+        fail("deadlock: every thread is waiting");
+    }
+    int wake(std::uint64_t addr, std::uint64_t count) {
+        int woken = 0;
+        for (std::size_t i = 0; i < threads_.size() && static_cast<std::uint64_t>(woken) < count; ++i)
+            if (i != cur_ && threads_[i].alive && threads_[i].waiting && threads_[i].waitAddr == addr) {
+                threads_[i].waiting = false;
+                threads_[i].x[0] = 0;
+                ++woken;
+            }
+        return woken;
+    }
+    // The running thread ends (exit, 93): its tid word is cleared and woken; the last one ends the program.
+    void endThread(int code) {
+        Thread& t = threads_[cur_];
+        t.alive = false;
+        if (t.clearTid) {
+            write(t.clearTid, 0, 4);
+            wake(t.clearTid, ~0ULL);
+        }
+        bool any = false;
+        for (const Thread& o : threads_) any = any || o.alive;
+        if (!any) {
+            res_.ok = true;
+            res_.exitCode = code & 0xFF;
+            done_ = true;
+            return;
+        }
+        switchNow_ = true;
+    }
 
     [[noreturn]] void fail(const std::string& why) { throw Fault{why}; }
 
@@ -176,11 +333,64 @@ private:
 };
 
 inline void Machine::syscall() {
+    resumePc_ = pc_ + 4;
     std::uint64_t nr = x_[8];
-    if (nr == 93 || nr == 94) {
+    const long pidBefore = pid;
+    if (signalCall(nr) || (hook && hook(*this, hookContext))) {
+        if (pid != pidBefore) {  // the hook forked and this is the child: only the calling thread goes on (fork(2))
+            Thread me = threads_[cur_];
+            me.id = pid;
+            threads_.assign(1, me);
+            cur_ = 0;
+        }
+        deliver();
+        return;
+    }
+    if (nr == 94) {
         res_.ok = true;
         res_.exitCode = static_cast<int>(x_[0] & 0xFF);
         done_ = true;
+    } else if (nr == 93) {  // exit: this thread only
+        endThread(static_cast<int>(x_[0]));
+    } else if (nr == 220) {  // clone(flags, stack, ...): threads of the same memory only
+        const std::uint64_t kNeed = 0x100 | 0x800 | 0x10000;  // CLONE_VM, CLONE_SIGHAND, CLONE_THREAD
+        if ((x_[0] & kNeed) != kNeed || x_[1] == 0) {
+            x_[0] = static_cast<std::uint64_t>(-22);  // EINVAL: processes are the hook's (fork); no other clone here
+        } else {
+            Thread child;
+            saveThread(child);
+            child.x[0] = 0;
+            child.sp = x_[1];
+            child.pc = pc_ + 4;
+            child.id = pid + static_cast<long>(threads_.size());  // a thread number of its own, not the pid
+            child.blocked = blocked_;  // a new thread starts with its creator's mask and nothing pending (clone(2))
+            // CLONE_CHILD_CLEARTID: the tid word is in x4 (or x2/x3: the callers here pass it in all three)
+            if (x_[0] & 0x200000) child.clearTid = x_[4];
+            threads_.push_back(child);
+            x_[0] = static_cast<std::uint64_t>(child.id);
+        }
+    } else if (nr == 98) {  // futex(addr, op, value, timeout)
+        unsigned op = static_cast<unsigned>(x_[1] & 127);
+        if (op == 0) {  // FUTEX_WAIT: sleep while *addr == value
+            if (x_[3] != 0) fail("futex wait with a timeout is not modelled");
+            if (read(x_[0], 4) != (x_[2] & 0xFFFFFFFFULL)) {
+                x_[0] = static_cast<std::uint64_t>(-11);  // EAGAIN
+            } else {
+                threads_[cur_].waiting = true;
+                threads_[cur_].waitAddr = x_[0];
+                x_[0] = 0;
+                switchNow_ = true;
+            }
+        } else if (op == 1) {  // FUTEX_WAKE
+            x_[0] = static_cast<std::uint64_t>(wake(x_[0], x_[2]));
+        } else {
+            x_[0] = static_cast<std::uint64_t>(-38);
+        }
+    } else if (nr == 124) {  // sched_yield
+        x_[0] = 0;
+        switchNow_ = true;
+    } else if (nr == 178) {  // gettid: each thread its own number, the first thread the pid
+        x_[0] = static_cast<std::uint64_t>(threads_[cur_].id);
     } else if (nr == 64 || nr == 66) {  // write(fd, buf, count), writev(fd, iov, count)
         std::uint64_t fd = x_[0];
         if (fd == 1 || fd == 2) {
@@ -202,7 +412,7 @@ inline void Machine::syscall() {
             x_[0] = static_cast<std::uint64_t>(-9);  // EBADF
         }
     } else if (nr == 172) {  // getpid
-        x_[0] = 1;
+        x_[0] = static_cast<std::uint64_t>(pid);
     } else if (nr == 214) {  // brk(addr): an address outside the area just asks where it ends
         Region& h = regions_[heap_];
         std::uint64_t cur = h.base + h.data.size();
@@ -223,7 +433,16 @@ inline void Machine::syscall() {
             regions_.push_back(std::move(r));
             x_[0] = regions_.back().base;
         }
-    } else if (nr == 226 || nr == 215 || nr == 57) {  // mprotect, munmap, close: nothing to do
+    } else if (nr == 215) {  // munmap: a whole mapping that mmap made goes away
+        for (std::size_t i = 0; i < regions_.size(); ++i)
+            if (regions_[i].base == x_[0] && x_[0] >= 0x40000000ULL && i > heap_) {
+                regions_.erase(regions_.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+        x_[0] = 0;
+    } else if (nr == 226 || nr == 57) {  // mprotect (a guard page is not modelled), close: nothing to do
+        x_[0] = 0;
+    } else if (nr == 233 && x_[2] <= 3) {  // madvise NORMAL, RANDOM, SEQUENTIAL, WILLNEED: no change to the memory
         x_[0] = 0;
     } else if (nr == 63) {  // read: every descriptor is at its end
         x_[0] = 0;
@@ -232,6 +451,164 @@ inline void Machine::syscall() {
     } else {
         x_[0] = static_cast<std::uint64_t>(-38);  // ENOSYS
     }
+    deliver();
+}
+
+// The signal calls about this program itself (true: answered, result in x0).
+inline bool Machine::signalCall(std::uint64_t nr) {
+    const std::uint64_t kUnblockable = (1ULL << 8) | (1ULL << 18);  // SIGKILL, SIGSTOP
+    auto self = [&](std::uint64_t p) { return static_cast<std::int32_t>(p) == static_cast<std::int32_t>(pid); };
+    auto bit = [](std::uint64_t sig) { return 1ULL << (sig - 1); };
+    std::uint64_t sig = 0;
+    std::uint64_t* to = &pending_;  // kill: the process; tgkill: one thread
+    switch (nr) {
+    case 129:  // kill(pid, sig): to itself (or its process group, 0)
+        if (!self(x_[0]) && static_cast<std::int32_t>(x_[0]) != 0) return false;
+        sig = x_[1];
+        break;
+    case 131: {  // tgkill(pid, tid, sig): to one thread of the program
+        if (!self(x_[0])) return false;
+        sig = x_[2];
+        to = nullptr;
+        for (std::size_t i = 0; i < threads_.size(); ++i)
+            if (threads_[i].alive && static_cast<std::int32_t>(threads_[i].id) == static_cast<std::int32_t>(x_[1]))
+                to = i == cur_ ? &threadPending_ : &threads_[i].pending;
+        if (!to) {
+            x_[0] = static_cast<std::uint64_t>(-3);  // ESRCH
+            return true;
+        }
+        break;
+    }
+    case 134: {  // rt_sigaction(sig, act, old, 8): { handler, flags, restorer, mask }
+        sig = x_[0];
+        if (sig < 1 || sig > 64 || ((sig == 9 || sig == 19) && x_[1])) {
+            x_[0] = static_cast<std::uint64_t>(-22);  // EINVAL
+            return true;
+        }
+        SigAction& a = sig_[sig];
+        if (x_[2]) {
+            write(x_[2], a.handler, 8);
+            write(x_[2] + 8, a.flags, 8);
+            write(x_[2] + 16, a.restorer, 8);
+            write(x_[2] + 24, a.mask, 8);
+        }
+        if (x_[1]) {
+            a.handler = read(x_[1], 8);
+            a.flags = read(x_[1] + 8, 8);
+            a.restorer = read(x_[1] + 16, 8);
+            a.mask = read(x_[1] + 24, 8) & ~kUnblockable;
+        }
+        x_[0] = 0;
+        return true;
+    }
+    case 135: {  // rt_sigprocmask(how, set, old, 8)
+        std::uint64_t old = blocked_;
+        if (x_[1]) {
+            std::uint64_t set = read(x_[1], 8) & ~kUnblockable;
+            if (x_[0] == 0) blocked_ |= set;
+            else if (x_[0] == 1) blocked_ &= ~set;
+            else if (x_[0] == 2) blocked_ = set;
+            else {
+                x_[0] = static_cast<std::uint64_t>(-22);
+                return true;
+            }
+        }
+        if (x_[2]) write(x_[2], old, 8);
+        x_[0] = 0;
+        return true;
+    }
+    case 137: {  // rt_sigtimedwait(set, info, timeout, 8): a signal already pending, or none at once
+        std::uint64_t want = read(x_[0], 8), ready = (threadPending_ | pending_) & want;
+        if (!ready) {
+            if (!x_[2] || read(x_[2], 8) != 0 || read(x_[2] + 8, 8) != 0)
+                fail("rt_sigtimedwait would wait for a signal from outside the program (not modelled)");
+            x_[0] = static_cast<std::uint64_t>(-11);  // EAGAIN
+            return true;
+        }
+        std::uint64_t& from = (threadPending_ & want) ? threadPending_ : pending_;  // its own signals first
+        sig = static_cast<std::uint64_t>(__builtin_ctzll(from & want)) + 1;
+        from &= ~bit(sig);
+        if (x_[1]) {
+            for (int k = 0; k < 128; k += 8) write(x_[1] + k, 0, 8);
+            write(x_[1], sig, 4);
+            write(x_[1] + 16, static_cast<std::uint64_t>(pid), 4);
+        }
+        x_[0] = sig;
+        return true;
+    }
+    case 139: {  // rt_sigreturn: back to what the handler interrupted
+        if (handlers_.empty()) fail("rt_sigreturn with no signal handler running");
+        const Interrupted& i = handlers_.back();
+        std::memcpy(x_, i.x, sizeof x_);
+        std::memcpy(f_, i.f, sizeof f_);
+        sp_ = i.sp;
+        resumePc_ = i.pc;
+        blocked_ = i.blocked;
+        n_ = i.n;
+        z_ = i.z;
+        c_ = i.c;
+        v_ = i.v;
+        handlers_.pop_back();
+        return true;
+    }
+    default: return false;
+    }
+    // kill or tgkill to itself
+    if (sig > 64) {
+        x_[0] = static_cast<std::uint64_t>(-22);
+        return true;
+    }
+    if (sig) *to |= bit(sig);
+    x_[0] = 0;
+    return true;
+}
+
+// The lowest pending signal that the running thread does not block, as its system call returns: one sent to this
+// thread first, then one sent to the process (which goes to the first thread that does not block it and makes a system
+// call; a thread waiting in futex is not interrupted, not modelled).
+inline void Machine::deliver() {
+    if (done_ || !threads_[cur_].alive || threads_[cur_].waiting) return;  // it ended, or it sleeps in futex
+    std::uint64_t& from = (threadPending_ & ~blocked_) ? threadPending_ : pending_;
+    std::uint64_t ready = from & ~blocked_;
+    if (!ready) return;
+    std::uint64_t sig = static_cast<std::uint64_t>(__builtin_ctzll(ready)) + 1;
+    from &= ~(1ULL << (sig - 1));
+    SigAction& a = sig_[sig];
+    if (a.handler == 1) return;  // SIG_IGN
+    if (a.handler == 0) {        // SIG_DFL: ignored (SIGCHLD, SIGCONT, SIGURG, SIGWINCH) or the end of the program
+        if (sig == 17 || sig == 18 || sig == 23 || sig == 28) return;
+        if (sig >= 19 && sig <= 22) fail("a stop signal (not modelled)");
+        res_.ok = true;
+        res_.signal = static_cast<int>(sig);
+        res_.exitCode = 128 + static_cast<int>(sig);
+        done_ = true;
+        return;
+    }
+    if (!(a.flags & 0x04000000)) fail("a signal handler with no restorer (SA_RESTORER)");
+    Interrupted i;
+    std::memcpy(i.x, x_, sizeof x_);
+    std::memcpy(i.f, f_, sizeof f_);
+    i.sp = sp_;
+    i.pc = resumePc_;
+    i.blocked = blocked_;
+    i.n = n_;
+    i.z = z_;
+    i.c = c_;
+    i.v = v_;
+    handlers_.push_back(i);
+    std::uint64_t info = (sp_ - 128) & ~15ULL;  // the siginfo, below what the program was using
+    for (int k = 0; k < 128; k += 8) write(info + k, 0, 8);
+    write(info, sig, 4);
+    write(info + 16, static_cast<std::uint64_t>(pid), 4);
+    blocked_ |= a.mask | ((a.flags & 0x40000000) ? 0 : (1ULL << (sig - 1)));  // SA_NODEFER
+    std::uint64_t handler = a.handler, restorer = a.restorer;
+    if (a.flags & 0x80000000) a.handler = 0;  // SA_RESETHAND
+    x_[0] = sig;
+    x_[1] = (a.flags & 4) ? info : 0;  // SA_SIGINFO
+    x_[2] = 0;
+    x_[30] = restorer;
+    sp_ = info - 16;
+    resumePc_ = handler;
 }
 
 inline void Machine::loadStorePair(std::uint32_t w) {
@@ -395,6 +772,12 @@ inline void Machine::step() {
     unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
     bool sf = (w >> 31) & 1;
     if (w == 0xD503201F || (w & 0xFFFFF0FF) == 0xD50330BF) {  // NOP; DMB
+    } else if (w == 0xD503203F) {  // YIELD: give the turn away
+        switchNow_ = true;
+    } else if ((w & 0xFFFFFFE0u) == 0xD53BD040u) {  // MRS Xt, TPIDR_EL0
+        setX(rd, tpidr_, true);
+    } else if ((w & 0xFFFFFFE0u) == 0xD51BD040u) {  // MSR TPIDR_EL0, Xt
+        tpidr_ = getX(rd, true);
     } else if (((w >> 23) & 0x3F) == 0x22) {  // add/subtract immediate
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1, sh = (w >> 22) & 1;
         std::uint64_t imm = static_cast<std::uint64_t>((w >> 10) & 0xFFF) << (sh ? 12 : 0);
@@ -444,17 +827,25 @@ inline void Machine::step() {
         next = target;
     } else if ((w >> 21) == 0x6A0 && (w & 0x1F) == 1) {  // SVC
         syscall();
+        next = resumePc_;
     } else if ((w >> 21) == 0x6A1 && (w & 0x1F) == 0) {  // BRK
         fail("brk executed");
     } else if (((w >> 24) & 0x3F) == 0x08) {  // exclusive load/store
-        unsigned size = w >> 30, load = (w >> 22) & 1, rs = (w >> 16) & 31;
+        unsigned size = w >> 30, load = (w >> 22) & 1, rs = (w >> 16) & 31, ordered = (w >> 23) & 1;
         int bytes = 1 << size;
         std::uint64_t addr = getX(rn, true, true);
-        if (load) {
+        if (ordered) {  // LDAR, STLR
+            if (load) setX(rd, read(addr, bytes), true);
+            else write(addr, getX(rd, true), bytes);
+        } else if (load) {  // LDXR, LDAXR: the monitor is set on the address
             setX(rd, read(addr, bytes), true);
-        } else {
-            write(addr, getX(rd, true), bytes);
-            setX(rs, 0, false);  // the store always succeeds here
+            monitor_ = true;
+            monitorAddr_ = addr;
+        } else {  // STXR, STLXR: only while the monitor still holds this address (status 0), else 1
+            bool okStore = monitor_ && monitorAddr_ == addr;
+            if (okStore) write(addr, getX(rd, true), bytes);
+            monitor_ = false;
+            setX(rs, okStore ? 0 : 1, false);
         }
     } else if (((w >> 24) & 0x1F) == 0x0B) {  // add/subtract shifted or extended register
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1;
@@ -565,17 +956,38 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         regions_.push_back(heap);
         mmapNext_ = 0x40000000ULL;
         std::uint64_t top = stack.base + stack.data.size();
-        std::uint64_t name = top - 16;  // "prog"
-        write(name, 0x676F7270ULL, 4);
-        sp_ = top - 64;
-        write(sp_, 1, 8);        // argc
-        write(sp_ + 8, name, 8); // argv[0]
-        write(sp_ + 16, 0, 8);   // argv end
-        write(sp_ + 24, 0, 8);   // envp end
+        std::vector<std::string> argv = args.empty() ? std::vector<std::string>{"prog"} : args;
+        std::vector<std::uint64_t> where;  // the texts at the top of the stack, each with its 0 byte
+        std::uint64_t at = top - 16;
+        for (const std::vector<std::string>* list : {&argv, &env})
+            for (const std::string& t : *list) {
+                at -= t.size() + 1;
+                for (std::size_t k = 0; k < t.size(); ++k) write(at + k, static_cast<unsigned char>(t[k]), 1);
+                write(at + t.size(), 0, 1);
+                where.push_back(at);
+            }
+        std::uint64_t words = 1 + argv.size() + 1 + env.size() + 1 + 2;
+        sp_ = ((at - 8 * words) & ~15ULL) - 16;
+        std::uint64_t w = sp_;
+        write(w, argv.size(), 8);  // argc
+        for (std::size_t i = 0; i < where.size(); ++i) {
+            write(w += 8, where[i], 8);
+            if (i + 1 == argv.size()) write(w += 8, 0, 8);  // argv end
+        }
+        write(w += 8, 0, 8);  // envp end
+        write(w += 8, 0, 8);  // AT_NULL
+        write(w += 8, 0, 8);
         pc_ = entry;
+        threads_.assign(1, Thread());
+        threads_[0].id = pid;
+        cur_ = 0;
+        rng_ = seed * 2 + 1;
+        schedule();
         while (!done_ && res_.steps < maxSteps) {
             step();
             ++res_.steps;
+            if (done_) break;
+            if (switchNow_ || --sliceLeft_ == 0) schedule();
         }
         if (!done_) res_.error = "step limit reached";
     } catch (const Fault& f) {

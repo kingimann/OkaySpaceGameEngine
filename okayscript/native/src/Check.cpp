@@ -3923,13 +3923,8 @@ private:
             Fail("OS2012", e.line, e.col,
                  "`" + op + "` on " + si.name + " needs a method `" + method + "` (operators on structs are methods with fixed " +
                      "names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At)");
-        if (lt->isClass)  // design note 38: `==` and `!=` on a class without Equals compare which object
-            Fail("OS2065", e.line, e.col,
-                 "`" + op + "` on the class " + si.name + " is not an operator call: call " + si.name + "." + method +
-                     " by name" + (method == "Equals" ? " (`==` compares which object only for a class without Equals)" : ""));
-        if (NeedsCleanup(lt))
-            Fail("OS2065", e.line, e.col,
-                 "`" + op + "` is for value structs, and " + si.name + " needs cleanup: call " + si.name + "." + method + " by name");
+        // A class, or a struct that needs cleanup, works as any other: the operator is a method call (ToMethodCall), and
+        // a call's operands and result are counted and cleaned up as a call's are (`a + b + c` included).
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
         const std::size_t want1 = unary ? 0 : 1;
         if (g.decl->params.size() != want1 || g.modes[0] != ParamMode::Read || g.refResult)

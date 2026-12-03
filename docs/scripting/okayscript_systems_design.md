@@ -3750,7 +3750,13 @@ comes back), weak references never give an ended object, and objects with non-at
   atomically counted object is written once (rule 19d). `Shared<T>(v)`, `Clone()` and `Get()` keep their meaning;
   copying a Shared is now also another owner. The thread programs that use it give the same output, the refusals
   (OS2083) the same messages, and the benchmark counts are unchanged.
-- Class module variables (OS2060, as any value that needs cleanup), struct literals for classes, operators on classes.
+- **Operators on classes: done (2026-12-03).** `+ - * / % ==  != < <= > >=` and unary `-` work on a class, and on a
+  struct that needs cleanup, through the same fixed method names as for value structs: the operator is a method call,
+  so operands and results are counted and cleaned up as a call's are. `==` on a class with Equals calls it; without
+  Equals it still compares which object. Test `run/operators_class` (`a + b + c` on objects and on owned text, every
+  object and block back at the end); the two refusals it replaces (`bad/class_equals_method`,
+  `bad/operator_cleanup_type`) are gone.
+- Class module variables (OS2060, as any value that needs cleanup), struct literals for classes.
 - A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
   class fields are).
 - Shareable classes use full-barrier atomic adds where release/acquire would do.

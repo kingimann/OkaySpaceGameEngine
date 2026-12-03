@@ -1896,7 +1896,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
 | 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
-| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); files, args and env on Windows done in section 28 (`std.os.layer`) |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
 | 5 | Methods on structs, and field starting values | 4 | all | methods done (section 22); field starting values next |
@@ -1908,7 +1908,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
-| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | started (section 27): `os.Args`, `os.Write`, `fs.ReadAll` on linux-x64 and linux-arm64; Windows, env, clocks, writing files, folders, processes after 13 |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are values until row 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
@@ -2243,3 +2243,131 @@ asm-generic system call table for std.os and std.fs; IEEE 754 (round to nearest,
 standard's strtod (7.22.1.3, ERANGE) for ParseF64Status, with glibc's observed behaviour (tininess after rounding)
 taken from running strtod, not from its code; RFC 3629 for UTF-8. glibc's strtod and g++ were used only as the
 comparison in tests. No code from any other lexer, compiler or C library. **Possible IP conflicts:** none found.
+
+## 28. std.os and std.fs on every target (2026-12-03)
+
+23.2 row 14 (stage 7): the process and the file system for compiled OkayScript on linux-x64, linux-arm64 and
+windows-x64, with real implementations on all three. Built on the local branch `local/okayscript-os` (from
+`local/okayscript-selfhost`). Nothing in the engine, CMake, CI or releases uses it (rule 24a).
+
+### 28.1 The design: one interface, one file per operating system
+
+As section 8 planned: `std.os` (`okayscript/std/os.okay`) and `std.fs` (`okayscript/std/fs.okay`) never name an
+operating system. They import `std.os.layer`, and the compiler (`Driver.cpp`, `FindModule`) gives that one module name
+the file of the target: `okayscript/std/os/linux.okay` for linux-x64 and linux-arm64, `okayscript/std/os/windows.okay`
+for windows-x64. Both files have the same public functions with the same meaning (Args, Environment, Env, MonotonicNs,
+UnixTimeNs, SleepMs, CpuCount, CurrentDir, Open/Read/Write/Close, Stat, MakeDir, Remove, Rename, ListDir, Run,
+IsSeparator). Pure text rules that Windows needs but every target can test live in `okayscript/std/os/cmdline.okay`
+(`std.os.cmdline`) and `std.text` (UTF-16).
+
+- **Linux** (`std/os/linux.okay`): system calls through `std.arch.linux_x64`, as before; the one OS-call table
+  (`okayscript/native/src/Target.cpp`) got 14 rows with their arm64 numbers: GETDENTS64, STATX, MKDIRAT, UNLINKAT,
+  RENAMEAT2, GETCWD, CLOCK_GETTIME, NANOSLEEP, SCHED_GETAFFINITY, PIPE2, DUP3, CLONE, EXECVE, WAIT4. Calls arm64 lacks
+  are not used (fork: clone with only SIGCHLD; dup2: dup3; renameat: renameat2; stat: statx, whose layout is the same on
+  every architecture), nor flags whose values differ (O_DIRECTORY). The environment is read after argv's 0, as the
+  System V ABI lays the process stack out (3.4.1).
+- **Windows** (`std/os/windows.okay`): kernel32 functions declared with `extern "C"`. In the standard library of a
+  windows-x64 program an `extern "C"` function is now a kernel32.dll import (`Check.cpp`; a program's own `extern "C"`
+  is still for objects only, OS2040): the call goes to OkayCodegen's System V adapter `__okay_win_<Name>`, and the driver
+  adds the name to the .exe's imports and the map (`Kernel32Imports`). The adapter learned imports with more than six
+  arguments (`PeOptions::importArgs`; CreateFileW 7, CreateProcessW 10): the 7th and later are copied from the System V
+  stack to the Microsoft x64 slots above the 6th. Text is turned from UTF-8 to UTF-16 and back (`std.text`:
+  `AppendUtf16`, `String.AppendUtf16`, RFC 2781; a lone surrogate becomes U+FFFD, bytes that are not UTF-8 are refused
+  with -22). GetLastError codes become the Linux error numbers (`Errno`). The arguments are GetCommandLineW split by
+  Microsoft's documented rules (`std.os.cmdline.Split`); Run writes the command line with the inverse
+  (`cmdline.Join`/`AppendArgument`) for CreateProcessW. Imports used: GetCommandLineW, GetEnvironmentStringsW,
+  FreeEnvironmentStringsW, GetEnvironmentVariableW, SetLastError, GetLastError, QueryPerformanceCounter/Frequency,
+  GetSystemTimePreciseAsFileTime (Windows 8 or later), Sleep, GetCurrentDirectoryW, GetSystemInfo, GetStdHandle,
+  CreateFileW, ReadFile, WriteFile, CloseHandle, GetFileAttributesExW, CreateDirectoryW, DeleteFileW, RemoveDirectoryW,
+  MoveFileExW, FindFirstFileW, FindNextFileW, FindClose, CreatePipe, SetHandleInformation, CreateProcessW,
+  WaitForSingleObject, GetExitCodeProcess (33 imports with the 8 of the compiler's own layer).
+- **Files are one i64 on both.** A Linux descriptor and a Windows HANDLE are both whole numbers that are never
+  negative, so `fs.File` holds one i64 (`handle`, -1 when closed) and only `std.os.layer` knows which it is; no handle
+  table was needed. The compiler's IR layer (`WindowsOs.cpp`, READ/WRITE for descriptors 0 to 2 through GetStdHandle) is
+  unchanged: std.core's printing still uses it.
+- **Errors** stay values (section 4; `throws` is 23.2 row 13): 0 or a negative Linux error number on every target, as
+  `fs.ReadAll` already did; `os.ErrorText(e)` names them in words.
+
+### 28.2 What a program can call
+
+| Module | Functions |
+|---|---|
+| `std.os` | `Args()`, `Write(fd, text)`, `Env(name, ref out) -> bool` (case-insensitive names on Windows), `EnvList()` (Windows' hidden `=C:` entries left out), `MonotonicNs()`, `UnixTimeNs()`, `SleepMs(ms)`, `Exit(code)`, `Run(program, args) -> exit code or -error`, `RunCapture(program, args, ref output)`, `CurrentDir(ref out)`, `CpuCount()`, `CommandLine(program, args)`, `ErrorText(e)` |
+| `std.fs` | `ReadAll(path, ref out)`, `WriteAll(path, data)` (create/truncate), `Append(path, data)`; `File` (owned, closed by its Cleanup): `NewFile()`, `Open`, `Create`, `OpenAppend`, `f.Read(ref out, max)`, `f.Write(data)`, `f.Close()`, `f.IsOpen()`; `Info` and `Stat(path, ref info)` (size, isDir, modifiedNs), `Exists`, `IsDir`; `MakeDir`, `MakeDirs` (recursive), `Remove` (a file or an empty folder), `RemoveAll`, `Rename` (replaces); `ListDir(dir, ref names)` (sorted by bytes, no `.`/`..`); path text: `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator` ('\' too on Windows) |
+| `std.os.cmdline` | `Split(line)`, `AppendArgument(ref line, arg)`, `Join(program, args)`: Microsoft's command-line rules |
+
+Run: Linux finds a name without '/' through PATH, starts it with clone(SIGCHLD) and execve, reports an execve failure
+through a close-on-exec pipe (so a missing program is -2, not exit 127), waits with wait4; a program ended by a signal
+gives 128 + the signal. Windows: CreateProcessW with no application name (Windows' own search), the standard handles
+passed with STARTF_USESTDHANDLES (made inheritable), the captured output through CreatePipe, WaitForSingleObject and
+GetExitCodeProcess.
+
+### 28.3 How it is tested on the three targets
+
+- **linux-arm64, in the simulator:** OkayCodegen's AArch64 simulator (`tools/okaycodegen/tests/arm64_sim.hpp`) got a
+  system call hook, the program's arguments and environment laid out on its stack as Linux does, and register/memory
+  access for the hook; `okayscript/native/tests/arm64_run.cpp` uses it to do the program's calls with this machine's
+  kernel (the arm64 number turned into the same call; the structures are the generic UAPI ones, identical on both;
+  the four open flags whose values differ are translated). So files, folders, clocks and pipes are real; clone with
+  SIGCHLD is fork of the simulator, and execve of an AArch64 ELF starts the simulator again on it (`--argv0`).
+- **windows-x64, with stand-ins:** the new kernel32 functions have stand-ins written in OkayScript
+  (`okayscript/native/src/kernel32_standins.okay`, built into the compiler): in a `--windows-stand-ins` build of a
+  program that imports more than the compiler's own layer, the driver compiles that file for linux-x64 as an object,
+  renames its symbols (`__okay_si.`) and adds it to the module (`AddStandIns`). OkayCodegen's stand-in for such a
+  function checks the Microsoft x64 promises as before (rsp 8 mod 16, shadow space) and calls `__okay_standin_<Name>`
+  with the address of the argument slots (`windows_pe.cpp`, `standIn`); `__okay_standin_start` gets the Linux start
+  stack. Each stand-in does the documented job with Linux calls and sets the last error as Windows would (a folder
+  opened as a file is ERROR_ACCESS_DENIED, a pipe whose writer is gone ERROR_BROKEN_PIPE, ...). A started program gets
+  its exact command line in OKAY_STANDIN_COMMAND_LINE, which its GetCommandLineW gives back. Not modelled (written at the
+  top of the file): inheritance flags, share modes, file times other than the last write, the sizes and times of
+  WIN32_FIND_DATAW, waits other than INFINITE, Windows' program search. The real .exe never holds the stand-ins;
+  check_pe checks its imports against the map.
+- **Exit-test programs** (all three targets, the same expected output): `run/os_cmdline` (the splitting rules on 12
+  lines worked out by hand from Microsoft's page, two round trips of nine awkward arguments, UTF-16 with a surrogate
+  pair, a lone surrogate, bytes that are not UTF-8), `run/fs_files` (whole files, an open File in 1,000 writes and 4
+  reads, append, Stat, MakeDirs, sorted ListDir, Rename over a file, Remove of full and empty folders, RemoveAll, the
+  error numbers, path text; in the folder OKAY_TEST_DIR that `run_tests.sh` now gives every program),
+  `run/os_clock` (clocks, sleeping, CPU count, current folder, environment), `run/os_process` (the program starts
+  itself with arguments that need quoting, captured and not, exit code 7, and a missing program: -2). They are also in
+  `tests/target_programs.sh`, so `okaycodegen-run` runs them on a real Windows and a real ARM64 machine.
+- **bad/**: `os_args_on_windows` and `fs_on_windows` became `process_args_on_windows` (ProcessArgs itself on Windows:
+  OS2031) and `openat_on_windows` (a Linux call with no Windows function: OS2031), since std.os and std.fs now build there.
+- **Comparison with C++** (`okayscript/native/tests/compare/fs/run_fs_compare.sh`, run by `build.sh --test`):
+  `fs_walk.okay` and `fs_walk.cpp` (<filesystem>, <fstream>) walk `okayscript/` (without build folders) and print every
+  file's path, Stat size, line count, word count and FNV-1a hash, the totals, then copy the largest file in 64 KiB
+  pieces through two open Files, compare and remove it.
+
+### 28.4 Results (as run, linux-x64 machine, 4 cores, shared)
+
+- `run_fs_compare.sh`: the OkayScript output equals the C++ output byte for byte on linux-x64, linux-arm64 (simulator)
+  and windows-x64 (stand-ins): 796 files, 41 folders, 1,724,897 bytes, 51,030 lines, 228,460 words; the 179,487-byte
+  copy the same. Time (linux-x64, `--release`, best of 3): OkayScript 0.089 s, C++ -O2 0.022 s; the per-byte loop
+  (counting and hashing) is where it goes: no inlining of `WrappingMul`, every index checked (23.2 row 25).
+- `JOBS=1 bash okayscript/native/build.sh --test`: for each of linux-x64, linux-arm64 (simulator) and windows-x64
+  (stand-ins, plus check_pe on the real .exe): native programs 125 passed, panic programs 30 passed, bad programs 150
+  passed, 0 failed; interop 4 passed; the selfhost short run the same dumps; std.math PASS on all three; the four new
+  programs also give the same output with `--no-opt`. `bash tools/okaycodegen/build.sh --test`: every suite 0 failed
+  (the adapter of an import with at most six arguments is byte for byte the old one).
+
+### 28.5 Not done, unverified
+
+- Unverified: everything on a real Windows machine and a real ARM64 machine until `okaycodegen-run` runs the four new
+  programs there (the stand-ins and the simulator are models; the stand-ins could share a wrong idea of a Windows
+  function with the layer). Windows: console code pages, paths over 260 characters (no `\\?\` prefix), handles that are
+  not inheritable in the caller's console.
+- Not done: environment changes (SetEnv) and a child environment of one's own; a working folder for Run; Run without
+  waiting (a process handle), standard input to a child, timeouts; reading a file part by part at an offset (seek);
+  file times other than the last write, permissions, symbolic links (Stat follows them; ListDir lists them as names);
+  `std.io` buffered readers and writers; a monotonic clock that counts sleep on Linux (CLOCK_BOOTTIME).
+- `extern "C"` in a program's own module on windows-x64 stays refused; only the standard library imports kernel32.
+
+### 28.6 Written from, and IP
+
+Linux: the man pages of openat, read, write, close, getdents64, statx, mkdirat, unlinkat, renameat2, getcwd,
+clock_gettime, nanosleep, sched_getaffinity, pipe2, dup3, clone, execve, wait4, and the kernel's system call tables
+(x86-64 `syscall_64.tbl`, the generic `asm-generic/unistd.h`), the System V AMD64 ABI 3.4.1. Windows: Microsoft Learn's
+Win32 reference pages of the 33 kernel32 functions above, their structures' documented x64 layouts, "System Error
+Codes" and "Parsing C command-line arguments"; UTF-16 from RFC 2781. FNV-1a's constants (offset basis and prime) are
+the published parameters of that public-domain hash, used in the test only. g++ and its <filesystem> were used only to
+build the C++ side of the comparison. No code from any C library, runtime or other project. **Possible IP conflicts:**
+none found (kernel32 function names, structure layouts and error codes are interface facts needed to call Windows).

@@ -297,6 +297,7 @@ struct Program {
     // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
     bool usesThreads = false;
     int tlsSize = 0;
+    std::vector<int> cleanupGlobals;  // module variables holding a `C?` (class), cleaned up when main ends (38.7)
     std::vector<int> spawns;
     std::map<std::string, int> threadFn;
     int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own

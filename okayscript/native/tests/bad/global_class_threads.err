@@ -1,0 +1,1 @@
+bad/global_class_threads.okay:11:7: error OS2060: a module variable holding a Game? is not done yet in a program that starts threads: keep it in a function

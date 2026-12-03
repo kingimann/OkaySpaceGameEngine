@@ -3756,7 +3756,13 @@ comes back), weak references never give an ended object, and objects with non-at
   Equals it still compares which object. Test `run/operators_class` (`a + b + c` on objects and on owned text, every
   object and block back at the end); the two refusals it replaces (`bad/class_equals_method`,
   `bad/operator_cleanup_type`) are gone.
-- Class module variables (OS2060, as any value that needs cleanup), struct literals for classes.
+- **Class module variables: done (2026-12-03).** A module variable may hold `C?` for a class C: None at the start, and
+  it ends when main ends (last declared first, None put in before its cleanup runs, then the leak check). An object
+  reached through it is pinned while a statement uses it, so a method that replaces the variable keeps running on a
+  live object (`run/class_module_var`). Still refused (OS2060): a class without `?` (a module variable starts as zeros),
+  other values that need cleanup (a List's buffer could be replaced while a foreach walks it), an object for C or C++
+  (no main), and a program that starts threads (a thread could still use the variable when main ends cleans it up).
+- Struct literals for classes.
 - A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
   class fields are).
 - Shareable classes use full-barrier atomic adds where release/acquire would do.

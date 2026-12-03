@@ -1691,7 +1691,17 @@ private:
     // At the end of main in a debug build of a program that makes objects: std.core reports the objects still alive
     // (each one an unbroken cycle of strong references, or kept by unsafe code), on standard error.
     void LeakCheck() {
-        if (F.symbol != "main" || !P.usesClasses || !CountObjects()) return;
+        if (F.symbol != "main") return;
+        // the module variables that hold a class reference end here, the last declared first (design note 38.7)
+        for (auto it = P.cleanupGlobals.rbegin(); it != P.cleanupGlobals.rend(); ++it) {
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(*it)];
+            int at = SymAddr(g.symbol);
+            Operand tmp = R(Local(g.type->size));  // None goes in first: a Cleanup that reads the variable sees it empty
+            Copy(tmp, R(at), g.type->size);
+            ZeroFill(R(at), g.type->size);
+            DropAt(tmp, g.type);
+        }
+        if (!P.usesClasses || !CountObjects()) return;
         CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol, {}, false);
     }
     const StructInfo& ClassOf(const Type* t) const { return P.structs[static_cast<std::size_t>(t->structId)]; }

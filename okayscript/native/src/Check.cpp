@@ -506,6 +506,12 @@ private:
         weaks[cls] = t;
         return t;
     }
+    // Whether t is `C?` for a class C (std.core's Optional of a class).
+    bool OptionalClass(const Type* t, int line, int col) {
+        if (t->kind != Type::Kind::Enum) return false;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        return en.targs.size() == 1 && en.targs[0]->isClass && OptionalOf(en.targs[0], line, col) == t;
+    }
     // `T?` (std.core's Optional<T>), laid out.
     const Type* OptionalOf(const Type* t, int line, int col) {
         int opt = FindNamed("Optional", ScopeOf("std.core"), kFindEnum, line, col);
@@ -1773,10 +1779,24 @@ private:
                     Fail("OS2085", g.decl->line, g.decl->col,
                          "a threadlocal variable cannot hold a " + t->name + ": it needs cleanup, and nothing cleans up a "
                          "thread's variables when the thread ends (keep it in the thread's function)");
-                if (NeedsCleanup(t))
-                    Fail("OS2060", g.decl->line, g.decl->col,
-                         "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
-                         "ends (keep it in a function and lend it with `ref`)");
+                if (NeedsCleanup(t)) {
+                    // A reference to a class object, `T?`, may be a module variable (design note 38.7): it starts as
+                    // None and ends when main ends (Lower's ModuleCleanup). An object reached through it is pinned
+                    // while a statement uses it, as through any place that is not a local. Other values that need
+                    // cleanup stay refused: a List's buffer, say, could be replaced while a foreach walks it.
+                    const bool optClass = OptionalClass(t, g.decl->line, g.decl->col);
+                    if (t->isClass)
+                        Fail("OS2060", g.decl->line, g.decl->col,
+                             "a module variable of class " + t->name + " starts empty: write `" + t->name + "?` (None "
+                             "until the program sets it)");
+                    if (!optClass || P.objectMode)
+                        Fail("OS2060", g.decl->line, g.decl->col,
+                             "a module variable cannot hold a " + t->name + ": it needs cleanup, and only a reference to "
+                             "a class object (`T?`) can be a module variable" +
+                                 std::string(P.objectMode ? " in a program (an object for C or C++ has no main to end it)"
+                                                          : " (keep this in a function and lend it with `ref`)"));
+                    P.cleanupGlobals.push_back(idx);
+                }
                 if (d.init) Flatten(*d.init, t, 0, g.init);
                 else FlattenDefaults(t, 0, g.init);
             });
@@ -4798,6 +4818,13 @@ private:
             P.usesThreads = true;
         }
         P.tlsSize = (off + 15) / 16 * 16;
+        if (P.usesThreads && !P.cleanupGlobals.empty()) {  // main's end would clean up what a thread may still use
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(P.cleanupGlobals[0])];
+            Fail("OS2060", g.decl->line, g.decl->col,
+                 "a module variable holding a " + P.enums[static_cast<std::size_t>(g.type->enumId)].targs[0]->name +
+                     "? is not done yet in a program that starts threads: "
+                 "keep it in a function");
+        }
         if (spawnAt_.empty()) return;
         std::map<int, std::size_t> from;  // function -> the spawn that reaches it first
         std::vector<int> work;

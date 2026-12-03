@@ -71,6 +71,13 @@ struct Inst {
     std::vector<Operand> fpArgs;    // float class, in float register order
     std::vector<int> fpWidths;      // 4 or 8 for each float argument
     bool variadic = false;          // the callee takes "..." (System V: al holds the float register count)
+    // A Call that never returns (OkayScript's panic, C's abort): the block it is in only runs on the way out of the
+    // program, so the optimizer does not count it against inlining and places it after the hot code (opt/cfg.cpp).
+    bool noReturn = false;
+    // A Local whose address, given to a call, is not kept by the callee after it returns (the front end's promise:
+    // OkayScript's borrows end with the call). opt/promote.cpp may then keep the slot's parts in registers between
+    // such calls. Without it, only a slot whose address never reaches a call is.
+    bool noEscape = false;
     SrcPos pos;
 };
 

@@ -8,6 +8,7 @@
 //   dce.cpp     dead code removal from liveness
 //   inline.cpp  inlining of small functions
 //   licm.cpp    loop-invariant code motion
+//   promote.cpp scalar replacement of stack slots (their parts in registers)
 // The IR is not SSA (a register may be set twice), and the passes work on that form with explicit dataflow facts
 // instead of renaming; docs/scripting/okayscript_systems_design.md says why.
 // Written from: Aho, Lam, Sethi, Ullman, "Compilers" (dataflow analysis, loops, code motion); Cooper, Harvey,
@@ -87,7 +88,11 @@ void simplifyCfg(Function& f);       // removes what cannot run, threads jumps, 
 void foldAndPropagate(Function& f);  // constant folding and propagation, copy propagation, simple algebra
 void eliminateDead(Function& f);     // removes instructions whose result nobody reads
 void hoistInvariants(Function& f);   // loop-invariant code motion
+void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void inlineCalls(Module& m);         // inlines small functions into their callers
+// Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
+// without jumping around them (the branch to one is then not taken). Run last: no pass after it.
+void placeColdBlocks(Function& f);
 
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
 // top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.

@@ -6,8 +6,9 @@
 // Only calls that are safe to replace are: a direct call of a function in this module, arguments in registers only
 // (integer and float), one result at most, and a callee that
 //   - is small and does not call itself,
-//   - has no stack local, no address of a register or of the frame (Local, Lea, LeaFrame) so no address can escape
-//     or be compared across the call,
+//   - takes no address of a register or of the frame (Lea, LeaFrame), so no address can escape or be compared
+//     across the call (a stack local, Local, is copied: it becomes a slot of the caller's frame; one call's slot is
+//     dead once the call returns, so a copy in a loop may reuse it),
 //   - is not variadic, and does not call setjmp or longjmp, alloca or the frame builtins.
 // Float code is inlined like the rest: a float argument is copied (all 8 bytes, a plain Mov) into the copy's float
 // parameter register, a float result back into the call's register the same way; the float operations themselves are
@@ -56,6 +57,13 @@ bool reachesLocalData(const Function& f, const std::set<std::string>& localData)
     return false;
 }
 
+// A block that calls a function that never returns (a panic) only runs on the way out: it is not counted.
+bool coldBlock(const Block& b) {
+    for (const Inst& in : b.code)
+        if (in.op == Inst::Op::Call && in.noReturn) return true;
+    return false;
+}
+
 bool candidate(const Function& f, const std::set<std::string>& localData) {
     if (f.weakSym && reachesLocalData(f, localData)) return false;
     if (!understood(f) || f.varIntNamed >= 0 || f.params > kMaxRegsPassed) return false;
@@ -65,12 +73,12 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     std::set<std::string> blockNames;
     for (const Block& b : f.blocks) blockNames.insert(b.name);
     for (const Block& b : f.blocks) {
+        const bool cold = coldBlock(b);
         for (const Inst& in : b.code) {
-            ++size;
+            if (!cold) ++size;
             if (in.op == Inst::Op::Jmp && !blockNames.count(in.label)) return false;
             if (in.op == Inst::Op::Br && (!blockNames.count(in.label) || !blockNames.count(in.label2))) return false;
             switch (in.op) {
-            case Inst::Op::Local:
             case Inst::Op::Lea:
             case Inst::Op::LeaFrame:
                 return false;
@@ -218,11 +226,13 @@ void inlineCalls(Module& m) {
                 if (it == body.end() || !callable(in, it->second, caller)) continue;
                 int size = 0;
                 bool leaf = true;
-                for (const Block& cb : it->second.blocks)
+                for (const Block& cb : it->second.blocks) {
+                    if (coldBlock(cb)) continue;
                     for (const Inst& ci : cb.code) {
                         size += ci.op == Inst::Op::Call ? kCallCost : 1;
                         leaf = leaf && ci.op != Inst::Op::Call;
                     }
+                }
                 bool constArg = false;
                 for (const Operand& o : in.args) constArg = constArg || o.kind == Operand::Kind::Imm;
                 if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf))

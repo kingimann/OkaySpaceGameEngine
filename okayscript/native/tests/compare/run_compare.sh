@@ -2,8 +2,8 @@
 # Comparative tests and the benchmark set (docs/scripting/okayscript_systems_design.md sections 22 and 32): each
 # NAME.okay here and NAME.cpp do the same work. The OkayScript one is built with `okayscript build --release` (overflow
 # wraps, as in C++), the C++ one with `g++ -std=c++17 -O2`; both run, and their standard output (the checksums, float
-# results as their bits) must be equal byte for byte. Then each is timed: the best of RUNS runs (default 5), wall
-# clock, and a table is printed with the ratio OkayScript / C++ and the geometric mean of the ratios. Timings depend
+# results as their bits) must be equal byte for byte. Then each is timed: the best of RUNS runs (default 5), CPU
+# time of the program, and a table is printed with the ratio OkayScript / C++ and the geometric mean of the ratios. Timings depend
 # on the machine and its load.
 #   run_compare.sh [okayscript]          every benchmark
 #   ONLY="vec3_bench noise_bench" run_compare.sh   some of them
@@ -23,14 +23,15 @@ else
   trap 'rm -rf "$OUT"' EXIT
 fi
 fail=0
-best() {  # best wall-clock seconds of RUNS runs of $1
+best() {  # best CPU seconds (user + system) of RUNS runs of $1: less disturbed by other load than the wall clock
   python3 -c '
-import subprocess, sys, time
+import os, subprocess, sys
 best = None
 for _ in range(int(sys.argv[2])):
-    t = time.perf_counter()
-    subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True)
-    d = time.perf_counter() - t
+    p = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
+    _, status, use = os.wait4(p.pid, 0)
+    if status != 0: sys.exit("the program failed")
+    d = use.ru_utime + use.ru_stime
     best = d if best is None or d < best else best
 print("%.4f" % best)' "$1" "$RUNS"
 }
@@ -69,5 +70,5 @@ for name, o, c in rows:
     logs.append(math.log(r))
     print("| %s | %s | %s | %.2f |" % (name, o, c, r))
 print("| geometric mean | | | %.2f |" % math.exp(sum(logs) / len(logs)))
-print("(best of %s runs each, wall clock)" % sys.argv[1])' "$RUNS"
+print("(best of %s runs each, CPU seconds)" % sys.argv[1])' "$RUNS"
 exit $(( fail > 0 ))

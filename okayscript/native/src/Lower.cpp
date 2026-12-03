@@ -13,6 +13,7 @@
 
 #include "obj/image.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -330,6 +331,7 @@ public:
             else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void) Ret(Operand::none(), 8, false);
             else Ret(I(0), 8, false);  // not reached: the checker refused a function that can end without `return`
         }
+        MarkEscapes();
         return std::move(f_);
     }
 
@@ -392,7 +394,7 @@ private:
             in.dst = NewReg();
             pos_ = SrcPos{F.file, e.line, e.col};
             int p = Emit(in).dst;
-            Copy(R(p), v, st->size);
+            Copy(R(p), v, st);
             Store(R(box), R(p), 8);
         } else {
             Store(R(box), v, 8);
@@ -529,7 +531,7 @@ private:
                 Operand src = val;
                 if (t->size % 8) {
                     int pad = Local(n * 8);
-                    Copy(R(pad), val, t->size);
+                    Copy(R(pad), val, t);
                     src = R(pad);
                 }
                 for (int k = 0; k < n; ++k) {
@@ -727,7 +729,16 @@ private:
         in.op = Op::Local;
         in.dst = NewReg();
         in.a = I(size < 8 ? 8 : size);
+        in.noEscape = true;  // a call only borrows it; `&x` takes that back (MarkEscapes)
         return Emit(in).dst;
+    }
+    // The slots whose address `&x` took (unsafe code may keep it anywhere): not noEscape.
+    std::vector<int> escaped_;
+    void MarkEscapes() {
+        for (okaycodegen::Block& b : f_.blocks)
+            for (Inst& in : b.code)
+                if (in.op == Op::Local && std::find(escaped_.begin(), escaped_.end(), in.dst) != escaped_.end())
+                    in.noEscape = false;
     }
     // main keeps argc and argv (ProcessArgs): a program that asks for them, built as an executable for Linux.
     bool KeepsArgs() const {
@@ -899,8 +910,48 @@ private:
         ByWords(size, [&](Operand off) { Store(R(Bin(Op::Add, dst, off)), I(0), 8); },
                 [&](int off, int chunk) { Store(Plus(dst, off), I(0), chunk); });
     }
+    // The scalar parts of a small value, (offset, width) each, or false when it has more than 8 or a part whose shape
+    // depends on the value (an enum with data). A copy or a zero fill part by part reads and writes each part with its
+    // own width, so the optimizer can keep the parts of a stack value in registers (opt/promote.cpp, design note 32).
+    bool Leaves(const Type* t, int off, std::vector<std::pair<int, int>>& out) {
+        if (out.size() > 8) return false;
+        switch (t->kind) {
+        case Type::Kind::Struct:
+            for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (!Leaves(fi.type, off + fi.offset, out)) return false;
+            return out.size() <= 8;
+        case Type::Kind::Array:
+            if (t->count > 8) return false;
+            for (long long i = 0; i < t->count; ++i)
+                if (!Leaves(t->elem, off + static_cast<int>(i) * t->elem->size, out)) return false;
+            return out.size() <= 8;
+        case Type::Kind::Str: case Type::Kind::Slice: case Type::Kind::Func: case Type::Kind::Iface:
+            if (t->size != 16) return false;
+            out.push_back({off, 8});
+            out.push_back({off + 8, 8});
+            return out.size() <= 8;
+        default:
+            if (t->IsAggregate()) return false;
+            if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8) return false;
+            out.push_back({off, t->size});
+            return out.size() <= 8;
+        }
+    }
+    void Copy(Operand dst, Operand src, const Type* t) {
+        std::vector<std::pair<int, int>> parts;
+        if (!Leaves(t, 0, parts)) return Copy(dst, src, t->size);
+        for (const auto& pw : parts) {
+            int r = Load(Plus(src, pw.first), pw.second, true);
+            Store(Plus(dst, pw.first), R(r), pw.second);
+        }
+    }
+    void ZeroFill(Operand dst, const Type* t) {
+        std::vector<std::pair<int, int>> parts;
+        if (!Leaves(t, 0, parts)) return ZeroFill(dst, t->size);
+        for (const auto& pw : parts) Store(Plus(dst, pw.first), I(0), pw.second);
+    }
     void StoreValue(Operand addr, Operand v, const Type* t) {
-        if (t->IsAggregate()) Copy(addr, v, t->size);
+        if (t->IsAggregate()) Copy(addr, v, t);
         else Store(addr, v, Width(t));
     }
 
@@ -921,6 +972,7 @@ private:
         in.args.push_back(a);
         in.args.push_back(b);
         in.args.push_back(c);
+        in.noReturn = true;
         Emit(in);
         Ret(I(0), 8, false);  // PanicSite does not return
         StartBlock(okL);
@@ -1112,7 +1164,7 @@ private:
     // `value`: the number, or the address of the aggregate.
     void SetVar(std::size_t v, Operand value) {
         const Type* t = F.vars[v].type;
-        if (t->IsAggregate()) Copy(R(varReg_[v]), value, t->size);
+        if (t->IsAggregate()) Copy(R(varReg_[v]), value, t);
         else if (varMem_[v]) Store(R(varReg_[v]), value, Width(t));
         else MovTo(varReg_[v], value);
     }
@@ -1142,9 +1194,9 @@ private:
                     varReg_[v] = Value(*s.expr).reg;  // a new value: it becomes the variable
                 } else {
                     varReg_[v] = Local(t->size);
-                    if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t->size);
+                    if (s.expr) Copy(R(varReg_[v]), Value(*s.expr), t);
                     else if (t->kind == Type::Kind::Array) {
-                        ZeroFill(R(varReg_[v]), t->size);
+                        ZeroFill(R(varReg_[v]), t);
                         InitDefaults(R(varReg_[v]), t);
                     }
                 }
@@ -1410,7 +1462,7 @@ private:
                 CleanTo(0, false);
                 Ret(a, 8, true);
             } else if (t->IsAggregate()) {
-                Copy(R(hidden_), Value(*s.expr), t->size);
+                Copy(R(hidden_), Value(*s.expr), t);
                 CleanTo(0, false);
                 RetAggregate();
             } else if (t->IsFloat()) {
@@ -1487,7 +1539,7 @@ private:
         const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
         const VariantInfo& vi = en.variants[static_cast<std::size_t>(variant)];
         int tmp = Local(t->size);
-        ZeroFill(R(tmp), t->size);
+        ZeroFill(R(tmp), t);
         Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
         for (std::size_t i = 0; i < vi.fields.size(); ++i) {
             Operand a = Value(*e.kids[firstArg + i]);
@@ -1663,6 +1715,13 @@ private:
             }
             if (e.op == "!") return R(Bin(Op::Xor, Value(k), I(1)));
             if (e.op == "*") return LoadOrAddress(Value(k), e.ty);
+            {  // `&x`: x's slot may now be kept by anything
+                const Expr* root = &k;
+                while ((root->kind == ExprKind::Field || root->kind == ExprKind::Index) && !root->kids.empty())
+                    root = root->kids[0].get();
+                if (root->kind == ExprKind::Name && root->global < 0 && root->var >= 0)
+                    escaped_.push_back(varReg_[static_cast<std::size_t>(root->var)]);
+            }
             return Address(k);
         }
         case ExprKind::Binary: return Binary(e);
@@ -1689,14 +1748,14 @@ private:
             if (e.kids[0]->ty->kind == Type::Kind::Iface) {  // `x as S`: an S? (Optional<S>)
                 const EnumInfo& en = P.enums[static_cast<std::size_t>(e.ty->enumId)];
                 int tmp = Local(e.ty->size);
-                ZeroFill(R(tmp), e.ty->size);
+                ZeroFill(R(tmp), e.ty);
                 Operand box = BoxOf(*e.kids[0]);
                 std::string yes = NewLabel(), no = NewLabel(), done = NewLabel();
                 Branch(HoldsStruct(box, e.made), yes, no);
                 for (const VariantInfo& vi : en.variants) {
                     StartBlock(vi.fields.empty() ? no : yes);
                     Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
-                    if (!vi.fields.empty()) Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made->size);
+                    if (!vi.fields.empty()) Copy(Plus(R(tmp), vi.fields[0].offset), R(Load(box, 8, true)), e.made);
                     Jump(done);
                 }
                 StartBlock(done);
@@ -1982,7 +2041,7 @@ private:
         int made = -1;
         if (e.builtin == kMake) {  // `T()`: zeros; `T(args)`: zeros, then Init(ref this, args)
             made = Local(e.made->size);
-            ZeroFill(R(made), e.made->size);
+            ZeroFill(R(made), e.made);
             InitDefaults(R(made), e.made);
             if (e.callee < 0) return R(made);
         }
@@ -2045,7 +2104,7 @@ private:
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
-                Copy(R(copy), v, g.params[0]->size);
+                Copy(R(copy), v, g.params[0]);
                 v = R(copy);
             }
             in.args.push_back(v);
@@ -2063,7 +2122,7 @@ private:
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
                 int copy = Local(pt->size);
-                Copy(R(copy), v, pt->size);
+                Copy(R(copy), v, pt);
                 v = R(copy);
             }
             if (pt->IsFloat() && in.fpArgs.size() < 8) {  // the first 8 floats go in xmm registers

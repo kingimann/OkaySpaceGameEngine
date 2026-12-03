@@ -277,6 +277,27 @@ struct Gen {
     void callHelper() {
         emit(call("helper", rng.below(6), {pick(), pick()}));
     }
+    // The slot at v20 (24 bytes, made once at the entry; v21 and v22 point 8 and 16 bytes into it): its fields read
+    // and written with their widths, now and then with another width (the slot then stays in memory), and handed to
+    // touch(p, x), which changes a byte through the pointer (opt/promote.cpp stores the fields before and reads them
+    // after the call).
+    int slotWidth[3] = {8, 8, 8};
+    void slotOp() {
+        int k = rng.below(3);
+        static const int widths[] = {1, 2, 4, 8};
+        int w = rng.below(25) == 0 ? widths[rng.below(4)] : slotWidth[k];
+        int r = rng.below(4);
+        if (r == 0) {
+            emit(store(v(20 + k), pick(), w));
+        } else if (r == 1 || r == 2) {
+            Inst ld = op(Op::Load, rng.below(6), v(20 + k));
+            ld.extra = w;
+            ld.uns = rng.below(2) == 0;
+            emit(ld);
+        } else {
+            emit(call("touch", -1, {v(20 + k), pick()}));
+        }
+    }
     void statements(int count) {
         for (int i = 0; i < count; ++i) {
             int k = rng.below(10);
@@ -285,7 +306,8 @@ struct Gen {
             } else if (k == 5) {
                 memory();
             } else if (k == 6 && useCalls) {
-                callHelper();
+                if (rng.below(2)) callHelper();
+                else slotOp();
             } else if (k == 7 || k == 8) {
                 ifElse();
             } else {
@@ -328,11 +350,29 @@ Module randomModule(std::uint64_t seed) {
     Gen g(seed);
     g.start("entry");
     for (int r = 2; r < 6; ++r) g.emit(op(Op::Mov, r, n(static_cast<long long>(g.rng.below(50)) - 10)));
+    {
+        Inst slot = op(Op::Local, 20, n(24));
+        slot.noEscape = g.rng.below(3) != 0;
+        g.emit(slot);
+        g.emit(op(Op::Add, 21, v(20), n(8)));
+        g.emit(op(Op::Add, 22, v(20), n(16)));
+        static const int widths[] = {1, 2, 4, 8};
+        for (int k = 0; k < 3; ++k) {
+            g.slotWidth[k] = widths[g.rng.below(4)];
+            g.emit(store(v(20 + k), n(static_cast<long long>(g.rng.below(1000))), g.slotWidth[k]));
+        }
+    }
     g.statements(4 + g.rng.below(8));
     Operand acc = v(0);
     for (int r = 1; r < 6; ++r) {
         g.emit(op(Op::Xor, 6, acc, v(r)));
         acc = v(6);
+    }
+    for (int k = 0; k < 3; ++k) {  // the slot's fields count in the result
+        Inst ld = op(Op::Load, 7, v(20 + k));
+        ld.extra = g.slotWidth[k];
+        g.emit(ld);
+        g.emit(op(Op::Xor, 6, acc, v(7)));
     }
     g.emit(ret(acc));
     Function f = func("test", 2, std::move(g.blocks));
@@ -343,6 +383,10 @@ Module randomModule(std::uint64_t seed) {
                                             br(v(3), "big", "small")}),
                             block("big", {op(Op::Sub, 4, v(2), n(10)), ret(v(4))}),
                             block("small", {op(Op::Mul, 4, v(2), n(3)), ret(v(4))})}));
+    // touch(p, x): the byte at p gets x added
+    m.funcs.push_back(func("touch", 2,
+                           {block("entry", {withExtra(op(Op::Load, 2, v(0)), 1, true), op(Op::Add, 3, v(2), v(1)),
+                                            store(v(0), v(3), 1), ret(Operand::none())})}));
     m.funcs.push_back(std::move(f));
     return m;
 }
@@ -639,13 +683,14 @@ void inlineTests() {
         check("recursion kept", countOp(m.funcs[0], Op::Call) == 1, text(m));
         check("recursion runs", runFunction(m, "fact", {5}).value == 120, text(m));
     }
-    {  // a callee with a stack local is not inlined
+    {  // a callee with a stack local is inlined (its slot becomes the caller's, then a register)
         Module m;
         m.funcs.push_back(func("loc", 1, {block("entry", {op(Op::Local, 1, n(8)), store(v(1), v(0), 8),
                                                           op(Op::Load, 2, v(1)), ret(v(2))})}));
         m.funcs.push_back(func("main", 0, {block("entry", {call("loc", 0, {n(7)}), ret(v(0))})}));
         optimizeModule(m);
-        check("local blocks inlining", countOp(*find(m, "main"), Op::Call) == 1, text(m));
+        check("a callee with a local is inlined", countOp(*find(m, "main"), Op::Call) == 0 && countOp(*find(m, "main"), Op::Local) == 0 && runFunction(m, "main", {}).value == 7,
+              text(m));
     }
     {  // a variadic callee, a call with float arguments and a call through a pointer are left alone
         Function var = func("var", 1, {block("entry", {ret(v(0))})});
@@ -870,7 +915,91 @@ void differentialTests() {
 
 }  // namespace
 
+// Scalar replacement of stack slots (opt/promote.cpp) and the placement of panic blocks (opt/cfg.cpp).
+void promoteTests() {
+    Inst slot8 = op(Op::Local, 1, n(16));
+    {  // fields read and written at their widths become registers: no slot, no load, no store
+        Module m = one(func("f", 1, {block("entry", {slot8, op(Op::Add, 2, v(1), n(8)), store(v(1), v(0), 8),
+                                                     store(v(2), n(300), 1), withExtra(op(Op::Load, 3, v(1)), 8),
+                                                     withExtra(op(Op::Load, 4, v(2)), 1, true),
+                                                     op(Op::Add, 5, v(3), v(4)), ret(v(5))})}));
+        optimizeModule(m, 1);
+        check("promote: slot gone", countOp(m.funcs[0], Op::Local) == 0 && countOp(m.funcs[0], Op::Load) == 0 &&
+                                        countOp(m.funcs[0], Op::Store) == 0, text(m));
+        check("promote: the byte is narrowed", runFunction(m, "f", {5}).value == 5 + 44, text(m));
+    }
+    {  // a field read with another width than it is written: stays in memory
+        Module m = one(func("f", 1, {block("entry", {slot8, store(v(1), v(0), 8), withExtra(op(Op::Load, 3, v(1)), 4),
+                                                     ret(v(3))})}));
+        optimizeModule(m, 1);
+        check("promote: overlapping widths stay", countOp(m.funcs[0], Op::Local) == 1, text(m));
+        check("promote: overlapping widths run", runFunction(m, "f", {0x1ffffffffLL}).value == -1, text(m));
+    }
+    {  // the address stored as a value: stays
+        Module m = one(func("f", 1, {block("entry", {slot8, op(Op::Local, 2, n(8)), store(v(2), v(1), 8),
+                                                     store(v(1), v(0), 8), withExtra(op(Op::Load, 3, v(1)), 8),
+                                                     ret(v(3))})}));
+        optimizeModule(m, 1);
+        check("promote: an escaped address stays", countOp(m.funcs[0], Op::Load) >= 1, text(m));
+    }
+    // given to a call: only with noEscape, and then stored before and read back after the call
+    auto callModule = [&](bool noEscape) {
+        Module m;
+        m.funcs.push_back(func("bump", 1, {block("entry", {withExtra(op(Op::Load, 1, v(0)), 8), op(Op::Add, 2, v(1), n(10)),
+                                                           store(v(0), v(2), 8), ret(Operand::none())})}));
+        Inst s = slot8;
+        s.noEscape = noEscape;
+        Inst c = call("bump", -1, {v(1)});
+        m.funcs.push_back(func("f", 1, {block("entry", {s, store(v(1), v(0), 8), c, withExtra(op(Op::Load, 3, v(1)), 8),
+                                                        op(Op::Add, 4, v(3), n(1)), store(v(1), v(4), 8), c,
+                                                        withExtra(op(Op::Load, 5, v(1)), 8), ret(v(5))})}));
+        return m;
+    };
+    {
+        Module m = callModule(false);
+        optimizeModule(m, 1);
+        check("promote: no promise, no change", countOp(*find(m, "f"), Op::Load) == 2, text(m));
+        check("promote: no promise runs", runFunction(m, "f", {1}).value == 22, text(m));
+        Module p = callModule(true);
+        optimizeModule(p, 1);
+        check("promote: with the promise runs", runFunction(p, "f", {1}).value == 22, text(p));
+        // the store of the second v0 + 11 is the store before the second call; nothing is read from memory between
+        check("promote: fields around calls", countOp(*find(p, "f"), Op::Store) == 2, text(p));
+    }
+    {  // a call that returns a number and takes the address: its result could point into the slot, so it stays
+        Module m;
+        m.funcs.push_back(func("id", 1, {block("entry", {ret(v(0))})}));
+        Inst s = slot8;
+        s.noEscape = true;
+        m.funcs.push_back(func("f", 1, {block("entry", {s, store(v(1), v(0), 8), call("id", 2, {v(1)}),
+                                                        store(v(2), n(9), 8), withExtra(op(Op::Load, 3, v(1)), 8),
+                                                        ret(v(3))})}));
+        optimizeModule(m, 1);
+        check("promote: an address result keeps the slot", runFunction(m, "f", {4}).value == 9, text(m));
+    }
+    {  // a panic block (a call that does not return) goes after the hot code, and does not count against inlining;
+       // what follows such a call in its block never runs
+        Inst panic = call("die", -1, {n(1)});
+        panic.noReturn = true;
+        Module m;
+        m.funcs.push_back(func("get", 2, {block("entry", {unsOp(op(Op::Cge, 2, v(1), n(10))), br(v(2), "bad", "ok")}),
+                                          block("bad", {panic, panic, panic, panic, ret(n(0))}),
+                                          block("ok", {op(Op::Shl, 3, v(1), n(3)), op(Op::Add, 4, v(0), v(3)),
+                                                       withExtra(op(Op::Load, 5, v(4)), 8), ret(v(5))})}));
+        m.funcs.push_back(func("main", 1, {block("entry", {op(Op::Local, 1, n(80)), store(v(1), n(5), 8),
+                                                           call("get", 2, {v(1), v(0)}), ret(v(2))})}));
+        Module lone;
+        lone.funcs.push_back(m.funcs[0]);
+        optimizeModule(lone, 1);
+        check("cold block last", lone.funcs[0].blocks.back().name == "bad", text(lone));
+        optimizeModule(m, 2);
+        check("cold blocks do not stop inlining", countOp(*find(m, "main"), Op::Call) == 1, text(m));
+        check("cold block inlined runs", runFunction(m, "main", {0}).value == 5, text(m));
+    }
+}
+
 int main() {
+    promoteTests();
     foldingTests();
     algebraTests();
     flowTests();

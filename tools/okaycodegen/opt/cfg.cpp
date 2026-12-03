@@ -139,9 +139,21 @@ int firstTerminator(const Block& b) {
     return -1;
 }
 
-// Instructions after a block's first jump, branch or return can never run.
+// Instructions after a block's first jump, branch or return can never run; nor can those after a call that does not
+// return (a return without a value ends such a block, as a terminator is needed).
 void dropDeadTail(Function& f) {
     for (Block& b : f.blocks) {
+        for (std::size_t i = 0; i < b.code.size(); ++i) {
+            if (isTerminator(b.code[i].op)) break;
+            if (b.code[i].op != Inst::Op::Call || !b.code[i].noReturn) continue;
+            if (i + 2 == b.code.size() && b.code[i + 1].op == Inst::Op::Ret) break;
+            b.code.resize(i + 1);
+            Inst r;
+            r.op = Inst::Op::Ret;
+            r.pos = b.code[i].pos;
+            b.code.push_back(r);
+            break;
+        }
         int t = firstTerminator(b);
         if (t >= 0 && static_cast<std::size_t>(t) + 1 < b.code.size()) b.code.resize(static_cast<std::size_t>(t) + 1);
     }
@@ -260,6 +272,29 @@ void dropJumpToNext(Function& f) {
 }
 
 }  // namespace
+
+void placeColdBlocks(Function& f) {
+    if (!understood(f) || f.blocks.size() < 3) return;
+    std::vector<Block> hot, cold;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) {
+        Block& b = f.blocks[i];
+        bool isCold = i > 0 && firstTerminator(b) >= 0;  // it does not fall into the next block
+        if (isCold) {
+            isCold = false;
+            for (const Inst& in : b.code) isCold = isCold || (in.op == Inst::Op::Call && in.noReturn);
+        }
+        // the block before must not fall into it (dropJumpToNext may have left a fall-through)
+        if (isCold && hot.empty()) isCold = false;
+        if (isCold && firstTerminator(hot.back()) < 0) isCold = false;
+        (isCold ? cold : hot).push_back(std::move(b));
+    }
+    if (cold.empty()) {
+        f.blocks = std::move(hot);
+        return;
+    }
+    for (Block& b : cold) hot.push_back(std::move(b));
+    f.blocks = std::move(hot);
+}
 
 void simplifyCfg(Function& f) {
     if (!understood(f)) return;

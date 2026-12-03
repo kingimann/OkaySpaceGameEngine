@@ -63,6 +63,7 @@ std::uint64_t fingerprint(const Function& f) {
 }
 
 void scalarRounds(Function& f) {
+    promoteLocals(f);
     std::uint64_t last = fingerprint(f);
     for (int round = 0; round < 8; ++round) {
         simplifyCfg(f);
@@ -76,6 +77,8 @@ void scalarRounds(Function& f) {
 }
 
 }  // namespace
+
+static void optimizeMore(Module& m);  // level 2: inlining and loop-invariant code motion
 
 bool understood(const Function& f) {
     std::set<std::string> names;
@@ -137,7 +140,11 @@ void run(Module& m, int level) {
     if (level <= 0) return;
     for (Function& f : m.funcs)
         if (understood(f)) scalarRounds(f);
-    if (level < 2) return;
+    if (level >= 2) optimizeMore(m);
+    for (Function& f : m.funcs) placeColdBlocks(f);
+}
+
+static void optimizeMore(Module& m) {
     for (int round = 0; round < 2; ++round) {
         inlineCalls(m);
         for (Function& f : m.funcs)

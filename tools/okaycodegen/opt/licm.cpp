@@ -31,6 +31,19 @@ std::size_t effectiveSize(const Block& b) {
     return b.code.size();
 }
 
+// Calls fn(block, index, instruction) for each instruction of the loop's blocks, up to each block's terminator, in
+// block order; stops and returns false as soon as fn returns false.
+template <class Fn>
+bool forBodyInsts(const Function& f, const Cfg& g, const std::vector<char>& body, Fn&& fn) {
+    for (int b = 0; b < g.n; ++b) {
+        if (!body[static_cast<std::size_t>(b)]) continue;
+        const Block& blk = f.blocks[static_cast<std::size_t>(b)];
+        for (std::size_t k = 0; k < effectiveSize(blk); ++k)
+            if (!fn(b, k, blk.code[k])) return false;
+    }
+    return true;
+}
+
 bool movable(const Inst& in) {
     if (in.fp || !pureOp(in) || in.dst < 0) return false;
     switch (in.op) {
@@ -56,15 +69,11 @@ SafeLoads safeLoads(const Function& f, const Cfg& g, const std::vector<int>& ido
                     const std::vector<int>& fnDefs) {
     SafeLoads s;
     if (!f.plainLoads) return s;
-    for (int b = 0; b < g.n; ++b) {
-        if (!body[static_cast<std::size_t>(b)]) continue;
-        const Block& blk = f.blocks[static_cast<std::size_t>(b)];
-        for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
-            const Inst& in = blk.code[k];
-            if (in.op == Inst::Op::Store || in.op == Inst::Op::GStore) return s;
-            if (in.op == Inst::Op::Call && !in.noReturn) return s;
-        }
-    }
+    const bool noWrites = forBodyInsts(f, g, body, [](int, std::size_t, const Inst& in) {
+        if (in.op == Inst::Op::Store || in.op == Inst::Op::GStore) return false;
+        return !(in.op == Inst::Op::Call && !in.noReturn);
+    });
+    if (!noWrites) return s;
     s.any = true;
     const Block& hb = f.blocks[static_cast<std::size_t>(h)];
     s.headerCalls = effectiveSize(hb);
@@ -111,27 +120,23 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
     bool grew = true;
     while (grew) {
         grew = false;
-        for (int b = 0; b < g.n; ++b) {
-            if (!body[static_cast<std::size_t>(b)]) continue;
-            const Block& blk = f.blocks[static_cast<std::size_t>(b)];
-            for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
-                const Inst& in = blk.code[k];
-                if (have.count({b, static_cast<int>(k)}) || !(movable(in) || loadMoves(in, b, k))) continue;
-                const std::size_t d = static_cast<std::size_t>(in.dst);
-                if (taken[d] || defs[d] != 1 || live.in[static_cast<std::size_t>(h)][d]) continue;
-                bool ok = true;
-                forUses(in, [&](const Operand& o) {
-                    if (o.kind != Operand::Kind::Reg) return;
-                    const std::size_t r = static_cast<std::size_t>(o.reg);
-                    if (taken[r] || (defs[r] != 0 && !moving[r])) ok = false;
-                });
-                if (!ok) continue;
-                chosen.push_back({b, static_cast<int>(k)});
-                have.insert({b, static_cast<int>(k)});
-                moving[d] = 1;
-                grew = true;
-            }
-        }
+        forBodyInsts(f, g, body, [&](int b, std::size_t k, const Inst& in) {
+            if (have.count({b, static_cast<int>(k)}) || !(movable(in) || loadMoves(in, b, k))) return true;
+            const std::size_t d = static_cast<std::size_t>(in.dst);
+            if (taken[d] || defs[d] != 1 || live.in[static_cast<std::size_t>(h)][d]) return true;
+            bool ok = true;
+            forUses(in, [&](const Operand& o) {
+                if (o.kind != Operand::Kind::Reg) return;
+                const std::size_t r = static_cast<std::size_t>(o.reg);
+                if (taken[r] || (defs[r] != 0 && !moving[r])) ok = false;
+            });
+            if (!ok) return true;
+            chosen.push_back({b, static_cast<int>(k)});
+            have.insert({b, static_cast<int>(k)});
+            moving[d] = 1;
+            grew = true;
+            return true;
+        });
     }
     if (chosen.empty()) return false;
 
@@ -308,19 +313,15 @@ void copyInvariantsIntoLoops(Function& f) {
         std::map<int, int> reads;
         std::set<int> setInLoop;
         bool calls = false;
-        for (int b = 0; b < g.n; ++b) {
-            if (!body[static_cast<std::size_t>(b)]) continue;
-            const Block& blk = f.blocks[static_cast<std::size_t>(b)];
-            for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
-                const Inst& in = blk.code[k];
-                if (in.op == Inst::Op::Call && !in.noReturn) calls = true;
-                forDefs(in, [&](int d) { setInLoop.insert(d); });
-                if (in.op == Inst::Op::Lea) continue;  // an address is not a read
-                forUses(in, [&](const Operand& o) {
-                    if (o.kind == Operand::Kind::Reg && o.reg >= 0) reads[o.reg] += 1;
-                });
-            }
-        }
+        forBodyInsts(f, g, body, [&](int, std::size_t, const Inst& in) {
+            if (in.op == Inst::Op::Call && !in.noReturn) calls = true;
+            forDefs(in, [&](int d) { setInLoop.insert(d); });
+            if (in.op == Inst::Op::Lea) return true;  // an address is not a read
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0) reads[o.reg] += 1;
+            });
+            return true;
+        });
         if (calls) continue;
         std::vector<std::pair<int, int>> pick;  // (-reads, register)
         for (const auto& r : reads)

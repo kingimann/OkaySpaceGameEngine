@@ -83,6 +83,28 @@ private:
     const std::vector<Token>& t_;
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
+    // How deep the parse is right now: one for every expression, unary operator, statement, type or pattern being read
+    // inside another, and one for every link of an operator, cast, call, index or field chain built so far. The parser
+    // and everything after it (the checker, the lowering, the language server) walk the tree recursively, so a file
+    // nested deeper than this (100000 '(' or a chain of 50000 '+', found by the fuzzer, tests/fuzz/) would overflow
+    // the stack and crash; it is refused with a message instead. Real programs stay far below it.
+    static constexpr int kMaxNesting = 512;
+    int nest_ = 0;
+    struct Deeper {  // raises nest_ for as long as it lives
+        Parser& p;
+        int n = 0;
+        explicit Deeper(Parser& parser) : p(parser) {}
+        Deeper(const Deeper&) = delete;
+        Deeper& operator=(const Deeper&) = delete;
+        ~Deeper() { p.nest_ -= n; }
+        void Add() {
+            ++n;
+            if (++p.nest_ > kMaxNesting)
+                Fail("OS1002", p.Peek().line, p.Peek().column,
+                     "nested too deeply: more than " + std::to_string(kMaxNesting) +
+                         " levels of brackets, blocks or operators in one place");
+        }
+    };
     std::set<std::string> structs_;
     std::set<std::string> types_;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
@@ -147,6 +169,8 @@ private:
     // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `i32[3][2]` is
     // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
     std::unique_ptr<TypeRef> Type(bool dims = true) {
+        Deeper deeper(*this);
+        deeper.Add();
         auto ty = std::make_unique<TypeRef>();
         ty->line = Peek().line;
         ty->col = Peek().column;
@@ -736,6 +760,8 @@ private:
     }
 
     StmtP Statement() {
+        Deeper deeper(*this);
+        deeper.Add();
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
@@ -931,6 +957,8 @@ private:
     }
 
     Pattern PatternAt() {
+        Deeper deeper(*this);
+        deeper.Add();
         Pattern p;
         p.line = Peek().line;
         p.col = Peek().column;
@@ -993,61 +1021,79 @@ private:
         return e;
     }
 
-    ExprP Expression() { return Or(); }
+    ExprP Expression() {
+        Deeper deeper(*this);
+        deeper.Add();
+        return Or();
+    }
 
     ExprP Or() {
         ExprP l = And();
+        Deeper chain(*this);
         while (Is(Tok::Or) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, "||", And());
         }
         return l;
     }
     ExprP And() {
         ExprP l = BitOr();
+        Deeper chain(*this);
         while (Is(Tok::And) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, "&&", BitOr());
         }
         return l;
     }
     ExprP BitOr() {
         ExprP l = BitXor();
+        Deeper chain(*this);
         while (Is(Tok::BitOr) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, "|", BitXor());
         }
         return l;
     }
     ExprP BitXor() {
         ExprP l = BitAnd();
+        Deeper chain(*this);
         while (Is(Tok::BitXor) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, "^", BitAnd());
         }
         return l;
     }
     ExprP BitAnd() {
         ExprP l = Equality();
+        Deeper chain(*this);
         while (Is(Tok::BitAnd) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, "&", Equality());
         }
         return l;
     }
     ExprP Equality() {
         ExprP l = Comparison();
+        Deeper chain(*this);
         while ((Is(Tok::Eq) || Is(Tok::Ne)) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, op.type == Tok::Eq ? "==" : "!=", Comparison());
         }
         return l;
     }
     ExprP Comparison() {
         ExprP l = Shift();
+        Deeper chain(*this);
         while ((Is(Tok::Lt) || Is(Tok::Gt) || Is(Tok::Le) || Is(Tok::Ge)) && !IsShift(Tok::Lt) && !IsShift(Tok::Gt) &&
                Continues()) {
             Token op = Next();
+            chain.Add();
             const char* s = op.type == Tok::Lt ? "<" : op.type == Tok::Gt ? ">" : op.type == Tok::Le ? "<=" : ">=";
             l = Binary(std::move(l), op, s, Shift());
         }
@@ -1055,8 +1101,10 @@ private:
     }
     ExprP Shift() {
         ExprP l = Additive();
+        Deeper chain(*this);
         while ((IsShift(Tok::Lt) || IsShift(Tok::Gt)) && Continues()) {
             Token op = Next();
+            chain.Add();
             Next();
             l = Binary(std::move(l), op, op.type == Tok::Lt ? "<<" : ">>", Additive());
         }
@@ -1064,24 +1112,30 @@ private:
     }
     ExprP Additive() {
         ExprP l = Multiplicative();
+        Deeper chain(*this);
         while ((Is(Tok::Plus) || Is(Tok::Minus)) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", Multiplicative());
         }
         return l;
     }
     ExprP Multiplicative() {
         ExprP l = AsCast();
+        Deeper chain(*this);
         while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && Continues()) {
             Token op = Next();
+            chain.Add();
             l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
         }
         return l;
     }
     ExprP AsCast() {
         ExprP l = Unary();
+        Deeper chain(*this);
         while ((IsWord("as") || IsWord("is") || Is(Tok::Is)) && Continues()) {
             Token op = Next();
+            chain.Add();
             const bool isIs = op.type == Tok::Is || op.text == "is";
             ExprP e = NewExpr(isIs ? ExprKind::IsType : ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
@@ -1105,6 +1159,8 @@ private:
     }
 
     ExprP Unary() {
+        Deeper deeper(*this);
+        deeper.Add();
         const Token& at = Peek();
         if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
             Token op = Next();
@@ -1133,7 +1189,9 @@ private:
     }
 
     ExprP Postfix(ExprP e) {
+        Deeper chain(*this);
         for (;;) {
+            chain.Add();
             if (Is(Tok::LParen) && Continues()) {
                 Token open = Next();
                 ExprP call = NewExpr(ExprKind::Call, e->line, e->col);
@@ -1197,10 +1255,12 @@ private:
 
     // "a.b.c" (one token from the lexer) as field accesses on `base`, each with its own column.
     ExprP FieldChain(ExprP base, const std::string& dotted, int line, int col) {
+        Deeper chain(*this);
         std::size_t start = 0;
         while (start <= dotted.size()) {
             std::size_t dot = dotted.find('.', start);
             std::string part = dotted.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+            chain.Add();
             ExprP f = NewExpr(ExprKind::Field, line, col + static_cast<int>(start));
             f->text = part;
             if (base) f->kids.push_back(std::move(base));

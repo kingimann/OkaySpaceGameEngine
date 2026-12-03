@@ -264,42 +264,44 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
     ptr<u32> mm = &mmA[0]
     ptr<u32> t = &tA[0]
     bool even = (f & 1) == 0
-    if (e >= 0) {
-        u64 up = e as u64
-        if (f != hiBit) {
-            BigSet(r, 40, f)
-            BigShl(r, 40, up + 1)
-            BigSet(s, 40, 2)
-            BigSet(mp, 40, 1)
-            BigShl(mp, 40, up)
-            BigSet(mm, 40, 1)
-            BigShl(mm, 40, up)
-        } else {
-            BigSet(r, 40, f)
-            BigShl(r, 40, up + 2)
-            BigSet(s, 40, 4)
-            BigSet(mp, 40, 1)
-            BigShl(mp, 40, up + 1)
-            BigSet(mm, 40, 1)
-            BigShl(mm, 40, up)
-        }
-    } else {
+    // A whole number below 2^p (f below 2^p and e <= 0): its neighbours are at most 1 away, so the interval that reads
+    // back as it holds no other number with fewer digits (those differ from it by a whole number, at least 1): the
+    // digits are its own, without the zeros at the end.
+    u64 whole = 0
+    bool isWhole = false
+    if (e == 0) {
+        whole = f
+        isWhole = true
+    } else if (e < 0 && e > -64) {
         u64 down = (0 - e) as u64
-        if (e == minE || f != hiBit) {
-            BigSet(r, 40, f)
-            BigMul(r, 40, 2)
-            BigSet(s, 40, 1)
-            BigShl(s, 40, down + 1)
-            BigSet(mp, 40, 1)
-            BigSet(mm, 40, 1)
-        } else {
-            BigSet(r, 40, f)
-            BigMul(r, 40, 4)
-            BigSet(s, 40, 1)
-            BigShl(s, 40, down + 2)
-            BigSet(mp, 40, 2)
-            BigSet(mm, 40, 1)
+        u64 one = 1
+        if ((f & ((one << down) - 1)) == 0) {
+            whole = f >> down
+            isWhole = true
         }
+    }
+    if (isWhole && whole != 0) {
+        u8[20] rev
+        u64 len = 0
+        u64 w = whole
+        while (w != 0) {
+            rev[len] = (48 + w % 10) as u8
+            len = len + 1
+            w = w / 10
+        }
+        u64 first = 0
+        while (rev[first] == 48) {
+            first = first + 1  // the zeros at the end of the number
+        }
+        u64 m = 0
+        u64 j = len
+        while (j > first) {
+            j = j - 1
+            digits[m] = rev[j]
+            m = m + 1
+        }
+        kOut[0] = len as i64
+        return m
     }
     // k: a first guess from the size of f (never above the true value, at most 1 below it), then fixed up
     u64 bitlen = 0
@@ -316,35 +318,87 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
     } else {
         k = 0 - ((0 - num) / 4096)
     }
+    // Only the limbs the numbers can need take part (the same results; most values need 4 to 8 of the 40): f has at
+    // most 64 bits, the powers of two at most |e| + 2 more, 10^|k| fewer than 3.4 |k|, and the digit loop below adds
+    // a few (r and t stay below 3 s, s grows by at most two factors of 10): 40 bits of margin.
+    u64 ae = e as u64
+    if (e < 0) {
+        ae = (0 - e) as u64
+    }
+    u64 ak = k as u64
+    if (k < 0) {
+        ak = (0 - k) as u64
+    }
+    u64 n32 = (64 + ae + 2 + (34 * ak) / 10 + 40) / 32 + 1
+    if (n32 > 40) {
+        n32 = 40
+    }
+    if (e >= 0) {
+        u64 up = e as u64
+        if (f != hiBit) {
+            BigSet(r, n32, f)
+            BigShl(r, n32, up + 1)
+            BigSet(s, n32, 2)
+            BigSet(mp, n32, 1)
+            BigShl(mp, n32, up)
+            BigSet(mm, n32, 1)
+            BigShl(mm, n32, up)
+        } else {
+            BigSet(r, n32, f)
+            BigShl(r, n32, up + 2)
+            BigSet(s, n32, 4)
+            BigSet(mp, n32, 1)
+            BigShl(mp, n32, up + 1)
+            BigSet(mm, n32, 1)
+            BigShl(mm, n32, up)
+        }
+    } else {
+        u64 down = (0 - e) as u64
+        if (e == minE || f != hiBit) {
+            BigSet(r, n32, f)
+            BigMul(r, n32, 2)
+            BigSet(s, n32, 1)
+            BigShl(s, n32, down + 1)
+            BigSet(mp, n32, 1)
+            BigSet(mm, n32, 1)
+        } else {
+            BigSet(r, n32, f)
+            BigMul(r, n32, 4)
+            BigSet(s, n32, 1)
+            BigShl(s, n32, down + 2)
+            BigSet(mp, n32, 2)
+            BigSet(mm, n32, 1)
+        }
+    }
     if (k >= 0) {
-        BigMulPow10(s, 40, k as u64)
+        BigMulPow10(s, n32, k as u64)
     } else {
         u64 up10 = (0 - k) as u64
-        BigMulPow10(r, 40, up10)
-        BigMulPow10(mp, 40, up10)
-        BigMulPow10(mm, 40, up10)
+        BigMulPow10(r, n32, up10)
+        BigMulPow10(mp, n32, up10)
+        BigMulPow10(mm, n32, up10)
     }
-    BigAdd(t, r, mp, 40)
-    i64 c = BigCmp(t, s, 40)
+    BigAdd(t, r, mp, n32)
+    i64 c = BigCmp(t, s, n32)
     while (c > 0 || (even && c == 0)) {
-        BigMul(s, 40, 10)
+        BigMul(s, n32, 10)
         k = k + 1
-        c = BigCmp(t, s, 40)
+        c = BigCmp(t, s, n32)
     }
     u64 n = 0
     while (true) {
-        BigMul(r, 40, 10)
-        BigMul(mp, 40, 10)
-        BigMul(mm, 40, 10)
+        BigMul(r, n32, 10)
+        BigMul(mp, n32, 10)
+        BigMul(mm, n32, 10)
         u8 d = 0
-        while (BigCmp(r, s, 40) >= 0) {
-            BigSub(r, s, 40)
+        while (BigCmp(r, s, n32) >= 0) {
+            BigSub(r, s, n32)
             d = d + 1
         }
-        i64 c1 = BigCmp(r, mm, 40)
+        i64 c1 = BigCmp(r, mm, n32)
         bool tc1 = c1 < 0 || (even && c1 == 0)
-        BigAdd(t, r, mp, 40)
-        i64 c2 = BigCmp(t, s, 40)
+        BigAdd(t, r, mp, n32)
+        i64 c2 = BigCmp(t, s, n32)
         bool tc2 = c2 > 0 || (even && c2 == 0)
         if (!tc1 && !tc2) {
             digits[n] = 48 + d
@@ -354,8 +408,8 @@ unsafe u64 ShortestDigits(u64 f, i64 e, i64 minE, u64 hiBit, ptr<u8> digits, ptr
         u8 last = d
         if (tc2) {
             if (tc1) {
-                BigAdd(t, r, r, 40)
-                if (BigCmp(t, s, 40) >= 0) {
+                BigAdd(t, r, r, n32)
+                if (BigCmp(t, s, n32) >= 0) {
                     last = d + 1
                 }
             } else {

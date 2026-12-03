@@ -28,6 +28,8 @@
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
 #      What/Code/Status/Words lines, a bad System line, a part outside its sub-area; checks the working tree, so run it
 #      on the checked-out branch you push, which is what the hook does)
+#   4c. a change to okayscript/native, okayscript/std or tools/okaycodegen makes the benchmark set run more than 2%
+#       more instructions than okayscript/native/tests/bench/baseline.txt (bench_check.py; CLAUDE.md rule 2b)
 #   5. copies between open branches (collision_check --branch, offline, so no GitHub call)
 #   6. with --build (or OKAY_PRECHECK_BUILD): a changed .cpp file does not compile (-fsyntax-only, using its own
 #      command from compile_commands.json, one file at a time, so it fits in little memory)
@@ -144,6 +146,22 @@ fi
 if python3 scripts/sdl_inventory.py --ratchet --ref "$head" >/tmp/precheck_sdl.$$ 2>&1; then ok "SDL use not above the baseline (sdl ratchet)"
 else fail "SDL use went up (python3 scripts/sdl_inventory.py --ratchet):"; grep -E '^  ' /tmp/precheck_sdl.$$ | head -10 | sed 's/^/      /'; fi
 rm -f /tmp/precheck_sdl.$$
+
+# 4c. the benchmark check (CLAUDE.md rule 2b; docs/scripting/okayscript_systems_design.md 32.5): a change to the
+#     OkayScript compiler, its standard library or OkayCodegen must not make the benchmark set run more instructions
+#     (okayscript/native/tests/bench/bench_check.py against its baseline.txt; builds this checkout's okayscript first)
+if echo "$changed" | grep -qE '^(okayscript/native/|okayscript/std/|tools/okaycodegen/)'; then
+  bjobs=$( [ -f scripts/ci_jobs.sh ] && bash scripts/ci_jobs.sh 2 2>/dev/null || echo 1 )
+  if ! JOBS="$bjobs" bash okayscript/native/build.sh >/tmp/precheck_bench.$$ 2>&1; then
+    fail "okayscript/native/build.sh failed:"; grep -E 'error' /tmp/precheck_bench.$$ | head -8 | sed 's/^/        /'
+  elif python3 -I okayscript/native/tests/bench/bench_check.py >/tmp/precheck_bench.$$ 2>&1; then
+    ok "benchmark counts not above their baseline (bench_check.py)"
+  else
+    fail "benchmark check (python3 okayscript/native/tests/bench/bench_check.py):"
+    grep -E 'SLOWER|no baseline|bench_check:' /tmp/precheck_bench.$$ | head -12 | sed 's/^/        /'
+  fi
+  rm -f /tmp/precheck_bench.$$
+fi
 
 # 5. copies between open branches (offline: the local remote refs, no GitHub call)
 br=$(git rev-parse --abbrev-ref "$head" 2>/dev/null); br="${br#origin/}"

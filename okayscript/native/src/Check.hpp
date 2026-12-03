@@ -150,15 +150,21 @@ struct FuncInfo {
     // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
     bool refResult = false;
     bool refChangeable = false;
+    // `throws E` (design note 35): the error it can give (an enum of at most 8 bytes), or null. Returned beside the
+    // result: the second result register holds 0, or the error's bytes plus one.
+    const Type* error = nullptr;
     // A method of a generic struct's instance is checked and compiled only when something calls it (as a C++ template's
     // members are), so List<String> works although List.Sort needs `<` (section 22). Cleanup is always used.
     bool lazy = false;
     bool used = false;
     bool checked = false;  // its body was checked: it is compiled
-    // C interop (section 21): cAbi functions use the System V C calling convention and layout (export "C" and extern
-    // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
+    // C interop (section 21): cAbi functions use the C calling convention of the target (System V on linux-x64, the
+    // Microsoft x64 one in a windows-x64 object, section 33) and C layout (export "C" and extern "C"); isExtern ones
+    // have no body here (a C function linked in from elsewhere). Their symbol is their own name. kernel32: an extern of
+    // the standard library on windows-x64 (std.os.layer, design note 28), reached through OkayCodegen's adapter.
     bool cAbi = false;
     bool isExtern = false;
+    bool kernel32 = false;
     // A lambda's body (section 29): it takes the closure's env as one more integer argument after the others.
     // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
     // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
@@ -215,6 +221,7 @@ struct GlobalInfo {
     const Type* type = nullptr;
     std::vector<InitItem> init;  // everything not listed starts as zero
     int state = 0;
+    int tlsOffset = -1;  // a `threadlocal` variable: its offset in each thread's thread-local area (design note 30)
 };
 
 // Calls that are not calls of a function in the program.
@@ -236,6 +243,12 @@ enum Builtin {
     // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
     kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
+    // Threads (design note 30): std.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
+    kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
+    kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
+    kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
+    kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
+    kThreadsUsed = 96,  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
@@ -260,6 +273,13 @@ struct Program {
     bool objectMode = false;
     // The program calls std.arch.linux_x64's ProcessArgs() (std.os's Args): main keeps its argc and argv for it.
     bool usesProcessArgs = false;
+    // Threads (design note 30): the program starts threads or has threadlocal variables, so main sets up the main
+    // thread's block; the thread-local area's size (a multiple of 16); the functions `spawn` starts (each gets an entry
+    // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
+    bool usesThreads = false;
+    int tlsSize = 0;
+    std::vector<int> spawns;
+    std::map<std::string, int> threadFn;
     int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
 };
 

@@ -1,0 +1,74 @@
+module err_data
+
+// Errors with data (design note 35): an enum whose cases carry numbers, up to 8 bytes in all, so the whole error
+// travels in a register. The catch block takes it apart with `match`.
+
+enum ParseError {
+    Empty,
+    BadChar(i32 at),
+    TooBig(i32 digits),
+}
+
+i64 ParseDec(str s) throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    if (s.length > 9) {
+        throw ParseError.TooBig(s.length as i32)
+    }
+    i64 v = 0
+    for (u64 i = 0; i < s.length; i++) {
+        u8 c = s[i]
+        if (c < 48 || c > 57) {
+            throw ParseError.BadChar(i as i32)
+        }
+        v = v * 10 + (c - 48) as i64
+    }
+    return v
+}
+
+i64 AddAll(str a, str b, str c) throws ParseError {
+    return try ParseDec(a) + try ParseDec(b) + try ParseDec(c)
+}
+
+void Report(str a, str b, str c) {
+    try {
+        print(try AddAll(a, b, c))
+    } catch (ParseError e) {
+        match (e) {
+            Empty => print("empty")
+            BadChar(at) => {
+                String line = String("bad char at ")
+                line.AppendI64(at as i64)
+                print(line.AsStr())
+            }
+            TooBig(n) if n > 12 => print("far too big")
+            TooBig(n) => {
+                String line = String("too big: ")
+                line.AppendI64(n as i64)
+                line.Append(" digits")
+                print(line.AsStr())
+            }
+        }
+    }
+}
+
+void main() {
+    Report("1", "20", "300")          // 321
+    Report("1", "", "300")            // empty
+    Report("1", "2x", "3")            // bad char at 1
+    Report("1234567890", "1", "1")    // too big: 10 digits
+    Report("1", "2", "12345678901234")  // far too big
+    Report("x", "", "")               // the first error wins: bad char at 0
+    // the error value can be kept and compared like any enum
+    ParseError last = ParseError.Empty
+    try {
+        try ParseDec("77q")
+    } catch (ParseError e) {
+        last = e
+    }
+    match (last) {
+        BadChar(at) => print(at)
+        _ => print("other")
+    }
+}

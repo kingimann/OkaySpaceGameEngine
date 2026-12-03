@@ -1,0 +1,14 @@
+module err_empty_try_block
+
+// A `try` block where nothing can fail: refused (OS2094).
+enum E {
+    Fail,
+}
+
+void main() {
+    try {
+        print(1)
+    } catch (E e) {
+        print("never")
+    }
+}

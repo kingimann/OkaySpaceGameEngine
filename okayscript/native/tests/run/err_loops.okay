@@ -1,0 +1,73 @@
+module err_loops
+
+// `try` in loops (design note 35): `break` and `continue` inside a `try` block, a `try` block in each round, an error
+// that leaves several loops at once, and values that move inside the `try` block (their cleanup runs once, decided at
+// run time by the drop flag). Ends with LiveBlocks() = 0.
+
+enum Stop {
+    Here(i32 at),
+}
+
+i32 Check(i32 v) throws Stop {
+    if (v % 7 == 6) {
+        throw Stop.Here(v)
+    }
+    return v
+}
+
+void Keep(own String s) {
+    print(s.AsStr())
+}
+
+i32 Grid() throws Stop {
+    i32 sum = 0
+    for (i32 y = 0; y < 5; y++) {
+        for (i32 x = 0; x < 5; x++) {
+            sum = sum + try Check(y * 5 + x)  // fails at 6: leaves both loops and the function
+        }
+    }
+    return sum
+}
+
+void main() {
+    i32 skipped = 0
+    i32 total = 0
+    for (i32 i = 0; i < 20; i++) {
+        try {
+            total = total + try Check(i)
+            if (total > 100) {
+                break
+            }
+        } catch (Stop e) {
+            skipped++
+            continue
+        }
+    }
+    print(total)    // 0..5 = 15, 7..12 = 57 (72), 14 = 86, 15 = 101 > 100: break
+    print(skipped)  // 6 and 13
+    print(Grid() catch -1)
+    i32 i = 0
+    while (true) {
+        try {
+            try Check(i)
+            i++
+        } catch (Stop e) {
+            match (e) {
+                Here(at) => print(at)
+            }
+            break
+        }
+    }
+    // a String that moves out inside the try block, or not, depending on where the error comes
+    for (i32 round = 0; round < 3; round++) {
+        String s = String("kept ")
+        s.AppendI64(round as i64)
+        try {
+            try Check(round + 5)  // fails in round 1 (6): s has not moved, its cleanup runs at the end of the round
+            Keep(s)
+        } catch (Stop e) {
+            print("failed before the move")
+        }
+    }
+    print(LiveBlocks())
+}

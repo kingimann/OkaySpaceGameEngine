@@ -1,0 +1,1 @@
+bad/thread_mutex_pointer.okay:4:1: error OS2082: Mutex<ptr<u8>>: what it holds goes from one thread to another, and a ptr<u8> cannot: a raw pointer (ptr<u8>) is not checked across threads

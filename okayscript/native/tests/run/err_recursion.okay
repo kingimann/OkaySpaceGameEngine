@@ -1,0 +1,114 @@
+module err_recursion
+
+// An error from deep inside a recursive parser (design note 35): a calculator for + * and parentheses whose every
+// level passes errors up with `try`; the deepest one is 2,000 calls down. Ends with LiveBlocks() = 0.
+
+enum CalcError {
+    Unexpected(i32 at),
+    Unclosed(i32 at),
+    End,
+}
+
+struct Parser {
+    String text
+    u64 at
+    public u8 Peek(this) {
+        if (at >= text.Length()) {
+            return 0
+        }
+        return text.AsStr()[at]
+    }
+    public i64 Sum(ref this) throws CalcError {
+        i64 v = try Product()
+        while (Peek() == 43) {  // +
+            at++
+            v = v + try Product()
+        }
+        return v
+    }
+    public i64 Product(ref this) throws CalcError {
+        i64 v = try Atom()
+        while (Peek() == 42) {  // *
+            at++
+            v = v * try Atom()
+        }
+        return v
+    }
+    public i64 Atom(ref this) throws CalcError {
+        u8 c = Peek()
+        if (c == 0) {
+            throw CalcError.End
+        }
+        if (c == 40) {  // (
+            u64 open = at
+            at++
+            i64 v = try Sum()
+            if (Peek() != 41) {
+                throw CalcError.Unclosed(open as i32)
+            }
+            at++
+            return v
+        }
+        if (c >= 48 && c <= 57) {
+            i64 v = 0
+            while (Peek() >= 48 && Peek() <= 57) {
+                v = v * 10 + (Peek() - 48) as i64
+                at++
+            }
+            return v
+        }
+        throw CalcError.Unexpected(at as i32)
+    }
+}
+
+i64 Calc(str s) throws CalcError {
+    var p = Parser { text = String(s), at = 0 }
+    i64 v = try p.Sum()
+    if (p.at != p.text.Length()) {
+        throw CalcError.Unexpected(p.at as i32)
+    }
+    return v
+}
+
+void Show(str s) {
+    try {
+        print(try Calc(s))
+    } catch (CalcError e) {
+        match (e) {
+            Unexpected(at) => {
+                String line = String("unexpected at ")
+                line.AppendI64(at as i64)
+                print(line.AsStr())
+            }
+            Unclosed(at) => {
+                String line = String("unclosed from ")
+                line.AppendI64(at as i64)
+                print(line.AsStr())
+            }
+            End => print("ends too soon")
+        }
+    }
+}
+
+void main() {
+    Show("1+2*3")       // 7
+    Show("(1+2)*3")     // 9
+    Show("2*(3+4")      // unclosed from 2
+    Show("2+")          // ends too soon
+    Show("2+x")         // unexpected at 2
+    Show("1)")          // unexpected at 1
+    // 2,000 open parentheses: the error comes from the deepest Atom and passes up through 6,000 frames
+    {
+        String deep = String("")
+        for (i32 i = 0; i < 2000; i++) {
+            deep.Append("(")
+        }
+        deep.Append("7")
+        Show(deep.AsStr())   // unclosed from 1999
+        for (i32 i = 0; i < 2000; i++) {
+            deep.Append(")")
+        }
+        Show(deep.AsStr())   // 7
+    }
+    print(LiveBlocks())
+}

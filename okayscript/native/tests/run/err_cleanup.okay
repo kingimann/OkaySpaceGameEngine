@@ -1,0 +1,70 @@
+module err_cleanup
+
+// The error path cleans up like a return (design note 35): every value the failing function and its callers own is
+// cleaned up, newest first, on the way out; values made in the same statement before the failing call too. Tags with
+// a Cleanup method print when they end. Ends with LiveBlocks() = 0 (no block of the heap is left).
+
+enum Err {
+    Fail,
+}
+
+struct Tag {
+    i64 id
+    public void Cleanup(ref this) {
+        String line = String("cleanup ")
+        line.AppendI64(id)
+        print(line.AsStr())
+    }
+}
+
+Tag MakeTag(i64 id) {
+    return Tag { id = id }
+}
+
+i64 Use(Tag t, i64 v) throws Err {
+    if (v < 0) {
+        throw Err.Fail
+    }
+    return t.id + v
+}
+
+i64 Inner(i64 v) throws Err {
+    Tag a = MakeTag(1)
+    String s = String("heap text that needs a block")
+    List<String> list = List<String>()
+    list.Push(String("one"))
+    list.Push(String("two"))
+    {
+        Tag b = MakeTag(2)
+        i64 r = try Use(MakeTag(3), v)  // the temporary Tag 3 is lent; it ends after the statement or on the error
+        print(r)
+    }
+    return v + a.id
+}
+
+i64 Outer(i64 v) throws Err {
+    Tag c = MakeTag(4)
+    for (i64 i = 0; i < 3; i++) {
+        Tag d = MakeTag(10 + i)
+        if (i == 1) {
+            return try Inner(v)
+        }
+    }
+    return 0
+}
+
+void main() {
+    print("ok run")
+    print(Outer(5) catch -1)
+    print("failing run")
+    print(Outer(-5) catch -1)
+    print("try block")
+    try {
+        Tag e = MakeTag(20)
+        try Inner(-1)
+        print("not reached")
+    } catch (Err e) {
+        print("caught")
+    }
+    print(LiveBlocks())
+}

@@ -1,0 +1,19 @@
+module thread_race_global_deep
+import std.thread
+
+// The race is two calls below the thread's function: the check follows the calls.
+i64[16] seen
+
+void Note(i64 v) {
+    seen[v % 16] += 1
+}
+
+void Work(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        Note(i)
+    }
+}
+
+void main() {
+    var h = spawn Work(10)
+}

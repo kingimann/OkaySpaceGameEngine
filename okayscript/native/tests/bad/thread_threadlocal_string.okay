@@ -1,0 +1,6 @@
+module thread_threadlocal_string
+
+threadlocal String name = String("x")
+
+void main() {
+}

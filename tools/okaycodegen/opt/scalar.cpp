@@ -273,8 +273,26 @@ bool isTaken(const std::vector<char>& taken, int r) {
 void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& taken) {
     if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) defReg(st, in.b.reg, kMany);
     if (in.dst < 0) return;
-    if (in.fp || isTaken(taken, in.dst)) {
+    if (isTaken(taken, in.dst)) {
         defReg(st, in.dst, kMany);
+        return;
+    }
+    // a copy of all 8 bytes of a register nobody takes the address of
+    auto fullCopy = [&] {
+        return in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg);
+    };
+    // what the copy's result is: the source's constant (integers only) or the register the source copies
+    auto copied = [&](bool constants) {
+        Cell now{2, 0, in.a.reg};
+        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
+            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
+            if (constants && s.kind == 1) now = Cell{1, s.n, -1};
+            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
+        }
+        return now;
+    };
+    if (in.fp) {  // a float copy (all 8 bytes) is a copy; any other float result is not known here
+        defReg(st, in.dst, fullCopy() ? copied(false) : kMany);
         return;
     }
     if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm) {
@@ -283,14 +301,8 @@ void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& ta
     }
     // A narrowing move (extra below 8: the low bytes, sign- or zero-extended) is not a copy: (unsigned
     // char)c of a char parameter c kept c's sign bits, (int)v of a long v all of v.
-    if (in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Reg && in.extra >= 8 && !isTaken(taken, in.a.reg)) {
-        Cell now{2, 0, in.a.reg};
-        if (in.a.reg >= 0 && in.a.reg < static_cast<int>(st.size())) {
-            const Cell& s = st[static_cast<std::size_t>(in.a.reg)];
-            if (s.kind == 1) now = Cell{1, s.n, -1};
-            else if (s.kind == 2 && s.src >= 0) now = Cell{2, 0, s.src};
-        }
-        defReg(st, in.dst, now);
+    if (fullCopy()) {
+        defReg(st, in.dst, copied(true));
         return;
     }
     defReg(st, in.dst, kMany);
@@ -310,7 +322,15 @@ void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
 // alone (its operands are not integers), and so are float call arguments, Lea's operand (a register whose address
 // is taken) and a Call's second result.
 void rewriteUses(Inst& in, const std::vector<Cell>& st) {
-    if (in.fp || in.op == Inst::Op::Lea) return;
+    if (in.op == Inst::Op::Lea) return;
+    // a float operand, argument or result can still read the original of a copy (the same bits); it takes no constant
+    for (Operand& arg : in.fpArgs) applyCell(arg, st, false);
+    if (in.fp) {
+        applyCell(in.a, st, false);
+        if (in.op != Inst::Op::Call) applyCell(in.b, st, false);
+        for (Operand& arg : in.args) applyCell(arg, st, true);
+        return;
+    }
     bool addrA = in.op == Inst::Op::Load || in.op == Inst::Op::Store || (in.op == Inst::Op::Call && in.func.empty());
     applyCell(in.a, st, !addrA);
     if (in.op != Inst::Op::Call) applyCell(in.b, st, true);
@@ -449,12 +469,152 @@ void foldLocal(Function& f, const std::vector<char>& taken) {
     }
 }
 
+// Demanded bytes (the idea of "demanded bits", Warren, "Hacker's Delight", 2-1: the low bits of a sum, difference,
+// product or bitwise result depend only on the low bits of its operands). For each register, the number of low bytes
+// any reader looks at: a store of w bytes, a narrowing move to w bytes, a float operation of width w (4: the
+// float's 32 bits) and a narrow return read w; add, subtract, multiply, the bitwise operations and a left shift
+// read as many as their result is read; everything else reads all 8. A narrowing move whose result is read only in
+// its low w bytes is then a plain copy (copy propagation may remove it): the bytes it would clear are never looked
+// at. Floats kept in registers need this, as their 4-byte parts are moved with narrowing moves after
+// opt/promote.cpp.
+void relaxNarrowing(Function& f, const std::vector<char>& taken) {
+    const int regs = registerCount(f);
+    std::vector<int> want(static_cast<std::size_t>(regs), 0);
+    auto need = [&](const Operand& o, int bytes, bool& grew) {
+        if (o.kind != Operand::Kind::Reg || o.reg < 0 || o.reg >= regs) return;
+        int& w = want[static_cast<std::size_t>(o.reg)];
+        if (bytes > w) {
+            w = bytes;
+            grew = true;
+        }
+    };
+    auto low = [](int w) { return w == 1 || w == 2 || w == 4 ? w : 8; };
+    for (int r = 0; r < regs; ++r)
+        if (taken[static_cast<std::size_t>(r)]) want[static_cast<std::size_t>(r)] = 8;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) {
+                const int out = in.dst >= 0 && in.dst < regs ? std::max(1, want[static_cast<std::size_t>(in.dst)]) : 8;
+                switch (in.op) {
+                case Inst::Op::Store:
+                    need(in.a, 8, grew);
+                    need(in.b, in.fp ? 8 : low(in.extra == 0 ? 8 : in.extra), grew);
+                    continue;
+                case Inst::Op::Mov:
+                    need(in.a, in.fp ? 8 : std::min(low(in.extra), out), grew);
+                    continue;
+                case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And: case Inst::Op::Or:
+                case Inst::Op::Xor: case Inst::Op::Not: case Inst::Op::Neg:
+                    if (in.fp) {
+                        need(in.a, low(in.extra), grew);
+                        need(in.b, low(in.extra), grew);
+                    } else {
+                        need(in.a, out, grew);
+                        need(in.b, out, grew);
+                    }
+                    continue;
+                case Inst::Op::Shl:
+                    need(in.a, in.fp ? 8 : out, grew);
+                    need(in.b, 8, grew);
+                    continue;
+                case Inst::Op::Div: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
+                case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Sqrt:
+                    need(in.a, in.fp ? low(in.extra) : 8, grew);
+                    need(in.b, in.fp ? low(in.extra) : 8, grew);
+                    continue;
+                case Inst::Op::Cvt:
+                    need(in.a, in.fp && (in.extra == 4 || in.extra == 8) ? in.extra : 8, grew);
+                    need(in.b, 8, grew);
+                    continue;
+                case Inst::Op::Ret:
+                    need(in.a, in.fp ? low(in.extra) : (in.extra > 0 ? low(in.extra) : 8), grew);
+                    need(in.b, 8, grew);
+                    continue;
+                case Inst::Op::Call:
+                    need(in.a, 8, grew);
+                    for (const Operand& o : in.args) need(o, 8, grew);
+                    for (const Operand& o : in.memArgs) need(o, 8, grew);
+                    for (std::size_t i = 0; i < in.fpArgs.size(); ++i)
+                        need(in.fpArgs[i], i < in.fpWidths.size() ? low(in.fpWidths[i]) : 8, grew);
+                    continue;
+                default:
+                    forUses(in, [&](const Operand& o) { need(o, 8, grew); });
+                    continue;
+                }
+            }
+    }
+    for (Block& b : f.blocks)
+        for (Inst& in : b.code)
+            if (in.op == Inst::Op::Mov && !in.fp && in.extra < 8 && in.extra > 0 && in.dst >= 0 && in.dst < regs &&
+                !taken[static_cast<std::size_t>(in.dst)] && want[static_cast<std::size_t>(in.dst)] <= in.extra) {
+                in.extra = 8;
+                in.uns = false;
+            }
+}
+
+// Copy propagation the other way (the copy coalescing of Chaitin's allocator, done on the IR, Muchnick 16.3.6):
+// "t = E; x = t" where t is set only there and read only by the copy and later in the same block, before x changes,
+// becomes "x = E", and those reads of t read x. A loop's "i2 = i + 1; i = i2; test i2" is then "i = i + 1; test i":
+// one register, no copy.
+void coalesceCopies(Function& f, const std::vector<char>& taken) {
+    const int regs = registerCount(f);
+    std::vector<int> defs(static_cast<std::size_t>(regs), 0), uses(static_cast<std::size_t>(regs), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            forDefs(in, [&](int d) { defs[static_cast<std::size_t>(d)] += 1; });
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0) uses[static_cast<std::size_t>(o.reg)] += 1;
+            });
+        }
+    for (Block& b : f.blocks) {
+        for (std::size_t k = 0; k + 1 < b.code.size(); ++k) {
+            Inst& e = b.code[k];
+            const Inst& mv = b.code[k + 1];
+            if (e.dst < 0 || e.op == Inst::Op::Call || e.op == Inst::Op::Local || e.op == Inst::Op::Lea ||
+                isTerminator(e.op))
+                continue;
+            if (mv.op != Inst::Op::Mov || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.extra < 8 ||
+                mv.fp != e.fp || mv.dst < 0 || mv.dst == e.dst)
+                continue;
+            const int t = e.dst;
+            const int x = mv.dst;
+            if (isTaken(taken, t) || isTaken(taken, x) || defs[static_cast<std::size_t>(t)] != 1) continue;
+            int seen = 1;  // the copy
+            std::size_t end = k + 2;
+            for (; end < b.code.size(); ++end) {
+                const Inst& in = b.code[end];
+                forUses(in, [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg == t) ++seen;
+                });
+                bool setsX = false;
+                forDefs(in, [&](int d) { setsX = setsX || d == x; });
+                if (setsX || isTerminator(in.op)) {
+                    ++end;
+                    break;
+                }
+            }
+            if (seen != uses[static_cast<std::size_t>(t)]) continue;
+            for (std::size_t j = k + 2; j < end && j < b.code.size(); ++j)
+                forUses(b.code[j], [&](Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg == t) o.reg = x;
+                });
+            e.dst = x;
+            b.code.erase(b.code.begin() + static_cast<std::ptrdiff_t>(k + 1));
+            defs[static_cast<std::size_t>(t)] = 0;
+            uses[static_cast<std::size_t>(t)] = 0;
+        }
+    }
+}
+
 }  // namespace
 
 void foldAndPropagate(Function& f) {
     if (!understood(f)) return;
     std::vector<char> taken = addressTaken(f);
+    relaxNarrowing(f, taken);
     if (!propagate(f, taken)) foldLocal(f, taken);
+    coalesceCopies(f, taken);
 }
 
 }  // namespace opt

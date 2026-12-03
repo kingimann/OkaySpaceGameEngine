@@ -8,6 +8,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>  // result_type: uint_fast32_t and uint_fast64_t are both unsigned long (LP64)
+#include <__okay_sysnum.h>
 extern "C" long syscall(long n, long a, long b, long c);
 namespace std {
 template <typename U, size_t w, size_t n, size_t m, size_t r, U a, size_t u, U d, size_t s, U b, size_t t, U c,
@@ -66,7 +67,7 @@ public:
     random_device() {}
     unsigned int operator()() {
         unsigned int v = 0;
-        long got = syscall(318, (long)&v, (long)sizeof(v), 0);  // getrandom(buf, len, 0)
+        long got = syscall(__NR_getrandom, (long)&v, (long)sizeof(v), 0);  // getrandom(buf, len, 0)
         if (got != (long)sizeof(v)) v = 0x9e3779b9u;
         return v;
     }

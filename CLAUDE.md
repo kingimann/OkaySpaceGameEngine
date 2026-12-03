@@ -43,6 +43,11 @@ then this file gets updated. Keep this file short and true.
     the same PR. Security: no open security finding (on #888, from the precheck's secret and provenance checks, from
     sanitizer runs, or a review), and rule 18 for cryptography. Work already half done may finish, but is merged only
     once it does not make speed or security worse. Each PR says it checked both ("Speed:" and "Security:" lines).
+    **Met, and kept** (owner, 2026-12-03: "I think performance is good now", then "Doesn't mean we ignore tho. We
+    shouldn't let performance get bad"): the benchmark target was met on 2026-12-03 (geometric mean about 1.05x), so
+    features continue, but every change to the OkayScript compiler, OkayCodegen or `okayscript/std` runs the benchmark
+    check, and a slower result than its stored baseline fails it; if a benchmark falls out of the target, features stop
+    again until it is back. Parts still outside the target (std.math, about 6x of the C library) are worked on alongside.
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something

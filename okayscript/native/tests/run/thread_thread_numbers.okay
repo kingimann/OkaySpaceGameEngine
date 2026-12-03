@@ -1,0 +1,27 @@
+module thread_thread_numbers
+import std.thread
+import std.sync
+
+// Every thread has its own number (main is 0) and its own threadlocal copy; 8 threads each record theirs.
+threadlocal u64 mine = 0
+sync.Atomic<u64> sum
+
+u64 Note() {
+    mine = thread.Current()
+    sum.Add(mine, sync.Order.Relaxed)
+    return mine
+}
+
+void main() {
+    List<thread.Handle<u64>> hs = List<thread.Handle<u64>>()
+    for (i64 i = 0; i < 8; i++) {
+        hs.Push(spawn Note())
+    }
+    u64 seen = 0
+    while (hs.Length() > 0) {
+        seen += hs.Pop().Join()
+    }
+    print(seen == sum.Load(sync.Order.SeqCst))
+    print(thread.Current())
+    print(mine)
+}

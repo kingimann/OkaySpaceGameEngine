@@ -11,10 +11,15 @@
 namespace okayscript {
 namespace native {
 
-// __okay_os_write, __okay_os_read, __okay_os_writev, __okay_os_exit, __okay_os_getpid.
-std::vector<okaycodegen::Function> WindowsOsFunctions();
+// __okay_os_write, __okay_os_read, __okay_os_writev, __okay_os_exit, __okay_os_getpid, __okay_os_mmap,
+// __okay_os_munmap; with `threads` (a program with threads or threadlocal variables, design note 30) also
+// __okay_os_futex, __okay_os_yield, __okay_os_mprotect, __okay_os_tp_get, __okay_os_tp_set, __okay_os_thread_start
+// and __okay_os_thread_exit.
+std::vector<okaycodegen::Function> WindowsOsFunctions(bool threads = false);
+// Their data (with `threads`: the futex buckets and the TLS slot).
+std::vector<okaycodegen::Global> WindowsOsGlobals(bool threads);
 // The kernel32.dll functions they call (each gets an adapter).
-const std::vector<std::string>& WindowsImports();
+const std::vector<std::string>& WindowsImports(bool threads = false);
 
 }  // namespace native
 }  // namespace okayscript

@@ -115,6 +115,9 @@ void ldxr(Image& im, int rt, int rn, int size);
 void ldaxr(Image& im, int rt, int rn, int size);
 void stxr(Image& im, int ws, int rt, int rn, int size);
 void stlxr(Image& im, int ws, int rt, int rn, int size);
+// LDAR (load-acquire) and STLR (store-release), size 1, 2, 4 or 8.
+void ldar(Image& im, int rt, int rn, int size);
+void stlr(Image& im, int rt, int rn, int size);
 void dmbIsh(Image& im);
 
 // Branches. The Rel forms take a signed offset in instructions (words), the label forms add a Fix.

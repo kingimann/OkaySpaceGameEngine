@@ -1,0 +1,1 @@
+bad/err_throw_no_throws.okay:10:9: error OS2091: `throw` gives an error E, but nothing here takes it: write `throws E` after the parameters of `Check`, or handle it with `catch`

@@ -1,0 +1,14 @@
+module err_try_not_call
+
+// `try` goes before a call (OS2089).
+enum E {
+    Fail,
+}
+
+i32 Twice(i32 v) throws E {
+    return try v * 2
+}
+
+void main() {
+    print(Twice(1) catch 0)
+}

@@ -1,0 +1,1 @@
+bad/thread_threadlocal_string.okay:3:20: error OS2085: a threadlocal variable cannot hold a String: it needs cleanup, and nothing cleans up a thread's variables when the thread ends (keep it in the thread's function)

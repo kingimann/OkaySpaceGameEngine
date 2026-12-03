@@ -10,6 +10,12 @@
 //   - no register involved has its address taken.
 // Because it cannot fault and writes only a register nobody reads before the loop has set it, running it once before the
 // loop (even if the loop would run zero times) is not visible.
+// A Load moves too, under the same register rules, when the function's memory is plain (Function::plainLoads), nothing
+// in the loop writes memory (no Store, no GStore, no Call but one that never returns), and the load cannot fault where
+// it did not before: it is in h ahead of any call (h runs whenever the loop is entered, and the moved load goes to the
+// block in front of h), or a block outside the loop that dominates h already loads the same width from the same
+// address register (one set at most once in the function). The second case is a loop test copied by loop rotation
+// (cfg.cpp): the copy at the bottom of the loop reads what the test in front of the loop read.
 #include "opt/opt.hpp"
 
 #include <algorithm>
@@ -23,6 +29,19 @@ std::size_t effectiveSize(const Block& b) {
     for (std::size_t i = 0; i < b.code.size(); ++i)
         if (isTerminator(b.code[i].op)) return i + 1;
     return b.code.size();
+}
+
+// Calls fn(block, index, instruction) for each instruction of the loop's blocks, up to each block's terminator, in
+// block order; stops and returns false as soon as fn returns false.
+template <class Fn>
+bool forBodyInsts(const Function& f, const Cfg& g, const std::vector<char>& body, Fn&& fn) {
+    for (int b = 0; b < g.n; ++b) {
+        if (!body[static_cast<std::size_t>(b)]) continue;
+        const Block& blk = f.blocks[static_cast<std::size_t>(b)];
+        for (std::size_t k = 0; k < effectiveSize(blk); ++k)
+            if (!fn(b, k, blk.code[k])) return false;
+    }
+    return true;
 }
 
 bool movable(const Inst& in) {
@@ -39,8 +58,49 @@ bool movable(const Inst& in) {
     }
 }
 
+// Loads that may run in front of the loop headed by h without faulting where they did not before (see the top).
+struct SafeLoads {
+    bool any = false;                          // the loop writes no memory and the memory is plain
+    std::set<std::pair<int, int>> dominating;  // (address register, width) loaded before the loop
+    std::size_t headerCalls = 0;               // loads in h before this index are safe
+};
+
+SafeLoads safeLoads(const Function& f, const Cfg& g, const std::vector<int>& idom, const std::vector<char>& body, int h,
+                    const std::vector<int>& fnDefs) {
+    SafeLoads s;
+    if (!f.plainLoads) return s;
+    const bool noWrites = forBodyInsts(f, g, body, [](int, std::size_t, const Inst& in) {
+        if (in.op == Inst::Op::Store || in.op == Inst::Op::GStore) return false;
+        return !(in.op == Inst::Op::Call && !in.noReturn);
+    });
+    if (!noWrites) return s;
+    s.any = true;
+    const Block& hb = f.blocks[static_cast<std::size_t>(h)];
+    s.headerCalls = effectiveSize(hb);
+    for (std::size_t k = 0; k < effectiveSize(hb); ++k)
+        if (hb.code[k].op == Inst::Op::Call) {
+            s.headerCalls = k;
+            break;
+        }
+    for (int d = idom[static_cast<std::size_t>(h)]; d >= 0; d = idom[static_cast<std::size_t>(d)]) {
+        if (!body[static_cast<std::size_t>(d)]) {
+            const Block& db = f.blocks[static_cast<std::size_t>(d)];
+            for (std::size_t k = 0; k < effectiveSize(db); ++k) {
+                const Inst& in = db.code[k];
+                if (in.op == Inst::Op::Call && in.noReturn) break;
+                if (in.op != Inst::Op::Load || in.a.kind != Operand::Kind::Reg) continue;
+                const int r = in.a.reg;
+                if (r >= 0 && r < static_cast<int>(fnDefs.size()) && fnDefs[static_cast<std::size_t>(r)] <= 1)
+                    s.dominating.insert({r, in.extra});
+            }
+        }
+        if (d == 0) break;
+    }
+    return s;
+}
+
 bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, const Liveness& live,
-             const std::vector<char>& taken) {
+             const std::vector<char>& taken, const SafeLoads& safe) {
     if (h == 0) return false;  // the entry has no block before it to hold the moved code
     const int regs = live.regs;
     std::vector<int> defs(static_cast<std::size_t>(regs), 0);
@@ -49,33 +109,34 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
         const Block& blk = f.blocks[static_cast<std::size_t>(b)];
         for (std::size_t k = 0; k < effectiveSize(blk); ++k) forDefs(blk.code[k], [&](int d) { defs[static_cast<std::size_t>(d)] += 1; });
     }
+    auto loadMoves = [&](const Inst& in, int b, std::size_t k) {
+        if (!safe.any || in.op != Inst::Op::Load || in.dst < 0 || in.a.kind != Operand::Kind::Reg) return false;
+        if (b == h && k < safe.headerCalls) return true;
+        return safe.dominating.count({in.a.reg, in.extra}) > 0;
+    };
     std::vector<char> moving(static_cast<std::size_t>(regs), 0);  // registers whose only definition has been chosen
     std::vector<std::pair<int, int>> chosen;
     std::set<std::pair<int, int>> have;
     bool grew = true;
     while (grew) {
         grew = false;
-        for (int b = 0; b < g.n; ++b) {
-            if (!body[static_cast<std::size_t>(b)]) continue;
-            const Block& blk = f.blocks[static_cast<std::size_t>(b)];
-            for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
-                const Inst& in = blk.code[k];
-                if (have.count({b, static_cast<int>(k)}) || !movable(in)) continue;
-                const std::size_t d = static_cast<std::size_t>(in.dst);
-                if (taken[d] || defs[d] != 1 || live.in[static_cast<std::size_t>(h)][d]) continue;
-                bool ok = true;
-                forUses(in, [&](const Operand& o) {
-                    if (o.kind != Operand::Kind::Reg) return;
-                    const std::size_t r = static_cast<std::size_t>(o.reg);
-                    if (taken[r] || (defs[r] != 0 && !moving[r])) ok = false;
-                });
-                if (!ok) continue;
-                chosen.push_back({b, static_cast<int>(k)});
-                have.insert({b, static_cast<int>(k)});
-                moving[d] = 1;
-                grew = true;
-            }
-        }
+        forBodyInsts(f, g, body, [&](int b, std::size_t k, const Inst& in) {
+            if (have.count({b, static_cast<int>(k)}) || !(movable(in) || loadMoves(in, b, k))) return true;
+            const std::size_t d = static_cast<std::size_t>(in.dst);
+            if (taken[d] || defs[d] != 1 || live.in[static_cast<std::size_t>(h)][d]) return true;
+            bool ok = true;
+            forUses(in, [&](const Operand& o) {
+                if (o.kind != Operand::Kind::Reg) return;
+                const std::size_t r = static_cast<std::size_t>(o.reg);
+                if (taken[r] || (defs[r] != 0 && !moving[r])) ok = false;
+            });
+            if (!ok) return true;
+            chosen.push_back({b, static_cast<int>(k)});
+            have.insert({b, static_cast<int>(k)});
+            moving[d] = 1;
+            grew = true;
+            return true;
+        });
     }
     if (chosen.empty()) return false;
 
@@ -143,6 +204,36 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
     return true;
 }
 
+// The natural loop of each header (the blocks that reach a back edge's tail without passing the header), the loops
+// that share a header merged.
+std::map<int, std::vector<char>> naturalLoops(const Cfg& g, const std::vector<int>& idom) {
+    std::map<int, std::vector<char>> loops;
+    for (int t = 0; t < g.n; ++t) {
+        if (idom[static_cast<std::size_t>(t)] < 0) continue;
+        for (int h : g.succ[static_cast<std::size_t>(t)]) {
+            if (!dominates(idom, h, t)) continue;
+            std::vector<char>& body = loops[h];
+            if (body.empty()) body.assign(static_cast<std::size_t>(g.n), 0);
+            body[static_cast<std::size_t>(h)] = 1;
+            std::vector<int> work;
+            if (!body[static_cast<std::size_t>(t)]) {
+                body[static_cast<std::size_t>(t)] = 1;
+                work.push_back(t);
+            }
+            while (!work.empty()) {
+                int x = work.back();
+                work.pop_back();
+                for (int p : g.pred[static_cast<std::size_t>(x)]) {
+                    if (body[static_cast<std::size_t>(p)] || idom[static_cast<std::size_t>(p)] < 0) continue;
+                    body[static_cast<std::size_t>(p)] = 1;
+                    work.push_back(p);
+                }
+            }
+        }
+    }
+    return loops;
+}
+
 }  // namespace
 
 void hoistInvariants(Function& f) {
@@ -153,31 +244,7 @@ void hoistInvariants(Function& f) {
         std::vector<char> taken = addressTaken(f);
         Liveness live;
         if (!computeLiveness(f, g, taken, live)) return;
-        // The natural loop of each header, with the loops that share a header merged.
-        std::map<int, std::vector<char>> loops;
-        for (int t = 0; t < g.n; ++t) {
-            if (idom[static_cast<std::size_t>(t)] < 0) continue;
-            for (int h : g.succ[static_cast<std::size_t>(t)]) {
-                if (!dominates(idom, h, t)) continue;
-                std::vector<char>& body = loops[h];
-                if (body.empty()) body.assign(static_cast<std::size_t>(g.n), 0);
-                body[static_cast<std::size_t>(h)] = 1;
-                std::vector<int> work;
-                if (!body[static_cast<std::size_t>(t)]) {
-                    body[static_cast<std::size_t>(t)] = 1;
-                    work.push_back(t);
-                }
-                while (!work.empty()) {
-                    int x = work.back();
-                    work.pop_back();
-                    for (int p : g.pred[static_cast<std::size_t>(x)]) {
-                        if (body[static_cast<std::size_t>(p)] || idom[static_cast<std::size_t>(p)] < 0) continue;
-                        body[static_cast<std::size_t>(p)] = 1;
-                        work.push_back(p);
-                    }
-                }
-            }
-        }
+        std::map<int, std::vector<char>> loops = naturalLoops(g, idom);
         std::vector<std::pair<int, int>> order;  // (size, header), the smallest loop first
         for (const auto& l : loops) {
             int size = 0;
@@ -185,14 +252,109 @@ void hoistInvariants(Function& f) {
             order.push_back({size, l.first});
         }
         std::sort(order.begin(), order.end());
+        std::vector<int> fnDefs(static_cast<std::size_t>(live.regs), 0);
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) forDefs(in, [&](int d) {
+                    if (d >= 0 && d < live.regs) fnDefs[static_cast<std::size_t>(d)] += 1;
+                });
         bool did = false;
         for (const auto& o : order) {
-            if (tryLoop(f, g, loops[o.second], o.second, live, taken)) {
+            SafeLoads safe = safeLoads(f, g, idom, loops[o.second], o.second, fnDefs);
+            if (tryLoop(f, g, loops[o.second], o.second, live, taken, safe)) {
                 did = true;
                 break;  // the graph changed: look again
             }
         }
         if (!did) return;
+    }
+}
+
+// Live-range splitting at innermost loops (the idea of splitting a live range at loop boundaries so the part inside
+// the loop can have a register of its own: Cooper and Simpson, "Live Range Splitting in a Graph Coloring Register
+// Allocator", 1998; Muchnick 16.3.11). The register allocator (ir/ir.cpp) spills a whole live range; a value set before
+// the function's busiest stretch and read in a hot loop far below is then read from the stack every turn. Here a
+// register read in an innermost loop (one with no loop inside and no call) and set nowhere in it is copied into a new
+// register in the block in front of the loop, and the loop reads the copy: a short, dense range that the allocator keeps
+// in a register while the long one may sit on the stack. At most kSplitPerLoop registers per loop, the most read first.
+// Runs last (no pass after it would copy-propagate the copy away).
+void copyInvariantsIntoLoops(Function& f) {
+    constexpr int kSplitPerLoop = 8;
+    if (!understood(f)) return;
+    Cfg g = buildCfg(f);
+    std::vector<int> idom = dominators(g);
+    std::vector<char> taken = addressTaken(f);
+    std::map<int, std::vector<char>> loops = naturalLoops(g, idom);
+    int next = registerCount(f);
+    std::vector<std::pair<int, std::vector<char>>> innermost;
+    for (const auto& l : loops) {
+        bool inner = true;
+        for (const auto& other : loops)
+            if (other.first != l.first && l.second[static_cast<std::size_t>(other.first)]) inner = false;
+        if (inner) innermost.push_back(l);
+    }
+    for (const auto& l : innermost) {
+        const int h = l.first;
+        const std::vector<char>& body = l.second;
+        // the block in front: the one outside predecessor of h, which goes only to h and has no other exit
+        int host = -1;
+        for (int p : g.pred[static_cast<std::size_t>(h)]) {
+            if (body[static_cast<std::size_t>(p)]) continue;
+            if (host >= 0) {
+                host = -2;
+                break;
+            }
+            host = p;
+        }
+        if (host < 0 || g.succ[static_cast<std::size_t>(host)].size() != 1) continue;
+        Block& hb = f.blocks[static_cast<std::size_t>(host)];
+        const std::size_t hostSize = effectiveSize(hb);
+        if (hostSize != hb.code.size()) continue;  // dead code after a terminator: leave it alone
+        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && isTerminator(hb.code.back().op)) continue;
+        std::map<int, int> reads;
+        std::set<int> setInLoop;
+        bool calls = false;
+        forBodyInsts(f, g, body, [&](int, std::size_t, const Inst& in) {
+            if (in.op == Inst::Op::Call && !in.noReturn) calls = true;
+            forDefs(in, [&](int d) { setInLoop.insert(d); });
+            if (in.op == Inst::Op::Lea) return true;  // an address is not a read
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0) reads[o.reg] += 1;
+            });
+            return true;
+        });
+        if (calls) continue;
+        std::vector<std::pair<int, int>> pick;  // (-reads, register)
+        for (const auto& r : reads)
+            if (!setInLoop.count(r.first) && !taken[static_cast<std::size_t>(r.first)]) pick.push_back({-r.second, r.first});
+        std::sort(pick.begin(), pick.end());
+        if (pick.size() > static_cast<std::size_t>(kSplitPerLoop)) pick.resize(static_cast<std::size_t>(kSplitPerLoop));
+        if (pick.empty()) continue;
+        std::map<int, int> copyOf;
+        std::vector<Inst> moves;
+        for (const auto& pr : pick) {
+            Inst mv;
+            mv.op = Inst::Op::Mov;
+            mv.dst = next;
+            mv.a = Operand::vreg(pr.second);
+            mv.extra = 8;
+            mv.pos = hb.code.empty() ? SrcPos{} : hb.code.back().pos;
+            copyOf[pr.second] = next++;
+            moves.push_back(mv);
+        }
+        std::size_t at = hb.code.size();
+        if (!hb.code.empty() && hb.code.back().op == Inst::Op::Jmp) at -= 1;
+        hb.code.insert(hb.code.begin() + static_cast<std::ptrdiff_t>(at), moves.begin(), moves.end());
+        for (int b = 0; b < g.n; ++b) {
+            if (!body[static_cast<std::size_t>(b)]) continue;
+            for (Inst& in : f.blocks[static_cast<std::size_t>(b)].code) {
+                if (in.op == Inst::Op::Lea) continue;
+                forUses(in, [&](Operand& o) {
+                    if (o.kind != Operand::Kind::Reg) return;
+                    auto it = copyOf.find(o.reg);
+                    if (it != copyOf.end()) o.reg = it->second;
+                });
+            }
+        }
     }
 }
 

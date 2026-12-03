@@ -1,0 +1,24 @@
+ok run
+cleanup 10
+cleanup 3
+8
+cleanup 2
+cleanup 1
+cleanup 11
+cleanup 4
+6
+failing run
+cleanup 10
+cleanup 3
+cleanup 2
+cleanup 1
+cleanup 11
+cleanup 4
+-1
+try block
+cleanup 3
+cleanup 2
+cleanup 1
+cleanup 20
+caught
+0

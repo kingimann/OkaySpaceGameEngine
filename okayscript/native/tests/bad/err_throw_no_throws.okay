@@ -1,0 +1,16 @@
+module err_throw_no_throws
+
+// `throw` in a function that does not say `throws`, outside any `try` block: refused (OS2091).
+enum E {
+    Fail,
+}
+
+void Check(i32 v) {
+    if (v < 0) {
+        throw E.Fail
+    }
+}
+
+void main() {
+    Check(1)
+}

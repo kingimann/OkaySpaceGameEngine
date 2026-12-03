@@ -1,0 +1,1 @@
+bad/err_cannot_fail.okay:13:16: error OS2094: this call cannot fail (its function does not throw): remove `try`

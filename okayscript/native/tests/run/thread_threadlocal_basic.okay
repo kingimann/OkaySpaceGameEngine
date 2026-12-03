@@ -1,0 +1,30 @@
+module thread_threadlocal_basic
+import std.thread
+
+// Each thread has its own copy of a threadlocal variable, starting from its starting value.
+threadlocal i64 counter = 5
+threadlocal str label = "start"
+
+i64 Bump(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        counter++
+    }
+    return counter
+}
+
+i64 LabelLength() {
+    label = "a longer label"
+    return label.Length() as i64
+}
+
+void main() {
+    counter = 100
+    var a = spawn Bump(1000)
+    var b = spawn Bump(2000)
+    var c = spawn LabelLength()
+    print(a.Join())
+    print(b.Join())
+    print(c.Join())
+    print(counter)
+    print(label)
+}

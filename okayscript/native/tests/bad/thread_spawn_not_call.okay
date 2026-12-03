@@ -1,0 +1,10 @@
+module thread_spawn_not_call
+import std.thread
+
+i64 F() {
+    return 1
+}
+
+void main() {
+    var h = spawn F
+}

@@ -1,0 +1,18 @@
+module thread_panic
+import std.thread
+
+// A panic on another thread: that thread's message and trace (it says which thread), then the whole process ends with
+// exit code 70; main's Join never returns.
+i64 Divide(i64 a, i64 b) {
+    return a / b
+}
+
+i64 Worker(i64 b) {
+    return Divide(10, b)
+}
+
+void main() {
+    print(1)
+    var h = spawn Worker(0)
+    print(h.Join())
+}

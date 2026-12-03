@@ -1,9 +1,10 @@
 // Links two OkayScript objects (two_modules.okay, two_modules_b.okay) and calls both. Our own code.
+#include "c_abi.hpp"
 #include <cstdint>
 #include <cstdio>
 
-extern "C" uint64_t okay_first(uint64_t);
-extern "C" uint64_t okay_second(uint64_t);
+extern "C" OKAY_C uint64_t okay_first(uint64_t);
+extern "C" OKAY_C uint64_t okay_second(uint64_t);
 
 int main() {
     std::fflush(stdout);

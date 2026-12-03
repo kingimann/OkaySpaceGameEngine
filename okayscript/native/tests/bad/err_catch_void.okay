@@ -1,0 +1,14 @@
+module err_catch_void
+
+// `catch value` gives a value instead of the result, so a function with no result needs a `try` block (OS2090).
+enum E {
+    Fail,
+}
+
+void Save() throws E {
+    throw E.Fail
+}
+
+void main() {
+    Save() catch 0
+}

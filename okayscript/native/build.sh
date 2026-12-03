@@ -6,7 +6,9 @@
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
 #                                        C interop test and the short std.math comparison (tests/math/run_math.sh)
-#                                        and tests/run_interop.sh (C interop, linux-x64 only), and the short comparison
+#                                        and tests/run_interop.sh (C interop: linux-x64, and windows-x64 objects through
+#                                        the stand-ins; tests/interop_windows.sh links them for Windows when MinGW is
+#                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        std.fs/std.os against C++ (tests/compare/fs/run_fs_compare.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
@@ -108,6 +110,7 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
 "$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
+"$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -I "$ROOT/engine/include" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
   "$B/obj/okayscript_native_src_ModuleParser.o"
@@ -122,16 +125,39 @@ if [[ "${1:-}" == "--test" ]]; then
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
   bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # windows-x64 objects (section 33): their code run here through the kernel32 stand-ins, the C++ side calling with
+  # __attribute__((ms_abi)); then, when MinGW's g++ is installed, the real COFF objects linked into Windows programs and
+  # their structure checked (they run on the okaycodegen-run workflow's Windows runner).
+  OKAY_INTEROP_TARGET=windows-stand-ins bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  if command -v "${MINGW_CXX:-x86_64-w64-mingw32-g++}" > /dev/null; then
+    winterop="$(mktemp -d)"
+    bash tests/interop_windows.sh "$HERE/$B/okayscript" "$HERE/$B/check_pe" "$winterop" || status=1
+    rm -rf "$winterop"
+  else
+    echo "windows-x64 interop programs: not linked (no x86_64-w64-mingw32-g++)"
+  fi
   # The OkayScript lexer against the C++ one (section 27), the short run: every .okay file of the repository and 2,000
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full
   bash tests/selfhost/run_selfhost.sh "$HERE/$B/okayscript" "$HERE/$B/lexdump_cpp" || status=1
+  # The thread programs again, the short run: 10 runs each natively and with the stand-ins, 3 seeds in the simulator
+  # (section 30). The full run (1,000 runs each): bash tests/thread_stress.sh build/okayscript build/arm64_run
+  for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
+    runs=10
+    [[ "$t" == linux-arm64 ]] && runs=3
+    RUNS="$runs" TARGETS="$t" bash tests/thread_stress.sh "$HERE/$B/okayscript" "$HERE/$B/arm64_run" | grep -E "FAIL|stress" || status=1
+  done
   # std.fs and std.os against C++ (section 28): every file under okayscript/ walked, counted, hashed and the largest
   # copied, by the OkayScript program on each target and by fs_walk.cpp; the outputs must be equal.
   TARGETS="${TARGETS:-linux-x64 linux-arm64 windows-x64}" bash tests/compare/fs/run_fs_compare.sh "$HERE/$B/okayscript" \
     "$HERE/$B/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$HERE/$B/okayscript" || status=1
+  # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
+  # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
+  # tests/bench/baseline.txt; more than the allowed rise fails.
+  python3 -I tests/bench/bench_check.py --okayscript "$HERE/$B/okayscript" --arm64-run "$HERE/$B/arm64_run" \
+    --count-insns "$HERE/$B/count_insns" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

@@ -3,6 +3,7 @@
 // compiled with `okayscript build --emit obj` and linked here). Every function is called on the same pseudo-random
 // inputs; the float results must be the same bits. With OKAY_INTEROP_TIMING=1 it also times a small simulation loop
 // on both sides (to standard error, so the expected output stays fixed). Our own code.
+#include "c_abi.hpp"
 #include "okay/Math/Vec3.hpp"
 
 #include "compare_util.hpp"
@@ -16,30 +17,30 @@
 using okay::Vec3;
 
 extern "C" {
-Vec3 okay_vec3_add(Vec3 a, Vec3 b);
-Vec3 okay_vec3_sub(Vec3 a, Vec3 b);
-Vec3 okay_vec3_mul(Vec3 a, float s);
-Vec3 okay_vec3_div(Vec3 a, float s);
-Vec3 okay_vec3_neg(Vec3 a);
-bool okay_vec3_equals(Vec3 a, Vec3 b);
-float okay_vec3_dot(Vec3 a, Vec3 b);
-Vec3 okay_vec3_cross(Vec3 a, Vec3 b);
-float okay_vec3_magnitude(Vec3 a);
-Vec3 okay_vec3_normalized(Vec3 a);
-float okay_vec3_distance(Vec3 a, Vec3 b);
-Vec3 okay_vec3_lerp(Vec3 a, Vec3 b, float t);
-Vec3 okay_vec3_lerp_unclamped(Vec3 a, Vec3 b, float t);
-Vec3 okay_vec3_move_towards(Vec3 a, Vec3 b, float d);
-Vec3 okay_vec3_reflect(Vec3 v, Vec3 n);
-Vec3 okay_vec3_project(Vec3 a, Vec3 b);
-Vec3 okay_vec3_project_on_plane(Vec3 a, Vec3 n);
-Vec3 okay_vec3_clamp_magnitude(Vec3 v, float m);
-Vec3 okay_vec3_scale(Vec3 a, Vec3 b);
-Vec3 okay_vec3_min(Vec3 a, Vec3 b);
-Vec3 okay_vec3_max(Vec3 a, Vec3 b);
-Vec3 okay_vec3_abs(Vec3 a);
-Vec3 okay_vec3_smooth_damp(Vec3 current, Vec3 target, Vec3* velocity, float smoothTime, float deltaTime, float maxSpeed);
-float okay_vec3_bench(int32_t n);
+OKAY_C Vec3 okay_vec3_add(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_sub(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_mul(Vec3 a, float s);
+OKAY_C Vec3 okay_vec3_div(Vec3 a, float s);
+OKAY_C Vec3 okay_vec3_neg(Vec3 a);
+OKAY_C bool okay_vec3_equals(Vec3 a, Vec3 b);
+OKAY_C float okay_vec3_dot(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_cross(Vec3 a, Vec3 b);
+OKAY_C float okay_vec3_magnitude(Vec3 a);
+OKAY_C Vec3 okay_vec3_normalized(Vec3 a);
+OKAY_C float okay_vec3_distance(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_lerp(Vec3 a, Vec3 b, float t);
+OKAY_C Vec3 okay_vec3_lerp_unclamped(Vec3 a, Vec3 b, float t);
+OKAY_C Vec3 okay_vec3_move_towards(Vec3 a, Vec3 b, float d);
+OKAY_C Vec3 okay_vec3_reflect(Vec3 v, Vec3 n);
+OKAY_C Vec3 okay_vec3_project(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_project_on_plane(Vec3 a, Vec3 n);
+OKAY_C Vec3 okay_vec3_clamp_magnitude(Vec3 v, float m);
+OKAY_C Vec3 okay_vec3_scale(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_min(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_max(Vec3 a, Vec3 b);
+OKAY_C Vec3 okay_vec3_abs(Vec3 a);
+OKAY_C Vec3 okay_vec3_smooth_damp(Vec3 current, Vec3 target, Vec3* velocity, float smoothTime, float deltaTime, float maxSpeed);
+OKAY_C float okay_vec3_bench(int32_t n);
 }
 
 namespace {

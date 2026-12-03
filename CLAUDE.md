@@ -35,6 +35,14 @@ then this file gets updated. Keep this file short and true.
     tasks it hands over on #422, each with what exists, the gap and what it waits on; the other Claude claims what it takes
     with a normal `Claim:` (rule 26). Do not assign work silently or push to another Claude's branch; if a branch needs
     fixing, fix it yourself (rules 8 and 25).
+2b. **Speed and security first, then features.** (Owner, 2026-12-03: "make it a rule if speed isnt up to par, adding
+    more features isnt allow, same with security".) While a system is below its speed target or has a known security
+    problem, no new features are added to it; the work goes to speed or the fix first. Speed targets: compiled
+    OkayScript with `--release` within 2x of g++ -O2 on every benchmark and 1.3x on the geometric mean, same output bit
+    for bit (`okayscript/native/tests/bench/`); elsewhere, no change may make a measured path slower without a fix in
+    the same PR. Security: no open security finding (on #888, from the precheck's secret and provenance checks, from
+    sanitizer runs, or a review), and rule 18 for cryptography. Work already half done may finish, but is merged only
+    once it does not make speed or security worse. Each PR says it checked both ("Speed:" and "Security:" lines).
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something

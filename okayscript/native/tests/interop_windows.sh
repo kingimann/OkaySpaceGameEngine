@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The C interop programs (interop/*.cpp, run_interop.sh) as Windows x64 programs (design note section 33): each
+# OkayScript side built with `okayscript build --target windows-x64 --emit obj` (COFF objects, the Microsoft x64
+# convention at their edge, unwind tables) and linked with its C++ side by MinGW's g++ (static, so the program needs no
+# MinGW DLL), then checked with `check_pe --linked` (PE32+ for AMD64, kernel32 imports, a sorted exception directory).
+# Nothing runs here: .github/workflows/okaycodegen-run.yml's Windows job runs them and compares.
+#   interop_windows.sh <okayscript> <check_pe> <out dir>
+# Writes <out dir>/NAME.exe, NAME.out, NAME.err and expect.txt, one "NAME exit-code text" line per program ("text": the
+# C++ side writes through the C runtime, which ends lines with \r\n on Windows; the runner compares with \r\n made \n).
+# A program whose interop/NAME.only does not name windows-x64 is left out. MINGW_CXX names the compiler
+# (default x86_64-w64-mingw32-g++).
+set -euo pipefail
+OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+CHECK="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+mkdir -p "$3"
+OUT="$(cd "$3" && pwd)"
+cd "$(dirname "$0")"
+ROOT="$(cd ../../.. && pwd)"
+source ./interop_sources.sh
+CXX="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
+: > "$OUT/expect.txt"
+count=0
+for cpp in interop/*.cpp; do
+  name="$(basename "$cpp" .cpp)"
+  base="interop/$name"
+  if [[ -f "$base.only" ]] && ! grep -qw windows-x64 "$base.only"; then continue; fi
+  interop_sources "$name" "$ROOT"
+  objs=()
+  for src in "${sources[@]}"; do
+    obj="$OUT/${name}_$(basename "$src" .okay).obj"
+    "$OK" build "$src" --target windows-x64 --emit obj "${flags[@]}" -o "$obj" --map "$obj.map"
+    objs+=("$obj")
+  done
+  "$CXX" -std=c++17 -O2 -Wall -static -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
+  for obj in "${objs[@]}"; do
+    "$CHECK" --linked "$OUT/$name.exe" "$obj.map" || { echo "FAIL $name.exe: check_pe --linked ($obj.map)"; exit 1; }
+    rm -f "$obj" "$obj.map"
+  done
+  code=0
+  [[ -f "$base.code" ]] && code="$(tr -d '[:space:]' < "$base.code")"
+  cp "$base.out" "$OUT/$name.out"
+  if [[ -f "$base.err" ]]; then cp "$base.err" "$OUT/$name.err"; else : > "$OUT/$name.err"; fi
+  echo "$name $code text" >> "$OUT/expect.txt"
+  count=$((count + 1))
+done
+echo "wrote $count interop programs for windows-x64 to $OUT"

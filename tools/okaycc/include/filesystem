@@ -1,8 +1,8 @@
 // <filesystem> for okay-cc (ISO/IEC 14882 [filesystems]). Our own header for POSIX paths ('/' only) on
-// the Linux x86-64 system calls: open 2, close 3, stat 4, lstat 6, rename 82, mkdir 83, rmdir 84,
-// unlink 87, chmod 90, getcwd 79, statfs 137, getdents64 217 (struct stat, struct statfs and struct
-// linux_dirent64 as the kernel's x86-64 ABI lays them out). Each operation has the error_code form
-// and the throwing form (filesystem_error). Not done: symbolic link operations, hard links, resize_file;
+// the Linux system calls open, close, stat, lstat, rename, mkdir, rmdir, unlink, chmod, getcwd, statfs and
+// getdents64 (struct stat as the kernel's x86-64 ABI lays it out, struct statfs and struct linux_dirent64, which
+// are the same on AArch64); the calls that differ between x86-64 and AArch64 go through lib/sys.c's
+// __okay_sys_*. Each operation has the error_code form and the throwing form (filesystem_error). Not done: symbolic link operations, hard links, resize_file;
 // canonical() does not resolve symbolic links (it is
 // weakly_canonical of an existing path). A path's iterator goes forward only.
 #pragma once
@@ -13,7 +13,17 @@
 #include <system_error>
 #include <vector>
 #include <__stream>
+#include <__okay_sysnum.h>
 extern "C" long syscall(long n, long a, long b, long c);
+// The calls that differ between x86-64 and AArch64 (lib/sys.c): the result, or the negated errno.
+extern "C" long __okay_sys_open(const char *p, long flags, long mode);
+extern "C" long __okay_sys_unlink(const char *p);
+extern "C" long __okay_sys_rmdir(const char *p);
+extern "C" long __okay_sys_rename(const char *from, const char *to);
+extern "C" long __okay_sys_mkdir(const char *p, long mode);
+extern "C" long __okay_sys_chmod(const char *p, long mode);
+extern "C" long __okay_sys_symlink(const char *target, const char *link);
+extern "C" long __okay_sys_stat(const char *p, int fd, int how, unsigned long *out);
 namespace std {
 namespace filesystem {
 
@@ -392,7 +402,7 @@ struct __stat {
 inline long __do_stat(const path &p, __stat &out, bool link = false) {
     unsigned long b[18];
     for (int i = 0; i < 18; ++i) b[i] = 0;
-    long r = syscall(link ? 6 : 4, (long)p.c_str(), (long)b, 0);
+    long r = __okay_sys_stat(p.c_str(), 0, link ? 1 : 0, b);
     if (r < 0) return r;
     out.dev = b[0];
     out.ino = b[1];
@@ -518,7 +528,7 @@ struct space_info {
 inline space_info space(const path &p, error_code &ec) {
     unsigned long w[16];
     space_info s;
-    long r = syscall(137, (long)p.c_str(), (long)w, 0);
+    long r = syscall(__NR_statfs, (long)p.c_str(), (long)w, 0);
     if (r < 0) {
         ec.assign((int)-r, system_category());
         s.capacity = s.free = s.available = (std::uintmax_t)-1;
@@ -582,7 +592,7 @@ inline bool equivalent(const path &a, const path &b) {
 
 inline path current_path(error_code &ec) {
     char buf[4096];
-    long r = syscall(79, (long)buf, (long)sizeof(buf), 0);
+    long r = syscall(__NR_getcwd, (long)buf, (long)sizeof(buf), 0);
     __set(ec, r);
     if (r < 0) return path();
     return path(buf);
@@ -593,7 +603,7 @@ inline path current_path() {
     if (ec) throw filesystem_error("cannot get current path", ec);
     return p;
 }
-inline void current_path(const path &p, error_code &ec) { __set(ec, syscall(80, (long)p.c_str(), 0, 0)); }
+inline void current_path(const path &p, error_code &ec) { __set(ec, syscall(__NR_chdir, (long)p.c_str(), 0, 0)); }
 inline void current_path(const path &p) {
     error_code ec;
     current_path(p, ec);
@@ -658,7 +668,7 @@ inline path proximate(const path &p, const path &base = current_path()) {
 }
 
 inline bool create_directory(const path &p, error_code &ec) {
-    long r = syscall(83, (long)p.c_str(), 0777, 0);
+    long r = __okay_sys_mkdir(p.c_str(), 0777);
     if (r == -17 && is_directory(p)) {
         ec.clear();
         return false;
@@ -675,7 +685,7 @@ inline bool create_directory(const path &p) {
 // [fs.op.create.symlink], [fs.op.create.dir.symlk]: a symbolic link new_link that names target
 // (symlink(2), system call 88 on x86-64 Linux); the two are the same call there.
 inline void create_symlink(const path &target, const path &new_link, error_code &ec) {
-    __set(ec, syscall(88, (long)target.c_str(), (long)new_link.c_str(), 0));
+    __set(ec, __okay_sys_symlink(target.c_str(), new_link.c_str()));
 }
 inline void create_symlink(const path &target, const path &new_link) {
     error_code ec;
@@ -702,7 +712,7 @@ inline bool create_directories(const path &p, error_code &ec) {
         path part(s.substr(0, i));
         if (part.string() == "." || part.string() == "..") continue;
         if (is_directory(part)) continue;
-        long r = syscall(83, (long)part.c_str(), 0777, 0);
+        long r = __okay_sys_mkdir(part.c_str(), 0777);
         if (r < 0 && r != -17) {
             __set(ec, r);
             return false;
@@ -719,8 +729,8 @@ inline bool create_directories(const path &p) {
 }
 // remove ([fs.op.remove]): a file or an empty directory; false when nothing was there.
 inline bool remove(const path &p, error_code &ec) {
-    long r = syscall(87, (long)p.c_str(), 0, 0);
-    if (r == -21 || r == -1) r = syscall(84, (long)p.c_str(), 0, 0);
+    long r = __okay_sys_unlink(p.c_str());
+    if (r == -21 || r == -1) r = __okay_sys_rmdir(p.c_str());
     if (r == -2) {
         ec.clear();
         return false;
@@ -735,7 +745,7 @@ inline bool remove(const path &p) {
     return done;
 }
 inline void rename(const path &from, const path &to, error_code &ec) {
-    __set(ec, syscall(82, (long)from.c_str(), (long)to.c_str(), 0));
+    __set(ec, __okay_sys_rename(from.c_str(), to.c_str()));
 }
 inline void rename(const path &from, const path &to) {
     error_code ec;
@@ -750,7 +760,7 @@ inline void permissions(const path &p, perms pr, perm_options opt, error_code &e
         unsigned int cur = (unsigned int)s.permissions() & 07777;
         want = ((unsigned int)opt & (unsigned int)perm_options::add) ? (cur | want) : (cur & ~want);
     }
-    __set(ec, syscall(90, (long)p.c_str(), (long)want, 0));
+    __set(ec, __okay_sys_chmod(p.c_str(), (long)want));
 }
 inline void permissions(const path &p, perms pr, error_code &ec) { permissions(p, pr, perm_options::replace, ec); }
 inline void permissions(const path &p, perms pr, perm_options opt = perm_options::replace) {
@@ -771,25 +781,25 @@ inline bool copy_file(const path &from, const path &to, copy_options opt, error_
             return false;
         }
     }
-    long in = syscall(2, (long)from.c_str(), 0, 0);
+    long in = __okay_sys_open(from.c_str(), 0, 0);
     if (in < 0) {
         __set(ec, in);
         return false;
     }
-    long out = syscall(2, (long)to.c_str(), 1 | 64 | 512, 0644);
+    long out = __okay_sys_open(to.c_str(), 1 | 64 | 512, 0644);
     if (out < 0) {
-        syscall(3, in, 0, 0);
+        syscall(__NR_close, in, 0, 0);
         __set(ec, out);
         return false;
     }
     char buf[8192];
     long r = 0;
     for (;;) {
-        r = syscall(0, in, (long)buf, (long)sizeof(buf));
+        r = syscall(__NR_read, in, (long)buf, (long)sizeof(buf));
         if (r <= 0) break;
         long done = 0;
         while (done < r) {
-            long w = syscall(1, out, (long)(buf + done), r - done);
+            long w = syscall(__NR_write, out, (long)(buf + done), r - done);
             if (w <= 0) {
                 r = w < 0 ? w : -5;
                 break;
@@ -798,8 +808,8 @@ inline bool copy_file(const path &from, const path &to, copy_options opt, error_
         }
         if (r < 0) break;
     }
-    syscall(3, in, 0, 0);
-    syscall(3, out, 0, 0);
+    syscall(__NR_close, in, 0, 0);
+    syscall(__NR_close, out, 0, 0);
     __set(ec, r);
     return r == 0;
 }
@@ -847,13 +857,13 @@ private:
 // The names in one directory, read whole with getdents64 when the iterator is made ("." and ".."
 // left out), in the order the kernel gives them.
 inline long __list_dir(const path &dir, std::vector<std::string> &names, std::vector<unsigned char> &types) {
-    long fd = syscall(2, (long)dir.c_str(), 0200000 /* O_DIRECTORY */, 0);
+    long fd = __okay_sys_open(dir.c_str(), 0200000 /* O_DIRECTORY */, 0);
     if (fd < 0) return fd;
     char buf[8192];
     for (;;) {
-        long n = syscall(217, fd, (long)buf, (long)sizeof(buf));
+        long n = syscall(__NR_getdents64, fd, (long)buf, (long)sizeof(buf));
         if (n < 0) {
-            syscall(3, fd, 0, 0);
+            syscall(__NR_close, fd, 0, 0);
             return n;
         }
         if (n == 0) break;
@@ -870,7 +880,7 @@ inline long __list_dir(const path &dir, std::vector<std::string> &names, std::ve
             off += reclen;
         }
     }
-    syscall(3, fd, 0, 0);
+    syscall(__NR_close, fd, 0, 0);
     return 0;
 }
 

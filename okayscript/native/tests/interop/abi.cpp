@@ -1,4 +1,5 @@
 // The C++ side of abi.okay: calls every exported function with known values, and is called back. Our own code.
+#include "c_abi.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -11,28 +12,28 @@ struct Big { int64_t a, b, c; double d; };
 struct Small { uint8_t a; bool b; int16_t c; };
 
 extern "C" {
-int32_t okay_add_i32(int32_t, int32_t);
-uint8_t okay_narrow(uint8_t, int8_t, uint16_t, bool);
-float okay_mix(int32_t, float, int64_t, double);
-Vec3 okay_vec_add(Vec3, Vec3);
-float okay_vec_dot(const Vec3*, const Vec3*);
-Pair okay_pair(int64_t, int64_t);
-Mixed okay_mixed(Mixed);
-FirstFloat okay_first_float(FirstFloat);
-Big okay_big(Big);
-Small okay_small(Small);
-int64_t okay_many(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double,
-                  double, double, double, double, double, double, double, int32_t, int32_t);
-int64_t okay_late_struct(int64_t, int64_t, int64_t, int64_t, int64_t, Pair);
-int32_t okay_calls_host();
-uint64_t okay_count();
+OKAY_C int32_t okay_add_i32(int32_t, int32_t);
+OKAY_C uint8_t okay_narrow(uint8_t, int8_t, uint16_t, bool);
+OKAY_C float okay_mix(int32_t, float, int64_t, double);
+OKAY_C Vec3 okay_vec_add(Vec3, Vec3);
+OKAY_C float okay_vec_dot(const Vec3*, const Vec3*);
+OKAY_C Pair okay_pair(int64_t, int64_t);
+OKAY_C Mixed okay_mixed(Mixed);
+OKAY_C FirstFloat okay_first_float(FirstFloat);
+OKAY_C Big okay_big(Big);
+OKAY_C Small okay_small(Small);
+OKAY_C int64_t okay_many(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double,
+                         double, double, double, double, double, double, double, int32_t, int32_t);
+OKAY_C int64_t okay_late_struct(int64_t, int64_t, int64_t, int64_t, int64_t, Pair);
+OKAY_C int32_t okay_calls_host();
+OKAY_C uint64_t okay_count();
 
-int32_t host_add(int32_t a, int32_t b) { return a + b; }
-double host_scale(double v, float by) { return v * by; }
-Vec3 host_cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-Big host_big(Big b, int64_t extra) { return {b.a + extra, b.b + extra, b.c + extra, b.d + double(extra)}; }
-uint8_t host_narrow(uint8_t v) { return uint8_t(v / 2); }
-void host_note(const uint8_t* text, uint64_t length) { std::printf("note: %.*s\n", int(length), (const char*)text); }
+OKAY_C int32_t host_add(int32_t a, int32_t b) { return a + b; }
+OKAY_C double host_scale(double v, float by) { return v * by; }
+OKAY_C Vec3 host_cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+OKAY_C Big host_big(Big b, int64_t extra) { return {b.a + extra, b.b + extra, b.c + extra, b.d + double(extra)}; }
+OKAY_C uint8_t host_narrow(uint8_t v) { return uint8_t(v / 2); }
+OKAY_C void host_note(const uint8_t* text, uint64_t length) { std::printf("note: %.*s\n", int(length), (const char*)text); }
 }
 
 static int failures = 0;

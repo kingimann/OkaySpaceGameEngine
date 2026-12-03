@@ -1361,11 +1361,14 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
 - **The C library** (`tools/okaycc/lib/*.c`): the system call numbers are names from `include/__okay_sysnum.h` (x86-64
   numbers on x86-64, the numbers of the kernel's generic system call table on AArch64: read 63, write 64, brk 214,
   mmap 222, clock_gettime 113, ...). The generated x86-64 code is unchanged. setjmp, longjmp, the atomics and the
-  `syscall` helper are intrinsics of the back end, so they needed no library code. Calls the generic table has no number
-  for (open, stat, pipe, poll, fork, unlink, mkdir, rename, readlink, access, chmod, select, pause) are `-1` on AArch64:
-  the kernel answers ENOSYS and the function fails with errno ENOSYS. `getenv` reads `/proc/self/environ` with `openat`.
-  `fstat` and the `struct stat` of `include/sys/stat.h` (x86-64 layout) and the `struct sigaction` of `lib/signal.c`
-  (it has a restorer field the AArch64 kernel structure lacks) are not ported.
+  `syscall` helper are intrinsics of the back end, so they needed no library code. The calls the generic table has no
+  number for (open, stat, lstat, fstat, pipe, poll, select, fork, pause, unlink, rmdir, mkdir, rename, readlink, access,
+  chmod, symlink) go through one set of functions in `lib/sys.c`, `__okay_sys_*`, used by the rest of the library and by
+  `<filesystem>`: on AArch64 they are the `*at` forms with `AT_FDCWD`, `ppoll`, `pselect6`, `clone(SIGCHLD)` and `statx`
+  written out in the x86-64 `struct stat` layout of `include/sys/stat.h`; the four open flags whose values differ are
+  moved. `getenv` reads `/proc/self/environ` with `openat`. `lib/signal.c` is unchanged: the AArch64 kernel's
+  `struct sigaction` has the restorer field too, because its uapi `signal.h` defines `SA_RESTORER` (read from the
+  kernel's headers as documented; unverified on hardware).
 - **The linker** (`link/link.cpp`, the one linker): objects of either machine (not mixed); on AArch64 the relocations
   `ABS64`, `PREL32`, `CONDBR19`, `JUMP26`, `CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `LDST8/16/32/64/128_ABS_LO12_NC`
   (range and alignment checked), a start stub written with the AArch64 encoder (argc, argv, envp, `__okay_init_*`,
@@ -1380,6 +1383,22 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   OkayCodegen's AArch64 interpreter and compares exit code and output with the same program built for x86-64 and run
   natively. `OKAY_ARM64_CPP=1` adds the C++ programs of `test_cppdiff`. `tools/okaycodegen/tests/test_arm64_link.cpp`
   tests the linker alone. The interpreter learnt brk, mmap, mprotect, munmap, getpid, read, close and openat (no files).
+- **Round 2 (2026-12-03): the C++ programs in the interpreter.** `okaycodegen-run`'s step (`OKAY_ARM64_CPP=1`) failed
+  with 22 programs that differed and 4 the interpreter could not run. None was a code generation bug. Three causes:
+  (1) the AArch64 C library had no open, stat, pipe, fork, unlink, ... (they were ENOSYS, see above), and `<filesystem>`
+  and `<random>` called x86-64 system call numbers directly (on AArch64, 4 is epoll_create1 and 318 nothing): wrong on
+  real hardware too; fixed as above. (2) The interpreter was a model with no files, environment, clock, sockets, child
+  processes or signals. `test_arm64` now runs each AArch64 program the way it runs the x86-64 one: in a child process
+  with this process's environment and standard output to a file, its system calls done by this machine's kernel
+  through `tools/okaycodegen/tests/arm64_host.hpp` (moved out of `okayscript/native/tests/arm64_run.cpp`, which uses it
+  too, and extended with lseek, fcntl, statfs, uname, getrandom, the `*at` calls, ppoll, pselect6, sockets, inotify,
+  kill of its own children, ...). Signals a program sends itself are modelled in `arm64_sim.hpp` as Linux delivers them
+  (rt_sigaction, rt_sigprocmask, kill and tgkill to itself, rt_sigtimedwait of a pending signal, the handler frame and
+  rt_sigreturn, a default action that ends the program); signals from outside the program are not. (3) One program is
+  just slow: `std_strtod43` takes 0.82e9 steps, so the limit is 2e9 (the test is built with `-O2`; the whole step takes
+  about 10 minutes here). Result: 511 programs, 510 built (`std_asm40` is x86 assembly), 509 matched the x86-64 run, 0
+  differ, 0 not run, and one is listed as not comparable (`std_posix39` prints `uname`'s machine, which the hook answers
+  as an ARM64 machine would, `aarch64`). `OKAY_ARM64_ONLY=<name>,...` runs only the named programs.
 - **Hardware:** `okaycodegen-run` writes these executables on the Linux job (`OKAYCC_ONLY=arm64 bash tools/okaycc/build.sh`
   with `OKAY_ARM64_CC_OUT`) and the ARM64 job runs each, one line per program and a total. Unverified until that run.
 - **Differences from the ABI, because okay-cc has no other callers:** `char` is signed (AArch64 Linux's is unsigned),
@@ -1536,8 +1555,9 @@ operating systems).
 The owner's goal is to move OkayEngine from C++ to OkayScript a piece at a time without losing function, speed or
 stability. This step builds the bridge (6.7) and ports one real engine piece next to its C++ original, compared bit for
 bit. Nothing in the engine or its CMake build changed: the C++ code is still what the engine runs. Outside CMake, CI
-and releases (rule 24a). **linux-x64 only** for now: `export "C"`/`extern "C"` on linux-arm64 or windows-x64 is OS2040,
-and `--emit obj` refuses those targets.
+and releases (rule 24a). **linux-x64**, and since 2026-12-03 **windows-x64 objects** (section 33: COFF objects that
+MinGW links, the Microsoft x64 convention at their edge): `export "C"`/`extern "C"` on linux-arm64, or in a windows-x64
+executable, is OS2040, and `--emit obj` refuses linux-arm64.
 
 ### 21.1 The language
 
@@ -1660,7 +1680,7 @@ error) is not done: it needs weak undefined symbols in our object writer.
 
 ### 21.7 Not done, and the language features still missing for more ports
 
-Not done: C interop on linux-arm64 (AAPCS64) and windows-x64 (Microsoft x64), `--lib`/`--shared`, a panic hook,
+Not done: C interop on linux-arm64 (AAPCS64) (windows-x64 objects: done in section 33), `--lib`/`--shared`, a panic hook,
 variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
 generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
@@ -1901,7 +1921,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
-| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
+| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | done on linux-x64 (section 21); windows-x64 objects for MinGW with the Microsoft x64 convention and unwind tables (section 33; run on real Windows only through `okaycodegen-run`); linux-arm64 not yet |
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); files, args and env on Windows done in section 28 (`std.os.layer`) |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
@@ -2868,3 +2888,114 @@ RFC 3986 (percent-encoding), Microsoft's documented `CommandLineToArgvW` rules. 
 LSP client, extension or packaging tool. Possible conflicts: none found. "VS Code" and "Visual Studio Code" are
 Microsoft's trademarks, used only to say what the extension is for; the extension's name and display name are
 "okayscript" / "OkayScript".
+
+## 33. Windows objects (2026-12-03): `okayscript build --target windows-x64 --emit obj`
+
+Why: moving engine parts to OkayScript needs OkayScript code linked into the engine, and the engine's Windows build is
+the MinGW cross-compile (rule 14). Section 21's C interop worked for linux-x64 only. This makes the same interop work in
+a Windows program; it is a fix of the existing feature on the target that matters (rule 2b), not a new language
+feature. Still outside CMake and the engine build (rule 24a): it makes objects that MinGW's `x86_64-w64-mingw32-g++`
+links into a C++ program.
+
+### 33.1 The design: System V inside, the Microsoft x64 convention at the edge
+
+As in a windows-x64 `.exe` (section 20.1) the program's own functions stay System V code (`x64::Target::SysVOnWindows`).
+Only what crosses the object's edge changes, so there is one Microsoft x64 implementation, OkayCodegen's
+`Win64CallConv` (`x64/abi_win64.hpp`), and one COFF writer, `obj/coff.cpp`:
+- **Calls out (`extern "C"`)**: `Lower.cpp`'s `PlanMsCall` places every argument with `Win64CallConv` (positions 0-3
+  in rcx, rdx, r8, r9 or xmm0-xmm3; then 8-byte stack slots above the 32-byte shadow space; a struct of 1, 2, 4 or 8
+  bytes as an integer of that size; any other struct as a pointer to a copy; a result struct of other
+  sizes through a hidden pointer in rcx, given back in rax). `CallMs` then writes an ordinary System V call whose values
+  land where the Microsoft x64 callee reads them: System V's rdx, rcx, r8 and r9 (its argument registers 3-6) carry
+  positions 1, 0, 2, 3, xmm0-xmm3 the float positions, and the pushed stack arguments start with 32 bytes of shadow
+  space. Safe both ways: the callee keeps every register System V asks a callee to keep (and rsi, rdi, xmm6-xmm15 too).
+  Narrow integer results are extended again (the convention leaves the upper bits undefined).
+- **Calls in (`export "C"`)**: the C name is a **Microsoft x64 entry** OkayCodegen writes (`x64/windows_pe.cpp`,
+  `exportEntry`): push rsi and rdi, save xmm6-xmm15 (Microsoft x64 keeps them, System V does not), copy the caller's
+  stack argument slots 4 and up to the same places above its own return address, call the body, restore, return with
+  rax or xmm0 untouched. The body (`__okay_cbody.<name>`, a local symbol) is System V code whose entry (`MsEntry`) reads
+  the arguments where the Microsoft x64 convention put them (rcx, rdx, r8, r9 are System V parameter registers 4, 3, 5
+  and 6; xmm0-xmm3; the stack slots at the frame offset 48 + 8 (k - 4)). OkayScript code that calls an `export "C"`
+  function of its own program calls the entry, like a C caller.
+- **kernel32**: the standard library's `extern "C"` functions (`std.os.layer`) and the compiler's operating system
+  layer (`WindowsOs.cpp`) keep their System V adapters `__okay_win_<Name>`, which in an object call through
+  `call [rip + __imp_<Name>]`; MinGW's import library for kernel32.dll defines `__imp_<Name>`. The checker marks those
+  externs (`FuncInfo::kernel32`); the object's map lists them as `import` lines. The operating system layer's
+  functions are local symbols in an object, so two OkayScript objects link side by side (`interop/two_modules`).
+- **Names and sections**: `.text`, `.rdata`, `.data`, `.xdata`, `.pdata` (empty ones left out); only the `export "C"`
+  entries are global; everything else is a static (local) symbol; undefined names are the C++ side's functions and the
+  `__imp_` pointers. MinGW's ld links these objects with `-Wl,--fatal-warnings`.
+
+### 33.2 Unwind tables (.pdata and .xdata)
+
+So that a C++ exception, a debugger or a stack walk can pass through OkayScript frames, every function, adapter and
+entry has unwind data (Microsoft Learn, "x64 exception handling"; PE Format, ".pdata"). The x86-64 selector records each
+prologue as it writes it (`Image::frames`: push rbp, the allocation, each register saved with `mov` and where), and
+each place where a call's stack arguments are pushed (`FrameAdjust`). `x64::unwindTables` cuts every function into
+stretches, each with a RUNTIME_FUNCTION (begin, end, record; `IMAGE_REL_AMD64_ADDR32NB` relocations against local
+symbols at the start of `.text` and `.xdata`) and an UNWIND_INFO, version 1, no handler, **no frame register**: the
+stack pointer is fixed between prologue and epilogue except around a call with stack arguments, and those stretches
+are described as the frame is there (that much more allocated, every save that much further up), which is exact
+whichever stack pointer an unwinder measures saves from. The first stretch carries the prologue's codes at their
+offsets; the others have a prologue size of 0. A prologue over 255 bytes (a frame that touches many stack pages) is
+described with size 0 and codes at offset 0: exact at every return address, which is the only place a C++ exception
+or a stack walk meets it. The UNWIND_INFO records are encoded by okay-ms's encoder (`okayms/unwind.hpp`, extended with
+UWOP_SAVE_NONVOL and UWOP_SAVE_XMM128 and their _FAR forms): one encoder for both. OkayScript frames have no handler:
+an exception passing through does not run OkayScript cleanups (owned heap blocks of those frames are not freed, as in
+C).
+
+### 33.3 The runtime inside a C++ program on Windows
+
+The same as on Linux (21.3): no trace table in an object; `print` writes with WriteFile to the standard handles (flush
+C's `stdout` first); the heap is VirtualAlloc pages; module variables keep their state. **A panic** writes
+`panic: <message>` and `  at <file>:<line>:<col>` (the failed check's position; an object has no trace table, so no
+function frames) to standard error, then ends the process with **ExitProcess(70)**, as exit_group(70) does on Linux.
+ExitProcess tells loaded DLLs the process is ending, so a C runtime DLL may flush its buffers; C++ destructors and the
+program's own atexit handlers do not run. Do not rely on either: flush before calling OkayScript. `tests/interop/
+panic_in_host` checks the message and the exit code.
+
+### 33.4 Tests (as run, linux-x64 machine, 4 cores, shared)
+
+- `tools/okaycodegen` unit tests: `test_coff` (9, up from 1: `.xdata`/`.pdata` section layout, flags, ADDR32NB
+  relocations against the local section-start symbols, no change without entries) and the new `test_win64_object`
+  (26: three UNWIND_INFO records of a hand-made frame byte for byte against records worked out by hand from the
+  document, including the stretch around a call; a whole object read back: the entry's prologue and xmm saves, its
+  slot copy, its record, `__imp_WriteFile` undefined, `.pdata` sorted, covering every byte of code without a gap).
+- **Running the Windows code here**: `--target windows-x64 --windows-stand-ins --emit obj` writes the same code as an
+  ELF object whose kernel32 imports are OkayCodegen's stand-ins (each checks the Microsoft x64 promises), and
+  `tests/run_interop.sh` with `OKAY_INTEROP_TARGET=windows-stand-ins` links it with the C++ side compiled by g++ with
+  `-DOKAY_C=__attribute__((ms_abi))` (`tests/interop/c_abi.hpp`): the C++ calls OkayScript and is called back with the
+  Microsoft x64 convention. All interop programs (`abi`, `noise_compare`, `panic_in_host`, `two_modules`,
+  `vec3_compare`) pass, also with `--no-opt` and `--release`; `abi` covers integers of every width, floats in every
+  position, structs of 4, 8, 12, 16 and 32 bytes as arguments and results (by value and by pointer), 20 arguments with
+  floats among them on the stack, a struct after the registers, calls back into C++ and module state. Mutation checks:
+  the windows-x64 object called with the System V convention crashes, and the linux-x64 object called with ms_abi
+  ends in a panic (exit 70).
+- **Linked for Windows**: `tests/interop_windows.sh` builds the six interop programs (the five above and
+  `throw_through`: a C++ exception thrown from a function OkayScript calls with stack arguments, through 4 to 9
+  OkayScript frames and the entry, caught in `main`, three times) with MinGW's g++ (`-static`, linker warnings fatal)
+  and checks each with `check_pe --linked` (PE32+ AMD64 console program, the map's kernel32 imports present, a sorted
+  exception directory inside the code with version-1 records). All six link and pass the check.
+- **Real Windows**: `.github/workflows/okaycodegen-run.yml`'s build job installs MinGW (the same script and apt cache
+  as `ci.yml`) and links them; its Windows job runs them next to the other OkayScript programs and compares exit code,
+  standard output and standard error (the C++ side's CR LF made LF). **Unverified until that job runs**: nothing
+  here was run on Windows.
+- The rest stayed green: see the report of this change (counts of `build.sh --test`, okay-cc's suites and the
+  same-bytes check).
+
+### 33.5 Not done
+
+`.pdata` in OkayScript's own `.exe` files (okay-link writes no exception directory yet; a C++ exception never passes
+through them); `export "C"` in a windows-x64 executable (OS2040); C interop on linux-arm64; Linux objects have no
+`.eh_frame` yet, so a C++ exception through OkayScript frames works only on Windows (`throw_through.only`); variadic C
+functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
+
+### 33.6 Written from, and IP
+
+Microsoft Learn's "x64 calling convention", "x64 stack usage" and "x64 exception handling" pages (RUNTIME_FUNCTION,
+UNWIND_INFO, UNWIND_CODE, the operation codes and register numbers), Microsoft's PE Format document (COFF sections,
+`IMAGE_REL_AMD64_ADDR32NB`, `.pdata`, the import address table's `__imp_` names as MinGW's import libraries use them)
+and the Intel SDM vol. 2 for the encodings. Our own code; no code, tables or tests from GCC, binutils, LLVM, MSVC or
+any other project. MinGW's g++ and ld were used only to compile and link the test programs (as the engine's Windows
+build does). IP conflicts: none found (kernel32's function names and the unwind format's numbers are interface facts
+needed to work with Windows).

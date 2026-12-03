@@ -4,6 +4,7 @@
 // called on the same pseudo-random inputs; the float results must be the same bits, the hashes the same integers.
 // With OKAY_INTEROP_TIMING=1 it also times both sides (to standard error, so the expected output stays fixed).
 // Our own code.
+#include "c_abi.hpp"
 #include "okay/Math/Noise.hpp"
 
 #include "compare_util.hpp"
@@ -20,17 +21,17 @@ using okay::NoiseType;
 using okay::WorleyResult;
 
 extern "C" {
-uint32_t okay_noise_hash(uint32_t seed, int32_t x, int32_t y, int32_t z);
-float okay_noise_value2(uint32_t seed, float x, float y);
-float okay_noise_value3(uint32_t seed, float x, float y, float z);
-float okay_noise_perlin2(uint32_t seed, float x, float y);
-float okay_noise_perlin3(uint32_t seed, float x, float y, float z);
-float okay_noise_simplex2(uint32_t seed, float x, float y);
-float okay_noise_simplex3(uint32_t seed, float x, float y, float z);
-WorleyResult okay_noise_worley2(uint32_t seed, float x, float y, float jitter);
-WorleyResult okay_noise_worley3(uint32_t seed, float x, float y, float z, float jitter);
-float okay_noise_layer2(uint32_t seed, int32_t kind, float x, float y, FractalParams p, int32_t mode);
-float okay_noise_layer3(uint32_t seed, int32_t kind, float x, float y, float z, FractalParams p, int32_t mode);
+OKAY_C uint32_t okay_noise_hash(uint32_t seed, int32_t x, int32_t y, int32_t z);
+OKAY_C float okay_noise_value2(uint32_t seed, float x, float y);
+OKAY_C float okay_noise_value3(uint32_t seed, float x, float y, float z);
+OKAY_C float okay_noise_perlin2(uint32_t seed, float x, float y);
+OKAY_C float okay_noise_perlin3(uint32_t seed, float x, float y, float z);
+OKAY_C float okay_noise_simplex2(uint32_t seed, float x, float y);
+OKAY_C float okay_noise_simplex3(uint32_t seed, float x, float y, float z);
+OKAY_C WorleyResult okay_noise_worley2(uint32_t seed, float x, float y, float jitter);
+OKAY_C WorleyResult okay_noise_worley3(uint32_t seed, float x, float y, float z, float jitter);
+OKAY_C float okay_noise_layer2(uint32_t seed, int32_t kind, float x, float y, FractalParams p, int32_t mode);
+OKAY_C float okay_noise_layer3(uint32_t seed, int32_t kind, float x, float y, float z, FractalParams p, int32_t mode);
 }
 
 namespace {

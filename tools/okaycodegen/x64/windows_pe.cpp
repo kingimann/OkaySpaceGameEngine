@@ -12,9 +12,15 @@
 #include "obj/coff.hpp"
 #include "obj/elf.hpp"  // resolveLocal: the jumps between labels of one Image
 #include "obj/pe.hpp"
+#include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
 #include "x64/select.hpp"
 #include "x64/windows_coff.hpp"
+
+#include "okayms/unwind.hpp"
+
+#include <algorithm>
+#include <map>
 
 namespace okaycodegen {
 namespace x64 {
@@ -88,6 +94,8 @@ std::vector<unsigned char> peExecutable(const Module& m, std::string& error) {
 }
 
 const char* const kWin64AdapterPrefix = "__okay_win_";
+const char* const kImportPointerPrefix = "__imp_";
+const char* const kExportBodyPrefix = "__okay_cbody.";
 const char* const kStandInPrefix = "__okay_standin_";
 const char* const kStandInStart = "__okay_standin_start";
 
@@ -109,13 +117,19 @@ void codeSymbol(Image& im, const std::string& name, std::size_t at, std::size_t 
 // 16; 56 bytes (32 of shadow space, two stack argument slots, 8 of padding) make it 16-aligned at the call. An import
 // with more than 6 arguments (`args`) gets one more slot for each, rounded so rsp stays 16-aligned, and its 7th and later
 // arguments are copied from the caller's stack (System V: just above the return address) to the slots above the 6th.
-void adapter(Image& im, const std::string& name, int args) {
+// With `viaImport` (an object for a C or C++ program, windows_pe.hpp WindowsObjectOptions) the call goes through the
+// import address table: call [rip + __imp_<name>], the pointer the linker's import library for kernel32.dll defines.
+void adapter(Image& im, const std::string& name, int args, bool viaImport = false) {
     std::size_t at = im.bytes.size();
     im.labels[kWin64AdapterPrefix + name] = at;
     const int extra = args > 6 ? args - 6 : 0;
     int frame = 32 + 16 + 8 * extra;
     if (frame % 16 == 0) frame += 8;  // rsp is 8 mod 16 on entry
     aluImm(im, Rsp, frame, 5);  // sub rsp, frame
+    Image::Frame unwind;
+    unwind.start = at;
+    unwind.prolog.push_back({Image::FrameStep::Alloc, im.bytes.size(), 0, frame});
+    unwind.prologEnd = im.bytes.size();
     note(im, [] { return std::string("mov [rsp+32], r8; mov [rsp+40], r9"); });
     for (unsigned char b : {0x4C, 0x89, 0x44, 0x24, 0x20, 0x4C, 0x89, 0x4C, 0x24, 0x28}) u8(im, b);
     for (int k = 0; k < extra; ++k) {
@@ -131,11 +145,88 @@ void adapter(Image& im, const std::string& name, int args) {
     movReg(im, R8, Rdx);
     movReg(im, Rdx, Rsi);
     movReg(im, Rcx, Rdi);
-    callRel(im, name);
+    if (viaImport) {
+        note(im, [&] { return "call [rip+" + std::string(kImportPointerPrefix) + name + "]"; });
+        u8(im, 0xFF);  // CALL r/m64 is FF /2; ModRM 15: [rip + disp32] (Intel SDM vol. 2, table 2-7)
+        u8(im, 0x15);
+        rel32(im, kImportPointerPrefix + name, FixKind::Pc32);
+    } else {
+        callRel(im, name);
+    }
     aluImm(im, Rsp, frame, 0);  // add rsp, frame
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
     codeSymbol(im, kWin64AdapterPrefix + name, at, im.bytes.size(), true);
+    unwind.end = im.bytes.size();
+    im.frames.push_back(unwind);
+}
+
+// The Microsoft x64 entry of an `export "C"` function whose body is System V code (windows_pe.hpp, WindowsObjectOptions):
+// it keeps what the Microsoft x64 convention asks a callee to keep and System V does not (rsi, rdi, xmm6-xmm15), copies
+// the caller's stack arguments down so the body finds them where the caller put them relative to its own return address
+// (the shadow space, then argument slot 4 on), and calls the body with rcx, rdx, r8, r9 and xmm0-xmm3 as they came. The
+// result comes back in rax or xmm0 untouched. Layout below the two pushes (rsp is 16-aligned after `sub rsp, F`):
+// [rsp, rsp + 8S) the body's argument area (S slots, even), then xmm6-xmm15 at 16-byte steps, then 8 bytes of padding.
+void exportEntry(Image& im, const std::string& name, const std::string& body, int slots) {
+    int s = slots < kWin64ShadowBytes / 8 ? kWin64ShadowBytes / 8 : slots;
+    if (s % 2) ++s;
+    const int xmmAt = 8 * s;
+    const int frame = xmmAt + 16 * 10 + 8;  // 8 mod 16: the two pushes left rsp at 8 mod 16
+    std::size_t at = im.bytes.size();
+    im.labels[name] = at;
+    Image::Frame unwind;
+    unwind.start = at;
+    pushReg(im, Rsi);
+    unwind.prolog.push_back({Image::FrameStep::Push, im.bytes.size(), Rsi, 0});
+    pushReg(im, Rdi);
+    unwind.prolog.push_back({Image::FrameStep::Push, im.bytes.size(), Rdi, 0});
+    aluImm(im, Rsp, frame, 5);
+    unwind.prolog.push_back({Image::FrameStep::Alloc, im.bytes.size(), 0, frame});
+    // movups [rsp + disp32], xmmN (0F 11 /r) or movups xmmN, [rsp + disp32] (0F 10 /r): REX.R (44) for xmm8-xmm15,
+    // ModRM mod 10 with rm 100 and SIB 24 (rsp, no index), Intel SDM vol. 2.
+    auto movupsRsp = [&](int xmm, int disp, bool store) {
+        note(im, [&] {
+            return store ? "movups [rsp+" + std::to_string(disp) + "], xmm" + std::to_string(xmm)
+                         : "movups xmm" + std::to_string(xmm) + ", [rsp+" + std::to_string(disp) + "]";
+        });
+        if (xmm >= 8) u8(im, 0x44);
+        u8(im, 0x0F);
+        u8(im, store ? 0x11 : 0x10);
+        u8(im, static_cast<unsigned>(0x84 | ((xmm & 7) << 3)));
+        u8(im, 0x24);
+        i32(im, disp);
+    };
+    for (int j = 0; j < 10; ++j) {
+        movupsRsp(kWin64FirstSavedXmm + j, xmmAt + 16 * j, true);
+        unwind.prolog.push_back({Image::FrameStep::SaveXmm, im.bytes.size(), kWin64FirstSavedXmm + j, xmmAt + 16 * j});
+    }
+    unwind.prologEnd = im.bytes.size();
+    // The caller's slot k is at [entry rsp + 8 + 8k] = [rsp + frame + 16 + 8 + 8k]; the body wants it at [rsp + 8k].
+    for (int k = kWin64ShadowBytes / 8; k < slots; ++k) {
+        const std::int32_t from = frame + 24 + 8 * k, to = 8 * k;
+        note(im, [=] { return "mov rax, [rsp+" + std::to_string(from) + "]; mov [rsp+" + std::to_string(to) + "], rax"; });
+        for (unsigned char b : {0x48, 0x8B, 0x84, 0x24}) u8(im, b);
+        i32(im, from);
+        for (unsigned char b : {0x48, 0x89, 0x84, 0x24}) u8(im, b);
+        i32(im, to);
+    }
+    callRel(im, body);
+    for (int j = 0; j < 10; ++j) movupsRsp(kWin64FirstSavedXmm + j, xmmAt + 16 * j, false);
+    aluImm(im, Rsp, frame, 0);
+    popReg(im, Rdi);
+    popReg(im, Rsi);
+    note(im, [] { return std::string("ret"); });
+    u8(im, 0xC3);
+    Image::Pub p;
+    p.name = name;
+    p.off = at;
+    p.sec = 1;
+    p.size = static_cast<int>(im.bytes.size() - at);
+    p.func = true;
+    p.global = true;
+    im.pubs.push_back(p);
+    unwind.end = im.bytes.size();
+    im.frames.push_back(unwind);
 }
 
 // Stand-ins for the kernel32 functions, for standInElf: each takes the Microsoft x64 arguments, checks what the
@@ -371,6 +462,157 @@ std::vector<unsigned char> standInElf(const Module& m, std::string& error, const
         return {};
     }
     return writeElfExecutable(im.bytes, entry);
+}
+
+namespace {
+
+// One UNWIND_INFO of frame `f` (unwindTables): as a prologue (codes at their offsets) or not (prologue size 0), with
+// `extra` more bytes allocated (a call's pushed stack arguments).
+bool unwindInfo(const Image::Frame& f, bool asPrologue, int extra, std::vector<unsigned char>& out, std::string& error) {
+    const bool fits = asPrologue && f.prologEnd - f.start <= 255;
+    auto at = [&](std::size_t end) { return static_cast<std::uint8_t>(fits ? end - f.start : 0); };
+    okayms::UnwindPrologue p;
+    p.size = at(f.prologEnd);
+    int stage = 0;  // the order okay-ms's encoder describes: pushes, then one allocation, then saves
+    for (const Image::FrameStep& s : f.prolog) {
+        if (s.kind == Image::FrameStep::Push && stage == 0) {
+            p.pushes.push_back({static_cast<std::uint8_t>(s.reg), at(s.end)});
+        } else if (s.kind == Image::FrameStep::Alloc && stage == 0) {
+            p.alloc = static_cast<std::uint32_t>(s.bytes);
+            p.alloc_at = at(s.end);
+            stage = 1;
+        } else if (s.kind == Image::FrameStep::SaveGp || s.kind == Image::FrameStep::SaveXmm) {
+            stage = 1;
+            p.saves.push_back({static_cast<std::uint8_t>(s.reg), at(s.end), static_cast<std::uint32_t>(s.bytes + extra),
+                               s.kind == Image::FrameStep::SaveXmm});
+        } else {
+            error = "a prologue the unwind codes do not describe";
+            return false;
+        }
+    }
+    if (extra > 0) {
+        // No code before the saves moves the stack pointer, so they are found from the same one whichever way an
+        // unwinder measures them; the allocation is that much bigger.
+        if (p.alloc == 0) p.alloc_at = p.pushes.empty() ? 0 : p.pushes.back().at;
+        p.alloc += static_cast<std::uint32_t>(extra);
+    }
+    auto r = okayms::encode_unwind(p);
+    if (!r.ok()) {
+        error = r.error;
+        return false;
+    }
+    out = r.value;
+    return true;
+}
+
+// The code and data of a System V object for Windows (WindowsObjectOptions): the functions, an adapter per import
+// (through its __imp_ pointer), the Microsoft x64 entry of each export and, for the stand-in object, the stand-ins and
+// their pointers. No start code: the C or C++ program owns main.
+bool systemVObjectImage(const Module& m, const WindowsObjectOptions& options, bool standIns, Image& im, std::string& error) {
+    for (const Function& f : m.funcs) selectFunction(im, f, Target::SysVOnWindows);
+    if (im.bad) {
+        error = im.why;
+        return false;
+    }
+    Module data = m;
+    for (const std::string& n : options.imports) {
+        if (standIns && !standIn(im, n, false)) continue;  // no stand-in: a call of it fails to link (undefined name)
+        auto a = options.importArgs.find(n);
+        adapter(im, n, a == options.importArgs.end() ? 0 : a->second, true);
+        if (standIns) {
+            Global g;  // what kernel32's import address table holds in the real program: the function's address
+            g.name = kImportPointerPrefix + n;
+            g.localSym = true;
+            g.size = 8;
+            g.bytes.assign(8, 0);
+            g.relocs.push_back({0, n});
+            data.globals.push_back(g);
+        }
+    }
+    for (const WindowsObjectOptions::Export& e : options.exports) exportEntry(im, e.name, e.body, e.slots);
+    while (im.bytes.size() % 16) u8(im, 0xCC);
+    im.textEnd = im.bytes.size();
+    layoutData(im, data);
+    if (!resolveLocal(im)) {
+        error = im.why;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool unwindTables(const Image& im, CoffUnwind& u, std::string& error) {
+    auto add = [&](const std::vector<unsigned char>& info) {
+        auto at = static_cast<std::uint32_t>(u.xdata.size());
+        u.xdata.insert(u.xdata.end(), info.begin(), info.end());
+        while (u.xdata.size() % 4) u.xdata.push_back(0);
+        return at;
+    };
+    std::vector<Image::Frame> frames = im.frames;
+    std::sort(frames.begin(), frames.end(), [](const Image::Frame& a, const Image::Frame& b) { return a.start < b.start; });
+    for (const Image::Frame& f : frames) {
+        if (f.end <= f.start) continue;
+        std::vector<Image::FrameAdjust> adjusts = f.adjusts;
+        std::sort(adjusts.begin(), adjusts.end(),
+                  [](const Image::FrameAdjust& a, const Image::FrameAdjust& b) { return a.from < b.from; });
+        std::vector<unsigned char> info;
+        if (!unwindInfo(f, true, 0, info, error)) return false;
+        const std::uint32_t prologue = add(info);
+        std::uint32_t body = 0;
+        bool haveBody = false;
+        std::map<int, std::uint32_t> withExtra;
+        bool first = true;
+        auto stretch = [&](std::size_t from, std::size_t to, int extra) {
+            if (to <= from) return true;
+            std::uint32_t id = 0;
+            if (extra > 0) {
+                auto it = withExtra.find(extra);
+                if (it == withExtra.end()) {
+                    if (!unwindInfo(f, false, extra, info, error)) return false;
+                    it = withExtra.emplace(extra, add(info)).first;
+                }
+                id = it->second;
+            } else if (first) {
+                id = prologue;
+            } else {
+                if (!haveBody) {
+                    if (!unwindInfo(f, false, 0, info, error)) return false;
+                    body = add(info);
+                    haveBody = true;
+                }
+                id = body;
+            }
+            first = false;
+            u.pdata.push_back({static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to), id});
+            return true;
+        };
+        std::size_t at = f.start;
+        for (const Image::FrameAdjust& a : adjusts) {
+            if (a.from < at || a.to > f.end || a.to <= a.from) continue;  // not inside the rest of this function
+            if (!stretch(at, a.from, 0) || !stretch(a.from, a.to, a.bytes)) return false;
+            at = a.to;
+        }
+        if (!stretch(at, f.end, 0)) return false;
+    }
+    return true;
+}
+
+std::vector<unsigned char> coffObject(const Module& m, std::string& error, const WindowsObjectOptions& options) {
+    Image im;
+    if (!systemVObjectImage(m, options, false, im, error)) return {};
+    CoffUnwind unwind;
+    if (!unwindTables(im, unwind, error)) return {};
+    std::vector<unsigned char> out = writeCoffObject(im, unwind);
+    if (out.empty()) error = "an object with unwind tables needs code";
+    return out;
+}
+
+std::vector<unsigned char> standInObject(const Module& m, std::string& error, const WindowsObjectOptions& options) {
+    Image im;
+    im.noteGnuStack = true;
+    if (!systemVObjectImage(m, options, true, im, error)) return {};
+    return writeElfObject(im);
 }
 
 }  // namespace x64

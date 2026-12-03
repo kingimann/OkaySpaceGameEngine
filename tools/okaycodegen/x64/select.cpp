@@ -774,6 +774,10 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             loadRegCall(im, intArgReg(i), in.args[static_cast<std::size_t>(i)], spilled);
         // Windows x64: the 32 bytes of shadow space sit between the return address and the stack arguments.
         if (w) aluImm(im, Rsp, kWin64ShadowBytes, 5);
+        // From here to the add after the call the stack pointer is this much lower (Image::frames, the unwind tables).
+        const std::size_t adjustFrom = im.bytes.size();
+        const int adjustBytes = w ? kWin64ShadowBytes + 8 * (nstack + (nstack % 2))
+                                  : (in.memArgs.empty() ? 8 * (nstack + (nstack % 2)) : 8 * nstack);
         if (in.func.empty()) {
             // a call through a pointer: the float and double arguments in xmm0-7 as well (System V
             // AMD64 ABI 3.2.3), al their count for a variadic one
@@ -889,6 +893,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             int bytes = in.memArgs.empty() ? 8 * (nstack + (nstack % 2)) : 8 * nstack;
             aluImm(im, Rsp, bytes, 0);
         }
+        if (adjustBytes > 0 && !im.frames.empty()) im.frames.back().adjusts.push_back({adjustFrom, im.bytes.size(), adjustBytes});
         if (in.fp && in.dst >= 0) storeXmm(im, 0, in.dst, in.extra);
         else if (in.dst >= 0) storeReg(im, in.dst, Rax);
         if (in.b.kind == Operand::Kind::Reg && in.fpB) {
@@ -1060,10 +1065,22 @@ void selectFunction(Image& im, const Function& f, Target target) {
     } else if (used) {
         aluImm(im, Rsp, used, 5);
     }
-    for (std::size_t i = 0; i < homes.saved.size(); ++i)
+    // The unwind record of this prologue (Image::frames): push rbp, the allocation, then each register stored, at its
+    // place above the stack pointer the prologue ends with (rbp - used).
+    Image::Frame frame;
+    frame.start = start;
+    frame.prolog.push_back({Image::FrameStep::Push, start + 1, Rbp, 0});
+    if (used) frame.prolog.push_back({Image::FrameStep::Alloc, im.bytes.size(), 0, used});
+    for (std::size_t i = 0; i < homes.saved.size(); ++i) {
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], true);
-    for (std::size_t i = 0; i < homes.fsaved.size(); ++i)
+        frame.prolog.push_back({Image::FrameStep::SaveGp, im.bytes.size(), kPhys[homes.saved[i]], used + saveDisp[i]});
+    }
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i) {
         movupsFrame(im, kFpWin[homes.fsaved[i]], fpSaveDisp[i], true);
+        frame.prolog.push_back({Image::FrameStep::SaveXmm, im.bytes.size(), kFpWin[homes.fsaved[i]], used + fpSaveDisp[i]});
+    }
+    frame.prologEnd = im.bytes.size();
+    im.frames.push_back(frame);
     const int regLimit = intArgRegCount();
     int nreg = f.params < regLimit ? f.params : regLimit;
     if (f.varIntNamed >= 0) {
@@ -1139,6 +1156,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
     popReg(im, Rbp);
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
+    im.frames.back().end = im.bytes.size();
     curHomes = nullptr;
     Image::Pub p;
     p.name = f.name;

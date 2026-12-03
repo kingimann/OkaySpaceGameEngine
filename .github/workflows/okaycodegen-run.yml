@@ -7,7 +7,9 @@
 # It also builds OkayScript's native compiler and writes real OkayScript programs for both targets
 # (okayscript/native/tests/target_programs.sh: hello, float printing, exit codes, imports, deep recursion, panics with
 # their stack traces); the runners check each one's exit code, standard output and standard error byte for byte
-# against the exit test's own expected files (design note section 20).
+# against the exit test's own expected files (design note section 20). It also links the C interop programs as Windows
+# programs (OkayScript windows-x64 COFF objects in C++ programs built by MinGW's g++, design note section 33) and runs
+# them the same way, a C++ exception thrown through OkayScript frames among them.
 name: okaycodegen-run
 
 on:
@@ -39,6 +41,27 @@ jobs:
           bash okayscript/native/build.sh
           bash okayscript/native/tests/target_programs.sh okayscript/native/build/okayscript out/okayscript
           ls -l out/okayscript/windows-x64 out/okayscript/linux-arm64
+      # OkayScript objects in C++ programs on Windows (design note section 33): the interop programs' OkayScript sides
+      # built as windows-x64 COFF objects and linked with their C++ sides by MinGW's g++ (the win32 thread model, from the
+      # same apt cache as ci.yml's Windows build). The Windows job runs them with the other OkayScript programs.
+      - name: Note the Ubuntu release
+        run: echo "UBUNTU_CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")" >> "$GITHUB_ENV"
+      - name: Restore downloaded apt packages
+        uses: actions/cache/restore@v5  # dup-allow: the MinGW cache steps of ci.yml's Windows build; a workflow cannot call another job's steps
+        with:
+          path: ~/apt-cache
+          key: apt-mingw-win32-${{ env.UBUNTU_CODENAME }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            apt-mingw-win32-${{ env.UBUNTU_CODENAME }}-
+            apt-mingw-
+      - name: Install MinGW
+        timeout-minutes: 20
+        run: bash scripts/ci-install-mingw.sh
+      - name: Link the OkayScript interop programs for windows-x64
+        run: |
+          bash okayscript/native/tests/interop_windows.sh okayscript/native/build/okayscript \
+            okayscript/native/build/check_pe out/okayscript/windows-x64-interop
+          ls -l out/okayscript/windows-x64-interop
       # okay-cc --target arm64: its own run-and-compare C programs (tools/okaycc/tests/progs), built for AArch64 and
       # linked with our C library by OkayCodegen's linker, with the exit code and output of the same programs built for
       # x86-64 and run here. The ARM64 job below runs the AArch64 ones and compares.
@@ -84,26 +107,39 @@ jobs:
       - name: Run the OkayScript windows-x64 programs
         shell: pwsh
         run: |
-          # Each line of expect.txt is "NAME exit-code"; NAME.out and NAME.err are the exact bytes expected.
+          # Each line of expect.txt is "NAME exit-code" or "NAME exit-code text"; NAME.out and NAME.err are the exact bytes
+          # expected. "text" (the interop programs, whose C++ side writes through the C runtime, which ends lines with
+          # CR LF on Windows): every CR LF is made LF before the bytes are compared.
+          # windows-x64: OkayScript programs (target_programs.sh); windows-x64-interop: OkayScript objects in C++ programs
+          # (interop_windows.sh, design note section 33).
           $bad = 0
-          $dir = Resolve-Path ".\out\okayscript\windows-x64"
-          foreach ($line in Get-Content (Join-Path $dir "expect.txt")) {
-            $name, $code = $line -split ' '
-            $so = Join-Path $env:RUNNER_TEMP "$name.stdout"
-            $se = Join-Path $env:RUNNER_TEMP "$name.stderr"
-            try {
-              $p = Start-Process -FilePath (Join-Path $dir "$name.exe") -NoNewWindow -Wait -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
-            } catch { Write-Host "FAIL $name could not start: $($_.Exception.Message)"; $bad++; continue }
-            $gotOut = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($so))
-            $gotErr = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($se))
-            $wantOut = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $dir "$name.out")))
-            $wantErr = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $dir "$name.err")))
-            Write-Host "$name -> exit $($p.ExitCode) (want $code)"
-            if ("$($p.ExitCode)" -ne $code -or $gotOut -ne $wantOut -or $gotErr -ne $wantErr) {
-              Write-Host "FAIL $name"
-              Write-Host "  stdout: $([System.IO.File]::ReadAllText($so))"
-              Write-Host "  stderr: $([System.IO.File]::ReadAllText($se))"
-              $bad++
+          $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+          function Bytes($path, $text) {
+            $b = [System.IO.File]::ReadAllBytes($path)
+            if ($text) { return $latin1.GetString($b).Replace("`r`n", "`n") }
+            return [System.Convert]::ToBase64String($b)
+          }
+          foreach ($sub in @("windows-x64", "windows-x64-interop")) {
+            $dir = Resolve-Path ".\out\okayscript\$sub"
+            foreach ($line in Get-Content (Join-Path $dir "expect.txt")) {
+              $name, $code, $mode = $line -split ' '
+              $text = $mode -eq 'text'
+              $so = Join-Path $env:RUNNER_TEMP "$name.stdout"
+              $se = Join-Path $env:RUNNER_TEMP "$name.stderr"
+              try {
+                $p = Start-Process -FilePath (Join-Path $dir "$name.exe") -NoNewWindow -Wait -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+              } catch { Write-Host "FAIL $sub/$name could not start: $($_.Exception.Message)"; $bad++; continue }
+              $gotOut = Bytes $so $text
+              $gotErr = Bytes $se $text
+              $wantOut = Bytes (Join-Path $dir "$name.out") $text
+              $wantErr = Bytes (Join-Path $dir "$name.err") $text
+              Write-Host "$sub/$name -> exit $($p.ExitCode) (want $code)"
+              if ("$($p.ExitCode)" -ne $code -or $gotOut -cne $wantOut -or $gotErr -cne $wantErr) {
+                Write-Host "FAIL $sub/$name"
+                Write-Host "  stdout: $([System.IO.File]::ReadAllText($so))"
+                Write-Host "  stderr: $([System.IO.File]::ReadAllText($se))"
+                $bad++
+              }
             }
           }
           if ($bad -ne 0) { exit 1 }

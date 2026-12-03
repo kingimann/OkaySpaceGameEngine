@@ -30,6 +30,9 @@ const std::vector<OsCall>& OsCalls() {
         {"WRITE", 1, 64, "__okay_os_write", 3, nullptr},
         {"OPEN", 2, -1, nullptr, 3, "arm64 has only openat"},
         {"CLOSE", 3, 57, nullptr, 1, nullptr},
+        // openat(dirfd, path, flags, mode): std.fs opens files with it (AT_FDCWD -100 for a path from the current
+        // folder); x86-64 257, arm64 56. Not on windows-x64 yet (CreateFileW and a handle table, design note 27).
+        {"OPENAT", 257, 56, nullptr, 4, nullptr},
         {"WRITEV", 20, 66, "__okay_os_writev", 3, nullptr},
         {"GETPID", 39, 172, "__okay_os_getpid", 0, nullptr},
         {"EXIT", 60, 93, "__okay_os_exit", 1, nullptr},

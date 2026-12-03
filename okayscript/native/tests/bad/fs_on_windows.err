@@ -1,0 +1,1 @@
+std/fs.okay:25:31: error OS2031: system call OPENAT is not done yet on target windows-x64 (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT, EXIT_GROUP, MMAP, MUNMAP through kernel32)

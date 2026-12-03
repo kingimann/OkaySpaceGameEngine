@@ -2108,11 +2108,14 @@ private:
         if (target == native::Target::LinuxArm64 && c->arm64 < 0)
             FailAt("OS2031", number,
                    "system call " + std::string(c->name) + " does not exist on target " + tn + " (" + c->noArm64 + ")");
-        if (target == native::Target::WindowsX64 && !c->windows)
+        if (target == native::Target::WindowsX64 && !c->windows) {
+            std::string done;  // the calls the compiler does through kernel32, from the one table (Target.cpp)
+            for (const OsCall& k : OsCalls())
+                if (k.windows) done += std::string(done.empty() ? "" : ", ") + k.name;
             FailAt("OS2031", number,
                    "system call " + std::string(c->name) + " is not done yet on target " + tn +
-                       " (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT and " +
-                       "EXIT_GROUP through kernel32)");
+                       " (Windows has no system calls; the compiler does " + done + " through kernel32)");
+        }
     }
 
     // ---- constants
@@ -2866,6 +2869,21 @@ private:
                 if (nargs != 0)
                     Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
                 e.builtin = member == "FramePointer" ? kFramePointer : kTraceTable;
+                return PtrTo(u64);
+            }
+            if (member == "ProcessArgs" && mod->imports.at(base.text) == kArchModule) {
+                // ProcessArgs: two words, the argc and argv the start code gave main (System V AMD64 ABI 3.4.1; the
+                // same on arm64), which main keeps when the program uses this (design note 27). 0 in an object.
+                if (unsafeDepth == 0)
+                    Fail("OS2009", callee.line, base.col, "calling `" + full + "` needs an `unsafe` block");
+                if (nargs != 0)
+                    Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
+                if (target == native::Target::WindowsX64)
+                    Fail("OS2031", base.line, base.col,
+                         "the program's arguments are not done yet on target windows-x64 (they come from kernel32's "
+                         "GetCommandLineW, not from the start code)");
+                P.usesProcessArgs = true;
+                e.builtin = kProcessArgs;
                 return PtrTo(u64);
             }
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));

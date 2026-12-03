@@ -1,0 +1,40 @@
+module std.os
+import std.arch.linux_x64 as sys
+
+// The process (design note 8, std.os; first part, design note 27): its command-line arguments and writing bytes out.
+// Our own code, written from the System V AMD64 ABI (3.4.1: the process starts with argc and argv on the stack; our
+// start code passes them to main) and the Linux write(2) man page.
+
+// The program's arguments as Strings: [0] the program as it was started, then each argument (the bytes the OS gave,
+// usually UTF-8). On linux-x64 and linux-arm64 they are the argv main got from the start code. On windows-x64 a call
+// is a compile error (OS2031) until kernel32's GetCommandLineW is done. Empty in an object linked into a C or C++
+// program (`--emit obj`), whose main is the host's.
+public List<String> Args() {
+    List<String> out = List<String>()
+    unsafe {
+        ptr<u64> args = sys.ProcessArgs()
+        if ((args as u64) == 0) {
+            return out
+        }
+        u64 count = args[0]
+        ptr<u64> argv = args[1] as ptr<u64>
+        for (u64 i = 0; i < count; i++) {
+            ptr<u8> p = argv[i] as ptr<u8>
+            u64 n = 0
+            while (p[n] != 0) {
+                n++
+            }
+            String one = String("")
+            one.AppendBytes(p, n)
+            out.Push(one)
+        }
+    }
+    return out
+}
+
+// All of `text` to file descriptor `fd` (1 standard output, 2 standard error), with no newline added.
+public void Write(i64 fd, str text) {
+    unsafe {
+        WriteAll(fd, text.Data(), text.Length())
+    }
+}

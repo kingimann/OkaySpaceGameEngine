@@ -232,6 +232,9 @@ struct Owned {
     int flag = -1;
 };
 
+// Where main keeps argc and argv for ProcessArgs (design note 27).
+const char* const kArgsGlobal = "__okay_args";
+
 class FnLower {
 public:
     FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, const LowerOptions& opt)
@@ -242,6 +245,7 @@ public:
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
         bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
         std::vector<int> preg(F.params.size(), -1);
+        const bool keepArgs = KeepsArgs();
         if (F.cAbi) {
             CEntry(preg);
         } else {
@@ -253,6 +257,9 @@ public:
             if (F.params[i]->IsFloat() && F.modes[i] != ParamMode::Ref && inXmm.size() < 8) inXmm.push_back(i);  // a `ref` one is an address
             else preg[i] = ints++;
         }
+        // main of a program that asks for its arguments (ProcessArgs, design note 27): the start code passes argc and
+        // argv as main's first two arguments; main keeps them in __okay_args at its entry.
+        if (keepArgs && ints < 2) ints = 2;
         f_.params = ints;
         next_ = ints;
         for (std::size_t i : inXmm) {
@@ -263,6 +270,11 @@ public:
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
+        }
+        if (keepArgs) {
+            int args = SymAddr(kArgsGlobal);
+            Store(R(args), R(0), 8);
+            Store(R(Bin(Op::Add, R(args), I(8))), R(1), 8);
         }
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
@@ -597,6 +609,10 @@ private:
         in.dst = NewReg();
         in.a = I(size < 8 ? 8 : size);
         return Emit(in).dst;
+    }
+    // main keeps argc and argv (ProcessArgs): a program that asks for them, built as an executable for Linux.
+    bool KeepsArgs() const {
+        return F.symbol == "main" && P.usesProcessArgs && !opt_.objectFile && opt_.target != Target::WindowsX64;
     }
     int SymAddr(const std::string& symbol) {
         Inst in;
@@ -1670,6 +1686,10 @@ private:
             pos_ = SrcPos{F.file, e.line, e.col};
             return R(Emit(in).dst);
         }
+        if (e.builtin == kProcessArgs) {
+            if (opt_.objectFile) return I(0);  // an object has no main of ours: std.os's Args() is then empty
+            return R(SymAddr(kArgsGlobal));
+        }
         if (e.builtin == kTraceTable) {
             if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
             return R(SymAddr(okaycodegen::kTraceGlobal));
@@ -1868,6 +1888,17 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         m.globals.push_back(std::move(g));
         map.push_back(MapEntry{"data", gi.symbol, gi.module});
+    }
+    if (p.usesProcessArgs && !options.objectFile) {
+        // main's argc and argv (ProcessArgs, design note 27): two words main fills at its entry.
+        Global g;
+        g.name = kArgsGlobal;
+        g.rodata = false;
+        g.localSym = true;
+        g.size = 16;
+        g.bytes.assign(16, 0);
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", kArgsGlobal, "okayscript-os"});
     }
     if (!options.objectFile) {
         // The function and line table (core.okay, PanicSite): OkayCodegen fills it in when it lays the executable out.

@@ -1,0 +1,45 @@
+module std.fs
+import std.arch.linux_x64 as sys
+
+// Files (design note 8, std.fs; first part, design note 27). A failure is returned as a value until `throws` comes
+// (design note 4, 23.2 row 13): 0 when it worked, else the operating system's error number made negative, as Linux's
+// system calls give it (-2 no such file or folder, -13 permission denied, -21 a folder, -22 a path with a 0 byte in
+// it). Linux (linux-x64, linux-arm64) only: on windows-x64 a program that imports std.fs does not compile yet (OS2031
+// for OPENAT: CreateFileW and a handle table are the next step). Our own code, written from the Linux man pages of
+// openat(2), read(2) and close(2).
+
+// The whole file at `path` (from the current folder, or a full path) appended to `out`; 0, or the negative error
+// number (`out` then holds what was read before the error).
+public i64 ReadAll(str path, ref String out) {
+    // openat wants the path followed by a 0 byte; a 0 inside it would cut it short
+    for (u64 i = 0; i < path.length; i++) {
+        if (path[i] == 0) {
+            return -22
+        }
+    }
+    String cpath = String(path)
+    cpath.PushByte(0)
+    u8[16384] buffer  // a local array starts as zeros, so a bigger one costs more on every call
+    unsafe {
+        // AT_FDCWD (-100): a relative path is from the current folder; O_RDONLY | O_CLOEXEC (0o2000000)
+        i64 fd = sys.Syscall4(sys.OPENAT, -100, cpath.AsStr().Data() as i64, 524288, 0)
+        if (fd < 0) {
+            return fd
+        }
+        while (true) {
+            i64 n = sys.Syscall3(sys.READ, fd, &buffer[0] as i64, 16384)
+            if (n == -4) {
+                continue  // EINTR: a signal came first; read again
+            }
+            if (n <= 0) {
+                sys.Syscall1(sys.CLOSE, fd)
+                if (n < 0) {
+                    return n
+                }
+                return 0
+            }
+            out.AppendBytes(&buffer[0], n as u64)
+        }
+    }
+    return 0
+}

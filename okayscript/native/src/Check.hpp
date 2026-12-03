@@ -182,6 +182,7 @@ enum Builtin {
     kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
     kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
     kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
+    kProcessArgs = 9,  // std.arch.linux_x64's ProcessArgs(): where main's argc and argv are kept (std.os, section 27)
     kSyscall0 = 10,                              // kSyscall0 + n: SyscallN
     // Stage 4 and 5 (design note section 22)
     kMake = 20,         // `T()` or `T(args)`: a struct's zero value, then its Init method when it has one
@@ -211,6 +212,8 @@ struct Program {
     std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
     // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
     bool objectMode = false;
+    // The program calls std.arch.linux_x64's ProcessArgs() (std.os's Args): main keeps its argc and argv for it.
+    bool usesProcessArgs = false;
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the

@@ -1,0 +1,1 @@
+std/os.okay:15:25: error OS2031: the program's arguments are not done yet on target windows-x64 (they come from kernel32's GetCommandLineW, not from the start code)

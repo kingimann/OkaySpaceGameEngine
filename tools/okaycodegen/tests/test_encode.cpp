@@ -30,7 +30,32 @@ int main() {
     // MOV r64, imm64 is REX.W B8+rd io.
     enc("mov rax, imm64", [](Image& im) { movImm(im, Rax, 0x1122334455667788LL); },
         {0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11});
-    enc("mov r10, 1", [](Image& im) { movImm(im, R10, 1); }, {0x49, 0xBA, 1, 0, 0, 0, 0, 0, 0, 0});
+    // Shorter forms for 32-bit constants: B8+rd id zero-extends (REX.B 41 for r8-r15), REX.W C7 /0 id sign-extends.
+    enc("mov r10, 1", [](Image& im) { movImm(im, R10, 1); }, {0x41, 0xBA, 1, 0, 0, 0});
+    enc("mov rax, 0xFFFFFFFF", [](Image& im) { movImm(im, Rax, 0xFFFFFFFFLL); }, {0xB8, 0xFF, 0xFF, 0xFF, 0xFF});
+    enc("mov rcx, -2", [](Image& im) { movImm(im, Rcx, -2); }, {0x48, 0xC7, 0xC1, 0xFE, 0xFF, 0xFF, 0xFF});
+    enc("mov rax, 2^32", [](Image& im) { movImm(im, Rax, 0x100000000LL); }, {0x48, 0xB8, 0, 0, 0, 0, 1, 0, 0, 0});
+    // Memory through a base register (ModRM and SIB, Intel SDM vol. 2 tables 2-2, 2-3): r12 needs SIB 24, r13 a disp8.
+    enc("mov rax, [r12]", [](Image& im) { loadMem(im, Rax, R12, 0, 8, false); }, {0x49, 0x8B, 0x04, 0x24});
+    enc("movsxd rbx, dword [r13]", [](Image& im) { loadMem(im, Rbx, R13, 0, 4, false); }, {0x49, 0x63, 0x5D, 0x00});
+    enc("mov r8d, dword [rsi]", [](Image& im) { loadMem(im, R8, Rsi, 0, 4, true); }, {0x44, 0x8B, 0x06});
+    enc("mov byte [rbx], sil", [](Image& im) { storeMem(im, Rbx, 0, Rsi, 1); }, {0x40, 0x88, 0x33});
+    enc("mov dword [rdi], 7", [](Image& im) { storeMemImm(im, Rdi, 0, 7, 4); }, {0xC7, 0x07, 7, 0, 0, 0});
+    enc("mov qword [rbp-16], -1", [](Image& im) { storeMemImm(im, Rbp, -16, -1, 8); },
+        {0x48, 0xC7, 0x45, 0xF0, 0xFF, 0xFF, 0xFF, 0xFF});
+    enc("add rbx, [rbp-8]", [](Image& im) { aluFrame(im, 0x03, Rbx, -8); }, {0x48, 0x03, 0x9D, 0xF8, 0xFF, 0xFF, 0xFF});
+    enc("shl r12, 3", [](Image& im) { shiftImm(im, R12, 4, 3); }, {0x49, 0xC1, 0xE4, 3});
+    enc("imul r14, r14, 1000", [](Image& im) { imulImm(im, R14, R14, 1000); }, {0x4D, 0x69, 0xF6, 0xE8, 0x03, 0, 0});
+    enc("setl dil; movzx edi, dil", [](Image& im) { setccReg(im, 0xC, Rdi); }, {0x40, 0x0F, 0x9C, 0xC7, 0x40, 0x0F, 0xB6, 0xFF});
+    enc("movsxd r9, r9d", [](Image& im) { sextReg(im, R9, 4, false); }, {0x4D, 0x63, 0xC9});
+    // SSE with xmm8-xmm15: REX after the mandatory prefix.
+    enc("addss xmm9, xmm10", [](Image& im) { sse(im, "addss", 0xF3, 0x58, 9, 10); }, {0xF3, 0x45, 0x0F, 0x58, 0xCA});
+    enc("mulsd xmm8, [rbp-24]", [](Image& im) { sseFrame(im, "mulsd", 0xF2, 0x59, 8, -24); },
+        {0xF2, 0x44, 0x0F, 0x59, 0x85, 0xE8, 0xFF, 0xFF, 0xFF});
+    enc("movaps xmm0, xmm15", [](Image& im) { movaps(im, 0, 15); }, {0x41, 0x0F, 0x28, 0xC7});
+    enc("movq r13, xmm11", [](Image& im) { movqXmmGp(im, 11, R13, false); }, {0x66, 0x4D, 0x0F, 0x7E, 0xDD});
+    enc("movups [rbp-32], xmm6", [](Image& im) { movupsFrame(im, 6, -32, true); }, {0x0F, 0x11, 0xB5, 0xE0, 0xFF, 0xFF, 0xFF});
+    enc("movss xmm12, [rbx+4]", [](Image& im) { xmmBase(im, 12, Rbx, 4, 4, false); }, {0xF3, 0x44, 0x0F, 0x10, 0x63, 0x04});
     // SUB r/m64, imm32 is REX.W 81 /5 id.
     enc("sub rsp, 16", [](Image& im) { aluImm(im, Rsp, 16, 5); }, {0x48, 0x81, 0xEC, 0x10, 0, 0, 0});  // 11 101 100
     // PUSH r64 is 50+rd, POP r64 58+rd; REX.B (41) for r8-r15.
@@ -108,11 +133,10 @@ int main() {
         selectFunction(im, f);
         bool resolved = resolveLocal(im);
         checkBytes("select ret 42", im.bytes,
-                   {0x55, 0x48, 0x89, 0xE5, 0x48, 0xB8, 42, 0, 0, 0, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0, 0x48, 0x89, 0xEC,
-                    0x5D, 0xC3});
+                   {0x55, 0x48, 0x89, 0xE5, 0xB8, 42, 0, 0, 0, 0x48, 0x89, 0xEC, 0x5D, 0xC3});  // the last Ret falls into the epilogue
         check("select ret 42 labels", resolved && im.labels.count("answer") && im.labels["answer"] == 0 &&
                                           im.labels.count("answer_entry") && im.pubs.size() == 1 &&
-                                          im.pubs[0].func && im.pubs[0].size == 24);
+                                          im.pubs[0].func && im.pubs[0].size == 14);
     }
     // The listing names what the encoder wrote: each instruction with its offset and bytes.
     {
@@ -136,9 +160,9 @@ int main() {
         auto has = [&](const std::string& line) { return text.find(line) != std::string::npos; };
         check("listing labels", has("\nanswer:\n") && has("\nanswer_entry:\n") && has("\nanswer_epilogue:\n"), text);
         check("listing push rbp", has("  000000  55 ") && has("push rbp\n"), text);
-        check("listing mov rax, 42", has("  000004  48 B8 2A 00 00 00 00 00 00 00") && has("mov rax, 42\n"), text);
-        check("listing jmp", has("E9 00 00 00 00") && has("jmp answer_epilogue\n"), text);
-        check("listing ret", has("  000017  C3 ") && has(" ret\n"), text);
+        check("listing mov rax, 42", has("  000004  B8 2A 00 00 00") && has("mov rax, 42\n"), text);
+        check("listing: no jump from the last block to the epilogue", !has("jmp answer_epilogue\n"), text);
+        check("listing ret", has("  00000d  C3 ") && has(" ret\n"), text);
         check("listing data", has(".data\nslot:\n  000000  .quad answer\n"), text);
         Image im;
         selectFunction(im, f);

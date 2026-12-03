@@ -60,10 +60,10 @@ int main() {
     {
         std::string as;
         int got = runWithListing("int add(int a, int b){return a+b;} int main(){return add(20, 22);}\n", &as);
-        // A value the allocator homed in a register is moved there from rax.
+        // A value the allocator homed in a register is computed there (OkayCodegen x64/select.cpp works on homes).
         bool reg = false;
-        for (const char* r : {"rbx", "r12", "r13", "r14", "r15", "r8", "r9", "r10", "r11"})
-            if (as.find(std::string("mov ") + r + ", rax") != std::string::npos) reg = true;
+        for (const char* r : {"rbx", "r12", "r13", "r14", "r15", "rsi", "rdi", "r8", "r9", "r10", "r11"})
+            if (as.find(std::string("add ") + r + ", ") != std::string::npos) reg = true;
         if (got != 42 || !reg) {
             std::fprintf(stderr, "FAIL regalloc exit %d\n%s\n", got, as.c_str());
             ++okaycc_test::gFail;

@@ -3019,7 +3019,8 @@ constant pool) and 6 (`f64 as i64` checks).
   programs pass; interop 5 + 5, selfhost, thread stress, fs compare, lsp, std.math on all three; the benchmark check.
   `tests/run/div_by_constant` checks 14 divisors (both magic forms) on 40,006 values against a divisor the compiler
   cannot see (a magic shift off by one fails it).
-- okay-cc (`tools/okaycc/build.sh`): see the report of this change for the counts; `test_ir`'s `fact` expectation now
+- okay-cc (`tools/okaycc/build.sh`): lexer to diff, link, libc, var, arm64 (114) and the plan check pass; cppdiff 484
+  passed and 2 failed (`test_chat_json`, `test_blocks_privacy`, failing before this work too). `test_ir`'s `fact` expectation now
   shows the rotated loop and the coalesced copy, and `test_codegen`'s "hot loop stack" scan starts at the loop body
   (rotation removed the separate test block). Both are the correct optimized output.
 

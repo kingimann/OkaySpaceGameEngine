@@ -529,7 +529,7 @@ private:
         const Block& pb = f_.blocks[static_cast<std::size_t>(p)];
         const Inst* br = nullptr;
         for (const Inst& in : pb.code)
-            if (endsBlock(in.op)) {
+            if (terminatesBlock(in.op)) {
                 br = &in;
                 break;
             }
@@ -665,7 +665,7 @@ private:
             }
             defined(s, in, marked);
             if (in.op == Inst::Op::Store && f_.plainLoads) forward(s, in);
-            if (endsBlock(in.op)) break;
+            if (terminatesBlock(in.op)) break;
         }
     }
 

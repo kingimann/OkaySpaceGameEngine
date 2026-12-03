@@ -91,7 +91,7 @@ struct Inst {
 };
 
 // The instructions that end a block: a jump, a branch, a switch or a return.
-inline bool endsBlock(Inst::Op op) {
+inline bool terminatesBlock(Inst::Op op) {
     return op == Inst::Op::Jmp || op == Inst::Op::Br || op == Inst::Op::Switch || op == Inst::Op::Ret;
 }
 

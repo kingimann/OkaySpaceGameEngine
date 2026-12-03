@@ -8,6 +8,7 @@
 // its edge, with short smooth edges. Written by us; see ParticlePass.hpp for the sources.
 #include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Components/ParticleSystem.hpp"
+#include "okay/Math/Mathf.hpp"   // SmoothStep: GLSL smoothstep
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 
@@ -110,12 +111,6 @@ const char* const kParticleFragHlsl =
     "  return c;\n"
     "}\n";
 
-float SmoothStep(float e0, float e1, float x) {   // GLSL smoothstep
-    float t = (x - e0) / (e1 - e0);
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    return t * t * (3.0f - 2.0f * t);
-}
-
 // The same stages on the CPU (Software backend). Varyings: uv (2), corner (2), colour (4).
 void ParticleVertCpu(const float (*a)[4], const void* u, const void*, float clip[4], float* var) {
     const ParticleUniforms& U = *static_cast<const ParticleUniforms*>(u);
@@ -152,8 +147,8 @@ bool ParticleFragCpu(const float* v, const FragmentContext& ctx, float out[4]) {
     for (int i = 0; i < 4; ++i) out[i] = v[4 + i];
     if (U.shape > 0.5f) {
         const float r = std::sqrt(v[2] * v[2] + v[3] * v[3]);
-        const float core = 1.0f - SmoothStep(0.5f, 0.625f, r);
-        const float halo = (1.0f - SmoothStep(0.85f, 1.0f, r)) * (1.0f / 3.0f);
+        const float core = 1.0f - Mathf::SmoothStep(0.5f, 0.625f, r);
+        const float halo = (1.0f - Mathf::SmoothStep(0.85f, 1.0f, r)) * (1.0f / 3.0f);
         out[3] *= std::max(core, halo);
     } else {
         float t[4]; ctx.Sample(0, v[0], v[1], t);

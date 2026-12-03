@@ -36,9 +36,32 @@ constexpr int kInlineLeaf = 40;
 // size: once inlined, opt/promote.cpp can keep that value in registers instead of storing and loading it around the
 // call (design note 32).
 constexpr int kInlineSlotArg = 120;
+// A leaf called inside a loop up to this size: the call runs every turn, and inlined, the loop's values stay in
+// registers across it and the callee's loads and stores can be merged with the loop's (opt/cse.cpp).
+constexpr int kInlineLoopLeaf = 80;
 constexpr int kMaxCalleeBlocks = 24;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
 constexpr int kMaxGrowthPerCaller = 1200;  // instructions added to one caller in one pass
+
+// The blocks inside a loop, by block order: a jump from block t back to block h <= t puts h..t in a loop.
+std::set<std::string> loopBlocks(const Function& f) {
+    std::map<std::string, std::size_t> at;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) at[f.blocks[i].name] = i;
+    std::vector<char> in(f.blocks.size(), 0);
+    for (std::size_t t = 0; t < f.blocks.size(); ++t)
+        for (const Inst& x : f.blocks[t].code) {
+            if (x.op != Inst::Op::Jmp && x.op != Inst::Op::Br) continue;
+            for (const std::string* l : {&x.label, &x.label2}) {
+                auto it = at.find(*l);
+                if (it != at.end() && it->second <= t)
+                    for (std::size_t h = it->second; h <= t; ++h) in[h] = 1;
+            }
+        }
+    std::set<std::string> names;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i)
+        if (in[i]) names.insert(f.blocks[i].name);
+    return names;
+}
 
 bool refusedName(const std::string& n) {
     static const char* const names[] = {"setjmp", "_setjmp", "sigsetjmp", "__okay_setjmp", "__okay_longjmp", "longjmp",
@@ -237,6 +260,7 @@ void inlineCalls(Module& m) {
         int growth = 0;
         std::set<std::string> names;
         for (const Block& b : caller.blocks) names.insert(b.name);
+        std::set<std::string> loops = loopBlocks(caller);
         for (std::size_t bi = 0; bi < caller.blocks.size(); ++bi) {
             for (std::size_t k = 0; k < caller.blocks[bi].code.size(); ++k) {
                 const Inst& in = caller.blocks[bi].code[k];
@@ -257,12 +281,14 @@ void inlineCalls(Module& m) {
                     constArg = constArg || o.kind == Operand::Kind::Imm;
                     slotArg = slotArg || isSlot(o);
                 }
+                const bool hot = loops.count(caller.blocks[bi].name) > 0;
                 if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf) &&
-                    !(slotArg && size <= kInlineSlotArg))
+                    !(slotArg && size <= kInlineSlotArg) && !(hot && leaf && size <= kInlineLoopLeaf))
                     continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;
                 splice(caller, bi, k, it->second, nextReg, serial, names);
+                loops = loopBlocks(caller);
                 break;  // the rest of this block is now in a new block, which the loop reaches later
             }
         }

@@ -46,6 +46,7 @@ const char* opName(Inst::Op op) {
     case Inst::Op::GStore: return "gstore";
     case Inst::Op::Cvt: return "cvt";
     case Inst::Op::Sqrt: return "sqrt";
+    case Inst::Op::Switch: return "switch";
     }
     return "?";
 }
@@ -79,6 +80,17 @@ std::string printModule(const Module& m, bool positions) {
                     s += in.label;
                     s += ", ";
                     s += in.label2;
+                } else if (in.op == Inst::Op::Switch) {
+                    s += "switch ";
+                    s += opnd(in.a);
+                    s += ", ";
+                    s += in.label;
+                    s += ", [";
+                    for (std::size_t i = 0; i < in.labels.size(); ++i) {
+                        if (i) s += ", ";
+                        s += in.labels[i];
+                    }
+                    s += "]";
                 } else if (in.op == Inst::Op::Call) {
                     s += "call ";
                     s += in.dst >= 0 ? "v" + std::to_string(in.dst) : "_";
@@ -310,18 +322,8 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             if (it != id.end()) succs[static_cast<std::size_t>(bi)].push_back(it->second);
         };
         for (const Inst& in : b.code) {
-            if (in.op == Inst::Op::Jmp) {
-                edge(in.label);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Br) {
-                edge(in.label);
-                edge(in.label2);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Ret) {
+            if (terminatesBlock(in.op)) {
+                forEachSuccessor(in, edge);
                 term = true;
                 break;
             }
@@ -355,7 +357,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             int last = static_cast<int>(b.code.size()) - 1;
             for (int ii = 0; ii <= last; ++ii) {
                 const Inst& in = b.code[static_cast<std::size_t>(ii)];
-                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                if (terminatesBlock(in.op)) {
                     last = ii;
                     break;
                 }
@@ -390,7 +392,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             int last = static_cast<int>(b.code.size()) - 1;
             for (int ii = 0; ii <= last; ++ii) {
                 const Inst& in = b.code[static_cast<std::size_t>(ii)];
-                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                if (terminatesBlock(in.op)) {
                     last = ii;
                     break;
                 }

@@ -7,6 +7,7 @@
 #include "check.hpp"
 
 #include "float_programs.hpp"
+#include "switch_programs.hpp"
 #include "win64_programs.hpp"
 #include "x64/select.hpp"
 #include "x64/windows_pe.hpp"
@@ -354,6 +355,44 @@ int main() {
             if (fn) {
                 double got = reinterpret_cast<double (*)(double)>(fn)(2.0);
                 check("the inlined lerp gives 2 + (10 - 2) * 0.25 = 4", sameBits(got, 2.0 + (10.0 - 2.0) * 0.25));
+            }
+        }
+    }
+    {
+        // A switch through a jump table (Inst::Op::Switch): in range, out of range at both ends, a block named twice, the
+        // default named inside the table, and the argument read again after the jump. Each target, with the index in a
+        // register and in its stack slot (no register allocation), and after the optimizer.
+        using namespace switch_programs;
+        int count = 0;
+        const long long* xs = pickArgs(count);
+        const x64::Target targets[] = {x64::Target::SysV, x64::Target::Win64};
+        for (x64::Target t : targets) {
+            const bool win = t == x64::Target::Win64;
+            for (int variant = 0; variant < 3; ++variant) {
+                Module m;
+                m.funcs.push_back(pickFunction("pick"));
+                if (variant == 2) optimizeModule(m, 2);
+                setAllocateRegisters(variant != 1);
+                Image im;
+                x64::selectFunction(im, m.funcs[0], t);
+                setAllocateRegisters(true);
+                const std::string what = std::string(win ? "Windows x64" : "System V") +
+                                         (variant == 0 ? "" : variant == 1 ? ", index in its slot" : ", optimized");
+                std::size_t size = 0;
+                void* fn = im.bad ? nullptr : load(im, "pick", size);
+                check(what + ": the switch selected and loaded", fn != nullptr, im.why);
+                if (!fn) continue;
+                bool all = true;
+                for (int i = 0; i < count; ++i) {
+                    long long got = win ? reinterpret_cast<MS long long (*)(long long)>(fn)(xs[i])
+                                        : reinterpret_cast<long long (*)(long long)>(fn)(xs[i]);
+                    if (got != pickExpected(xs[i])) {
+                        all = false;
+                        std::fprintf(stderr, "  pick(%lld) = %lld, want %lld\n", xs[i], got, pickExpected(xs[i]));
+                    }
+                }
+                check(what + ": the jump table goes to the right block for every argument", all);
+                munmap(static_cast<unsigned char*>(fn) - im.labels.at("pick"), size);
             }
         }
     }

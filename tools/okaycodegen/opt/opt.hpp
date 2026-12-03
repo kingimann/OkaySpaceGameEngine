@@ -34,10 +34,11 @@ void run(Module& m, int level);
 // True when every opcode in the function is one this optimizer knows. A function with an opcode it does not know
 // (added to the IR later) is left alone: never fold or delete what is not understood.
 bool understood(const Function& f);
-bool isTerminator(Inst::Op op);
 // An operation with no effect except writing dst, and that cannot fault. Div and Mod can (divide by zero), a Load
 // can, a Call can do anything.
 bool pureOp(const Inst& in);
+// A switch on a constant, or whose every entry is its default, becomes a jump (opt/cfg.cpp).
+void foldSwitch(Inst& in);
 
 // Calls fn(Operand&) for every operand the instruction READS as a value. Lea's operand is not read as a value (its
 // address is taken); a Call's b is a second result, not a read.

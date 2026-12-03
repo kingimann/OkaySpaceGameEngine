@@ -188,6 +188,26 @@ void jmpRel(Image& im, const std::string& target) {
     rel32(im, target, FixKind::Rel32);
 }
 
+// FF /4 with a register operand: an indirect jump to the address in reg (Intel SDM vol. 2, JMP).
+void jmpReg(Image& im, int reg) {
+    note(im, [&] { return "jmp " + r64(reg); });
+    if (reg & 8) u8(im, 0x41);
+    u8(im, 0xFF);
+    u8(im, modrm(3, 4, reg));
+}
+
+// REX.W 8D /r with mod 00, rm 101: dst = the address of the next instruction plus disp. Returns where disp is, for the
+// caller to fill in once it knows the target (a jump table placed right after the code that reads it).
+std::size_t leaRipHere(Image& im, int dst) {
+    note(im, [&] { return "lea " + r64(dst) + ", [rip+table]"; });
+    rexW(im, dst, Rbp);
+    u8(im, 0x8D);
+    u8(im, modrm(0, dst, Rbp));
+    const std::size_t at = im.bytes.size();
+    i32(im, 0);
+    return at;
+}
+
 void jneRel(Image& im, const std::string& target) {
     note(im, [&] { return "jne " + target; });
     u8(im, 0x0F);

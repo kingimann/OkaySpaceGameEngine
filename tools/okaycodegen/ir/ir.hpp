@@ -47,7 +47,10 @@ struct Inst {
         Mov, Add, Sub, Mul, Div, Mod, And, Or, Xor, Shl, Shr, Neg, Not,
         Ceq, Cne, Clt, Cle, Cgt, Cge, Jmp, Br, Call, Ret,
         Local, Lea, LeaSym, LeaFrame, Load, Store, GLoad, GStore, Cvt,
-        Sqrt  // fp: dst = the square root of a, rounded as IEEE 754 requires (SQRTSD / SQRTSS)
+        Sqrt,  // fp: dst = the square root of a, rounded as IEEE 754 requires (SQRTSD / SQRTSS)
+        // A jump through a table (ends a block): to labels[a] when a, read as an unsigned 64-bit number, is below
+        // labels.size(), else to label (the default). The front end moves the index to start at 0 first.
+        Switch
     } op = Op::Mov;
     int dst = -1;
     int extra = 8;  // byte width for a load, store, or narrowing move
@@ -63,6 +66,7 @@ struct Inst {
     Operand b;
     std::string label;
     std::string label2;
+    std::vector<std::string> labels;  // Switch: the block of each index 0, 1, ... (label is the default)
     std::string func;
     // A call's arguments, by class, as the target's calling convention placed them while the
     // front end lowered the call (ir/abi.hpp; x64/abi_sysv for x86-64 System V):
@@ -85,6 +89,27 @@ struct Inst {
     int disp = 0;
     SrcPos pos;
 };
+
+// The instructions that end a block: a jump, a branch, a switch or a return.
+inline bool terminatesBlock(Inst::Op op) {
+    return op == Inst::Op::Jmp || op == Inst::Op::Br || op == Inst::Op::Switch || op == Inst::Op::Ret;
+}
+
+// Calls f with each block name a jump, branch or switch can go to (a std::string&, const when in is), in order; a
+// branch or a switch may name one block more than once. Every pass that follows the edges of the graph goes through
+// this, so a new kind of block end is added here once.
+template <class I, class F>
+void forEachSuccessor(I& in, F&& f) {
+    if (in.op == Inst::Op::Jmp) {
+        f(in.label);
+    } else if (in.op == Inst::Op::Br) {
+        f(in.label);
+        f(in.label2);
+    } else if (in.op == Inst::Op::Switch) {
+        f(in.label);
+        for (auto& l : in.labels) f(l);
+    }
+}
 
 struct Block {
     std::string name;

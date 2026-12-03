@@ -7,8 +7,6 @@
 namespace okaycodegen {
 namespace opt {
 
-bool isTerminator(Inst::Op op) { return op == Inst::Op::Jmp || op == Inst::Op::Br || op == Inst::Op::Ret; }
-
 namespace {
 
 bool knownOp(Inst::Op op) {
@@ -19,7 +17,7 @@ bool knownOp(Inst::Op op) {
     case Inst::Op::Clt: case Inst::Op::Cle: case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Jmp:
     case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
     case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
-    case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt:
+    case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Switch:
         return true;
     }
     return false;
@@ -53,6 +51,7 @@ std::uint64_t fingerprint(const Function& f) {
             h = hashOperand(h, in.b);
             h = hashString(h, in.label);
             h = hashString(h, in.label2);
+            for (const std::string& l : in.labels) h = hashString(h, l);
             h = hashString(h, in.func);
             for (const Operand& o : in.args) h = hashOperand(h, o);
             for (const Operand& o : in.memArgs) h = hashOperand(h, o);

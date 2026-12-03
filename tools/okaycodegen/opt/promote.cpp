@@ -212,7 +212,7 @@ void promoteLocals(Function& f) {
                 in[static_cast<std::size_t>(b)] = w;
                 for (const Inst& ins : f.blocks[static_cast<std::size_t>(b)].code) {
                     step(ins, w, false);
-                    if (isTerminator(ins.op)) break;
+                    if (terminatesBlock(ins.op)) break;
                 }
                 if (w != out[static_cast<std::size_t>(b)]) {
                     out[static_cast<std::size_t>(b)] = w;
@@ -224,7 +224,7 @@ void promoteLocals(Function& f) {
             std::vector<unsigned> w = in[static_cast<std::size_t>(b)];
             for (const Inst& ins : f.blocks[static_cast<std::size_t>(b)].code) {
                 step(ins, w, true);
-                if (isTerminator(ins.op)) break;
+                if (terminatesBlock(ins.op)) break;
             }
         }
     }

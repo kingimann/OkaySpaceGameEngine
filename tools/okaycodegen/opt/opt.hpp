@@ -89,6 +89,9 @@ void simplifyCfg(Function& f);       // removes what cannot run, threads jumps, 
 void foldAndPropagate(Function& f);  // constant folding and propagation, copy propagation, simple algebra
 void eliminateDead(Function& f);     // removes instructions whose result nobody reads
 void hoistInvariants(Function& f);   // loop-invariant code motion
+// Innermost loops read copies of the registers they only read (made in the block in front), so the allocator can keep
+// the loop's part of a long live range in a register. Run last: copy propagation would undo it.
+void splitLoopInvariants(Function& f);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers

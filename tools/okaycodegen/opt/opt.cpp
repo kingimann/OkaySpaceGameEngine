@@ -144,6 +144,7 @@ void run(Module& m, int level) {
     if (level >= 2) optimizeMore(m);
     for (Function& f : m.funcs) {
         rotateLoops(f);
+        if (level >= 2) splitLoopInvariants(f);
         placeColdBlocks(f);
     }
 }

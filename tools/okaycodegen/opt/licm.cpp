@@ -199,6 +199,36 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
     return true;
 }
 
+// The natural loop of each header (the blocks that reach a back edge's tail without passing the header), the loops
+// that share a header merged.
+std::map<int, std::vector<char>> naturalLoops(const Cfg& g, const std::vector<int>& idom) {
+    std::map<int, std::vector<char>> loops;
+    for (int t = 0; t < g.n; ++t) {
+        if (idom[static_cast<std::size_t>(t)] < 0) continue;
+        for (int h : g.succ[static_cast<std::size_t>(t)]) {
+            if (!dominates(idom, h, t)) continue;
+            std::vector<char>& body = loops[h];
+            if (body.empty()) body.assign(static_cast<std::size_t>(g.n), 0);
+            body[static_cast<std::size_t>(h)] = 1;
+            std::vector<int> work;
+            if (!body[static_cast<std::size_t>(t)]) {
+                body[static_cast<std::size_t>(t)] = 1;
+                work.push_back(t);
+            }
+            while (!work.empty()) {
+                int x = work.back();
+                work.pop_back();
+                for (int p : g.pred[static_cast<std::size_t>(x)]) {
+                    if (body[static_cast<std::size_t>(p)] || idom[static_cast<std::size_t>(p)] < 0) continue;
+                    body[static_cast<std::size_t>(p)] = 1;
+                    work.push_back(p);
+                }
+            }
+        }
+    }
+    return loops;
+}
+
 }  // namespace
 
 void hoistInvariants(Function& f) {
@@ -209,31 +239,7 @@ void hoistInvariants(Function& f) {
         std::vector<char> taken = addressTaken(f);
         Liveness live;
         if (!computeLiveness(f, g, taken, live)) return;
-        // The natural loop of each header, with the loops that share a header merged.
-        std::map<int, std::vector<char>> loops;
-        for (int t = 0; t < g.n; ++t) {
-            if (idom[static_cast<std::size_t>(t)] < 0) continue;
-            for (int h : g.succ[static_cast<std::size_t>(t)]) {
-                if (!dominates(idom, h, t)) continue;
-                std::vector<char>& body = loops[h];
-                if (body.empty()) body.assign(static_cast<std::size_t>(g.n), 0);
-                body[static_cast<std::size_t>(h)] = 1;
-                std::vector<int> work;
-                if (!body[static_cast<std::size_t>(t)]) {
-                    body[static_cast<std::size_t>(t)] = 1;
-                    work.push_back(t);
-                }
-                while (!work.empty()) {
-                    int x = work.back();
-                    work.pop_back();
-                    for (int p : g.pred[static_cast<std::size_t>(x)]) {
-                        if (body[static_cast<std::size_t>(p)] || idom[static_cast<std::size_t>(p)] < 0) continue;
-                        body[static_cast<std::size_t>(p)] = 1;
-                        work.push_back(p);
-                    }
-                }
-            }
-        }
+        std::map<int, std::vector<char>> loops = naturalLoops(g, idom);
         std::vector<std::pair<int, int>> order;  // (size, header), the smallest loop first
         for (const auto& l : loops) {
             int size = 0;
@@ -255,6 +261,99 @@ void hoistInvariants(Function& f) {
             }
         }
         if (!did) return;
+    }
+}
+
+// Live-range splitting at innermost loops (the idea of splitting a live range at loop boundaries so the part inside
+// the loop can have a register of its own: Cooper and Simpson, "Live Range Splitting in a Graph Coloring Register
+// Allocator", 1998; Muchnick 16.3.11). The register allocator (ir/ir.cpp) spills a whole live range; a value set before
+// the function's busiest stretch and read in a hot loop far below is then read from the stack every turn. Here a
+// register read in an innermost loop (one with no loop inside and no call) and set nowhere in it is copied into a new
+// register in the block in front of the loop, and the loop reads the copy: a short, dense range that the allocator keeps
+// in a register while the long one may sit on the stack. At most kSplitPerLoop registers per loop, the most read first.
+// Runs last (no pass after it would copy-propagate the copy away).
+void splitLoopInvariants(Function& f) {
+    constexpr int kSplitPerLoop = 8;
+    if (!understood(f)) return;
+    Cfg g = buildCfg(f);
+    std::vector<int> idom = dominators(g);
+    std::vector<char> taken = addressTaken(f);
+    std::map<int, std::vector<char>> loops = naturalLoops(g, idom);
+    int next = registerCount(f);
+    std::vector<std::pair<int, std::vector<char>>> innermost;
+    for (const auto& l : loops) {
+        bool inner = true;
+        for (const auto& other : loops)
+            if (other.first != l.first && l.second[static_cast<std::size_t>(other.first)]) inner = false;
+        if (inner) innermost.push_back(l);
+    }
+    for (const auto& l : innermost) {
+        const int h = l.first;
+        const std::vector<char>& body = l.second;
+        // the block in front: the one outside predecessor of h, which goes only to h and has no other exit
+        int host = -1;
+        for (int p : g.pred[static_cast<std::size_t>(h)]) {
+            if (body[static_cast<std::size_t>(p)]) continue;
+            if (host >= 0) {
+                host = -2;
+                break;
+            }
+            host = p;
+        }
+        if (host < 0 || g.succ[static_cast<std::size_t>(host)].size() != 1) continue;
+        Block& hb = f.blocks[static_cast<std::size_t>(host)];
+        const std::size_t hostSize = effectiveSize(hb);
+        if (hostSize != hb.code.size()) continue;  // dead code after a terminator: leave it alone
+        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && isTerminator(hb.code.back().op)) continue;
+        std::map<int, int> reads;
+        std::set<int> setInLoop;
+        bool calls = false;
+        for (int b = 0; b < g.n; ++b) {
+            if (!body[static_cast<std::size_t>(b)]) continue;
+            const Block& blk = f.blocks[static_cast<std::size_t>(b)];
+            for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
+                const Inst& in = blk.code[k];
+                if (in.op == Inst::Op::Call && !in.noReturn) calls = true;
+                forDefs(in, [&](int d) { setInLoop.insert(d); });
+                if (in.op == Inst::Op::Lea) continue;  // an address is not a read
+                forUses(in, [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg && o.reg >= 0) reads[o.reg] += 1;
+                });
+            }
+        }
+        if (calls) continue;
+        std::vector<std::pair<int, int>> pick;  // (-reads, register)
+        for (const auto& r : reads)
+            if (!setInLoop.count(r.first) && !taken[static_cast<std::size_t>(r.first)]) pick.push_back({-r.second, r.first});
+        std::sort(pick.begin(), pick.end());
+        if (pick.size() > static_cast<std::size_t>(kSplitPerLoop)) pick.resize(static_cast<std::size_t>(kSplitPerLoop));
+        if (pick.empty()) continue;
+        std::map<int, int> copyOf;
+        std::vector<Inst> moves;
+        for (const auto& pr : pick) {
+            Inst mv;
+            mv.op = Inst::Op::Mov;
+            mv.dst = next;
+            mv.a = Operand::vreg(pr.second);
+            mv.extra = 8;
+            mv.pos = hb.code.empty() ? SrcPos{} : hb.code.back().pos;
+            copyOf[pr.second] = next++;
+            moves.push_back(mv);
+        }
+        std::size_t at = hb.code.size();
+        if (!hb.code.empty() && hb.code.back().op == Inst::Op::Jmp) at -= 1;
+        hb.code.insert(hb.code.begin() + static_cast<std::ptrdiff_t>(at), moves.begin(), moves.end());
+        for (int b = 0; b < g.n; ++b) {
+            if (!body[static_cast<std::size_t>(b)]) continue;
+            for (Inst& in : f.blocks[static_cast<std::size_t>(b)].code) {
+                if (in.op == Inst::Op::Lea) continue;
+                forUses(in, [&](Operand& o) {
+                    if (o.kind != Operand::Kind::Reg) return;
+                    auto it = copyOf.find(o.reg);
+                    if (it != copyOf.end()) o.reg = it->second;
+                });
+            }
+        }
     }
 }
 

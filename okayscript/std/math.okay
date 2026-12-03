@@ -997,20 +997,216 @@ public f32 TruncF32(f32 x) { return Trunc(x) as f32 }
 public f32 CeilF32(f32 x) { return Ceil(x) as f32 }
 public f32 RoundF32(f32 x) { return Round(x) as f32 }
 public f32 FmodF32(f32 x, f32 y) { return Fmod(x, y) as f32 }
-public f32 HypotF32(f32 x, f32 y) { return Hypot(x, y) as f32 }
-public f32 SinF32(f32 x) { return Sin(x) as f32 }
-public f32 CosF32(f32 x) { return Cos(x) as f32 }
-public f32 TanF32(f32 x) { return Tan(x) as f32 }
-public f32 AsinF32(f32 x) { return Asin(x) as f32 }
-public f32 AcosF32(f32 x) { return Acos(x) as f32 }
-public f32 AtanF32(f32 x) { return Atan(x) as f32 }
-public f32 Atan2F32(f32 y, f32 x) { return Atan2(y, x) as f32 }
-public f32 ExpF32(f32 x) { return Exp(x) as f32 }
-public f32 Exp2F32(f32 x) { return Exp2(x) as f32 }
-public f32 LogF32(f32 x) { return Log(x) as f32 }
-public f32 Log2F32(f32 x) { return Log2(x) as f32 }
-public f32 Log10F32(f32 x) { return Log10(x) as f32 }
-public f32 PowF32(f32 x, f32 y) { return Pow(x, y) as f32 }
+// The f32 functions below compute in f64 with short polynomials and round once to f32 (design note 43). An f32 has 24
+// bits; each core's own error stays below about 2^-33 of the result, so the f32 is within 1 ulp of the exact value
+// (half an ulp from the final rounding, plus that). The f64 functions above carry double-double work to be good to
+// about 2^-60, which an f32 does not need. Arguments a core does not take (NaN, infinities, zeros where they are
+// special, huge trigonometric arguments, a negative base of Pow) go to the f64 function, rounded once as before.
+
+// sin and cos of x for |x| < 2^19: r = x - k pi/2 in three parts (k CW_PIO2_1 is exact: k has under 20 bits and
+// CW_PIO2_1 33), then sin r = r + r^3 (-1/6 + ...) to r^11 and cos r = 1 - r^2/2 + r^4 (1/24 + ...) to r^12 on
+// |r| <= pi/4 (the f64 kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
+// argument does not come here: its sign must come back (sin -0 = -0), and the polynomial's sum gives +0.
+// which: 0 sin, 1 cos, 2 tan.
+f64 TrigF32(f64 x, i64 which) {
+    f64 kf = (x * INV_PIO2 + MAGIC) - MAGIC
+    f64 r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
+    i64 q = ((kf as i64) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
+    f64 z = r * r
+    f64 sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
+    f64 cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
+    if (which == 2) {
+        if ((q & 1) == 0) {
+            return sn / cs
+        }
+        return -cs / sn
+    }
+    if (q == 0) {
+        return sn
+    }
+    if (q == 1) {
+        return cs
+    }
+    if (q == 2) {
+        return -sn
+    }
+    return -cs
+}
+
+// 2^w for |w| < 1000: n = round(64 w), 2^w = 2^(n/64) 2^((w - n/64)), the first factor from Exp's table EXP_T_HI
+// and 2^(n >> 6), the second exp(r) with r = (w - n/64) ln 2, |r| <= ln2/128, as 1 + r + r^2/2 + r^3/6 + r^4/24
+// (the next term is below 2^-41). The f64 result may be above the f32 range or below it; the caller's rounding to
+// f32 gives the infinity, the subnormal or the zero.
+f64 Exp2F32Core(f64 w) {
+    f64 nf = (w * 64.0 + MAGIC) - MAGIC
+    i64 n = nf as i64
+    f64 r = (w - nf * 0.015625) * LN2_FULL_HI
+    f64 p = 1.0 + r + r * r * (0.5 + r * (0.16666666666666666 + r * 0.041666666666666664))
+    return EXP_T_HI[n & 63] * p * Pow2(n >> 6)
+}
+
+// log2 x for an f64 x > 0 that came from a finite f32 (so it is normal in f64): x = 2^e m with m in [sqrt(1/2),
+// sqrt 2), s = (m - 1)/(m + 1), ln m = 2 (s + s^3/3 + ... + s^13/13) (|s| <= 0.172; the next term is below 2^-46 of
+// it, enough for Pow, whose exponent multiplies it), log2 x = e + ln m / ln 2.
+f64 Log2F32Core(f64 x) {
+    u64 b = Bits(x)
+    i64 e = ((b >> 52) as i64) - 1023
+    f64 m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
+    if (m > 1.4142135623730951) {
+        m = m * 0.5
+        e = e + 1
+    }
+    f64 s = (m - 1.0) / (m + 1.0)
+    f64 z = s * s
+    f64 lm = 2.0 * s + 2.0 * s * z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 + z * (0.1111111111111111 +
+             z * (0.09090909090909091 + z * 0.07692307692307693)))))
+    return (e as f64) + lm * INV_LN2_HI
+}
+
+// atan a for a >= 0 (inf too): a > 1 uses pi/2 - atan(1/a); t > tan(pi/12) uses pi/6 + atan((t sqrt3 - 1)/(sqrt3 + t));
+// then |t| <= tan(pi/12) = 0.268 and atan t = t - t^3/3 + ... - t^15/15 (the next term is below 2^-34 of it).
+f64 AtanPosF32(f64 a) {
+    bool inv = a > 1.0
+    f64 t = a
+    if (inv) {
+        t = 1.0 / a
+    }
+    f64 base = 0.0
+    if (t > 0.2679491924311228) {
+        t = (t * 1.7320508075688772 - 1.0) / (1.7320508075688772 + t)
+        base = 0.5235987755982988
+    }
+    f64 z = t * t
+    f64 r = base + (t - t * z * (0.3333333333333333 - z * (0.2 - z * (0.14285714285714285 - z * (0.1111111111111111 -
+            z * (0.09090909090909091 - z * (0.07692307692307693 - z * 0.06666666666666667)))))))
+    if (inv) {
+        return PIO2_HI - r
+    }
+    return r
+}
+
+public f32 HypotF32(f32 x, f32 y) {
+    f64 a = x as f64
+    f64 b = y as f64
+    if (!(AbsNumber(a) < INF && AbsNumber(b) < INF)) {
+        return Hypot(a, b) as f32  // inf beats NaN, as in C
+    }
+    return Sqrt(a * a + b * b) as f32  // an f32 squared is exact in f64, and the sum has no overflow
+}
+public f32 SinF32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
+        return Sin(v) as f32  // NaN, infinities, huge arguments; a zero keeps its sign
+    }
+    return TrigF32(v, 0) as f32
+}
+public f32 CosF32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 524288.0)) {
+        return Cos(v) as f32
+    }
+    return TrigF32(v, 1) as f32
+}
+public f32 TanF32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
+        return Tan(v) as f32  // NaN, infinities, huge arguments; a zero keeps its sign
+    }
+    return TrigF32(v, 2) as f32
+}
+public f32 AsinF32(f32 x) {
+    f64 v = x as f64
+    f64 a = AbsNumber(v)
+    if (!(a < 1.0) || v == 0.0) {
+        return Asin(v) as f32  // |x| >= 1, NaN; a zero keeps its sign
+    }
+    f64 r = AtanPosF32(a / Sqrt((1.0 - a) * (1.0 + a)))
+    if (v < 0.0) {
+        return -r as f32
+    }
+    return r as f32
+}
+public f32 AcosF32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 1.0)) {
+        return Acos(v) as f32
+    }
+    return (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as f32
+}
+public f32 AtanF32(f32 x) {
+    f64 v = x as f64
+    if (v != v || v == 0.0) {
+        return x  // a zero keeps its sign
+    }
+    f64 r = AtanPosF32(AbsNumber(v))
+    if (v < 0.0) {
+        return -r as f32
+    }
+    return r as f32
+}
+public f32 Atan2F32(f32 y, f32 x) {
+    f64 b = y as f64
+    f64 a = x as f64
+    if (!(AbsNumber(a) < INF && AbsNumber(b) < INF) || a == 0.0 || b == 0.0) {
+        return Atan2(b, a) as f32
+    }
+    f64 r = AtanPosF32(AbsNumber(b / a))  // the quotient of two f32s neither overflows nor underflows in f64
+    if (a < 0.0) {
+        r = PI_HI - r
+    }
+    if (b < 0.0) {
+        return -r as f32
+    }
+    return r as f32
+}
+public f32 ExpF32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 600.0)) {
+        return Exp(v) as f32
+    }
+    return Exp2F32Core(v * INV_LN2_HI) as f32
+}
+public f32 Exp2F32(f32 x) {
+    f64 v = x as f64
+    if (!(AbsNumber(v) < 999.0)) {
+        return Exp2(v) as f32
+    }
+    return Exp2F32Core(v) as f32
+}
+public f32 LogF32(f32 x) {
+    f64 v = x as f64
+    if (!(v > 0.0 && v < INF)) {
+        return Log(v) as f32
+    }
+    return (Log2F32Core(v) * LN2_FULL_HI) as f32
+}
+public f32 Log2F32(f32 x) {
+    f64 v = x as f64
+    if (!(v > 0.0 && v < INF)) {
+        return Log2(v) as f32
+    }
+    return Log2F32Core(v) as f32
+}
+public f32 Log10F32(f32 x) {
+    f64 v = x as f64
+    if (!(v > 0.0 && v < INF)) {
+        return Log10(v) as f32
+    }
+    return (Log2F32Core(v) * 0.3010299956639812) as f32  // log10 2
+}
+// x^y = 2^(y log2 x) for 0 < x < inf and finite y; every other case (a negative or zero base, infinities, NaN, and
+// |y log2 x| >= 999) is the f64 Pow's, with its rules for odd whole exponents and the rest.
+public f32 PowF32(f32 x, f32 y) {
+    f64 a = x as f64
+    f64 b = y as f64
+    if (a > 0.0 && a < INF && AbsNumber(b) < INF) {
+        f64 w = b * Log2F32Core(a)
+        if (AbsNumber(w) < 999.0) {
+            return Exp2F32Core(w) as f32
+        }
+    }
+    return Pow(a, b) as f32
+}
 
 // ---- BEGIN GENERATED by okayscript/native/tests/math/gen_math_tables.py (do not edit by hand)
 // pi, pi/2 and the others as double-doubles (hi + lo); LN2_HI has 42 bits so e * LN2_HI is exact.

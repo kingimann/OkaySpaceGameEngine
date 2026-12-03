@@ -45,10 +45,15 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 // loadable segment). An offset into Image::bytes is at this address + the offset.
 std::uint64_t executablePayloadAddress();
 
-// A section that is not loaded: written after the segment, named in the section header table.
+// A section named in the section header table. Not loaded (addr 0): its bytes are written after the segment. Loaded
+// (addr not 0): it is already in the payload at that address, `size` bytes, and is listed with SHF_ALLOC; nothing is
+// written for it.
 struct ElfExtraSection {
     std::string name;  // ".debug_line"
     std::vector<unsigned char> bytes;
+    std::uint64_t addr = 0;
+    std::uint64_t size = 0;
+    std::uint32_t type = 1;  // SHT_PROGBITS
 };
 
 // writeElfExecutable, plus the extra sections after the loadable segment with a section header table (the null section,
@@ -59,8 +64,13 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 // What a target's executable writer (x64/linux_elf.hpp, arm64/linux_elf.hpp, x64/windows_pe.hpp) adds beyond the code:
 //  - always: a module global named kTraceGlobal (obj/image.hpp) is filled in with the trace table.
 //  - debugLine: a DWARF 5 .debug_line section with the same rows, for outside debuggers (writeDebugLine; ELF only).
+//  - unwindTables: .eh_frame (obj/eh_frame.hpp, the same rules as in an object) and .eh_frame_hdr (its sorted search
+//    table) loaded after the payload, with a PT_GNU_EH_FRAME program header, so debuggers and profilers (gdb, perf) walk
+//    the stack of an OkayScript program. The code's addresses do not change: the payload still starts at
+//    executablePayloadAddress(); the program header table then moves to the end of the loaded bytes (two entries).
 struct ExecutableOptions {
     bool debugLine = false;
+    bool unwindTables = false;
 };
 
 // The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),

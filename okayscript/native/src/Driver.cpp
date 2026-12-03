@@ -201,6 +201,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     std::string error;
     okaycodegen::ExecutableOptions xo;
     xo.debugLine = true;
+    xo.unwindTables = true;  // .eh_frame and .eh_frame_hdr in Linux programs, for debuggers and profilers (section 44)
     if (o.emitObj && o.target == Target::WindowsX64) {
         // A COFF object for a C or C++ program on Windows (section 33): System V inside, kernel32 through adapters and
         // __imp_ pointers, a Microsoft x64 entry per `export "C"`, unwind tables. With --windows-stand-ins the same code as

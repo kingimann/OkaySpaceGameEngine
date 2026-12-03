@@ -240,7 +240,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     lower.objectFile = o.emitObj;
     lower.target = o.target;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
-    if (o.optimize) okaycodegen::optimizeModule(m);
+    // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
+    // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
+    if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     std::string error;
     okaycodegen::ExecutableOptions xo;

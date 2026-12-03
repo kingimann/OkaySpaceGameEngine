@@ -11,19 +11,7 @@ namespace ImageWrite {
 namespace {
 
 // ---- checksums ----------------------------------------------------------------------------------
-const std::uint32_t* CrcTable() {
-    static std::uint32_t table[256];
-    static bool ready = false;
-    if (!ready) {
-        for (std::uint32_t n = 0; n < 256; ++n) {
-            std::uint32_t c = n;
-            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[n] = c;
-        }
-        ready = true;
-    }
-    return table;
-}
+// CRC-32 is inline in ImageWrite.hpp.
 
 // ---- bit writer (DEFLATE packs bits LSB first) ----------------------------------------------------
 struct BitWriter {
@@ -216,13 +204,6 @@ void PutChunk(std::vector<std::uint8_t>& out, const char type[4], const std::uin
 }
 
 } // namespace
-
-std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc) {
-    const std::uint32_t* t = CrcTable();
-    crc = ~crc;
-    for (std::size_t i = 0; i < size; ++i) crc = t[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return ~crc;
-}
 
 std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler) {
     std::uint32_t a = adler & 0xFFFF, b = adler >> 16;

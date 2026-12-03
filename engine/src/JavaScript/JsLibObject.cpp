@@ -4,6 +4,7 @@
 // console.log for game scripts. Written from those spec sections. There is no
 // eval and no Function constructor: game scripts can not compile code from strings.
 #include "JsInternal.hpp"
+#include "okay/Core/Utf8.hpp"
 #include <unordered_set>
 #include <cmath>
 #include <cstdlib>
@@ -593,17 +594,19 @@ Value UriDecode(Runtime& rt, const Value& v, bool keepReserved) {
         }
         int n = (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : (b & 0xF8) == 0xF0 ? 4 : 0;
         if (!n) bad();
-        std::uint32_t cp = (std::uint32_t)b & (n == 2 ? 0x1F : n == 3 ? 0x0F : 0x07);
+        char bytes[4] = {(char)b};
         k += 2;
         for (int j = 1; j < n; ++j) {
             int c = EscapedByte(s, k + 1);
             if (c < 0 || (c & 0xC0) != 0x80) bad();
-            cp = (cp << 6) | (std::uint32_t)(c & 0x3F);
+            bytes[j] = (char)c;
             k += 3;
         }
-        // RFC 3629: no overlong forms, no surrogates, nothing past U+10FFFF
-        static const std::uint32_t minFor[5] = {0, 0, 0x80, 0x800, 0x10000};
-        if (cp < minFor[n] || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) bad();
+        // RFC 3629 (no overlong forms, no surrogates, nothing past U+10FFFF), read by okay::utf8
+        const char* p = bytes;
+        bool valid = false;
+        std::uint32_t cp = okay::utf8::NextChecked(p, bytes + n, valid);
+        if (!valid || p != bytes + n) bad();
         if (cp < 0x10000) out += (char16_t)cp;
         else {
             cp -= 0x10000;

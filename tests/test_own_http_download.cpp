@@ -18,6 +18,7 @@
 //
 // Written for this engine; the server, proxy and checks are our own code.
 #include "okay/Platform/OwnHttpDownload.hpp"
+#include "okay/Core/ImageWrite.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -68,12 +69,8 @@ static std::vector<std::string> Parts(const std::string& dest) {
 static bool AnyPart(const std::string& dest) { return !Parts(dest).empty() || Exists(dest + ".part"); }
 
 // gzip of `s` with stored (uncompressed) deflate blocks, our own writer (RFC 1951 3.2.4, RFC 1952): enough to test the
-// Content-Encoding path end to end. CRC-32 from the reflected polynomial 0xEDB88320, bit by bit.
-static uint32_t Crc32(const std::string& s) {
-    uint32_t c = 0xffffffffu;
-    for (unsigned char b : s) { c ^= b; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
-    return c ^ 0xffffffffu;
-}
+// Content-Encoding path end to end. CRC-32 is the engine's (okay::ImageWrite::Crc32).
+static uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }
 static std::string GzipStored(const std::string& s) {
     std::string g = std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff", 10);
     size_t off = 0;

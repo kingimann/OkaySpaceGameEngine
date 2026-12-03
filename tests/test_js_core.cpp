@@ -343,6 +343,13 @@ void UriFunctions() {
     ExpectError("decodeURIComponent('%ED%A0%80')", "URIError");   // a surrogate
     ExpectError("decodeURIComponent('%F4%90%80%80')", "URIError");   // past U+10FFFF
     ExpectError("decodeURIComponent('%E2%82')", "URIError");   // cut short
+    // decodeURI reads its bytes with okay::utf8 (the engine's one UTF-8 decoder): a real U+FFFD is fine, a stray
+    // continuation byte or an overlong '/' is not
+    Expect("console.log(decodeURIComponent('%EF%BF%BD') === '\\ufffd', decodeURIComponent('%F0%9F%98%80').length)", "true 2");
+    ExpectError("decodeURIComponent('%C0%AF')", "URIError");
+    ExpectError("decodeURIComponent('%E0%80%AF')", "URIError");
+    // source text: a malformed byte in a string literal reads as U+FFFD (the lexer's Utf8To16 is okay::utf8::ToUtf16)
+    Expect("console.log('a\xff' + 'b' === 'a\\ufffdb', '\xc3'.length)", "true 1");
     Expect("try { decodeURI('%'); } catch (e) { console.log(e instanceof URIError, e.name); }", "true URIError");
     Expect("console.log(escape('a b+é\\u0100'), unescape('%u0100%E9%zz%'))", "a%20b+%E9%u0100 \xc4\x80" "é%zz%");
 }

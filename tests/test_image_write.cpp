@@ -4,6 +4,10 @@
 #include "test_framework.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Graphics/Image.hpp"
+#include "okay/Core/Inflate.hpp"
+#include "OkfDecode.hpp"              // shared/: the font file reader's CRC-32
+#include "Render/ZipLite.hpp"         // engine/src: the zip reader's CRC-32
+#include "inflate_reference_slow.hpp" // the separate bit-at-a-time CRC-32 reference
 
 #include <cstdint>
 #include <algorithm>
@@ -99,6 +103,24 @@ int main() {
         // Running checksums continue correctly.
         CHECK(ImageWrite::Crc32(p + 4, 5, ImageWrite::Crc32(p, 4)) == 0xCBF43926u);
         CHECK(ImageWrite::Adler32(p + 4, 5, ImageWrite::Adler32(p, 4)) == 0x091E01DEu);
+        // Every CRC-32 caller is the one okay::ImageWrite::Crc32 (docs/engine/shared_code.md): the same answer as the
+        // bit-at-a-time reference on the same bytes, through each name, whole and continued in pieces.
+        std::uint64_t g = 0x9E3779B97F4A7C15ull;
+        for (int round = 0; round < 200; ++round) {
+            g ^= g << 13; g ^= g >> 7; g ^= g << 17;
+            std::vector<std::uint8_t> d((std::size_t)(g % 3000));
+            for (std::uint8_t& x : d) { g ^= g << 13; g ^= g >> 7; g ^= g << 17; x = (std::uint8_t)g; }
+            const std::string str(d.begin(), d.end());
+            const std::uint32_t want = refslow::detail::Crc32(d);
+            CHECK(ImageWrite::Crc32(d.data(), d.size()) == want);
+            CHECK(ImageWrite::Crc32(str) == want);
+            CHECK(okay::inflate::detail::Crc32(d.data(), d.size()) == want);
+            CHECK(okay::inflate::detail::Crc32(str) == want);
+            CHECK(okf::Crc32(d.data(), d.size()) == want);
+            CHECK(okay::detail::zip::Archive::Crc32(str) == want);
+            const std::size_t cut = d.empty() ? 0 : (std::size_t)(g % d.size());
+            CHECK(ImageWrite::Crc32(d.data() + cut, d.size() - cut, ImageWrite::Crc32(d.data(), cut)) == want);
+        }
         // Adler over a long run (exercises the modulo batching).
         Bytes ff(100000, 0xFF);
         std::uint32_t a = 1, b = 0;

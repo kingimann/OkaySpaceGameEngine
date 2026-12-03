@@ -287,6 +287,7 @@ public:
     bool SetIcon(const uint8_t* rgba, int w, int h) override;
     bool PresentPixels(const uint8_t* rgba, int w, int h) override;
     bool CreateGLContext(const GLAttributes& a) override;
+    void* GLContextHandle() const override { return m_ctx; }
     void DestroyGLContext() override;
     bool MakeCurrent() override;
     void SwapBuffers() override;
@@ -1201,18 +1202,25 @@ bool X11Win::SetInputFocus() {
 bool X11Win::CreateGLContext(const GLAttributes& a) {
     DestroyGLContext();
     if (!m_fbc || !m_sys->m_hasGlx) return false;
+    // shareWith: the other window's context (both are this backend's windows on the same display), or none.
+    GLXContext share = a.shareWith ? (GLXContext)a.shareWith->GLContextHandle() : nullptr;
+    if (a.shareWith && !share) return false;
     using CreateAttribs = GLXContext (*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
     auto create = reinterpret_cast<CreateAttribs>(m_sys->m_glx.glXGetProcAddressARB((const GLubyte*)"glXCreateContextAttribsARB"));
     g_lastXError = 0;
     if (create) {
         const int attrs[] = {0x2091 /*MAJOR*/, a.major, 0x2092 /*MINOR*/, a.minor,
                              0x9126 /*PROFILE_MASK*/, a.compatibility ? 0x2 : 0x1, 0};
-        m_ctx = create(XD, m_fbc, nullptr, True, attrs);
+        m_ctx = create(XD, m_fbc, share, True, attrs);
         XF.XSync(XD, False);
         if (g_lastXError) { m_ctx = nullptr; g_lastXError = 0; }
     }
-    if (!m_ctx) m_ctx = m_sys->m_glx.glXCreateNewContext(XD, m_fbc, GLX_RGBA_TYPE, nullptr, True);   // legacy
+    if (!m_ctx) m_ctx = m_sys->m_glx.glXCreateNewContext(XD, m_fbc, GLX_RGBA_TYPE, share, True);   // legacy
     if (!m_ctx) return false;
+    if (share) {   // GLX 1.4 / GLX_ARB_create_context: a context that cannot share is refused (BadMatch), never made unshared
+        XF.XSync(XD, False);
+        if (g_lastXError) { m_sys->m_glx.glXDestroyContext(XD, m_ctx); m_ctx = nullptr; g_lastXError = 0; return false; }
+    }
     return m_sys->m_glx.glXMakeCurrent(XD, m_win, m_ctx);
 }
 void X11Win::DestroyGLContext() {

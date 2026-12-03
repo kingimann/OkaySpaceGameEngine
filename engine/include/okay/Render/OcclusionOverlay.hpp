@@ -10,10 +10,12 @@
 
 namespace okay {
 
-inline bool SceneHasOverlayNeedingDepth(const Scene& scene) {
+// particlesOnGpu: the GPU renderer drew the particles inside the frame (depth tested there), so only lines and trails count.
+inline bool SceneHasOverlayNeedingDepth(const Scene& scene, bool particlesOnGpu = false) {
     for (const auto& up : scene.Objects()) {
         if (!up || !up->active) continue;
         if (up->GetComponent<LineRenderer>() || up->GetComponent<TrailRenderer>()) return true;
+        if (particlesOnGpu) continue;
         if (auto* ps = up->GetComponent<ParticleSystem>())
             for (const auto& p : ps->Particles()) if (p.alive) return true;
     }

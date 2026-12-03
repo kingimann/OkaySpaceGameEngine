@@ -269,12 +269,12 @@ private:
         SwTexture* color = nullptr; SwTexture* depth = nullptr;
         int vx = 0, vy = 0, vw = 0, vh = 0;
         const SwPipeline* pipe = nullptr; const SwShader* shader = nullptr;
-        const SwBuffer* vb = nullptr; std::uint32_t vbOffset = 0;
+        const SwBuffer* vb[kMaxVertexStreams] = {}; std::uint32_t vbOffset[kMaxVertexStreams] = {};
         const SwBuffer* ib = nullptr; IndexType ibType = IndexType::U16; std::uint32_t ibOffset = 0;
         SampleBinding samples;
         const void* uniforms = nullptr;
     };
-    bool FetchVertex(const State& s, std::uint32_t index, ClipVert& out);
+    bool FetchVertex(const State& s, std::uint32_t index, std::uint32_t instance, ClipVert& out);
     void DrawTriangle(const State& s, const ClipVert& a, const ClipVert& b, const ClipVert& c);
     void RasterTriangle(const State& s, const float* sx, const float* sy, const float* sz, const float* iw,
                         const float (*vw)[kMaxVaryings], int nvar);
@@ -290,18 +290,26 @@ private:
     std::string m_drawError;
 };
 
-bool SoftwareDevice::FetchVertex(const State& s, std::uint32_t index, ClipVert& out) {
+// Per-vertex streams are read at the vertex index, per-instance streams at the instance number.
+bool SoftwareDevice::FetchVertex(const State& s, std::uint32_t index, std::uint32_t instance, ClipVert& out) {
     float attr[kMaxAttributes][4];
     for (auto& a : attr) { a[0] = a[1] = a[2] = 0.0f; a[3] = 1.0f; }
     const VertexLayout& L = s.pipe->desc.layout;
     for (const VertexAttribute& va : L.attributes) {
-        if (!s.vb) { m_drawError = "draw: the pipeline has vertex attributes but no vertex buffer is set"; return false; }
-        const std::size_t at = (std::size_t)s.vbOffset + (std::size_t)index * L.stride + va.offset;
+        const SwBuffer* vb = s.vb[va.stream];
+        if (!vb) { m_drawError = "draw: the pipeline reads a vertex stream that has no buffer set"; return false; }
+        const VertexStream st = L.Stream(va.stream);
+        const std::uint32_t element = st.rate == InputRate::PerInstance ? instance : index;
+        const std::size_t at = (std::size_t)s.vbOffset[va.stream] + (std::size_t)element * st.stride + va.offset;
         const int n = va.format == VertexFormat::Float1 ? 1 : va.format == VertexFormat::Float2 ? 2
                     : va.format == VertexFormat::Float3 ? 3 : 4;
-        const std::size_t bytes = va.format == VertexFormat::UNorm8x4 ? 4 : (std::size_t)n * 4;
-        if (at + bytes > s.vb->bytes.size()) { m_drawError = "draw: vertex read past the end of the vertex buffer"; return false; }
-        const std::uint8_t* p = s.vb->bytes.data() + at;
+        const std::size_t bytes = (std::size_t)VertexFormatBytes(va.format);
+        if (at + bytes > vb->bytes.size()) {
+            m_drawError = st.rate == InputRate::PerInstance ? "draw: instance read past the end of its vertex buffer"
+                                                            : "draw: vertex read past the end of the vertex buffer";
+            return false;
+        }
+        const std::uint8_t* p = vb->bytes.data() + at;
         if (va.format == VertexFormat::UNorm8x4) for (int k = 0; k < 4; ++k) attr[va.location][k] = p[k] * (1.0f / 255.0f);
         else for (int k = 0; k < n; ++k) std::memcpy(&attr[va.location][k], p + k * 4, 4);
     }
@@ -510,13 +518,13 @@ bool SoftwareDevice::Submit(const CommandList& list) {
                 auto sh = m_shaders.find(it->second.desc.shader.id);
                 if (sh == m_shaders.end()) { SetError("Submit: the pipeline's shader was destroyed"); return false; }
                 s.pipe = &it->second; s.shader = &sh->second;
-                ++m_stats.pipelineBinds;
+                CountPipelineBind(c.a);
                 break;
             }
             case CommandList::Op::VertexBuffer: {
                 auto it = m_buffers.find(c.a);
                 if (it == m_buffers.end()) { SetError("Submit: unknown vertex buffer"); return false; }
-                s.vb = &it->second; s.vbOffset = c.b; break;
+                s.vb[c.c] = &it->second; s.vbOffset[c.c] = c.b; break;
             }
             case CommandList::Op::IndexBuffer: {
                 auto it = m_buffers.find(c.a);
@@ -538,8 +546,8 @@ bool SoftwareDevice::Submit(const CommandList& list) {
                 const bool indexed = c.op == CommandList::Op::DrawIndexed;
                 if (indexed && !s.ib) { SetError("Submit: DrawIndexed without an index buffer"); return false; }
                 const std::uint32_t count = c.a - c.a % 3;
-                ++m_stats.draws;
-                m_stats.trianglesIn += count / 3;
+                CountDraw(count, c.d);
+                for (std::uint32_t inst = 0; inst < c.d; ++inst)   // instances in order: the same as c.d separate draws
                 for (std::uint32_t i = 0; i < count; i += 3) {
                     ClipVert v[3];
                     for (int k = 0; k < 3; ++k) {
@@ -552,7 +560,7 @@ bool SoftwareDevice::Submit(const CommandList& list) {
                             else std::memcpy(&vi, &s.ib->bytes[at], 4);
                             vi = (std::uint32_t)((std::int64_t)vi + (std::int32_t)c.c);
                         }
-                        if (!FetchVertex(s, vi, v[k])) { SetError("Submit: " + m_drawError); return false; }
+                        if (!FetchVertex(s, vi, inst, v[k])) { SetError("Submit: " + m_drawError); return false; }
                     }
                     DrawTriangle(s, v[0], v[1], v[2]);
                 }

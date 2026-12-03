@@ -31,7 +31,7 @@ typedef double GLdouble;
 #include <cmath>
 #include <cstring>
 #include <string>
-#include <cstring>
+#include <vector>
 
 // ---- Modern GL enums/types not in gl.h (1.1) ------------------------------------
 #ifndef GL_FRAGMENT_SHADER
@@ -58,6 +58,9 @@ typedef double GLdouble;
 #endif
 #ifndef GL_RGBA8
 #define GL_RGBA8               0x8058
+#endif
+#ifndef GL_ELEMENT_ARRAY_BUFFER
+#define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #endif
 #ifndef GL_RGBA16F
 #define GL_RGBA16F             0x881A
@@ -182,6 +185,24 @@ typedef void   (*PFNDrawElements)(GLenum, GLsizei, GLenum, const void*);
 typedef void   (*PFNBlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum);
 typedef void   (*PFNBufferSubData)(GLenum, GLsizeiptrOK, GLsizeiptrOK, const void*);
 typedef void   (*PFNClearDepth)(GLdouble);
+// GPU timing (GL 3.3 core / GL_ARB_timer_query): timestamp queries read a frame or more later.
+typedef void   (*PFNGenQueries)(GLsizei, GLuint*);
+typedef void   (*PFNDeleteQueries)(GLsizei, const GLuint*);
+typedef void   (*PFNQueryCounter)(GLuint, GLenum);
+typedef void   (*PFNGetQueryObjectiv)(GLuint, GLenum, GLint*);
+typedef void   (*PFNGetQueryObjectui64v)(GLuint, GLenum, std::uint64_t*);
+// Optional: presenting through a texture shared with the GL painter's context (RenderToGLTexture). GLsync is a pointer.
+typedef void*  (*PFNFenceSync)(GLenum, GLbitfield);
+typedef void   (*PFNWaitSync)(void*, GLbitfield, unsigned long long);
+typedef void   (*PFNDeleteSync)(void*);
+typedef void   (*PFNFinish)(void);
+typedef void   (*PFNFlush)(void);
+// Instanced draws (GL 3.3 core, or GL_ARB_instanced_arrays + GL_ARB_draw_instanced): the RHI's DrawInstanced.
+// glVertexAttrib4fv (GL 2.0) sets a constant attribute: the RHI's instancing fallback on contexts without them.
+typedef void   (*PFNVertexAttribDivisor)(GLuint, GLuint);
+typedef void   (*PFNDrawArraysInstanced)(GLenum, GLint, GLsizei, GLsizei);
+typedef void   (*PFNDrawElementsInstanced)(GLenum, GLsizei, GLenum, const void*, GLsizei);
+typedef void   (*PFNVertexAttrib4fv)(GLuint, const GLfloat*);
 
 struct GL {
     PFNCreateShader CreateShader; PFNShaderSource ShaderSource; PFNCompileShader CompileShader;
@@ -217,6 +238,15 @@ struct GL {
     // optional: the RHI OpenGL backend (it refuses to start without ColorMask, CullFace and DrawElements)
     PFNColorMask ColorMask = nullptr; PFNCullFace CullFace = nullptr; PFNDrawElements DrawElements = nullptr;
     PFNBlendFuncSeparate BlendFuncSeparate = nullptr; PFNBufferSubData BufferSubData = nullptr; PFNClearDepth ClearDepth = nullptr;
+    // optional: GPU timestamps (GLRenderer::HardwareTimer)
+    PFNGenQueries GenQueries = nullptr; PFNDeleteQueries DeleteQueries = nullptr; PFNQueryCounter QueryCounter = nullptr;
+    PFNGetQueryObjectiv GetQueryObjectiv = nullptr; PFNGetQueryObjectui64v GetQueryObjectui64v = nullptr;
+    // optional: RenderToGLTexture (fences from GL 3.2 / ARB_sync; Finish / Flush are GL 1.0)
+    PFNFenceSync FenceSync = nullptr; PFNWaitSync WaitSync = nullptr; PFNDeleteSync DeleteSync = nullptr;
+    PFNFinish Finish = nullptr; PFNFlush Flush = nullptr;
+    // optional: instanced draws (the RHI's Caps::instancing) and constant attributes (its fallback)
+    PFNVertexAttribDivisor VertexAttribDivisor = nullptr; PFNDrawArraysInstanced DrawArraysInstanced = nullptr;
+    PFNDrawElementsInstanced DrawElementsInstanced = nullptr; PFNVertexAttrib4fv VertexAttrib4fv = nullptr;
     bool ok = false;
 };
 extern GL g;   // resolved entry points (defined in GLRendererShaders.cpp)
@@ -249,7 +279,20 @@ GLuint compile(GLenum type, const char* src);
 GLuint buildQuadProgram(const char* fragSrc);
 bool makeColorTarget(unsigned int& fbo, unsigned int& tex, int w, int h, bool hdr);
 std::uint64_t MeshKey(const SkinnedMesh* skin);   // defined with the mesh cache (GLRendererResources.cpp)
+// The same GL calls, counted into the frame's render statistics (Debug/RenderStats.hpp: buffer uploads and bytes,
+// program switches, draw calls with their triangles). Defined in GLRendererResources.cpp.
+void CountedBufferData(GLenum target, GLsizeiptrOK bytes, const void* data, GLenum usage);
+void CountedUseProgram(GLuint program);
+void CountedDrawArrays(GLenum mode, GLint first, GLsizei count);
+void CountedDrawElements(GLenum mode, GLsizei count, GLenum type, const void* offset);
 int GpuTextureCategory();
+// A picture's import settings (Filter, Wrap, Mipmaps, anisotropy) on the texture bound to GL_TEXTURE_2D. GLRendererResources.cpp.
+void ApplyTextureSampling(const TextureSampling& ts);
+// The current context's extension names (GL 3.0+ one by one, GL 2.1 from the one string). GLRendererResources.cpp.
+std::vector<std::string> ContextExtensions();
+// Desktop GL `major`.`minor` or newer, or (when given) every named extension. A loaded entry point is not proof of
+// support (GLX hands out any name), so optional features ask this too. Needs LoadGL; false on OpenGL ES.
+bool ContextHas(int major, int minor, const char* ext1 = nullptr, const char* ext2 = nullptr);
 const float kSsaoFar = 150.0f;   // linear-depth range; AO fades out beyond this
 
 } // namespace gl_render

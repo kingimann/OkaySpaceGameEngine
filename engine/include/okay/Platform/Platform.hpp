@@ -166,6 +166,10 @@ struct GLAttributes {
     int major = 3, minor = 2;
     bool compatibility = true;   // compatibility profile (the engine's GL 1.x paths need it)
     int depthBits = 24;
+    /// Share textures and buffers with the GL context of this window (null = share with nothing). The 3D renderer's context
+    /// shares with the GL painter's, so a frame it draws into a painter texture is shown with no copy through the CPU. Creating
+    /// the context fails when the driver refuses to share (the caller then makes an unshared one).
+    const class Window* shareWith = nullptr;
 };
 
 /// What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
@@ -246,6 +250,9 @@ public:
     virtual void SwapBuffers() = 0;
     virtual bool SetSwapInterval(int interval) = 0;   // 0 = off, 1 = vsync
     virtual void GetDrawableSize(int& w, int& h) const = 0;
+    /// The backend's handle of this window's GL context (GLXContext, HGLRC), null when it has none or the backend does not say.
+    /// Only for GLAttributes::shareWith.
+    virtual void* GLContextHandle() const { return nullptr; }
 };
 
 // ---- Audio -------------------------------------------------------------------

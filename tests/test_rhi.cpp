@@ -11,7 +11,13 @@
 #include "rhi_test_scene.hpp"
 #include "okay/Render/RHI/BloomPass.hpp"
 #include "okay/Render/RHI/SurfaceShader.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Scene/Scene.hpp"
+#include "okay/Scene/GameObject.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 using namespace okay;
@@ -352,6 +358,180 @@ int main() {
         int lit = 0; for (std::size_t k = 0; k < e.size(); k += 4) if (e[k + 3] == 255) ++lit;
         CHECK(lit > 400);   // the cube covers a good part of the picture
         CHECK(!draw(3, a) && fx.dev->LastError().find("index") != std::string::npos);   // reads past the index buffer
+    }
+
+    // ---- Instanced draws: one draw of n instances equals n separate draws, pixel for pixel ----
+    {
+        auto dev = CreateSoftwareDevice();
+        CHECK(dev->GetCaps().instancing);
+        const int W = 64, H = 48, N = 9;
+        for (int indexed = 0; indexed < 2; ++indexed) {
+            std::vector<std::uint8_t> one, sep; std::string err;
+            const Stats before = dev->GetStats();
+            CHECK(rhitest::DrawInstancedScene(*dev, W, H, N, true, indexed != 0, one, &err));
+            if (!err.empty()) std::printf("  instanced: %s\n", err.c_str());
+            const Stats mid = dev->GetStats();
+            CHECK(mid.draws - before.draws == 1 && mid.instances - before.instances == (std::uint64_t)N);
+            CHECK(mid.trianglesIn - before.trianglesIn == 2u * N);
+            CHECK(rhitest::DrawInstancedScene(*dev, W, H, N, false, indexed != 0, sep, &err));
+            CHECK(dev->GetStats().draws - mid.draws == (std::uint64_t)N);
+            CHECK(!one.empty() && one == sep);
+            int changed = 0;   // the instances really drew (not two empty pictures)
+            for (std::size_t k = 0; k < one.size(); k += 4) if (one[k] != one[0] || one[k + 1] != one[1]) ++changed;
+            CHECK(changed > W * H / 8);
+        }
+        CHECK(dev->LiveResources() == 0);
+    }
+    // ---- Instanced draws: layout rules and validation ----
+    {
+        Fixture fx;
+        ShaderHandle ish = fx.dev->CreateShader(rhitest::InstancedShader());
+        PipelineDesc pd; pd.shader = ish;
+        pd.layout.streams = {VertexStream{12, InputRate::PerVertex}, VertexStream{sizeof(rhitest::InstanceData), InputRate::PerInstance}};
+        pd.layout.attributes = {VertexAttribute{0, VertexFormat::Float3, 0, 0}, VertexAttribute{1, VertexFormat::Float4, 0, 1},
+                                VertexAttribute{2, VertexFormat::UNorm8x4, 16, 1}};
+        CHECK(ValidatePipelineDesc(pd).empty());
+        PipelineDesc bad = pd; bad.layout.attributes[2].stream = 2;
+        CHECK(ValidatePipelineDesc(bad).find("stream") != std::string::npos && !fx.dev->CreatePipeline(bad));
+        bad = pd; bad.layout.attributes[2].offset = 18;   // 18 + 4 > the 20-byte instance stride
+        CHECK(ValidatePipelineDesc(bad).find("stride") != std::string::npos);
+        bad = pd; bad.layout.stride = 16;                  // disagrees with streams[0]
+        CHECK(!ValidatePipelineDesc(bad).empty());
+        bad = pd; bad.layout.streams.resize(kMaxVertexStreams + 1);
+        CHECK(!ValidatePipelineDesc(bad).empty());
+        PipelineHandle p = fx.dev->CreatePipeline(pd);
+        const float quad[18] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+        const std::vector<rhitest::InstanceData> inst = rhitest::TestInstances(4);
+        BufferHandle vb = fx.Verts(std::vector<float>(quad, quad + 18));
+        BufferDesc bd; bd.size = inst.size() * sizeof(inst[0]); bd.initialData = inst.data();
+        BufferHandle ivb = fx.dev->CreateBuffer(bd);
+        TextureHandle c = fx.Target(16, 16);
+        auto run = [&](std::uint32_t instances, bool setStream1) {
+            CommandList cl; RenderPassDesc rp; rp.color = c;
+            cl.BeginRenderPass(rp); cl.SetPipeline(p); cl.SetVertexStream(0, vb);
+            if (setStream1) cl.SetVertexStream(1, ivb);
+            cl.DrawInstanced(6, instances); cl.EndRenderPass();
+            return fx.dev->Submit(cl);
+        };
+        CHECK(run(4, true));
+        CHECK(!run(5, true) && fx.dev->LastError().find("instance read past") != std::string::npos);   // 5 > the 4 in the buffer
+        CHECK(!run(1, false) && fx.dev->LastError().find("stream") != std::string::npos);              // stream 1 never set
+        CommandList cl; RenderPassDesc rp; rp.color = c;
+        cl.BeginRenderPass(rp); cl.SetPipeline(p);
+        const std::size_t before = cl.Commands().size();
+        cl.DrawInstanced(6, 0);                      // no instances: nothing recorded
+        CHECK(cl.Commands().size() == before && cl.Error().empty());
+        cl.SetVertexStream(kMaxVertexStreams, vb);   // stream out of range
+        CHECK(!cl.Error().empty());
+    }
+
+    // ---- Particles (rhi::ParticlePass): camera-facing quads, one instanced draw per batch, depth-tested, sorted ----
+    {
+        const ShaderDesc psd = ParticleShaderDesc();
+        CHECK(ValidateShaderDesc(psd).empty() && ValidateHlslDesc(psd).empty());
+        PipelineDesc lp; lp.shader = ShaderHandle{1}; lp.layout = ParticleLayout();
+        CHECK(ValidatePipelineDesc(lp).empty() && lp.layout.Stream(1).stride == 52);
+        // The camera's axes from its view-projection matrix.
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.5f, 0.1f, 50.0f) * Mat4::LookAt(Vec3{0, 0, 5}, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const ParticleView v = ParticleView::FromCamera(vp, Vec3{0, 0, 5});
+        CHECK(std::fabs(v.right.x - 1) < 1e-4f && std::fabs(v.up.y - 1) < 1e-4f && std::fabs(v.forward.z + 1) < 1e-4f);
+        const Mat4 vp2 = Mat4::Perspective(50.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(Vec3{3, 0, 0}, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const ParticleView v2 = ParticleView::FromCamera(vp2, Vec3{3, 0, 0});   // looking down -x: right is -z
+        CHECK(std::fabs(v2.right.z + 1) < 1e-4f && std::fabs(v2.up.y - 1) < 1e-4f && std::fabs(v2.forward.x + 1) < 1e-4f);
+
+        auto dev = CreateSoftwareDevice();
+        const rhitest::ParticleScene sc;
+        std::vector<std::uint8_t> one, each; std::string err; std::size_t batches = 0;
+        const Stats s0 = dev->GetStats();
+        CHECK(rhitest::DrawParticleScene(*dev, sc, true, one, &err, &batches));
+        if (!err.empty()) std::printf("  particles: %s\n", err.c_str());
+        const Stats s1 = dev->GetStats();
+        CHECK(batches == 3 && s1.draws - s0.draws == 1 + 3);   // the wall, then one draw per batch
+        CHECK(s1.instances - s0.instances == 1 + sc.puffs.size() + sc.sprites.size() + sc.glow.size());
+        CHECK(rhitest::DrawParticleScene(*dev, sc, false, each, &err));
+        CHECK(dev->GetStats().draws - s1.draws == 1 + sc.puffs.size() + sc.sprites.size() + sc.glow.size());
+        CHECK(!one.empty() && one == each);   // one instanced draw per batch = one draw per particle, pixel for pixel
+        auto px = [&](const rhi::ParticleInstance& q, int k) {
+            float x, y; sc.Project(q.pos, x, y);
+            return (int)one[((std::size_t)y * sc.W + (std::size_t)x) * 4 + k];
+        };
+        auto within = [](int a, int b, int tol) { return a - b <= tol && b - a <= tol; };
+        // In front of the wall: the puff's core is the particle's colour. Behind it: the wall, untouched.
+        const rhi::ParticleInstance& red = sc.puffs[1]; const rhi::ParticleInstance& blue = sc.puffs[2];
+        for (int k = 0; k < 3; ++k) CHECK(within(px(red, k), red.color[k], 1));
+        for (int k = 0; k < 3; ++k) CHECK(px(blue, k) == sc.wall[k]);
+        // Sorted back to front: the green one (far) first, the yellow one (near, given first) over it.
+        const rhi::ParticleInstance& yel = sc.puffs[0]; const rhi::ParticleInstance& grn = sc.puffs[3];
+        const float ay = yel.color[3] / 255.0f, ag = grn.color[3] / 255.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float g1 = grn.color[k] * ag + sc.bg[k] * (1 - ag);
+            const float right = yel.color[k] * ay + g1 * (1 - ay);
+            const float y1 = yel.color[k] * ay + sc.bg[k] * (1 - ay);
+            const float wrong = grn.color[k] * ag + y1 * (1 - ag);
+            CHECK(within(px(yel, k), (int)std::lround(right), 2));
+            if (std::fabs(right - wrong) > 6) CHECK(!within(px(yel, k), (int)std::lround(wrong), 2));
+        }
+        // Additive: both glows added onto what is behind them, the wall (clamped).
+        const rhi::ParticleInstance& gl0 = sc.glow[0];
+        for (int k = 0; k < 3; ++k) {
+            const float add = gl0.color[k] * (gl0.color[3] / 255.0f);
+            const int want = (int)std::min(255L, std::lround(sc.wall[k] + add + add));
+            if (!within(px(gl0, k), want, 3)) std::printf("  additive channel %d: %d, expected %d\n", k, px(gl0, k), want);
+            CHECK(within(px(gl0, k), want, 3));
+        }
+        CHECK(dev->LiveResources() == 0);
+
+        // The quad's size and the stretch, against the projection worked out here: a white picture, red tint.
+        const int W = 64, H = 64;
+        const Mat4 pv = Mat4::Perspective(60.0f, 1.0f, 0.5f, 20.0f) * Mat4::LookAt(Vec3{0, 0, 4}, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        ParticlePass pass;
+        CHECK(pass.Init(*dev));
+        const std::uint8_t white[4] = {255, 255, 255, 255};
+        TextureDesc wd; wd.width = 1; wd.height = 1; wd.initialData = white;
+        TextureHandle wpic = dev->CreateTexture(wd);
+        TextureDesc cd; cd.width = W; cd.height = H; cd.renderTarget = true;
+        TextureHandle col = dev->CreateTexture(cd);
+        cd.format = Format::Depth;
+        TextureHandle dep = dev->CreateTexture(cd);
+        const float ext = 0.5f * (1.0f / std::tan(30.0f * 3.14159265f / 180.0f)) / 4.0f * (W * 0.5f);   // half size 0.5 at distance 4, in pixels
+        for (int stretch = 0; stretch < 2; ++stretch) {
+            ParticleInstance q; q.halfSize = 0.5f; q.color[1] = q.color[2] = 0;
+            if (stretch) q.stretch[0] = 2.0f;   // three half sizes along x
+            CommandList clr; RenderPassDesc rp; rp.color = col; rp.depth = dep; rp.colorLoad = LoadOp::Clear;
+            clr.BeginRenderPass(rp); clr.EndRenderPass(); CHECK(dev->Submit(clr));
+            pass.Begin(ParticleView::FromCamera(pv, Vec3{0, 0, 4}));
+            pass.AddBatch(&q, 1, wpic, ParticleBlend::Alpha);
+            std::vector<std::uint8_t> pic;
+            CHECK(pass.Draw(col, dep) && dev->ReadTexture(col, pic));
+            auto red = [&](float dx, float dy) {
+                const int x = (int)(W * 0.5f + dx), y = (int)(H * 0.5f + dy);
+                return pic[((std::size_t)y * W + x) * 4] == 255 && pic[((std::size_t)y * W + x) * 4 + 1] == 0;
+            };
+            const float ex = stretch ? ext * 3.0f : ext;
+            CHECK(red(0, 0) && red(ex * 0.9f, 0) && red(-ex * 0.9f, 0) && red(0, ext * 0.9f) && red(0, -ext * 0.9f));
+            CHECK(!red(ex * 1.1f, 0) && !red(-ex * 1.1f - 1, 0) && !red(0, ext * 1.1f) && !red(0, -ext * 1.1f - 1));
+        }
+        pass.Shutdown();
+        dev->Destroy(wpic); dev->Destroy(col); dev->Destroy(dep);
+        CHECK(dev->LiveResources() == 0);
+
+        // From a scene: every live particle of an active Particle System, one batch per system.
+        Scene scene("particles");
+        GameObject* a = scene.CreateGameObject("Sparks");
+        auto* ps = a->AddComponent<ParticleSystem>();
+        ps->emissionRate = 0.0f; ps->burstCount = 25; ps->startLifetime = 10.0f; ps->velocityRandom = 0.0f;
+        GameObject* b = scene.CreateGameObject("Off");
+        auto* ps2 = b->AddComponent<ParticleSystem>();
+        ps2->emissionRate = 0.0f; ps2->burstCount = 7; ps2->startLifetime = 10.0f;
+        scene.Start(); scene.Update(0.02f);
+        b->active = false;
+        CHECK(ps->AliveCount() == 25);
+        CHECK(pass.Init(*dev));
+        pass.Begin(ParticleView::FromCamera(pv, Vec3{0, 0, 4}));
+        pass.AddScene(scene, nullptr);
+        CHECK(pass.Instances() == 25 && pass.Batches() == 1);   // the inactive object's 7 are left out
+        pass.Shutdown();
+        CHECK(dev->LiveResources() == 0);
     }
 
     // ---- The test scene against its expected picture ----

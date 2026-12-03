@@ -18,6 +18,10 @@
 #include "okay/Render/OkayShader.hpp"     // Custom (.okayshader) surfaces
 
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain
+#include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Debug/GpuTimer.hpp"        // the frame's GPU timer scopes (HardwareTimer or a host timer)
+#include "okay/Debug/RenderStats.hpp"     // the frame's draw / upload / switch counts
 #include "GLRendererInternal.hpp"
 namespace okay {
 using namespace gl_render;
@@ -112,6 +116,30 @@ bool GLRenderer::LoadGL(GLGetProc gp) {
     load(g.BlendFuncSeparate, gp, "glBlendFuncSeparate");
     load(g.BufferSubData, gp, "glBufferSubData");
     load(g.ClearDepth, gp, "glClearDepth");
+    // Optional: GPU timestamps (HardwareTimer checks the version / extension before using them).
+    load(g.GenQueries, gp, "glGenQueries");
+    load(g.DeleteQueries, gp, "glDeleteQueries");
+    load(g.QueryCounter, gp, "glQueryCounter");
+    load(g.GetQueryObjectiv, gp, "glGetQueryObjectiv");
+    load(g.GetQueryObjectui64v, gp, "glGetQueryObjectui64v");
+    // Optional: RenderToGLTexture (the frame straight into a texture shared with the GL painter).
+    load(g.FenceSync, gp, "glFenceSync");
+    load(g.WaitSync, gp, "glWaitSync");
+    load(g.DeleteSync, gp, "glDeleteSync");
+    load(g.Finish, gp, "glFinish");
+    load(g.Flush, gp, "glFlush");
+    if (g.FenceSync && g.GetString) {   // fences are callable from OpenGL 3.2 (ARB_sync); a name alone does not say the context has them
+        const char* v = (const char*)g.GetString(0x1F02 /*GL_VERSION*/);
+        const char* dot = v ? std::strchr(v, '.') : nullptr;
+        const int major = v ? std::atoi(v) : 0, minor = dot ? std::atoi(dot + 1) : 0;
+        if (major < 3 || (major == 3 && minor < 2)) g.FenceSync = nullptr;
+    }
+    if (!g.WaitSync || !g.DeleteSync) g.FenceSync = nullptr;
+    // Optional: instanced draws for the RHI (core names from GL 3.1 / 3.3, else the ARB extensions' names).
+    if (!load(g.VertexAttribDivisor, gp, "glVertexAttribDivisor")) load(g.VertexAttribDivisor, gp, "glVertexAttribDivisorARB");
+    if (!load(g.DrawArraysInstanced, gp, "glDrawArraysInstanced")) load(g.DrawArraysInstanced, gp, "glDrawArraysInstancedARB");
+    if (!load(g.DrawElementsInstanced, gp, "glDrawElementsInstanced")) load(g.DrawElementsInstanced, gp, "glDrawElementsInstancedARB");
+    load(g.VertexAttrib4fv, gp, "glVertexAttrib4fv");
     g.ok = r;
     if (!r) Log::Error("[gl] required OpenGL entry points missing — using software renderer");
     return r;
@@ -124,6 +152,62 @@ GLRenderer::GLRenderer() = default;
 GLRenderer::~GLRenderer() {
     // GL objects are freed by Destroy() with the context current; without it the RHI device must not touch GL.
     if (m_rhi) rhi::AbandonGLDevice(*m_rhi);
+    FreeHardwareTimer(false);
+}
+
+// Particles inside the frame: the RHI particle pass on this renderer's RHI device, drawing into the scene target
+// (m_fbo: the multisampled colour and depth renderbuffers, wrapped with WrapGLFramebuffer) after the meshes, so the
+// real depth buffer hides them and the post chain (bloom, tonemapping) sees them. Pictures come from the renderer's
+// own texture cache (WrapGLTexture), with the renderer's sampling put back afterwards.
+void GLRenderer::DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h,
+                                    bool linear) {
+    m_lastParticles = m_lastParticleBatches = 0;
+    bool any = false;   // nothing made or wrapped for a scene without live particles
+    for (const auto& up : scene.Objects()) {
+        const ParticleSystem* ps = up ? up->GetComponent<ParticleSystem>() : nullptr;
+        if (ps && ps->AliveCount() > 0) { any = true; break; }
+    }
+    if (!any || m_particlesFailed) return;
+    if (!m_rhi) m_rhi = rhi::CreateOpenGLDevice();
+    if (!m_rhi) { m_particlesFailed = true; return; }
+    if (!m_rhiParticles) {
+        m_rhiParticles.reset(new rhi::ParticlePass());
+        if (!m_rhiParticles->Init(*m_rhi)) {
+            Log::Error("[gl] RHI particle pass: ", m_rhi->LastError());
+            m_rhiParticles.reset();
+            m_particlesFailed = true;   // not again every frame; Destroy() lets it try again
+            return;
+        }
+    }
+    m_rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear));
+    std::vector<std::pair<unsigned int, rhi::TextureHandle>> wraps;   // GL texture -> its wrap, this frame only
+    m_rhiParticles->AddScene(scene, [&](const std::string& name) {
+        const unsigned int id = TextureFor(name);
+        if (!id) return rhi::TextureHandle{};
+        for (const auto& wr : wraps) if (wr.first == id) return wr.second;
+        rhi::TextureDesc td; td.width = 1; td.height = 1; td.sampled = true;   // the size is not used for sampling
+        const rhi::TextureHandle t = rhi::WrapGLTexture(*m_rhi, id, td);
+        wraps.push_back({id, t});
+        return t;
+    }, ignore);
+    m_lastParticles = m_rhiParticles->Instances();
+    m_lastParticleBatches = m_rhiParticles->Batches();
+    if (m_lastParticles) {
+        rhi::TextureHandle color, depth;
+        if (!rhi::WrapGLFramebuffer(*m_rhi, m_fbo, w, h, true, color, depth) || !m_rhiParticles->Draw(color, depth))
+            Log::Error("[gl] RHI particles: ", m_rhi->LastError());
+        m_rhi->Destroy(color); m_rhi->Destroy(depth);   // the wraps only: the framebuffer stays the renderer's
+    }
+    for (const auto& wr : wraps) {
+        m_rhi->Destroy(wr.second);
+        g.ActiveTexture(GL_TEXTURE0);
+        g.BindTexture(GL_TEXTURE_2D, wr.first);   // the RHI sampler changed its filter and wrap: put the picture's back
+        auto ti = m_texInfo.find(wr.first);
+        ApplyTextureSampling(ti != m_texInfo.end() ? ti->second : TextureSampling{});
+    }
+    g.BindTexture(GL_TEXTURE_2D, 0);
+    g.Enable(GL_DEPTH_TEST);   // Submit leaves the depth test off; the passes after the meshes expect it on
+    if (m_vao && g.BindVertexArray) g.BindVertexArray(m_vao);
 }
 
 bool GLRenderer::EnsureRhiBloom() {
@@ -160,7 +244,7 @@ void GLRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3&
     g.Enable(GL_DEPTH_TEST); g.DepthFunc(GL_LEQUAL); g.DepthMask(GL_TRUE);
     g.Disable(GL_BLEND);
     g.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    g.UseProgram(m_ssaoDepthProg);
+    CountedUseProgram(m_ssaoDepthProg);
     g.Uniform3f(m_usdEye, eye.x, eye.y, eye.z);
     g.Uniform1f(m_usdFar, kSsaoFar);
     g.DisableVertexAttribArray(1); g.DisableVertexAttribArray(2);
@@ -178,8 +262,8 @@ void GLRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3&
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         Mat4 model = go->transform->LocalToWorldMatrix();
         Mat4 mvp = vp * model;
-        g.UniformMatrix4fv(m_usdMVP, 1, GL_FALSE, mvp.m);
-        g.UniformMatrix4fv(m_usdModel, 1, GL_FALSE, model.m);
+        ObjMat4(m_usdMVP, mvp.m);
+        ObjMat4(m_usdModel, model.m);
         const bool deformed = go->GetComponent<Character>() != nullptr;
         if (!deformed) {
             const auto* skin = go->GetComponent<SkinnedMesh>();
@@ -189,7 +273,7 @@ void GLRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3&
             g.EnableVertexAttribArray(0);
             g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 14 * sizeof(float), (const void*)0);
             BindSkin(skin, mesh, mv, m_usdSkin, m_usdBones);
-            g.DrawArrays(GL_TRIANGLES, 0, (GLsizei)mv->vertCount);
+            DrawMeshVB(*mv, 0, mv->vertCount);
             continue;
         }
         BindSkin(nullptr, mesh, nullptr, m_usdSkin, m_usdBones);
@@ -206,10 +290,10 @@ void GLRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3&
         }
         if (m_verts.empty()) continue;
         g.BindBuffer(GL_ARRAY_BUFFER, m_vbo);
-        g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
+        CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
         g.EnableVertexAttribArray(0);
         g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (const void*)0);
-        g.DrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_verts.size() / 3));
+        CountedDrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_verts.size() / 3));
     }
     g.DisableVertexAttribArray(5); g.DisableVertexAttribArray(6);
 }
@@ -238,7 +322,7 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
             if (ObjectWorldSphere(go, mr, c, r) && !CasterInLightRange(*local, c, r)) continue;
         }
         Mat4 dmvp = lightVP * go->transform->LocalToWorldMatrix();
-        g.UniformMatrix4fv(m_uDepthMVP, 1, GL_FALSE, dmvp.m);
+        ObjMat4(m_uDepthMVP, dmvp.m);
         // Static meshes: draw positions straight from the cached interleaved
         // buffer (stride 14). Per-frame-deformed meshes rebuild dynamically.
         // Skinned meshes are cached too, keyed on SkinnedMesh::version.
@@ -251,7 +335,7 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
             g.EnableVertexAttribArray(0);
             g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 14 * sizeof(float), (const void*)0);
             BindSkin(skin, mesh, mv, m_udSkin, m_udBones);
-            g.DrawArrays(GL_TRIANGLES, 0, (GLsizei)mv->vertCount);
+            DrawMeshVB(*mv, 0, mv->vertCount);
             continue;
         }
         BindSkin(nullptr, mesh, nullptr, m_udSkin, m_udBones);
@@ -267,27 +351,29 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
         }
         if (m_verts.empty()) continue;
         g.BindBuffer(GL_ARRAY_BUFFER, m_vbo);
-        g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
+        CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
         g.EnableVertexAttribArray(0);
         g.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (const void*)0);
-        g.DrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_verts.size() / 3));
+        CountedDrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_verts.size() / 3));
     }
 }
 
-const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& vp, const Vec3& eye,
-                                                int w, int h, int samples,
-                                                float clearR, float clearG, float clearB, float clearA,
-                                                const GameObject* ignore) {
-    if (!g.ok || w < 1 || h < 1) return nullptr;
+unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                     int w, int h, int samples,
+                                     float clearR, float clearG, float clearB, float clearA,
+                                     const GameObject* ignore, const RenderFrameMarks& frameMarks) {
+    if (!g.ok || w < 1 || h < 1) return 0;
     // The scene's post chain (bloom, grading, exposure, ...) wants a float target
     // and linear colour out of the mesh shader; with everything off the frame
     // takes the plain RGBA8 path exactly as before.
     const auto& rsTop = scene.renderSettings;
     const bool chain = PostActive(rsTop) && EnsurePostChain();
     const bool wantHdr = chain && rsTop.tonemap;
-    if (!EnsureProgram() || !EnsureTargets(w, h, samples, wantHdr)) return nullptr;
+    if (!EnsureProgram() || !EnsureTargets(w, h, samples, wantHdr)) return 0;
     const bool hdrOut = chain && m_hdr;   // the mesh shader leaves its colour linear
     while (g.GetError() != 0) {}   // drain any stale GL error state before we render
+    // Statistics and GPU timing of this frame (Debug/RenderStats.hpp, Debug/GpuTimer.hpp): the counts go to the global
+    // collector; the active GPU timer (HardwareTimer(), or one the host set) gets the frame and a scope per pass.
 
     // Advance the mesh-VB cache clock and evict buffers unused for ~5s of frames
     // (deleted objects, replaced meshes), so GPU memory doesn't grow unbounded.
@@ -297,6 +383,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
             if (m_frame - it->second.lastUse > 300u) {
                 if (it->second.vbo) g.DeleteBuffers(1, &it->second.vbo);
                 if (it->second.skinVbo) g.DeleteBuffers(1, &it->second.skinVbo);
+                if (it->second.ibo) g.DeleteBuffers(1, &it->second.ibo);
                 it = m_meshVB.erase(it);
             } else ++it;
         }
@@ -313,6 +400,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     ShadowPlan plan;
     bool shadowOn = false, localOn = false;
     if (ShadowsEnabled() && EnsureDepthProgram()) {
+        GpuScope gpuScope("Shadows");
         GLint maxTex = 8192;
         if (g.GetIntegerv) g.GetIntegerv(0x0D33 /*GL_MAX_TEXTURE_SIZE*/, &maxTex);
         if (maxTex < 1024) maxTex = 1024;
@@ -322,7 +410,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
             g.Enable(GL_DEPTH_TEST); g.DepthFunc(GL_LEQUAL); g.DepthMask(GL_TRUE);
             g.Disable(GL_BLEND);
             g.Clear(GL_DEPTH_BUFFER_BIT);
-            g.UseProgram(m_depthProg);
+            CountedUseProgram(m_depthProg);
             if (g.BindVertexArray && m_vao) g.BindVertexArray(m_vao);
             // Only attribute 0 (position) is fed in these passes; make sure no stale
             // arrays from a previous frame get fetched against the position buffer.
@@ -370,6 +458,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     // so the chain's grading, bloom and vignette cover the sky as well.
     const bool procedural = rsTop.skyMode == Scene::RenderSettings::SkyProcedural;
     if (rsTop.skybox && SkyPassEnabled() && (procedural || chain) && EnsureSkyProgram() && EnsureQuad()) {
+        GpuScope gpuScope("Sky");
         const auto now = std::chrono::steady_clock::now();
         if (!m_clockSet) { m_clock0 = now; m_clockSet = true; }
         const float t = std::chrono::duration<float>(now - m_clock0).count();
@@ -383,7 +472,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         const SkyPalette pal = SkyPaletteFor(sun.y);
         const Mat4 inv = vp.Inverse();
         g.Disable(GL_DEPTH_TEST); g.DepthMask(GL_FALSE); g.Disable(GL_BLEND);
-        g.UseProgram(m_skyProg);
+        CountedUseProgram(m_skyProg);
         g.UniformMatrix4fv(m_uskInvVP, 1, GL_FALSE, inv.m);
         g.Uniform3f(m_uskEye, eye.x, eye.y, eye.z);
         g.Uniform3f(m_uskSun, sun.x, sun.y, sun.z);
@@ -419,7 +508,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         g.Enable(GL_DEPTH_TEST); g.DepthMask(GL_TRUE);
     }
 
-    g.UseProgram(m_prog);
+    CountedUseProgram(m_prog);
     Vec3 toLight = (SceneLight::Direction() * -1.0f).Normalized();
     Vec3 lightTravel = SceneLight::Direction();   // direction light travels (for ground shadows)
     g.Uniform3f(m_uLightDir, toLight.x, toLight.y, toLight.z);
@@ -602,6 +691,9 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     const Frustum viewFr = Frustum::FromVP(vp);
     const visibility::Frame& vis = visibility::Current();
     int drawn = 0;
+    frameMarks.Begin("Meshes");
+    m_objHas.assign(m_objHas.size(), 0);   // nothing known about the per-object values yet this frame
+    m_objCacheOn = true;
     for (const visibility::Item& it : vis.items) {
         GameObject* go = it.go;
         auto* mr = it.mr;
@@ -609,6 +701,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         const auto& V = mesh.vertices; const auto& T = mesh.triangles;
         if (V.empty() || T.size() < 3) continue;
         ++drawn;
+        RenderStatsCollector::Global().BindMaterial(it.materialKey);
         unsigned int tex = TextureFor(mr->texture);
         // Custom (.okayshader) surface: its own program, or the magenta error material when it does not compile.
         CustomGL* cust = nullptr;
@@ -639,31 +732,32 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
 
         Mat4 model = it.model;
         Mat4 mvp = vp * model;
-        if (cust) BeginCustom(*cust, *mr);
-        g.UniformMatrix4fv(m_uMVP, 1, GL_FALSE, mvp.m);
-        g.UniformMatrix4fv(m_uModel, 1, GL_FALSE, model.m);
+        if (cust) { m_objCacheOn = false; BeginCustom(*cust, *mr); }   // its own program and locations: no skipping
+        ObjMat4(m_uMVP, mvp.m);
+        ObjMat4(m_uModel, model.m);
         bool unlit = cust ? cust->unlit : (custBad || mr->unlit || mr->shader == MeshRenderer::Shader::Unlit);
         float tintR = 1, tintG = 1, tintB = 1;
         if (it.lod >= 0) if (auto* lg = go->GetComponent<LODGroup>(); lg) lg->DebugTint(it.lod, tintR, tintG, tintB);
         if (custBad) {
-            g.Uniform3f(m_uColor, oshader::kErrorColor[0], oshader::kErrorColor[1], oshader::kErrorColor[2]);
-            g.Uniform3f(m_uEmissive, 0.0f, 0.0f, 0.0f);
+            ObjU3f(m_uColor, oshader::kErrorColor[0], oshader::kErrorColor[1], oshader::kErrorColor[2]);
+            ObjU3f(m_uEmissive, 0.0f, 0.0f, 0.0f);
         } else {
-        g.Uniform3f(m_uColor, mr->color.r * tintR, mr->color.g * tintG, mr->color.b * tintB);
-        g.Uniform3f(m_uEmissive, mr->emissive.r, mr->emissive.g, mr->emissive.b);
+        ObjU3f(m_uColor, mr->color.r * tintR, mr->color.g * tintG, mr->color.b * tintB);
+        ObjU3f(m_uEmissive, mr->emissive.r, mr->emissive.g, mr->emissive.b);
         }
-        g.Uniform1f(m_uSpecular, unlit ? 0.0f : mr->specular);
-        g.Uniform1f(m_uShininess, mr->shininess);
-        g.Uniform1f(m_uUnlit, unlit ? 1.0f : 0.0f);
-        g.Uniform1f(m_uReceive, mr->receiveShadows ? 1.0f : 0.0f);
-        g.Uniform1f(m_uShaderMode, (cust || custBad) ? 0.0f : (float)(int)mr->shader);
-        g.Uniform1f(m_uToonBands, (float)mr->toonBands);
-        g.Uniform1f(m_uRimStr, mr->rimStrength);
-        g.Uniform3f(m_uRimColor, mr->rimColor.r, mr->rimColor.g, mr->rimColor.b);
-        g.Uniform3f(m_uGradTop, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
-        g.Uniform3f(m_uGradBot, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
+        ObjU1f(m_uSpecular, unlit ? 0.0f : mr->specular);
+        ObjU1f(m_uShininess, mr->shininess);
+        ObjU1f(m_uUnlit, unlit ? 1.0f : 0.0f);
+        ObjU1f(m_uReceive, mr->receiveShadows ? 1.0f : 0.0f);
+        ObjU1f(m_uShaderMode, (cust || custBad) ? 0.0f : (float)(int)mr->shader);
+        ObjU1f(m_uToonBands, (float)mr->toonBands);
+        ObjU1f(m_uRimStr, mr->rimStrength);
+        ObjU3f(m_uRimColor, mr->rimColor.r, mr->rimColor.g, mr->rimColor.b);
+        ObjU3f(m_uGradTop, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
+        ObjU3f(m_uGradBot, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
         // The base picture: the object's own texture, or (below) a slot's own picture for that slot's triangles.
         auto applyBaseTex = [&](unsigned int bt) {
+        RenderStatsCollector::Global().BindTexture(bt);
         if (bt) {
             g.ActiveTexture(GL_TEXTURE0);
             g.BindTexture(GL_TEXTURE_2D, bt);
@@ -680,16 +774,16 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
                                                                     : GL_LINEAR_MIPMAP_LINEAR;
             g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, pixel ? GL_NEAREST : GL_LINEAR);
             g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
-            g.Uniform1i(m_uTex, 0);
-            g.Uniform1f(m_uUseTex, 1.0f);
-            g.Uniform2f(m_uTiling, mr->tiling.x, mr->tiling.y);
+            ObjU1i(m_uTex, 0);
+            ObjU1f(m_uUseTex, 1.0f);
+            ObjU2f(m_uTiling, mr->tiling.x, mr->tiling.y);
         } else {
-            g.Uniform1f(m_uUseTex, 0.0f);
-            g.Uniform2f(m_uTiling, 1.0f, 1.0f);
+            ObjU1f(m_uUseTex, 0.0f);
+            ObjU2f(m_uTiling, 1.0f, 1.0f);
         }
         };
         applyBaseTex(tex);
-        if (cust) g.Uniform2f(m_uTiling, mr->tiling.x, mr->tiling.y);   // a custom surface's uv is tiled with or without a picture
+        if (cust) ObjU2f(m_uTiling, mr->tiling.x, mr->tiling.y);   // a custom surface's uv is tiled with or without a picture
 
         // Normal/bump map on texture unit 1: perturbs the surface normal per fragment
         // so flat faces show sculpted detail under lighting, matching the software path.
@@ -697,12 +791,12 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         if (ntex) {
             g.ActiveTexture(GL_TEXTURE1);
             g.BindTexture(GL_TEXTURE_2D, ntex);
-            g.Uniform1i(m_uNormalTex, 1);
-            g.Uniform1f(m_uHasNormal, 1.0f);
-            g.Uniform1f(m_uNormalStrength, mr->normalStrength);
+            ObjU1i(m_uNormalTex, 1);
+            ObjU1f(m_uHasNormal, 1.0f);
+            ObjU1f(m_uNormalStrength, mr->normalStrength);
             g.ActiveTexture(GL_TEXTURE0);
         } else {
-            g.Uniform1f(m_uHasNormal, 0.0f);
+            ObjU1f(m_uHasNormal, 0.0f);
         }
 
         // Gloss/specular map on unit 2 (per-texel specular + reflection scale).
@@ -710,11 +804,11 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         if (stex) {
             g.ActiveTexture(GL_TEXTURE2);
             g.BindTexture(GL_TEXTURE_2D, stex);
-            g.Uniform1i(m_uSpecTex, 2);
-            g.Uniform1f(m_uHasSpecMap, 1.0f);
+            ObjU1i(m_uSpecTex, 2);
+            ObjU1f(m_uHasSpecMap, 1.0f);
             g.ActiveTexture(GL_TEXTURE0);
         } else {
-            g.Uniform1f(m_uHasSpecMap, 0.0f);
+            ObjU1f(m_uHasSpecMap, 0.0f);
         }
 
         // Ambient-occlusion map on unit 3 (darken ambient + diffuse in creases).
@@ -722,33 +816,33 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         if (aotex) {
             g.ActiveTexture(GL_TEXTURE3);
             g.BindTexture(GL_TEXTURE_2D, aotex);
-            g.Uniform1i(m_uAoTex, 3);
-            g.Uniform1f(m_uHasAo, 1.0f);
-            g.Uniform1f(m_uAoStrength, mr->aoStrength);
+            ObjU1i(m_uAoTex, 3);
+            ObjU1f(m_uHasAo, 1.0f);
+            ObjU1f(m_uAoStrength, mr->aoStrength);
             g.ActiveTexture(GL_TEXTURE0);
         } else {
-            g.Uniform1f(m_uHasAo, 0.0f);
+            ObjU1f(m_uHasAo, 0.0f);
         }
 
         unsigned int mrtex = mr->metallicRoughnessMap.empty() ? 0u : TextureFor(mr->metallicRoughnessMap);
         if (mrtex) {
             g.ActiveTexture(GL_TEXTURE0 + 6);
             g.BindTexture(GL_TEXTURE_2D, mrtex);
-            g.Uniform1f(m_uHasMR, 1.0f);
+            ObjU1f(m_uHasMR, 1.0f);
             g.ActiveTexture(GL_TEXTURE0);
-        } else g.Uniform1f(m_uHasMR, 0.0f);
+        } else ObjU1f(m_uHasMR, 0.0f);
         unsigned int etex = mr->emissiveMap.empty() ? 0u : TextureFor(mr->emissiveMap);
         if (etex) {
             g.ActiveTexture(GL_TEXTURE0 + 7);
             g.BindTexture(GL_TEXTURE_2D, etex);
-            g.Uniform1f(m_uHasEmis, 1.0f);
+            ObjU1f(m_uHasEmis, 1.0f);
             g.ActiveTexture(GL_TEXTURE0);
-        } else g.Uniform1f(m_uHasEmis, 0.0f);
+        } else ObjU1f(m_uHasEmis, 0.0f);
 
         // PBR scalars + texture offset (slide/atlas). Metalness/reflection tint by albedo.
-        g.Uniform1f(m_uMetallic, unlit ? 0.0f : mr->metallic);
-        g.Uniform1f(m_uReflectivity, unlit ? 0.0f : mr->reflectivity);
-        g.Uniform2f(m_uTexOffset, mr->texOffset.x, mr->texOffset.y);
+        ObjU1f(m_uMetallic, unlit ? 0.0f : mr->metallic);
+        ObjU1f(m_uReflectivity, unlit ? 0.0f : mr->reflectivity);
+        ObjU2f(m_uTexOffset, mr->texOffset.x, mr->texOffset.y);
 
         GLsizei drawCount;
         if (mvb) {                                  // cached static buffer: just bind
@@ -756,7 +850,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
             drawCount = (GLsizei)mvb->vertCount;
         } else {                                    // deformed: stream this frame's verts
             g.BindBuffer(GL_ARRAY_BUFFER, m_vbo);
-            g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
+            CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)), m_verts.data(), GL_DYNAMIC_DRAW);
             drawCount = (GLsizei)(m_verts.size() / 14);
         }
         const GLsizei stride = 14 * sizeof(float);
@@ -776,7 +870,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         // draw in scene order — keep transparent meshes after opaque ones.)
         float matAlpha = custBad ? 1.0f : mr->color.a;
         bool transparent = matAlpha < 0.999f || (cust && cust->writesAlpha);   // a shader that sets alpha blends
-        g.Uniform1f(m_uAlpha, matAlpha);
+        ObjU1f(m_uAlpha, matAlpha);
         if (transparent) {
             g.Enable(GL_BLEND);
             g.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -796,15 +890,18 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
                     if (st) want = st;
                 }
                 if (want != bound) { applyBaseTex(want); bound = want; }
-                g.DrawArrays(GL_TRIANGLES, rg[1], rg[2]);
+                DrawMeshVB(*mvb, rg[1], rg[2]);
             }
             if (bound != tex) applyBaseTex(tex);              // leave the state as the next object expects it
-        } else
-        g.DrawArrays(GL_TRIANGLES, 0, drawCount);
+        } else if (mvb) {
+            DrawMeshVB(*mvb, 0, drawCount);
+        } else {
+            CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
+        }
         if (transparent) {
             g.DepthMask(GL_TRUE);
             g.Disable(GL_BLEND);
-            g.Uniform1f(m_uAlpha, 1.0f);
+            ObjU1f(m_uAlpha, 1.0f);
         }
 
         // Ground contact shadow: re-draw the SAME geometry flattened onto the ground
@@ -815,24 +912,35 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         if (planarShadows && !go->firstPersonOnly && mr->groundShadow && mr->castShadows && mr->groundShadowStrength > 0.001f) {
             Mat4 shadowModel = Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model;
             Mat4 smvp = vp * shadowModel;
-            g.UniformMatrix4fv(m_uMVP, 1, GL_FALSE, smvp.m);
-            g.Uniform1f(m_uShadowAlpha, mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
+            ObjMat4(m_uMVP, smvp.m);
+            ObjU1f(m_uShadowAlpha, mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
             g.Enable(GL_BLEND);
             g.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             // Every flattened triangle lies on the same plane: with a strict depth
             // test + depth writes, overlapping triangles (front and back faces,
             // other objects' shadows) are blended once instead of stacking darker.
             g.DepthFunc(GL_LESS);
-            g.DrawArrays(GL_TRIANGLES, 0, drawCount);
+            if (mvb) DrawMeshVB(*mvb, 0, drawCount); else CountedDrawArrays(GL_TRIANGLES, 0, drawCount);
             g.DepthFunc(GL_LEQUAL);
             g.Disable(GL_BLEND);
-            g.Uniform1f(m_uShadowAlpha, -1.0f);
+            ObjU1f(m_uShadowAlpha, -1.0f);
         }
-        if (cust) EndCustom(*cust);
+        if (cust) { EndCustom(*cust); m_objCacheOn = true; }
     }
+    m_objCacheOn = false;
+    g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
+    frameMarks.End();
     LastCullCounters().drawn = drawn;
     g.DisableVertexAttribArray(5); g.DisableVertexAttribArray(6);   // skin inputs off for the post passes
+    if (m_drawParticles) {
+        frameMarks.Begin("Particles");
+        DrawSceneParticles(scene, vp, eye, ignore, w, h, hdrOut);
+        frameMarks.End();
+    } else {
+        m_lastParticles = m_lastParticleBatches = 0;
+    }
+    frameMarks.Begin("Post");
     // Resolve MSAA into the single-sample texture.
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, m_fbo);
     g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_resolveFbo);
@@ -843,7 +951,7 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
     auto quadPass = [&](unsigned int prog, unsigned int fbo, int vw, int vh, unsigned int srcTex, int uSrc) {
         g.BindFramebuffer(GL_FRAMEBUFFER, fbo);
         g.Viewport(0, 0, vw, vh);
-        g.UseProgram(prog);
+        CountedUseProgram(prog);
         g.ActiveTexture(GL_TEXTURE0);
         g.BindTexture(GL_TEXTURE_2D, srcTex);
         if (uSrc >= 0) g.Uniform1i(uSrc, 0);
@@ -1030,9 +1138,24 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         }
     }
 
+    frameMarks.End();
+    return readFbo;
+}
+
+const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                                int w, int h, int samples,
+                                                float clearR, float clearG, float clearB, float clearA,
+                                                const GameObject* ignore) {
+    const RenderFrameMarks frameMarks;   // the read-back counts in the same frame as the drawing
+    const unsigned int readFbo = RenderFrame(scene, vp, eye, w, h, samples, clearR, clearG, clearB, clearA, ignore, frameMarks);
+    if (!readFbo) return nullptr;
+    frameMarks.Begin("Readback");
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
     m_pixels.assign((std::size_t)w * h, 0u);
     g.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, m_pixels.data());
+    RenderStatsCollector::Global().Readback((std::uint64_t)w * (std::uint64_t)h * 4u);
+    ++m_pixelReadbacks;
+    frameMarks.End();
     g.BindFramebuffer(GL_FRAMEBUFFER, 0);
 
     // If anything in the pipeline errored (unsupported feature, bad state), bail to
@@ -1046,6 +1169,50 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         for (int x = 0; x < w; ++x) std::swap(a[x], b[x]);
     }
     return m_pixels.data();
+}
+
+// The frame into `dstTex`, a w x h RGBA8 texture of a context that shares with this one (the GL painter's), with no read-back:
+// one blit on the GPU from the finished frame, turned upside down on the way so the texture's first row is the top one, as a
+// texture filled by an upload is (the painter draws both the same way). Written from the OpenGL 3.3 core specification:
+// section 4.3.2 (BlitFramebuffer: a destination rectangle with y0 > y1 mirrors the copy) and appendix D (shared objects:
+// a change made in one context is seen by another once it is complete, ordered with a fence and glWaitSync).
+bool GLRenderer::RenderToGLTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                   int w, int h, int samples,
+                                   float clearR, float clearG, float clearB, float clearA,
+                                   unsigned int dstTex, void* waitFirst, void** doneFence,
+                                   const GameObject* ignore) {
+    if (doneFence) *doneFence = nullptr;
+    if (!g.ok || !dstTex || w < 1 || h < 1) {
+        if (waitFirst && g.DeleteSync) g.DeleteSync(waitFirst);
+        return false;
+    }
+    if (waitFirst) {   // the painter's earlier draws (last frame's read of dstTex) come first, on the GPU
+        if (g.FenceSync) g.WaitSync(waitFirst, 0, 0xFFFFFFFFFFFFFFFFull /*GL_TIMEOUT_IGNORED*/);
+        if (g.DeleteSync) g.DeleteSync(waitFirst);
+    }
+    const RenderFrameMarks frameMarks;   // the blit below counts in the same frame as the drawing
+    const unsigned int readFbo = RenderFrame(scene, vp, eye, w, h, samples, clearR, clearG, clearB, clearA, ignore, frameMarks);
+    if (!readFbo) return false;
+    if (!m_presentFbo) g.GenFramebuffers(1, &m_presentFbo);
+    g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_presentFbo);
+    g.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
+    bool ok = g.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok) {
+        g.BindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        g.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_presentFbo);
+    g.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);   // hold no reference to the painter's texture
+    g.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (g.GetError() != 0) { Log::Error("[gl] render into the shared texture produced a GL error; falling back"); ok = false; }
+    if (!ok) return false;
+    if (doneFence && g.FenceSync) {
+        *doneFence = g.FenceSync(0x9117 /*GL_SYNC_GPU_COMMANDS_COMPLETE*/, 0);
+        if (g.Flush) g.Flush();   // the fence must reach the GPU before the painter's context waits on it
+    }
+    if (!(doneFence && *doneFence) && g.Finish) g.Finish();   // no fence to hand over: finish here (still no read-back)
+    ++m_sharedFrames;
+    return true;
 }
 
 // Free only the size-dependent render targets (rebuilt on viewport/sample change).
@@ -1062,12 +1229,16 @@ void GLRenderer::DestroyTargets() {
 }
 
 void GLRenderer::Destroy() {
+    FreeHardwareTimer(true);
     m_rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    m_rhiParticles.reset();
     m_rhi.reset();
     m_rhiFailed = false;
+    m_particlesFailed = false;
     for (SizeSet& ps : m_parkedSets) DeleteSizeSet(ps);
     m_parkedSets.clear();
     DestroyTargets();
+    if (m_presentFbo) { g.DeleteFramebuffers(1, &m_presentFbo); m_presentFbo = 0; }
     DestroyShadow();
     DestroyBloom();
     DestroySsao();
@@ -1078,7 +1249,11 @@ void GLRenderer::Destroy() {
     m_texInfo.clear();
     m_uploadInfo.clear();
     m_texCapsKnown = false;
-    for (auto& kv : m_meshVB) if (kv.second.vbo) g.DeleteBuffers(1, &kv.second.vbo);
+    for (auto& kv : m_meshVB) {
+        if (kv.second.vbo) g.DeleteBuffers(1, &kv.second.vbo);
+        if (kv.second.ibo) g.DeleteBuffers(1, &kv.second.ibo);
+        if (kv.second.skinVbo) g.DeleteBuffers(1, &kv.second.skinVbo);
+    }
     m_meshVB.clear();
     for (auto& kv : m_custom) if (kv.second.prog) g.DeleteProgram(kv.second.prog);
     m_custom.clear();

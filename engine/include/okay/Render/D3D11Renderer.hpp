@@ -23,6 +23,8 @@
 
 namespace okay {
 
+class GpuTimer;
+
 class D3D11Renderer {
 public:
     /// Create the isolated device + pipeline objects. Returns false on failure
@@ -84,6 +86,20 @@ public:
     static bool BundleShader(const char* entry, const void** data, std::size_t* size);
     /// The device (an ID3D11Device*, no reference added) or nullptr. For the swap-chain presenter (D3D11Present.hpp).
     void* DeviceForPresent() const;
+
+    /// A GPU timer on this renderer's device (Debug/GpuTimer.hpp): D3D11_QUERY_TIMESTAMP at each pass edge inside a
+    /// D3D11_QUERY_TIMESTAMP_DISJOINT per frame, read a frame or more later without waiting. Null before Init().
+    /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
+    GpuTimer* HardwareTimer();
+
+    /// Draw the scene's Particle Systems INSIDE the 3D frame (rhi::ParticlePass): one instanced draw per system,
+    /// depth-tested against the frame's depth buffer, before the post chain. Off by default; a host that turns it on
+    /// stops drawing particles itself (GLRenderer::SetDrawParticles is the same switch). UNVERIFIED on Windows.
+    /// Before Init() the switch is not kept.
+    void SetDrawParticles(bool on);
+    bool DrawsParticles() const;
+    std::size_t LastParticleCount() const;   ///< particles the last frame drew
+    std::size_t LastParticleDraws() const;   ///< their draw calls (one per system)
 
     /// Release all D3D resources + the device.
     void Destroy();

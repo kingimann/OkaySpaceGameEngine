@@ -39,12 +39,12 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.2.5 GPU skinning - `Render/GLRenderer` - bone rows in the vertex shader (`SupportsGpuSkinning`, `GpuSkinJoints`)
   - 38.2.6 Cleanup - `Render/GLRenderer` - `Destroy()` frees every GL object with the context current
 - **Code:** `Render/GLRenderer`
-- **API:** `GLRenderer`, `GLRenderer::LoadGL`, `GLRenderer::RenderToPixels`, `GLRenderer::SupportsGpuSkinning`
+- **API:** `GLRenderer`, `GLRenderer::LoadGL`, `GLRenderer::RenderToPixels`, `GLRenderer::RenderToGLTexture`, `GLRenderer::SupportsGpuSkinning`
 - **Editor:** the Scene, Game and Camera Preview views when OpenGL is the backend; Lighting panel effects (2.4, 2.5)
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** `light_shadows`, `shadows` (the shadow plan, not a GL run)
 - **Status:** Works - read the header and the shader and uniform lists in `GLRenderer.cpp` (2.5k lines); no test creates a GL context
-- **Open:** every frame is read back to the CPU (no direct present); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
+- **Open:** frames are read back to the CPU only when the painter is not OpenGL or the driver will not share contexts (38.10.1); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
 - **Related:** 38.1, 38.8, 38.9, 2.3, 2.5
 - **Words:** GLRenderer, OpenGL, GL, MSAA, FBO, GLSL, shadow atlas, SSAO, bloom, depth of field, GPU skinning, hidden GL window
 - **Seen as:** shadows or bloom missing on Linux; black view with an old driver; the editor stutters on a big scene
@@ -202,19 +202,19 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Renderer
 - **What:** The journey from a rendered 3D image to the screen in the editor and the player, including the fallbacks and what is drawn on top.
 - **Parts:**
-  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/PlayerRun.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`) and draws it under the UI
+  - 38.10.1 Offscreen render, then shared texture or upload - `editor/main.cpp`, `player/PlayerRun.cpp`, `Render/GLRenderer`, `Platform/GLPainter` - OpenGL with the OpenGL painter: the renderer's context shares textures with the painter's and draws straight into the view texture (`RenderToGLTexture`, fences both ways, no read-back; docs/rendering/rhi.md "Presentation"); otherwise the backend returns RGBA8 and the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`); either way the texture is drawn under the UI
   - 38.10.2 Editor view slots - `editor/main.cpp` - `Render3DTexture` serves the Scene view, Game view, Camera Preview and Animation preview with separate textures; supersampling and auto render scale for software
-  - 38.10.3 Windows direct path - `Render/D3D11Renderer` - `RenderToTexture` into the view texture with no CPU read-back (not for the Animation preview); off since SDL left: `g_d3dDirect` needs a shared device and the painters have none
+  - 38.10.3 Windows direct path - `Render/D3D11Renderer`, `Render/D3D11Present` - `RenderToTexture` into the view texture or a flip-model swap chain's back buffer (`D3D11SwapChain`, shared with the Xbox presenter) with no CPU read-back; off on the desktop: `g_d3dDirect` and the swap chain need a Direct3D 11 painter for the UI, and the painters are OpenGL or software
   - 38.10.4 Pipelined read-back - `Render/D3D11Renderer` - one frame of latency in exchange for no GPU stall
   - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/PlayerRun.cpp` - repeated failures drop to software (editor retries after 5 s)
   - 38.10.6 Host-drawn layers - `player/PlayerRun.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
 - **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/PlayerRun.cpp`
-- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`
+- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `platform::Painter::GLTextureName`, `platform::Painter::GLFence`, `platform::GLAttributes::shareWith`, `GLRenderer::RenderToGLTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`, `D3D11SwapChain`
 - **Editor:** Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
 - **Docs:** -
-- **Tests:** -
-- **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; no test covers the host paths
-- **Open:** every GPU frame goes through the CPU in the player and the editor (the Windows direct path is off since SDL left, 38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
+- **Tests:** `gl_painter` (the shared-texture frame equals the read-back frame pixel for pixel and makes no read-back; Xvfb, Mesa)
+- **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; `gl_painter` covers the shared-texture path, not the hosts themselves
+- **Open:** Direct3D 11 / 12, the software painter, camera stacks and the colour vision filter still read every frame back (38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
 - **Related:** 38.1, 38.3, 38.5, 2.7, 15.3, 1.10
 - **Words:** present, swap chain, readback, frame path, view texture, view slot, Scene view render, Game view render, supersampling, auto performance
 - **Seen as:** a frame of delay in the Scene view; the editor view freezes while the GPU recovers; particles show through walls only with a GPU backend
@@ -226,13 +226,15 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Parts:**
   - 38.11.1 Today - `Core/Profiler`, `Render/Culling` - a synchronous render-time proxy (`Prof().Gpu`) and the drawn/culled object counts
   - 38.11.2 Data layers - (#574) `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Debug/FrameHistory`, `Debug/MemoryTracker`, `Debug/DebugStatsOverlay`: GPU scopes with a CPU-fence fallback, per-frame render counters, a one-frame draw list, memory categories and an overlay text builder
-- **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`
-- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `DrawCallRecorder`
+  - 38.11.3 Renderer hooks - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/RHI/RHI` - `RenderFrameMarks` per frame with pass scopes (Shadows, Sky, Meshes, Post, Readback); draws, uploads and bytes, per-object constants, switches and read-backs counted; `TimestampGpuTimer` ring with `GLRenderer::HardwareTimer` (GL timestamp queries) and `D3D11Renderer::HardwareTimer` (compile-checked only)
+  - 38.11.4 GPU frame benchmark - `tests/bench_gpu_frame.cpp` - four fixed scenes through the OpenGL renderer: counts, CPU ms, GPU ms; the `gpu_frame_bench` test gates the counts against `tests/gpu_frame_bench_baseline.txt`
+- **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Render/GLRenderer`, `Render/D3D11Renderer`
+- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`
 - **Editor:** Stats and Profiler windows (editor/main.cpp)
-- **Docs:** `docs/engine/debug_tools.md`
-- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`
-- **Status:** Partial - the data layers are on main (#574, tests above) but no backend calls them ("No renderer calls the hooks yet", per docs; grep finds no `GpuScope` outside `Debug/`); the live "GPU" number is still the synchronous render-time proxy
-- **Open:** wiring real GPU timers into each backend; a frame debugger window (area 23)
+- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round")
+- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`
+- **Status:** Partial - the OpenGL and Direct3D 11 renderers and the RHI feed the render stats and GPU timer scopes; GL timestamps run on Mesa llvmpipe here (software GL, not real GPU numbers); Direct3D 11 is compile-checked only; the editor and player do not show the hardware timer yet (their "GPU" number is still the synchronous render-time proxy)
+- **Open:** show `HardwareTimer` results in the editor Stats window and the player overlay; Direct3D 12 timer; run the Direct3D 11 timer on Windows; a frame debugger window (area 23)
 - **Related:** 1.10, 23, 38.9
 - **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw
 - **Seen as:** cannot tell whether the CPU or GPU is the bottleneck
@@ -249,13 +251,15 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.12.4 OkayShader bridge - `Render/RHI/SurfaceShader` - an unlit `.okayshader` surface as one RHI shader (GLSL on OpenGL, the CPU program on Software)
   - 38.12.5 Bloom pass - `Render/RHI/BloomPass` - the first feature moved onto the RHI: Bloom without the post chain, GLSL, HLSL and C++ in one file; used by the OpenGL and Direct3D 11 renderers
   - 38.12.6 Direct3D 11 backend - `Render/RHI/D3D11Device` - on the D3D11 renderer's own device and context (no second device); HLSL from `ShaderDesc` compiled with D3DCompile; `WrapD3D11Texture`; context state saved and restored around each submit; unverified until run on Windows
-- **Code:** `Render/RHI/RHI`, `Render/RHI/SoftwareDevice`, `Render/RHI/GLDevice`, `Render/RHI/D3D11Device`, `Render/RHI/SurfaceShader`, `Render/RHI/BloomPass`
-- **API:** `rhi::Device`, `rhi::CreateSoftwareDevice`, `rhi::CreateOpenGLDevice`, `rhi::CreateD3D11Device`, `rhi::WrapD3D11Texture`, `rhi::ValidateHlslDesc`, `rhi::CommandList`, `rhi::ShaderDesc`, `rhi::PipelineDesc`, `rhi::ShaderFromSurface`, `rhi::BloomPass`
+  - 38.12.7 Instancing - `Render/RHI/RHI` - per-vertex and per-instance vertex streams, `SetVertexStream`, `DrawInstanced`, `DrawIndexedInstanced`, `Caps::instancing`, `UpdateBufferDiscard`; Software, OpenGL (GL 3.3 / ARB instanced arrays, with a one-draw-per-instance fallback) and Direct3D 11 (compile-checked only)
+  - 38.12.8 Particle pass - `Render/RHI/ParticlePass` - Particle Systems drawn inside the 3D frame: one instanced draw per system, camera-facing quads built in the vertex stage, depth-tested against the renderer's own depth, alpha sorted back to front on the CPU; `GLRenderer::SetDrawParticles` and `D3D11Renderer::SetDrawParticles` (off by default until the player switches; Direct3D 11 compile-checked only)
+- **Code:** `Render/RHI/RHI`, `Render/RHI/SoftwareDevice`, `Render/RHI/GLDevice`, `Render/RHI/D3D11Device`, `Render/RHI/SurfaceShader`, `Render/RHI/BloomPass`, `Render/RHI/ParticlePass`
+- **API:** `rhi::Device`, `rhi::CreateSoftwareDevice`, `rhi::CreateOpenGLDevice`, `rhi::CreateD3D11Device`, `rhi::WrapD3D11Texture`, `rhi::ValidateHlslDesc`, `rhi::CommandList`, `rhi::ShaderDesc`, `rhi::PipelineDesc`, `rhi::ShaderFromSurface`, `rhi::BloomPass`, `rhi::ParticlePass`, `rhi::WrapGLFramebuffer`, `rhi::WrapD3D11Targets`, `GLRenderer::SetDrawParticles`
 - **Editor:** none directly; the OpenGL and Direct3D 11 Scene and Game views use it for Bloom (View > Lighting "Bloom", when the scene's post chain is off)
 - **Docs:** `docs/rendering/rhi.md`
 - **Tests:** `rhi`, `rhi_gl`
 - **Status:** Partial - round 2: core, Software, OpenGL and Direct3D 11 backends (Direct3D 11 compile-checked with MinGW only, unverified on Windows), Bloom without the post chain on OpenGL and Direct3D 11; Direct3D 12, Vulkan and WebGPU backends are later rounds
-- **Open:** run the Direct3D 11 backend on Windows (picture test against Software); HLSL for OkayShader surfaces; RHI shaders in the Xbox shader bundle; OkayShader pass shaders so the hand-written GLSL/C++ twins go; the rest of the passes (migration order in the design note); lines, scissor, mips, MSAA, base vertex on OpenGL
+- **Open:** run the Direct3D 11 backend on Windows (picture test against Software); HLSL for OkayShader surfaces; RHI shaders in the Xbox shader bundle; OkayShader pass shaders so the hand-written GLSL/C++ twins go; the rest of the passes (migration order in the design note); lines, scissor, mips, MSAA, base vertex on OpenGL; switch the player (and editor) to `SetDrawParticles` and drop their CPU particle quads and the software occlusion pass; instancing on Metal; GPU particle simulation (needs compute or transform feedback in the RHI)
 - **Related:** 38.1, 38.2, 38.5, 38.8, 2.1
 - **Words:** RHI, rendering hardware interface, graphics API abstraction, render device, command list, command buffer, pipeline state, render pass, barrier, swap chain
 - **Seen as:** a feature looks different on OpenGL and Direct3D; adding an effect means writing it four times

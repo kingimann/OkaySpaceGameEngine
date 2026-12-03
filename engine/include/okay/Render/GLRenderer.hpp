@@ -39,7 +39,9 @@
 namespace okay {
 
 class SkinnedMesh;
-namespace rhi { class Device; class BloomPass; }
+class GpuTimer;
+class RenderFrameMarks;
+namespace rhi { class Device; class BloomPass; class ParticlePass; }
 
 class GLRenderer {
 public:
@@ -71,6 +73,23 @@ public:
                                         float clearR, float clearG, float clearB, float clearA,
                                         const GameObject* ignore = nullptr);
 
+    /// Render like RenderToPixels, but into `dstTex` (a w*h RGBA8 GL texture of a context that shares objects with this
+    /// one: the GL painter's view texture, Painter::GLTextureName) with no read-back: one GPU blit, rows flipped so the
+    /// texture holds the same picture an upload of RenderToPixels' buffer would. `waitFirst` (a GLsync from the painter's
+    /// context, Painter::GLFence, or null) is waited on by the GPU first and deleted. When `doneFence` is given and this
+    /// context has fences, it receives a GLsync after the frame for the painter to wait on (Painter::GLTextureWritten);
+    /// otherwise the frame is finished here with glFinish. A GL context must be current. False on failure (nothing usable
+    /// was written: fall back to RenderToPixels or software). See docs/rendering/rhi.md, "Presentation".
+    bool RenderToGLTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                           int w, int h, int samples,
+                           float clearR, float clearG, float clearB, float clearA,
+                           unsigned int dstTex, void* waitFirst = nullptr, void** doneFence = nullptr,
+                           const GameObject* ignore = nullptr);
+    /// How many frames were read back to the CPU (RenderToPixels' glReadPixels) and how many went straight into a shared
+    /// texture (RenderToGLTexture), since the renderer was made. Tests and the frame report use them to show the normal
+    /// frame makes no read-back.
+    std::uint64_t PixelReadbacks() const { return m_pixelReadbacks; }
+    std::uint64_t SharedTextureFrames() const { return m_sharedFrames; }
     /// Free all GL objects (call with the context current).
     void Destroy();
 
@@ -95,8 +114,48 @@ public:
     /// The environment variable OKAY_GL_NO_COMPRESSED=1 makes the renderer ignore it (every .dds decoded on the CPU).
     static gputex::Caps QueryTextureCaps();
 
+    /// A GPU timer on this renderer's context (Debug/GpuTimer.hpp) that reads GL timestamp queries
+    /// (GL 3.3 or GL_ARB_timer_query): RenderToPixels stamps the frame and its passes, and the results are
+    /// read a frame or more later, never waiting for the GPU. Null when the context has no timer queries.
+    /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
+    /// A GL context must be current.
+    GpuTimer* HardwareTimer();
+    /// Draw the scene's Particle Systems INSIDE the 3D frame (rhi::ParticlePass on this renderer's RHI device):
+    /// camera-facing quads, one instanced draw per system, depth-tested against the frame's real depth buffer (no
+    /// software occlusion pass), blended before the post chain. Off by default: the player and the editor draw
+    /// particles themselves until they switch to this (docs/rendering/rhi.md "Particles"); a host that turns it on
+    /// must stop drawing them itself.
+    void SetDrawParticles(bool on) { m_drawParticles = on; }
+    bool DrawsParticles() const { return m_drawParticles; }
+    /// Particles the last frame drew (0 when the switch is off or there were none), and their draw calls.
+    std::size_t LastParticleCount() const { return m_lastParticles; }
+    std::size_t LastParticleDraws() const { return m_lastParticleBatches; }
+
 private:
+    // The whole frame (shadows, meshes, sky, post) into the renderer's own targets; the framebuffer that holds the finished
+    // RGBA picture (bottom row first, as GL stores it), or 0 on failure. RenderToPixels reads it back; RenderToGLTexture blits it.
+    unsigned int RenderFrame(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, int samples,
+                             float clearR, float clearG, float clearB, float clearA, const GameObject* ignore,
+                             const RenderFrameMarks& frameMarks);
+    unsigned int m_presentFbo = 0;          // RenderToGLTexture's draw framebuffer (the shared texture is attached per frame)
+    std::uint64_t m_pixelReadbacks = 0, m_sharedFrames = 0;
     bool EnsureProgram();
+    // Per-object uniform sets in the mesh passes, counted into the frame's RenderStats (uniformSets). While
+    // m_objCacheOn (the main program is bound, inside the colour pass) a value equal to the one the location already
+    // holds is not sent again: objects drawn next to each other with the same material (the draw order groups them)
+    // then set only their matrices. Matrices are always sent.
+    bool m_objCacheOn = false;
+    std::vector<std::array<float, 3>> m_objVal;   // by uniform location of m_prog
+    std::vector<unsigned char> m_objHas;
+    bool ObjSame(int loc, float x, float y, float z);
+    void ObjU1f(int loc, float x);
+    void ObjU2f(int loc, float x, float y);
+    void ObjU3f(int loc, float x, float y, float z);
+    void ObjU1i(int loc, int v);
+    void ObjMat4(int loc, const float* m);
+    std::unique_ptr<GpuTimer> m_hwTimer;
+    bool m_hwTimerTried = false;
+    void FreeHardwareTimer(bool contextCurrent);   // Destroy(): delete the queries; the destructor: forget them
     bool EnsureDepthProgram();      // depth-only program for the shadow-map pass
     // (Re)create a depth-only FBO + compare-mode depth texture of w x h.
     bool EnsureDepthTarget(unsigned int& fbo, unsigned int& tex, int& curW, int& curH, int w, int h);
@@ -124,6 +183,11 @@ private:
     std::unique_ptr<rhi::Device> m_rhi;
     std::unique_ptr<rhi::BloomPass> m_rhiBloom;
     bool m_rhiFailed = false;
+    // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on m_rhi, made on first use.
+    std::unique_ptr<rhi::ParticlePass> m_rhiParticles;
+    bool m_drawParticles = false, m_particlesFailed = false;
+    std::size_t m_lastParticles = 0, m_lastParticleBatches = 0;
+    void DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h, bool linear);
     bool EnsureSsaoProgs();               // linear-depth + AO + multiply programs
     bool EnsureSsaoTargets(int w, int h);
     void DestroySsao();
@@ -246,7 +310,9 @@ private:
     // deform every frame (SkinnedMesh / Character) bypass this cache entirely.
     struct MeshVB {
         unsigned int vbo = 0;
-        int vertCount = 0;                                // vertices in the expanded buffer
+        unsigned int ibo = 0;                             // static meshes: an index buffer over the shared vertices (0: draw the vbo in order)
+        int vertCount = 0;                                // corners to draw (3 per triangle); the vertices in the vbo when ibo is 0
+        int uniqueVerts = 0;                              // vertices in the vbo
         const void* vp = nullptr;  std::size_t vn = 0;    // vertices identity
         const void* tp = nullptr;  std::size_t tn = 0;    // triangles identity
         const void* np = nullptr;  std::size_t nn = 0;    // normals identity
@@ -267,7 +333,11 @@ private:
     MeshVB* EnsureMeshVB(const Mesh& mesh, std::uint64_t version = 0);
     void BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv, int uSkin, int uBones);
     std::vector<std::array<int, 3>> m_slotRanges;         // filled by BuildExpandedVerts when it grouped the triangles by material slot
-    void BuildExpandedVerts(const Mesh& mesh, bool groupBySlot = false);   // fill m_verts (14 floats/vertex)
+    void BuildExpandedVerts(const Mesh& mesh, bool groupBySlot = false);   // fill m_verts (14 floats/vertex) and m_cornerSrc
+    std::vector<int> m_cornerSrc;                         // the mesh vertex each expanded corner came from
+    std::vector<unsigned int> m_index;                    // scratch: the index buffer EnsureMeshVB builds
+    // Draw `count` corners of a cached mesh from corner `first`: through its index buffer, or in order.
+    void DrawMeshVB(const MeshVB& mv, int first, int count);
 
     // ---- Custom (.okayshader) surfaces: one program per shader file -----------------------------
     // The program is the main mesh shader with the generated okaySurface() spliced in (OKAY_SURFACE).

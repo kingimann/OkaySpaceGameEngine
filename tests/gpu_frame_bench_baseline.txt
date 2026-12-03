@@ -1,0 +1,65 @@
+# Counts of one steady frame per scene of tests/bench_gpu_frame.cpp (OpenGL renderer, 320x180, Mesa llvmpipe under Xvfb).
+# The gpu_frame_bench test fails when a count goes ABOVE its line: more draws, constants set, switches or bytes
+# uploaded per frame for the same scene. Times are never compared (they depend on the machine). When a change lowers a
+# count, the test prints "better" and the line here is lowered in the same change. Format: scene metric value.
+# First taken 2026-12-03 with the measurement only (step 1 of docs/rendering/rhi.md "Upgrade round"), lowered since:
+# static600 uploads: the old code merged the static batches again every frame into new arrays, and the cache
+# re-uploaded them unless malloc happened to hand back the same addresses (2 to 4 of the 4 batches a frame, about
+# 0.6 to 1.2 MB). Step 2 (batches kept between frames, Visibility.cpp) made it 0.
+# Step 3 (draw order, constants not sent again, indexed static meshes) lowered constants, material and texture switches.
+cubes400 constants 1989
+cubes400 draws 1551
+cubes400 materialSwitches 9
+cubes400 programSwitches 2
+cubes400 readbacks 1
+cubes400 textureSwitches 1
+cubes400 triangles 157752
+cubes400 uploadBytes 0
+cubes400 uploads 0
+static600 constants 1644
+static600 draws 1614
+static600 materialSwitches 4
+static600 programSwitches 2
+static600 readbacks 1
+static600 textureSwitches 1
+static600 triangles 26292
+static600 uploadBytes 0
+static600 uploads 0
+textured240 constants 1224
+textured240 draws 960
+textured240 materialSwitches 4
+textured240 programSwitches 2
+textured240 readbacks 1
+textured240 textureSwitches 4
+textured240 triangles 11520
+textured240 uploadBytes 0
+textured240 uploads 0
+glass60 constants 328
+glass60 draws 64
+glass60 materialSwitches 61
+glass60 programSwitches 2
+glass60 readbacks 1
+glass60 textureSwitches 1
+glass60 triangles 768
+glass60 uploadBytes 0
+glass60 uploads 0
+# Particle scenes (2026-12-03, docs/rendering/rhi.md "Particles round"): 10 Particle Systems drawn inside the frame by
+# GLRenderer::SetDrawParticles, one instanced draw each (10 of the draws) and ONE upload of all instances (52 bytes each).
+particles10k constants 229
+particles10k draws 174
+particles10k materialSwitches 2
+particles10k programSwitches 3
+particles10k readbacks 1
+particles10k textureSwitches 1
+particles10k triangles 21968
+particles10k uploadBytes 520000
+particles10k uploads 1
+particles100k constants 229
+particles100k draws 174
+particles100k materialSwitches 2
+particles100k programSwitches 3
+particles100k readbacks 1
+particles100k textureSwitches 1
+particles100k triangles 201968
+particles100k uploadBytes 5200000
+particles100k uploads 1

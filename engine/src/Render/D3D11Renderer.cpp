@@ -27,6 +27,10 @@
 #include "okay/Core/Time.hpp"
 #include "okay/Render/OkayShader.hpp"   // Custom (.okayshader) surfaces
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain, on the RHI (docs/rendering/rhi.md)
+#include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Debug/GpuTimer.hpp"          // HardwareTimer: timestamp queries
+#include "okay/Debug/RenderStats.hpp"       // the frame's draws, uploads, constants, read-backs
 
 #include <d3d11.h>
 #if !defined(OKAY_XBOX_UWP)
@@ -187,7 +191,77 @@ static bool BuildCookieAtlas(ID3D11Device* dev, ID3D11Texture2D*& tex, ID3D11Sha
 
 } // namespace
 
+// ---- GPU timer: Direct3D 11 timestamp queries ----------------------------------------------------------------------
+// Written from Microsoft's public Direct3D 11 documentation (D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT,
+// ID3D11DeviceContext::GetData with D3D11_ASYNC_GETDATA_DONOTFLUSH). The ring and scopes are TimestampGpuTimer's.
+// COMPILE-CHECKED ONLY (MinGW): never run on a Direct3D device here.
+class D3D11GpuTimer final : public TimestampGpuTimer {
+public:
+    D3D11GpuTimer(ID3D11Device* dev, ID3D11DeviceContext* ctx) : m_dev(dev), m_ctx(ctx) {}
+    ~D3D11GpuTimer() override {
+        for (int s = 0; s < kSlots; ++s) {
+            for (ID3D11Query* q : m_q[s]) if (q) q->Release();
+            if (m_disjoint[s]) m_disjoint[s]->Release();
+        }
+    }
+    const char* Name() const override { return "d3d11-timestamp"; }
+
+protected:
+    bool Stamp(int slot, int index) override {
+        std::vector<ID3D11Query*>& q = m_q[slot];
+        while ((int)q.size() <= index) {
+            D3D11_QUERY_DESC qd; std::memset(&qd, 0, sizeof(qd));
+            qd.Query = D3D11_QUERY_TIMESTAMP;
+            ID3D11Query* made = nullptr;
+            if (FAILED(m_dev->CreateQuery(&qd, &made)) || !made) return false;
+            q.push_back(made);
+        }
+        m_ctx->End(q[(std::size_t)index]);
+        return true;
+    }
+    void FrameBegun(int slot) override {
+        if (!m_disjoint[slot]) {
+            D3D11_QUERY_DESC qd; std::memset(&qd, 0, sizeof(qd));
+            qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+            if (FAILED(m_dev->CreateQuery(&qd, &m_disjoint[slot]))) m_disjoint[slot] = nullptr;
+        }
+        if (m_disjoint[slot]) m_ctx->Begin(m_disjoint[slot]);
+    }
+    void FrameEnded(int slot) override { if (m_disjoint[slot]) m_ctx->End(m_disjoint[slot]); }
+    bool Read(int slot, int count, std::vector<std::uint64_t>& ticks, double& perSecond, bool& invalid) override {
+        if (!m_disjoint[slot] || count > (int)m_q[slot].size()) { invalid = true; return true; }
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; std::memset(&dj, 0, sizeof(dj));
+        HRESULT hr = m_ctx->GetData(m_disjoint[slot], &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE) return false;                 // not finished yet
+        if (FAILED(hr)) { invalid = true; return true; }
+        ticks.assign((std::size_t)count, 0);
+        for (int i = 0; i < count; ++i) {
+            UINT64 t = 0;
+            hr = m_ctx->GetData(m_q[slot][(std::size_t)i], &t, sizeof(t), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (hr == S_FALSE) return false;
+            if (FAILED(hr)) { invalid = true; return true; }
+            ticks[(std::size_t)i] = t;
+        }
+        perSecond = (double)dj.Frequency;
+        invalid = dj.Disjoint != FALSE;                  // the clock changed during the frame: the numbers are not usable
+        return true;
+    }
+
+private:
+    ID3D11Device* m_dev;
+    ID3D11DeviceContext* m_ctx;
+    std::vector<ID3D11Query*> m_q[kSlots];
+    ID3D11Query* m_disjoint[kSlots] = {};
+};
+
+// One draw, counted into the frame's render statistics.
+static void DrawCounted(ID3D11DeviceContext* c, UINT count, UINT first) {
+    c->Draw(count, first);
+    RenderStatsCollector::Global().DrawCall(count / 3, count);
+}
+
 struct D3D11Renderer::Impl {
+    std::unique_ptr<GpuTimer> hwTimer;      // HardwareTimer(); released before the device
     ID3D11Device*           dev = nullptr;
     ID3D11DeviceContext*    ctx = nullptr;
     ID3D11VertexShader*     vs = nullptr;
@@ -370,6 +444,11 @@ struct D3D11Renderer::Impl {
     std::unique_ptr<rhi::Device> rhiDev;
     std::unique_ptr<rhi::BloomPass> rhiBloom;
     bool rhiFailed = false;
+    // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on rhiDev, made on first use. UNVERIFIED on Windows.
+    std::unique_ptr<rhi::ParticlePass> rhiParticles;
+    bool drawParticles = false, particlesFailed = false;
+    std::size_t lastParticles = 0, lastParticleBatches = 0;
+    void DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h, bool linear);
     bool EnsureRhiBloom() {
         if (rhiBloom) return true;
         if (rhiFailed || !dev) return false;
@@ -384,6 +463,51 @@ struct D3D11Renderer::Impl {
         return false;
     }
 };
+
+// Particles inside the frame: the RHI particle pass on the RHI device made on this device, drawing into the scene target
+// (the multisampled render target and depth-stencil views, wrapped with WrapD3D11Targets) after the meshes, so the real
+// depth buffer hides them and the post chain sees them. Pictures are the renderer's own cached views (WrapD3D11ShaderView).
+// The RHI's Submit saves and restores the context state it touches. UNVERIFIED on Windows (compile-checked with MinGW).
+void D3D11Renderer::Impl::DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore,
+                                             int w, int h, bool linear) {
+    lastParticles = lastParticleBatches = 0;
+    bool any = false;
+    for (const auto& up : scene.Objects()) {
+        const ParticleSystem* ps = up ? up->GetComponent<ParticleSystem>() : nullptr;
+        if (ps && ps->AliveCount() > 0) { any = true; break; }
+    }
+    if (!any || particlesFailed || !dev) return;
+    if (!rhiDev) rhiDev = rhi::CreateD3D11Device(dev);
+    if (!rhiDev) { particlesFailed = true; return; }
+    if (!rhiParticles) {
+        rhiParticles.reset(new rhi::ParticlePass());
+        if (!rhiParticles->Init(*rhiDev)) {
+            Log::Error("[d3d11] RHI particle pass: ", rhiDev->LastError());
+            rhiParticles.reset();
+            particlesFailed = true;
+            return;
+        }
+    }
+    rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear));
+    std::vector<std::pair<ID3D11ShaderResourceView*, rhi::TextureHandle>> wraps;   // this frame only
+    rhiParticles->AddScene(scene, [&](const std::string& name) {
+        ID3D11ShaderResourceView* srv = TextureFor(name);
+        if (!srv) return rhi::TextureHandle{};
+        for (const auto& wr : wraps) if (wr.first == srv) return wr.second;
+        const rhi::TextureHandle t = rhi::WrapD3D11ShaderView(*rhiDev, srv, 1, 1);   // the size is not used for sampling
+        wraps.push_back({srv, t});
+        return t;
+    }, ignore);
+    lastParticles = rhiParticles->Instances();
+    lastParticleBatches = rhiParticles->Batches();
+    if (lastParticles) {
+        rhi::TextureHandle color, depth;
+        if (!rhi::WrapD3D11Targets(*rhiDev, rtv, dsv, w, h, color, depth) || !rhiParticles->Draw(color, depth))
+            Log::Error("[d3d11] RHI particles: ", rhiDev->LastError());
+        rhiDev->Destroy(color); rhiDev->Destroy(depth);   // the wraps only
+    }
+    for (const auto& wr : wraps) rhiDev->Destroy(wr.second);
+}
 
 D3D11Renderer::Impl::CustomPS* D3D11Renderer::Impl::EnsureCustomPS(const std::string& path) {
     const oshader::ShaderFile sf = oshader::LoadShaderFile(path);
@@ -1040,6 +1164,7 @@ D3D11Renderer::Impl::MeshVB* D3D11Renderer::Impl::EnsureMeshVB(const Mesh& mesh,
         if (FAILED(ctx->Map(e.vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { e.version = 0; e.vertCount = 0; return nullptr; }
         std::memcpy(ms.pData, verts.data(), verts.size() * sizeof(float));
         ctx->Unmap(e.vbuf, 0);
+        RenderStatsCollector::Global().Upload(verts.size() * sizeof(float));
         return &e;
     }
     e.version = 0; e.cap = 0;
@@ -1054,6 +1179,7 @@ D3D11Renderer::Impl::MeshVB* D3D11Renderer::Impl::EnsureMeshVB(const Mesh& mesh,
     D3D11_SUBRESOURCE_DATA init; std::memset(&init, 0, sizeof(init));
     init.pSysMem = verts.data();
     if (FAILED(dev->CreateBuffer(&bd, &init, &e.vbuf))) { e.vbuf = nullptr; e.vertCount = 0; return nullptr; }
+    RenderStatsCollector::Global().Upload(verts.size() * sizeof(float));
     return &e;
 }
 
@@ -1298,6 +1424,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
     const bool hdrOut = chain && p->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (!p->rtv || !p->dsv || !p->ctx) return nullptr;   // never bind a null target
     ID3D11DeviceContext* c = p->ctx;
+    const RenderFrameMarks frameMarks;   // statistics + GPU timer scopes of this frame (Debug/RenderStats.hpp)
 
     // Advance the mesh-VB cache clock and evict buffers unused for ~5s of frames
     // (deleted objects, replaced meshes), so GPU memory doesn't grow unbounded.
@@ -1351,6 +1478,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             D3D11_MAPPED_SUBRESOURCE dms;
             if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &dms))) {
                 std::memcpy(dms.pData, &dcb, sizeof(dcb)); c->Unmap(p->cb, 0);
+                RenderStatsCollector::Global().UniformSets();
             }
             // Static meshes: draw positions straight from the cached interleaved
             // buffer (stride 14). Per-frame-deformed meshes stream position-only.
@@ -1366,7 +1494,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
                 ID3D11Buffer* bufs[2] = {mv->vbuf, sv->buf};
                 UINT strides[2] = {14 * sizeof(float), 8 * sizeof(float)}, offs[2] = {0, 0};
                 c->IASetVertexBuffers(0, 2, bufs, strides, offs);
-                c->Draw((UINT)mv->vertCount, 0);
+                DrawCounted(c, (UINT)mv->vertCount, 0);
                 c->IASetInputLayout(p->layoutDepth);
                 c->VSSetShader(p->vsDepth, nullptr, 0);
                 continue;
@@ -1377,7 +1505,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
                 if (!mv) continue;
                 UINT ds = 14 * sizeof(float), doff = 0;
                 c->IASetVertexBuffers(0, 1, &mv->vbuf, &ds, &doff);
-                c->Draw((UINT)mv->vertCount, 0);
+                DrawCounted(c, (UINT)mv->vertCount, 0);
                 continue;
             }
             const int nv = (int)V.size();
@@ -1405,13 +1533,15 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             if (SUCCEEDED(c->Map(p->vbDepth, 0, D3D11_MAP_WRITE_DISCARD, 0, &dms))) {
                 std::memcpy(dms.pData, p->verts.data(), p->verts.size() * sizeof(float));
                 c->Unmap(p->vbDepth, 0);
+                RenderStatsCollector::Global().Upload(p->verts.size() * sizeof(float));
             }
             UINT ds = 3 * sizeof(float), doff = 0;
             c->IASetVertexBuffers(0, 1, &p->vbDepth, &ds, &doff);
-            c->Draw((UINT)dvc, 0);
+            DrawCounted(c, (UINT)dvc, 0);
         }
     };
     if (ShadowsEnabled() && p->vsDepth && p->layoutDepth) {
+        GpuScope gpuScope("Shadows");
         PlanShadows(scene, vp, eye, plan, 8192);   // D3D11 feature level 10+: 8192 texels
         ID3D11ShaderResourceView* nullsrv[2] = {nullptr, nullptr};
         c->PSSetShaderResources(4, 2, nullsrv);    // never bound as SRV + DSV at once
@@ -1518,7 +1648,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         uploadPc();
         beginQuadPasses();
         c->PSSetShader(p->psSky, nullptr, 0);
-        c->Draw(3, 0);
+        DrawCounted(c, 3, 0);
     }
 
     c->IASetInputLayout(p->layout);
@@ -1627,6 +1757,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
     // Skip what the camera can't see (frustum, occlusion, LOD) and merge safe batches.
     const visibility::Frame& vis = visibility::Current();
     int drawnN = 0;
+    frameMarks.Begin("Meshes");
     for (const visibility::Item& it : vis.items) {
         GameObject* go = it.go;
         auto* mr = it.mr;
@@ -1634,6 +1765,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         const auto& V = mesh.vertices; const auto& T = mesh.triangles;
         if (V.empty() || T.size() < 3) continue;
         ++drawnN;
+        RenderStatsCollector::Global().BindMaterial(it.materialKey);
         ID3D11ShaderResourceView* srv = p->TextureFor(mr->texture);
         // Custom (.okayshader) surface: its own pixel shader, or the magenta error material.
         Impl::CustomPS* cust = nullptr;
@@ -1685,6 +1817,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             if (SUCCEEDED(c->Map(p->vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
                 std::memcpy(ms.pData, p->verts.data(), p->verts.size() * sizeof(float));
                 c->Unmap(p->vb, 0);
+                RenderStatsCollector::Global().Upload(p->verts.size() * sizeof(float));
             }
         }
 
@@ -1753,6 +1886,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             cb.post[0] = hdrOut ? 1.0f : 0.0f;   // leave the colour linear for the post chain
         }
         if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            RenderStatsCollector::Global().UniformSets();
             std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0);
         }
         if (cust) {   // the custom pixel shader, its properties + time (b4) and its pictures (t9..)
@@ -1772,6 +1906,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
                 }
             }
             if (SUCCEEDED(c->Map(p->customCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                RenderStatsCollector::Global().UniformSets();
                 std::memcpy(ms.pData, cdata, sizeof(cdata)); c->Unmap(p->customCB, 0);
             }
             c->PSSetConstantBuffers((UINT)oshader::kHlslPropRegister, 1, &p->customCB);
@@ -1825,20 +1960,20 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
                 if (want != bound) {
                     cb.useTex = want ? 1.0f : 0.0f;
                     cb.tiling[0] = want ? mr->tiling.x : 1.0f; cb.tiling[1] = want ? mr->tiling.y : 1.0f;
-                    if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0); }
+                    if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0); RenderStatsCollector::Global().UniformSets(); }
                     if (want) c->PSSetShaderResources(0, 1, &want);
                     bound = want;
                 }
-                c->Draw((UINT)rg[2], (UINT)rg[1]);
+                DrawCounted(c, (UINT)rg[2], (UINT)rg[1]);
             }
             if (bound != srv) {   // put the object's own picture back for the shadow pass below
                 cb.useTex = srv ? 1.0f : 0.0f;
                 cb.tiling[0] = srv ? mr->tiling.x : 1.0f; cb.tiling[1] = srv ? mr->tiling.y : 1.0f;
-                if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0); }
+                if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0); RenderStatsCollector::Global().UniformSets(); }
                 if (srv) c->PSSetShaderResources(0, 1, &srv);
             }
         } else
-        c->Draw((UINT)vcount, 0);
+        DrawCounted(c, (UINT)vcount, 0);
         if (transparent) {
             c->OMSetBlendState(nullptr, blendF, 0xffffffff);
             c->OMSetDepthStencilState(p->depth, 0);
@@ -1853,19 +1988,29 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             std::memcpy(cb.mvp, sMvp.m, sizeof(cb.mvp));
             cb.shadowAlpha = mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength;
             if (SUCCEEDED(c->Map(p->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                RenderStatsCollector::Global().UniformSets();
                 std::memcpy(ms.pData, &cb, sizeof(cb)); c->Unmap(p->cb, 0);
             }
             const float bf[4] = {0, 0, 0, 0};
             c->OMSetBlendState(p->blend, bf, 0xffffffff);
             c->OMSetDepthStencilState(p->depthPlanar, 0);
-            c->Draw((UINT)vcount, 0);
+            DrawCounted(c, (UINT)vcount, 0);
             c->OMSetBlendState(nullptr, bf, 0xffffffff);
             c->OMSetDepthStencilState(p->depth, 0);
         }
         if (svb) { c->IASetInputLayout(p->layout); c->VSSetShader(p->vs, nullptr, 0); }
         if (cust) c->PSSetShader(p->ps, nullptr, 0);
     }
+    frameMarks.End();
     LastCullCounters().drawn = drawnN;
+    if (p->drawParticles) {
+        frameMarks.Begin("Particles");
+        p->DrawSceneParticles(scene, vp, eye, ignore, w, h, hdrOut);
+        frameMarks.End();
+    } else {
+        p->lastParticles = p->lastParticleBatches = 0;
+    }
+    frameMarks.Begin("Post");
 
     const bool useChain = chain && p->EnsurePostTargets();
     PostVignetteHandled() = useChain && rsTop.vignette + rsTop.vignettePulse > 0.0f;
@@ -1960,7 +2105,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
             ID3D11ShaderResourceView* in[3] = {src, src1, src2};
             c->PSSetShaderResources(0, 3, in);
             uploadPc();
-            c->Draw(3, 0);
+            DrawCounted(c, 3, 0);
         };
         // 0) Ambient occlusion: estimate at half res, one gaussian round (horizontal
         //    then vertical), then lit frame * mix(1, ao, strength) into the AO target
@@ -2052,6 +2197,8 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         }
         readTex = p->out.tex;
     }
+    frameMarks.End();
+    frameMarks.Begin("Readback");
     ID3D11Texture2D* readFrom = p->staging;
     if (p->stream >= 0) {
         Impl::Pipe& pp = p->pipes[p->stream];
@@ -2086,6 +2233,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
     for (int y = 0; y < h; ++y)
         std::memcpy(p->pixels.data() + (std::size_t)y * w, src + (std::size_t)y * ms.RowPitch, (std::size_t)w * 4);
     c->Unmap(readFrom, 0);
+    RenderStatsCollector::Global().Readback((std::uint64_t)w * (std::uint64_t)h * 4u);
     // Release the shadow map from t4 so next frame's depth pass can bind it as a DSV
     // without a read/write hazard warning.
     { ID3D11ShaderResourceView* nullsrv[2] = {nullptr, nullptr}; c->PSSetShaderResources(4, 2, nullsrv); }
@@ -2159,9 +2307,22 @@ bool D3D11Renderer::RenderToTexture(const Scene& scene, const Mat4& vp, const Ve
     return ok;
 }
 
+void D3D11Renderer::SetDrawParticles(bool on) { if (m_impl) m_impl->drawParticles = on; }
+bool D3D11Renderer::DrawsParticles() const { return m_impl && m_impl->drawParticles; }
+std::size_t D3D11Renderer::LastParticleCount() const { return m_impl ? m_impl->lastParticles : 0; }
+std::size_t D3D11Renderer::LastParticleDraws() const { return m_impl ? m_impl->lastParticleBatches : 0; }
+
+GpuTimer* D3D11Renderer::HardwareTimer() {
+    if (!m_impl || !m_impl->dev || !m_impl->ctx) return nullptr;
+    if (!m_impl->hwTimer) m_impl->hwTimer.reset(new D3D11GpuTimer(m_impl->dev, m_impl->ctx));
+    return m_impl->hwTimer.get();
+}
+
 void D3D11Renderer::Destroy() {
     if (!m_impl) return;
     Impl* p = m_impl;
+    if (p->hwTimer && ActiveGpuTimer() == p->hwTimer.get()) SetActiveGpuTimer(nullptr);
+    p->hwTimer.reset();   // its queries go before the device
     p->DestroyTargets();
     for (auto& t : p->parked) p->ReleaseSet(t);
     p->parked.clear();
@@ -2182,6 +2343,8 @@ void D3D11Renderer::Destroy() {
     for (auto& kv : p->meshVB) if (kv.second.vbuf) kv.second.vbuf->Release();
     p->meshVB.clear();
     p->rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    p->rhiParticles.reset();
+    p->particlesFailed = false;
     p->rhiDev.reset();     // drops its references to dev and ctx (released below)
     p->sunAtlas.Release();
     p->localAtlas.Release();

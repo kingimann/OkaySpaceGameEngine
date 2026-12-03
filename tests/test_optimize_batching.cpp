@@ -374,5 +374,25 @@ int main() {
         CHECK(missing.size() == 1 && missing[0].mesh.vertices.empty() && missing[0].skipped == 12);
     }
 
+    // ---- DrawOrder: the PlanBatches rules for single items (Visibility's submit order) -----
+    {
+        std::vector<DrawItem> items;
+        items.push_back(Item(0, 1, 2, 0, false, 5.0f));    // material 2, far
+        items.push_back(Item(1, 1, 1, 0, false, 9.0f));    // material 1
+        items.push_back(Item(2, 1, 2, 0, false, 1.0f));    // material 2, near
+        DrawItem g1 = Item(3, 1, 3, 0, false, 2.0f); g1.transparent = true;   // near glass first in the input
+        DrawItem g2 = Item(4, 1, 3, 0, false, 8.0f); g2.transparent = true;
+        items.push_back(g1); items.push_back(g2);
+        const std::vector<int> o = DrawOrder(items, Vec3{0, 0, 0});
+        CHECK(o.size() == 5);
+        if (o.size() == 5) {
+            CHECK(o[0] == 1);                              // material 1 before material 2
+            CHECK(o[1] == 2 && o[2] == 0);                 // material 2: near before far
+            CHECK(o[3] == 4 && o[4] == 3);                 // glass last, far before near
+        }
+        const std::vector<int> kept = DrawOrder(items, Vec3{0, 0, 0}, true);
+        CHECK(kept.size() == 5 && kept[0] == 0 && kept[1] == 1 && kept[2] == 2 && kept[3] == 4 && kept[4] == 3);
+    }
+
     TEST_MAIN_RESULT();
 }

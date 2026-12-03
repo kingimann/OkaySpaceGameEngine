@@ -29,9 +29,9 @@ at a time, each proved with a picture test, and each backend's own copy of that 
 | `Texture` | 2D, `RGBA8`, `RGBA16F`, `RGBA32F` or `Depth`; sampled and/or a render target. Upload and read-back take rows bottom first. |
 | `Sampler` | Filter (nearest, linear) and wrap (clamp, repeat). No mip levels yet. |
 | `Shader` | One program for every backend: GLSL 1.20 text (OpenGL), HLSL shader model 4.0 text (Direct3D 11, rules below), the same program as two C++ functions (Software). It declares its vertex attribute names (location i), ONE uniform block (named fields at byte offsets) and named texture slots. |
-| `Pipeline` | Shader + vertex layout (stride, attributes: location, format, offset) + topology + cull mode + blend state (separate colour and alpha factors, add, write mask) + depth state (test, write, compare). |
+| `Pipeline` | Shader + vertex layout (streams: stride and rate, per vertex or per instance; attributes: location, format, offset, stream) + topology + cull mode + blend state (separate colour and alpha factors, add, write mask) + depth state (test, write, compare). |
 | `RenderPassDesc` | Colour and/or depth attachment, load op (load, clear, don't care), clear values. |
-| `CommandList` | Recorded, then submitted: `BeginRenderPass`, `SetViewport`, `SetPipeline`, `SetVertexBuffer`, `SetIndexBuffer`, `SetTexture(slot, texture, sampler)`, `SetUniforms(bytes)`, `Draw`, `DrawIndexed`, `EndRenderPass`. |
+| `CommandList` | Recorded, then submitted: `BeginRenderPass`, `SetViewport`, `SetPipeline`, `SetVertexBuffer` / `SetVertexStream(stream, buffer, offset)`, `SetIndexBuffer`, `SetTexture(slot, texture, sampler)`, `SetUniforms(bytes)`, `Draw`, `DrawIndexed`, `DrawInstanced`, `DrawIndexedInstanced`, `EndRenderPass`. |
 
 **Conventions** (OpenGL's, so the OpenGL backend converts nothing): clip space -w..w on all three axes, depth = z/w * 0.5
 + 0.5; window y goes up and texture row 0 is the bottom (NDC y = -1, v = 0, the first row uploaded); front faces are
@@ -69,7 +69,7 @@ A backend that lets the CPU run ahead (Direct3D 12, Vulkan: 2 or 3 frames) keeps
 the tests check it returns to 0. Destroying a swap chain's back buffer alone does nothing; it goes with its swap chain.
 
 **Capabilities** (`Caps`): backend, device name, max texture size, texture slots, float render targets, depth textures,
-32-bit indices, base vertex, whether barriers matter, frames in flight. Features ask before using something optional.
+32-bit indices, base vertex, instancing (one device draw for an instanced draw), whether barriers matter, frames in flight. Features ask before using something optional.
 
 ## Backends
 
@@ -146,3 +146,141 @@ one; it stays until step 7, when the owner chooses one look (the RHI pass makes 
   source for GLSL, HLSL and the CPU program, so the hand-written twins in `BloomPass.cpp` go); HLSL for OkayShader
   surfaces (`ShaderFromSurface`: its property cbuffer is at b4 with its own layout, the RHI has one block at b0);
   a real Direct3D 11 swap chain (DXGI, a window).
+
+## Upgrade round (wave 1A: measure GPU frames, cheaper mesh path)
+
+- Step 1, measurement. `Debug/GpuTimer` and `Debug/RenderStats` are now fed by the renderers. `GLRenderer` and
+  `D3D11Renderer` bracket each `RenderToPixels` with `RenderFrameMarks` and scope the passes (Shadows, Sky, Meshes,
+  Post, Readback). Counted per frame: draws and triangles, buffer uploads and bytes, per-object constants set,
+  program / material / base-texture switches, read-backs. `TimestampGpuTimer` is the shared ring of timestamp frames,
+  read a frame or more later and never waited for; `GLRenderer::HardwareTimer()` (GL 3.3 or `GL_ARB_timer_query`,
+  written from the GL 3.3 specification's timer queries) and `D3D11Renderer::HardwareTimer()` (`D3D11_QUERY_TIMESTAMP`
+  inside `D3D11_QUERY_TIMESTAMP_DISJOINT`, from Microsoft's public Direct3D 11 documentation) sit on it. RHI devices
+  count draws, pipeline binds, uploads and read-backs into the same statistics (`Device::CountDraw` and friends).
+  `tests/bench_gpu_frame.cpp` renders four fixed scenes through `GLRenderer`; the `gpu_frame_bench` test fails when a
+  count goes above `tests/gpu_frame_bench_baseline.txt`. Times are reported, never gated.
+- Step 2, static batches kept. `Visibility` merged every static batch again each frame into new arrays, so the GL
+  buffer cache re-uploaded them (static600: 2 to 4 uploads, 0.6 to 1.2 MB a frame). A batch is now kept while its
+  members, mesh arrays, sampled contents and transforms stay the same (exact contents checked about once a second);
+  a change merges it again into the same `Mesh`. static600: 0 uploads, same picture.
+- Step 3, GL mesh path. Items come in `optimize::DrawOrder` (PlanBatches' rules, now shared): opaque grouped by program,
+  material and mesh, then front to back; transparent last, back to front (opaque order kept while flat ground shadows
+  are drawn). `GLRenderer` skips per-object constants that did not change (matrices always sent), and draws static
+  meshes through an index buffer over de-duplicated vertices (bit-for-bit the same values, so the same picture).
+- Numbers (bench_gpu_frame, 320x180, Mesa llvmpipe under Xvfb, before step 1 behaviour -> after step 3):
+
+  | scene | constants | material switches | texture switches | uploads/frame | CPU ms | GPU ms |
+  |---|---|---|---|---|---|---|
+  | cubes400 | 11151 -> 1989 | 400 -> 9 | 1 -> 1 | 0 -> 0 | ~111 -> ~62 | ~112 -> ~61 |
+  | static600 | 1710 -> 1644 | 4 -> 4 | 1 -> 1 | 2-4 (0.6-1.2 MB) -> 0 | ~60 -> ~42 | ~58 -> ~41 |
+  | textured240 | 6960 -> 1224 | 240 -> 4 | 240 -> 4 | 0 -> 0 | ~39 -> ~22 | ~39 -> ~20 |
+  | glass60 | 1588 -> 328 | 61 -> 61 | 1 -> 1 | 0 -> 0 | ~34 -> ~21 | ~35 -> ~21 |
+
+  Draw counts did not change (cubes400 1551, static600 1614, textured240 960, glass60 64). llvmpipe is a software GL:
+  its "GPU" is the CPU and `RenderToPixels` waits for it, so CPU ms and GPU ms are about equal and are not
+  graphics-card numbers; the machine was shared with another build, so times are rough (about +-20 percent).
+  Much of cubes400's time gain is front-to-back order letting llvmpipe skip hidden pixels.
+- Pictures: identical (frame hash) for static600 and textured240; glass60 changed on purpose (back to front, test
+  `gl_draw_order`); cubes400 differs in 1 pixel of 57600, a tie between two surfaces at exactly the same depth (a box
+  resting on the ground), which the new opaque order resolves the other way.
+- Unverified / not done: everything Direct3D 11 is compile-checked with MinGW only (its timer, counters, and the new
+  item order it walks); no real GPU was used. Not done: indexed buffers and redundant-constant skipping in
+  `D3D11Renderer` (its per-object constant buffer also carries the lights, so it is rewritten whole each draw); skipping
+  repeated texture binds and `glTexParameteri` calls in GL; uniform blocks (GL 3.1) for the per-object constants;
+  shadow-pass casters are still drawn one by one (not batched); the editor's "GPU ms" still shows CPU wall time
+  (wiring `HardwareTimer` into the editor and player is presentation work, `editor/main.cpp` / `player/PlayerRun.cpp`).
+
+## Presentation
+
+How a finished 3D frame reaches the screen (2026-12-03, branch `local/render-present`). Before: every GPU frame was read
+back (`glReadPixels` + a row flip on the CPU, or a D3D11 staging copy), then uploaded again into the 2D painter's texture:
+two full-frame copies through the CPU per frame.
+
+- OpenGL, now: the renderer's hidden context is made with `GLAttributes::shareWith` = the GL painter's window
+  (`Painter::GLShareWindow`), so the two contexts share textures (OpenGL 3.3 core specification, appendix D). Per frame the
+  host takes a fence from the painter (`Painter::GLFence`), `GLRenderer::RenderToGLTexture` waits for it on the GPU, draws
+  the frame and blits it, rows flipped, into the painter's view texture (`Painter::GLTextureName`), then makes its own fence,
+  which the painter waits for on the GPU (`Painter::GLTextureWritten`). Copies through the CPU: none; one GPU blit. Pixels
+  equal the read-back path's exactly (test `gl_painter`). Hosts: the editor's views (`Render3DTexture`) and the player's
+  single-camera frame. The player uses the OpenGL painter whenever OpenGL draws its 3D (Linux; Windows with "OpenGL only").
+- Still read back: camera stacks (composited on the CPU), the colour vision filter (a CPU pass), a camera that also writes
+  a render texture, thumbnails and screenshots; the software painter; a driver that refuses to share (the context is then
+  made unshared, as before) or a direct frame that fails (the host goes back to the read-back path and logs it).
+  `GLRenderer::PixelReadbacks` and `SharedTextureFrames` count both kinds of frame.
+- Direct3D 11: `okay/Render/D3D11Present.hpp` (`D3D11SwapChain`) is the one flip-model swap chain (HWND or CoreWindow,
+  `RenderToTexture` into the back buffer); the Xbox presenter is built on it. The desktop hosts do not use it yet and
+  `g_d3dDirect` stays off: their 2D painter is OpenGL or software, and neither can draw the UI into a Direct3D 11 back
+  buffer, so a Direct3D 11 painter comes first. Until then Direct3D 11 reads back (the editor's pipelined read-back).
+  Compiled with MinGW only; never run on Windows.
+- Direct3D 12: unchanged (a full GPU wait and a read-back per frame); a later wave.
+
+## Particles round (wave 2: instancing, particles inside the 3D frame)
+
+- Step 1, instancing. A vertex layout has up to `kMaxVertexStreams` (4) streams, each with a stride and a rate
+  (`InputRate::PerVertex` or `PerInstance`); an attribute names its stream. `SetVertexStream(stream, buffer, offset)` binds
+  one (`SetVertexBuffer` is stream 0; a per-instance stream's offset also picks the first instance, because OpenGL 3.3
+  has no base instance). `DrawInstanced` / `DrawIndexedInstanced` draw n copies; the result is defined as n separate
+  draws in instance order. `Caps::instancing`, `Stats::instances`, `Device::CountDraw(count, instances)` (the frame's
+  render statistics count every instance). Validation: a stream out of range, an attribute past its stream's stride,
+  `stride` disagreeing with `streams[0]`, a stream the pipeline reads with no buffer, and an instance read past the end
+  of its buffer are refused. `Device::UpdateBufferDiscard` writes the start of a buffer and drops the rest, for data
+  rebuilt every frame (OpenGL: `glBufferData` "orphaning" then `glBufferSubData`; Direct3D 11: `Map(WRITE_DISCARD)` of a
+  `BufferDesc::dynamic` buffer, now `D3D11_USAGE_DYNAMIC`).
+  - Software: per-instance streams read at the instance number, instances drawn in order.
+  - OpenGL: `glVertexAttribDivisor` + `glDrawArraysInstanced` / `glDrawElementsInstanced` (GL 3.3, or
+    `GL_ARB_instanced_arrays` + `GL_ARB_draw_instanced`; a loaded pointer alone is not trusted, `gl_render::ContextHas`
+    checks the version or the extensions). Without them (`Caps::instancing` false, or `GLDeviceOptions::noInstancing` in
+    the tests) the device loops the instances itself: per-instance attributes become constant attributes
+    (`glVertexAttrib4fv`) read from a CPU copy of the buffer, one draw each; same picture. Divisors go back to 0 after
+    `Submit`.
+  - Direct3D 11: per-instance input elements (`D3D11_INPUT_PER_INSTANCE_DATA`, step rate 1) in the stream's input slot,
+    every stream bound with one `IASetVertexBuffers`, `DrawInstanced` / `DrawIndexedInstanced`; the saved context state
+    now covers all four vertex buffer slots. Compile-checked with MinGW only.
+  - Metal (not compiled here): `Caps::instancing` false and instanced draws refused; per-instance streams not written.
+- Step 2, particles. `rhi::ParticlePass` (`RHI/ParticlePass.hpp`): per particle one 52-byte `ParticleInstance` (centre,
+  half size, stretch vector, rotation, picture rectangle, RGBA8 colour); all of a frame's systems in one reused dynamic
+  buffer uploaded once; one `DrawIndexedInstanced` per batch (one batch per Particle System: its picture and blend). The
+  vertex stage turns the corners to face the camera (right and up from the view-projection matrix,
+  `ParticleView::FromCamera`); Stretch mode lays the quad along the velocity (length 1 + stretchScale x speed half sizes,
+  as the player's streaks). Depth test on against the frame's own depth buffer, depth writes off; alpha batches sorted
+  back to front on the CPU with reused index and key buffers, additive batches not sorted, batches drawn far to near.
+  No picture: the soft puff (core to 0.625 of the quad, a third of the alpha out to its edge: the player's two circles).
+  GLSL, HLSL and the C++ twin in one file. Pictures are the renderers' own cached textures (`WrapGLTexture`,
+  `WrapD3D11ShaderView`; the GL renderer puts the picture's own filter and wrap back afterwards with
+  `gl_render::ApplyTextureSampling`, shared with its upload code). The renderers' scene targets are wrapped with
+  `WrapGLFramebuffer` / `WrapD3D11Targets` (colour and depth handles that only go together), so the pass draws INSIDE the
+  multisampled frame after the meshes and before the post chain; in the HDR chain the colours are made linear.
+  `GLRenderer::SetDrawParticles(true)` / `D3D11Renderer::SetDrawParticles(true)` turn it on; off by default, because the
+  player and the editor still draw particles themselves (the player's switch is the coordinator's, after the
+  presentation branch merges). `GLDevice` no longer makes GL calls for resources freed after `AbandonGLDevice` (a
+  renderer destroyed without its context used to delete its RHI bloom resources with no context current).
+- Tests: `rhi` (an instanced draw equals the separate draws byte for byte, indexed and not; the layout and draw
+  validation; the particle pass instanced = one draw per particle byte for byte; the puff in front of a wall has its
+  colour, the one behind it leaves the wall untouched; the near particle given first is blended over the far one
+  (the hand-computed right order matches, the wrong order does not); additive glows add; the quad's size and the stretch
+  against the projection worked out in the test; a scene's systems gathered, an inactive one left out) and `rhi_gl`
+  (on OpenGL: instanced = separate draws = the fallback, exactly; OpenGL against Software within a small tolerance; the
+  particle scene the same way, with one upload a frame; `GLRenderer` with `SetDrawParticles`: the front puff covers the
+  box, the one behind the box leaves every pixel as it was, 15 particles in 3 draws, the upload counted in the render
+  statistics).
+- Step 3, numbers (`bench_gpu_frame`, 320x180, Mesa llvmpipe under Xvfb: a software GL, its "GPU" is the CPU; the
+  machine was shared with another build, so times are rough):
+
+  | scene | particles | particle draws | uploads (bytes) | frame ms without / with particles | particle pass CPU ms | player's CPU steps ms |
+  |---|---|---|---|---|---|---|
+  | particles10k | 10 000 | 10 | 1 (520 000) | ~20 / ~34 | ~0.6 | ~0.8 |
+  | particles100k | 100 000 | 10 | 1 (5 200 000) | ~22 / ~131 | ~8 | ~7.3 |
+
+  "Particle pass CPU ms" is gathering, sorting, the one upload and recording (no driver work). "Player's CPU steps" is
+  the player's current path for the same particles without its drawing: the half-resolution software depth pass
+  (`FillOcclusionDepth`), projection, occlusion test and sort. The player then makes one or two 2D painter quads per
+  particle (10 000 to 200 000 painter calls a frame), which the benchmark cannot time without a painter: that path costs
+  more than the column says. The frame time "with particles" is mostly llvmpipe rasterizing the quads on the CPU (100 000
+  blended quads); on a real GPU that part runs on the graphics card (not measured here). The other four scenes' counts
+  did not change (the switch is off for them).
+- Simulation stays on the CPU (`ParticleSystem::Update`). Moving it to the GPU needs, on OpenGL, transform feedback
+  (GL 3.0: a vertex program that writes the next state into a second buffer, ping-ponged, with emission and death as a
+  free list or a fixed ring) or compute shaders (GL 4.3, not on the GL 3.3 minimum); on Direct3D 11 a compute shader
+  with an append/consume buffer and `DrawInstancedIndirect`. The RHI has none of these yet: it needs compute pipelines,
+  storage (UAV / SSBO) buffers, buffer barriers in the command list, and indirect draws, plus GPU twins of the modules
+  (noise, orbit, vortex, terrain collision reads the height field, gradients and curves as small textures). Not started.

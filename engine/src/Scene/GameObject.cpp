@@ -2,6 +2,8 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SpriteAnimator.hpp"
+#include "okay/Physics/Collider2D.hpp"
+#include "okay/Physics/Collider3D.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -271,13 +273,25 @@ bool GameObject::RemoveComponent(Component* component) {
     return true;
 }
 
+// The physics matrix reads each collider's own layer. A collider that is on its object's layer follows the object when
+// the object moves to another layer; one set on purpose to a different layer keeps it (#888 finding 152).
+static void MoveLayer(GameObject& g, int newLayer) {
+    const int old = g.layer;
+    g.layer = newLayer;
+    if (old == newLayer) return;
+    for (const auto& c : g.Components()) {
+        if (auto* c3 = dynamic_cast<Collider3D*>(c.get())) { if (c3->layer == old) c3->layer = newLayer; }
+        else if (auto* c2 = dynamic_cast<Collider2D*>(c.get())) { if (c2->layer == old) c2->layer = newLayer; }
+    }
+}
+
 bool GameObject::SetLayer(int newLayer, bool includeChildren) {
     if (newLayer < 0 || newLayer > 31) return false;
-    if (!includeChildren) { layer = newLayer; return true; }
+    if (!includeChildren) { MoveLayer(*this, newLayer); return true; }
     std::vector<GameObject*> stack{this};   // explicit stack: a deep hierarchy cannot overflow
     while (!stack.empty()) {
         GameObject* g = stack.back(); stack.pop_back();
-        g->layer = newLayer;
+        MoveLayer(*g, newLayer);
         if (g->transform)
             for (Transform* c : g->transform->Children())
                 if (c && c->gameObject) stack.push_back(c->gameObject);

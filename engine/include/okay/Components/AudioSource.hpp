@@ -93,6 +93,8 @@ public:
     float distanceLowPassHz = 2000.0f;
 
     bool  IsPlaying() const { return m_playing; }
+    /// Paused with Pause(): the clip and its one-shots are frozen until Resume() (or Stop/Play).
+    bool  IsPaused() const { return m_paused; }
     /// Seconds left in the clip at the current pitch (0 when stopped).
     float RemainingSeconds() const {
         if (!m_playing || pitch <= 0.0f) return 0.0f;
@@ -155,14 +157,16 @@ public:
     std::size_t ActiveOneShots() const { return m_shots.size(); }
 
     void Play()  {
+        m_paused = false;
         m_playing = true; m_pos = 0.0; RewindStream(); m_fade = 1.0f; m_fadeTarget = 1.0f; m_fadeStop = false;
         if (!caption.empty()) CaptionManager::Main().Sound(caption, Duration());
     }
-    void Stop()  { m_playing = false; m_pos = 0.0; m_shots.clear(); m_fade = 1.0f; m_fadeTarget = 1.0f; m_fadeStop = false; }
+    void Stop()  { m_playing = false; m_paused = false; m_pos = 0.0; m_shots.clear(); m_fade = 1.0f; m_fadeTarget = 1.0f; m_fadeStop = false; }
 
     /// Start from silence and rise to full volume over `seconds` (restarts the
     /// clip unless it is already playing).
     void FadeIn(float seconds) {
+        if (m_paused) Resume();   // a paused clip continues where it was
         if (!m_playing) { m_playing = true; m_pos = 0.0; RewindStream(); }
         m_fade = 0.0f; m_fadeStop = false;
         FadeTo(1.0f, seconds);
@@ -179,8 +183,20 @@ public:
     }
     float FadeLevel() const { return m_fade; }
     bool  IsFading() const { return m_fade != m_fadeTarget; }
-    void Pause() { m_playing = false; }
-    void Resume(){ m_playing = true; }
+    /// Freeze the clip and its one-shots where they are (nothing to freeze: nothing happens). #888 finding 148: this
+    /// used to stop only the clip, let one-shots play on, and Resume() restarted clips that had been stopped.
+    void Pause() {
+        if (m_paused || (!m_playing && m_shots.empty())) return;
+        m_paused = true;
+        m_resumeClip = m_playing;
+        m_playing = false;
+    }
+    /// Continue what Pause() froze; nothing else (a stopped or finished clip stays stopped).
+    void Resume() {
+        if (!m_paused) return;
+        m_paused = false;
+        m_playing = m_resumeClip;
+    }
 
     /// Play `shot` once on top of whatever this source is playing, with this
     /// source's group, pitch, pan and 3D settings. Overlapping calls each get
@@ -207,6 +223,8 @@ private:
     friend struct AudioMixer;
     struct Shot { std::shared_ptr<const AudioClip> clip; double pos; float volume; };
     bool m_playing = false;
+    bool m_paused = false;      // Pause(): the mixer skips the clip and the one-shots
+    bool m_resumeClip = false;  // whether the clip was playing when it was paused
     double m_pos = 0.0;   // in clip samples; fractional when pitched or resampled
     float m_fade = 1.0f, m_fadeTarget = 1.0f, m_fadeRate = 0.0f;   // fade level, its target, change per second
     bool  m_fadeStop = false;   // stop once a fade reaches silence

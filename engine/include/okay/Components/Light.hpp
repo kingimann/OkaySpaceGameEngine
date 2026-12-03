@@ -15,7 +15,8 @@ namespace okay {
 /// infinitely far (like the sun); `Point` radiates from its position out to
 /// `range`; `Spot` is a point light limited to a cone of `spotAngle` degrees
 /// about its forward. `color` × `intensity` is the light's contribution, and the
-/// first light's `ambient` sets the global unlit floor (0..1).
+/// sun's `ambient` (the shadow-casting directional light, else the first directional; with no directional light,
+/// the first light) sets the global unlit floor (0..1).
 class Light : public Component {
 public:
     // Area shines like a point but with a soft "wrap" diffuse (light seems to come
@@ -30,7 +31,7 @@ public:
     Falloff falloff = Falloff::Linear;
     Color color     = Color::White;
     float intensity = 1.0f;
-    float ambient   = 0.30f;        // unlit floor (taken from the first light)
+    float ambient   = 0.30f;        // unlit floor (taken from the sun, see the class comment)
     float range     = 10.0f;        // point / spot reach
     float spotAngle = 45.0f;        // spot cone (full angle, degrees)
     float spotSoftness = 0.5f;      // 0 = hard cone edge, 1 = very soft
@@ -119,7 +120,12 @@ inline void ApplySceneLight(const Scene& scene) {
     SceneLights::Clear();
     ActiveLightProbes() = (scene.renderSettings.probes.enabled && scene.renderSettings.probes.Baked()) ? &scene.renderSettings.probes : nullptr;
     DirectionalShadowWarning().clear();
-    bool any = false, setAmbient = false, setLegacy = false;
+    bool any = false, setLegacy = false;
+    // Whose `ambient` the scene uses (#888 finding 156: it was the first light in the list, so reordering the
+    // Hierarchy changed the whole scene's brightness): the sun, as chosen below, else the first light.
+    const Light* firstLight = nullptr;
+    const Light* firstDirLight = nullptr;
+    const Light* castingSunLight = nullptr;
     int firstDir = -1, castingSun = -1, castingCount = 0;
     const float kPi = 3.14159265358979323846f;
     // Real-world units (lux / lumens): find the reference illuminance first (see AutoReferenceLux).
@@ -173,19 +179,14 @@ inline void ApplySceneLight(const Scene& scene) {
         s.cookieScale = l->cookieScale;
         if (l->type == Light::Type::Directional) {
             const int idx = (int)SceneLights::List().size();
-            if (firstDir < 0) firstDir = idx;
+            if (firstDir < 0) { firstDir = idx; firstDirLight = l; }
             if (l->castShadows && l->shadowStrength > 0.0f) {
-                if (castingSun < 0) castingSun = idx;
+                if (castingSun < 0) { castingSun = idx; castingSunLight = l; }
                 ++castingCount;
             }
         }
         SceneLights::Add(s);
-        if (!setAmbient) {
-            Vec3 ac{l->ambientColor.r * l->ambient, l->ambientColor.g * l->ambient, l->ambientColor.b * l->ambient};
-            SceneLights::SetAmbientColor(ac);
-            SceneLight::SetAmbient(l->ambient);
-            setAmbient = true;
-        }
+        if (!firstLight) firstLight = l;
         if (!setLegacy && l->type == Light::Type::Directional) { SceneLight::SetDirection(s.dir); setLegacy = true; }
     }
     // Glow lights: glowing objects that ask to light their surroundings become small lamps of their own colour (no shadows).
@@ -204,6 +205,11 @@ inline void ApplySceneLight(const Scene& scene) {
         g.cosOuter = g.cosInner = 1.0f;
         any = true;
         SceneLights::Add(g);
+    }
+    if (const Light* al = castingSunLight ? castingSunLight : firstDirLight ? firstDirLight : firstLight) {
+        Vec3 ac{al->ambientColor.r * al->ambient, al->ambientColor.g * al->ambient, al->ambientColor.b * al->ambient};
+        SceneLights::SetAmbientColor(ac);
+        SceneLight::SetAmbient(al->ambient);
     }
     const int sun = castingSun >= 0 ? castingSun : firstDir;
     if (sun >= 0) {

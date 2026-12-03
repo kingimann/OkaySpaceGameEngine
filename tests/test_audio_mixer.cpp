@@ -133,6 +133,48 @@ int main() {
         CHECK(a->ActiveOneShots() == 0);
     }
 
+    // #888 finding 148: Pause freezes the clip and its one-shots; Resume continues only what was paused, and never
+    // restarts a clip that was stopped or ran out.
+    {
+        ResetMixer();
+        Scene s("PauseShots"); s.physicsEnabled = false;
+        auto* a = MakeSource(s, "A", 0.1f, 8);
+        s.Start();
+        a->PlayOneShot(AudioClip::Const(0.2f, 8));
+        a->Pause();
+        CHECK(a->IsPaused());
+        float m[4] = {0};
+        AudioMixer::Render(s, m, 4);
+        CHECK_NEAR(m[0], 0.0f, 1e-6);           // the one-shot is silent while paused
+        CHECK(a->ActiveOneShots() == 1);        // and kept, not played out
+        a->Resume();
+        CHECK(!a->IsPaused());
+        CHECK(!a->IsPlaying());                 // the clip was not playing before Pause: Resume does not start it
+        AudioMixer::Render(s, m, 4);
+        CHECK_NEAR(m[0], 0.2f, 1e-4);           // the one-shot carries on
+        AudioMixer::Render(s, m, 4);            // its last 4 of 8 samples
+        CHECK_NEAR(m[0], 0.2f, 1e-4);
+        AudioMixer::Render(s, m, 4);            // nothing left: it is dropped
+        CHECK(a->ActiveOneShots() == 0);
+
+        a->Play();
+        AudioMixer::Render(s, m, 4);            // half the 8-sample clip
+        a->Pause();
+        CHECK(!a->IsPlaying());
+        AudioMixer::Render(s, m, 4);
+        CHECK_NEAR(m[0], 0.0f, 1e-6);
+        a->Resume();
+        CHECK(a->IsPlaying());
+        AudioMixer::Render(s, m, 4);            // the other half, not the start again
+        CHECK_NEAR(m[0], 0.1f, 1e-4);
+        AudioMixer::Render(s, m, 4);            // ran out
+        CHECK(!a->IsPlaying());
+        a->Resume();                            // not paused: nothing to continue
+        CHECK(!a->IsPlaying());
+        a->Pause(); a->Stop();                  // Stop clears the pause
+        CHECK(!a->IsPaused());
+    }
+
     // Rolloff curves: all full at min and silent at max; inverse is half at 2x min.
     {
         AudioSource a;

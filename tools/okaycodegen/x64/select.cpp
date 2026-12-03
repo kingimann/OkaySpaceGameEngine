@@ -459,6 +459,66 @@ void loadRegCall(Image& im, int r, const Operand& o, const std::vector<int>& spi
     else loadReg(im, r, o);
 }
 
+// Unsigned division by a constant d as a multiply by a "magic" number (Granlund and Montgomery, "Division by Invariant
+// Integers using Multiplication", PLDI 1994, sections 4 and 5; Warren, "Hacker's Delight", 10-8 and 10-9), worked out
+// here by long division. With m = ceil(2^(64+s) / d), q = floor(n * m / 2^(64+s)) for every 64-bit n when
+// m * d - 2^(64+s) <= 2^s (their theorem 4.2): q is the high half of n * m shifted right by s. When no such m fits in
+// 64 bits, the 65-bit one is used through its low 64 bits m' (with l = ceil(log2 d)): t = high(n * m'),
+// q = (t + (n - t) / 2) >> (l - 1) (their figure 4.1). d is kept below 2^31 so n - q * d needs one imul; powers of two
+// are shifts already (opt/scalar.cpp).
+struct DivMagic {
+    std::uint64_t m = 0;
+    int s = 0;
+    bool add = false;  // the 65-bit form
+};
+// floor(2^k / d) mod 2^64 and whether it is 2^64 or more, by binary long division.
+std::uint64_t powDiv(int k, std::uint64_t d, bool& big) {
+    std::uint64_t q = 0, r = 1;
+    big = false;
+    for (int i = 0; i < k; ++i) {
+        if (q >> 63) big = true;
+        q <<= 1;
+        r <<= 1;
+        if (r >= d) {
+            r -= d;
+            q |= 1;
+        }
+    }
+    return q;
+}
+std::uint64_t powRem(int k, std::uint64_t d) {
+    std::uint64_t r = 1;
+    for (int i = 0; i < k; ++i) {
+        r <<= 1;
+        if (r >= d) r -= d;
+    }
+    return r;
+}
+bool unsignedMagic(std::uint64_t d, DivMagic& out) {
+    if (d < 3 || d >= (1ull << 31) || (d & (d - 1)) == 0) return false;
+    int l = 0;
+    while ((1ull << l) < d) ++l;  // ceil(log2 d); d is not a power of two
+    for (int s = 0; s <= l; ++s) {
+        bool big = false;
+        std::uint64_t q = powDiv(64 + s, d, big);
+        std::uint64_t r = powRem(64 + s, d);  // never 0: d is odd or not a power of two times one
+        if (big || q == ~0ull || r == 0) continue;
+        // m = q + 1, and m * d - 2^(64+s) = d - r
+        if (d - r <= (1ull << s)) {
+            out.m = q + 1;
+            out.s = s;
+            out.add = false;
+            return true;
+        }
+    }
+    bool big = false;
+    std::uint64_t q = powDiv(64 + l, d, big);  // between 2^64 and 2^65: q mod 2^64 is m' - 1
+    out.m = q + 1;
+    out.s = l - 1;
+    out.add = true;
+    return true;
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
     if (in.fp && in.op == Inst::Op::Cvt) {
@@ -632,7 +692,32 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         break;
     }
     case Inst::Op::Div:
-    case Inst::Op::Mod:
+    case Inst::Op::Mod: {
+        DivMagic mg;
+        if (in.uns && in.b.kind == Operand::Kind::Imm && unsignedMagic(static_cast<std::uint64_t>(in.b.imm), mg)) {
+            // n / d by a multiply (rcx = n, rdx = the high half of n * m), then n % d = n - q * d
+            loadRcx(im, in.a);
+            movImm(im, Rax, static_cast<std::int64_t>(mg.m));
+            unaryF7(im, Rcx, 4);  // MUL /4: rdx:rax = rax * rcx
+            if (!mg.add) {
+                if (mg.s > 0) shiftImm(im, Rdx, 5, mg.s);
+            } else {
+                movReg(im, Rax, Rcx);
+                aluReg(im, 0x29, Rax, Rdx);  // sub rax, rdx
+                shiftImm(im, Rax, 5, 1);
+                aluReg(im, 0x01, Rax, Rdx);  // add rax, rdx
+                if (mg.s > 0) shiftImm(im, Rax, 5, mg.s);
+                movReg(im, Rdx, Rax);
+            }
+            if (in.op == Inst::Op::Div) {
+                storeReg(im, in.dst, Rdx);
+            } else {
+                imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
+                aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
+                storeReg(im, in.dst, Rcx);
+            }
+            break;
+        }
         loadRax(im, in.a);
         note(im, [&] { return std::string(in.uns ? "xor edx, edx" : "cqo"); });
         if (in.uns) {
@@ -646,6 +731,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         unaryF7(im, Rcx, in.uns ? 6 : 7);  // DIV /6, IDIV /7
         storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
+    }
     case Inst::Op::Neg:
     case Inst::Op::Not: {
         int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;

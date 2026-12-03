@@ -3,6 +3,7 @@
 // Standalone: ImageDecode.cpp + ImageDecodeJpeg.cpp only; a counting operator new measures the peak heap of each decode.
 // Written from the PNG specification (chunk layout, IHDR fields, CRC-32) and RFC 1950/1951 (a one-block fixed-Huffman stream).
 #include "okay/Core/ImageDecode.hpp"
+#include "okay/Core/ImageWrite.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -37,11 +38,7 @@ void operator delete[](void* p, size_t) noexcept { CountedFree(p); }
 static int g_fail = 0, g_checks = 0;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-static uint32_t Crc(const uint8_t* p, size_t n) {   // PNG CRC-32 (same polynomial as gzip), bit by bit
-    uint32_t c = 0xffffffffu;
-    for (size_t i = 0; i < n; ++i) { c ^= p[i]; for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : (c >> 1); }
-    return ~c;
-}
+static uint32_t Crc(const uint8_t* p, size_t n) { return okay::ImageWrite::Crc32(p, n); }   // PNG CRC-32
 static void U32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 3; i >= 0; --i) v.push_back(uint8_t(x >> (8 * i))); }
 static void Chunk(std::vector<uint8_t>& png, const char* type, const std::vector<uint8_t>& body) {
     U32(png, uint32_t(body.size()));

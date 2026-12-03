@@ -9,6 +9,7 @@
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam for link previews: WinHTTP / our own client
 #include "OkayTheme.hpp"   // the theme palette's colours
 #include "CoverArt.hpp"    // shared/: LoadRgbaFile's decoder and fit
+#include "okay/Core/Utf8.hpp"
 
 namespace okl {
 
@@ -35,14 +36,11 @@ static bool EmojiIsPictograph(unsigned cp) {
            cp == 0x24C2 || cp == 0x25B6 || cp == 0x25C0 || (cp >= 0x25FB && cp <= 0x25FE) || cp == 0x2934 || cp == 0x2935 ||
            cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299;
 }
-static unsigned Utf8Decode(const std::string& s, std::size_t i, int& len) {
-    unsigned char c0 = (unsigned char)s[i];
-    len = c0 < 0x80 ? 1 : (c0 >> 5) == 0x6 ? 2 : (c0 >> 4) == 0xE ? 3 : (c0 >> 3) == 0x1E ? 4 : 1;
-    if (i + len > s.size()) { len = 1; return c0; }
-    if (len == 2) return ((c0 & 0x1Fu) << 6) | (s[i + 1] & 0x3F);
-    if (len == 3) return ((c0 & 0x0Fu) << 12) | ((s[i + 1] & 0x3F) << 6) | (s[i + 2] & 0x3F);
-    if (len == 4) return ((c0 & 0x07u) << 18) | ((s[i + 1] & 0x3F) << 12) | ((s[i + 2] & 0x3F) << 6) | (s[i + 3] & 0x3F);
-    return c0;
+static unsigned Utf8Decode(const std::string& s, std::size_t i, int& len) {   // okay::utf8::Next: malformed bytes give U+FFFD
+    std::size_t j = i;
+    const unsigned cp = okay::utf8::Next(s, j);
+    len = (int)(j - i);
+    return cp;
 }
 std::string Utf8Encode(unsigned cp) {
     std::string o;

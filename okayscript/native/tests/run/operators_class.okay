@@ -1,0 +1,90 @@
+module operators_class
+import std.mem
+
+// Operators on classes and on structs that need cleanup (design note 38.7): the same fixed method names as for value
+// structs (Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare). Each result is a new object or value; the
+// operands and the results made on the way (`a + b + c`) are counted and cleaned up, so nothing is left at the end.
+
+class Vec {
+    i64 x
+    i64 y
+    void Init(ref this, i64 a, i64 b) {
+        x = a
+        y = b
+    }
+    Vec Plus(this, Vec o) { return Vec(x + o.x, y + o.y) }
+    Vec Minus(this, Vec o) { return Vec(x - o.x, y - o.y) }
+    Vec Times(this, i64 k) { return Vec(x * k, y * k) }
+    Vec Negate(this) { return Vec(-x, -y) }
+    bool Equals(this, Vec o) { return x == o.x && y == o.y }
+    i32 Compare(this, Vec o) {
+        i64 a = x * x + y * y
+        i64 b = o.x * o.x + o.y * o.y
+        if (a < b) return -1
+        if (a > b) return 1
+        return 0
+    }
+}
+
+class Name {
+    String text
+    void Init(ref this, str s) {
+        text = String(s)
+    }
+    bool Equals(this, Name o) {
+        return text.Length() == o.text.Length()
+    }
+}
+
+class Plain {
+    i64 v
+}
+
+// A struct that owns heap memory: `+` joins two texts into a new one.
+struct Text {
+    String s
+    void Init(ref this, str t) {
+        s = String(t)
+    }
+    Text Plus(this, Text o) {
+        Text r = Text("")
+        r.s.Append(s.AsStr())
+        r.s.Append(o.s.AsStr())
+        return r
+    }
+    bool Equals(this, Text o) {
+        return s.Equals(o.s)
+    }
+}
+
+void Run() {
+    Vec a = Vec(1, 2)
+    Vec b = Vec(3, 4)
+    Vec c = a + b + Vec(10, 10) - Vec(1, 1)
+    print(c.x)                    // 13
+    print(c.y)                    // 15
+    Vec d = -(a * 3)
+    print(d.x)                    // -3
+    print(d.y)                    // -6
+    print(a + b == Vec(4, 6))     // true: Equals
+    print(a != b)                 // true
+    print(a < b)                  // true: Compare
+    print(b >= a + Vec(2, 2))     // true (25 and 25)
+    Name x = Name("abc")
+    Name y = Name("xyz")
+    print(x == y)                 // true: Name has Equals, so == calls it
+    Plain p = Plain()
+    Plain q = p
+    print(p == q)                 // true: no Equals, so == is the same object
+    print(p == Plain())           // false
+    Text t = Text("ab") + Text("cd") + Text("ef")
+    print(t.s.AsStr())             // abcdef
+    print(t == Text("abcdef"))    // true
+    print(mem.LiveObjects())      // a, b, c, d, x, y, p (q is p)
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())      // 0
+    print(mem.LiveBlocks())       // 0
+}

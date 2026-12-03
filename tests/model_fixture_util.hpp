@@ -3,6 +3,7 @@
 // deflate writers for synthetic packages, a deterministic random source. Synthetic fixtures are built in memory
 // so nothing binary is committed.
 #include "okay/Render/ModelData.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -42,11 +43,7 @@ inline bool Sane(const okay::ImportedModel& m) {
 inline std::uint64_t& State() { static std::uint64_t s = 0x9E3779B97F4A7C15ull; return s; }
 inline std::uint64_t Rnd() { std::uint64_t& g = State(); g ^= g << 13; g ^= g >> 7; g ^= g << 17; return g; }
 
-inline std::uint32_t Crc32(const std::string& s) {
-    std::uint32_t c = 0xFFFFFFFFu;
-    for (unsigned char ch : s) { c ^= ch; for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; }
-    return c ^ 0xFFFFFFFFu;
-}
+inline std::uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }
 inline void P16(std::string& s, unsigned v) { s.push_back((char)(v & 255)); s.push_back((char)(v >> 8)); }
 inline void P32(std::string& s, std::uint32_t v) { for (int i = 0; i < 4; ++i) s.push_back((char)((v >> (8 * i)) & 255)); }
 

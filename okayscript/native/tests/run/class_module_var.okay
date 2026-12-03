@@ -1,0 +1,42 @@
+module class_module_var
+import std.mem
+
+// A module variable may hold a reference to a class object, `C?` (design note 38.7): None until the program sets it,
+// and it ends when main ends (its Cleanup runs then, before the leak check). An object reached through it is kept
+// alive while a statement uses it, even if the code the statement runs replaces the variable.
+
+class Game {
+    i64 score
+    String name
+    void Init(ref this, str n) {
+        name = String(n)
+    }
+    void Restart(ref this) {
+        current = Optional<Game>.Has(Game("next"))  // replaces the object this method runs on
+        score += 1                                   // still safe: the statement keeps this object alive
+        print(score)
+    }
+    void Cleanup(ref this) {
+        print(name.AsStr())
+    }
+}
+
+Game? current
+
+i64 Score() {
+    match (current) {
+        Has(g) => return g.score
+        None => return -1
+    }
+}
+
+void main() {
+    print(Score())                      // -1: None at the start
+    current = Optional<Game>.Has(Game("first"))
+    match (current) {
+        Has(g) => g.Restart()           // 1, then "first" ends after the statement
+        None => print("none")
+    }
+    print(Score())                      // 0: the new game
+    print(mem.LiveObjects())            // 1
+}                                       // "next" ends with main

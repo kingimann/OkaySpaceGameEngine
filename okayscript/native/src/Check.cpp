@@ -433,6 +433,7 @@ private:
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> funcTypes;
+    std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> cFuncTypes;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
     bool signaturesDone = false;
@@ -506,6 +507,12 @@ private:
         weaks[cls] = t;
         return t;
     }
+    // Whether t is `C?` for a class C (std.core's Optional of a class).
+    bool OptionalClass(const Type* t, int line, int col) {
+        if (t->kind != Type::Kind::Enum) return false;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        return en.targs.size() == 1 && en.targs[0]->isClass && OptionalOf(en.targs[0], line, col) == t;
+    }
     // `T?` (std.core's Optional<T>), laid out.
     const Type* OptionalOf(const Type* t, int line, int col) {
         int opt = FindNamed("Optional", ScopeOf("std.core"), kFindEnum, line, col);
@@ -550,25 +557,40 @@ private:
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
     // a parameter: never a field, an array element, a variable of the module, or a result.
-    // A function type (section 29): one Type per list of parameter types and result.
-    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result) {
+    // A function type (section 29): one Type per list of parameter types and result. With `c`, a C function pointer
+    // type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows the target's C calling
+    // convention (an OkayScript function value is 16: code and captures).
+    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result, bool c = false) {
         auto key = std::make_pair(params, result);
-        auto it = funcTypes.find(key);
-        if (it != funcTypes.end()) return it->second;
-        std::string name = "(";
+        auto& types = c ? cFuncTypes : funcTypes;
+        auto it = types.find(key);
+        if (it != types.end()) return it->second;
+        std::string name = c ? "extern \"C\" (" : "(";
         for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
         name += ") => " + result->name;
         auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::Func;
+        t->kind = c ? Type::Kind::CFunc : Type::Kind::Func;
         t->name = name;
-        t->size = 16;
+        t->size = c ? 8 : 16;
         t->align = 8;
         t->fparams = params;
         t->fresult = result;
         const Type* r = t.get();
         P.typeStore.push_back(std::move(t));
-        funcTypes[key] = r;
+        types[key] = r;
         return r;
+    }
+    // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
+    // either class on every target. Structs are not yet (an AAPCS64 HFA or x8 result needs a stub per call site).
+    static bool CPointerValue(const Type* t) {
+        return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Bool ||
+               t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc;
+    }
+    void NeedCPointerValue(const Type* t, int line, int col) {
+        if (!CPointerValue(t))
+            Fail("OS2041", line, col,
+                 "a C function pointer's parameters and result are numbers, bools, pointers or C function pointers, "
+                 "found " + t->name + " (structs are not done yet)");
     }
     static bool ContainsSlice(const Type* t) {
         if (t->kind == Type::Kind::Slice) return true;
@@ -642,6 +664,17 @@ private:
     }
 
     const Type* Resolve(const TypeRef& r, const ModScope& ms) {
+        if (r.kind == TypeRef::Kind::Func && r.cFunc) {
+            std::vector<const Type*> ps;
+            for (const auto& a : r.args) {
+                const Type* t = Resolve(*a, ms);
+                NeedCPointerValue(t, a->line, a->col);
+                ps.push_back(t);
+            }
+            const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
+            if (res != voidT) NeedCPointerValue(res, r.elem->line, r.elem->col);
+            return FuncOf(ps, res, true);
+        }
         if (r.kind == TypeRef::Kind::Func) {
             std::vector<const Type*> ps;
             for (const auto& a : r.args) {
@@ -1557,7 +1590,18 @@ private:
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
         auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
         if (g.isGeneric) refuse("it is generic (a value names one function; wrap a call in a lambda)");
-        if (g.cAbi) refuse("it uses the C calling convention (export or extern \"C\"); wrap a call in a lambda");
+        if (g.cAbi) {  // its address, a C function pointer (design note 41)
+            if (g.decl && g.decl->variadic) refuse("it takes `...`; a C function pointer to one is not done yet");
+            for (std::size_t i = 0; i < g.params.size(); ++i)
+                if (!CPointerValue(g.params[i]))
+                    refuse("its parameter " + g.params[i]->name + " cannot go through a C function pointer yet "
+                           "(numbers, bools, pointers and C function pointers can)");
+            if (g.result != voidT && !CPointerValue(g.result))
+                refuse("its result " + g.result->name + " cannot come through a C function pointer yet");
+            e.builtin = kCFuncName;
+            e.callee = fi;
+            return FuncOf(g.params, g.result, true);
+        }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");
         if (g.error)
@@ -1570,22 +1614,36 @@ private:
         P.funcs[static_cast<std::size_t>(fi)].used = true;
         return FuncOf(g.params, g.result);
     }
-    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result).
+    // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result): an
+    // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
+    // `extern "C"` function is (the code is C's) and passes its arguments by value with the C convention.
     const Type* CallValue(Expr& e, const Type* ft) {
         Expr& callee = *e.kids[0];
+        const bool c = ft->kind == Type::Kind::CFunc;
         std::size_t nargs = e.kids.size() - 1;
+        if (c && unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
         if (nargs != ft->fparams.size())
             FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
                                          std::to_string(nargs));
         Consume(callee, false);
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
-            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a function value's parameters are read only: leave `ref` and `own` out");
+            if (arg.refArg || arg.ownArg)
+                FailAt("OS2048", arg, c ? "a C function takes its arguments by value: leave `ref` and `own` out"
+                                        : "a function value's parameters are read only: leave `ref` and `own` out");
             Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
             Consume(arg, false);
         }
-        e.builtin = kCallValue;
+        e.builtin = c ? kCallCValue : kCallValue;
         return ft->fresult;
+    }
+    // `name(args)` where name is a local, a captured variable or a module variable: its value must be a function.
+    const Type* CallVariable(Expr& e) {
+        Expr& callee = *e.kids[0];
+        const Type* ft = Check(callee, nullptr);
+        if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+            Fail("OS2002", callee.line, callee.col, "`" + callee.text + "` is a variable, not a function");
+        return CallValue(e, ft);
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -1773,10 +1831,24 @@ private:
                     Fail("OS2085", g.decl->line, g.decl->col,
                          "a threadlocal variable cannot hold a " + t->name + ": it needs cleanup, and nothing cleans up a "
                          "thread's variables when the thread ends (keep it in the thread's function)");
-                if (NeedsCleanup(t))
-                    Fail("OS2060", g.decl->line, g.decl->col,
-                         "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
-                         "ends (keep it in a function and lend it with `ref`)");
+                if (NeedsCleanup(t)) {
+                    // A reference to a class object, `T?`, may be a module variable (design note 38.7): it starts as
+                    // None and ends when main ends (Lower's ModuleCleanup). An object reached through it is pinned
+                    // while a statement uses it, as through any place that is not a local. Other values that need
+                    // cleanup stay refused: a List's buffer, say, could be replaced while a foreach walks it.
+                    const bool optClass = OptionalClass(t, g.decl->line, g.decl->col);
+                    if (t->isClass)
+                        Fail("OS2060", g.decl->line, g.decl->col,
+                             "a module variable of class " + t->name + " starts empty: write `" + t->name + "?` (None "
+                             "until the program sets it)");
+                    if (!optClass || P.objectMode)
+                        Fail("OS2060", g.decl->line, g.decl->col,
+                             "a module variable cannot hold a " + t->name + ": it needs cleanup, and only a reference to "
+                             "a class object (`T?`) can be a module variable" +
+                                 std::string(P.objectMode ? " in a program (an object for C or C++ has no main to end it)"
+                                                          : " (keep this in a function and lend it with `ref`)"));
+                    P.cleanupGlobals.push_back(idx);
+                }
                 if (d.init) Flatten(*d.init, t, 0, g.init);
                 else FlattenDefaults(t, 0, g.init);
             });
@@ -1799,6 +1871,12 @@ private:
             out.push_back(InitItem{off, 16, 0, true, e.text});
             return;
         }
+        if (t->kind == Type::Kind::CFunc && e.builtin == kCFuncName) {  // a C function's address (design note 41)
+            InitItem it{off, 8, 0, false, ""};
+            it.code = P.funcs[static_cast<std::size_t>(e.callee)].symbol;
+            out.push_back(it);
+            return;
+        }
         if (t->kind == Type::Kind::Struct && e.kind == ExprKind::StructLit) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             for (std::size_t i = 0; i < e.kids.size(); ++i)
@@ -1811,7 +1889,7 @@ private:
                 Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
             return;
         }
-        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, or a struct or array of them");
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, a C function, or a struct or array of them");
     }
 
     // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name
@@ -2106,6 +2184,7 @@ private:
     static bool CLayout(const Type* t, bool inStruct) {
         switch (t->kind) {
         case Type::Kind::Int: case Type::Kind::Float: case Type::Kind::Bool: case Type::Kind::Ptr: return true;
+        case Type::Kind::CFunc: return true;  // a code address (design note 41)
         case Type::Kind::Array: return inStruct && CLayout(t->elem, true);
         default: return false;
         }
@@ -3069,6 +3148,9 @@ private:
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (to->kind == Type::Kind::CFunc && from->kind == Type::Kind::Func)
+            FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
+                                    ": only an `export \"C\"` or `extern \"C\"` function has a C address (design note 41)");
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
         if (from == f32T && to == f64T) {  // f32 widens to f64 (exactly); an integer never turns into a float without `as`
             if (e.isConst) {
@@ -3923,13 +4005,8 @@ private:
             Fail("OS2012", e.line, e.col,
                  "`" + op + "` on " + si.name + " needs a method `" + method + "` (operators on structs are methods with fixed " +
                      "names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At)");
-        if (lt->isClass)  // design note 38: `==` and `!=` on a class without Equals compare which object
-            Fail("OS2065", e.line, e.col,
-                 "`" + op + "` on the class " + si.name + " is not an operator call: call " + si.name + "." + method +
-                     " by name" + (method == "Equals" ? " (`==` compares which object only for a class without Equals)" : ""));
-        if (NeedsCleanup(lt))
-            Fail("OS2065", e.line, e.col,
-                 "`" + op + "` is for value structs, and " + si.name + " needs cleanup: call " + si.name + "." + method + " by name");
+        // A class, or a struct that needs cleanup, works as any other: the operator is a method call (ToMethodCall), and
+        // a call's operands and result are counted and cleaned up as a call's are (`a + b + c` included).
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
         const std::size_t want1 = unary ? 0 : 1;
         if (g.decl->params.size() != want1 || g.modes[0] != ParamMode::Read || g.refResult)
@@ -3972,7 +4049,8 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
             const Type* ft = Check(callee, nullptr);
-            if (ft->kind != Type::Kind::Func) FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
+            if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
+                FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
             return CallValue(e, ft);
         }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
@@ -3991,12 +4069,9 @@ private:
             const std::string& name = callee.text;
             int cv = Lookup(name);
             if (cv == -1) cv = Capture(name);
-            if (cv >= 0) {
-                const Type* ft = Check(callee, nullptr);
-                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
-                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
-            }
+            if (cv >= 0) return CallVariable(e);
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
+            if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
@@ -4114,7 +4189,7 @@ private:
             auto m = si.methods.find(member);
             if (m == si.methods.end()) {
                 for (const FieldInfo& f : si.fields) {
-                    if (f.name != member || f.type->kind != Type::Kind::Func) continue;
+                    if (f.name != member || (f.type->kind != Type::Kind::Func && f.type->kind != Type::Kind::CFunc)) continue;
                     base.prechecked = true;  // `s.f(args)`: the field's function value is called
                     const Type* ft = Check(callee, nullptr);
                     return CallValue(e, ft);
@@ -4325,6 +4400,10 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         for (std::size_t i = 0; i < nargs; ++i) {
             Expr& arg = *e.kids[i + 1];
+            if (first + i >= g.params.size()) {  // after the named parameters of a C function with `...`
+                VarArg(arg);
+                continue;
+            }
             const Type* pt = g.params[first + i];
             ParamMode mode = g.modes[first + i];
             const Type* done = pre && i < pre->size() ? (*pre)[i] : nullptr;  // already checked (type inference)
@@ -4356,6 +4435,29 @@ private:
             Consume(arg, mode == ParamMode::Own);
         }
         (void)callee;
+    }
+
+    // An argument a C function with `...` takes after its named ones (design note 40): C's default argument
+    // promotions are made by the call (an f32 goes as an f64; a whole number, bool or char narrower than 32 bits as an
+    // i32, which its register already holds extended). Aggregates have no C meaning there.
+    void VarArg(Expr& arg) {
+        if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "an argument after a C function's named ones is passed as a value: "
+                                                            "leave `ref` and `own` out");
+        // A whole-number literal is an i32 if it fits, else the first of i64 and u64 that holds it (as a C constant).
+        const Type* t = nullptr;
+        if (IsLiteralConst(arg)) {
+            i128 v = Eval(arg, i64);
+            t = Fits(v, i32) ? i32 : Fits(v, i64) ? i64 : u64;
+            ConstAt(arg, t);
+        } else {
+            t = Check(arg, nullptr);
+        }
+        if (t == voidT || !(t->IsInt() || t->IsFloat() || t->IsChar() || t->IsPlainEnum() ||
+                            t->kind == Type::Kind::Bool || t->kind == Type::Kind::Ptr))
+            FailAt("OS2040", arg, "an argument for a C function's `...` is a number, bool, char, plain enum or pointer, "
+                                  "found " + t->name);
+        if (t == f32T) Require(arg, t, f64T);  // C passes a float as a double
+        Consume(arg, false);
     }
 
     // ---- making values of a type: `T()` and `T(args)`
@@ -4392,6 +4494,7 @@ private:
         }
         case Type::Kind::Slice: why = "a slice"; return false;
         case Type::Kind::Func: why = "a function value has no zero (it must name a function or be a lambda)"; return false;
+        case Type::Kind::CFunc: why = "a C function pointer has no zero (it must name a C function)"; return false;
         case Type::Kind::Iface: why = "an interface value has no zero (it must hold a struct)"; return false;
         case Type::Kind::Param: why = "a type parameter's zero is not known"; return false;
         default: return true;
@@ -4803,6 +4906,13 @@ private:
             P.usesThreads = true;
         }
         P.tlsSize = (off + 15) / 16 * 16;
+        if (P.usesThreads && !P.cleanupGlobals.empty()) {  // main's end would clean up what a thread may still use
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(P.cleanupGlobals[0])];
+            Fail("OS2060", g.decl->line, g.decl->col,
+                 "a module variable holding a " + P.enums[static_cast<std::size_t>(g.type->enumId)].targs[0]->name +
+                     "? is not done yet in a program that starts threads: "
+                 "keep it in a function");
+        }
         if (spawnAt_.empty()) return;
         std::map<int, std::size_t> from;  // function -> the spawn that reaches it first
         std::vector<int> work;
@@ -4896,6 +5006,22 @@ private:
             const Type* pt = Check(*e.kids[1], nullptr);
             if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAt` takes a pointer, found " + pt->name);
             e.builtin = kCleanupAt;
+            e.made = pt->elem;
+            return voidT;
+        }
+        if (name == "CleanupAndFree") {
+            // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free of the block (unsafe, as CleanupAt). Inside a
+            // struct's Cleanup (std.mem's Box), a value of that same struct met in the cleanup is not cleaned up by a
+            // nested call: its block waits on a work list, so a long chain of Boxes needs no stack per link (38.7)
+            args(2);
+            NeedUnsafe(callee.line, callee.col, "`CleanupAndFree`");
+            const Type* pt = Check(*e.kids[1], nullptr);
+            if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAndFree` takes a pointer, found " + pt->name);
+            Require(*e.kids[2], Check(*e.kids[2], u64), u64);
+            const ModScope& mem = ScopeOf("std.mem");
+            P.memAlloc = mem.funcs.at("Alloc");
+            P.memFree = mem.funcs.at("Free");
+            e.builtin = kCleanupAndFree;
             e.made = pt->elem;
             return voidT;
         }
@@ -5183,9 +5309,10 @@ private:
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
             Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
-        if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 0))
+        if ((nargs > g.decl->params.size() && !g.decl->variadic) || nargs < RequiredArgs(g, 0))
             Fail("OS2005", callee.line, callee.col,
-                 "`" + name + "` takes " + ArgCount(g, 0) + ", got " + std::to_string(nargs));
+                 "`" + name + "` takes " + (g.decl->variadic ? "at least " : "") + ArgCount(g, 0) + ", got " +
+                     std::to_string(nargs));
         FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
@@ -5256,9 +5383,7 @@ private:
             found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
         }
         const StructInfo& si = *found;
-        if (si.isClass)
-            Fail("OS2096", e.line, e.col, "a " + si.name + " object is made with " + si.name + "() or " + si.name +
-                                              "(args) (its Init method), which give a reference to it (design note 38)");
+        if (si.isClass) MakesObject(si.type);  // `C { a = .. }`: a new object with these fields, Init not run (38.7)
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
             const std::string& n = e.fieldNames[i];

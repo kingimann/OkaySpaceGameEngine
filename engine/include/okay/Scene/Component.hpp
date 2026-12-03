@@ -75,6 +75,9 @@ public:
     /// Objects in `dying` are about to be destroyed (this component survives):
     /// drop any pointers to them or their transforms.
     virtual void OnObjectsDestroyed(const std::unordered_set<const GameObject*>& /*dying*/) {}
+    /// The object's Layer changed from `oldLayer` to `newLayer` (GameObject::SetLayer). A part that keeps its own copy of
+    /// the layer (the colliders) follows it while the two were the same.
+    virtual void OnObjectLayerChanged(int /*oldLayer*/, int /*newLayer*/) {}
 
     // ---- 2D physics messages (dispatched by Physics2D) ----------------
     virtual void OnCollisionEnter2D(const Collision2D& /*collision*/) {}

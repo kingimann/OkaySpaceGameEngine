@@ -19,6 +19,7 @@
 // The package is NOT signed: Windows refuses to install an unsigned package. Signing is done on the PC with
 // SignTool (see docs/platform/xbox_uwp.md "Signing"); we write no signature code on purpose.
 // ---------------------------------------------------------------------------
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include <algorithm>
 #include <cctype>
@@ -51,25 +52,7 @@ struct PackResult {
 
 namespace detail {
 
-inline const std::uint32_t* CrcTable() {
-    static std::uint32_t t[256];
-    static bool made = false;
-    if (!made) {
-        for (std::uint32_t n = 0; n < 256; ++n) {
-            std::uint32_t c = n;
-            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[n] = c;
-        }
-        made = true;
-    }
-    return t;
-}
-inline std::uint32_t Crc32(const std::uint8_t* p, std::size_t n) {
-    const std::uint32_t* t = CrcTable();
-    std::uint32_t c = 0xFFFFFFFFu;
-    for (std::size_t i = 0; i < n; ++i) c = t[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-    return ~c;
-}
+inline std::uint32_t Crc32(const std::uint8_t* p, std::size_t n) { return okay::ImageWrite::Crc32(p, n); }   // the engine's one CRC-32
 
 inline std::string Base64(const std::uint8_t* p, std::size_t n) {   // RFC 4648, with padding
     static const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

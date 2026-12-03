@@ -25,7 +25,8 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak,
+                      CFunc } kind = Kind::Int;  // CFunc: a C function's address, `extern "C" (T) => R` (design note 41)
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -226,6 +227,7 @@ struct InitItem {
     __int128 value = 0;
     bool isStr = false;
     std::string text;
+    std::string code;  // a C function pointer: the symbol whose address goes here (design note 41)
 };
 
 struct GlobalInfo {
@@ -265,6 +267,9 @@ enum Builtin {
     kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
     kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
     kThreadsUsed = 96,  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
+    kCleanupAndFree = 97,  // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free(p, size), with a work list (Box)
+    kCFuncName = 98,   // a C function (export or extern "C") named as a value: its address (design note 41)
+    kCallCValue = 99,  // f(args) where f is a C function pointer (kids[0]): a call with the C convention through it
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
@@ -296,6 +301,7 @@ struct Program {
     // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
     bool usesThreads = false;
     int tlsSize = 0;
+    std::vector<int> cleanupGlobals;  // module variables holding a `C?` (class), cleaned up when main ends (38.7)
     std::vector<int> spawns;
     std::map<std::string, int> threadFn;
     int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own

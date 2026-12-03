@@ -1,0 +1,1 @@
+bad/global_class_not_optional.okay:9:6: error OS2060: a module variable of class Game starts empty: write `Game?` (None until the program sets it)

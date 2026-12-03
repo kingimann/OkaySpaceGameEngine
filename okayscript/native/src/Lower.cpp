@@ -377,6 +377,29 @@ struct SitePool {
     }
 };
 
+// The places that make class objects, in a debug build (design note 38.7): one writable record each, [0] how many of
+// its objects are alive, [8] the class name pointer, [16] its length, [24] the file pointer, [32] its length, [40] line,
+// [48] column. Each object keeps its record's address in a word after its fields; the leak check at the end of main
+// lists the records whose count is not zero (kObjSitesGlobal: their number, then their addresses).
+const char* const kObjSitesGlobal = "__okay_obj_sites";
+struct ObjSitePool {
+    std::map<std::string, std::string> names;
+    struct Entry {
+        std::string symbol, cls, file, module;
+        int line = 0, col = 0;
+    };
+    std::vector<Entry> order;
+    std::string Get(const std::string& cls, const std::string& file, int line, int col, const std::string& module) {
+        std::string key = cls + "|" + file + "|" + std::to_string(line) + "|" + std::to_string(col);
+        auto it = names.find(key);
+        if (it != names.end()) return it->second;
+        std::string n = ".objsite." + std::to_string(order.size());
+        names[key] = n;
+        order.push_back(Entry{n, cls, file, module, line, col});
+        return n;
+    }
+};
+
 void PutWord(std::vector<unsigned char>& bytes, std::size_t at, std::uint64_t v) {
     for (int k = 0; k < 8; ++k) bytes[at + static_cast<std::size_t>(k)] = static_cast<unsigned char>((v >> (8 * k)) & 0xff);
 }
@@ -447,8 +470,9 @@ bool CheckOnly(const FuncInfo& f) {
 
 class FnLower {
 public:
-    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, const LowerOptions& opt)
-        : P(p), F(fi), strs_(strs), sites_(sites), opt_(opt) {}
+    FnLower(const Program& p, const FuncInfo& fi, StrPool& strs, SitePool& sites, ObjSitePool& objSites,
+            const LowerOptions& opt)
+        : P(p), F(fi), strs_(strs), sites_(sites), objSites_(objSites), opt_(opt) {}
 
     Function Run() {
         f_.name = F.symbol;
@@ -892,17 +916,33 @@ private:
         Emit(in);
         return true;
     }
+    // The types a C call passes: the named parameters, then (a C function with `...`, design note 40) each further
+    // argument's type after C's promotions (the checker widened an f32 to f64; a narrower whole number is in its
+    // register extended, and the callee reads an int).
+    static std::vector<const Type*> CParams(const Expr& e, const FuncInfo& g) {
+        std::vector<const Type*> ps = g.params;
+        for (std::size_t i = g.params.size() + 1; i < e.kids.size(); ++i) ps.push_back(EffectiveType(*e.kids[i]));
+        return ps;
+    }
+    static bool Variadic(const FuncInfo& g) { return g.decl && g.decl->variadic; }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
-    Operand CallC(const Expr& e, const FuncInfo& g) {
-        if (MsAbi(g)) return CallMs(e, g);
-        if (A64Abi(g)) return CallA64(e, g);
-        CPlan plan = PlanCCall(P, g.params, g.result);
+    // `through`: a call through a C function pointer (design note 41) instead of to g's symbol.
+    Operand CallC(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
+        if (MsAbi(g)) return CallMs(e, g, through);
+        if (A64Abi(g)) return CallA64(e, g, through);
+        const std::vector<const Type*> ps = CParams(e, g);
+        CPlan plan = PlanCCall(P, ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        in.variadic = Variadic(g);  // System V: al holds how many vector registers carry arguments
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
+        if (through) {
+            in.func.clear();
+            in.a = *through;
+        }
         CArgs a;
         const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes);
         std::vector<Operand>& ints = a.ints;
@@ -912,7 +952,7 @@ private:
         if (plan.hiddenResult) ints[0] = R(result);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
             if (v.aggregate) {
                 // Its eightbytes, read from a copy padded to whole eightbytes.
@@ -969,11 +1009,16 @@ private:
     // padded to 16 bytes. A result through x8 or an HFA of 2-4 members goes through the edge stub
     // (`__okay_ccall.<name>`, arm64/c_edge.hpp): two more stack words after the arguments hold the result's address
     // (and room for the stub's x30), and the stub fills the result.
-    Operand CallA64(const Expr& e, const FuncInfo& g) {
-        CPlan plan = PlanA64Call(P, g.params, g.result);
+    Operand CallA64(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
+        const std::vector<const Type*> ps = CParams(e, g);  // Linux AAPCS64 passes further arguments as named ones
+        CPlan plan = PlanA64Call(P, ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = plan.edge ? okaycodegen::arm64::kExternEdgePrefix + g.symbol : g.symbol;
+        if (through) {  // the checker allows no struct through a pointer, so there is no edge stub here
+            in.func.clear();
+            in.a = *through;
+        }
         CArgs a;
         const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes, plan.edge ? 2 : 0);
         std::vector<Operand>& ints = a.ints;
@@ -990,7 +1035,7 @@ private:
         };
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
             if (v.byRef) {
                 int copy = Local(t->size);  // the callee may change its argument: it gets a copy of its own
@@ -1048,11 +1093,16 @@ private:
     // 1, 0, 2, 3, whose xmm0-xmm3 hold the float positions, and whose stack arguments are 32 bytes of shadow space and
     // then positions 4 on, so at the call they sit where the Microsoft x64 callee reads them. System V keeps no register
     // the callee may change, and the callee keeps more (rsi, rdi, xmm6-xmm15) than System V asks, so the call is safe.
-    Operand CallMs(const Expr& e, const FuncInfo& g) {
-        CPlan plan = PlanMsCall(g.params, g.result);
+    Operand CallMs(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
+        const std::vector<const Type*> ps = CParams(e, g);
+        CPlan plan = PlanMsCall(ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        if (through) {
+            in.func.clear();
+            in.a = *through;
+        }
         const int fpCount = plan.fps < okaycodegen::x64::kWin64FpArgRegs ? plan.fps : okaycodegen::x64::kWin64FpArgRegs;
         CArgs a;  // the stack words: the shadow space, then positions 4 on
         const int result = CCallStart(g.result, a, okaycodegen::x64::kSysvIntArgRegs, fpCount,
@@ -1074,8 +1124,18 @@ private:
         if (plan.hiddenResult) put(CPiece{CPiece::IntReg, 0, 8}, R(result), 8);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
-            const Type* t = g.params[i - 1];
+            const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
+            if (i > g.params.size() && v.pieces[0].kind == CPiece::FpReg) {
+                // A further argument of a C function with `...` that is a double in positions 0-3: in its xmm register
+                // and its bits in the integer register of the same position (the Microsoft x64 convention for varargs:
+                // the callee may read either).
+                put(v.pieces[0], val, t->size);
+                int bits = Local(8);
+                Store(R(bits), val, 8);
+                put(CPiece{CPiece::IntReg, v.pieces[0].index, 8}, R(Load(R(bits), 8, true)), 8);
+                continue;
+            }
             if (v.aggregate && v.memory) {
                 // A pointer to a copy the callee may change (the caller's own value stays as it was).
                 int copy = Local(t->size < 16 ? 16 : t->size);
@@ -1143,6 +1203,7 @@ private:
     CPlan cplan_;  // a cAbi function's own parameters and result
     StrPool& strs_;
     SitePool& sites_;
+    ObjSitePool& objSites_;
     const LowerOptions& opt_;
     Function f_;
     int next_ = 0;
@@ -1691,8 +1752,19 @@ private:
     // At the end of main in a debug build of a program that makes objects: std.core reports the objects still alive
     // (each one an unbroken cycle of strong references, or kept by unsafe code), on standard error.
     void LeakCheck() {
-        if (F.symbol != "main" || !P.usesClasses || !CountObjects()) return;
-        CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol, {}, false);
+        if (F.symbol != "main") return;
+        // the module variables that hold a class reference end here, the last declared first (design note 38.7)
+        for (auto it = P.cleanupGlobals.rbegin(); it != P.cleanupGlobals.rend(); ++it) {
+            const GlobalInfo& g = P.globals[static_cast<std::size_t>(*it)];
+            int at = SymAddr(g.symbol);
+            Operand tmp = R(Local(g.type->size));  // None goes in first: a Cleanup that reads the variable sees it empty
+            Copy(tmp, R(at), g.type->size);
+            ZeroFill(R(at), g.type->size);
+            DropAt(tmp, g.type);
+        }
+        if (!P.usesClasses || !CountObjects()) return;
+        CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("ClassLeakCheck"))].symbol,
+                  {R(SymAddr(kObjSitesGlobal))}, false);
     }
     const StructInfo& ClassOf(const Type* t) const { return P.structs[static_cast<std::size_t>(t->structId)]; }
     // Add one to the strong count of the object at p (0: nothing). A shareable class counts with an atomic add (the
@@ -1708,6 +1780,149 @@ private:
     }
     // Take one from the strong count of the object at p (0: nothing); at zero, its cleanup function runs. Shareable:
     // an atomic add of -1 (release order at least; the full barrier also gives the acquire the cleanup needs).
+    // CleanupAndFree(p, size) (std.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
+    // same struct met on the way (the Box<T> inside a T), from a work stack, not by nested calls: a list of a million
+    // Boxes needs no stack per link (design note 38.7). The stack starts in the frame (16 blocks) and doubles on the
+    // heap. Each block's own ones are done right after it, first field first, as nested calls would.
+    int deferBox_ = -1, boxField_ = 0;       // the struct whose values are deferred, and the offset of its pointer field
+    int boxBuf_ = -1, boxLen_ = -1, boxCap_ = -1, boxLocal_ = -1;
+    void CleanupAndFree(Operand p0, Operand size, const Type* t) {
+        int sid = -1, field = 0;
+        if (F.methodOf >= 0) {  // the struct whose Cleanup this is: one pointer field to the T
+            const StructInfo& si = P.structs[static_cast<std::size_t>(F.methodOf)];
+            for (const FieldInfo& f : si.fields)
+                if (f.type->kind == Type::Kind::Ptr && f.type->elem == t) { sid = F.methodOf; field = f.offset; break; }
+        }
+        const std::string freeFn = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+        const std::string allocFn = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+        if (sid < 0 || deferBox_ >= 0) {  // nothing to defer (or already inside one): as CleanupAt, then Free
+            DropAt(p0, t);
+            CallNamed(freeFn, {p0, size}, false);
+            return;
+        }
+        const int kStart = 16;
+        int saveBuf = boxBuf_, saveLen = boxLen_, saveCap = boxCap_, saveLocal = boxLocal_;
+        boxLocal_ = Local(kStart * 8);
+        boxBuf_ = NewReg();
+        boxLen_ = NewReg();
+        boxCap_ = NewReg();
+        MovTo(boxBuf_, R(boxLocal_));
+        MovTo(boxLen_, I(0));
+        MovTo(boxCap_, I(kStart));
+        std::string push0 = NewLabel(), top = NewLabel(), body = NewLabel(), out = NewLabel();
+        Branch(p0, push0, out);
+        StartBlock(push0);
+        Store(R(boxBuf_), p0, 8);
+        MovTo(boxLen_, I(1));
+        Jump(top);
+        StartBlock(top);
+        Branch(R(boxLen_), body, out);
+        StartBlock(body);
+        MovTo(boxLen_, R(Bin(Op::Sub, R(boxLen_), I(1))));
+        int p = Load(R(Bin(Op::Add, R(boxBuf_), Scaled(R(boxLen_), 8))), 8, true);
+        int mark = Mov(R(boxLen_), 8, true);
+        deferBox_ = sid;
+        boxField_ = field;
+        DropAt(R(p), t);
+        deferBox_ = -1;
+        // the blocks p let go were pushed first field first; turn that run round so the first one is done first
+        int lo = Mov(R(mark), 8, true), hi = NewReg();
+        MovTo(hi, R(Bin(Op::Sub, R(boxLen_), I(1))));
+        std::string rcond = NewLabel(), rbody = NewLabel(), rend = NewLabel();
+        Jump(rcond);
+        StartBlock(rcond);
+        Branch(R(Bin(Op::Clt, R(lo), R(hi))), rbody, rend);
+        StartBlock(rbody);
+        Operand a = R(Bin(Op::Add, R(boxBuf_), Scaled(R(lo), 8))), b = R(Bin(Op::Add, R(boxBuf_), Scaled(R(hi), 8)));
+        int va = Load(a, 8, true), vb = Load(b, 8, true);
+        Store(a, R(vb), 8);
+        Store(b, R(va), 8);
+        MovTo(lo, R(Bin(Op::Add, R(lo), I(1))));
+        MovTo(hi, R(Bin(Op::Sub, R(hi), I(1))));
+        Jump(rcond);
+        StartBlock(rend);
+        CallNamed(freeFn, {R(p), size}, false);
+        Jump(top);
+        StartBlock(out);
+        std::string heap = NewLabel(), done = NewLabel();
+        Branch(R(Bin(Op::Ceq, R(boxBuf_), R(boxLocal_))), done, heap);
+        StartBlock(heap);
+        CallNamed(freeFn, {R(boxBuf_), R(Bin(Op::Mul, R(boxCap_), I(8)))}, false);
+        Jump(done);
+        StartBlock(done);
+        (void)allocFn;
+        boxBuf_ = saveBuf; boxLen_ = saveLen; boxCap_ = saveCap; boxLocal_ = saveLocal;
+    }
+    // In CleanupAndFree: a value of the deferred struct at addr gives its block to the work stack (grown when full)
+    // and its pointer is cleared, so its own Cleanup has nothing left to do.
+    void DeferBox(Operand addr) {
+        int q = Load(Plus(addr, boxField_), 8, true);
+        std::string has = NewLabel(), grow = NewLabel(), put = NewLabel(), done = NewLabel();
+        Branch(R(q), has, done);
+        StartBlock(has);
+        Store(Plus(addr, boxField_), I(0), 8);
+        Branch(R(Bin(Op::Ceq, R(boxLen_), R(boxCap_))), grow, put);
+        StartBlock(grow);
+        {
+            const std::string freeFn = P.funcs[static_cast<std::size_t>(P.memFree)].symbol;
+            const std::string allocFn = P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol;
+            Operand nb = CallNamed(allocFn, {R(Bin(Op::Mul, R(boxCap_), I(16)))});
+            int i = NewReg();
+            MovTo(i, I(0));
+            std::string cc = NewLabel(), cb = NewLabel(), ce = NewLabel(), fh = NewLabel(), fd = NewLabel();
+            Jump(cc);
+            StartBlock(cc);
+            Branch(R(Bin(Op::Clt, R(i), R(boxLen_))), cb, ce);
+            StartBlock(cb);
+            Store(R(Bin(Op::Add, nb, Scaled(R(i), 8))), R(Load(R(Bin(Op::Add, R(boxBuf_), Scaled(R(i), 8))), 8, true)), 8);
+            MovTo(i, R(Bin(Op::Add, R(i), I(1))));
+            Jump(cc);
+            StartBlock(ce);
+            Branch(R(Bin(Op::Ceq, R(boxBuf_), R(boxLocal_))), fd, fh);
+            StartBlock(fh);
+            CallNamed(freeFn, {R(boxBuf_), R(Bin(Op::Mul, R(boxCap_), I(8)))}, false);
+            Jump(fd);
+            StartBlock(fd);
+            MovTo(boxBuf_, nb);
+            MovTo(boxCap_, R(Bin(Op::Mul, R(boxCap_), I(2))));
+        }
+        Jump(put);
+        StartBlock(put);
+        Store(R(Bin(Op::Add, R(boxBuf_), Scaled(R(boxLen_), 8))), R(q), 8);
+        MovTo(boxLen_, R(Bin(Op::Add, R(boxLen_), I(1))));
+        Jump(done);
+        StartBlock(done);
+    }
+    // Whether the cleanup of a class can meet an object of that same class directly in its fields (a class field, a `T?`,
+    // an enum case, a struct or array held inline; not through a pointer or a function such as a collection's Cleanup):
+    // only those classes get the list of DeferDrop, and only their weak reads look for a count below zero, so every
+    // other class keeps the code it had.
+    std::map<int, bool> defers_;
+    bool HoldsInline(const Type* t, int sid, std::set<const Type*>& seen) const {
+        if (!t || !seen.insert(t).second) return false;
+        if (t->isClass) return t->structId == sid;
+        if (t->kind == Type::Kind::Struct) {
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (HoldsInline(f.type, sid, seen)) return true;
+        } else if (t->kind == Type::Kind::Array) {
+            return HoldsInline(t->elem, sid, seen);
+        } else if (t->kind == Type::Kind::Enum) {
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields)
+                    if (HoldsInline(f.type, sid, seen)) return true;
+        }
+        return false;
+    }
+    bool ClassDefers(int sid) {
+        auto it = defers_.find(sid);
+        if (it != defers_.end()) return it->second;
+        std::set<const Type*> seen;
+        bool d = false;
+        for (const FieldInfo& f : P.structs[static_cast<std::size_t>(sid)].fields) d = d || HoldsInline(f.type, sid, seen);
+        return defers_[sid] = d;
+    }
+    int deferClass_ = -1;            // lowering this class's cleanup function (ClassDrop): its own objects are deferred
+    int segHead_ = -1, segTail_ = -1;  // there: the objects of that class the current one let go, in order
     void Release(Operand p, const Type* cls) {
         std::string has = NewLabel(), drop = NewLabel(), done = NewLabel();
         Branch(p, has, done);
@@ -1721,9 +1936,27 @@ private:
             Branch(R(Bin(Op::Ceq, R(c), I(0))), drop, done);
         }
         StartBlock(drop);
-        CallNamed(P.funcs[static_cast<std::size_t>(P.classDrop.at(cls->structId))].symbol, {p}, false);
+        if (cls->structId == deferClass_) DeferDrop(p);  // inside this class's own cleanup: on its list, not deeper
+        else CallNamed(P.funcs[static_cast<std::size_t>(P.classDrop.at(cls->structId))].symbol, {p}, false);
         Jump(done);
         StartBlock(done);
+    }
+    // In a class's cleanup function, an object of the same class whose count reached zero is put at the end of this
+    // object's list (segHead_/segTail_), not cleaned up by a nested call, so a long chain needs no stack per link
+    // (design note 38.7). Its count word, zero now, holds the link as ~next (always below zero): a weak read sees an
+    // object that is not alive.
+    void DeferDrop(Operand p) {
+        Store(p, I(-1), 8);  // ~0: the end of the list
+        std::string first = NewLabel(), more = NewLabel(), done = NewLabel();
+        Branch(R(segTail_), more, first);
+        StartBlock(first);
+        MovTo(segHead_, p);
+        Jump(done);
+        StartBlock(more);
+        Store(R(segTail_), R(Bin(Op::Xor, p, I(-1))), 8);
+        Jump(done);
+        StartBlock(done);
+        MovTo(segTail_, p);
     }
     // Take one from the weak count of the object at p (0: nothing); at zero its memory goes back to the heap.
     void WeakRelease(Operand p, const Type* cls) {
@@ -1753,15 +1986,42 @@ private:
         StartBlock(done);
     }
     void FreeObject(Operand p, const Type* cls) {
-        CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ClassOf(cls).objSize)}, false);
+        CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ObjBytes(cls))}, false);
     }
     // Debug builds count the objects alive (std.mem's liveObjects), for the leak check at the end of main.
     bool CountObjects() const { return opt_.overflowChecks && !opt_.objectFile && P.preludeFn.count("ClassLeakCheck"); }
-    void CountObject(const Type* cls, int by) {
+    // The bytes of an object's memory: its fields, and in a debug build the address of the record of the place that
+    // made it (ObjSitePool) after them.
+    int ObjBytes(const Type* cls) const { return ClassOf(cls).objSize + (CountObjects() ? 8 : 0); }
+    void AddTo(Operand at, int by, bool atomic) {
+        if (atomic) CallNamed("__okay_atomic_xadd8", {at, I(by)}, false);
+        else Store(at, R(Bin(Op::Add, R(Load(at, 8, true)), I(by))), 8);
+    }
+    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in std.mem's total and in the record of the
+    // place that made it.
+    void CountObject(Operand obj, const Type* cls, int by) {
         if (!CountObjects()) return;
-        int g = SymAddr("std.mem.liveObjects");
-        if (cls->shareable) CallNamed("__okay_atomic_xadd8", {R(g), I(by)}, false);
-        else Store(R(g), R(Bin(Op::Add, R(Load(R(g), 8, true)), I(by))), 8);
+        AddTo(R(SymAddr("std.mem.liveObjects")), by, cls->shareable);
+        Operand site = Plus(obj, ClassOf(cls).objSize);
+        if (by > 0) {
+            std::string rec = objSites_.Get(cls->name, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line,
+                                            pos_.col, F.module);
+            Store(site, R(SymAddr(rec)), 8);
+        }
+        AddTo(R(Load(site, 8, true)), by, cls->shareable);
+    }
+    // One object of class cls whose count reached zero: its Cleanup method, its fields (the objects of class `defer` they
+    // let go wait on the list, DeferDrop; -1: none), then its memory, now or when the last weak reference ends.
+    void DropObject(Operand obj, const Type* cls, int defer) {
+        const StructInfo& si = ClassOf(cls);
+        CountObject(obj, cls, -1);
+        auto m = si.methods.find("Cleanup");
+        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {obj}, false);
+        deferClass_ = defer;
+        for (const FieldInfo& f : si.fields) DropAt(Plus(obj, f.offset), f.type);
+        deferClass_ = -1;
+        if (si.weakUsed) WeakRelease(obj, cls);
+        else FreeObject(obj, cls);
     }
     // The cleanup function of a class's objects (its one argument, an object whose strong count reached zero): its
     // Cleanup method, its fields, then its memory (now, or when the last weak reference ends).
@@ -1772,12 +2032,38 @@ private:
         next_ = 1;
         StartBlock("entry");
         pos_ = SrcPos{F.file, si.decl->line, si.decl->col};
-        CountObject(cls, -1);
-        auto m = si.methods.find("Cleanup");
-        if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {R(0)}, false);
-        for (const FieldInfo& f : si.fields) DropAt(Plus(R(0), f.offset), f.type);
-        if (si.weakUsed) WeakRelease(R(0), cls);
-        else FreeObject(R(0), cls);
+        if (!ClassDefers(F.classDropOf)) {  // no object of this class directly inside: the plain cleanup
+            DropObject(R(0), cls, -1);
+            Ret(Operand::none(), 8, false);
+            return std::move(f_);
+        }
+        // The objects of this class that end while this one is cleaned up wait on a list and are cleaned up here, one
+        // after another, in the order a nested call would have used (each object's own ones come right after it):
+        // `cur` is the object being cleaned up, `pend` the list still to do, segHead_/segTail_ the ones `cur` let go.
+        int cur = NewReg(), pend = NewReg();
+        segHead_ = NewReg();
+        segTail_ = NewReg();
+        MovTo(cur, R(0));
+        MovTo(pend, I(0));
+        std::string top = NewLabel(), splice = NewLabel(), next = NewLabel(), more = NewLabel(), out = NewLabel();
+        Jump(top);
+        StartBlock(top);
+        MovTo(segHead_, I(0));
+        MovTo(segTail_, I(0));
+        DropObject(R(cur), cls, F.classDropOf);
+        Branch(R(segHead_), splice, next);
+        StartBlock(splice);  // cur's own ones go before the rest of the list
+        Store(R(segTail_), R(Bin(Op::Xor, R(pend), I(-1))), 8);
+        MovTo(pend, R(segHead_));
+        Jump(next);
+        StartBlock(next);
+        Branch(R(pend), more, out);
+        StartBlock(more);
+        MovTo(cur, R(pend));
+        MovTo(pend, R(Bin(Op::Xor, R(Load(R(cur), 8, true)), I(-1))));
+        Store(R(cur), I(0), 8);  // the count of an object being cleaned up is zero again
+        Jump(top);
+        StartBlock(out);
         Ret(Operand::none(), 8, false);
         return std::move(f_);
     }
@@ -1839,7 +2125,8 @@ private:
             StartBlock(loop);
             Operand n = CallNamed("__okay_atomic_load8", {R(w)});
             int seen = Mov(n, 8, true);
-            Branch(R(seen), tryUp, done);
+            if (ClassDefers(cls->structId)) Branch(R(Bin(Op::Clt, I(0), R(seen))), tryUp, done);  // below zero: waiting
+            else Branch(R(seen), tryUp, done);
             StartBlock(tryUp);
             Operand old = CallNamed("__okay_atomic_cas8", {R(w), R(seen), R(Bin(Op::Add, R(seen), I(1)))});
             std::string won = NewLabel();
@@ -1850,7 +2137,8 @@ private:
         } else {
             int n = Load(R(w), 8, true);
             std::string alive = NewLabel();
-            Branch(R(n), alive, done);
+            if (ClassDefers(cls->structId)) Branch(R(Bin(Op::Clt, I(0), R(n))), alive, done);  // below zero: a list link
+            else Branch(R(n), alive, done);
             StartBlock(alive);
             Store(R(w), R(Bin(Op::Add, R(n), I(1))), 8);
             MovTo(got, R(w));
@@ -1870,14 +2158,20 @@ private:
         Store(slot, np, 8);
         WeakRelease(R(old), cls);
     }
-    // A new object of class t: zeros, the counts at one, the field starting values. Its address.
-    Operand MakeObject(const Type* t) {
+    // The memory of a new object of class t: zeros and the counts at one, no field set yet. Its address.
+    Operand AllocObject(const Type* t) {
         const StructInfo& si = ClassOf(t);
-        Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(si.objSize)});
+        Operand p = CallNamed(P.funcs[static_cast<std::size_t>(P.memAlloc)].symbol, {I(ObjBytes(t))});
         ZeroFill(p, si.objSize);
         Store(p, I(1), 8);
         Store(Plus(p, kWeakAt), I(1), 4);
-        CountObject(t, 1);
+        CountObject(p, t, 1);
+        return p;
+    }
+    // A new object of class t: zeros, the counts at one, the field starting values. Its address.
+    Operand MakeObject(const Type* t) {
+        const StructInfo& si = ClassOf(t);
+        Operand p = AllocObject(t);
         auto m = si.methods.find("$init");
         if (m != si.methods.end()) CallNamed(P.funcs[static_cast<std::size_t>(m->second)].symbol, {p}, false);
         for (std::size_t k = 0; k < si.fields.size(); ++k)
@@ -2091,6 +2385,10 @@ private:
             return;
         }
         if (t->kind == Type::Kind::Struct) {
+            if (t->structId == deferBox_) {  // a Box<T> inside the T being cleaned up: on the work stack
+                DeferBox(addr);
+                return;
+            }
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             auto m = si.methods.find("Cleanup");
             if (m != si.methods.end()) {
@@ -2805,6 +3103,8 @@ private:
             return HoldsStruct(box, e.made);
         }
         case ExprKind::Name: {
+            if (e.builtin == kCFuncName)  // a C function's address (design note 41)
+                return R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol));
             if (e.builtin == kFuncName) {  // a function as a value: its code, no env
                 int tmp = Local(16);
                 Store(R(tmp), R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol)), 8);
@@ -2918,8 +3218,24 @@ private:
         }
         case ExprKind::StructLit: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(e.ty->structId)];
-            int tmp = Local(e.ty->size);
             const std::size_t flying = inflight_.size();
+            if (e.ty->isClass) {  // `C { a = .. }` (design note 38.7): a new object, its fields set here (no Init)
+                Operand obj = AllocObject(e.ty);
+                int slot = Local(8);
+                Store(R(slot), obj, 8);
+                inflight_.push_back(Inflight{R(slot), 0, e.ty});  // an error in a field's value lets the object go
+                for (std::size_t i = 0; i < e.kids.size(); ++i)
+                    for (const FieldInfo& fi : si.fields) {
+                        if (fi.name != e.fieldNames[i]) continue;
+                        Operand v = Value(*e.kids[i]);
+                        Operand at = Plus(R(Load(R(slot), 8, true)), fi.offset);
+                        if (fi.type->kind == Type::Kind::Weak) WeakStore(at, v, e.kids[i]->ty, fi.type->elem);
+                        else StoreValue(at, v, fi.type);
+                    }
+                inflight_.resize(flying);
+                return R(slot);
+            }
+            int tmp = Local(e.ty->size);
             for (const FieldInfo& fi : si.fields)  // a weak field not given starts empty (design note 38)
                 if (fi.type->kind == Type::Kind::Weak) Store(Plus(R(tmp), fi.offset), I(0), 8);
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
@@ -3169,6 +3485,10 @@ private:
             DropAt(Value(*e.kids[1]), e.made);
             return I(0);
         }
+        if (e.builtin == kCleanupAndFree) {
+            CleanupAndFree(Value(*e.kids[1]), Value(*e.kids[2]), e.made);
+            return I(0);
+        }
         if (e.builtin == kPanic) {
             pos_ = SrcPos{F.file, e.line, e.col};
             PanicIf(I(1), 0, e.kids[1]->text);
@@ -3224,6 +3544,15 @@ private:
             in.a = R(Load(Plus(R(vt), 24 + 8 * e.variant), 8, true));
             const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
             return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
+        }
+        if (e.builtin == kCallCValue) {  // through a C function pointer (design note 41): the C convention
+            Operand target = Value(*e.kids[0]);
+            const Type* ft = e.kids[0]->ty;
+            FuncInfo sig;
+            sig.cAbi = true;
+            sig.params = ft->fparams;
+            sig.result = ft->fresult;
+            return CallC(e, sig, &target);
         }
         if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
             Operand fv = Value(*e.kids[0]);
@@ -3485,6 +3814,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& file : p.files) m.files.push_back(file->path);
     StrPool strs;
     SitePool sites;
+    ObjSitePool objSites;
     // The class run time (design note 38: the leak report and the live-object count) is lowered only for a program
     // that uses classes or calls it, so a program without classes compiles to the same code as before classes.
     auto classRuntime = [&](const FuncInfo& fi) {
@@ -3500,7 +3830,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             heldBack.push_back(&fi);
             continue;
         }
-        FnLower fl(p, fi, strs, sites, options);
+        FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
     }
@@ -3513,7 +3843,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     };
     for (const FuncInfo* fi : heldBack) {
         if (!referenced(fi->symbol)) continue;
-        FnLower fl(p, *fi, strs, sites, options);
+        FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
@@ -3534,24 +3864,51 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             m.globals.push_back(std::move(g));
         }
     }
-    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
-    // [5] column, [6] kind.
-    for (const auto& s : sites.order) {
+    // A 56-byte record of a place in the source: at `at` a text (pointer, length), then the file (pointer, length),
+    // the line and the column; the rest of its words are the caller's.
+    auto siteRecord = [&](const std::string& symbol, bool rodata, int at, const std::string& text, const std::string& file,
+                          int line, int col, const std::string& module) {
         Global g;
-        g.name = s.symbol;
-        g.rodata = !options.objectFile;  // it holds two addresses (see LowerOptions::objectFile)
+        g.name = symbol;
+        g.rodata = rodata;
         g.localSym = true;
         g.size = 56;
         g.bytes.assign(56, 0);
-        PutWord(g.bytes, 8, s.message.size());
-        PutWord(g.bytes, 24, s.file.size());
-        PutWord(g.bytes, 32, static_cast<std::uint64_t>(s.line));
-        PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.col));
+        const auto a = static_cast<std::size_t>(at);
+        PutWord(g.bytes, a + 8, text.size());
+        PutWord(g.bytes, a + 24, file.size());
+        PutWord(g.bytes, a + 32, static_cast<std::uint64_t>(line));
+        PutWord(g.bytes, a + 40, static_cast<std::uint64_t>(col));
+        g.relocs.push_back({at, strs.Get(text, module)});
+        g.relocs.push_back({at + 16, strs.Get(file, module)});
+        map.push_back(MapEntry{"data", symbol, module});
+        return g;
+    };
+    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
+    // [5] column, [6] kind.
+    for (const auto& s : sites.order) {
+        // rodata unless an object: it holds two addresses (see LowerOptions::objectFile)
+        Global g = siteRecord(s.symbol, !options.objectFile, 0, s.message, s.file, s.line, s.col, s.module);
         PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.kind));
-        g.relocs.push_back({0, strs.Get(s.message, s.module)});
-        g.relocs.push_back({16, strs.Get(s.file, s.module)});
         m.globals.push_back(std::move(g));
-        map.push_back(MapEntry{"data", s.symbol, s.module});
+    }
+    // The places that make class objects (debug builds, ObjSitePool) and their list for the leak check.
+    if (p.usesClasses && options.overflowChecks && !options.objectFile) {
+        Global list;
+        list.name = kObjSitesGlobal;
+        list.rodata = true;
+        list.localSym = true;
+        list.size = 8 * (1 + static_cast<long long>(objSites.order.size()));
+        list.bytes.assign(static_cast<std::size_t>(list.size), 0);
+        PutWord(list.bytes, 0, objSites.order.size());
+        for (std::size_t i = 0; i < objSites.order.size(); ++i) {
+            const ObjSitePool::Entry& s = objSites.order[i];
+            // writable: [0] counts the live objects made here; then the class name and the place
+            m.globals.push_back(siteRecord(s.symbol, false, 8, s.cls, s.file, s.line, s.col, s.module));
+            list.relocs.push_back({static_cast<int>(8 * (i + 1)), s.symbol});
+        }
+        m.globals.push_back(std::move(list));
+        map.push_back(MapEntry{"data", kObjSitesGlobal, "std.core"});
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
@@ -3577,7 +3934,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
                 for (int pass = 0; pass < 2; ++pass) {
                     Global& g = pass == 0 ? img : mb;
                     int at = gi.tlsOffset + it.offset + (pass == 0 ? 0 : kThreadHeader);
-                    if (it.isStr) {
+                    if (!it.code.empty()) {
+                        g.relocs.push_back({at, it.code});
+                    } else if (it.isStr) {
                         g.relocs.push_back({at, strs.Get(it.text, gi.module)});
                         PutWord(g.bytes, static_cast<std::size_t>(at) + 8, it.text.size());
                     } else {
@@ -3622,7 +3981,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         g.size = gi.type->size > 0 ? gi.type->size : 1;
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {
-            if (it.isStr) {
+            if (!it.code.empty()) {
+                g.relocs.push_back({it.offset, it.code});
+            } else if (it.isStr) {
                 g.relocs.push_back({it.offset, strs.Get(it.text, gi.module)});
                 PutWord(g.bytes, static_cast<std::size_t>(it.offset) + 8, it.text.size());
             } else {

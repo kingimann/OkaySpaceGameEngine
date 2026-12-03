@@ -141,7 +141,7 @@ V ObjectsLayer(GameObject* self, Args& a) { return V((float)Me(self, a[0])->laye
 V ObjectsSetLayer(GameObject* self, Args& a) {
     const int l = IntArg(a[0]);
     if (l < 0 || l > 31) throw ScriptApiError("a layer is a number from 0 to 31");
-    Me(self, a[1])->layer = l;
+    Me(self, a[1])->SetLayer(l);   // moves the object's colliders that were on its old layer too
     return V();
 }
 V ObjectsHasComponent(GameObject* self, Args& a) {

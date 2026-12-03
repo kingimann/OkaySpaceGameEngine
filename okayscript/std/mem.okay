@@ -239,8 +239,7 @@ public struct Box<T> {
     void Cleanup(ref this) {
         unsafe {
             if (item as u64 != 0) {
-                CleanupAt(item)
-                Free(item as ptr<u8>, SizeOf<T>())
+                CleanupAndFree(item, SizeOf<T>())  // a long chain of Boxes is cleaned up from a work list
                 item = 0 as ptr<T>
             }
         }

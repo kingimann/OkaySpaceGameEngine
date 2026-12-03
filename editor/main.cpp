@@ -3056,6 +3056,15 @@ static bool TryRenameLayer(int layer, const std::string& name, std::string& err)
 }
 void LoadProjectSettings() { LoadProjectSettingsFrom(g_settingsProjectDir); }
 
+// The project's company, version and window size as Build Settings: Project Settings' "Use in Build" button, and
+// `--build-game` for a project that has no saved Build Settings yet (#888 finding 151).
+static void BuildFromProjectDefaults(BuildSettings& b, const ProjectSettings& p) {
+    std::snprintf(b.company, sizeof(b.company), "%s", p.company);
+    std::snprintf(b.version, sizeof(b.version), "%s", p.version);
+    b.width = p.defaultWidth;
+    b.height = p.defaultHeight;
+}
+
 // What each project file said when it was last read or written, so a change is noticed and written once.
 static std::string g_savedProjectText, g_savedBuildLiveText, g_savedBuildProfilesText;
 static void NoteProjectFilesSaved() {
@@ -11049,7 +11058,7 @@ void DrawSceneSettings(EditorState& ed) {
             if (ImGui::SliderFloat("Star Brightness", &rs.skyStarBright,  0.0f, 1.0f, "%.2f")) ed.dirty = true;
         }
         if (ImGui::SliderFloat("Ambient", &rs.ambient, 0.0f, 1.0f)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ambient level when the scene has no Light object\n(otherwise the first Light's Ambient is used).");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ambient level when the scene has no Light object\n(otherwise the sun's Ambient is used, or the first Light's when there is no Directional light).");
         {
             const char* modes[] = {"Flat", "Hemisphere", "Sky colors"};
             int am = rs.ambientMode;
@@ -13603,9 +13612,7 @@ void DrawProjectSettings(EditorState& ed) {
         ImGui::PopStyleColor(3);
         ImGui::SameLine();
         if (ImGui::Button("Use in Build", ImVec2(120, 0))) {
-            std::strncpy(g_build.company, g_project.company, sizeof(g_build.company) - 1);
-            std::strncpy(g_build.version, g_project.version, sizeof(g_build.version) - 1);
-            g_build.width = g_project.defaultWidth; g_build.height = g_project.defaultHeight;
+            BuildFromProjectDefaults(g_build, g_project);
             ConsoleLog("Build settings set from project defaults");
         }
         if (ImGui::IsItemHovered())
@@ -23358,6 +23365,23 @@ static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::
 }
 
 
+// A collider's Layer field (0..31). The drag stops at the ends, and a typed value is clamped too: Ctrl+click and 40 used
+// to be saved as 40 and act as layer 8 (#888 finding 157).
+// The collider's own layer, which is the one the Layer Collision Matrix and raycast masks read. A named dropdown like the
+// object's Layer (#888 finding 152: the bare number hid the names set in Project Settings). Only 0-31 can be picked.
+static void ColliderLayerField(const char* label, int& layer) {
+    layer = layer < 0 ? 0 : (layer > 31 ? 31 : layer);
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::BeginCombo(label, okay::Layers::Name(layer).c_str())) {
+        for (int i = 0; i < 32; ++i)
+            if (ImGui::Selectable((okay::Layers::Name(i) + "##cl" + std::to_string(i)).c_str(), layer == i)) layer = i;
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The layer physics uses for this collider (Layer Collision Matrix, raycast masks).\n"
+                          "It follows the object's Layer while the two are the same.");
+}
+
 void DrawInspector(EditorState& ed) {
     ImGui::Begin("Inspector", &g_showInspector);
     // Row spacing, field height and the value / label split come from the density setting (Appearance > Density)
@@ -23555,7 +23579,7 @@ void DrawInspector(EditorState& ed) {
             std::string nm = okay::Layers::Name(i);
             bool sel = (go->layer == i);
             if (ImGui::Selectable((nm + "##layer" + std::to_string(i)).c_str(), sel)) {
-                go->layer = i; ed.dirty = true;
+                go->SetLayer(i); ed.dirty = true;   // its colliders on the old layer move too (physics reads theirs)
             }
             LayerRenameMenu(i);
         }
@@ -26571,7 +26595,7 @@ void DrawInspector(EditorState& ed) {
 
             SectionHeader("Ambient (scene floor)");
             if (ImGui::SliderFloat("Ambient##light", &li->ambient, 0.0f, 1.0f)) ed.dirty = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unlit floor brightness (taken from the first light)");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unlit floor brightness for the whole scene. The sun's value is used (the Directional light that casts shadows, else the first Directional); with no Directional light, the first light's.");
             float ac[3] = {li->ambientColor.r, li->ambientColor.g, li->ambientColor.b};
             if (ImGui::ColorEdit3("Ambient Tint##light", ac)) { li->ambientColor = {ac[0], ac[1], ac[2], 1.0f}; ed.dirty = true; }
             oked::FieldTip("Ambient Tint##light");
@@ -26965,7 +26989,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Offset##bc");
             ImGui::Checkbox("Trigger##bc", &bc->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##bc", &bc->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##bc", bc->layer);
             if (PhysicsMaterialFields(bc, "bc")) ed.dirty = true;
             if (TriggerFilterFields(bc, "bc")) ed.dirty = true;
             if (go->GetComponent<SpriteRenderer>() && ImGui::SmallButton("Fit to Object##bc")) { FitColliders(go); ed.dirty = true; }
@@ -26983,7 +27007,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Offset##cc");
             ImGui::Checkbox("Trigger##cc", &cc->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##cc", &cc->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##cc", cc->layer);
             if (PhysicsMaterialFields(cc, "cc")) ed.dirty = true;
             if (TriggerFilterFields(cc, "cc")) ed.dirty = true;
             if (go->GetComponent<SpriteRenderer>() && ImGui::SmallButton("Fit to Object##cc")) { FitColliders(go); ed.dirty = true; }
@@ -27007,7 +27031,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Offset##cap2");
             ImGui::Checkbox("Trigger##cap2", &cap->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##cap2", &cap->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##cap2", cap->layer);
             if (PhysicsMaterialFields(cap, "cap2")) ed.dirty = true;
             if (TriggerFilterFields(cap, "cap2")) ed.dirty = true;
             if (go->GetComponent<SpriteRenderer>() && ImGui::SmallButton("Fit to Object##cap2")) { FitColliders(go); ed.dirty = true; }
@@ -27025,7 +27049,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Offset##ec2");
             ImGui::Checkbox("Trigger##ec2", &ec->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##ec2", &ec->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##ec2", ec->layer);
             if (PhysicsMaterialFields(ec, "ec2")) ed.dirty = true;
             if (TriggerFilterFields(ec, "ec2")) ed.dirty = true;
             if (ImGui::Checkbox("One-Way##ec2", &ec->oneWay)) ed.dirty = true;
@@ -27060,7 +27084,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Offset##pc2");
             ImGui::Checkbox("Trigger##pc2", &pc->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##pc2", &pc->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##pc2", pc->layer);
             if (PhysicsMaterialFields(pc, "pc2")) ed.dirty = true;
             if (TriggerFilterFields(pc, "pc2")) ed.dirty = true;
             ImGui::Separator();
@@ -27946,7 +27970,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::TextDisabled("Static or kinematic: exact triangles. A dynamic Rigidbody uses the convex hull.");
             if (ImGui::Checkbox("Trigger##mc3", &mcol->isTrigger)) ed.dirty = true;
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##mc3", &mcol->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##mc3", mcol->layer);
             if (PhysicsMaterialFields(mcol, "mc3")) ed.dirty = true;
             if (TriggerFilterFields(mcol, "mc3")) ed.dirty = true;
             if (!mcol->HasTriangles()) {
@@ -27971,7 +27995,7 @@ void DrawInspector(EditorState& ed) {
             if (DragVec3Axis("Offset##bc3", off, 0.05f)) { bc->offset = {off[0], off[1], off[2]}; ed.dirty = true; }
             ImGui::Checkbox("Trigger##bc3", &bc->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##bc3", &bc->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##bc3", bc->layer);
             if (PhysicsMaterialFields(bc, "bc3")) ed.dirty = true;
             if (TriggerFilterFields(bc, "bc3")) ed.dirty = true;
             if (go->GetComponent<MeshRenderer>() && ImGui::SmallButton("Fit to mesh##bc3")) {
@@ -28002,7 +28026,7 @@ void DrawInspector(EditorState& ed) {
             if (DragVec3Axis("Offset##sc3", off, 0.05f)) { sc->offset = {off[0], off[1], off[2]}; ed.dirty = true; }
             ImGui::Checkbox("Trigger##sc3", &sc->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##sc3", &sc->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##sc3", sc->layer);
             if (PhysicsMaterialFields(sc, "sc3")) ed.dirty = true;
             if (TriggerFilterFields(sc, "sc3")) ed.dirty = true;
             if (go->GetComponent<MeshRenderer>() && ImGui::SmallButton("Fit to mesh##sc3")) {
@@ -28027,7 +28051,7 @@ void DrawInspector(EditorState& ed) {
             if (DragVec3Axis("Offset##cap3", off, 0.05f)) { cap->offset = {off[0], off[1], off[2]}; ed.dirty = true; }
             ImGui::Checkbox("Trigger##cap3", &cap->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##cap3", &cap->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##cap3", cap->layer);
             if (PhysicsMaterialFields(cap, "cap3")) ed.dirty = true;
             if (TriggerFilterFields(cap, "cap3")) ed.dirty = true;
             if (go->GetComponent<MeshRenderer>() && ImGui::SmallButton("Fit to mesh##cap3")) {
@@ -28046,7 +28070,7 @@ void DrawInspector(EditorState& ed) {
         if (DragVec3Axis((std::string("Offset##") + id).c_str(), off, 0.05f)) { c->offset = {off[0], off[1], off[2]}; ed.dirty = true; }
         ImGui::Checkbox((std::string("Trigger##") + id).c_str(), &c->isTrigger);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80); ImGui::DragInt((std::string("Layer##") + id).c_str(), &c->layer, 0.1f, 0, 31);
+        ColliderLayerField((std::string("Layer##") + id).c_str(), c->layer);
         if (PhysicsMaterialFields(c, id)) ed.dirty = true;
         if (TriggerFilterFields(c, id)) ed.dirty = true;
     };
@@ -28135,7 +28159,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::DragFloat2("Offset##cmp2", off, 0.05f)) { cmp2->offset = {off[0], off[1]}; ed.dirty = true; }
             ImGui::Checkbox("Trigger##cmp2", &cmp2->isTrigger);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(80); ImGui::DragInt("Layer##cmp2", &cmp2->layer, 0.1f, 0, 31);
+            ColliderLayerField("Layer##cmp2", cmp2->layer);
             if (PhysicsMaterialFields(cmp2, "cmp2")) ed.dirty = true;
             if (TriggerFilterFields(cmp2, "cmp2")) ed.dirty = true;
             if (ImGui::SmallButton("+ Circle##cmp2")) { cmp2->AddCircle({0, 0}, 0.5f); ed.dirty = true; }
@@ -44147,6 +44171,9 @@ static int RunBuildGameCli(int argc, char** argv) {
     std::filesystem::path projDir = std::filesystem::path(scene).parent_path();
     if (projDir.filename() == "Assets") projDir = projDir.parent_path();
     if (!projDir.empty()) ed.setProjectDir(projDir.string());   // as --open finds it: its string table ships
+    // The project's own settings (project.okayproj: physics rate, loading screen, company, size), read the way the
+    // editor reads them when it opens the project; before this the headless build shipped the defaults (#888 finding 151).
+    if (!projDir.empty()) LoadProjectSettingsFrom(projDir.string());
     // The project's saved Build Settings (the window's last state), when it has any.
     bool haveSettings = false;
     if (!projDir.empty()) {
@@ -44154,7 +44181,7 @@ static int RunBuildGameCli(int argc, char** argv) {
         std::error_code fe;
         haveSettings = std::filesystem::exists(BuildLiveFile(projDir.string()), fe);
     }
-    if (!haveSettings) g_build = BuildSettings{};
+    if (!haveSettings) { g_build = BuildSettings{}; BuildFromProjectDefaults(g_build, g_project); }
     if (name.empty()) name = haveSettings && g_buildNameBuf[0] ? std::string(g_buildNameBuf) : std::filesystem::path(scene).stem().string();
     builder::Options o = builder::OptionsFromSettings(g_build, g_project);
     if (!layoutArg.empty()) o.layout = (int)layout;

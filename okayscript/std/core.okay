@@ -984,20 +984,37 @@ public enum Optional<T> {
 
 // The leak check of a debug build (design note 38): the compiler calls it at the end of `main` in a program that makes
 // class objects. An object still alive then is held by a cycle of strong references (or by unsafe code): this says
-// how many on standard error, and the program ends as it would have.
-public void ClassLeakCheck() {
+// how many on standard error, and where they were made, and the program ends as it would have. `sites` is the
+// compiler's list of the places that make objects (design note 38.7): their number, then the address of each one's
+// record ([0] its objects alive, [1] and [2] the class name, [3] and [4] the file, [5] line, [6] column).
+public void ClassLeakCheck(ptr<u64> sites) {
     i64 n = mem.LiveObjects()
     if (n == 0) {
         return
     }
-    str before = "leak check: "
-    str after = " class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)\n"
-    var buf = Digits { a = 0, b = 0, c = 0 }
     unsafe {
-        WriteAll(2, before.Data(), before.Length())
-        ptr<u8> end = (&buf as ptr<u8>) + 23  // without Format's newline
-        ptr<u8> start = Format((&buf as ptr<u8>) + 24, n as u64, false)
-        WriteAll(2, start, (end as u64) - (start as u64))
-        WriteAll(2, after.Data(), after.Length())
+        ErrStr("leak check: ")
+        ErrNumber(n, false)
+        ErrStr(" class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)\n")
+        u64 count = sites[0]
+        u64 i = 1
+        while (i <= count) {
+            ptr<u64> r = sites[i] as ptr<u64>
+            i64 alive = r[0] as i64
+            if (alive != 0) {
+                ErrStr("  ")
+                ErrNumber(alive, false)
+                ErrStr(" ")
+                WriteAll(2, r[1] as ptr<u8>, r[2])
+                ErrStr(" made at ")
+                WriteAll(2, r[3] as ptr<u8>, r[4])
+                ErrStr(":")
+                ErrNumber(r[5] as i64, false)
+                ErrStr(":")
+                ErrNumber(r[6] as i64, false)
+                ErrStr("\n")
+            }
+            i = i + 1
+        }
     }
 }

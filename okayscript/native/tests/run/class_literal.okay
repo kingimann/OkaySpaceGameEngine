@@ -1,0 +1,67 @@
+module class_literal
+import std.mem
+
+// `C { field = value, .. }` makes a class object with these fields (design note 38.7), as a struct literal makes a
+// struct: fields left out take their starting values, a weak field left out starts empty, and Init is not run.
+
+class Item {
+    String name
+    i64 count = 1
+    Item? next = Optional<Item>.None
+    weak Item owner
+    void Cleanup(ref this) {
+        print(name.AsStr())
+    }
+}
+
+class Box3 {
+    i64 x
+    i64 y
+    i64 z
+    i64 Sum(this) { return x + y + z }
+}
+
+enum Bad {
+    No,
+}
+
+i64 Fails(bool bad) throws Bad {
+    if (bad) {
+        throw Bad.No
+    }
+    return 5
+}
+
+i64 Make(bool bad) throws Bad {
+    Item it = Item { name = String("temp"), count = try Fails(bad) }  // an error here lets the half-made object go
+    return it.count
+}
+
+void Try(bool bad) {
+    try {
+        print(try Make(bad))
+    } catch (Bad e) {
+        print("error")
+    }
+}
+
+void Run() {
+    Box3 b = Box3 { x = 1, y = 2, z = 3 }
+    print(b.Sum())                                            // 6
+    Item a = Item { name = String("a") }
+    print(a.count)                                            // 1: its starting value
+    Item c = Item { name = String("c"), count = 3, next = Optional<Item>.Has(a), owner = a }
+    match (c.owner) {
+        Has(o) => print(o.name.AsStr())                        // a
+        None => print("none")
+    }
+    Try(false)                                                // temp, then 5
+    Try(true)                                                 // temp (the half-made object is let go), then error
+    print(mem.LiveObjects())                                  // 3
+}                                                             // c (and the a it holds), then b: c, a
+
+void main() {
+    Run()
+    print(mem.LiveObjects())                                  // 0
+    print(mem.LiveBlocks())                                   // 0
+}

@@ -1,0 +1,67 @@
+module cfunc
+
+// C function pointers across the boundary (design note 41): an OkayScript function's address given to C (a compare
+// function for C's sort), a C function's address given to OkayScript and called through, a pointer as a C result,
+// kept in a local, a struct field and a module variable. The C++ side (cfunc.cpp) checks each answer.
+
+extern "C" {
+    void host_sort(ptr<i64> items, i64 count, extern "C" (ptr<i64>, ptr<i64>) => i32 before)
+    i64 host_apply(extern "C" (i64) => i64 f, i64 x)
+    extern "C" (i64) => i64 host_pick(i32 which)
+    i64 host_double(i64 x)
+}
+
+export "C" i32 okay_descending(ptr<i64> a, ptr<i64> b) {
+    unsafe {
+        if (a[0] > b[0]) { return 1 }
+    }
+    return 0
+}
+export "C" i64 okay_square(i64 x) { return x * x }
+
+struct Op {
+    i64 bias
+    extern "C" (i64) => i64 f
+}
+
+extern "C" (f64, i32) => f64 saved = okay_scale_twice
+
+export "C" f64 okay_scale_twice(f64 v, i32 times) { return v * 2.0 * (times as f64) }
+
+// Sorts 5 numbers with okay_descending through C; returns them as one number, digit by digit.
+export "C" i64 okay_sort_through_c() {
+    i64[5] items = [3, 9, 1, 7, 5]
+    unsafe { host_sort(&items[0], 5, okay_descending) }
+    i64 out = 0
+    foreach (v in items) out = out * 10 + v
+    return out
+}
+
+// C calls back into OkayScript: host_apply(okay_square, 12).
+export "C" i64 okay_apply_square() {
+    unsafe { return host_apply(okay_square, 12) }
+}
+
+// A pointer C gives back, called from a local, a struct field and the module variable; then one C passed in.
+export "C" i64 okay_use_picked() {
+    unsafe {
+        extern "C" (i64) => i64 inc = host_pick(0)
+        var op = Op { bias = 100, f = host_pick(1) }
+        i64 a = inc(41)                      // 42
+        i64 b = op.f(5) + op.bias            // 5 * 3 + 100 = 115
+        i64 c = saved(1.5, 3) as i64         // 1.5 * 2 * 3 = 9
+        return a * 10000 + b * 10 + c
+    }
+}
+export "C" f64 okay_call_given(extern "C" (f64, i32) => f64 g, f64 v) {
+    unsafe { return g(v, 2) + g(1.0, 1) }
+}
+
+// A C function OkayScript did not define, named as a value: in a shared library its address comes from the GOT
+// (design note 42). host_apply(host_double, 21) = 21 * 2 + 1; then through a local.
+export "C" i64 okay_name_c() {
+    unsafe {
+        extern "C" (i64) => i64 d = host_double
+        return host_apply(host_double, 21) * 1000 + d(4)
+    }
+}

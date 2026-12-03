@@ -1,0 +1,10 @@
+module cfunc_needs_unsafe
+
+// A call through a C function pointer runs C's code: it needs `unsafe`, as a call of an extern "C" function does
+// (design note 41).
+export "C" i64 twice(i64 x) { return x * 2 }
+
+export "C" i64 run() {
+    extern "C" (i64) => i64 f = twice
+    return f(4)
+}

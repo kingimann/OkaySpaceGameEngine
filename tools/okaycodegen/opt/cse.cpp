@@ -21,9 +21,23 @@
 // That removes a bounds check after a loop test that already checked the same index (OkayScript's `for` over a
 // string or slice).
 // Registers whose address is taken take no part: a store may change them.
+//
+// Ranges (interval analysis on the same walk; Cousot and Cousot, "Abstract interpretation" (1977), the interval domain,
+// and Moore, "Interval Analysis" (1966), for the arithmetic): a float register may be known to lie in [lo, hi] whenever
+// it is not a NaN, and may be known not to be a NaN. A branch on a compare of the register with a constant gives
+// both sides a bound (and the true side of <, <=, >, >= and == "not a NaN"); a float add, subtract or multiply of
+// known registers and constants gives its result the interval of its operands' corners: IEEE 754 rounding is monotone,
+// so the rounded result lies between the rounded corners, with no widening. A result is not a NaN when its operands
+// are not and their bounds are finite (no inf - inf, no 0 * inf). An integer "x & m" (m >= 0) lies in [0, m] and a
+// logical "x >> s" in [0, 2^(64-s) - 1], and an f64 converted to i64 between its bounds converted. A compare that the range decides becomes 0 or 1. This removes the NaN and range
+// checks of `f64 as i64` when the value is known to be a small whole number, and the bounds check of `table[k & 63]`
+// for a table of 64 or more entries.
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include <tuple>
 
 namespace okaycodegen {
@@ -64,10 +78,30 @@ struct Fact {
     bool lasting = false;
 };
 
+// What is known of a register's value: for a float (fp), every value that is not a NaN is in [lo, hi], and nn says
+// it is not a NaN; for an integer, it is in [ilo, ihi] (signed).
+struct Range {
+    int reg = -1;
+    bool fp = false;
+    double lo = -std::numeric_limits<double>::infinity();
+    double hi = std::numeric_limits<double>::infinity();
+    bool nn = false;
+    std::int64_t ilo = std::numeric_limits<std::int64_t>::min();
+    std::int64_t ihi = std::numeric_limits<std::int64_t>::max();
+    bool lasting = false;
+};
+
 struct State {
     std::vector<Entry> entries;
     std::vector<Fact> facts;
+    std::vector<Range> ranges;
 };
+
+double asDouble(std::int64_t bits) {
+    double d = 0;
+    std::memcpy(&d, &bits, sizeof d);
+    return d;
+}
 
 bool isCompare(Inst::Op op) {
     return op == Inst::Op::Ceq || op == Inst::Op::Cne || op == Inst::Op::Clt || op == Inst::Op::Cle ||
@@ -235,6 +269,247 @@ private:
         s.facts.erase(std::remove_if(s.facts.begin(), s.facts.end(),
                                      [&](const Fact& x) { return !x.lasting && mentions(x.key, r); }),
                       s.facts.end());
+        s.ranges.erase(std::remove_if(s.ranges.begin(), s.ranges.end(), [&](const Range& x) { return x.reg == r; }),
+                       s.ranges.end());
+    }
+
+    // ---- ranges ----
+    const Range* rangeOf(const State& s, int r) const {
+        for (auto it = s.ranges.rbegin(); it != s.ranges.rend(); ++it)
+            if (it->reg == r) return &*it;
+        return nullptr;
+    }
+    // The float range of an operand of width 8: a constant is its own range; false when nothing is known.
+    bool floatRange(const State& s, const Operand& o, Range& out) const {
+        if (o.kind == Operand::Kind::Imm) {
+            const double v = asDouble(o.imm);
+            out = Range();
+            out.fp = true;
+            if (std::isnan(v)) return true;  // bounds say nothing; not "not a NaN"
+            out.lo = out.hi = v;
+            out.nn = true;
+            return true;
+        }
+        if (o.kind != Operand::Kind::Reg || takenReg(o.reg)) return false;
+        const Range* r = rangeOf(s, o.reg);
+        if (!r) r = rangeOf(s, find(o.reg));
+        if (!r || !r->fp) return false;
+        out = *r;
+        return true;
+    }
+    bool intRange(const State& s, const Operand& o, std::int64_t& lo, std::int64_t& hi) const {
+        if (o.kind == Operand::Kind::Imm) {
+            lo = hi = o.imm;
+            return true;
+        }
+        if (o.kind != Operand::Kind::Reg || takenReg(o.reg)) return false;
+        const Range* r = rangeOf(s, o.reg);
+        if (!r) r = rangeOf(s, find(o.reg));
+        if (!r || r->fp) return false;
+        lo = r->ilo;
+        hi = r->ihi;
+        return true;
+    }
+    // A compare that the ranges decide: true, and its value in v.
+    bool decided(const State& s, const Inst& in, bool& v) const {
+        if (!isCompare(in.op) || in.dst < 0) return false;
+        if (in.fp) {
+            if (in.extra != 8) return false;
+            if (in.a.kind == Operand::Kind::Reg && in.b.kind == Operand::Kind::Reg && in.a.reg == in.b.reg) {
+                Range x;  // x == x and x != x: only a NaN differs from itself
+                if (!floatRange(s, in.a, x) || !x.nn) return false;
+                if (in.op == Inst::Op::Ceq || in.op == Inst::Op::Cle || in.op == Inst::Op::Cge) v = true;
+                else v = false;
+                return true;
+            }
+            Range a, b;
+            if (!floatRange(s, in.a, a) || !floatRange(s, in.b, b)) return false;
+            if (in.a.kind == Operand::Kind::Imm && in.b.kind == Operand::Kind::Imm) return false;  // the folder's
+            // A false answer holds for a NaN too (an ordered compare with a NaN is false); a true one needs both not NaN.
+            const bool nn = a.nn && b.nn;
+            switch (in.op) {
+            case Inst::Op::Clt:
+                if (nn && a.hi < b.lo) return v = true, true;
+                if (a.lo >= b.hi) return v = false, true;
+                return false;
+            case Inst::Op::Cle:
+                if (nn && a.hi <= b.lo) return v = true, true;
+                if (a.lo > b.hi) return v = false, true;
+                return false;
+            case Inst::Op::Cgt:
+                if (nn && a.lo > b.hi) return v = true, true;
+                if (a.hi <= b.lo) return v = false, true;
+                return false;
+            case Inst::Op::Cge:
+                if (nn && a.lo >= b.hi) return v = true, true;
+                if (a.hi < b.lo) return v = false, true;
+                return false;
+            default:
+                return false;
+            }
+        }
+        std::int64_t alo = 0, ahi = 0, blo = 0, bhi = 0;
+        if (!intRange(s, in.a, alo, ahi) || !intRange(s, in.b, blo, bhi)) return false;
+        if (in.a.kind == Operand::Kind::Imm && in.b.kind == Operand::Kind::Imm) return false;
+        if (in.uns && (alo < 0 || blo < 0)) return false;  // unsigned order is the signed one only for values >= 0
+        switch (in.op) {
+        case Inst::Op::Clt:
+            if (ahi < blo) return v = true, true;
+            if (alo >= bhi) return v = false, true;
+            return false;
+        case Inst::Op::Cle:
+            if (ahi <= blo) return v = true, true;
+            if (alo > bhi) return v = false, true;
+            return false;
+        case Inst::Op::Cgt:
+            if (alo > bhi) return v = true, true;
+            if (ahi <= blo) return v = false, true;
+            return false;
+        case Inst::Op::Cge:
+            if (alo >= bhi) return v = true, true;
+            if (ahi < blo) return v = false, true;
+            return false;
+        case Inst::Op::Ceq:
+            if (ahi < blo || alo > bhi) return v = false, true;
+            return false;
+        case Inst::Op::Cne:
+            if (ahi < blo || alo > bhi) return v = true, true;
+            return false;
+        default:
+            return false;
+        }
+    }
+    // The range an instruction gives its result, from its operands' (before the result is written).
+    bool resultRange(const State& s, const Inst& in, Range& out) const {
+        if (in.dst < 0 || takenReg(in.dst)) return false;
+        out = Range();
+        out.reg = in.dst;
+        if (in.fp && in.op == Inst::Op::Cvt) {
+            // f64 to i64 (toward zero): a value that is not a NaN and lies strictly inside (-2^63, 2^63) converts
+            // exactly, and the conversion is monotone, so the result lies between the converted bounds.
+            Range a;
+            if (in.extra != 8 || in.b.kind != Operand::Kind::Imm || in.b.imm != -8 || !floatRange(s, in.a, a)) return false;
+            const double lim = 9223372036854775808.0;
+            if (!a.nn || !(a.lo > -lim) || !(a.hi < lim)) return false;
+            out.ilo = static_cast<std::int64_t>(a.lo);
+            out.ihi = static_cast<std::int64_t>(a.hi);
+            return true;
+        }
+        if (in.fp) {
+            if (in.extra != 8) return false;
+            Range a, b;
+            if (in.op == Inst::Op::Mov) {
+                if (!floatRange(s, in.a, a)) return false;
+                out.fp = true;
+                out.lo = a.lo;
+                out.hi = a.hi;
+                out.nn = a.nn;
+                return true;
+            }
+            if (in.op != Inst::Op::Add && in.op != Inst::Op::Sub && in.op != Inst::Op::Mul) return false;
+            if (!floatRange(s, in.a, a) || !floatRange(s, in.b, b)) return false;
+            if (!std::isfinite(a.lo) || !std::isfinite(a.hi) || !std::isfinite(b.lo) || !std::isfinite(b.hi)) return false;
+            out.fp = true;
+            if (in.op == Inst::Op::Add) {
+                out.lo = a.lo + b.lo;
+                out.hi = a.hi + b.hi;
+            } else if (in.op == Inst::Op::Sub) {
+                out.lo = a.lo - b.hi;
+                out.hi = a.hi - b.lo;
+            } else {
+                const double c[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+                out.lo = std::min(std::min(c[0], c[1]), std::min(c[2], c[3]));
+                out.hi = std::max(std::max(c[0], c[1]), std::max(c[2], c[3]));
+            }
+            out.nn = a.nn && b.nn;  // finite operands: no inf - inf or 0 * inf
+            return true;
+        }
+        if (in.op == Inst::Op::And && in.b.kind == Operand::Kind::Imm && in.b.imm >= 0) {
+            out.ilo = 0;
+            out.ihi = in.b.imm;
+            return true;
+        }
+        if (in.op == Inst::Op::Shr && !in.arith && in.b.kind == Operand::Kind::Imm && in.b.imm >= 1 && in.b.imm <= 63) {
+            out.ilo = 0;
+            out.ihi = static_cast<std::int64_t>((~std::uint64_t{0}) >> in.b.imm);
+            return true;
+        }
+        if (in.op == Inst::Op::Mov && in.uns && (in.extra == 1 || in.extra == 2 || in.extra == 4)) {
+            out.ilo = 0;
+            out.ihi = static_cast<std::int64_t>((std::uint64_t{1} << (8 * in.extra)) - 1);
+            return true;
+        }
+        if (in.op == Inst::Op::Mov && in.extra == 8) {
+            std::int64_t lo = 0, hi = 0;
+            if (in.a.kind != Operand::Kind::Reg || !intRange(s, in.a, lo, hi)) return false;
+            out.ilo = lo;
+            out.ihi = hi;
+            return true;
+        }
+        return false;
+    }
+    // What the branch of block p on a float compare tells the side `taken` about the compared register.
+    void edgeRange(State& s, const Key& k, bool taken) const {
+        if ((k.flags & 2) == 0 || k.extra != 8) return;
+        const auto op = static_cast<Inst::Op>(k.op);
+        const bool regA = k.aKind == static_cast<int>(Operand::Kind::Reg);
+        const bool regB = k.bKind == static_cast<int>(Operand::Kind::Reg);
+        if (regA && regB && k.aReg == k.bReg) {  // x != x false or x == x true: x is not a NaN
+            if ((op == Inst::Op::Cne && !taken) || (op == Inst::Op::Ceq && taken)) narrow(s, k.aReg, -HUGE_VAL, HUGE_VAL, true);
+            return;
+        }
+        int r = -1;
+        double c = 0;
+        Inst::Op rel = op;  // the compare as "r rel c"
+        if (regA && k.bKind == static_cast<int>(Operand::Kind::Imm)) {
+            r = k.aReg;
+            c = asDouble(k.bImm);
+        } else if (regB && k.aKind == static_cast<int>(Operand::Kind::Imm)) {
+            r = k.bReg;
+            c = asDouble(k.aImm);
+            if (op == Inst::Op::Clt) rel = Inst::Op::Cgt;
+            else if (op == Inst::Op::Cle) rel = Inst::Op::Cge;
+            else if (op == Inst::Op::Cgt) rel = Inst::Op::Clt;
+            else if (op == Inst::Op::Cge) rel = Inst::Op::Cle;
+        } else {
+            return;
+        }
+        if (std::isnan(c) || r < 0 || takenReg(r)) return;
+        const double inf = HUGE_VAL;
+        switch (rel) {
+        case Inst::Op::Clt:
+        case Inst::Op::Cle:  // true: r <= c, not a NaN; false: r >= c or a NaN
+            if (taken) narrow(s, r, -inf, c, true);
+            else narrow(s, r, c, inf, false);
+            break;
+        case Inst::Op::Cgt:
+        case Inst::Op::Cge:
+            if (taken) narrow(s, r, c, inf, true);
+            else narrow(s, r, -inf, c, false);
+            break;
+        case Inst::Op::Ceq:
+            if (taken) narrow(s, r, c, c, true);
+            break;
+        case Inst::Op::Cne:
+            if (!taken) narrow(s, r, c, c, true);
+            break;
+        default:
+            break;
+        }
+    }
+    // r's float range met with [lo, hi] (and "not a NaN" when nn).
+    void narrow(State& s, int r, double lo, double hi, bool nn) const {
+        Range now;
+        now.fp = true;
+        const Range* old = rangeOf(s, r);
+        if (old && old->fp) now = *old;
+        now.reg = r;
+        now.fp = true;
+        now.lo = std::max(now.lo, lo);
+        now.hi = std::min(now.hi, hi);
+        now.nn = now.nn || nn;
+        now.lasting = stable(r);
+        s.ranges.push_back(now);
     }
 
     // The table a dominator-tree child c of p starts with.
@@ -246,6 +521,8 @@ private:
                 if (e.lasting) s.entries.push_back(e);
             for (const Fact& x : at.facts)
                 if (x.lasting) s.facts.push_back(x);
+            for (const Range& x : at.ranges)
+                if (x.lasting) s.ranges.push_back(x);
             return s;
         }
         State s = at;
@@ -261,7 +538,11 @@ private:
             const bool taken = name == br->label;
             const int cond = br->a.reg;
             for (const Entry& e : at.entries) {
-                if (e.dst != cond || e.memory || (e.key.flags & 2) != 0) continue;
+                if (e.dst != cond || e.memory || !isCompare(static_cast<Inst::Op>(e.key.op))) continue;
+                if ((e.key.flags & 2) != 0) {
+                    edgeRange(s, e.key, taken);
+                    break;
+                }
                 const auto op = static_cast<Inst::Op>(e.key.op);
                 if (!isCompare(op)) continue;
                 Fact x;
@@ -311,6 +592,12 @@ private:
         for (Inst& in : blk.code) {
             if (in.op == Inst::Op::Call && in.noReturn) break;  // nothing after it runs
             bool done = false;
+            bool known = false;
+            if (!readsTaken(in) && decided(s, in, known)) {
+                toConst(in, known);
+                defined(s, in, marked);
+                continue;
+            }
             if (eligible(in, f_.plainLoads) && !readsTaken(in)) {
                 Key k = keyOf(in);
                 bool selfRead = k.aReg == in.dst || k.bReg == in.dst;
@@ -446,6 +733,8 @@ private:
     }
 
     void defined(State& s, const Inst& in, std::vector<int>& marked) {
+        Range r;
+        const bool ranged = resultRange(s, in, r);
         forDefs(in, [&](int d) {
             kill(s, d);
             if (d >= 0 && d < static_cast<int>(passed_.size()) && !passed_[static_cast<std::size_t>(d)]) {
@@ -453,6 +742,10 @@ private:
                 marked.push_back(d);
             }
         });
+        if (ranged) {
+            r.lasting = stable(r.reg);
+            s.ranges.push_back(r);
+        }
     }
 
     Function& f_;

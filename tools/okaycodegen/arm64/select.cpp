@@ -688,14 +688,20 @@ void selectFunction(Image& im, const Function& f) {
     frame.prologEnd = im.bytes.size();
     im.frames.push_back(frame);
     int inRegs = f.params < kAapcsIntArgRegs ? f.params : kAapcsIntArgRegs;
-    for (int i = 0; i < inRegs; ++i) frameMem(im, true, kAapcsIntArgs[i], slotDisp(i), 8);
+    // Each parameter register straight to its home (no home is an argument register: x19-x23, x9-x14, v8-v31), else
+    // to its slot; a variadic function keeps every one in its slot as well (its save area is read through them).
+    for (int i = 0; i < inRegs; ++i) {
+        if (f.varIntNamed < 0 && homeOf(i) >= 0) movReg(im, kPhys[homeOf(i)], kAapcsIntArgs[i]);
+        else if (f.varIntNamed < 0 && fpHome(i) >= 0) fmovFromGp(im, fpHome(i), kAapcsIntArgs[i], true);
+        else frameMem(im, true, kAapcsIntArgs[i], slotDisp(i), 8);
+    }
     if (f.varIntNamed >= 0 && !localOff.empty()) {
         // The save area of a variadic function (CallConv::varArgs): x0-x7, then q0-q7, in the first local.
         int base = localOff[0];
         for (int i = 0; i < kAapcsIntArgRegs; ++i) frameMem(im, true, kAapcsIntArgs[i], base + 8 * i, 8);
         for (int i = 0; i < kAapcsFpArgRegs; ++i) frameMemFp(im, true, i, base + 64 + 16 * i, 16);
     }
-    for (int i = 0; i < inRegs; ++i) {
+    for (int i = 0; i < inRegs && f.varIntNamed >= 0; ++i) {
         int h = homeOf(i);
         if (h >= 0) frameMem(im, false, kPhys[h], slotDisp(i), 8);
         else if (fpHome(i) >= 0) frameMemFp(im, false, fpHome(i), slotDisp(i), 8);  // an integer parameter used as a float

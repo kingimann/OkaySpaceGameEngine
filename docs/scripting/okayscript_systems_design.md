@@ -3020,7 +3020,10 @@ constant pool) and 6 (`f64 as i64` checks).
 - list and dispatch (about 1.3): `SortBy` and `Fold` call a function value per element; specializing a generic
   function for a known function value would inline it.
 - lexer (1.3 to 1.6): byte classification goes through `String.At` with its bounds check, and `bool` results of
-  inlined compares are still materialised (34.4 item 4).
+  inlined compares are still materialised (34.4 item 4; **partly done** 2026-12-03, section 39: a `&&` or `||`
+  chain now branches straight to its targets, and `switch` with more than 4 cases is a binary search).
+- **Done** 2026-12-03 (section 39): a float constant pool and `f64 as i64` without the checks when the range is
+  known (32.6's "a float constant pool").
 
 ### 32.4 Tests
 
@@ -3066,7 +3069,8 @@ Unverified: the AArch64 and Windows x64 code was run only in our simulator and w
 real ARM64 machine or Windows PC; the benchmark timings are from one shared Linux machine; the x86-64 hardware count
 of the benchmark check has not run on a machine with the counter (32.5). Not done: loop versioning
 for bounds checks, specialization for function values, AArch64 division by a constant and addressing modes, a float
-constant pool, struct results in registers, and a timed run of the check's sizes on GitHub's runners.
+constant pool (done 2026-12-03 for x86-64, section 39), struct results in registers, and a timed run of the check's
+sizes on GitHub's runners.
 
 ### 32.7 Written from, and IP
 
@@ -3277,7 +3281,10 @@ lines moved: `panic/map_missing_key.err`, `panic/sort_comparator_panic.err` (the
 
 Measured on the code above with callgrind and the disassembly:
 
-1. **Functions that take an address of a local are never inlined.** `math.Bits(x)` (`var x = v; (&x as
+Status 2026-12-03 (section 39): items 1, 5 and 6 are done, item 4 is done for `&&` and `||` chains; items 2, 3 and 7
+are not.
+
+1. **Done** (by 32.1's promotion and inlining: `Bits` and `FromBits` are now one `movq`). **Functions that take an address of a local are never inlined.** `math.Bits(x)` (`var x = v; (&x as
    ptr<u64>)[0]`) costs a call, a store and a load; `Abs`, `CopySign`, `Trunc`, `Round`, `Fmod`, every rounding and
    every `fns.Run` record pays it. A bit-cast intrinsic (`movq` on x86-64, `fmov` on AArch64) or store-to-load
    forwarding of such locals before inlining would fix it.
@@ -3285,11 +3292,14 @@ Measured on the code above with callgrind and the disassembly:
    cost 61 instructions per call in a test loop against 28 for the same work through a `ref` argument.
 3. **Copies between registers are not coalesced**: most float code is `movaps` chains (`mulsd` into a temporary, then
    copied); `QuickSum` inlined is about twice the instructions it needs.
-4. **A compare whose result is a `bool` returned from an inlined function is materialised** (`setl`, `movzx`,
+4. **Done for `&&` and `||`** (section 39: a jump to a block that only branches gets a copy of the branch, and a
+   branch on "not c" branches on c the other way). **A compare whose result is a `bool` returned from an inlined function is materialised** (`setl`, `movzx`,
    `test`, `je`) instead of becoming one compare and branch; this is most of the sort's inner loop, and why the
    per-byte `IsSpace` in `fs_walk` is a call (the `||` chain is too long for the inliner as built).
-5. **Bounds checks on `table[k & 63]`** and float constants built with `movabs` + `movq` each time (no constant pool).
-6. **`f64 as i64`** checks NaN and range (about 12 instructions) even when the value is known to be a small whole
+5. **Done** (section 39: ranges decide the bounds check; x86-64 reads float constants from a pool after each
+   function). **Bounds checks on `table[k & 63]`** and float constants built with `movabs` + `movq` each time (no constant pool).
+6. **Done** (section 39: no check when the range is known; otherwise the conversion first and one compare).
+   **`f64 as i64`** checks NaN and range (about 12 instructions) even when the value is known to be a small whole
    number.
 7. **A generic call with an integer literal argument** (`F(a, 0, n)` for a `u64` parameter) is refused (OS2002, the
    literal is taken as `i32`); the std code writes `0 as u64`.
@@ -3737,3 +3747,92 @@ comes back), weak references never give an ended object, and objects with non-at
 
 Written from: section 3.1 of this note, the System V AMD64 and AAPCS64 ABIs for the atomic instructions already used by
 section 30, and general reference counting (strong and weak counts). Possible IP conflicts: none found.
+
+## 39. std.math speed (2026-12-03)
+
+**Why.** CLAUDE.md rule 2b: std.math was about 3.6 times glibc's `<cmath>` in wall clock and 2.7 times in
+instructions (32.2), the one part outside the speed target. Goal: within 2x on the geometric mean. **Not reached
+yet**: 2.24x in instructions and 3.0x in wall clock (below). Every result is the same, bit for bit. Only the compiler
+changed (`tools/okaycodegen/`, `okayscript/native/src/`); `okayscript/std/math.okay` is unchanged.
+
+### 39.1 What changed
+
+1. **Bit casts.** Nothing to do: `Bits` and `FromBits` were already one `movq` (x86-64) or `fmov` (AArch64) after
+   32.1's slot promotion and inlining; no call to them is left in a `--release` build.
+2. **Float constant pool** (x86-64, `x64/select.cpp`, `x64/encode.cpp` `sseRip`): each function's 8-byte float
+   constants follow its `ret` (8-aligned, each value once, labels `<function>#fcN`), read with `movsd`/`addsd`/
+   `ucomisd` and the other scalar forms from `[rip + disp32]` (ModRM mod 00, rm 101; Intel SDM vol. 2, 2.2.1.6). Before,
+   each constant was `movabs rax` plus `movq` at every use. The 16-byte forms (`xorps`) never take a pool operand
+   (the executable's load offset does not keep 16-byte alignment). `opt/scalar.cpp` puts a non-NaN constant second in
+   a float add or multiply (IEEE 754-2019: they commute except for which NaN comes out). `lea` of a symbol now goes
+   straight to the value's register.
+3. **Ranges** (`opt/cse.cpp`, interval analysis on the dominator walk; Cousot and Cousot 1977, Moore 1966): a float
+   register may be known to be in [lo, hi] and not a NaN (from a branch on a compare with a constant, and through add,
+   subtract and multiply, whose rounding is monotone), an integer in [ilo, ihi] (`x & m`, a logical shift right, a
+   narrowing move, an f64 converted to i64 within its bounds). A compare the ranges decide becomes 0 or 1. This drops
+   the bounds check of `table[k & 63]` (Log's `LOG_INVC[(b >> 45) & 127]`, 128 entries); AtanCore's `ATAN_C_HI[j]`
+   keeps its check (j comes from a parameter with no known range).
+   **`f64 as i64`** (`Lower.cpp`) converts first and tests only the one result that needs a fix-up, i64's lowest value
+   (x86-64 gives it for a NaN or out of range, "integer indefinite"; AArch64 FCVTZS saturates): a conversion, a
+   compare and a branch instead of about 12 instructions; the ranges drop the compare when the value is known.
+4. **Branches** (`opt/cfg.cpp`): a branch on `!c` (`c xor 1`) branches on the compare c the other way; a jump into a
+   block that only branches gets a copy of the branch (`a && b`, `a || b` and `!` no longer make a 0 or 1 first).
+   **`switch` with more than 4 values** is a binary search on the value's bits (`Lower.cpp` `SwitchSearch`), about
+   log2(n) compares instead of up to n.
+5. **Registers** (`ir/ir.cpp`, `x64/select.cpp`, `arm64/select.cpp`): a caller-saved value that is dead after a
+   call and not read by it is not stored and reloaded around it; parameters go straight to their registers (no store
+   and reload through the slot); on System V x86-64 floats also live in xmm2-xmm7 after xmm8-xmm15 (a call reads such
+   an argument from its slot, and a parameter whose home is another parameter's incoming register goes through its slot).
+6. **`okayscript build --asm`** (linux-x64) prints the selected x86-64 code, with the pool, for this work.
+
+Not done: struct results in registers (item 4 of the brief; the `DD` slot of Sin and the others still lives in
+memory because promotion refuses a slot passed to a call with an integer result, `ReduceHuge`), swapping float
+operands to avoid `movaps` copies (safe only when one operand is known not to be a NaN; 34.4 item 3), a jump table for
+`switch` (OkayCodegen has no indirect jump), an AArch64 literal pool (the simulator has no LDR literal yet), and FMA.
+
+### 39.2 Results (linux-x64)
+
+Instructions per call (our own ptrace single-step counter in the scratchpad, not in the repository: 64 inputs, the
+difference of 3 and 1 passes, `fns.Run`'s call included; `<cmath>` measured the same way through `math_ref`'s
+switch). AArch64: steps of our simulator per call (1,024 inputs).
+
+| Function | `<cmath>` | before | after | AArch64 before | after |
+|---|---|---|---|---|---|
+| Sin | 112.6 | 243.9 | 179.8 | 405.4 | 368.1 |
+| Cos | 118.8 | 256.7 | 181.3 | 424.6 | 360.7 |
+| Atan | 90.8 | 357.3 | 277.3 | 499.3 | 433.3 |
+| Asin | 86.7 | 415.9 | 333.6 | 522.2 | 472.2 |
+| Exp | 89.2 | 181.1 | 115.8 | 383.9 | 280.7 |
+| Log | 77.1 | 263.7 | 193.7 | 449.2 | 349.2 |
+| Pow | 138.8 | 366.1 | 242.5 | 693.2 | 506.8 |
+| Sqrt | 28.1 | 34.1 | 40.1 | 89.0 | 112.0 |
+| IsNan | 27.1 | 93.1 | 53.1 | 299.0 | 138.0 |
+| **geometric mean / `<cmath>`, all 56** | | **2.96** | **2.24** | 334.8 steps | 256.1 steps |
+| **the 28 transcendental ones** | | **3.66** | **2.68** | | |
+
+Sqrt, Abs and the rounding functions got slower here only through the harness: `fns.Run`'s switch over 56 ids is now
+a binary search (about 6 compares) where id 0 used to be the first test of a chain.
+
+Wall clock (`run_math.sh`'s `bench.okay`, best of 5 runs each, the old and new compiler and `<cmath>` run in turn; a
+shared machine, load about 1): geometric mean 3.40 to **3.00** times `<cmath>` over the 56, 3.94 to 3.65 over the
+transcendental ones. Examples: Log 4.67 to 2.61, Atan 4.59 to 3.83, Atan2 2.25 to 1.83, CopySign 2.18 to 1.13, IsNan
+3.74 to 1.49; Sin 1.41 to 1.56 and Exp 0.83 to 1.01 moved the other way within this machine's noise. What is left is
+mostly the algorithms' double-double work (Asin and Acos 6 to 7 times, the f32 functions computed in f64) and the
+`movaps` copies of two-address SSE.
+
+### 39.3 Tests
+
+New: `tests/run/switch_search` (signed, unsigned and i8 switches against if-chains; fails with a signed compare in
+the search), `tests/run/float_to_i64` (NaN of both signs, the infinities, +-2^63, the doubles next to them, 9.3e18,
+-0.0, +-1.5; also the same rule written as tests over 80 values around +-2^63), `test_opt` "range:" (5 checks: `k &
+63 < 64` decided, `k & 127 < 64` kept, float compares decided only where the bounds and NaN allow). The raw records of
+`acc.okay` (argument and result bits) for all 56 functions, 1,000,000 each, debug and `--release`, are the same bytes
+as from the compiler before this work (112 builds, linux-x64). Results of the suites: in the report of this change.
+
+### 39.4 Written from, and IP
+
+Intel SDM vol. 2 (RIP-relative addressing, CVTTSD2SI's integer indefinite, the SSE encodings); the Arm ARM (FCVTZS);
+the System V AMD64 psABI 3.2.1 and 3.2.3 (xmm registers); IEEE 754-2019; P. Cousot and R. Cousot, "Abstract
+interpretation" (1977) and R. E. Moore, "Interval Analysis" (1966); general compiler techniques (binary search
+lowering of a switch, tail duplication of a branch, liveness at calls). Our own code; nothing taken from GCC, LLVM or
+any other compiler or library. Possible IP conflicts: none found.

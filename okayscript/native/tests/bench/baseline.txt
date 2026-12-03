@@ -1,15 +1,15 @@
 # The benchmark check's counts (bench_check.py): benchmark, executed AArch64 instructions in our
 # simulator, x86-64 user-space instructions from the CPU's counter (count_insns; - when not measured).
 # Rewritten only with --update-baseline, in a change that says why.
-crc_bench 188439552 -
-dispatch_bench 127187621 -
-lexer_bench 77450668 -
-list_bench 64876166 -
-map_bench 162617429 -
-matmul_bench 497500035 -
-noise_bench 190901970 -
-particles_bench 218432003 -
-scene_bench 40306356 -
-string_bench 92065536 -
-thread_sum 292184067 -
-vec3_bench 27684859 -
+crc_bench 170613340 -
+dispatch_bench 121315458 -
+lexer_bench 68436555 -
+list_bench 64847333 -
+map_bench 159271885 -
+matmul_bench 497499556 -
+noise_bench 190901968 -
+particles_bench 208428772 -
+scene_bench 40086839 -
+string_bench 91905404 -
+thread_sum 292182275 -
+vec3_bench 27684856 -

@@ -206,6 +206,92 @@ void threadJumps(Function& f) {
     }
 }
 
+// A branch on "c xor 1", c a compare's 0 or 1 (from earlier in the same block, not changed in between) and the xor read
+// by nothing else, is a branch on c to the other side: the xor is then dead, and the compare can set the flags for the
+// branch. OkayScript's `!` and C's `!` give this shape.
+void branchOnNot(Function& f) {
+    const int n = registerCount(f);
+    std::vector<int> uses(static_cast<std::size_t>(n), 0);
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            forUses(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < n) ++uses[static_cast<std::size_t>(o.reg)];
+            });
+    auto isCompare = [](Inst::Op op) {
+        return op == Inst::Op::Ceq || op == Inst::Op::Cne || op == Inst::Op::Clt || op == Inst::Op::Cle ||
+               op == Inst::Op::Cgt || op == Inst::Op::Cge;
+    };
+    for (Block& b : f.blocks) {
+        if (b.code.size() < 3 || b.code.back().op != Inst::Op::Br) continue;
+        Inst& br = b.code.back();
+        if (br.a.kind != Operand::Kind::Reg || br.a.reg < 0 || br.a.reg >= n || uses[static_cast<std::size_t>(br.a.reg)] != 1)
+            continue;
+        // the xor that sets the branch's register, the last write of it in the block
+        int x = -1;
+        for (int k = static_cast<int>(b.code.size()) - 2; k >= 0; --k) {
+            bool writes = false;
+            forDefs(b.code[static_cast<std::size_t>(k)], [&](int r) { writes = writes || r == br.a.reg; });
+            if (writes) {
+                x = k;
+                break;
+            }
+        }
+        if (x < 1) continue;
+        const Inst& xi = b.code[static_cast<std::size_t>(x)];
+        if (xi.op != Inst::Op::Xor || xi.fp || xi.dst != br.a.reg || xi.a.kind != Operand::Kind::Reg ||
+            xi.b.kind != Operand::Kind::Imm || xi.b.imm != 1)
+            continue;
+        const int c = xi.a.reg;
+        // c set by a compare earlier in the block and not written again up to the branch
+        int def = -1;
+        bool rewritten = false;
+        for (int k = 0; k < static_cast<int>(b.code.size()) - 1; ++k) {
+            bool writes = false;
+            forDefs(b.code[static_cast<std::size_t>(k)], [&](int r) { writes = writes || r == c; });
+            if (!writes) continue;
+            if (k < x) {
+                def = k;
+            } else {
+                rewritten = true;
+            }
+        }
+        if (def < 0 || rewritten || !isCompare(b.code[static_cast<std::size_t>(def)].op)) continue;
+        br.a = Operand::vreg(c);
+        std::swap(br.label, br.label2);
+    }
+}
+
+// A jump (or a fall) into a block that is nothing but a branch takes a copy of that branch: on the way from a block
+// that has just set the branch's register to a constant the branch is decided there (the constant propagation folds
+// it), and a register copied from a compare becomes a compare and branch. This is what `a && b` and `a || b` used as
+// a condition need (their 0 or 1 is set on each path and tested once after the join).
+void copyBranchIntoJumps(Function& f) {
+    std::map<std::string, const Inst*> lone;
+    for (const Block& b : f.blocks)
+        if (b.code.size() == 1 && b.code[0].op == Inst::Op::Br && b.code[0].label != b.name && b.code[0].label2 != b.name)
+            lone[b.name] = &b.code[0];
+    if (lone.empty()) return;
+    std::vector<std::pair<std::size_t, Inst>> add;  // (block, the branch to put at its end)
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) {
+        Block& b = f.blocks[i];
+        if (lone.count(b.name)) continue;
+        if (!b.code.empty() && b.code.back().op == Inst::Op::Jmp) {
+            auto it = lone.find(b.code.back().label);
+            if (it == lone.end()) continue;
+            Inst copy = *it->second;
+            copy.pos = b.code.back().pos;
+            b.code.back() = copy;
+        } else if (firstTerminator(b) < 0 && i + 1 < f.blocks.size()) {
+            auto it = lone.find(f.blocks[i + 1].name);
+            if (it == lone.end()) continue;
+            Inst copy = *it->second;
+            if (!b.code.empty()) copy.pos = b.code.back().pos;
+            add.emplace_back(i, copy);
+        }
+    }
+    for (auto& p : add) f.blocks[p.first].code.push_back(p.second);
+}
+
 void removeUnreachable(Function& f) {
     Cfg g = buildCfg(f);
     std::vector<char> live = reachable(g);
@@ -360,7 +446,9 @@ void simplifyCfg(Function& f) {
         for (const Block& b : f.blocks) insts += b.code.size();
         dropDeadTail(f);
         foldBranches(f);
+        branchOnNot(f);
         threadJumps(f);
+        copyBranchIntoJumps(f);
         removeUnreachable(f);
         foldBranches(f);
         mergeBlocks(f);

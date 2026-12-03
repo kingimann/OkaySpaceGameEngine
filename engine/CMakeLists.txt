@@ -150,6 +150,7 @@ add_library(okay_engine
     src/Render/RHI/MslCheck.cpp
     src/Render/RHI/SurfaceShader.cpp
     src/Render/RHI/BloomPass.cpp
+    src/Render/RHI/ParticlePass.cpp
     src/Render/RHI/PixelBlit.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D12Renderer.cpp

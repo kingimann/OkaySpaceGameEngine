@@ -6,6 +6,7 @@
 // alpha-blended quad over everything.
 #include "okay/Render/RHI/RHI.hpp"
 #include "okay/Render/RHI/SurfaceShader.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Graphics/Image.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Quat.hpp"
@@ -203,6 +204,179 @@ inline bool DrawSurfaceQuad(rhi::Device& d, const rhi::ShaderDesc& sd, const std
     const bool ok = sh && vb && p && t && d.Submit(cl) && d.ReadTexture(t, out);
     d.Destroy(p); d.Destroy(sh); d.Destroy(vb); d.Destroy(t);
     return ok;
+}
+
+// ---- Instancing: one quad, many copies; per instance an offset (xyz), a scale and a colour ----
+struct InstanceData { float off[3]; float scale; std::uint8_t c[4]; };   // 20 bytes, stream 1 (per instance)
+inline void InstVert(const float (*a)[4], const void*, const void*, float clip[4], float* var) {
+    clip[0] = a[0][0] * a[1][3] + a[1][0]; clip[1] = a[0][1] * a[1][3] + a[1][1]; clip[2] = a[1][2]; clip[3] = 1.0f;
+    for (int k = 0; k < 4; ++k) var[k] = a[2][k];
+}
+inline rhi::ShaderDesc InstancedShader() {
+    rhi::ShaderDesc d;
+    d.debugName = "test instanced";
+    d.attributes = {"aPos", "aInst", "aColor"};
+    d.glslVertex =
+        "#version 120\n"
+        "attribute vec3 aPos; attribute vec4 aInst; attribute vec4 aColor; varying vec4 vCol;\n"
+        "void main(){ vCol = aColor; gl_Position = vec4(aPos.xy * aInst.w + aInst.xy, aInst.z, 1.0); }\n";
+    d.glslFragment = "#version 120\nvarying vec4 vCol;\nvoid main(){ gl_FragColor = vCol; }\n";
+    d.cpuVertex = &InstVert; d.cpuFragment = &ColorFrag; d.cpuVaryings = 4;
+    return d;
+}
+inline std::vector<InstanceData> TestInstances(int n) {
+    std::vector<InstanceData> v((std::size_t)n);
+    for (int i = 0; i < n; ++i) {
+        InstanceData& d = v[(std::size_t)i];
+        d.off[0] = -0.7f + 1.4f * (float)i / (float)(n > 1 ? n - 1 : 1);
+        d.off[1] = 0.45f * std::sin((float)i * 1.3f);
+        d.off[2] = 0.6f - 1.1f * (float)((i * 5) % n) / (float)n;   // depths out of order: the depth test matters
+        d.scale = 0.25f + 0.05f * (float)(i % 3);
+        d.c[0] = (std::uint8_t)(60 + (i * 53) % 190); d.c[1] = (std::uint8_t)(40 + (i * 97) % 200);
+        d.c[2] = (std::uint8_t)(90 + (i * 31) % 160); d.c[3] = (std::uint8_t)(120 + (i * 17) % 120);
+    }
+    return v;
+}
+
+/// `n` alpha-blended, depth-tested copies of one quad, drawn as ONE instanced draw (instanced) or as n separate draws
+/// that move the per-instance stream's offset (the reference), indexed or not. W x H RGBA8, read back.
+inline bool DrawInstancedScene(rhi::Device& dev, int W, int H, int n, bool instanced, bool indexed, std::vector<std::uint8_t>& out,
+                               std::string* err = nullptr) {
+    auto failWith = [&](const std::string& e) { if (err) *err = e + " (" + dev.LastError() + ")"; return false; };
+    rhi::ShaderHandle sh = dev.CreateShader(InstancedShader());
+    if (!sh) return failWith("shader");
+    rhi::PipelineDesc pd; pd.shader = sh;
+    pd.layout.streams = {rhi::VertexStream{12, rhi::InputRate::PerVertex}, rhi::VertexStream{sizeof(InstanceData), rhi::InputRate::PerInstance}};
+    pd.layout.attributes = {rhi::VertexAttribute{0, rhi::VertexFormat::Float3, 0, 0}, rhi::VertexAttribute{1, rhi::VertexFormat::Float4, 0, 1},
+                            rhi::VertexAttribute{2, rhi::VertexFormat::UNorm8x4, 16, 1}};
+    pd.blend = rhi::BlendState::Alpha();
+    pd.depth.test = true; pd.depth.write = true; pd.depth.compare = rhi::CompareOp::LessEqual;
+    rhi::PipelineHandle pipe = dev.CreatePipeline(pd);
+    const float quad[18] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const float corners[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+    const std::vector<InstanceData> inst = TestInstances(n);
+    rhi::BufferDesc bd;
+    bd.size = indexed ? sizeof(corners) : sizeof(quad); bd.initialData = indexed ? (const void*)corners : (const void*)quad;
+    rhi::BufferHandle vb = dev.CreateBuffer(bd);
+    bd.size = inst.size() * sizeof(InstanceData); bd.initialData = inst.data(); bd.dynamic = true;
+    rhi::BufferHandle ivb = dev.CreateBuffer(bd);
+    bd = rhi::BufferDesc{}; bd.usage = rhi::BufferUsage::Index; bd.size = sizeof(idx); bd.initialData = idx;
+    rhi::BufferHandle ib = dev.CreateBuffer(bd);
+    rhi::TextureDesc cd; cd.width = W; cd.height = H; cd.renderTarget = true;
+    rhi::TextureHandle color = dev.CreateTexture(cd);
+    cd.format = rhi::Format::Depth;
+    rhi::TextureHandle depth = dev.CreateTexture(cd);
+    if (!pipe || !vb || !ivb || !ib || !color || !depth) return failWith("resource");
+    rhi::CommandList cl;
+    rhi::RenderPassDesc rp; rp.color = color; rp.depth = depth; rp.colorLoad = rhi::LoadOp::Clear;
+    rp.clearColor[0] = 0.1f; rp.clearColor[1] = 0.12f; rp.clearColor[2] = 0.2f; rp.clearColor[3] = 1.0f;
+    cl.BeginRenderPass(rp);
+    cl.SetPipeline(pipe);
+    cl.SetVertexStream(0, vb);
+    if (indexed) cl.SetIndexBuffer(ib, rhi::IndexType::U16);
+    if (instanced) {
+        cl.SetVertexStream(1, ivb);
+        if (indexed) cl.DrawIndexedInstanced(6, (std::uint32_t)n); else cl.DrawInstanced(6, (std::uint32_t)n);
+    } else {
+        for (int i = 0; i < n; ++i) {
+            cl.SetVertexStream(1, ivb, (std::uint32_t)(i * sizeof(InstanceData)));
+            if (indexed) cl.DrawIndexed(6); else cl.Draw(6);
+        }
+    }
+    cl.EndRenderPass();
+    const bool ok = dev.Submit(cl) && dev.ReadTexture(color, out);
+    dev.Destroy(pipe); dev.Destroy(sh);
+    for (rhi::BufferHandle b : {vb, ivb, ib}) dev.Destroy(b);
+    dev.Destroy(color); dev.Destroy(depth);
+    return ok ? true : failWith("submit/read");
+}
+
+// ---- Particles: rhi::ParticlePass over a wall that hides some of them ----
+struct ParticleScene {
+    int W = 96, H = 64;
+    Vec3 eye{0.0f, 0.0f, 4.0f};
+    Mat4 vp;
+    std::uint8_t bg[4] = {26, 31, 51, 255};
+    std::uint8_t wall[4] = {120, 120, 120, 255};
+    std::vector<rhi::ParticleInstance> puffs, sprites, glow;   // alpha soft puffs, alpha pictures, additive puffs
+    ParticleScene() {
+        vp = Mat4::Perspective(60.0f, (float)W / (float)H, 0.5f, 20.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto P = [](float x, float y, float z, float hs, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+            rhi::ParticleInstance q; q.pos[0] = x; q.pos[1] = y; q.pos[2] = z; q.halfSize = hs;
+            q.color[0] = r; q.color[1] = g; q.color[2] = b; q.color[3] = a; return q;
+        };
+        // Near ones FIRST: the pass must sort them back to front itself.
+        puffs.push_back(P(0.7f, 0.0f, 0.5f, 0.35f, 250, 230, 40, 128));    // yellow, in front of the green one, same screen centre
+        puffs.push_back(P(-0.8f, 0.3f, 0.8f, 0.3f, 230, 40, 40, 255));    // red, in front of the wall
+        puffs.push_back(P(-0.8f, -0.5f, -0.8f, 0.4f, 40, 60, 230, 255));  // blue, behind the wall: hidden
+        puffs.push_back(P(0.9f, 0.0f, -0.5f, 0.45f, 40, 220, 80, 200));   // green
+        rhi::ParticleInstance streak = P(0.6f, -0.75f, 0.0f, 0.12f, 220, 60, 220, 255);
+        streak.stretch[0] = 2.5f;                                         // laid along +x, 3.5 half sizes long
+        puffs.push_back(streak);
+        rhi::ParticleInstance sp = P(1.15f, 0.75f, 0.0f, 0.3f, 255, 255, 255, 255);
+        sp.rotation = 0.5f; sprites.push_back(sp);
+        sp = P(0.35f, 0.8f, 0.2f, 0.2f, 255, 200, 160, 220);
+        sp.uv[0] = 0.25f; sp.uv[1] = 0.25f; sp.uv[2] = 0.75f; sp.uv[3] = 0.75f; sprites.push_back(sp);
+        glow.push_back(P(-0.3f, -0.9f, 1.0f, 0.3f, 200, 90, 20, 180));
+        glow.push_back(P(-0.28f, -0.88f, 1.05f, 0.3f, 200, 90, 20, 180));
+    }
+    /// Screen pixel (row 0 = bottom) of a world point.
+    void Project(const float* p, float& x, float& y) const {
+        float c[4];
+        for (int r = 0; r < 4; ++r) c[r] = vp.m[r] * p[0] + vp.m[4 + r] * p[1] + vp.m[8 + r] * p[2] + vp.m[12 + r];
+        x = (c[0] / c[3] * 0.5f + 0.5f) * (float)W; y = (c[1] / c[3] * 0.5f + 0.5f) * (float)H;
+    }
+};
+
+/// Draw the particle scene on `dev`: a wall (x < 0, z = 0) into colour and depth, then the pass with three batches
+/// (soft puffs, pictures with a 4x4 checker, additive puffs). instanced = false: the pass's one-draw-per-particle path.
+inline bool DrawParticleScene(rhi::Device& dev, const ParticleScene& sc, bool instanced, std::vector<std::uint8_t>& out,
+                              std::string* err = nullptr, std::size_t* batches = nullptr) {
+    auto failWith = [&](const std::string& e) { if (err) *err = e + " (" + dev.LastError() + ")"; return false; };
+    rhi::ParticlePass pass;
+    if (!pass.Init(dev)) return failWith("particle pass init");
+    rhi::ShaderHandle cs = dev.CreateShader(ColorShader());
+    rhi::PipelineDesc pd; pd.shader = cs;
+    pd.layout.stride = sizeof(ColorVertex);
+    pd.layout.attributes = {rhi::VertexAttribute{0, rhi::VertexFormat::Float3, 0}, rhi::VertexAttribute{1, rhi::VertexFormat::UNorm8x4, 12}};
+    pd.depth.test = true; pd.depth.write = true; pd.depth.compare = rhi::CompareOp::Less;
+    rhi::PipelineHandle wallPipe = dev.CreatePipeline(pd);
+    const std::uint8_t* wc = sc.wall;
+    const ColorVertex wall[6] = {{{-3, -3, 0}, {wc[0], wc[1], wc[2], wc[3]}}, {{0, -3, 0}, {wc[0], wc[1], wc[2], wc[3]}}, {{0, 3, 0}, {wc[0], wc[1], wc[2], wc[3]}},
+                                 {{-3, -3, 0}, {wc[0], wc[1], wc[2], wc[3]}}, {{0, 3, 0}, {wc[0], wc[1], wc[2], wc[3]}}, {{-3, 3, 0}, {wc[0], wc[1], wc[2], wc[3]}}};
+    rhi::BufferDesc bd; bd.size = sizeof(wall); bd.initialData = wall;
+    rhi::BufferHandle wallVb = dev.CreateBuffer(bd);
+    std::uint8_t checker[4 * 4 * 4];
+    for (int i = 0; i < 16; ++i) {
+        const bool a = ((i % 4) + (i / 4)) % 2 == 0;
+        checker[i * 4 + 0] = a ? 255 : 40; checker[i * 4 + 1] = a ? 240 : 90; checker[i * 4 + 2] = a ? 200 : 255; checker[i * 4 + 3] = a ? 255 : 160;
+    }
+    rhi::TextureDesc td; td.width = 4; td.height = 4; td.initialData = checker;
+    rhi::TextureHandle pic = dev.CreateTexture(td);
+    rhi::TextureDesc cd; cd.width = sc.W; cd.height = sc.H; cd.renderTarget = true;
+    rhi::TextureHandle color = dev.CreateTexture(cd);
+    cd.format = rhi::Format::Depth;
+    rhi::TextureHandle depth = dev.CreateTexture(cd);
+    bool ok = cs && wallPipe && wallVb && pic && color && depth;
+    if (ok) {
+        rhi::CommandList cl;
+        rhi::RenderPassDesc rp; rp.color = color; rp.depth = depth; rp.colorLoad = rhi::LoadOp::Clear;
+        for (int k = 0; k < 4; ++k) rp.clearColor[k] = sc.bg[k] / 255.0f;
+        cl.BeginRenderPass(rp); cl.SetPipeline(wallPipe); cl.SetVertexBuffer(wallVb); cl.SetUniforms(sc.vp.m, 64); cl.Draw(6);
+        cl.EndRenderPass();
+        ok = dev.Submit(cl);
+        pass.SetInstanced(instanced);
+        pass.Begin(rhi::ParticleView::FromCamera(sc.vp, sc.eye));
+        pass.AddBatch(sc.puffs.data(), sc.puffs.size(), rhi::TextureHandle{}, rhi::ParticleBlend::Alpha);
+        pass.AddBatch(sc.sprites.data(), sc.sprites.size(), pic, rhi::ParticleBlend::Alpha);
+        pass.AddBatch(sc.glow.data(), sc.glow.size(), rhi::TextureHandle{}, rhi::ParticleBlend::Additive);
+        if (batches) *batches = pass.Batches();
+        ok = ok && pass.Draw(color, depth) && dev.ReadTexture(color, out);
+    }
+    pass.Shutdown();
+    dev.Destroy(wallPipe); dev.Destroy(cs); dev.Destroy(wallVb); dev.Destroy(pic); dev.Destroy(color); dev.Destroy(depth);
+    return ok ? true : failWith("particle scene");
 }
 
 // ---- Picture helpers ----

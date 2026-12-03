@@ -102,16 +102,29 @@ std::string ValidateHlslDesc(const ShaderDesc& d) {
     return "";
 }
 
+int VertexFormatBytes(VertexFormat f) {
+    switch (f) {
+        case VertexFormat::Float1: return 4;
+        case VertexFormat::Float2: return 8;
+        case VertexFormat::Float3: return 12;
+        case VertexFormat::Float4: return 16;
+        case VertexFormat::UNorm8x4: return 4;
+    }
+    return 16;
+}
+
 std::string ValidatePipelineDesc(const PipelineDesc& d) {
+    const VertexLayout& L = d.layout;
+    if ((int)L.streams.size() > kMaxVertexStreams) return "more vertex streams than kMaxVertexStreams";
+    if (!L.streams.empty() && L.stride != 0 && L.stride != L.streams[0].stride) return "layout stride and streams[0].stride disagree";
     unsigned seen = 0;
-    for (const VertexAttribute& a : d.layout.attributes) {
+    for (const VertexAttribute& a : L.attributes) {
         if (a.location < 0 || a.location >= kMaxAttributes) return "vertex attribute location out of range";
         if (seen & (1u << a.location)) return "vertex attribute location used twice";
         seen |= 1u << a.location;
-        const std::uint32_t size = a.format == VertexFormat::Float1 ? 4 : a.format == VertexFormat::Float2 ? 8
-                                 : a.format == VertexFormat::Float3 ? 12 : 16;
-        const std::uint32_t bytes = a.format == VertexFormat::UNorm8x4 ? 4 : size;
-        if (a.offset + bytes > d.layout.stride) return "vertex attribute runs past the stride";
+        if ((int)a.stream >= L.StreamCount()) return "vertex attribute reads a stream the layout does not have";
+        if (a.offset + (std::uint32_t)VertexFormatBytes(a.format) > L.Stream(a.stream).stride)
+            return "vertex attribute runs past its stream's stride";
     }
     return std::string();
 }
@@ -125,9 +138,10 @@ bool Device::CheckPipeline(const PipelineDesc& d, bool shaderKnown) {
 
 // ---- CommandList ---------------------------------------------------------------------
 // Encoding of Command fields:
-//   BeginPass a=pass index | Viewport a,b,c,d = x,y,w,h | Pipeline a=id | VertexBuffer a=id b=offset
+//   BeginPass a=pass index | Viewport a,b,c,d = x,y,w,h | Pipeline a=id | VertexBuffer a=id b=offset c=stream
 //   IndexBuffer a=id b=IndexType c=offset | Texture a=slot b=texture c=sampler | Uniforms a=arena offset b=bytes
-//   Draw a=count b=first | DrawIndexed a=count b=firstIndex c=baseVertex | Transition a=texture b=ResourceState
+//   Draw a=count b=first d=instances | DrawIndexed a=count b=firstIndex c=baseVertex d=instances
+//   Transition a=texture b=ResourceState
 
 void CommandList::Reset() {
     m_cmds.clear(); m_passes.clear(); m_arena.clear(); m_states.clear(); m_error.clear();
@@ -199,10 +213,13 @@ void CommandList::SetPipeline(PipelineHandle p) {
     m_havePipeline = true;
 }
 
-void CommandList::SetVertexBuffer(BufferHandle b, std::uint32_t offset) {
+void CommandList::SetVertexBuffer(BufferHandle b, std::uint32_t offset) { SetVertexStream(0, b, offset); }
+
+void CommandList::SetVertexStream(int stream, BufferHandle b, std::uint32_t offset) {
     if (!m_inPass) { Fail("SetVertexBuffer outside a render pass"); return; }
     if (!b) { Fail("SetVertexBuffer with an empty handle"); return; }
-    m_cmds.push_back({Op::VertexBuffer, b.id, offset});
+    if (stream < 0 || stream >= kMaxVertexStreams) { Fail("SetVertexStream: stream out of range"); return; }
+    m_cmds.push_back({Op::VertexBuffer, b.id, offset, (std::uint32_t)stream});
 }
 
 void CommandList::SetIndexBuffer(BufferHandle b, IndexType type, std::uint32_t offset) {
@@ -232,16 +249,25 @@ void CommandList::SetUniforms(const void* data, std::uint32_t bytes) {
     m_cmds.push_back({Op::Uniforms, (std::uint32_t)at, bytes});
 }
 
-void CommandList::Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) {
-    if (!m_inPass) { Fail("Draw outside a render pass"); return; }
-    if (!m_havePipeline) { Fail("Draw without a pipeline"); return; }
-    m_cmds.push_back({Op::Draw, vertexCount, firstVertex});
-}
+void CommandList::Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) { DrawInstanced(vertexCount, 1, firstVertex); }
 
 void CommandList::DrawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex, std::int32_t baseVertex) {
+    DrawIndexedInstanced(indexCount, 1, firstIndex, baseVertex);
+}
+
+void CommandList::DrawInstanced(std::uint32_t vertexCount, std::uint32_t instanceCount, std::uint32_t firstVertex) {
+    if (!m_inPass) { Fail("Draw outside a render pass"); return; }
+    if (!m_havePipeline) { Fail("Draw without a pipeline"); return; }
+    if (instanceCount == 0) return;
+    m_cmds.push_back({Op::Draw, vertexCount, firstVertex, 0, instanceCount});
+}
+
+void CommandList::DrawIndexedInstanced(std::uint32_t indexCount, std::uint32_t instanceCount, std::uint32_t firstIndex,
+                                       std::int32_t baseVertex) {
     if (!m_inPass) { Fail("DrawIndexed outside a render pass"); return; }
     if (!m_havePipeline) { Fail("DrawIndexed without a pipeline"); return; }
-    m_cmds.push_back({Op::DrawIndexed, indexCount, firstIndex, (std::uint32_t)baseVertex});
+    if (instanceCount == 0) return;
+    m_cmds.push_back({Op::DrawIndexed, indexCount, firstIndex, (std::uint32_t)baseVertex, instanceCount});
 }
 
 // ---- Device: deferred destruction -------------------------------------------------------
@@ -255,10 +281,11 @@ void Device::Defer(Kind k, std::uint32_t id) {
     m_pending.push_back({k, id, m_frame});
 }
 
-void Device::CountDraw(std::uint64_t n) {
+void Device::CountDraw(std::uint64_t n, std::uint32_t instances) {
     ++m_stats.draws;
-    m_stats.trianglesIn += n / 3;
-    RenderStatsCollector::Global().DrawCall(n / 3, n);
+    m_stats.trianglesIn += n / 3 * instances;
+    m_stats.instances += instances;
+    RenderStatsCollector::Global().DrawCall(n / 3, n, instances);   // it multiplies by the instances itself
 }
 void Device::CountPipelineBind(std::uint32_t id) {
     ++m_stats.pipelineBinds;

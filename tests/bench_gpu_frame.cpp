@@ -12,6 +12,12 @@
 //          bench_gpu_frame --baseline            print the counts as baseline lines (paste into the baseline file)
 //          bench_gpu_frame --check <file>        fail (exit 1) when a count is above its line in <file>
 //          bench_gpu_frame --dump <dir>          also write each scene's last picture as <dir>/<scene>.rgba (raw RGBA8)
+// The particle scenes (particles10k, particles100k) draw their Particle Systems inside the frame (GLRenderer::
+// SetDrawParticles: rhi::ParticlePass, one instanced draw per system) and also report the same frame without particles
+// and the CPU cost of the player's own particle steps for the same particles (its half-resolution software depth pass,
+// FillOcclusionDepth, then projecting, occlusion-testing and sorting each particle; the 2D painter's one or two
+// quads per particle are NOT included, so that number is a lower bound of the player's path), and the CPU side of the
+// GPU path alone (gather, sort, one upload, record: particle_pass_cpu_ms).
 // Needs a display with OpenGL (tests/run_under_xvfb.sh gives Mesa's software GL, llvmpipe); exits 77 (skipped)
 // without one. On llvmpipe the "GPU" is the CPU: GPU ms there are not real graphics-card numbers.
 // The gate is the counts, never the times: the same scene must not get more draws, uploads or state changes.
@@ -23,6 +29,7 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Render/GLRenderer.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Render/MeshHash.hpp"   // meshhash::Bytes: the picture hash
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/Visibility.hpp"
@@ -52,6 +59,7 @@ struct BenchScene {
     std::unique_ptr<Scene> scene;
     Vec3 eye{0, 20, 40}, target{0, 0, 0};
     bool shadows = true;
+    bool particles = false;   // draw the Particle Systems with GLRenderer::SetDrawParticles
 };
 
 MeshRenderer* AddMesh(Scene& s, const char* name, const Mesh& m, Vec3 pos, Color col, Vec3 scale = {1, 1, 1}) {
@@ -140,7 +148,102 @@ BenchScene MakeGlass() {
     return b;
 }
 
-std::vector<std::function<BenchScene()>> AllScenes() { return {MakeCubes, MakeStatic, MakeTextured, MakeGlass}; }
+// `total` particles in 10 Particle Systems (half with a picture) over a floor and 40 boxes. The systems burst every
+// particle at once and are simulated for a moment before the frames, which then measure drawing only.
+BenchScene MakeParticles(const char* name, int total) {
+    BenchScene b; b.name = name; b.scene = std::make_unique<Scene>(name);
+    Scene& s = *b.scene;
+    AddSun(s);
+    AddMesh(s, "Floor", Mesh::Cube(1.0f), {0, -0.5f, 0}, Color(0.4f, 0.45f, 0.4f), {60, 1, 60});
+    Lcg r(31);
+    const Mesh cube = Mesh::Cube(1.0f);
+    for (int i = 0; i < 40; ++i)
+        AddMesh(s, "Box", cube, {r.Range(-20, 20), 1.0f, r.Range(-20, 20)}, Color(0.6f, 0.5f, 0.4f), {2, 2, 2});
+    for (int i = 0; i < 10; ++i) {
+        GameObject* go = s.CreateGameObject("Smoke");
+        go->transform->localPosition = Vec3{r.Range(-15, 15), r.Range(2, 5), r.Range(-15, 15)};
+        auto* ps = go->AddComponent<ParticleSystem>();
+        ps->maxParticles = total / 10; ps->burstCount = total / 10; ps->emissionRate = 0.0f;
+        ps->startLifetime = 1000.0f; ps->fadeOverLife = false;
+        ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{8, 4, 8};
+        ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 1.5f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+        ps->startSize = 0.35f;
+        ps->startColor = Color(0.5f + 0.05f * i, 0.6f, 0.9f - 0.05f * i, 0.7f);
+        ps->seed = 1000u + (std::uint64_t)i;
+        if (i % 2) ps->texture = "@bench_tex" + std::to_string(i % 4);
+    }
+    b.particles = true;
+    return b;
+}
+BenchScene MakeParticles10k() { return MakeParticles("particles10k", 10000); }
+BenchScene MakeParticles100k() { return MakeParticles("particles100k", 100000); }
+
+double Median(std::vector<double> v);
+
+// The CPU side of the GPU path for the same particles: gather every live particle, sort the alpha batches, upload the
+// instances once and record the draws (rhi::ParticlePass on an RHI OpenGL device; the list is not submitted, so the
+// driver's work is not in it). Median ms of `reps` runs.
+double PassCpuMs(const Scene& s, const Mat4& vp, const Vec3& eye, int reps) {
+    auto dev = rhi::CreateOpenGLDevice();
+    if (!dev) return 0.0;
+    std::vector<double> ms;
+    {
+        rhi::ParticlePass pass;
+        if (!pass.Init(*dev)) return 0.0;
+        rhi::TextureDesc td; td.width = 1; td.height = 1; td.renderTarget = true;
+        const rhi::TextureHandle t = dev->CreateTexture(td);
+        rhi::CommandList cl;
+        for (int k = 0; k < reps; ++k) {
+            const auto t0 = std::chrono::steady_clock::now();
+            pass.Begin(rhi::ParticleView::FromCamera(vp, eye));
+            pass.AddScene(s, nullptr);
+            cl.Reset();
+            rhi::RenderPassDesc rp; rp.color = t; cl.BeginRenderPass(rp);
+            pass.Record(cl);
+            cl.EndRenderPass();
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        dev->Destroy(t);
+    }
+    return Median(ms);
+}
+
+std::vector<std::function<BenchScene()>> AllScenes() {
+    return {MakeCubes, MakeStatic, MakeTextured, MakeGlass, MakeParticles10k, MakeParticles100k};
+}
+
+// The player's own CPU steps for the scene's particles (player/PlayerRun.cpp, 3D particles): a half-resolution software
+// depth pass for occlusion (FillOcclusionDepth, at most 427 wide), then per live particle a projection, the occlusion
+// test, its screen radius and a record, then a back-to-front sort. Median ms of `reps` runs. The painter's quads that
+// follow (one or two per particle) are not timed: this is a lower bound of that path.
+double PlayerParticleStepsMs(const Scene& s, const Mat4& vp, const Vec3& eye, int W, int H, int reps) {
+    static Raster occ; static std::vector<std::uint32_t> occDown;
+    struct Item { float depth, x, y, radius; Color col; };
+    std::vector<Item> items;
+    std::vector<double> ms;
+    for (int k = 0; k < reps; ++k) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const int hw = std::min(W / 2, 427), hh = std::max(1, hw * H / std::max(1, W));
+        FillOcclusionDepth(occ, occDown, s, vp, eye, hw, hh);
+        items.clear();
+        for (const auto& up : s.Objects()) {
+            const ParticleSystem* ps = up->GetComponent<ParticleSystem>();
+            if (!ps) continue;
+            for (const ParticleSystem::Particle& p : ps->Particles()) {
+                if (!p.alive) continue;
+                const Vec4 c = vp * Vec4{p.position, 1.0f};
+                if (c.w <= 0.05f) continue;
+                const float x = W * 0.5f + c.x / c.w * W * 0.5f, y = H * 0.5f - c.y / c.w * H * 0.5f;
+                if (ParticleOccluded(x / W, y / H, c.w)) continue;
+                items.push_back({c.w, x, y, std::max(1.0f, p.size * 0.5f / c.w * W * 0.5f), p.color});
+            }
+        }
+        std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth > b.depth; });
+        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    SceneOcclusionDepth().valid = false;
+    return Median(ms);
+}
 
 double Median(std::vector<double> v) {
     if (v.empty()) return 0.0;
@@ -161,6 +264,9 @@ struct Result {
     double cpuMs = 0, gpuMs = 0;
     bool gpuTimed = false;
     std::uint64_t hash = 0;
+    // particle scenes only
+    std::size_t particles = 0, particleDraws = 0;
+    double cpuMsNoParticles = 0, playerStepsMs = 0, passCpuMs = 0;
 };
 
 Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, const std::string& dumpDir) {
@@ -168,12 +274,28 @@ Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, 
     ShadowsEnabled() = b.shadows;
     s.Start();
     s.Update(0.0f);
+    if (b.particles) for (int k = 0; k < 5; ++k) s.Update(0.2f);   // spread the burst out (the frames do not simulate)
     ApplySceneLight(s);
     const Mat4 vp = Mat4::Perspective(60.0f, (float)W / (float)H, 0.1f, 200.0f) * Mat4::LookAt(b.eye, b.target, Vec3{0, 1, 0});
     Result r;
     r.scene = b.name;
     std::vector<double> cpu, gpu;
     const std::uint32_t* px = nullptr;
+    if (b.particles) {   // the same frame without particles, and the player's own steps for them
+        gl.SetDrawParticles(false);
+        std::vector<double> off;
+        for (int i = 0; i < warmup + frames; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!gl.RenderToPixels(s, vp, b.eye, W, H, 1, 0.1f, 0.1f, 0.12f, 1.0f)) break;
+            if (i >= warmup) off.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            GpuFrameTiming t;
+            while (ActiveGpuTimer() && ActiveGpuTimer()->Poll(t)) {}
+        }
+        r.cpuMsNoParticles = Median(off);
+        r.playerStepsMs = PlayerParticleStepsMs(s, vp, b.eye, W, H, std::max(3, frames / 3));
+        r.passCpuMs = PassCpuMs(s, vp, b.eye, std::max(3, frames / 3));
+    }
+    gl.SetDrawParticles(b.particles);
     for (int i = 0; i < warmup + frames; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
         px = gl.RenderToPixels(s, vp, b.eye, W, H, 1, 0.1f, 0.1f, 0.12f, 1.0f);
@@ -184,6 +306,9 @@ Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, 
         if (i >= warmup) cpu.push_back(ms);
     }
     r.counts = Counts(RenderStatsCollector::Global().Last());
+    r.particles = gl.LastParticleCount();
+    r.particleDraws = gl.LastParticleDraws();
+    gl.SetDrawParticles(false);
     r.cpuMs = Median(cpu);
     r.gpuTimed = !gpu.empty();
     r.gpuMs = Median(gpu);
@@ -248,6 +373,10 @@ int main(int argc, char** argv) {
         std::printf(" cpu_ms=%.3f", r.cpuMs);
         if (r.gpuTimed) std::printf(" gpu_ms=%.3f", r.gpuMs); else std::printf(" gpu_ms=n/a");
         std::printf(" hash=%016llx\n", (unsigned long long)r.hash);
+        if (r.particles || r.playerStepsMs > 0)
+            std::printf("GPUBENCH %-12s particles=%zu particle_draws=%zu cpu_ms_without_particles=%.3f player_particle_steps_ms=%.3f"
+                        " particle_pass_cpu_ms=%.3f\n",
+                        r.scene.c_str(), r.particles, r.particleDraws, r.cpuMsNoParticles, r.playerStepsMs, r.passCpuMs);
     }
     if (printBaseline)
         for (const Result& r : results)

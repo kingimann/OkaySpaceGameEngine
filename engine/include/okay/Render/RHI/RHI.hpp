@@ -181,14 +181,32 @@ std::string ValidateMslDesc(const ShaderDesc& d);
 
 // ---- Pipelines --------------------------------------------------------------------
 enum class VertexFormat : std::uint8_t { Float1, Float2, Float3, Float4, UNorm8x4 };
+int VertexFormatBytes(VertexFormat f);   ///< bytes one attribute of this format reads
+/// Vertex streams: each attribute is read from one stream (a vertex buffer bound with SetVertexStream). A
+/// PerVertex stream advances once per vertex; a PerInstance stream once per instance of an instanced draw
+/// (DrawInstanced / DrawIndexedInstanced), so per-instance values (position, size, colour...) live in their
+/// own buffer and one draw makes many copies of the same mesh. A plain Draw is one instance (instance 0).
+enum class InputRate : std::uint8_t { PerVertex, PerInstance };
+struct VertexStream {
+    std::uint32_t stride = 0;
+    InputRate rate = InputRate::PerVertex;
+};
+constexpr int kMaxVertexStreams = 4;
 struct VertexAttribute {
     int location = 0;
     VertexFormat format = VertexFormat::Float3;
-    std::uint32_t offset = 0;
+    std::uint32_t offset = 0;   ///< bytes from the start of its stream's element
+    std::uint8_t stream = 0;    ///< which vertex stream it is read from (< kMaxVertexStreams)
 };
 struct VertexLayout {
-    std::uint32_t stride = 0;
+    std::uint32_t stride = 0;                 ///< stream 0's stride when `streams` is empty (one per-vertex stream)
     std::vector<VertexAttribute> attributes;
+    std::vector<VertexStream> streams;        ///< stream i's stride and rate; empty: one per-vertex stream of `stride`
+    int StreamCount() const { return streams.empty() ? 1 : (int)streams.size(); }
+    VertexStream Stream(int i) const {
+        if (!streams.empty()) return i >= 0 && i < (int)streams.size() ? streams[(std::size_t)i] : VertexStream{};
+        VertexStream s; s.stride = i == 0 ? stride : 0; return s;
+    }
 };
 
 enum class BlendFactor : std::uint8_t {
@@ -225,7 +243,8 @@ struct PipelineDesc {
     const char* debugName = "";
 };
 /// Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
-/// the stride). Empty string when fine. Every backend's CreatePipeline runs it.
+/// its stream's stride, streams in range, `stride` and `streams[0]` not disagreeing). Empty string
+/// when fine. Every backend's CreatePipeline runs it.
 std::string ValidatePipelineDesc(const PipelineDesc& d);
 
 // ---- Render passes ------------------------------------------------------------------
@@ -261,13 +280,23 @@ public:
     /// Pixels, origin bottom-left. BeginRenderPass sets it to the whole attachment.
     void SetViewport(int x, int y, int w, int h);
     void SetPipeline(PipelineHandle p);
-    void SetVertexBuffer(BufferHandle b, std::uint32_t offset = 0);
+    void SetVertexBuffer(BufferHandle b, std::uint32_t offset = 0);   ///< stream 0
+    /// The buffer vertex stream `stream` reads from (VertexLayout::streams). For a per-instance stream the offset
+    /// also picks the first instance read (offset + firstInstance * stride: there is no firstInstance argument,
+    /// because OpenGL 3.3 has no base instance).
+    void SetVertexStream(int stream, BufferHandle b, std::uint32_t offset = 0);
     void SetIndexBuffer(BufferHandle b, IndexType type, std::uint32_t offset = 0);
     void SetTexture(int slot, TextureHandle t, SamplerHandle s);
     /// Copies `bytes` into the list (the frame's uniform memory); the pointer need not live on.
     void SetUniforms(const void* data, std::uint32_t bytes);
     void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0);
     void DrawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0);
+    /// `instanceCount` copies of the same vertices; per-instance streams advance once per copy. The result is
+    /// the same as instanceCount separate draws in instance order (each with its per-instance values), drawn by
+    /// one call where the backend can (Caps::instancing). 0 instances records nothing.
+    void DrawInstanced(std::uint32_t vertexCount, std::uint32_t instanceCount, std::uint32_t firstVertex = 0);
+    void DrawIndexedInstanced(std::uint32_t indexCount, std::uint32_t instanceCount, std::uint32_t firstIndex = 0,
+                              std::int32_t baseVertex = 0);
 
     void Reset();
     /// The first recording mistake (draw outside a pass, no pipeline, a texture read while
@@ -305,12 +334,18 @@ struct Caps {
     bool indexU32 = true;
     bool drawBaseVertex = true;        ///< DrawIndexed takes a baseVertex other than 0
     bool needsBarriers = false;        ///< the backend acts on Transition commands
+    /// Instanced draws run as ONE device draw (OpenGL 3.3 or GL_ARB_instanced_arrays + draw_instanced, Direct3D 11,
+    /// Software). False: the backend loops the instances itself (OpenGL 2.1: the per-instance attributes set as
+    /// constant attributes, one draw each); the picture is the same, only slower (Stats::draws counts each).
+    /// Metal (not compiled here) has no instanced draws written yet: it refuses them.
+    bool instancing = true;
     int framesInFlight = 1;            ///< frames the CPU may run ahead of the device (deferred destruction)
 };
 
 struct Stats {
     std::uint64_t submits = 0, draws = 0, passes = 0, transitions = 0, pipelineBinds = 0;
-    std::uint64_t trianglesIn = 0;     ///< triangles given to draws
+    std::uint64_t trianglesIn = 0;     ///< triangles given to draws (all instances)
+    std::uint64_t instances = 0;       ///< instances drawn (a plain draw is 1)
     std::uint64_t uploads = 0, uploadBytes = 0;       ///< buffer and texture uploads after creation (UpdateBuffer/UpdateTexture)
     std::uint64_t readbacks = 0, readbackBytes = 0;   ///< ReadTexture calls
 };
@@ -338,6 +373,11 @@ public:
     void Destroy(SwapChainHandle h) { Defer(Kind::SwapChain, h.id); }
 
     virtual bool UpdateBuffer(BufferHandle b, std::size_t offset, const void* data, std::size_t bytes) = 0;
+    /// Write `bytes` at the start of a buffer and let the rest go (its contents become undefined): for data rebuilt
+    /// every frame, such as per-instance data. The device gives the buffer new storage instead of waiting for draws
+    /// that still read the old contents (OpenGL: glBufferData "orphaning", then glBufferSubData of `bytes`; Direct3D
+    /// 11: Map(WRITE_DISCARD) of a dynamic buffer). Make such buffers with BufferDesc::dynamic. One upload.
+    virtual bool UpdateBufferDiscard(BufferHandle b, const void* data, std::size_t bytes) { return UpdateBuffer(b, 0, data, bytes); }
     virtual bool UpdateTexture(TextureHandle t, const void* pixels) = 0;   ///< whole level 0, row 0 first
     /// Read a colour texture back: RGBA8 as 4 bytes per pixel, float formats as 4 floats. Row 0 first.
     virtual bool ReadTexture(TextureHandle t, std::vector<std::uint8_t>& out) = 0;
@@ -371,7 +411,7 @@ protected:
     void ReleaseAllDeferred();
     /// Count work into m_stats and into the frame's render statistics (Debug/RenderStats.hpp, the global collector),
     /// so RHI passes show up in the same draw / upload / read-back numbers as the renderer that runs them.
-    void CountDraw(std::uint64_t vertexOrIndexCount);
+    void CountDraw(std::uint64_t vertexOrIndexCount, std::uint32_t instances = 1);
     void CountPipelineBind(std::uint32_t pipelineId);
     void CountUpload(std::size_t bytes);
     void CountReadback(std::size_t bytes);
@@ -392,6 +432,9 @@ std::unique_ptr<Device> CreateSoftwareDevice();
 struct GLDeviceOptions {
     /// Called by Present() for a swap chain (swap the window's buffers). May be empty.
     std::function<void()> swapBuffers;
+    /// Use the one-draw-per-instance fallback even when the context has instanced draws (Caps::instancing false):
+    /// how the tests check the fallback on a GL 3.3 context.
+    bool noInstancing = false;
 };
 /// An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
 /// succeeded (the RHI shares the renderer's loaded GL entry points, no second loader).
@@ -403,6 +446,13 @@ Caps QueryOpenGLCaps();
 /// OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
 /// RHI never deletes it. Empty handle on other backends.
 TextureHandle WrapGLTexture(Device& dev, unsigned int glTexture, const TextureDesc& d);
+/// OpenGL only: draw into an existing framebuffer object made by other code (the OpenGL renderer's scene target,
+/// multisampled, with its depth renderbuffer), so an RHI pass draws INSIDE that frame and is depth-tested against
+/// its real depth buffer. `color` (and `depth`, when hasDepth) are pass attachments that only go together: a pass
+/// with `color` must name `depth` too. They cannot be sampled or read back; LoadOp::Load keeps what is there. The
+/// RHI never deletes the framebuffer; Destroy the two handles when it changes. False on other backends.
+bool WrapGLFramebuffer(Device& dev, unsigned int fbo, int width, int height, bool hasDepth,
+                       TextureHandle& color, TextureHandle& depth);
 /// OpenGL only: the context is gone (or not current) and the device is being thrown away;
 /// its destructor then makes no GL calls.
 void AbandonGLDevice(Device& dev);
@@ -419,6 +469,14 @@ Caps QueryD3D11Caps(void* d3d11Device);
 /// Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
 /// its own views and holds a reference while the handle lives. Empty handle on other backends.
 TextureHandle WrapD3D11Texture(Device& dev, void* d3d11Texture2D, const TextureDesc& d);
+/// Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
+/// (void*: ID3D11RenderTargetView*, ID3D11DepthStencilView*; dsv may be null), e.g. the D3D11 renderer's
+/// multisampled scene target. The RHI holds a reference to both while the handles live. False on other backends.
+bool WrapD3D11Targets(Device& dev, void* rtv, void* dsv, int width, int height, TextureHandle& color, TextureHandle& depth);
+/// Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
+/// reads, block-compressed included) as a sampled RHI texture, e.g. a picture from the D3D11 renderer's texture
+/// cache. The RHI holds a reference while the handle lives. Empty handle on other backends.
+TextureHandle WrapD3D11ShaderView(Device& dev, void* srv, int width, int height);
 /// The text the Direct3D 11 backend puts before every HLSL stage (defines rhiClip).
 extern const char* const kHlslPrelude;
 

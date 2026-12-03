@@ -44,6 +44,8 @@ namespace rhi {
 std::unique_ptr<Device> CreateD3D11Device(void*) { return nullptr; }
 Caps QueryD3D11Caps(void*) { return Caps(); }
 TextureHandle WrapD3D11Texture(Device&, void*, const TextureDesc&) { return {}; }
+bool WrapD3D11Targets(Device&, void*, void*, int, int, TextureHandle& color, TextureHandle& depth) { color = {}; depth = {}; return false; }
+TextureHandle WrapD3D11ShaderView(Device&, void*, int, int) { return {}; }
 } // namespace rhi
 } // namespace okay
 
@@ -69,7 +71,11 @@ namespace {
 
 template <class T> void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-struct DBuf { ID3D11Buffer* buf = nullptr; std::size_t size = 0; };
+struct DBuf {
+    ID3D11Buffer* buf = nullptr; std::size_t size = 0;
+    bool dynamic = false;                // D3D11_USAGE_DYNAMIC: written with Map(WRITE_DISCARD)
+    std::vector<unsigned char> shadow;   // dynamic only: the whole contents, so a partial update can discard too
+};
 struct DTex {
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
@@ -166,7 +172,7 @@ void ToGpu(Format f, const void* src, int w, int h, std::vector<unsigned char>& 
 // The context state Submit changes, saved and put back (every Get* adds a reference).
 struct SavedState {
     ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    ID3D11Buffer* vb = nullptr; UINT vbStride = 0, vbOffset = 0;
+    ID3D11Buffer* vb[kMaxVertexStreams] = {}; UINT vbStride[kMaxVertexStreams] = {}, vbOffset[kMaxVertexStreams] = {};
     ID3D11Buffer* ib = nullptr; DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN; UINT ibOffset = 0;
     ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr;
     ID3D11Buffer* vsCb = nullptr; ID3D11Buffer* psCb = nullptr;
@@ -180,7 +186,7 @@ struct SavedState {
 
     void Save(ID3D11DeviceContext* c) {
         c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
-        c->IAGetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
+        c->IAGetVertexBuffers(0, kMaxVertexStreams, vb, vbStride, vbOffset);
         c->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
         c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr);
         c->VSGetConstantBuffers(0, 1, &vsCb); c->PSGetConstantBuffers(0, 1, &psCb);
@@ -196,7 +202,7 @@ struct SavedState {
         c->PSSetShaderResources(0, kMaxTextureSlots, none);   // never an SRV that aliases the restored target
         c->OMSetRenderTargets(1, &rtv, dsv);
         c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
-        c->IASetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
+        c->IASetVertexBuffers(0, kMaxVertexStreams, vb, vbStride, vbOffset);
         c->IASetIndexBuffer(ib, ibFmt, ibOffset);
         c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0);
         c->VSSetConstantBuffers(0, 1, &vsCb); c->PSSetConstantBuffers(0, 1, &psCb);
@@ -205,7 +211,9 @@ struct SavedState {
         c->OMSetDepthStencilState(depth, stencilRef);
         c->RSSetState(raster);
         if (vpCount) c->RSSetViewports(vpCount, vp);
-        SafeRelease(layout); SafeRelease(vb); SafeRelease(ib); SafeRelease(vs); SafeRelease(ps);
+        SafeRelease(layout); SafeRelease(ib);
+        for (int i = 0; i < kMaxVertexStreams; ++i) SafeRelease(vb[i]);
+        SafeRelease(vs); SafeRelease(ps);
         SafeRelease(vsCb); SafeRelease(psCb);
         for (int i = 0; i < kMaxTextureSlots; ++i) { SafeRelease(srv[i]); SafeRelease(smp[i]); }
         SafeRelease(rtv); SafeRelease(dsv); SafeRelease(blend); SafeRelease(depth); SafeRelease(raster);
@@ -235,12 +243,19 @@ public:
     BufferHandle CreateBuffer(const BufferDesc& d) override {
         if (d.size == 0 || d.size > 0x7fffffffu) { SetError("CreateBuffer: bad size"); return {}; }
         D3D11_BUFFER_DESC bd; std::memset(&bd, 0, sizeof(bd));
-        bd.ByteWidth = (UINT)d.size; bd.Usage = D3D11_USAGE_DEFAULT;
+        // Dynamic buffers (rewritten every frame, e.g. per-instance data) are D3D11_USAGE_DYNAMIC and written with
+        // Map(WRITE_DISCARD): the driver hands out fresh memory while the GPU still reads the old contents.
+        bd.ByteWidth = (UINT)d.size; bd.Usage = d.dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
+        bd.CPUAccessFlags = d.dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
         bd.BindFlags = d.usage == BufferUsage::Index ? D3D11_BIND_INDEX_BUFFER : D3D11_BIND_VERTEX_BUFFER;
         D3D11_SUBRESOURCE_DATA sd; std::memset(&sd, 0, sizeof(sd)); sd.pSysMem = d.initialData;
-        DBuf b; b.size = d.size;
+        DBuf b; b.size = d.size; b.dynamic = d.dynamic;
+        if (d.dynamic) {
+            b.shadow.assign(d.size, 0);
+            if (d.initialData) std::memcpy(b.shadow.data(), d.initialData, d.size);
+        }
         if (FAILED(m_dev->CreateBuffer(&bd, d.initialData ? &sd : nullptr, &b.buf)) || !b.buf) { SetError("CreateBuffer: ID3D11Device::CreateBuffer failed"); return {}; }
-        BufferHandle h{NextId()}; m_buffers[h.id] = b; return h;
+        BufferHandle h{NextId()}; m_buffers[h.id] = std::move(b); return h;
     }
 
     TextureHandle CreateTexture(const TextureDesc& d) override {
@@ -278,6 +293,24 @@ public:
         TextureHandle h{NextId()}; m_textures[h.id] = t; return h;
     }
 
+    bool WrapTargets(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, TextureHandle& color, TextureHandle& depth) {
+        color = {}; depth = {};
+        if (!rtv || w <= 0 || h <= 0) { SetError("WrapD3D11Targets: bad views"); return false; }
+        DTex c; c.rtv = rtv; rtv->AddRef(); c.w = w; c.h = h; c.rt = true; c.sampled = false;
+        color = TextureHandle{NextId()}; m_textures[color.id] = c;
+        if (dsv) {
+            DTex d; d.dsv = dsv; dsv->AddRef(); d.w = w; d.h = h; d.fmt = Format::Depth; d.rt = true; d.sampled = false;
+            depth = TextureHandle{NextId()}; m_textures[depth.id] = d;
+        }
+        return true;
+    }
+
+    TextureHandle WrapSrv(ID3D11ShaderResourceView* srv, int w, int h) {
+        if (!srv || w <= 0 || h <= 0) { SetError("WrapD3D11ShaderView: bad view"); return {}; }
+        DTex t; t.srv = srv; srv->AddRef(); t.w = w; t.h = h; t.sampled = true;
+        TextureHandle hd{NextId()}; m_textures[hd.id] = t; return hd;
+    }
+
     SamplerHandle CreateSampler(const SamplerDesc& d) override {
         D3D11_SAMPLER_DESC sd; std::memset(&sd, 0, sizeof(sd));
         const bool minL = d.minFilter == Filter::Linear, magL = d.magFilter == Filter::Linear;
@@ -311,8 +344,31 @@ public:
         auto it = m_buffers.find(h.id);
         if (it == m_buffers.end() || !data || offset + bytes > it->second.size) { SetError("UpdateBuffer: bad buffer or range"); return false; }
         if (!bytes) return true;
+        DBuf& b = it->second;
+        if (b.dynamic) {   // the whole buffer through Map(WRITE_DISCARD); a part goes into the CPU copy first
+            std::memcpy(b.shadow.data() + offset, data, bytes);
+            D3D11_MAPPED_SUBRESOURCE ms;
+            if (FAILED(m_ctx->Map(b.buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { SetError("UpdateBuffer: Map failed"); return false; }
+            std::memcpy(ms.pData, b.shadow.data(), b.size);
+            m_ctx->Unmap(b.buf, 0);
+            CountUpload(b.size);
+            return true;
+        }
         D3D11_BOX box; box.left = (UINT)offset; box.right = (UINT)(offset + bytes); box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
         m_ctx->UpdateSubresource(it->second.buf, 0, &box, data, 0, 0);
+        CountUpload(bytes);
+        return true;
+    }
+    bool UpdateBufferDiscard(BufferHandle h, const void* data, std::size_t bytes) override {
+        DBuf* bp = table::DiscardTarget(m_buffers, h.id, bytes, data);
+        if (!bp) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
+        DBuf& b = *bp;
+        if (!b.dynamic) return UpdateBuffer(h, 0, data, bytes);
+        if (bytes) std::memcpy(b.shadow.data(), data, bytes);
+        D3D11_MAPPED_SUBRESOURCE ms;
+        if (FAILED(m_ctx->Map(b.buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { SetError("UpdateBufferDiscard: Map failed"); return false; }
+        if (bytes) std::memcpy(ms.pData, data, bytes);
+        m_ctx->Unmap(b.buf, 0);
         CountUpload(bytes);
         return true;
     }
@@ -328,6 +384,7 @@ public:
     bool ReadTexture(TextureHandle h, std::vector<std::uint8_t>& out) override {
         auto it = m_textures.find(h.id);
         if (it == m_textures.end() || IsDepth(it->second.fmt)) { SetError("ReadTexture: bad texture (depth cannot be read back on Direct3D 11 yet)"); return false; }
+        if (!it->second.tex) { SetError("ReadTexture: wrapped views cannot be read back"); return false; }
         const DTex& t = it->second;
         D3D11_TEXTURE2D_DESC sd; t.tex->GetDesc(&sd);
         sd.MipLevels = 1; sd.ArraySize = 1; sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
@@ -498,7 +555,10 @@ PipelineHandle D3D11Device::CreatePipeline(const PipelineDesc& d) {
         for (const VertexAttribute& a : d.layout.attributes) {
             D3D11_INPUT_ELEMENT_DESC e; std::memset(&e, 0, sizeof(e));
             e.SemanticName = kSemantic; e.SemanticIndex = (UINT)a.location; e.Format = VertexFormatD3D(a.format);
-            e.InputSlot = 0; e.AlignedByteOffset = a.offset; e.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+            const bool perInst = d.layout.Stream(a.stream).rate == InputRate::PerInstance;
+            e.InputSlot = a.stream; e.AlignedByteOffset = a.offset;
+            e.InputSlotClass = perInst ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+            e.InstanceDataStepRate = perInst ? 1 : 0;
             el.push_back(e);
         }
         const std::vector<unsigned char>& code = sh->second.vsCode;
@@ -536,7 +596,7 @@ bool D3D11Device::Submit(const CommandList& list) {
     SavedState saved; saved.Save(c);
     ID3D11ShaderResourceView* noSrv[kMaxTextureSlots] = {};
     const DPipe* pipe = nullptr; const DShader* shader = nullptr;
-    const DBuf* vb = nullptr; std::uint32_t vbOffset = 0;
+    const DBuf* vb[kMaxVertexStreams] = {}; std::uint32_t vbOffset[kMaxVertexStreams] = {};
     const DBuf* ib = nullptr; IndexType ibType = IndexType::U16; std::uint32_t ibOffset = 0;
     const std::uint8_t* uniforms = nullptr; std::uint32_t uniformBytes = 0;
     bool vbDirty = true, uniformsDirty = true;
@@ -563,7 +623,8 @@ bool D3D11Device::Submit(const CommandList& list) {
                 c->RSSetViewports(1, &v);
                 if (rtv && p.colorLoad == LoadOp::Clear) c->ClearRenderTargetView(rtv, p.clearColor);
                 if (dsv && p.depthLoad == LoadOp::Clear) c->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, p.clearDepth, 0);
-                pipe = nullptr; shader = nullptr; vb = nullptr; ib = nullptr; uniforms = nullptr; uniformBytes = 0;
+                pipe = nullptr; shader = nullptr; ib = nullptr; uniforms = nullptr; uniformBytes = 0;
+                for (int k = 0; k < kMaxVertexStreams; ++k) { vb[k] = nullptr; vbOffset[k] = 0; }
                 ++m_stats.passes;
                 break;
             }
@@ -595,7 +656,7 @@ bool D3D11Device::Submit(const CommandList& list) {
             case CommandList::Op::VertexBuffer: {
                 auto it = m_buffers.find(cmd.a);
                 if (it == m_buffers.end()) { fail("unknown vertex buffer"); break; }
-                vb = &it->second; vbOffset = cmd.b; vbDirty = true; break;
+                vb[cmd.c] = &it->second; vbOffset[cmd.c] = cmd.b; vbDirty = true; break;
             }
             case CommandList::Op::IndexBuffer: {
                 auto it = m_buffers.find(cmd.a);
@@ -625,24 +686,31 @@ bool D3D11Device::Submit(const CommandList& list) {
                 const bool indexed = cmd.op == CommandList::Op::DrawIndexed;
                 if (indexed && !ib) { fail("DrawIndexed without an index buffer"); break; }
                 const std::uint32_t count = cmd.a - cmd.a % 3;
+                const std::uint32_t instances = cmd.d ? cmd.d : 1;
                 const VertexLayout& L = pipe->desc.layout;
+                bool perInstance = false;
+                {   // every stream the layout reads has a buffer, and the draw stays inside it
+                    const char* bad = nullptr;
+                    for (int st = 0; st < L.StreamCount() && !bad; ++st) {
+                        if (table::StreamElementEnd(L, st) == 0) continue;
+                        if (!vb[st]) { bad = "the pipeline reads a vertex stream that has no buffer set"; break; }
+                        const bool inst = L.Stream(st).rate == InputRate::PerInstance;
+                        perInstance = perInstance || inst;
+                        if (inst && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], 0, instances)) bad = "instance read past the end of its vertex buffer";
+                        else if (!inst && !indexed && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], cmd.b, count)) bad = "draw reads past the end of the vertex buffer";
+                    }
+                    if (bad) { fail(bad); break; }
+                }
                 if (vbDirty) {
                     if (!L.attributes.empty()) {
-                        if (!vb) { fail("the pipeline has vertex attributes but no vertex buffer is set"); break; }
-                        ID3D11Buffer* b = vb->buf; UINT stride = L.stride, off = vbOffset;
-                        c->IASetVertexBuffers(0, 1, &b, &stride, &off);
+                        ID3D11Buffer* bufs[kMaxVertexStreams] = {}; UINT strides[kMaxVertexStreams] = {}, offs[kMaxVertexStreams] = {};
+                        for (int st = 0; st < L.StreamCount(); ++st) {
+                            if (!vb[st]) continue;
+                            bufs[st] = vb[st]->buf; strides[st] = L.Stream(st).stride; offs[st] = vbOffset[st];
+                        }
+                        c->IASetVertexBuffers(0, (UINT)L.StreamCount(), bufs, strides, offs);
                     }
                     vbDirty = false;
-                }
-                if (!indexed && !L.attributes.empty() && count > 0) {
-                    std::size_t lastEnd = 0;   // bytes the last vertex reads past its start
-                    for (const VertexAttribute& a : L.attributes) {
-                        const std::size_t sz = a.format == VertexFormat::UNorm8x4 ? 4 : 4 * ((std::size_t)a.format + 1);
-                        if (a.offset + sz > lastEnd) lastEnd = a.offset + sz;
-                    }
-                    if ((std::size_t)vbOffset + ((std::size_t)cmd.b + count - 1) * L.stride + lastEnd > vb->size) {
-                        fail("draw reads past the end of the vertex buffer"); break;
-                    }
                 }
                 if (indexed && (std::size_t)ibOffset + ((std::size_t)cmd.b + count) * (ibType == IndexType::U16 ? 2u : 4u) > ib->size) {
                     fail("draw reads past the end of the index buffer"); break;
@@ -655,9 +723,12 @@ bool D3D11Device::Submit(const CommandList& list) {
                     c->Unmap(shader->cb, 0);
                     uniformsDirty = false;
                 }
-                if (indexed) c->DrawIndexed(count, cmd.b, (INT)(std::int32_t)cmd.c);
+                if (instances > 1 || perInstance) {   // one call; per-instance elements step once per instance
+                    if (indexed) c->DrawIndexedInstanced(count, instances, cmd.b, (INT)(std::int32_t)cmd.c, 0);
+                    else c->DrawInstanced(count, instances, cmd.b, 0);
+                } else if (indexed) c->DrawIndexed(count, cmd.b, (INT)(std::int32_t)cmd.c);
                 else c->Draw(count, cmd.b);
-                CountDraw(count);
+                CountDraw(count, instances);
                 break;
             }
         }
@@ -682,6 +753,7 @@ Caps QueryD3D11Caps(void* d3d11Device) {
     c.depthTextures = true;
     c.indexU32 = true;
     c.drawBaseVertex = true;
+    c.instancing = true;           // DrawInstanced / DrawIndexedInstanced and per-instance input elements: every feature level
     c.needsBarriers = false;       // the driver tracks hazards (it unbinds an SRV bound as a target)
     c.framesInFlight = 1;          // releasing a resource still in use is safe: the driver keeps it
     return c;
@@ -695,6 +767,18 @@ std::unique_ptr<Device> CreateD3D11Device(void* d3d11Device) {
 TextureHandle WrapD3D11Texture(Device& dev, void* d3d11Texture2D, const TextureDesc& d) {
     if (dev.GetBackend() != Backend::D3D11) return {};
     return static_cast<D3D11Device&>(dev).Wrap(static_cast<ID3D11Texture2D*>(d3d11Texture2D), d);
+}
+
+TextureHandle WrapD3D11ShaderView(Device& dev, void* srv, int width, int height) {
+    if (dev.GetBackend() != Backend::D3D11) return {};
+    return static_cast<D3D11Device&>(dev).WrapSrv(static_cast<ID3D11ShaderResourceView*>(srv), width, height);
+}
+
+bool WrapD3D11Targets(Device& dev, void* rtv, void* dsv, int width, int height, TextureHandle& color, TextureHandle& depth) {
+    color = {}; depth = {};
+    if (dev.GetBackend() != Backend::D3D11) return false;
+    return static_cast<D3D11Device&>(dev).WrapTargets(static_cast<ID3D11RenderTargetView*>(rtv),
+                                                       static_cast<ID3D11DepthStencilView*>(dsv), width, height, color, depth);
 }
 
 } // namespace rhi

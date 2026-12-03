@@ -39,11 +39,16 @@ namespace rhi {
 namespace {
 using gl_render::g;
 
-struct GLBuf { GLuint id = 0; GLenum target = GL_ARRAY_BUFFER; std::size_t size = 0; };
+struct GLBuf {
+    GLuint id = 0; GLenum target = GL_ARRAY_BUFFER; std::size_t size = 0;
+    std::vector<std::uint8_t> shadow;   // a CPU copy, kept only without instancing (the per-instance loop reads it)
+};
 struct GLTex {
     GLuint id = 0; int w = 0, h = 0; Format fmt = Format::RGBA8;
     bool rt = false, sampled = true, owned = true;
     std::uint32_t swapChain = 0;   // back buffer of this swap chain: framebuffer 0
+    GLuint extFbo = 0;             // WrapGLFramebuffer: a framebuffer made by other code (colour and depth records)
+    std::uint32_t extDepth = 0;    // on the colour record: its depth record (0: the framebuffer has no depth)
     SamplerDesc applied; bool appliedValid = false;
 };
 struct GLShader { GLuint prog = 0; std::vector<UniformField> fields; std::vector<GLint> loc; };
@@ -92,6 +97,7 @@ class GLDevice final : public Device {
 public:
     explicit GLDevice(const GLDeviceOptions& opt) : m_opt(opt) {
         m_caps = QueryOpenGLCaps();
+        if (opt.noInstancing) m_caps.instancing = false;
         if (g.GenVertexArrays && g.BindVertexArray) g.GenVertexArrays(1, &m_vao);
     }
     ~GLDevice() override {
@@ -121,7 +127,11 @@ public:
         g.BindBuffer(GL_ARRAY_BUFFER, b.id);
         g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)d.size, d.initialData, d.dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
         g.BindBuffer(GL_ARRAY_BUFFER, 0);
-        BufferHandle h{NextId()}; m_buffers[h.id] = b; return h;
+        if (!m_caps.instancing && d.usage == BufferUsage::Vertex) {
+            b.shadow.assign(d.size, 0);
+            if (d.initialData) std::memcpy(b.shadow.data(), d.initialData, d.size);
+        }
+        BufferHandle h{NextId()}; m_buffers[h.id] = std::move(b); return h;
     }
     TextureHandle CreateTexture(const TextureDesc& d) override {
         if (d.width <= 0 || d.height <= 0 || d.width > m_caps.maxTextureSize || d.height > m_caps.maxTextureSize) {
@@ -149,6 +159,20 @@ public:
         GLTex t; t.id = id; t.w = d.width; t.h = d.height; t.fmt = d.format; t.rt = d.renderTarget; t.sampled = d.sampled; t.owned = false;
         TextureHandle h{NextId()}; m_textures[h.id] = t; return h;
     }
+    bool WrapFramebuffer(GLuint fbo, int w, int h, bool hasDepth, TextureHandle& color, TextureHandle& depth) {
+        color = {}; depth = {};
+        if (!fbo || w <= 0 || h <= 0) { SetError("WrapGLFramebuffer: bad framebuffer"); return false; }
+        GLTex c; c.w = w; c.h = h; c.rt = true; c.sampled = false; c.owned = false; c.extFbo = fbo;
+        if (hasDepth) {
+            GLTex d = c; d.fmt = Format::Depth; d.rt = false;
+            depth = TextureHandle{NextId()};
+            m_textures[depth.id] = d;
+            c.extDepth = depth.id;
+        }
+        color = TextureHandle{NextId()};
+        m_textures[color.id] = c;
+        return true;
+    }
     SamplerHandle CreateSampler(const SamplerDesc& d) override { SamplerHandle h{NextId()}; m_samplers[h.id] = d; return h; }
     ShaderHandle CreateShader(const ShaderDesc& d) override;
     PipelineHandle CreatePipeline(const PipelineDesc& d) override {
@@ -168,10 +192,31 @@ public:
     bool UpdateBuffer(BufferHandle h, std::size_t offset, const void* data, std::size_t bytes) override {
         auto it = m_buffers.find(h.id);
         if (it == m_buffers.end() || offset + bytes > it->second.size) { SetError("UpdateBuffer: bad buffer or range"); return false; }
+        if (!it->second.shadow.empty() && bytes) std::memcpy(it->second.shadow.data() + offset, data, bytes);
         g.BindBuffer(GL_ARRAY_BUFFER, it->second.id);
-        if (g.BufferSubData) g.BufferSubData(GL_ARRAY_BUFFER, (GLsizeiptrOK)offset, (GLsizeiptrOK)bytes, data);
+        // The whole buffer: glBufferData gives it new storage ("orphaning", GL 3.3 section 2.9.2), so a draw still
+        // reading last frame's contents never makes this upload wait. A part: glBufferSubData.
+        if (offset == 0 && bytes == it->second.size) g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)bytes, data, GL_DYNAMIC_DRAW);
+        else if (g.BufferSubData) g.BufferSubData(GL_ARRAY_BUFFER, (GLsizeiptrOK)offset, (GLsizeiptrOK)bytes, data);
         else if (offset == 0 && bytes == it->second.size) g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)bytes, data, GL_DYNAMIC_DRAW);
         else { g.BindBuffer(GL_ARRAY_BUFFER, 0); SetError("UpdateBuffer: glBufferSubData missing"); return false; }
+        g.BindBuffer(GL_ARRAY_BUFFER, 0);
+        CountUpload(bytes);
+        return true;
+    }
+    bool UpdateBufferDiscard(BufferHandle h, const void* data, std::size_t bytes) override {
+        GLBuf* bp = table::DiscardTarget(m_buffers, h.id, bytes, data);
+        if (!bp) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
+        GLBuf& b = *bp;
+        if (!b.shadow.empty() && bytes) std::memcpy(b.shadow.data(), data, bytes);
+        g.BindBuffer(GL_ARRAY_BUFFER, b.id);
+        if (bytes == b.size || !g.BufferSubData) {
+            g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)b.size, bytes == b.size ? data : nullptr, GL_DYNAMIC_DRAW);
+            if (bytes != b.size && bytes) { g.BindBuffer(GL_ARRAY_BUFFER, 0); SetError("UpdateBufferDiscard: glBufferSubData missing"); return false; }
+        } else {
+            g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)b.size, nullptr, GL_DYNAMIC_DRAW);   // new storage (orphan)
+            if (bytes) g.BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptrOK)bytes, data);
+        }
         g.BindBuffer(GL_ARRAY_BUFFER, 0);
         CountUpload(bytes);
         return true;
@@ -191,6 +236,7 @@ public:
     bool ReadTexture(TextureHandle h, std::vector<std::uint8_t>& out) override {
         auto it = m_textures.find(h.id);
         if (it == m_textures.end() || IsDepth(it->second.fmt)) { SetError("ReadTexture: bad texture (depth cannot be read back on OpenGL)"); return false; }
+        if (it->second.extFbo) { SetError("ReadTexture: a wrapped framebuffer cannot be read back"); return false; }
         const GLTex& t = it->second;
         GLuint fbo = 0;
         if (!t.swapChain && !Framebuffer(h.id, 0, fbo)) return false;
@@ -222,6 +268,17 @@ public:
 
 protected:
     void Release(Kind k, std::uint32_t id) override {
+        if (m_abandoned) {   // the context is gone (AbandonGLDevice): forget the record, make no GL call
+            switch (k) {
+                case Kind::Buffer: m_buffers.erase(id); break;
+                case Kind::Texture: { auto it = m_textures.find(id); if (it != m_textures.end() && !it->second.swapChain) m_textures.erase(it); break; }
+                case Kind::Sampler: m_samplers.erase(id); break;
+                case Kind::Shader: m_shaders.erase(id); break;
+                case Kind::Pipeline: m_pipes.erase(id); break;
+                case Kind::SwapChain: { auto it = m_swap.find(id); if (it != m_swap.end()) { m_textures.erase(it->second); m_swap.erase(it); } break; }
+            }
+            return;
+        }
         switch (k) {
             case Kind::Buffer: table::Erase(m_buffers, id, [](GLBuf& b) { g.DeleteBuffers(1, &b.id); }); break;
             case Kind::Texture: {
@@ -336,11 +393,14 @@ bool GLDevice::Submit(const CommandList& list) {
     if (m_vao) { if (g.GetIntegerv) g.GetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao); g.BindVertexArray(m_vao); }
     const GLShader* shader = nullptr;
     const GLPipe* pipe = nullptr;
-    const GLBuf* vb = nullptr; std::uint32_t vbOffset = 0;
+    const GLBuf* vb[kMaxVertexStreams] = {}; std::uint32_t vbOffset[kMaxVertexStreams] = {};
     const GLBuf* ib = nullptr; IndexType ibType = IndexType::U16; std::uint32_t ibOffset = 0;
     const std::uint8_t* uniforms = nullptr;
     bool vbDirty = true, uniformsDirty = true;
     unsigned enabledAttribs = 0, usedUnits = 0;
+    unsigned divisors = 0;          // attribute locations whose divisor is 1 (put back to 0 at the end)
+    bool instanceConsts = false;    // the bound layout has per-instance attributes the fallback sets as constants
+    const bool hwInstancing = m_caps.instancing;
     bool ok = true;
     auto fail = [&](const std::string& e) { SetError("Submit: " + e); ok = false; };
 
@@ -357,7 +417,15 @@ bool GLDevice::Submit(const CommandList& list) {
                 GLuint fbo = 0;
                 const bool backBuffer = p.color && ct->second.swapChain != 0;
                 if (backBuffer && p.depth) { fail("a back buffer pass cannot take a depth texture yet"); break; }
-                if (!backBuffer && !Framebuffer(p.color.id, p.depth.id, fbo)) { ok = false; break; }
+                const GLuint ext = p.color ? ct->second.extFbo : (p.depth ? dt->second.extFbo : 0);
+                if (ext) {   // WrapGLFramebuffer: the colour and depth records of one framebuffer go together
+                    if (!p.color || ct->second.extFbo != ext || p.depth.id != ct->second.extDepth) {
+                        fail("a wrapped framebuffer's pass takes its colour and its depth handle together"); break;
+                    }
+                    fbo = ext;
+                } else if (p.depth && dt->second.extFbo) {
+                    fail("a wrapped framebuffer's depth handle goes only with its colour handle"); break;
+                } else if (!backBuffer && !Framebuffer(p.color.id, p.depth.id, fbo)) { ok = false; break; }
                 g.BindFramebuffer(GL_FRAMEBUFFER, fbo);
                 const GLTex& any = p.color ? ct->second : dt->second;
                 g.Viewport(0, 0, any.w, any.h);
@@ -374,7 +442,8 @@ bool GLDevice::Submit(const CommandList& list) {
                 }
                 if (mask) g.Clear(mask);
                 // Everything bound in a pass ends with it (as on every backend): pipeline, buffers, uniforms, textures.
-                pipe = nullptr; shader = nullptr; vb = nullptr; ib = nullptr; uniforms = nullptr;
+                pipe = nullptr; shader = nullptr; ib = nullptr; uniforms = nullptr;
+                for (int k = 0; k < kMaxVertexStreams; ++k) { vb[k] = nullptr; vbOffset[k] = 0; }
                 for (int u = 0; u < kMaxTextureSlots; ++u)
                     if (usedUnits & (1u << u)) { g.ActiveTexture(GL_TEXTURE0 + u); g.BindTexture(GL_TEXTURE_2D, 0); }
                 usedUnits = 0;
@@ -411,7 +480,7 @@ bool GLDevice::Submit(const CommandList& list) {
             case CommandList::Op::VertexBuffer: {
                 auto it = m_buffers.find(c.a);
                 if (it == m_buffers.end()) { fail("unknown vertex buffer"); break; }
-                vb = &it->second; vbOffset = c.b; vbDirty = true; break;
+                vb[c.c] = &it->second; vbOffset[c.c] = c.b; vbDirty = true; break;
             }
             case CommandList::Op::IndexBuffer: {
                 auto it = m_buffers.find(c.a);
@@ -436,14 +505,27 @@ bool GLDevice::Submit(const CommandList& list) {
                 if (!pipe) { fail("draw without a pipeline"); break; }
                 const bool indexed = c.op == CommandList::Op::DrawIndexed;
                 if (indexed && (!ib || (std::int32_t)c.c != 0)) { fail(ib ? "baseVertex is not supported on OpenGL yet (Caps::drawBaseVertex)" : "DrawIndexed without an index buffer"); break; }
-                if (vbDirty) {
-                    const VertexLayout& L = pipe->desc.layout;
-                    unsigned want = 0;
-                    if (!L.attributes.empty()) {
-                        if (!vb) { fail("the pipeline has vertex attributes but no vertex buffer is set"); break; }
-                        g.BindBuffer(GL_ARRAY_BUFFER, vb->id);
+                const VertexLayout& L = pipe->desc.layout;
+                const std::uint32_t count = c.a - c.a % 3;
+                const std::uint32_t instances = c.d ? c.d : 1;
+                {   // every stream the layout reads has a buffer, and the draw stays inside it
+                    const char* bad = nullptr;
+                    for (int st = 0; st < L.StreamCount() && !bad; ++st) {
+                        if (table::StreamElementEnd(L, st) == 0) continue;
+                        if (!vb[st]) { bad = "the pipeline reads a vertex stream that has no buffer set"; break; }
+                        const bool perInst = L.Stream(st).rate == InputRate::PerInstance;
+                        if (perInst && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], 0, instances)) bad = "instance read past the end of its vertex buffer";
+                        else if (!perInst && !indexed && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], c.b, count)) bad = "vertex read past the end of the vertex buffer";
                     }
+                    if (bad) { fail(bad); break; }
+                }
+                if (vbDirty) {
+                    unsigned want = 0, wantDiv = 0;
+                    instanceConsts = false;
                     for (const VertexAttribute& a : L.attributes) {
+                        const VertexStream st = L.Stream(a.stream);
+                        const bool perInst = st.rate == InputRate::PerInstance;
+                        if (perInst && !hwInstancing) { instanceConsts = true; continue; }   // set per instance below
                         GLint n = 4; GLenum type = GL_FLOAT; GLboolean norm = GL_FALSE;
                         switch (a.format) {
                             case VertexFormat::Float1: n = 1; break;
@@ -452,14 +534,20 @@ bool GLDevice::Submit(const CommandList& list) {
                             case VertexFormat::Float4: n = 4; break;
                             case VertexFormat::UNorm8x4: n = 4; type = GL_UNSIGNED_BYTE; norm = GL_TRUE; break;
                         }
+                        g.BindBuffer(GL_ARRAY_BUFFER, vb[a.stream]->id);
                         g.EnableVertexAttribArray((GLuint)a.location);
-                        g.VertexAttribPointer((GLuint)a.location, n, type, norm, (GLsizei)L.stride,
-                                              (const void*)(std::uintptr_t)(vbOffset + a.offset));
+                        g.VertexAttribPointer((GLuint)a.location, n, type, norm, (GLsizei)st.stride,
+                                              (const void*)(std::uintptr_t)(vbOffset[a.stream] + a.offset));
                         want |= 1u << a.location;
+                        if (perInst) wantDiv |= 1u << a.location;
                     }
-                    for (int l = 0; l < kMaxAttributes; ++l)
-                        if ((enabledAttribs & (1u << l)) && !(want & (1u << l))) g.DisableVertexAttribArray((GLuint)l);
+                    for (int l = 0; l < kMaxAttributes; ++l) {
+                        const unsigned bit = 1u << l;
+                        if ((enabledAttribs & bit) && !(want & bit)) g.DisableVertexAttribArray((GLuint)l);
+                        if (hwInstancing && (divisors & bit) != (wantDiv & bit)) g.VertexAttribDivisor((GLuint)l, (wantDiv & bit) ? 1u : 0u);
+                    }
                     enabledAttribs = want;
+                    divisors = wantDiv;
                     vbDirty = false;
                 }
                 if (uniformsDirty && uniforms) {
@@ -479,22 +567,51 @@ bool GLDevice::Submit(const CommandList& list) {
                     }
                     uniformsDirty = false;
                 }
-                const std::uint32_t count = c.a - c.a % 3;
-                if (indexed) {
-                    g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->id);
-                    const std::size_t isz = ibType == IndexType::U16 ? 2 : 4;
-                    g.DrawElements(GL_TRIANGLES, (GLsizei)count, ibType == IndexType::U16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-                                   (const void*)(std::uintptr_t)(ibOffset + (std::size_t)c.b * isz));
+                const GLenum itype = ibType == IndexType::U16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+                const void* iptr = indexed ? (const void*)(std::uintptr_t)(ibOffset + (std::size_t)c.b * (ibType == IndexType::U16 ? 2 : 4)) : nullptr;
+                if (indexed) g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib->id);
+                if (hwInstancing && (instances > 1 || divisors)) {
+                    // One draw for every instance (GL 3.3 section 2.8.3: attributes with divisor 1 advance per instance).
+                    if (indexed) g.DrawElementsInstanced(GL_TRIANGLES, (GLsizei)count, itype, iptr, (GLsizei)instances);
+                    else g.DrawArraysInstanced(GL_TRIANGLES, (GLint)c.b, (GLsizei)count, (GLsizei)instances);
+                    CountDraw(count, instances);
+                } else if (instances > 1 || instanceConsts) {
+                    // No instanced draws on this context: one draw per instance, in order, its per-instance attributes
+                    // set as constant attributes (glVertexAttrib4fv, what an attribute with no array reads; GL 2.1
+                    // section 2.7) from the buffer's CPU copy. The same picture as the instanced draw.
+                    if (instanceConsts && !g.VertexAttrib4fv) { fail("per-instance attributes need glVertexAttrib4fv or instanced draws"); break; }
+                    for (std::uint32_t inst = 0; inst < instances && ok; ++inst) {
+                        for (const VertexAttribute& a : L.attributes) {
+                            const VertexStream st = L.Stream(a.stream);
+                            if (st.rate != InputRate::PerInstance) continue;
+                            const GLBuf& b = *vb[a.stream];
+                            if (b.shadow.empty()) { fail("instancing fallback: the per-instance buffer has no CPU copy"); break; }
+                            const std::size_t at = (std::size_t)vbOffset[a.stream] + (std::size_t)inst * st.stride + a.offset;
+                            float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                            const std::uint8_t* src = b.shadow.data() + at;
+                            if (a.format == VertexFormat::UNorm8x4) for (int k = 0; k < 4; ++k) v[k] = src[k] * (1.0f / 255.0f);
+                            else std::memcpy(v, src, (std::size_t)VertexFormatBytes(a.format));
+                            g.VertexAttrib4fv((GLuint)a.location, v);
+                        }
+                        if (!ok) break;
+                        if (indexed) g.DrawElements(GL_TRIANGLES, (GLsizei)count, itype, iptr);
+                        else g.DrawArrays(GL_TRIANGLES, (GLint)c.b, (GLsizei)count);
+                        CountDraw(count);
+                    }
                 } else {
-                    g.DrawArrays(GL_TRIANGLES, (GLint)c.b, (GLsizei)count);
+                    if (indexed) g.DrawElements(GL_TRIANGLES, (GLsizei)count, itype, iptr);
+                    else g.DrawArrays(GL_TRIANGLES, (GLint)c.b, (GLsizei)count);
+                    CountDraw(count);
                 }
-                CountDraw(count);
                 break;
             }
         }
     }
     // Leave GL the way the rest of the engine expects it.
-    for (int l = 0; l < kMaxAttributes; ++l) if (enabledAttribs & (1u << l)) g.DisableVertexAttribArray((GLuint)l);
+    for (int l = 0; l < kMaxAttributes; ++l) {
+        if (enabledAttribs & (1u << l)) g.DisableVertexAttribArray((GLuint)l);
+        if (divisors & (1u << l)) g.VertexAttribDivisor((GLuint)l, 0);
+    }
     for (int u = kMaxTextureSlots - 1; u >= 0; --u)
         if (usedUnits & (1u << u)) { g.ActiveTexture(GL_TEXTURE0 + u); g.BindTexture(GL_TEXTURE_2D, 0); }
     g.ActiveTexture(GL_TEXTURE0);
@@ -531,6 +648,8 @@ Caps QueryOpenGLCaps() {
     c.maxTextureSize = (int)maxTex;
     c.depthTextures = true;
     c.drawBaseVertex = false;   // glDrawElementsBaseVertex (GL 3.2) is not loaded yet
+    c.instancing = g.VertexAttribDivisor && g.DrawArraysInstanced && g.DrawElementsInstanced &&
+                   gl_render::ContextHas(3, 3, "GL_ARB_instanced_arrays", "GL_ARB_draw_instanced");
     c.needsBarriers = false;
     c.framesInFlight = 1;
     return c;
@@ -544,6 +663,12 @@ std::unique_ptr<Device> CreateOpenGLDevice(const GLDeviceOptions& opt) {
 TextureHandle WrapGLTexture(Device& dev, unsigned int glTexture, const TextureDesc& d) {
     if (dev.GetBackend() != Backend::OpenGL) return {};
     return static_cast<GLDevice&>(dev).Wrap(glTexture, d);
+}
+
+bool WrapGLFramebuffer(Device& dev, unsigned int fbo, int width, int height, bool hasDepth, TextureHandle& color, TextureHandle& depth) {
+    color = {}; depth = {};
+    if (dev.GetBackend() != Backend::OpenGL) return false;
+    return static_cast<GLDevice&>(dev).WrapFramebuffer(fbo, width, height, hasDepth, color, depth);
 }
 
 void AbandonGLDevice(Device& dev) {

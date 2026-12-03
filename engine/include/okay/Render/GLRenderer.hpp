@@ -41,7 +41,7 @@ namespace okay {
 class SkinnedMesh;
 class GpuTimer;
 class RenderFrameMarks;
-namespace rhi { class Device; class BloomPass; }
+namespace rhi { class Device; class BloomPass; class ParticlePass; }
 
 class GLRenderer {
 public:
@@ -120,6 +120,16 @@ public:
     /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
     /// A GL context must be current.
     GpuTimer* HardwareTimer();
+    /// Draw the scene's Particle Systems INSIDE the 3D frame (rhi::ParticlePass on this renderer's RHI device):
+    /// camera-facing quads, one instanced draw per system, depth-tested against the frame's real depth buffer (no
+    /// software occlusion pass), blended before the post chain. Off by default: the player and the editor draw
+    /// particles themselves until they switch to this (docs/rendering/rhi.md "Particles"); a host that turns it on
+    /// must stop drawing them itself.
+    void SetDrawParticles(bool on) { m_drawParticles = on; }
+    bool DrawsParticles() const { return m_drawParticles; }
+    /// Particles the last frame drew (0 when the switch is off or there were none), and their draw calls.
+    std::size_t LastParticleCount() const { return m_lastParticles; }
+    std::size_t LastParticleDraws() const { return m_lastParticleBatches; }
 
 private:
     // The whole frame (shadows, meshes, sky, post) into the renderer's own targets; the framebuffer that holds the finished
@@ -173,6 +183,11 @@ private:
     std::unique_ptr<rhi::Device> m_rhi;
     std::unique_ptr<rhi::BloomPass> m_rhiBloom;
     bool m_rhiFailed = false;
+    // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on m_rhi, made on first use.
+    std::unique_ptr<rhi::ParticlePass> m_rhiParticles;
+    bool m_drawParticles = false, m_particlesFailed = false;
+    std::size_t m_lastParticles = 0, m_lastParticleBatches = 0;
+    void DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h, bool linear);
     bool EnsureSsaoProgs();               // linear-depth + AO + multiply programs
     bool EnsureSsaoTargets(int w, int h);
     void DestroySsao();

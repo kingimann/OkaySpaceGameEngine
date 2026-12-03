@@ -43,3 +43,23 @@ glass60 textureSwitches 1
 glass60 triangles 768
 glass60 uploadBytes 0
 glass60 uploads 0
+# Particle scenes (2026-12-03, docs/rendering/rhi.md "Particles round"): 10 Particle Systems drawn inside the frame by
+# GLRenderer::SetDrawParticles, one instanced draw each (10 of the draws) and ONE upload of all instances (52 bytes each).
+particles10k constants 229
+particles10k draws 174
+particles10k materialSwitches 2
+particles10k programSwitches 3
+particles10k readbacks 1
+particles10k textureSwitches 1
+particles10k triangles 21968
+particles10k uploadBytes 520000
+particles10k uploads 1
+particles100k constants 229
+particles100k draws 174
+particles100k materialSwitches 2
+particles100k programSwitches 3
+particles100k readbacks 1
+particles100k textureSwitches 1
+particles100k triangles 201968
+particles100k uploadBytes 5200000
+particles100k uploads 1

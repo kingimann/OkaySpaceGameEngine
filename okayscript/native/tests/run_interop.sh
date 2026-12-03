@@ -5,8 +5,8 @@
 # interop/NAME.cpp     the C++ program (it owns main). Its OkayScript side: interop/NAME.okay and interop/NAME_*.okay if
 #                      there, and the files listed in interop/NAME.sources (paths from the repository root), each built
 #                      to its own object. interop/NAME.flags: extra `okayscript build` options.
-# It is linked with `g++ -std=c++17 -O2` (the engine's include folder on the path, linker warnings fatal: an object
-# without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
+# It is linked with `g++ -std=c++17 -O2 -ffp-contract=off` (the engine's include folder on the path, linker warnings
+# fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
 # OKAY_INTEROP_TARGET=windows-stand-ins runs the same programs with the windows-x64 objects' code (section 33): each
@@ -42,6 +42,8 @@ if [[ -z "$OBJDIR" && ! -x "$OK" ]]; then
 fi
 read -r -a EXTRA <<< "${OKAYSCRIPT_BUILD_FLAGS:-}"
 RUN="${OKAY_INTEROP_TARGET:-linux-x64}"
+# -ffp-contract=off: g++ fuses a*b+c into one fused multiply-add on AArch64 by default (one rounding instead of two),
+# so its floats differ from the source as written in the last bit; OkayScript does what the source says.
 CXXDEFS=()
 RUNNER=()
 BUILD_ONLY=0
@@ -113,7 +115,7 @@ for cpp in interop/*.cpp; do
     elif ! "$OKLD" -o "$exe" "$OUT/$name.cc.o" "${objs[@]}" "${LIBC[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(head -n 1 "$OUT/$name.lerr")"
     fi
-  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
          "${objs[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
   fi

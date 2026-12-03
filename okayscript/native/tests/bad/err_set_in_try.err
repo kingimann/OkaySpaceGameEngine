@@ -1,0 +1,1 @@
+bad/err_set_in_try.okay:19:15: error OS2007: `v` is used before it is set

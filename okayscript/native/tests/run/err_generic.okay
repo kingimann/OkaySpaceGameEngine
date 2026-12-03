@@ -1,0 +1,73 @@
+module err_generic
+
+// Generic functions that throw (design note 35): each instance has the same error type; the type arguments change
+// only the result.
+
+enum LookupError {
+    Missing(i32 index),
+}
+
+T At<T>(List<T> items, i32 i) throws LookupError {
+    if (i < 0 || i as u64 >= items.Length()) {
+        throw LookupError.Missing(i)
+    }
+    return items.Get(i as u64)
+}
+
+T Bigger<T: Ordered>(own T a, own T b) throws LookupError {
+    if (a.Compare(b) == 0) {
+        throw LookupError.Missing(-1)
+    }
+    if (a.Compare(b) > 0) {
+        return a
+    }
+    return b
+}
+
+interface Ordered {
+    i32 Compare(this, Ordered other)
+}
+
+struct Num : Ordered {
+    i64 v
+    public i32 Compare(this, Ordered other) {
+        if (other is Num o) {
+            if (v < o.v) {
+                return -1
+            }
+            if (v > o.v) {
+                return 1
+            }
+        }
+        return 0
+    }
+}
+
+i64 Missing(LookupError e) {
+    match (e) {
+        Missing(i) => return i as i64
+    }
+}
+
+void main() {
+    List<i64> nums = List<i64>()
+    nums.Push(5)
+    nums.Push(8)
+    List<f64> fl = List<f64>()
+    fl.Push(2.5)
+    print(At<i64>(nums, 1) catch -1)
+    print(At<i64>(nums, 2) catch -1)
+    print(At(fl, 0) catch -1.0)
+    print(At(fl, -3) catch -1.0)
+    try {
+        print(try At(nums, 0) + try At(nums, 7))
+    } catch (LookupError e) {
+        print(Missing(e))
+    }
+    var a = Num { v = 3 }
+    var b = Num { v = 9 }
+    Num big = Bigger(a, b) catch Num { v = 0 }
+    print(big.v)
+    Num same = Bigger(a, a) catch Num { v = -100 }
+    print(same.v)
+}

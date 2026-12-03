@@ -1,0 +1,25 @@
+module err_panic_through_try
+
+// A panic below a `try` call: the stack trace shows every frame, the functions that throw included (design note 35:
+// stack traces are unchanged).
+
+enum E {
+    Fail,
+}
+
+i64 Divide(i64 a, i64 b) throws E {
+    if (a < 0) {
+        throw E.Fail
+    }
+    return a / b
+}
+
+i64 Ratio(i64 a, i64 b) throws E {
+    return try Divide(a, b) + 1
+}
+
+void main() {
+    print(Ratio(6, 3) catch -1)
+    print(Ratio(-6, 3) catch -1)
+    print(Ratio(6, 0) catch -1)
+}

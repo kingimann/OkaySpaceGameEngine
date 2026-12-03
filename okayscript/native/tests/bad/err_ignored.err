@@ -1,0 +1,1 @@
+bad/err_ignored.okay:13:13: error OS2090: `Get` can fail with E, and the error cannot be ignored: write `try Get(..)` to pass it on, or `Get(..) catch value` to use a value instead

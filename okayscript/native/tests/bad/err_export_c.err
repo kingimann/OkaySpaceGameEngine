@@ -1,0 +1,1 @@
+bad/err_export_c.okay:8:39: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)

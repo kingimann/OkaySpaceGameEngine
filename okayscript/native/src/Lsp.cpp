@@ -349,7 +349,9 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
         first = false;
         s += ModeWord(p.mode) + TypeRefText(p.type.get()) + " " + p.name;
     }
-    return s + ")";
+    s += ")";
+    if (f.errorType) s += " throws " + TypeRefText(f.errorType.get());  // design note 35
+    return s;
 }
 
 std::string StructText(const StructDecl& d) {
@@ -409,6 +411,7 @@ public:
             if (At(d.line, d.col, d.name)) return FuncNamed(d.name, "");
             for (const Param& p : d.params) TypeAt(p.type.get());
             TypeAt(d.result.get());
+            TypeAt(d.errorType.get());
         }
         for (const StructDecl& s : file.structs) {
             if (At(s.line, s.col, s.name)) return StructNamed(s.name, file.name);
@@ -589,6 +592,7 @@ private:
             TypeAt(d.params[i].type.get());
         }
         TypeAt(d.result.get());
+        TypeAt(d.errorType.get());
         if (d.body) Statement(*d.body);
     }
 
@@ -624,7 +628,8 @@ private:
 
     void Statement(const Stmt& s) {
         if (hit.kind != Hit::None) return;
-        if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const) VarAt(s.nameLine, s.nameCol, s.name, s.var);
+        if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::TryCatch)
+            VarAt(s.nameLine, s.nameCol, s.name, s.var);
         if (s.kind == StmtKind::ForEach) {
             VarAt(s.nameLine, s.nameCol, s.name, s.var);
             if (!s.idxName.empty()) VarAt(s.idxLine, s.idxCol, s.idxName, s.idxVar);
@@ -730,6 +735,7 @@ private:
         }
         for (const auto& k : e.kids)
             if (k) Expression(*k);
+        if (e.orElse) Expression(*e.orElse);  // `F(..) catch value` (design note 35)
     }
 };
 
@@ -758,7 +764,8 @@ private:
         for (const Pattern& s : p.subs) Pat(s);
     }
     void Statement(const Stmt& s) {
-        if ((s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::ForEach) && s.var == var_)
+        if ((s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::ForEach ||
+             s.kind == StmtKind::TryCatch) && s.var == var_)
             Found(s.nameLine, s.nameCol);
         if (s.kind == StmtKind::ForEach && s.idxVar == var_) Found(s.idxLine, s.idxCol);
         for (const auto& b : s.body)
@@ -1383,6 +1390,7 @@ private:
         static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
+                                            "try", "catch", "throw", "throws",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});
         static const char* const types[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",

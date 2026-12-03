@@ -28,16 +28,19 @@ void main() {
     childArgs.Push(String("tab\there"))
     childArgs.Push(String("\u{e9}t\u{e9}"))
     String out = String("")
-    i64 code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out)
+    i64 code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out) catch -1
     print(code)
     os.Write(1, out.AsStr())
     List<String> plain = List<String>()
     plain.Push(String("child"))
     plain.Push(String("not captured"))
-    print(os.Run(args.Get(0).AsStr(), plain))
+    print(os.Run(args.Get(0).AsStr(), plain) catch -1)
     String none = String("")
-    i64 missing = os.RunCapture("okay-no-such-program-here", plain, ref none)
-    print(missing)
-    print(os.ErrorText(missing))
+    try {
+        try os.RunCapture("okay-no-such-program-here", plain, ref none)
+        print("not reached")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
     print(none.Length())
 }

@@ -6,9 +6,10 @@ import std.os.cmdline as cmdline
 // The process (design note 8, std.os; design note 28): its arguments, its environment, clocks, sleeping, ending it,
 // running other programs, the current folder and the CPU count. The same on linux-x64, linux-arm64 and windows-x64:
 // the work is done by std.os.layer, one file per operating system (std/os/linux.okay, std/os/windows.okay).
-// A failure is returned as a value until `throws` comes (design note 4, 23.2 row 13): a negative number, the Linux
-// error number made negative on every target (Windows errors are translated to them); ErrorText says it in words.
-// Our own code.
+// A failure is an IoError (design note 35): the functions that can fail say `throws IoError`, and the caller writes
+// `try` (pass it on) or `catch` (handle it). std.os.layer reports a failure as a negative Linux error number on every
+// target (it turns Windows error codes into them, design note 28); ErrorFromNumber makes the IoError of one, and
+// ErrorText says an IoError in words. Our own code.
 
 // The program's arguments as Strings: [0] the program as it was started, then each argument. Linux: the bytes the OS
 // gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (std.os.cmdline), as UTF-8.
@@ -61,23 +62,25 @@ public void Exit(i32 code) {
     }
 }
 
-// Run `program` with `args`, wait for it and return its exit code; a negative error when it could not be started
-// (-2: no such program). Its standard input, output and error are this program's. Linux finds a program without a '/'
+// Run `program` with `args`, wait for it and return its exit code; IoError.NotFound when there is no such program,
+// another IoError when it could not be started. Its standard input, output and error are this program's. Linux finds a program without a '/'
 // through PATH; Windows (CreateProcessW) looks beside this program, in the current folder, the system folders and
 // PATH, and adds ".exe" when the name has no extension. A program ended by a signal (Linux) gives 128 + the signal.
-public i64 Run(str program, List<String> args) {
+public i64 Run(str program, List<String> args) throws IoError {
     String none = String("")
-    return layer.Run(program, args, false, ref none)
+    return try Checked(layer.Run(program, args, false, ref none))
 }
 
 // Run as Run does, but what the program writes to its standard output is appended to `output`.
-public i64 RunCapture(str program, List<String> args, ref String output) {
-    return layer.Run(program, args, true, ref output)
+public i64 RunCapture(str program, List<String> args, ref String output) throws IoError {
+    return try Checked(layer.Run(program, args, true, ref output))
 }
 
-// The current folder (a full path) appended to `out`; 0 or the error.
-public i64 CurrentDir(ref String out) {
-    return layer.CurrentDir(ref out)
+// The current folder (a full path).
+public String CurrentDir() throws IoError {
+    String out = String("")
+    try Checked(layer.CurrentDir(ref out))
+    return out
 }
 
 // How many CPUs this program can run on (at least 1).
@@ -90,28 +93,85 @@ public String CommandLine(str program, List<String> args) {
     return cmdline.Join(program, args)
 }
 
-// A failure number of std.os or std.fs in words.
-public str ErrorText(i64 error) {
-    match (-error) {
-        0 => return "no error"
-        1 => return "not allowed"
-        2 => return "no such file or folder"
-        5 => return "input/output error"
-        8 => return "not a program that can be run"
-        9 => return "not an open file"
-        12 => return "out of memory"
-        13 => return "permission denied"
-        16 => return "in use"
-        17 => return "already there"
-        18 => return "on another drive or file system"
-        20 => return "not a folder"
-        21 => return "a folder"
-        22 => return "invalid argument"
-        24 => return "too many open files"
-        28 => return "no space left"
-        32 => return "the other end of the pipe is closed"
-        36 => return "name too long"
-        39 => return "folder not empty"
-        _ => return "error"
+// ---- errors (design note 35)
+
+// What went wrong in std.os or std.fs. std.os.layer gives a negative Linux error number on every target (Windows error
+// codes are turned into those first, design note 28: the Windows codes are named below); ErrorFromNumber picks the case.
+public enum IoError {
+    NotFound,         // no such file, folder or program (Linux 2; Windows 2, 3, 15)
+    NotAllowed,       // permission denied, or not allowed (Linux 13 and 1; Windows 5)
+    AlreadyExists,    // (Linux 17; Windows 80, 183)
+    NotAFolder,       // a folder was needed (Linux 20; Windows 267)
+    IsAFolder,        // a file was needed (Linux 21)
+    FolderNotEmpty,   // (Linux 39; Windows 145)
+    InUse,            // (Linux 16; Windows 32, 33)
+    InvalidArgument,  // for example a path with a 0 byte in it, or not valid text (Linux 22; Windows 87, 123)
+    NameTooLong,      // (Linux 36; Windows 206)
+    NotOpen,          // the file is not open (Linux 9; Windows 6)
+    NotAProgram,      // not a program that can be run (Linux 8; Windows 193)
+    OtherDrive,       // a rename to another drive or file system (Linux 18; Windows 17)
+    NoSpace,          // no space left (Linux 28; Windows 112)
+    OutOfMemory,      // (Linux 12; Windows 8, 14)
+    TooManyOpen,      // too many open files (Linux 24 and 23; Windows 4)
+    PipeClosed,       // the other end of the pipe is closed (Linux 32; Windows 109)
+    DeviceFailed,     // an input/output error, or a write that wrote nothing (Linux 5; any other Windows code)
+    Other(i32 number) // any other Linux error number
+}
+
+// The IoError of a negative Linux error number (what std.os.layer gives).
+public IoError ErrorFromNumber(i64 number) {
+    match (-number) {
+        2 => return IoError.NotFound
+        1 => return IoError.NotAllowed
+        13 => return IoError.NotAllowed
+        17 => return IoError.AlreadyExists
+        20 => return IoError.NotAFolder
+        21 => return IoError.IsAFolder
+        39 => return IoError.FolderNotEmpty
+        16 => return IoError.InUse
+        22 => return IoError.InvalidArgument
+        36 => return IoError.NameTooLong
+        9 => return IoError.NotOpen
+        8 => return IoError.NotAProgram
+        18 => return IoError.OtherDrive
+        28 => return IoError.NoSpace
+        12 => return IoError.OutOfMemory
+        23 => return IoError.TooManyOpen
+        24 => return IoError.TooManyOpen
+        32 => return IoError.PipeClosed
+        5 => return IoError.DeviceFailed
+        _ => return IoError.Other((-number) as i32)
+    }
+}
+
+// A result of std.os.layer: the number itself when it is 0 or more, else its error.
+public i64 Checked(i64 result) throws IoError {
+    if (result < 0) {
+        throw ErrorFromNumber(result)
+    }
+    return result
+}
+
+// An IoError in words.
+public str ErrorText(IoError e) {
+    match (e) {
+        NotFound => return "no such file or folder"
+        NotAllowed => return "permission denied"
+        AlreadyExists => return "already there"
+        NotAFolder => return "not a folder"
+        IsAFolder => return "a folder"
+        FolderNotEmpty => return "folder not empty"
+        InUse => return "in use"
+        InvalidArgument => return "invalid argument"
+        NameTooLong => return "name too long"
+        NotOpen => return "not an open file"
+        NotAProgram => return "not a program that can be run"
+        OtherDrive => return "on another drive or file system"
+        NoSpace => return "no space left"
+        OutOfMemory => return "out of memory"
+        TooManyOpen => return "too many open files"
+        PipeClosed => return "the other end of the pipe is closed"
+        DeviceFailed => return "input/output error"
+        Other(_) => return "error"
     }
 }

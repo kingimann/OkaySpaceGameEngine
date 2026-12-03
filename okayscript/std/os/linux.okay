@@ -9,7 +9,8 @@ import std.arch.linux_x64 as sys
 // renameat, stat): clone with SIGCHLD, dup3, renameat2 and statx do the same on both. Flags whose values differ between
 // the two (O_DIRECTORY) are not used either.
 // A failure is the Linux error number made negative (-2 no such file or folder, -13 permission denied, -17 exists,
-// -20 not a folder, -21 a folder, -22 invalid, -39 folder not empty); std.os.ErrorText names them.
+// -20 not a folder, -21 a folder, -22 invalid, -39 folder not empty). These numbers stay inside the standard library:
+// std.os and std.fs turn them into std.os.IoError (os.ErrorFromNumber) and throw it (design note 35).
 // Our own code, written from the Linux man pages of the calls named below and the System V AMD64 ABI (3.4.1: the
 // process stack at entry, argc, argv, 0, the environment, 0).
 

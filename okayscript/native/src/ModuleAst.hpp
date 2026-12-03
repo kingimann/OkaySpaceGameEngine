@@ -65,6 +65,11 @@ struct Expr {
     bool refArg = false;            // a call argument written `ref x` (design note 3.1 rule 3)
     bool ownArg = false;            // a call argument written `own x`
     bool spawn = false;             // a Call written `spawn F(args)`: F runs on a new thread (design note 30)
+    // Typed errors (design note 35): a Call of a function that `throws` is written `try F(args)` (1: the error goes to
+    // the enclosing `try { } catch` block, or up to the caller) or `F(args) catch value` (2: on an error the call gives
+    // `orElse` instead).
+    int tryKind = 0;
+    std::unique_ptr<Expr> orElse;
     std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<i64>(..)`, `List<i32>()`
 
     // Filled by the checker.
@@ -105,6 +110,8 @@ enum class StmtKind {
     Switch,    // expr = the value; per case i: caseValues[i] (empty: default), body[i] a Block
     Const,     // a local `const`: name, declType (may be null), expr
     Match,     // match (expr) { arms }: one arm per case, tried in order
+    Throw,     // throw expr: the error goes to the enclosing `try { } catch` block, or up to the caller (design note 35)
+    TryCatch,  // try thenS catch (declType name) elseS: an error of a `try` call or `throw` in thenS runs elseS
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
@@ -193,6 +200,7 @@ struct FuncDecl {
     bool isPublic = false;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
+    std::unique_ptr<TypeRef> errorType;  // `throws E` (design note 35): the error the function can give, null: none
     bool refResult = false;           // `ref T f(..)`: the result is a place inside a parameter (design note 3.1 rule 4)
     std::vector<Param> params;
     std::unique_ptr<Stmt> body;  // null for an `extern "C"` declaration

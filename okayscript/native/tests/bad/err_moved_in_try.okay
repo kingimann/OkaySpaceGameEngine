@@ -1,0 +1,25 @@
+module err_moved_in_try
+
+// A value that moved inside the `try` block may be gone when the catch runs (the error can come after the move): the
+// catch block cannot use it (design note 35: the catch starts from what is true at every place an error can come).
+enum E {
+    Fail,
+}
+
+void Keep(own String s) {
+    print(s.AsStr())
+}
+
+void Check() throws E {
+    throw E.Fail
+}
+
+void main() {
+    String s = String("text")
+    try {
+        Keep(s)
+        try Check()
+    } catch (E e) {
+        print(s.AsStr())
+    }
+}

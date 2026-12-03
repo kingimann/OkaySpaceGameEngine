@@ -150,6 +150,9 @@ struct FuncInfo {
     // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
     bool refResult = false;
     bool refChangeable = false;
+    // `throws E` (design note 35): the error it can give (an enum of at most 8 bytes), or null. Returned beside the
+    // result: the second result register holds 0, or the error's bytes plus one.
+    const Type* error = nullptr;
     // A method of a generic struct's instance is checked and compiled only when something calls it (as a C++ template's
     // members are), so List<String> works although List.Sort needs `<` (section 22). Cleanup is always used.
     bool lazy = false;

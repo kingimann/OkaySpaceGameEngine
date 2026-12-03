@@ -2,8 +2,6 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SpriteAnimator.hpp"
-#include "okay/Physics/Collider2D.hpp"
-#include "okay/Physics/Collider3D.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -279,10 +277,7 @@ static void MoveLayer(GameObject& g, int newLayer) {
     const int old = g.layer;
     g.layer = newLayer;
     if (old == newLayer) return;
-    for (const auto& c : g.Components()) {
-        if (auto* c3 = dynamic_cast<Collider3D*>(c.get())) { if (c3->layer == old) c3->layer = newLayer; }
-        else if (auto* c2 = dynamic_cast<Collider2D*>(c.get())) { if (c2->layer == old) c2->layer = newLayer; }
-    }
+    for (const auto& c : g.Components()) c->OnObjectLayerChanged(old, newLayer);   // the colliders follow (Component hook)
 }
 
 bool GameObject::SetLayer(int newLayer, bool includeChildren) {

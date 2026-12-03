@@ -2204,23 +2204,23 @@ in `WindowsOs.cpp`. The OS2031 Windows message now lists the calls from the tabl
   byte for byte equal for Scan and for LexModule, and ParseF64Status must give strtod's bits and ERANGE status on a
   file of number texts (edges written out: halfway cases, DBL_MAX, DBL_MIN, the subnormals, 1e-330 to 1e310, exact
   decimal expansions of powers of two).
-- Short run, in `bash okayscript/native/build.sh --test`: 372 files and 2,000 random inputs; Scan 118,364 tokens and
-  1,357 errors, LexModule 115,377 tokens and 1,450 errors, 2,687 numbers: all equal (about 1 second).
+- Short run, in `bash okayscript/native/build.sh --test`: 372 files and 2,000 random inputs; Scan 108,024 tokens and
+  1,356 errors, LexModule 105,275 tokens and 1,443 errors, 2,687 numbers: all equal (about 1 second).
 - Full run (`run_selfhost.sh ... --full`, seeds 1, 2 and 3): 372 files and 20,000 random inputs each, all equal: Scan
-  474,316 / 498,000 / 426,781 tokens with 13,566 / 13,750 / 13,557 errors; LexModule 436,045 / 475,280 / 393,094 tokens
-  with 14,543 / 14,703 / 14,621 errors; 20,687 numbers each. Every error message occurs in the random set except
+  497,342 / 508,887 / 511,670 tokens with 13,626 / 13,614 / 13,567 errors; LexModule 472,329 / 481,832 / 477,364 tokens
+  with 14,567 / 14,589 / 14,478 errors; 20,687 numbers each. Every error message occurs in the random set except
   ReadEscape's "unterminated string" / "unterminated character literal", which Scan always reports first.
 - New programs in the exit test (all three targets): `run/parse_f64_exact` (the exact path and the edges, expected
   values from glibc's strtod), `bad/number_too_large`, `bad/range_number_too_large`, `bad/os_args_on_windows`,
   `bad/fs_on_windows`.
 
 **Timings** (the 372 repository files, 60,144 Scan tokens / 59,364 LexModule tokens, lexed 20 times after reading,
-whole-process wall clock, best of 3, three runs; C++ `g++ -O2`, OkayScript `--release`; the machine shared):
+whole-process wall clock, best of 3, six runs; C++ `g++ -O2`, OkayScript `--release`; the machine shared):
 
 | | C++ | OkayScript | OkayScript is |
 |---|---|---|---|
-| Scan | 13.8 to 17.2 million tokens/s | 0.74 to 0.88 million tokens/s | 16 to 23 times slower |
-| LexModule | 6.7 to 8.0 million tokens/s | 0.45 to 0.49 million tokens/s | 15 to 18 times slower |
+| Scan | 11.2 to 17.2 million tokens/s | 0.73 to 0.88 million tokens/s | 15 to 23 times slower |
+| LexModule | 6.2 to 8.0 million tokens/s | 0.45 to 0.58 million tokens/s | 11 to 18 times slower |
 
 Where the time goes (callgrind on 60 files): no inlining of the small methods (`Peek`, `Advance`: 13 percent), struct
 copies of each 56-byte Token (List Push/Pop/Swap and std.mem's CopyBytes: about 25 percent), local arrays that start

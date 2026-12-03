@@ -11,6 +11,7 @@
 // Our own code.
 #include "ModuleParser.hpp"
 #include "Diag.hpp"
+#include "okay/Core/Random.hpp"
 #include "okayscript/Lexer.hpp"
 
 #include <cerrno>
@@ -130,14 +131,10 @@ void DumpNumbers(const std::string& text, std::string& out) {
     }
 }
 
-// ---- random inputs (a 64-bit LCG with Knuth's MMIX constants; any fixed sequence will do)
+// ---- random inputs (the engine's shared generator, okay::Random: any fixed sequence will do)
 struct Rng {
-    std::uint64_t s;
-    std::uint64_t Next() {
-        s = s * 6364136223846793005ULL + 1442695040888963407ULL;
-        return s >> 33;
-    }
-    std::size_t Below(std::size_t n) { return n ? static_cast<std::size_t>(Next() % n) : 0; }
+    okay::Random r;
+    std::size_t Below(std::size_t n) { return n ? static_cast<std::size_t>(r.Below(n)) : 0; }
 };
 
 const char* const kPieces[] = {
@@ -226,7 +223,7 @@ void EdgeNumbers(std::string& out) {
 }
 
 int Generate(const std::string& dir, std::size_t count, std::uint64_t seed, const std::string& repoList) {
-    Rng r{seed * 2654435761ULL + 1};
+    Rng r{okay::Random(seed)};
     std::vector<std::string> repo;
     if (!repoList.empty()) {
         std::string list;

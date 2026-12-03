@@ -841,10 +841,15 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Or:
     case Inst::Op::Xor:
     case Inst::Op::Mul: {
-        int acc = intAcc(in);
-        loadReg(im, acc, in.a);
-        aluWith(im, in.op, acc, in.b);
-        storeReg(im, in.dst, acc);
+        // a commutative operation whose result shares b's register (ir/ir.cpp's register hint): b op a in place
+        Inst x = in;
+        if (x.op != Inst::Op::Sub && intRegOf(x.dst) >= 0 && intReg(x.b) == intRegOf(x.dst) &&
+            !(x.a.kind == Operand::Kind::Reg && x.a.reg == x.b.reg))
+            std::swap(x.a, x.b);
+        int acc = intAcc(x);
+        loadReg(im, acc, x.a);
+        aluWith(im, x.op, acc, x.b);
+        storeReg(im, x.dst, acc);
         break;
     }
     case Inst::Op::Shl:

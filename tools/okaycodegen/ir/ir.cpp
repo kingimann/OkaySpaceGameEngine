@@ -441,6 +441,27 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
     h.pool = pool;
     if (!gAllocate) return h;
 
+    std::vector<const Inst*> instAt(static_cast<std::size_t>(at), nullptr);
+    for (const Site& site : sites)
+        instAt[static_cast<std::size_t>(site.index)] =
+            &f.blocks[static_cast<std::size_t>(site.block)].code[static_cast<std::size_t>(site.inst)];
+    // the instructions whose result may share a dying operand's register (see the scan)
+    auto hintable = [](const Inst& in, bool floats) {
+        if (in.dst < 0) return false;
+        if (floats)
+            return (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Sub || in.op == Inst::Op::Mul ||
+                              in.op == Inst::Op::Div)) ||
+                   (in.op == Inst::Op::Mov && in.extra == 8);
+        if (in.fp) return false;
+        switch (in.op) {
+        case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::And: case Inst::Op::Or:
+        case Inst::Op::Xor: case Inst::Op::Mul: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
+        case Inst::Op::Not:
+            return true;
+        default:
+            return false;
+        }
+    };
     // One linear scan per register class (Poletto and Sarkar 1999): the integer values over the integer homes, then
     // the float values over the float homes. Each interval is a value's first to last instruction (begin, end above).
     struct Iv {
@@ -495,7 +516,34 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             active.swap(keep);
             int reg = -1;
             bool call = crosses(iv);
-            if (call) reg = take(freeCallee);
+            // A value made by a copy or an operation whose operand is read for the last time there takes that
+            // operand's register (a register hint, Poletto and Sarkar's linear scan with the coalescing of a move's
+            // ends): the copy then disappears and "x = a + b" is "a += b". x64/select.cpp computes these forms in the
+            // result's register after reading the operands, and swaps a commutative operation's operands when the
+            // result shares b's register.
+            if (iv.b >= 0 && iv.b < static_cast<int>(instAt.size()) && instAt[static_cast<std::size_t>(iv.b)] != nullptr) {
+                const Inst& in = *instAt[static_cast<std::size_t>(iv.b)];
+                if (in.dst == iv.v && hintable(in, floats)) {
+                    // (float operations are not swapped: with two NaNs the first operand's payload is the result)
+                    const bool commutes = !in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Mul ||
+                                                     in.op == Inst::Op::And || in.op == Inst::Op::Or ||
+                                                     in.op == Inst::Op::Xor);
+                    for (const Operand* o : {&in.a, &in.b}) {
+                        if (o == &in.b && !commutes) break;
+                        if (o->kind != Operand::Kind::Reg) continue;
+                        for (std::size_t i = 0; i < active.size(); ++i) {
+                            const Act& a = active[i];
+                            if (a.v != o->reg || a.e != iv.b) continue;
+                            if (call && a.reg >= calleeCount) continue;  // a value across a call wants a kept register
+                            reg = a.reg;
+                            active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
+                            break;
+                        }
+                        if (reg >= 0) break;
+                    }
+                }
+            }
+            if (reg < 0 && call) reg = take(freeCallee);
             if (reg < 0 && !call) reg = take(freeCaller);
             if (reg < 0) reg = take(freeCallee);
             if (reg < 0) reg = take(freeCaller);

@@ -37,7 +37,10 @@ struct Fix {
 
 struct Image {
     Arch arch = Arch::X64;
-    std::size_t dataAlign = 1;  // layoutData starts the read-only and the writable data at a multiple of this
+    // layoutData starts the read-only and the writable data at a multiple of this. 8, so every item is 8-aligned: with
+    // 1 the first writable item followed the read-only bytes at any offset, and a lock or futex word there was
+    // misaligned (futex(2) refuses it with EINVAL; a lock cmpxchg across a cache line is a split lock).
+    std::size_t dataAlign = 8;
     std::vector<unsigned char> bytes;
     std::map<std::string, std::size_t> labels;
     std::vector<Fix> fixes;

@@ -4,6 +4,7 @@
 #include "check.hpp"
 
 #include "link/link.hpp"
+#include "obj/image.hpp"
 #include "x64/linux_elf.hpp"
 
 #include <cstdint>
@@ -122,5 +123,25 @@ int main() {
     std::vector<unsigned char> linked = linkObjects({obj}, linkError);
     check("linked", !linked.empty(), linkError);
     if (!linked.empty()) check("linked runs, exit 42", runFile(linked) == 42);
+    // Every global is 8-aligned, the first writable one after an odd-sized read-only one included: futex(2) refuses a
+    // misaligned word (EINVAL), and the Windows threads' lock table was the first writable item of their programs.
+    {
+        Module d;
+        Global text;
+        text.name = "text";
+        text.rodata = true;
+        text.size = 5;
+        text.bytes.assign(5, 'a');
+        Global word;
+        word.name = "word";
+        word.size = 8;
+        word.bytes.assign(8, 0);
+        d.globals = {text, word};
+        Image im;
+        im.bytes.assign(8, 0x90);  // code that ends 8-aligned, as the executable writers leave it
+        layoutData(im, d);
+        check("read-only data 8-aligned", im.labels["text"] % 8 == 0);
+        check("first writable global 8-aligned", im.labels["word"] % 8 == 0);
+    }
     return okaycodegen_test::finish("objfile");
 }

@@ -663,14 +663,30 @@ void selectFunction(Image& im, const Function& f) {
     std::vector<int> saveDisp;
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         saveDisp.push_back(-(saveBase + 8 * (static_cast<int>(i) + 1)));
-    // The frame record, then the frame.
+    // The frame record, then the frame. Each step is recorded for the unwind tables (Image::frames, obj/eh_frame.hpp),
+    // places counted from the stack pointer the prologue ends with (x29 - used).
+    Image::Frame frame;
+    frame.start = start;
+    using Step = Image::FrameStep;
     stp(im, X29, X30, Sp, -16, 1);
+    frame.prolog.push_back({Step::Alloc, im.bytes.size(), 0, 16});
+    frame.prolog.push_back({Step::SaveGp, im.bytes.size(), X29, used});
+    frame.prolog.push_back({Step::SaveGp, im.bytes.size(), X30, used + 8});
     movSp(im, X29, Sp);
+    frame.frameReg = X29;
+    frame.frameRegAt = im.bytes.size();
     adjustSp(im, used, true);
-    for (std::size_t i = 0; i < homes.saved.size(); ++i)
+    if (used) frame.prolog.push_back({Step::Alloc, im.bytes.size(), 0, used});
+    for (std::size_t i = 0; i < homes.saved.size(); ++i) {
         frameMem(im, true, kPhys[homes.saved[i]], saveDisp[i], 8);
-    for (std::size_t i = 0; i < homes.fsaved.size(); ++i)
+        frame.prolog.push_back({Step::SaveGp, im.bytes.size(), kPhys[homes.saved[i]], used + saveDisp[i]});
+    }
+    for (std::size_t i = 0; i < homes.fsaved.size(); ++i) {
         frameMemFp(im, true, fpPhys(homes.fsaved[i]), fpSaveDisp[i], 8);
+        frame.prolog.push_back({Step::SaveXmm, im.bytes.size(), fpPhys(homes.fsaved[i]), used + fpSaveDisp[i]});
+    }
+    frame.prologEnd = im.bytes.size();
+    im.frames.push_back(frame);
     int inRegs = f.params < kAapcsIntArgRegs ? f.params : kAapcsIntArgRegs;
     for (int i = 0; i < inRegs; ++i) frameMem(im, true, kAapcsIntArgs[i], slotDisp(i), 8);
     if (f.varIntNamed >= 0 && !localOff.empty()) {
@@ -701,7 +717,9 @@ void selectFunction(Image& im, const Function& f) {
         frameMemFp(im, false, fpPhys(homes.fsaved[i]), fpSaveDisp[i], 8);
     movSp(im, Sp, X29);
     ldp(im, X29, X30, Sp, 16, 2);
+    im.frames.back().epilog = im.bytes.size();
     ret(im);
+    im.frames.back().end = im.bytes.size();
     curHomes = nullptr;
     addFunctionSymbol(im, f, start);
 }

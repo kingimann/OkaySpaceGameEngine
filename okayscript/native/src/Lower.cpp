@@ -8,6 +8,8 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "arm64/abi_aapcs64.hpp"
+
 #include "x64/abi_sysv.hpp"
 #include "x64/abi_win64.hpp"
 #include "WindowsOs.hpp"
@@ -19,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace okayscript {
@@ -88,12 +91,19 @@ struct CValue {
     int memOff = 0;
     std::vector<CPiece> pieces;  // scalars: one; aggregates in registers: one per eightbyte
     bool sse[2] = {false, false};  // a result's eightbyte classes
+    // AAPCS64 (PlanA64Call): byRef, a composite over 16 bytes passed as the address of a copy (pieces[0] holds the
+    // address); hfa, a homogeneous floating-point aggregate whose members (pieces, `width` bytes each, at k * width)
+    // travel one per V register.
+    bool byRef = false;
+    bool hfa = false;
 };
 struct CPlan {
     std::vector<CValue> params;
     CValue result;
     bool hiddenResult = false;
     int ints = 0, fps = 0, memBytes = 0;
+    // AAPCS64: the result needs the edge stub (arm64/c_edge.hpp): through x8 (hiddenResult), or an HFA of 2-4 members.
+    bool edge = false;
 };
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
@@ -207,6 +217,101 @@ CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const 
             okaycodegen::CallConv::Place pl = t->IsFloat() ? cc.placeFp(c, w) : cc.placeInt(c, 1, 8);
             if (pl.memory) v.pieces.push_back(CPiece{CPiece::Mem, pl.memOff, w});
             else v.pieces.push_back(CPiece{t->IsFloat() ? CPiece::FpReg : CPiece::IntReg, pl.reg, w});
+        }
+        plan.params.push_back(v);
+    }
+    plan.ints = c.ints;
+    plan.fps = c.fps;
+    plan.memBytes = c.mem;
+    return plan;
+}
+
+// AAPCS64 5.9.5: a homogeneous floating-point aggregate is a struct (arrays inside included) of one to four members
+// that are all the same float type, at any depth. n: the members, w: their bytes (4 or 8).
+bool Hfa(const Program& p, const Type* t, int& n, int& w) {
+    n = 0;
+    w = 0;
+    bool ok = true;
+    auto walk = [&](auto& self, const Type* x) -> void {
+        if (!ok) return;
+        if (x->kind == Type::Kind::Struct) {
+            for (const FieldInfo& f : p.structs[static_cast<std::size_t>(x->structId)].fields) self(self, f.type);
+        } else if (x->kind == Type::Kind::Array) {
+            for (long long i = 0; i < x->count && ok; ++i) self(self, x->elem);
+        } else if (x->IsFloat() && (w == 0 || w == x->size)) {
+            w = x->size;
+            ++n;
+        } else {
+            ok = false;
+        }
+    };
+    walk(walk, t);
+    return ok && n >= 1 && n <= 4 && n * w == t->size;
+}
+
+// The AAPCS64 placement (Procedure Call Standard for the Arm 64-bit Architecture, 6.8.2 stages B and C; 6.9 results) of
+// a C function's parameters and result. NGRN, NSRN and NSAA are OkayCodegen's AAPCS64 CallConv count (ints, fps, mem),
+// whose placeInt/placeFp/placeMem do the scalars and the stack (reused, not copied).
+//  - a float in v[NSRN]; an integer, bool or pointer in x[NGRN]; else an 8-byte stack slot (C.1, C.7, C.15 on Linux);
+//  - an HFA: one V register per member if they all fit (C.2), else NSRN = 8 and a copy on the stack (C.3, C.6);
+//  - another composite over 16 bytes: copied by the caller, its address placed like an integer (B.4);
+//  - another composite: its size rounded to 8 bytes, in consecutive x registers if they all fit (C.10), else NGRN = 8
+//    and a copy on the stack (C.11, C.13).
+// Results: a scalar in x0 or v0; an HFA in v0..v3; another composite of up to 16 bytes in x0 (and x1); a larger one in
+// memory whose address the caller gives in x8. The last two kinds of HFA and x8 need the edge stub (`edge`).
+// OkayScript's types need at most 8-byte alignment, so the 16-byte rules (C.8) never apply.
+CPlan PlanA64Call(const Program& p, const std::vector<const Type*>& params, const Type* result) {
+    const okaycodegen::arm64::Aapcs64CallConv& cc = okaycodegen::arm64::aapcs64();
+    okaycodegen::CallConv::Count c;
+    CPlan plan;
+    auto place = [&](okaycodegen::CallConv::Place pl, bool fp, int w) {
+        return pl.memory ? CPiece{CPiece::Mem, pl.memOff, w} : CPiece{fp ? CPiece::FpReg : CPiece::IntReg, pl.reg, w};
+    };
+    int n = 0, w = 0;
+    if (result->IsAggregate()) {
+        CValue& r = plan.result;
+        r.aggregate = true;
+        if (Hfa(p, result, n, w)) {
+            r.hfa = true;
+            for (int k = 0; k < n; ++k) r.pieces.push_back(CPiece{CPiece::FpReg, k, w});
+            plan.edge = n > 1;
+        } else if (cc.aggregateInMemory(result->size)) {
+            r.memory = true;
+            plan.hiddenResult = true;
+            plan.edge = true;
+        } else {
+            for (int k = 0; k < (result->size + 7) / 8; ++k) r.pieces.push_back(CPiece{CPiece::IntReg, k, 8});
+        }
+    }
+    for (const Type* t : params) {
+        CValue v;
+        if (t->IsAggregate()) {
+            v.aggregate = true;
+            if (Hfa(p, t, n, w)) {
+                if (c.fps + n <= okaycodegen::arm64::kAapcsFpArgRegs) {
+                    v.hfa = true;
+                    for (int k = 0; k < n; ++k) v.pieces.push_back(CPiece{CPiece::FpReg, c.fps++, w});
+                } else {
+                    c.fps = okaycodegen::arm64::kAapcsFpArgRegs;
+                    v.memory = true;
+                    v.memOff = cc.placeMem(c, t->size).memOff;
+                }
+            } else if (cc.aggregateByReference(t->size)) {
+                v.byRef = true;
+                v.pieces.push_back(place(cc.placeInt(c, 1, 8), false, 8));
+            } else {
+                const int words = (t->size + 7) / 8;
+                okaycodegen::CallConv::Place pl = cc.placeInt(c, words, t->size);
+                if (pl.memory) {
+                    v.memory = true;
+                    v.memOff = pl.memOff;
+                } else {
+                    for (int k = 0; k < words; ++k) v.pieces.push_back(CPiece{CPiece::IntReg, pl.reg + k, 8});
+                }
+            }
+        } else {
+            const int sz = t->kind == Type::Kind::Bool ? 1 : t->size;
+            v.pieces.push_back(t->IsFloat() ? place(cc.placeFp(c, sz), true, sz) : place(cc.placeInt(c, 1, 8), false, sz));
         }
         plan.params.push_back(v);
     }
@@ -333,8 +438,9 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
-        if (MsAbi(F)) {
-            // windows-x64: the C name is OkayCodegen's Microsoft x64 entry (WindowsCExports); this is its body.
+        if (MsAbi(F) || (A64Abi(F) && PlanA64Call(P, F.params, F.result).edge)) {
+            // windows-x64: the C name is OkayCodegen's Microsoft x64 entry (WindowsCExports); this is its body. linux-arm64:
+            // the same for a result through x8 or an HFA of 2-4 members (the AAPCS64 edge stub, Arm64CEdges).
             f_.name = okaycodegen::x64::kExportBodyPrefix + F.symbol;
             f_.localSym = true;
         }
@@ -527,6 +633,10 @@ private:
             MsEntry(preg);
             return;
         }
+        if (A64Abi(F)) {
+            A64Entry(preg);
+            return;
+        }
         cplan_ = PlanCCall(P, F.params, F.result);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
@@ -635,10 +745,78 @@ private:
         if (cplan_.hiddenResult) hidden_ = SysvIndexOfMsPosition(0);  // rcx: where the caller wants the struct
         else if (F.result->IsAggregate()) hidden_ = Local(16);            // built here, returned in rax
     }
+    // linux-arm64 (design note 37): every cAbi function follows AAPCS64 (PlanA64Call).
+    bool A64Abi(const FuncInfo& g) const { return g.cAbi && opt_.target == Target::LinuxArm64; }
+    // The entry of a linux-arm64 `export "C"` function: x0-x7 and v0-v7 as PlanA64Call placed them (an HFA's members one
+    // V register each, stored side by side into a local), stack arguments above the frame record (and above the edge
+    // stub's 48 bytes when the result needs it: arm64/c_edge.hpp), narrow integers extended again (AAPCS64 leaves the
+    // upper bits unspecified). The result: through x8 (its copy at x29 + 16, written by the stub) or into the stub's
+    // result space (x29 + 32) for an HFA of 2-4 members, else built in a local and returned in x0/x1 or v0.
+    void A64Entry(std::vector<int>& preg) {
+        cplan_ = PlanA64Call(P, F.params, F.result);
+        f_.params = cplan_.ints;
+        next_ = cplan_.ints;
+        std::vector<int> fpRegs(static_cast<std::size_t>(cplan_.fps), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        for (const CValue& v : cplan_.params)
+            for (const CPiece& pc : v.pieces)
+                if (pc.kind == CPiece::FpReg) f_.fpParamWidths[static_cast<std::size_t>(pc.index)] = pc.width;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        const int argBase =
+            okaycodegen::arm64::aapcs64().memArgBase() + (cplan_.edge ? okaycodegen::arm64::kExportEdgeFrame : 0);
+        auto frameAddr = [&](int off) {
+            Inst in;
+            in.op = Op::LeaFrame;
+            in.dst = NewReg();
+            in.a = I(off);
+            return Emit(in).dst;
+        };
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            const CValue& v = cplan_.params[i];
+            const Type* t = F.params[i];
+            if (v.memory) {
+                preg[i] = frameAddr(argBase + v.memOff);  // the caller's copy on the stack
+            } else if (v.byRef) {
+                const CPiece& pc = v.pieces[0];  // the address of the caller's copy
+                preg[i] = pc.kind == CPiece::Mem ? Load(R(frameAddr(argBase + pc.index)), 8, true) : pc.index;
+            } else if (v.aggregate) {
+                int local = Local(t->size < 16 ? 16 : t->size);
+                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
+                    const CPiece& pc = v.pieces[k];
+                    int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
+                    Store(Plus(R(local), static_cast<int>(k) * pc.width), R(src), pc.width);
+                }
+                preg[i] = local;
+            } else {
+                const CPiece& pc = v.pieces[0];
+                if (pc.kind == CPiece::Mem) preg[i] = Load(R(frameAddr(argBase + pc.index)), Width(t), Unsigned(t));
+                else if (pc.kind == CPiece::FpReg) preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
+                else if (Width(t) < 8) preg[i] = Mov(R(pc.index), Width(t), Unsigned(t));
+                else preg[i] = pc.index;
+            }
+        }
+        if (cplan_.hiddenResult) hidden_ = Load(R(frameAddr(16)), 8, true);  // x8, kept by the stub
+        else if (cplan_.edge) hidden_ = frameAddr(32);                       // the stub's result space
+        else if (F.result->IsAggregate()) hidden_ = Local(16);
+    }
     // Return the aggregate result that is at hidden_ (after a `return` copied it there).
     void RetAggregate() {
-        if (!F.cAbi) {
-            Ret(Operand::none(), 8, false);
+        if (!F.cAbi || (A64Abi(F) && cplan_.edge)) {
+            Ret(Operand::none(), 8, false);  // linux-arm64: the edge stub gives it to the caller
+            return;
+        }
+        if (A64Abi(F) && cplan_.result.hfa) {
+            Inst in;  // an HFA of one member: v0
+            in.op = Op::Ret;
+            in.fp = true;
+            in.extra = cplan_.result.pieces[0].width;
+            in.a = R(Load(R(hidden_), in.extra, true));
+            Emit(in);
             return;
         }
         if (cplan_.hiddenResult) {
@@ -660,6 +838,7 @@ private:
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
     Operand CallC(const Expr& e, const FuncInfo& g) {
         if (MsAbi(g)) return CallMs(e, g);
+        if (A64Abi(g)) return CallA64(e, g);
         CPlan plan = PlanCCall(P, g.params, g.result);
         Inst in;
         in.op = Op::Call;
@@ -744,6 +923,105 @@ private:
         }
         int got = Emit(in).dst;
         if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
+        return R(got);
+    }
+    // A call with the AAPCS64 convention (PlanA64Call, design note 37). An HFA argument's members are loaded one per V
+    // register with their own width; a composite over 16 bytes is copied and its address passed; the stack words are
+    // padded to 16 bytes. A result through x8 or an HFA of 2-4 members goes through the edge stub
+    // (`__okay_ccall.<name>`, arm64/c_edge.hpp): two more stack words after the arguments hold the result's address
+    // (and room for the stub's x30), and the stub fills the result.
+    Operand CallA64(const Expr& e, const FuncInfo& g) {
+        CPlan plan = PlanA64Call(P, g.params, g.result);
+        Inst in;
+        in.op = Op::Call;
+        in.func = plan.edge ? okaycodegen::arm64::kExternEdgePrefix + g.symbol : g.symbol;
+        int result = -1;
+        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
+        std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
+        std::vector<Operand> fps(static_cast<std::size_t>(plan.fps), I(0));
+        std::vector<int> fpW(static_cast<std::size_t>(plan.fps), 8);
+        int words = (plan.memBytes + 7) / 8;
+        if (words % 2) ++words;  // the stack stays 16-byte aligned (AAPCS64 6.4.5.1)
+        const int edgeAt = words;
+        if (plan.edge) words += 2;
+        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        if (plan.edge) mem[static_cast<std::size_t>(edgeAt)] = R(result);
+        auto put = [&](const CPiece& pc, Operand val) {
+            if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = val;
+            else if (pc.kind == CPiece::FpReg) {
+                fps[static_cast<std::size_t>(pc.index)] = val;
+                fpW[static_cast<std::size_t>(pc.index)] = pc.width;
+            } else ints[static_cast<std::size_t>(pc.index)] = val;
+        };
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            const CValue& v = plan.params[i - 1];
+            const Type* t = g.params[i - 1];
+            Operand val = Value(*e.kids[i]);
+            if (v.byRef) {
+                int copy = Local(t->size);  // the callee may change its argument: it gets a copy of its own
+                Copy(R(copy), val, t->size);
+                put(v.pieces[0], R(copy));
+            } else if (v.hfa) {
+                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
+                    const CPiece& pc = v.pieces[k];
+                    put(pc, R(Load(Plus(val, static_cast<int>(k) * pc.width), pc.width, true)));
+                }
+            } else if (v.aggregate) {
+                // Its eightbytes, read from a copy padded to whole eightbytes.
+                const int n = (t->size + 7) / 8;
+                Operand src = val;
+                if (t->size % 8) {
+                    int pad = Local(n * 8);
+                    Copy(R(pad), val, t->size);
+                    src = R(pad);
+                }
+                for (int k = 0; k < n; ++k) {
+                    Operand word = R(Load(Plus(src, 8 * k), 8, true));
+                    if (v.memory) mem[static_cast<std::size_t>(v.memOff / 8 + k)] = word;
+                    else ints[static_cast<std::size_t>(v.pieces[static_cast<std::size_t>(k)].index)] = word;
+                }
+            } else {
+                put(v.pieces[0], val);
+            }
+        }
+        in.args = ints;
+        in.fpArgs = fps;
+        in.fpWidths = fpW;
+        if (words) in.memArgs = mem;
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const Type* rt = g.result;
+        if (rt->kind == Type::Kind::Void) {
+            Emit(in);
+            return I(0);
+        }
+        if (rt->IsAggregate()) {
+            const auto& pcs = plan.result.pieces;
+            if (plan.edge) {
+                Emit(in);  // the stub wrote it
+            } else if (plan.result.hfa) {
+                in.dst = NewReg();
+                in.fp = true;
+                in.extra = pcs[0].width;
+                Inst done = Emit(in);
+                Store(R(result), R(done.dst), pcs[0].width);
+            } else {
+                in.dst = NewReg();
+                in.extra = 8;
+                if (pcs.size() > 1) in.b = R(NewReg());
+                Inst done = Emit(in);
+                Store(R(result), R(done.dst), 8);
+                if (pcs.size() > 1) Store(Plus(R(result), 8), done.b, 8);
+            }
+            return R(result);
+        }
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // AAPCS64 leaves the upper bits unspecified
         return R(got);
     }
     // A call with the Microsoft x64 convention from System V code (section 33): a System V call (OkayCodegen's selection
@@ -2612,6 +2890,39 @@ std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(cons
         e.name = fi.symbol;
         e.body = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
         e.slots = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
+        out.push_back(e);
+    }
+    return out;
+}
+
+std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const Module& m) {
+    std::vector<okaycodegen::arm64::CEdge> out;
+    std::set<std::string> called;
+    for (const okaycodegen::Function& f : m.funcs)
+        for (const okaycodegen::Block& b : f.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Call && !in.func.empty()) called.insert(in.func);
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || (!fi.isExtern && !fi.checked)) continue;
+        CPlan plan = PlanA64Call(p, fi.params, fi.result);
+        if (!plan.edge) continue;
+        okaycodegen::arm64::CEdge e;
+        e.name = fi.symbol;
+        if (plan.result.hfa) {
+            e.hfaMembers = static_cast<int>(plan.result.pieces.size());
+            e.hfaWidth = plan.result.pieces[0].width;
+        }
+        if (!fi.isExtern) {
+            e.kind = okaycodegen::arm64::CEdge::Export;
+            e.other = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
+            out.push_back(e);
+        }
+        // The stub OkayScript code calls (also for its own `export "C"` functions: they are called as C functions).
+        e.kind = okaycodegen::arm64::CEdge::Extern;
+        e.other = okaycodegen::arm64::kExternEdgePrefix + fi.symbol;
+        if (!called.count(e.other)) continue;
+        e.stackWords = (plan.memBytes + 7) / 8;
+        if (e.stackWords % 2) ++e.stackWords;
         out.push_back(e);
     }
     return out;

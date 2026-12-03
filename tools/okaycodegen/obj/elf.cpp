@@ -8,6 +8,8 @@
 // JUMP26 282, CALL26 283, LDST16 284, LDST32 285, LDST64 286 (OkayCodegen stage 13 part A).
 #include "obj/elf.hpp"
 
+#include "obj/eh_frame.hpp"
+
 #include <cstdint>
 #include <map>
 #include <string>
@@ -192,6 +194,15 @@ bool resolveLocal(Image& im) {
 }
 
 std::vector<unsigned char> writeElfObject(Image& im) {
+    EhFrame eh;
+    if (im.unwindTables) {
+        eh = ehFrame(im);
+        if (!eh.error.empty()) {
+            im.bad = true;
+            im.why = "unwind tables: " + eh.error;
+            return {};
+        }
+    }
     std::vector<unsigned char> text(im.bytes.begin(), im.bytes.begin() + static_cast<std::ptrdiff_t>(im.textEnd));
     std::vector<unsigned char> ro;
     std::vector<unsigned char> data;
@@ -259,6 +270,10 @@ std::vector<unsigned char> writeElfObject(Image& im) {
             else addRela(relaText, f.at, sym, f.kind == FixKind::Plt32 ? 4u : 2u, -4);
         }
     }
+    // .eh_frame's pc_begin fields: place-relative 32-bit values against the .text section symbol (index 1),
+    // R_AARCH64_PREL32 (261) or R_X86_64_PC32 (2), the addend the function's offset in .text.
+    std::vector<unsigned char> relaEh;
+    for (const auto& ref : eh.textRefs) addRela(relaEh, ref.first, 1, arm ? 261u : 2u, static_cast<std::int64_t>(ref.second));
     StrTab sh;
     auto nText = sh.add(".text");
     auto nRo = sh.add(".rodata");
@@ -269,8 +284,11 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     auto nSym = sh.add(".symtab");
     auto nStr = sh.add(".strtab");
     auto nSh = sh.add(".shstrtab");
-    const int nsec = im.noteGnuStack ? 11 : 10;
+    const int nsecBase = im.noteGnuStack ? 11 : 10;
+    const int nsec = nsecBase + (im.unwindTables ? 2 : 0);  // .eh_frame and .rela.eh_frame come last
     auto nStack = im.noteGnuStack ? sh.add(".note.GNU-stack") : 0;
+    auto nEh = im.unwindTables ? sh.add(".eh_frame") : 0;
+    auto nRelaEh = im.unwindTables ? sh.add(".rela.eh_frame") : 0;
     auto align8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
     std::size_t off = 64;
     auto place = [&](std::size_t n) {
@@ -288,6 +306,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     std::size_t oSym = place(syms.size());
     std::size_t oStr = place(strs.bytes.size());
     std::size_t oSh = place(sh.bytes.size());
+    std::size_t oEh = place(eh.bytes.size());
+    std::size_t oRelaEh = place(relaEh.size());
     off = align8(off);
     std::size_t oShdr = off;
     std::vector<unsigned char> out(oShdr + static_cast<std::size_t>(nsec) * 64, 0);
@@ -324,6 +344,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     copyAt(oSym, syms);
     copyStr(oStr, strs.bytes);
     copyStr(oSh, sh.bytes);
+    copyAt(oEh, eh.bytes);
+    copyAt(oRelaEh, relaEh);
     std::vector<unsigned char> headers;
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     shdr(headers, nText, 1, 6, oText, text.size(), 0, 0, 16, 0);
@@ -336,6 +358,11 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     shdr(headers, nStr, 3, 0, oStr, strs.bytes.size(), 0, 0, 1, 0);
     shdr(headers, nSh, 3, 0, oSh, sh.bytes.size(), 0, 0, 1, 0);
     if (im.noteGnuStack) shdr(headers, nStack, 1, 0, oSh, 0, 0, 0, 1, 0);  // SHT_PROGBITS, no flags (not SHF_EXECINSTR)
+    if (im.unwindTables) {
+        // SHT_X86_64_UNWIND (0x70000001, x86-64 psABI) or SHT_PROGBITS on AArch64; SHF_ALLOC: loaded with the program.
+        shdr(headers, nEh, arm ? 1u : 0x70000001u, 2, oEh, eh.bytes.size(), 0, 0, 8, 0);
+        shdr(headers, nRelaEh, 4, 0, oRelaEh, relaEh.size(), 7, static_cast<std::uint32_t>(nsecBase), 8, 24);
+    }
     for (std::size_t i = 0; i < headers.size(); ++i) out[oShdr + i] = headers[i];
     return out;
 }

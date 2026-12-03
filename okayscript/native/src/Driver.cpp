@@ -62,7 +62,7 @@ struct Options {
     bool printIr = false;
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
-    bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF section 21, COFF section 33)
+    bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
     std::vector<std::string> runArgs;
@@ -208,9 +208,13 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         kernel32 = wo.imports;
         exe = o.standIns ? okaycodegen::x64::standInObject(m, error, wo) : okaycodegen::x64::coffObject(m, error, wo);
     } else if (o.emitObj) {
-        okaycodegen::x64::ObjectOptions oo;
+        // An ELF object for a C or C++ program on Linux (sections 21 and 37): a non-executable stack and .eh_frame, so a
+        // C++ exception or a debugger walks through OkayScript frames; on linux-arm64 the AAPCS64 edge stubs too.
+        okaycodegen::ObjectOptions oo;
         oo.noteGnuStack = true;
-        exe = okaycodegen::x64::elfObject(m, error, oo);
+        oo.unwindTables = true;
+        if (o.target == Target::LinuxArm64) exe = okaycodegen::arm64::elfObject(m, error, oo, Arm64CEdges(*p, m));
+        else exe = okaycodegen::x64::elfObject(m, error, oo);
     } else if (o.target == Target::LinuxArm64) {
         exe = okaycodegen::arm64::elfExecutable(m, error, xo);
     } else if (o.target == Target::WindowsX64) {
@@ -373,8 +377,6 @@ int NativeMain(int argc, char** argv) {
         }
     }
     if (o.input.empty()) return Usage("no source file");
-    if (o.emitObj && o.target == Target::LinuxArm64)
-        return Usage("--emit obj writes linux-x64 and windows-x64 objects only so far (sections 21 and 33)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
     if (o.command == "run" && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +

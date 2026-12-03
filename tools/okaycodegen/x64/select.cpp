@@ -1050,6 +1050,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
         saveDisp.push_back(-(saveBase + 8 * (static_cast<int>(i) + 1)));
     pushReg(im, Rbp);
     movReg(im, Rbp, Rsp);
+    const std::size_t frameSet = im.bytes.size();
     if ((win || target == Target::SysVOnWindows) && used >= 4096) {
         // Windows grows the stack one guard page at a time: touch each page in turn (the job of __chkstk).
         int left = used;
@@ -1080,6 +1081,8 @@ void selectFunction(Image& im, const Function& f, Target target) {
         frame.prolog.push_back({Image::FrameStep::SaveXmm, im.bytes.size(), kFpWin[homes.fsaved[i]], used + fpSaveDisp[i]});
     }
     frame.prologEnd = im.bytes.size();
+    frame.frameReg = Rbp;  // rbp = the stack pointer after the push: the frame address is rbp + 16 (obj/eh_frame.hpp)
+    frame.frameRegAt = frameSet;
     im.frames.push_back(frame);
     const int regLimit = intArgRegCount();
     int nreg = f.params < regLimit ? f.params : regLimit;
@@ -1154,6 +1157,7 @@ void selectFunction(Image& im, const Function& f, Target target) {
         movupsFrame(im, kFpWin[homes.fsaved[i]], fpSaveDisp[i], false);
     movReg(im, Rsp, Rbp);
     popReg(im, Rbp);
+    im.frames.back().epilog = im.bytes.size();
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
     im.frames.back().end = im.bytes.size();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "arm64/c_edge.hpp"
 #include "ir/ir.hpp"
 #include "obj/elf.hpp"
 
@@ -14,6 +15,11 @@ namespace arm64 {
 // R_AARCH64_CALL26, ADR_PREL_PG_HI21, ADD_ABS_LO12_NC, LDST*_ABS_LO12_NC and ABS64 relocations
 // for a linker.
 std::vector<unsigned char> elfObject(const Module& m, std::string& error);
+
+// The same with what obj/elf.hpp's ObjectOptions adds (.note.GNU-stack, .eh_frame), and the AAPCS64 edge stubs of the
+// object's C functions (arm64/c_edge.hpp) after the module's code.
+std::vector<unsigned char> elfObject(const Module& m, std::string& error, const ObjectOptions& options,
+                                     const std::vector<CEdge>& edges);
 
 // A whole module as a static ELF64 executable on its own (no linker): start code that runs the
 // __okay_init_* functions, calls main(argc, argv, envp), runs the __okay_fini_* functions and

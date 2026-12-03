@@ -6,8 +6,9 @@
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
 #                                        C interop test and the short std.math comparison (tests/math/run_math.sh)
-#                                        and tests/run_interop.sh (C interop: linux-x64, and windows-x64 objects through
-#                                        the stand-ins; tests/interop_windows.sh links them for Windows when MinGW is
+#                                        and tests/run_interop.sh (C interop: linux-x64, windows-x64 objects through
+#                                        the stand-ins, linux-arm64 objects in the ARM64 simulator with okay-cc's C++;
+#                                        tests/interop_windows.sh links them for Windows when MinGW is
 #                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        std.fs/std.os against C++ (tests/compare/fs/run_fs_compare.sh)
@@ -135,6 +136,14 @@ if [[ "${1:-}" == "--test" ]]; then
   else
     echo "windows-x64 interop programs: not linked (no x86_64-w64-mingw32-g++)"
   fi
+  # linux-arm64 objects (section 37): every program's objects written (on an ARM64 machine also linked by g++ and run);
+  # then the programs whose C++ side okay-cc compiles with AAPCS64's layout, run in our ARM64 simulator (left out when
+  # there is no okay-cc build: bash tools/okaycc/build.sh).
+  a64interop="$(mktemp -d)"
+  OKAY_INTEROP_TARGET=linux-arm64 OKAY_INTEROP_KEEP="$a64interop" bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  rm -rf "$a64interop"
+  OKAY_INTEROP_TARGET=linux-arm64-okaycc ARM64_RUN="$HERE/$B/arm64_run" bash tests/run_interop.sh "$HERE/$B/okayscript" \
+    || status=1
   # The OkayScript lexer against the C++ one (section 27), the short run: every .okay file of the repository and 2,000
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full

@@ -1117,12 +1117,12 @@ private:
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
-            // windows-x64: objects only (section 33: the Microsoft x64 convention at the edge of an object).
-            if ((fd.cExport || fd.cExtern) && !kernel32 &&
-                (target == Target::LinuxArm64 || (target == Target::WindowsX64 && !P.objectMode)))
+            // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
+            // edge stubs, at the edge of an object).
+            if ((fd.cExport || fd.cExtern) && !kernel32 && target != Target::LinuxX64 && !P.objectMode)
                 Fail("OS2040", fd.line, fd.col,
-                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for windows-x64 objects (`--emit obj`), so "
-                     "far (sections 21 and 33)");
+                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
+                     "(`--emit obj`) (sections 21, 33 and 37)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
                 Fail("OS2040", fd.line, fd.col,
                      "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");

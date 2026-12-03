@@ -205,9 +205,9 @@ public:
         return true;
     }
     bool UpdateBufferDiscard(BufferHandle h, const void* data, std::size_t bytes) override {
-        auto it = m_buffers.find(h.id);
-        if (it == m_buffers.end() || bytes > it->second.size || (bytes && !data)) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
-        GLBuf& b = it->second;
+        GLBuf* bp = table::DiscardTarget(m_buffers, h.id, bytes, data);
+        if (!bp) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
+        GLBuf& b = *bp;
         if (!b.shadow.empty() && bytes) std::memcpy(b.shadow.data(), data, bytes);
         g.BindBuffer(GL_ARRAY_BUFFER, b.id);
         if (bytes == b.size || !g.BufferSubData) {

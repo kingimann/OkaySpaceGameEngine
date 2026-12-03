@@ -48,6 +48,14 @@ const char* FindPipeline(PipeMap& pipes, ShaderMap& shaders, std::uint32_t id, P
     return nullptr;
 }
 
+/// The buffer record an UpdateBufferDiscard writes (records with a `size`), or null when the id is unknown, `bytes`
+/// is larger than the buffer or the data is missing.
+template <class Map> auto DiscardTarget(Map& buffers, std::uint32_t id, std::size_t bytes, const void* data) -> decltype(&buffers.begin()->second) {
+    auto it = buffers.find(id);
+    if (it == buffers.end() || bytes > it->second.size || (bytes && !data)) return nullptr;
+    return &it->second;
+}
+
 /// Bytes one element of `stream` reads past its start (the end of its last attribute); 0 when no attribute reads it.
 inline std::size_t StreamElementEnd(const VertexLayout& L, int stream) {
     std::size_t end = 0;

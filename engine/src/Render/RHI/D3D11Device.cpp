@@ -360,9 +360,9 @@ public:
         return true;
     }
     bool UpdateBufferDiscard(BufferHandle h, const void* data, std::size_t bytes) override {
-        auto it = m_buffers.find(h.id);
-        if (it == m_buffers.end() || bytes > it->second.size || (bytes && !data)) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
-        DBuf& b = it->second;
+        DBuf* bp = table::DiscardTarget(m_buffers, h.id, bytes, data);
+        if (!bp) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
+        DBuf& b = *bp;
         if (!b.dynamic) return UpdateBuffer(h, 0, data, bytes);
         if (bytes) std::memcpy(b.shadow.data(), data, bytes);
         D3D11_MAPPED_SUBRESOURCE ms;

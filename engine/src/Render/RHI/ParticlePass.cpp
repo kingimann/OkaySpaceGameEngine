@@ -71,7 +71,7 @@ const char* const kParticleFragGlsl =
 
 // The same stages in HLSL for the Direct3D 11 backend (RHI rules: TEXCOORDn inputs, cbuffer b0, t0 / s0, rhiClip).
 const char* const kParticleVertHlsl =
-    "cbuffer U : register(b0) { float4x4 uVP; float3 uRight; float uLinear; float3 uUp; float uShape; float3 uEye; };\n"
+    "cbuffer U : register(b0) { float4x4 uVP; float3 uRight; float uLinear; float3 uUp; float uShape; float3 uEye; };\n"   // dup-allow: an RHI pass shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
     "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 corner : TEXCOORD1; float4 col : TEXCOORD2; };\n"
     "VOut VSMain(float2 aCorner : TEXCOORD0, float4 aPosSize : TEXCOORD1, float4 aStretchRot : TEXCOORD2, float4 aUV : TEXCOORD3,\n"
     "            float4 aColor : TEXCOORD4) {\n"
@@ -95,7 +95,7 @@ const char* const kParticleVertHlsl =
     "}\n";
 
 const char* const kParticleFragHlsl =
-    "cbuffer U : register(b0) { float4x4 uVP; float3 uRight; float uLinear; float3 uUp; float uShape; float3 uEye; };\n"
+    "cbuffer U : register(b0) { float4x4 uVP; float3 uRight; float uLinear; float3 uUp; float uShape; float3 uEye; };\n"   // dup-allow: an RHI pass shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
     "Texture2D uTex : register(t0); SamplerState uTexS : register(s0);\n"
     "float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0, float2 vCorner : TEXCOORD1, float4 vColor : TEXCOORD2) : SV_Target {\n"
     "  float4 c = vColor;\n"

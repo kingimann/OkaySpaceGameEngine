@@ -239,6 +239,21 @@ one; it stays until step 7, when the owner chooses one look (the RHI pass makes 
   particle scene the same way, with one upload a frame; `GLRenderer` with `SetDrawParticles`: the front puff covers the
   box, the one behind the box leaves every pixel as it was, 15 particles in 3 draws, the upload counted in the render
   statistics).
+- Step 3, numbers (`bench_gpu_frame`, 320x180, Mesa llvmpipe under Xvfb: a software GL, its "GPU" is the CPU; the
+  machine was shared with another build, so times are rough):
+
+  | scene | particles | particle draws | uploads (bytes) | frame ms without / with particles | particle pass CPU ms | player's CPU steps ms |
+  |---|---|---|---|---|---|---|
+  | particles10k | 10 000 | 10 | 1 (520 000) | ~20 / ~34 | ~0.6 | ~0.8 |
+  | particles100k | 100 000 | 10 | 1 (5 200 000) | ~22 / ~131 | ~8 | ~7.3 |
+
+  "Particle pass CPU ms" is gathering, sorting, the one upload and recording (no driver work). "Player's CPU steps" is
+  the player's current path for the same particles without its drawing: the half-resolution software depth pass
+  (`FillOcclusionDepth`), projection, occlusion test and sort. The player then makes one or two 2D painter quads per
+  particle (10 000 to 200 000 painter calls a frame), which the benchmark cannot time without a painter: that path costs
+  more than the column says. The frame time "with particles" is mostly llvmpipe rasterizing the quads on the CPU (100 000
+  blended quads); on a real GPU that part runs on the graphics card (not measured here). The other four scenes' counts
+  did not change (the switch is off for them).
 - Simulation stays on the CPU (`ParticleSystem::Update`). Moving it to the GPU needs, on OpenGL, transform feedback
   (GL 3.0: a vertex program that writes the next state into a second buffer, ping-ponged, with emission and death as a
   free list or a fixed ring) or compute shaders (GL 4.3, not on the GL 3.3 minimum); on Direct3D 11 a compute shader

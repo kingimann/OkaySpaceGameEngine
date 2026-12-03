@@ -6,7 +6,8 @@
 #                                        (check_exe, check_dwarf, check_pe, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
 #                                        C interop test and the short std.math comparison (tests/math/run_math.sh)
-#                                        and tests/run_interop.sh (C interop, linux-x64 only)
+#                                        and tests/run_interop.sh (C interop, linux-x64 only), and the short comparison
+#                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 # The `okayscript` built here is the same VM command-line runner (okayscript/cli/main.cpp, compiled unchanged with its
 # main renamed) plus the native subcommands; the CMake-built okayscript is not changed.
@@ -86,6 +87,9 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
 "$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
+# The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
+"$CXX" "${FLAGS[@]}" "${INCS[@]}" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
+  "$B/obj/okayscript_native_src_ModuleParser.o"
 echo "built $HERE/$B/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then
@@ -97,6 +101,10 @@ if [[ "${1:-}" == "--test" ]]; then
       "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
   done
   bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # The OkayScript lexer against the C++ one (section 27), the short run: every .okay file of the repository and 2,000
+  # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
+  #   build/okayscript build/lexdump_cpp --full
+  bash tests/selfhost/run_selfhost.sh "$HERE/$B/okayscript" "$HERE/$B/lexdump_cpp" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

@@ -1465,6 +1465,8 @@ std::vector<Token> Lex(const std::string& source) {
 
 }  // namespace
 
+std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
+
 ModuleFile ParseModule(const std::string& source, const std::string& path) {
     std::vector<Token> toks = Lex(source);
     Parser p(toks);

@@ -792,6 +792,10 @@ it:
 | 4 | Lowering | the IR text (`printModule`) of every test program |
 | 5 | OkayCodegen (optimizer, x86-64, ELF, linker) | byte-identical objects and executables |
 
+**Status (2026-12-03):** step 1 done (section 27): `okayscript/native/selfhost/lexer.okay` gives the same tokens and
+errors as the C++ on every repository file and 60,000 random inputs (16 to 23 times slower); it is not in the bootstrap
+yet. Step 2 next.
+
 Steps 1 to 4 can use the C++ OkayCodegen through `extern "C"` while the back end is still C++. Step 5 makes the
 OkayScript back end the one back end: okay-cc then calls it through the C interface instead of its C++ copy, so there
 are never two back ends (rule 19d). That is a decision for the owner (section 12).
@@ -1812,8 +1816,7 @@ Map test looks each key up twice (`Has`, then `Get`); the C++ uses one `find`.
 - A value that needs cleanup must be valid as all zeros (Cleanup of a zero value does nothing); the std types are.
 - Field starting values (23.2 row 5), interfaces, constraints, closures, `const` generic parameters, `TryAdd`/
   allocators as values (3.3), the debug allocator (poisoning, 3.3), the leak report at exit (LiveBlocks is the count).
-- `ParseF64` is correctly rounded only when the digits make a whole number below 2^53 and the power of ten is at most
-  22; other inputs may be off in the last bit.
+- `ParseF64` was correctly rounded only for short inputs; since section 27 it is for every input (`ParseF64Status`).
 - `Map` has no single-probe lookup that returns the value (Has then Get); `List.Sort` needs `<` on T (numbers,
   chars).
 - Two allocators in the repository (this one and okay-cc's `lib/alloc.c`), see 3.3.
@@ -1900,12 +1903,12 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 6 | Enums, enums with data, `match` with coverage check | 4 | all | done (section 22) |
 | 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done without constraints (section 22; constraints need row 10) |
 | 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
-| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 not correctly rounded for every input |
+| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 correctly rounded for every input since section 27 |
 | 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
-| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | after 13 |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | started (section 27): `os.Args`, `os.Write`, `fs.ReadAll` on linux-x64 and linux-arm64; Windows, env, clocks, writing files, folders, processes after 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | after 14 |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
@@ -1932,7 +1935,7 @@ it and the switch is made in the same change that deletes the C++ copy (rules 17
 | 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp` |
 | 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208` |
 | 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp` |
-| 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp` |
+| 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp`; done 2026-12-03 (section 27: `okayscript/native/selfhost/lexer.okay`, same token dump as the C++, 15 to 23 times slower) |
 
 ### 23.4 Decisions taken (defaults; the owner can change them)
 
@@ -2134,3 +2137,109 @@ this optimizer cannot remove without range analysis.
 elimination, moving panic blocks out of the hot path (needs a hook in `x64/select` that omits the jump to the next block),
 signed divide by 2^k, the 10-benchmark set against g++ `-O2`, the Windows and ARM64 targets run with the optimizer on
 real machines (their program tests pass here).
+
+## 27. Self-hosting step 1: the lexer (2026-12-03)
+
+The first part of the compiler written in OkayScript (9.2 step 1, 23.3 row 6): the lexer, compared token for token with
+the C++ one. Built on the local branch `local/okayscript-selfhost`. Nothing in the engine, CMake, CI or releases uses it
+(rule 24a); the native compiler still lexes with the C++.
+
+### 27.1 What was built
+
+- **`okayscript/native/selfhost/lexer.okay`** (module `lexer`): a port of `okayscript/src/Lexer.cpp` (`Scan`: every
+  token kind, text, number, line, column, the C# suffix flags, `TokName`, the error messages) and of the native
+  compiler's module lexing in `okayscript/native/src/ModuleParser.cpp` (`LexModule`: Scan, then SplitRanges and
+  FixLiterals: range dots, hex and binary literals, exponents, character literals, `\r \0 \u{..}` escapes, errors as
+  OS1001). Errors are returned as values (`LexError`: code, message, line, column), as section 4 has no `throws` yet.
+  **Home:** `okayscript/native/selfhost/` holds the compiler's own OkayScript sources. It is inside the native
+  compiler's home (`okayscript/native/`, part of the OkayScript system in `docs/SYSTEMS.md`), so there is no new system
+  and no new top-level folder (rule 19e); the parser, checker and lowering of steps 2 to 4 go beside it (`import lexer`).
+- **`okayscript/native/selfhost/lexdump.okay`**: a command-line program on top of it that prints a canonical token dump
+  (`--raw` for Scan, `--module` for LexModule, `--numbers` for ParseF64Status, `--bench N` for timings). It is the
+  first OkayScript program that reads its arguments and files.
+- **Replacement plan (rule 19d):** once `lexer.okay` is in the bootstrap (9.3: stage1 built by the C++ compiler lexes
+  with it), `okayscript/src/Lexer.cpp`'s use by the native compiler and the FixLiterals/SplitRanges code in
+  `ModuleParser.cpp` are deleted in that same change; the VM's script files keep the C++ lexer only until the VM itself
+  moves (the two must never drift: the comparison below runs on every `build.sh --test`). Not deleted now.
+
+### 27.2 What the language needed, added to the standard library
+
+| Piece | Where | How |
+|---|---|---|
+| `os.Args()`: the command line as `List<String>` | `okayscript/std/os.okay` (new, `std.os`) | the new `sys.ProcessArgs()` intrinsic: a program that calls it keeps the argc and argv the start code passes `main` (System V AMD64 ABI 3.4.1; the same on arm64) in a 16-byte global `__okay_args`; programs that do not call it are byte for byte unchanged. Empty in an `--emit obj` object (the host owns `main`). |
+| `os.Write(fd, text)` | `std.os` | std.core's `WriteAll`, now public |
+| `fs.ReadAll(path, ref String out) -> i64` | `okayscript/std/fs.okay` (new, `std.fs`) | openat(AT_FDCWD, path, O_RDONLY \| O_CLOEXEC), read until 0 (EINTR read again), close. 0, or the negative Linux error number (-2 no such file, -13, -21 a folder, -22 a path with a 0 byte): the error-as-value form until `throws` (section 4, 23.2 row 13). |
+| `OPENAT` | the one OS-call table, `okayscript/native/src/Target.cpp` | x86-64 257, arm64 56 (asm-generic/unistd.h); no Windows function yet |
+| `String.AppendBytes(p, n)` | `okayscript/std/text.okay` | append raw bytes (the OS's) |
+| `ParseF64Status(s, ref out) -> i32`; `ParseF64` now correctly rounded | `std.text` | The nearest f64, ties to even, for any length of digits, and C's ERANGE rule (2: overflow to inf, or tiny after rounding to 53 bits and inexact, as glibc's strtod), which the lexer needs because `std::stod` throws exactly then. The first 800 significant digits are kept (a value halfway between two f64s has at most 767), a nonzero digit after them becomes a 1 in place 801; small cases are one exact f64 operation; the rest are exact on big integers: D * 10^e divided by 10^-e by long division to a 54-bit quotient and a remainder. This closes 22.6's "ParseF64 is correctly rounded only when ...". |
+| big integers with a length | `okayscript/std/core.okay` | `BigSet/BigMul/BigShl/BigMulPow10/BigCmp/BigAdd/BigSub` (the float printer's, 40 limbs) take the limb count and are public, plus `BigShr1` and `BigBitLength`; ParseF64 uses 160 limbs. One set of helpers, no second copy (rule 19c). |
+
+**Windows:** `os.Args()` and `std.fs` are refused while compiling for windows-x64 with OS2031 and a plain reason
+(`bad/os_args_on_windows`, `bad/fs_on_windows`; the error points into `std/os.okay` / `std/fs.okay`). Next: Args from
+kernel32's GetCommandLineW (split by the documented command-line rules), files through CreateFileW with a handle table
+in `WindowsOs.cpp`. The OS2031 Windows message now lists the calls from the table instead of a fixed, stale list.
+
+### 27.3 Bugs found in the C++ on the way (fixed, each with a test that failed first)
+
+- **A number too large for a double crashed the native compiler.** `std::stod` throws `std::out_of_range` for a
+  literal like a 400-digit number (or `0.000...1` so small it loses precision); the lexer let it escape, so
+  `okayscript build` stopped with "terminate called" (exit 134), and the VM CLI said "bad number: stod" with no line.
+  Now `Lexer::Number` reports `number out of range` at the number (`okayscript/tests/test_lexer.cpp`; native
+  `bad/number_too_large`). The same for the right end of a range (`0..999...`), which SplitRanges reads with stod
+  (`bad/range_number_too_large`, OS1001).
+- **Kept as they are (the port does the same; changing them is the language owner's call):** a message holding a 0
+  byte from the source ends there, because `what()` is a C string (`unexpected character '`); an interpolated string
+  whose `{` hole runs to the end of a line ends at that line break, which it takes as its closing quote; `1e-5L` joins
+  to `1e-5` and the `L` is dropped; a `\r` in the middle of a line does not move the column, so FixLiterals re-reads a
+  string after it from the wrong byte (the source of a character or string literal after a lone `\r` on its line is
+  then taken as written).
+
+### 27.4 Tests and comparison (as run, linux-x64, 4 cores, the machine shared)
+
+- `okayscript/native/tests/selfhost/run_selfhost.sh`: builds `lexdump.okay` with our compiler and runs it next to
+  `lexdump_cpp` (`tests/selfhost/lexdump.cpp`: the same dump from `okayscript::Lexer` and `native::LexModule`, the
+  latter now declared in `ModuleParser.hpp`), on every `.okay` file of the repository (372) and random inputs written by
+  `lexdump_cpp --gen` (pieces of the language with random gaps and 0 bytes, random bytes, numbers of up to 800
+  digits, ranges with huge ends, repository files with bytes changed, inserted, cut or truncated). The dumps must be
+  byte for byte equal for Scan and for LexModule, and ParseF64Status must give strtod's bits and ERANGE status on a
+  file of number texts (edges written out: halfway cases, DBL_MAX, DBL_MIN, the subnormals, 1e-330 to 1e310, exact
+  decimal expansions of powers of two).
+- Short run, in `bash okayscript/native/build.sh --test`: 372 files and 2,000 random inputs; Scan 118,364 tokens and
+  1,357 errors, LexModule 115,377 tokens and 1,450 errors, 2,687 numbers: all equal (about 1 second).
+- Full run (`run_selfhost.sh ... --full`, seeds 1, 2 and 3): 372 files and 20,000 random inputs each, all equal: Scan
+  474,316 / 498,000 / 426,781 tokens with 13,566 / 13,750 / 13,557 errors; LexModule 436,045 / 475,280 / 393,094 tokens
+  with 14,543 / 14,703 / 14,621 errors; 20,687 numbers each. Every error message occurs in the random set except
+  ReadEscape's "unterminated string" / "unterminated character literal", which Scan always reports first.
+- New programs in the exit test (all three targets): `run/parse_f64_exact` (the exact path and the edges, expected
+  values from glibc's strtod), `bad/number_too_large`, `bad/range_number_too_large`, `bad/os_args_on_windows`,
+  `bad/fs_on_windows`.
+
+**Timings** (the 372 repository files, 60,144 Scan tokens / 59,364 LexModule tokens, lexed 20 times after reading,
+whole-process wall clock, best of 3, three runs; C++ `g++ -O2`, OkayScript `--release`; the machine shared):
+
+| | C++ | OkayScript | OkayScript is |
+|---|---|---|---|
+| Scan | 13.8 to 17.2 million tokens/s | 0.74 to 0.88 million tokens/s | 16 to 23 times slower |
+| LexModule | 6.7 to 8.0 million tokens/s | 0.45 to 0.49 million tokens/s | 15 to 18 times slower |
+
+Where the time goes (callgrind on 60 files): no inlining of the small methods (`Peek`, `Advance`: 13 percent), struct
+copies of each 56-byte Token (List Push/Pop/Swap and std.mem's CopyBytes: about 25 percent), local arrays that start
+as zeros (ParseF64Status keeps 801 digit bytes), every index bounds-checked. They wait on the optimizer (23.2 row 25:
+inlining across `this`, registers for small structs) more than on the port.
+
+### 27.5 Not done, unverified
+
+- Not done: Args and files on windows-x64 (above); the lexer as part of a compiler run (step 2, the parser, comes
+  next and will read `List<Token>` from it); speed (above); a `std.fs` write side, folders, metadata; `std.os`
+  environment, clocks, exit codes other than main's.
+- Unverified: linux-arm64 runs of `lexdump.okay` (it compiles for arm64, and Args was checked in our simulator,
+  which starts programs with one argument and has no files); real Windows and ARM64 machines.
+
+### 27.6 Written from, and IP
+
+`okayscript/src/Lexer.cpp` and `okayscript/native/src/ModuleParser.cpp` (our own code) for the port; the System V
+AMD64 ABI (3.4.1, the process stack at entry) and the Linux man pages of openat(2), read(2), close(2) and the
+asm-generic system call table for std.os and std.fs; IEEE 754 (round to nearest, ties to even; subnormals) and the C
+standard's strtod (7.22.1.3, ERANGE) for ParseF64Status, with glibc's observed behaviour (tininess after rounding)
+taken from running strtod, not from its code; RFC 3629 for UTF-8. glibc's strtod and g++ were used only as the
+comparison in tests. No code from any other lexer, compiler or C library. **Possible IP conflicts:** none found.

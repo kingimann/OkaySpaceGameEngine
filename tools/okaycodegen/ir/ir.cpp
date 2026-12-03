@@ -405,6 +405,36 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
                 if (cur[static_cast<std::size_t>(v)]) extend(v, where);
         }
     }
+    // Spill weights: each read and write of a value counts 8 to the power of the loop depth of its block (at most 4),
+    // so a value used in an inner loop keeps its register before one used a few times outside (the usual spill-cost
+    // estimate; Chaitin 1982, Poletto and Sarkar 1999 section 5). A loop here is a jump back in the layout: every
+    // block from its target to its source is one level deeper.
+    std::vector<long long> weight(static_cast<std::size_t>(nregs), 0);
+    {
+        std::vector<int> depth(static_cast<std::size_t>(nb), 0);
+        for (int bi = 0; bi < nb; ++bi)
+            for (int s : succs[static_cast<std::size_t>(bi)])
+                if (s <= bi)
+                    for (int k = s; k <= bi; ++k) depth[static_cast<std::size_t>(k)] += 1;
+        for (int bi = 0; bi < nb; ++bi) {
+            long long w = 1;
+            for (int d = 0; d < depth[static_cast<std::size_t>(bi)] && d < 4; ++d) w *= 8;
+            auto add = [&](int r) {
+                if (r >= 0 && r < nregs) weight[static_cast<std::size_t>(r)] += w;
+            };
+            for (const Inst& in : f.blocks[static_cast<std::size_t>(bi)].code) {
+                add(in.dst);
+                if (in.a.kind == Operand::Kind::Reg) add(in.a.reg);
+                if (in.b.kind == Operand::Kind::Reg) add(in.b.reg);
+                for (const Operand& o : in.args)
+                    if (o.kind == Operand::Kind::Reg) add(o.reg);
+                for (const Operand& o : in.fpArgs)
+                    if (o.kind == Operand::Kind::Reg) add(o.reg);
+                for (const Operand& o : in.memArgs)
+                    if (o.kind == Operand::Kind::Reg) add(o.reg);
+            }
+        }
+    }
     RegHomes h;
     sizeHomes(h, f, nregs);
     h.fhome.assign(static_cast<std::size_t>(nregs), -1);
@@ -470,11 +500,24 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             if (reg < 0) reg = take(freeCallee);
             if (reg < 0) reg = take(freeCaller);
             if (reg < 0 && !active.empty()) {
-                // No register free: the value that lives longest stays in (or goes to) its stack slot.
+                // No register free: the value with the smallest spill weight for its length stays in (or goes to) its
+                // stack slot; of two alike, the one that lives longer.
+                // spill weight per instruction the value lives over (weight density): a short value used in a loop
+                // is dearest, a long one used now and then cheapest
+                auto cheaper = [&](int v1, int e1, int v2, int e2) {
+                    const long long l1 = e1 - begin[static_cast<std::size_t>(v1)] + 1;
+                    const long long l2 = e2 - begin[static_cast<std::size_t>(v2)] + 1;
+                    const long long w1 = weight[static_cast<std::size_t>(v1)] * l2;
+                    const long long w2 = weight[static_cast<std::size_t>(v2)] * l1;
+                    return w1 != w2 ? w1 < w2 : e1 > e2;
+                };
                 int worst = 0;
                 for (int i = 1; i < static_cast<int>(active.size()); ++i)
-                    if (active[static_cast<std::size_t>(i)].e > active[static_cast<std::size_t>(worst)].e) worst = i;
-                if (active[static_cast<std::size_t>(worst)].e > iv.e) {
+                    if (cheaper(active[static_cast<std::size_t>(i)].v, active[static_cast<std::size_t>(i)].e,
+                                active[static_cast<std::size_t>(worst)].v, active[static_cast<std::size_t>(worst)].e))
+                        worst = i;
+                const Act& w = active[static_cast<std::size_t>(worst)];
+                if (cheaper(w.v, w.e, iv.v, iv.e)) {
                     reg = active[static_cast<std::size_t>(worst)].reg;
                     homes[static_cast<std::size_t>(active[static_cast<std::size_t>(worst)].v)] = -1;
                     active.erase(active.begin() + worst);

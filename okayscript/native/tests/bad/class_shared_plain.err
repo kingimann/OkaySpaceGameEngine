@@ -1,0 +1,1 @@
+bad/class_shared_plain.okay:7:18: error OS2083: Shared<Node>: several threads read what it holds at once, and a Node cannot be shared: Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

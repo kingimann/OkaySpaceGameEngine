@@ -489,8 +489,9 @@ The rules:
    body cannot add to or remove from it.
 6. **Heap sharing.** A `class` object is shared by counting references. Copying a class variable adds one; the
    object is cleaned up when the count reaches zero. **Cycles:** a field marked `weak` does not count; reading it gives
-   `T?` (`none` once the object is gone). A leak check in debug builds lists objects still alive at exit, with the
-   line that made them, so an unbroken cycle is found in testing. No tracing garbage collector.
+   `T?` (`none` once the object is gone). A leak check in debug builds reports the objects still alive at the end of
+   `main`, so an unbroken cycle is found in testing (built in section 38: the count only, not yet the line that made
+   each one). No tracing garbage collector.
 7. **`unsafe`.** Inside `unsafe` blocks or `unsafe` functions: `ptr<T>`, `&x`, `*p`, `p[i]`, `p + n`, casts between
    integers and pointers, calls to `extern` functions, `volatile` reads and writes, CPU instructions
    (`std.arch`), and unchecked indexing. The compiler checks nothing about the pointers there; the rest of the language
@@ -1683,7 +1684,8 @@ error) is not done: it needs weak undefined symbols in our object writer.
 
 ### 21.7 Not done, and the language features still missing for more ports
 
-Not done: C interop on linux-arm64 (AAPCS64) (windows-x64 objects: done in section 33), `--lib`/`--shared`, a panic hook,
+Not done: `--lib`/`--shared`, a panic hook (windows-x64 objects: done in section 33; linux-arm64 objects with AAPCS64 and
+`.eh_frame`: done in section 37),
 variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
 generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
@@ -1844,7 +1846,8 @@ Map test looks each key up twice (`Has`, then `Get`); the C++ uses one `find`.
   second copy; the collections take care, user code must.
 - A value that needs cleanup must be valid as all zeros (Cleanup of a zero value does nothing); the std types are.
 - Field starting values (23.2 row 5), interfaces, constraints, closures, `const` generic parameters, `TryAdd`/
-  allocators as values (3.3), the debug allocator (poisoning, 3.3), the leak report at exit (LiveBlocks is the count).
+  allocators as values (3.3), the debug allocator (poisoning, 3.3), the leak report at exit (LiveBlocks is the count;
+  class objects have one since section 38).
 - `ParseF64` was correctly rounded only for short inputs; since section 27 it is for every input (`ParseF64Status`).
 - `Map` has no single-probe lookup that returns the value (Has then Get); `List.Sort` needs `<` on T (numbers,
   chars).
@@ -1924,7 +1927,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
-| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | done on linux-x64 (section 21); windows-x64 objects for MinGW with the Microsoft x64 convention and unwind tables (section 33; run on real Windows only through `okaycodegen-run`); linux-arm64 not yet |
+| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | done on linux-x64 (section 21); windows-x64 objects for MinGW with the Microsoft x64 convention and unwind tables (section 33; run on real Windows only through `okaycodegen-run`); linux-arm64 objects with AAPCS64 at the edge and `.eh_frame` on both Linux targets (section 37; run on real ARM64 only through `okaycodegen-run`) |
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); files, args and env on Windows done in section 28 (`std.os.layer`) |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
@@ -1938,7 +1941,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register (no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
-| 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
+| 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
@@ -2797,8 +2800,8 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; Transferable for user `class` types (no `class`
-  yet); the Guard gaps of 30.6.
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
+  is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
   arm64 atomics are checked only against the Arm ARM, not on a weakly ordered machine). Both run when the
@@ -3173,9 +3176,7 @@ panic_in_host` checks the message and the exit code.
 ### 33.5 Not done
 
 `.pdata` in OkayScript's own `.exe` files (okay-link writes no exception directory yet; a C++ exception never passes
-through them); `export "C"` in a windows-x64 executable (OS2040); C interop on linux-arm64; Linux objects have no
-`.eh_frame` yet, so a C++ exception through OkayScript frames works only on Windows (`throw_through.only`); variadic C
-functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
+through them); `export "C"` in a windows-x64 executable (OS2040); variadic C functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
 
 ### 33.6 Written from, and IP
 
@@ -3477,3 +3478,262 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 Written from: section 4 of this note and the System V AMD64 and AAPCS64 return-register rules. Possible IP conflicts:
 none found.
+
+## 37. ARM64 objects and unwind tables (2026-12-03): `okayscript build --target linux-arm64 --emit obj`
+
+Why: the engine's mobile and ARM64 builds (rule 24e) need OkayScript code linked into C++ programs on AArch64, as
+section 21 does on linux-x64 and section 33 on windows-x64. It finishes the existing C interop on one more target and
+adds the unwind tables Linux objects lacked; it adds no language feature. Still outside CMake and the engine build
+(rule 24a).
+
+### 37.1 The object
+
+`okayscript build --target linux-arm64 --emit obj f.okay -o f.o` writes an ELF64 relocatable object for AArch64
+(`EM_AARCH64`, little-endian) through OkayCodegen's one ELF writer (`obj/elf.cpp`), with the arm64 back end's code and
+its relocations (CALL26, ADR_PREL_PG_HI21, ADD_ABS_LO12_NC and the load/store LO12 forms), `.note.GNU-stack` and
+`.eh_frame`. Only the `export "C"` functions are global; the rest are local, so two OkayScript objects link side by side.
+
+### 37.2 AAPCS64 at the edge
+
+Inside, the program keeps OkayCodegen's arm64 convention. At the edge `Lower.cpp`'s `PlanA64Call` places every
+parameter and result of an `export "C"` or `extern "C"` function by AAPCS64 6.8.2 (stages B and C) and 6.9, reusing
+OkayCodegen's `Aapcs64CallConv` (`arm64/abi_aapcs64.hpp`) for the counts NGRN, NSRN and NSAA:
+- integers, bools and pointers in x0-x7, floats in v0-v7 (narrow integers extended again on entry: AAPCS64 leaves the
+  upper bits unspecified), then 8-byte stack slots;
+- a homogeneous floating-point aggregate (HFA: 1 to 4 members of one float type, at any depth) one member per v
+  register if they all fit, else NSRN = 8 and a copy on the stack;
+- another composite over 16 bytes: the caller's copy, its address passed like an integer;
+- another composite: rounded up to 8 bytes, in consecutive x registers if they all fit, else NGRN = 8 and on the stack.
+
+Two parts cannot be said in the IR, so OkayCodegen writes a small stub for each (`arm64/c_edge.cpp`, one per function
+that needs it): a composite result over 16 bytes, whose address the caller gives in x8, and an HFA result of 2 to 4
+members, which comes back in v0-v3. An export's C name is then the stub (it keeps x8 and x30 and 32 bytes of result
+space in a 48-byte frame and calls the body, `__okay_cbody.<name>`, local); an extern call goes through the local stub
+`__okay_ccall.<name>`, which loads x8 from a word the caller left above its stack arguments, calls the C function and
+stores v0-v3 for an HFA. x19-x28 and d8-d15 are kept by every function (the back end saves what it uses; the stubs use
+none of them), and the stack stays 16-byte aligned (the stubs' frames are 48 bytes or none).
+
+### 37.3 Unwind tables (.eh_frame), one writer for both Linux targets
+
+So that a C++ exception, a debugger or a profiler can walk through OkayScript frames, every Linux object now has an
+`.eh_frame` (DWARF 5, 6.4; the Linux Standard Base's `.eh_frame` with the "zR" augmentation and pc-relative 4-byte
+pointers). One writer, `obj/eh_frame.cpp`, turns `Image::frames` (the prologue steps both selectors already record for
+Windows, section 33.2, now with the frame register and the epilogue) into one CIE and one FDE per function, adapter and
+stub, for both machines:
+- x86-64: code alignment 1, data alignment -8, return address column 16, CFA = rsp + 8 at entry; after
+  `push rbp; mov rbp, rsp` the CFA is rbp + 16, so the stretches around stack arguments need no rules;
+- AArch64: code alignment 4, return address column 30, CFA = sp at entry; after `stp x29, x30, [sp, #-16]!;
+  mov x29, sp` the CFA is x29 + 16, each saved x or d register at its slot;
+- at the epilogue: the entry rule again and every saved register restored.
+
+The FDE's pc_begin is relocated with R_X86_64_PC32 or R_AARCH64_PREL32 against `.text`; the section is
+SHT_X86_64_UNWIND on x86-64 and PROGBITS on AArch64, as the psABIs ask. OkayScript frames have no personality routine:
+an exception passing through runs no OkayScript cleanups (as in C). OkayScript's own executables have no `.eh_frame`
+(no C++ code throws through them).
+
+### 37.4 Panics
+
+As on linux-x64 (21.3): `panic: <message>` and the failed check's position on standard error, then exit_group(70).
+`interop/panic_in_host` checks both on every target that runs it.
+
+### 37.5 Tests (as run, linux-x64 machine, 4 cores, shared)
+
+- `bash tools/okaycodegen/build.sh --test`: every suite passes, with the new `eh_frame` suite 38 checks
+  (`tests/test_eh_frame.cpp`): the CIE and FDE bytes of both machines worked out by hand (an x86-64 frame with rbp, an
+  x86-64 frame without a frame register around a stretch of stack arguments, an AArch64 frame with saved x and d
+  registers), the two stubs' instruction words and FDEs, and whole objects: section types and flags, the
+  R_X86_64_PC32 / R_AARCH64_PREL32 relocations and addends, no `.eh_frame` when the option is off.
+- `JOBS=1 bash okayscript/native/build.sh --test`: all green (162 native, 40 panic and 232 bad programs on each of
+  the three targets; interop linux-x64 8 programs, windows-stand-ins 7, windows-x64 objects linked by MinGW). The
+  linux-x64 run now includes `throw_through` (a C++ exception through OkayScript frames, caught in main with main's
+  callee-saved values intact): it passes with `.eh_frame`, and terminates when the section is stripped from the
+  object (checked once by hand). New in the test: `OKAY_INTEROP_TARGET=linux-arm64` writes every program's objects
+  (8), and `linux-arm64-okaycc` runs 5 programs in our ARM64 simulator with the C++ side
+  compiled by okay-cc and linked by okay-ld: typed_errors, two_modules, panic_in_host (its message and exit code 70),
+  throw_through and `c_self` (OkayScript calling its own `export "C"` functions through the C convention: HFA arguments
+  and results of 2 and 4 members, results through x8, a by-reference copy, stack arguments under an x8 result, an HFA
+  that no longer fits in v0-v7); the same with `--no-opt` and `--release`.
+- abi, vec3_compare and noise_compare (structs and HFAs to and from C++) need a compiler with AAPCS64's struct rules:
+  they run with g++ in `okaycodegen-run`'s ARM64 job (the build job writes the objects with
+  `OKAY_INTEROP_KEEP`, the ARM64 job links them with its g++ and runs them, `OKAY_INTEROP_OBJECTS`).
+- okay-cc unchanged: `bash tools/okaycc/build.sh` cppdiff 484 passed (test_chat_json and test_blocks_privacy fail, as
+  before).
+
+### 37.6 Speed and security
+
+Speed: an `export "C"` call from C++ costs the same as a call to a C++ function: 19 instructions per call in the
+simulator for both (100,000 calls of `a * b + c`, okay-cc's C++ loop, `--release`). The stubs add 5 instructions to a
+call whose result goes through x8 or is an HFA of 2-4 members, and nothing to any other call. Unwind tables add no
+instructions: the selectors only record the prologue they already write, and OkayScript executables are unchanged:
+1,182 executables (the run and panic programs, the benchmarks of `tests/compare` and `tests/math`, the self-hosted
+lexer and the noise port, for all three targets, with and without `--release`) are byte for byte the same as the base
+compiler's, so the benchmark counts cannot move.
+Security: the CFI writer refuses a frame it cannot describe (an offset that is not a multiple of 8) instead of writing
+wrong tables; the stub refuses a call with more stack arguments than its offsets reach. No input is read that a user
+controls beyond the source the compiler already checks.
+
+### 37.7 Not done / unverified
+
+- Real ARM64 hardware: the g++ run of the interop programs is in `okaycodegen-run`'s ARM64 job (unverified until it
+  runs). Here the C++ side is compiled by okay-cc, which passes structs its own way on AArch64 (18.1), so abi,
+  vec3_compare and noise_compare (struct arguments and results, HFAs, x8) run only on real ARM64 (`.only`).
+- `--lib`/`--shared`: the objects are for static linking. A shared library would need `-fPIC`-style code (GOT loads)
+  for global data references.
+- x18 (the platform register) is never used, as AAPCS64 asks for Linux and Android; variadic C functions and function
+  pointers across the boundary (as on the other targets).
+- Unwind tables in OkayScript's own executables.
+
+### 37.8 Written from, and IP
+
+The Procedure Call Standard for the Arm 64-bit Architecture (AAPCS64: 5.9.5, 6.8.2, 6.9), ELF for the Arm 64-bit
+Architecture (relocation numbers and their calculations), DWARF for the Arm 64-bit Architecture (register numbers), the
+System V gABI and AMD64 psABI (ELF layout, SHT_X86_64_UNWIND, DWARF register numbers), DWARF 5 chapter 6.4 and the
+Linux Standard Base's `.eh_frame` description; the A64 encodings from the Arm Architecture Reference Manual (through the
+existing encoder). Our own code; no code, tables or tests from GCC, binutils, LLVM or any other project. The CFI bytes in
+`tools/okaycodegen/tests/test_eh_frame.cpp` were worked out by hand from those documents. Possible IP conflicts: none
+found (register numbers, relocation numbers and the CFI encoding are interface facts needed to work with the tools).
+
+## 38. Classes (2026-12-03)
+
+23.2 row 15 (stage 7), the heap sharing of section 3.1 rule 6 as built. Built on the local branch
+`local/okayscript-class` (from `local/next`). Nothing in the engine, CMake, CI or releases uses it (rule 24a).
+
+### 38.1 The language
+
+```
+class Node : Shape {               // `class`: an object on the heap, shared by counting references
+    i64 id
+    weak Node parent               // does not keep the parent alive; reads as Node? (None once it has ended)
+    List<Node> children            // owned values inside the object end with it
+    void Init(ref this, i64 i) { id = i }
+    void Add(Node c) {             // a read parameter: borrowed, no count change
+        children.Push(c)           // kept: counted here
+        c.parent = this            // a weak field is set from a T or a T?
+    }
+    void Cleanup(ref this) { }     // runs when the last strong reference ends
+}
+
+shareable class Stats {            // atomic counts: may go to other threads
+    sync.Atomic<i64> hits          // every field safe to use from several threads (OS2097)
+    i64 limit                      // set in Init, then only read (OS2098)
+}
+```
+
+- **A class value is a reference** (8 bytes, never empty). `Node(args)` makes an object (Init as for structs; a class
+  without Init starts its fields at zero and their starting values). `Node? n` is the way to say "maybe none".
+- **Counting.** Copying a reference adds one (a variable, a field, a list slot, an interface value, a lambda
+  capture); a reference that ends takes one; at zero `Cleanup` runs, the fields end (in the order they are
+  declared), and the block is freed. `return local` and `own` arguments move the reference (no count change).
+- **Borrowing.** A read parameter (and every method's `this`, which is always a reference to read through: `ref this`
+  and `this` mean the same for a class, `own this` is refused, OS2096) takes the reference without a count change, so a
+  call costs a pointer argument. A borrowed reference that is kept (stored, returned, captured) is counted then.
+- **Fields are changed through any reference** (`b.items.Push(1)` with a read parameter `b`): an object is shared on
+  purpose. Its own memory safety is kept by the checks of 38.3.
+- **`weak` fields** (in classes and structs): reading gives `T?`, which holds a counted reference while the object is
+  alive; setting takes a T or a T? (only with `=`; a weak field cannot be lent with `ref` or given a starting value,
+  OS2096). There is no cycle collector: two objects that hold each other strongly stay alive until a link is cut.
+- **`==` and `!=`** compare which object, for a class without `Equals`; with `Equals`, call it by name (OS2065).
+- **Interfaces, `is`/`as`, generics** work as for structs; a generic class is one class per instance.
+- **Threads.** A plain class's count is not atomic: its objects cannot go to `spawn`, a Channel, a Mutex or Shared
+  (OS2082, OS2083). A `shareable class` counts with atomic operations; its fields must be Shareable (OS2097) and are set
+  only in Init and field starting values (OS2098: a change goes through an Atomic, Mutex or Channel field).
+- **Refused:** a struct literal for a class (`Node { .. }`, OS2096), a class at the C boundary (OS2041), a class
+  without Init whose class-reference fields have no starting value (OS2054; with an Init, such a field is checked when
+  Init returns, and a panic names it), and `Init` that throws (OS2095, as for structs).
+
+### 38.2 How it is compiled
+
+- **Object layout:** a 16-byte header, then the fields at their offsets: the strong count (8 bytes, offset 0), the
+  weak count (4 bytes, offset 8: the weak references, plus one while the strong count is not zero) and a busy word
+  (4 bytes, offset 12, 38.3). The block comes from `std.mem.Alloc` (the size classes of 3.3).
+- **Retain** is a load, add, store (for a shareable class, the atomic add of section 30); **release** is a load,
+  subtract, store and a branch to the class's `$drop` function at zero. `$drop` runs Cleanup, ends the fields,
+  then frees the block, or lets the weak count's own one go when weak references remain (the block is freed by the
+  last of them).
+- **Weak read:** if the strong count is not zero, add one and give Has(object), else None (a compare-and-swap loop for
+  a shareable class, so a count that is reaching zero on another thread is never brought back).
+- **Read parameters** arrive in a register; a word of the frame holds the reference only where something needs it in
+  memory, so a method that only reads fields compiles to the same code as a struct passed by address and is inlined
+  like one.
+- **Typed errors:** a reference made before an error is let go on the error path, as any owned value (section 35:
+  drop flags, `Inflight` for half-made calls and literals).
+- **Debug builds** count live objects (`std.mem.LiveObjects()`) and `main` ends with `ClassLeakCheck` (std.core): when
+  objects are still alive it writes `leak check: N class object(s) still alive at the end of main (a cycle of strong
+  references? make one side `weak`)` on standard error. Release builds count nothing.
+- **A program without classes** compiles to the same bytes as before (the leak check, LiveObjects and its counter are
+  only put in a program that uses classes or calls them): checked on all 155 non-class run programs, debug and
+  release, on linux-x64, windows-x64 and linux-arm64, the `tests/compare` programs, and `--emit obj` objects.
+
+### 38.3 Memory safety with shared objects
+
+Sharing makes two dangers that a value with one owner does not have; both are checked.
+
+- **The object ends while it is used.** A borrowed reference is safe while some count holds the object. Locals, `own`
+  parameters and borrowed read parameters are such roots (the caller holds the count). Anything else that leads to an
+  object (a `ref` parameter, a match or `is` binding, a `foreach` item, a field of another object, a `ref` result)
+  could be replaced by the code the statement runs, so the object reached through it is **pinned**: counted until the
+  statement ends. A field read into a register (a number) needs no pin. The checker refuses the one case the pin cannot
+  cover: a variable lent with `ref` to a call, and the same variable used to reach an object in that call or
+  assignment (OS2049).
+- **A place inside an object is replaced while it is lent.** `Fill(ref b.items, other)` where `other` is the same
+  object, and Fill sets `other.items = List()`: the list being changed would be freed under Fill. So while a place
+  inside an object that owns heap memory is lent to a call, matched, or walked by `foreach`, the object's busy word
+  says so, and an assignment that replaces such a place checks it first: a conflict is a panic ("a place inside this
+  object is replaced while a call, match or foreach uses it"), never a use after free. Shareable classes need no busy
+  word: their fields cannot be changed after Init.
+- What is not covered: the `str` borrows of 22.6 (a str taken from a String field of an object, kept after the String
+  changes); `unsafe` code.
+
+### 38.4 Tests (as run, linux-x64 machine, 4 cores, shared with other agents)
+
+- run/ (15, every target, each ends with `LiveObjects()` and `LiveBlocks()` both 0): `class_basic` (counts, Cleanup
+  order, identity), `class_interfaces`, `class_weak` (weak in classes and structs, None after the end), `class_errors`
+  (references let go on every error path, in order), `class_collections` (List, Map, Optional, Box, arrays),
+  `class_borrow` (read, own, return), `class_lambdas` (captures, generic functions and structs), `class_generic`,
+  `class_scene` (re-parenting), `class_fields` (starting values, owned and nested fields), `class_loops` (match and
+  foreach on objects' fields), `class_modules` (a public class from another module), `class_threads` and
+  `class_shared_weak` (shareable classes through spawn, a Channel field, Atomic and Mutex fields; weak upgrades racing
+  with the last release; 30 and 20 runs identical), `class_cycles` (cycles cut by hand, weak back links).
+- panic/ (5): the busy check in a call, a match and a foreach; a class field Init did not set; a panic in a method.
+- bad/ (17): one per refusal of 38.1 and 38.3 (OS2041, OS2049, OS2054, OS2065, OS2082, OS2083, OS2096, OS2097, OS2098).
+- interop: `tests/interop/classes` (an object whose export builds, reads and drops a tree), linux-x64 and the
+  windows-x64 stand-ins. LSP: hover shows `class`/`shareable class`, `weak` fields and the object's size; document
+  symbols and completion use the Class kind.
+- Debug leak report: checked by hand (a two-object cycle prints the line above with N = 2 and exit code 0); it is on
+  standard error, which the run tests keep empty, so no run test has one.
+
+### 38.5 Comparison: a scene graph (`tests/compare/scene_bench`)
+
+100,000 nodes (children strong, parent weak, a list of weak references to every node), walked; 50,000 re-parentings
+(never under itself, checked by walking up the weak parents), walked; 10,000 subtrees dropped; the living nodes counted
+and walked. The C++ side is `std::shared_ptr`/`std::weak_ptr`, or with `-DOKAY_INTRUSIVE` an intrusive strong and weak
+count laid out as OkayScript's. Same checksums on all three (`63849879180 49984 398793740613 1772 1090733453`, also the
+debug build, whose leak check stays quiet). Best of 9 interleaved runs, `--release` and `g++ -O2`, on the shared
+machine (load average about 7 on 4 cores, so only roughly): OkayScript 0.089 s, `shared_ptr` 0.084 s, intrusive
+0.069 s. `run_compare.sh` builds and times it with the other comparisons.
+
+Borrow cost (ARM64 simulator, exact instruction counts, a million calls of a function reading two fields): a class
+read parameter 44 instructions per iteration, the same struct passed by address 55 (the call is inlined in both).
+
+### 38.6 Speed and security
+
+Speed: programs without classes are byte-for-byte unchanged (38.2), so no measured path got slower. Security: a class
+object cannot be used after its end through safe code (38.3 pins, counts, busy words; the run tests check every block
+comes back), weak references never give an ended object, and objects with non-atomic counts cannot reach another thread.
+
+### 38.7 Not done yet / unverified
+
+- **Deep chains:** ending a chain of about a million objects linked by strong references overflows the stack in
+  recursive cleanup (100,000 is fine). The same is true of `Box<T>` chains today; cleanup with a work list is the fix
+  for both.
+- The leak report gives the count, not the line that made each object (3.1 rule 6).
+- `shareable class` and std.sync's `Shared<T>` do the same job (shared, read-only after making, atomic count);
+  `Shared<T>` could become a shareable class or go (rule 19d), which changes std.sync and its tests.
+- Class module variables (OS2060, as any value that needs cleanup), struct literals for classes, operators on classes.
+- A nested struct field of an object that holds a class reference is not checked after Init (only the object's own
+  class fields are).
+- Shareable classes use full-barrier atomic adds where release/acquire would do.
+- Unverified: real Windows and real ARM64 hardware (windows-x64 runs on the Linux stand-ins, ARM64 on the simulator).
+
+Written from: section 3.1 of this note, the System V AMD64 and AAPCS64 ABIs for the atomic instructions already used by
+section 30, and general reference counting (strong and weak counts). Possible IP conflicts: none found.

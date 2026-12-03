@@ -1,1 +1,1 @@
-bad/export_on_arm64.okay:5:16: error OS2040: `export "C"` and `extern "C"` are for linux-x64, and for windows-x64 objects (`--emit obj`), so far (sections 21 and 33)
+bad/export_on_arm64.okay:5:16: error OS2040: `export "C"` and `extern "C"` are for linux-x64, and for linux-arm64 and windows-x64 objects (`--emit obj`) (sections 21, 33 and 37)

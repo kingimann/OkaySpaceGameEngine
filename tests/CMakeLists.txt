@@ -1250,15 +1250,17 @@ target_compile_definitions(test_okayscript_lang_fuzz PRIVATE OKS_CLI_CASES="${CM
 add_executable(test_okayscript_engine_value test_okayscript_engine_value.cpp)
 target_link_libraries(test_okayscript_engine_value PRIVATE okay::engine okayscript::lang)
 add_test(NAME okayscript_engine_value COMMAND test_okayscript_engine_value)
-# OkayScript hot loops (arithmetic, calls, 50-deep reads) counted with callgrind against a stored baseline; fails at
-# more than 10% slower. Release only (the baseline is for optimised code); skips without valgrind.
+# OkayScript hot loops (arithmetic, calls, 50-deep reads, lists, text) counted with the CPU's instruction counter
+# around OkayScriptVM::Load (perf_event_open, okayscript/native/tests/bench/instruction_counter.hpp) against a stored
+# baseline; fails at more than 10% slower. Release on Linux only (the baseline is for optimised code); skips without a
+# hardware counter, and while the baseline is still the old callgrind one (tests/okayscript_bench.cmake).
 add_executable(bench_okayscript bench_okayscript.cpp)
 target_link_libraries(bench_okayscript PRIVATE okay::engine)
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT OKAY_SANITIZE)
-    find_program(OKAY_VALGRIND valgrind)
+target_include_directories(bench_okayscript PRIVATE ${PROJECT_SOURCE_DIR}/okayscript/native/tests/bench)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT OKAY_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME okayscript_bench
-             COMMAND ${CMAKE_COMMAND} -DVALGRIND=${OKAY_VALGRIND} -DBENCH=$<TARGET_FILE:bench_okayscript>
-                     -DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_bench_baseline.txt -DOUT=${CMAKE_CURRENT_BINARY_DIR}
+             COMMAND ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:bench_okayscript>
+                     -DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/okayscript_bench_baseline.txt
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/okayscript_bench.cmake)
     set_tests_properties(okayscript_bench PROPERTIES SKIP_REGULAR_EXPRESSION "okayscript_bench skipped" TIMEOUT 600 RUN_SERIAL TRUE)
 endif()

@@ -1,0 +1,1 @@
+bad/class_weak_ref_arg.okay:9:13: error OS2096: a `weak` field cannot be lent with `ref`: it is read as a new Optional<Node> (set it with `=`)

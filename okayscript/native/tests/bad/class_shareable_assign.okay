@@ -1,0 +1,11 @@
+module class_shareable_assign
+shareable class Config {
+    i64 level
+    void Init(ref this, i64 l) {
+        level = l
+    }
+}
+void main() {
+    Config c = Config(1)
+    c.level = 2
+}

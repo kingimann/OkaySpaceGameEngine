@@ -1,6 +1,8 @@
-// A C++ exception thrown by host_step, called from OkayScript frames (throw_through.okay), caught in main: the Windows
-// unwinder walks through the OkayScript frames and the Microsoft x64 entry with the object's .pdata/.xdata, and main's
-// own callee-saved registers (its loop values) come back intact. Windows only (throw_through.only). Our own code.
+// A C++ exception thrown by host_step, called from OkayScript frames (throw_through.okay), caught in main: the unwinder
+// walks through the OkayScript frames with the object's unwind tables (Windows: .pdata/.xdata and the Microsoft x64
+// entry; Linux x86-64 and AArch64: .eh_frame, design note 37), and main's own callee-saved registers (its loop values)
+// come back intact. Not in the windows-stand-ins run, whose ELF objects stand in for COFF ones (throw_through.only).
+// Our own code.
 #include "c_abi.hpp"
 #include <cstdint>
 #include <cstdio>

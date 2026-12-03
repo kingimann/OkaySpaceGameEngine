@@ -18,8 +18,20 @@ bool resolveLocal(Image& im);
 // (im.why says why) when a name is missing or a jump is too far.
 bool resolveAll(Image& im);
 
-// A relocatable ELF64 object (x86-64, or AArch64 when im.arch says so) of the Image; call resolveLocal first.
+// A relocatable ELF64 object (x86-64, or AArch64 when im.arch says so) of the Image; call resolveLocal first. Empty
+// (im.why says why) when the unwind tables cannot describe a frame.
 std::vector<unsigned char> writeElfObject(Image& im);
+
+// What a target's object writer (x64/linux_elf.hpp, arm64/linux_elf.hpp) adds beyond the code; all off is the object
+// okay-cc has always written.
+//  - noteGnuStack: an empty .note.GNU-stack section, so the GNU linkers keep the stack of the program it is linked into
+//    not executable (obj/image.hpp, Image::noteGnuStack). For objects that g++/ld link into a C or C++ program.
+//  - unwindTables: .eh_frame with a frame description of every function (obj/eh_frame.hpp, Image::unwindTables), so a
+//    C++ exception, a debugger or a profiler walks through the object's frames.
+struct ObjectOptions {
+    bool noteGnuStack = false;
+    bool unwindTables = false;
+};
 
 // A static ELF64 executable whose one loadable segment is the payload; execution starts
 // entryOff bytes into it.

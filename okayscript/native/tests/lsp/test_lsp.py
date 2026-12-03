@@ -175,6 +175,11 @@ def main():
     check("hover module alias", "module std.math" in h, h)
     h = hover("x + y")
     check("hover field inside a method", "i32" in h and "x" in h, h)
+    h = hover("Node m")
+    check("hover class: fields and object size", "class Node {" in h and "weak Node up" in h
+          and "a reference (8 bytes) to an object of 32 bytes" in h, h)
+    h = hover("m.depth", 0, 2)
+    check("hover class field", "i32 Node.depth" in h, h)
     h = hover("{\n    i32 x", 0)
     check("hover on nothing is null", h == "", h)
 
@@ -226,6 +231,10 @@ def main():
     if "Point" in names:
         kids = {k["name"] for k in names["Point"].get("children", [])}
         check("symbols: struct children", kids == {"x", "y", "Sum"} and names["Point"]["kind"] == 23, names["Point"])
+    if "Node" in names:
+        kids = {k["name"]: k for k in names["Node"].get("children", [])}
+        check("symbols: class", names["Node"]["kind"] == 5 and names["Node"]["detail"] == "class"
+              and kids.get("up", {}).get("detail") == "weak Node", names["Node"])
     if "area" in names:
         check("symbols: function", names["area"]["kind"] == 12 and names["area"]["selectionRange"]["start"] == pos(good, "area("), names["area"])
 

@@ -1,0 +1,31 @@
+module shapes
+
+// A public class used from another module (design note 38): its fields, methods and Cleanup work there as here.
+public interface Named {
+    i64 Code(this)
+}
+
+public class Box : Named {
+    public i64 w
+    public i64 h
+    i64 secret = 3
+    public weak Box twin
+
+    public void Init(ref this, i64 a, i64 b) {
+        w = a
+        h = b
+    }
+    public i64 Area() {
+        return w * h + secret - 3
+    }
+    public i64 Code(this) {
+        return w * 10 + h
+    }
+    void Cleanup(ref this) {
+        print(Code())
+    }
+}
+
+public Box Square(i64 s) {
+    return Box(s, s)
+}

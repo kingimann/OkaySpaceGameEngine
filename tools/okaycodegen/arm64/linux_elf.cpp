@@ -26,15 +26,25 @@ bool selectAll(Image& im, const Module& m, std::string& error) {
 }  // namespace
 
 std::vector<unsigned char> elfObject(const Module& m, std::string& error) {
+    return elfObject(m, error, ObjectOptions(), {});
+}
+
+std::vector<unsigned char> elfObject(const Module& m, std::string& error, const ObjectOptions& options,
+                                     const std::vector<CEdge>& edges) {
     Image im;
+    im.noteGnuStack = options.noteGnuStack;
+    im.unwindTables = options.unwindTables;
     if (!selectAll(im, m, error)) return {};
+    for (const CEdge& e : edges) writeCEdge(im, e);
     im.textEnd = im.bytes.size();
     layoutData(im, m);
-    if (!resolveLocal(im) || im.bad) {
+    if (im.bad || !resolveLocal(im) || im.bad) {
         error = im.why;
         return {};
     }
-    return writeElfObject(im);
+    std::vector<unsigned char> out = writeElfObject(im);
+    if (out.empty()) error = im.why;
+    return out;
 }
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {

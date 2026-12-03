@@ -100,6 +100,10 @@ struct Expr {
     bool boxOwn = true;      // boxTo: the interface value owns the struct (moved in); else it only looks at it (lent)
     bool owning = false;     // Lambda written `own (..) => ..`: it keeps copies of what it captures (section 29)
     bool borrowing = false;  // Lambda (filled by the checker): it captures names by reference, so it cannot be kept
+    // Classes (design note 38), filled by the checker: `retain` a class reference copied out of a place (the copy adds
+    // one to the object's count); `weakField` a Field that reads a `weak` field (its value is `T?`).
+    bool retain = false;
+    bool weakField = false;
 };
 
 enum class StmtKind {
@@ -223,6 +227,9 @@ struct FieldDecl {
     // `i32 hp = 100` (design note 1.4 `field`, 23.2 row 5): the field's starting value when a value is made with
     // `T()`, `T(args)` (before Init) or a struct literal that leaves the field out. Worked out in the struct's module.
     std::unique_ptr<Expr> init;
+    // `weak Node parent` (design note 38): a reference to a class object that does not keep it alive; reading it gives
+    // `Node?` (none once the object is gone). Only in a struct or class, only to a class.
+    bool isWeak = false;
 };
 
 struct StructDecl {
@@ -234,6 +241,10 @@ struct StructDecl {
     std::vector<FuncDecl> methods;
     std::vector<TypeParam> typeParams;  // a generic struct
     std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 29)
+    // `class Node { .. }` (design note 38): values are references to one object on the heap with a reference count;
+    // `shareable class` counts with atomic operations so the object may be used by several threads.
+    bool isClass = false;
+    bool isShareable = false;
 };
 
 // `interface Shape { f32 Area(this) void Grow(ref this, f32 by) }` (design note 2.3, section 29): methods without bodies

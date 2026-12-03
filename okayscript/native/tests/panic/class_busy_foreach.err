@@ -1,0 +1,2 @@
+panic: a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)
+  at main (panic/class_busy_foreach.okay:16:21)

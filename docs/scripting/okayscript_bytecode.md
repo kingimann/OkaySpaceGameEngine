@@ -209,6 +209,12 @@ so the cap is off there. A single builtin call (a large `range`) can go over bef
 
 ## Speed (the okayscript_bench)
 
+The counts below were taken with valgrind's callgrind. The test no longer runs valgrind (a third-party program,
+CLAUDE.md rule 19a): `bench_okayscript --count` reads the CPU's own instruction counter around `Load`
+(`okayscript/native/tests/bench/instruction_counter.hpp`, shared with `count_insns`). Its counts are close to
+callgrind's but not equal, so the test is skipped until the baseline is re-taken on a machine with a hardware counter
+(`counter perf` in `tests/okayscript_bench_baseline.txt`).
+
 Callgrind instruction counts inside `OkayScriptVM::Load` (`tests/bench_okayscript.cpp`, the engine's value, Release,
 GCC 13, Linux; 2026-11-29), the branch base before and VM1/VM2 after, same build tree:
 

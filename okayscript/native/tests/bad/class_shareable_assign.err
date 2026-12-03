@@ -1,0 +1,1 @@
+bad/class_shareable_assign.okay:10:5: error OS2098: `level` is a field of the shareable class Config: it is set by Init and then only read, as several threads may read it at once (keep what changes in an Atomic or a Mutex field)

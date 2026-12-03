@@ -1,0 +1,46 @@
+module class_generic
+import std.mem
+
+// A generic class (design note 38): each instance is its own class with its own cleanup.
+class Cell<T> {
+    T value
+    i64 reads
+    void Init(ref this, own T v) {
+        value = v
+    }
+    T Read(ref this) {
+        reads += 1
+        return value
+    }
+}
+
+class Name {
+    String text
+    void Init(ref this, str s) {
+        text = String(s)
+    }
+    bool Equals(this, Name o) {
+        return text.Length() == o.text.Length()
+    }
+}
+
+void Run() {
+    Cell<i64> a = Cell<i64>(5)
+    print(a.Read() + a.Read())   // 10
+    print(a.reads)               // 2
+    Cell<String> s = Cell<String>(String("hello"))
+    s.value.Append(" there")
+    print(s.value.Length())      // 11
+    Cell<Name> n = Cell<Name>(Name("abc"))
+    Name x = n.Read()
+    Name y = Name("xyz")
+    print(x.Equals(y))           // true: same length
+    Cell<Name> m = n
+    print(m.reads)               // 1
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

@@ -1,0 +1,1 @@
+bad/class_shareable_field.okay:3:9: error OS2097: a field of the shareable class Log must be safe to use from several threads at once, and str is not: a str may point into a String that ends while the thread runs (send a String, or a str literal)

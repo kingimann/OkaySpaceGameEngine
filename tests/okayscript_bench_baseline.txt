@@ -4,6 +4,11 @@
 # 1111263748, deep 173342680; the tree walker of #1217: arith 218440801, calls 196400852, deep 100609320, list
 # 132996806, text 2417653167; bytecode stage 1: arith 55354630, calls 139916166, deep 9159986, list 77354398,
 # text 815474463.
+# These numbers were taken with valgrind's callgrind (third-party, rule 19a), which the test no longer runs. The test
+# now reads the CPU's own counter (perf_event_open); its counts are close to these but not equal, so while the line
+# below says "callgrind" the test prints its counts and is skipped instead of comparing. RE-TAKE on a machine with a
+# hardware counter: paste the lines the test prints and change the line below to "counter perf".
+counter callgrind
 arith 56154765
 calls 68368200
 deep 9047173

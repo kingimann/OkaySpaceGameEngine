@@ -1,0 +1,8 @@
+module class_shared_plain
+import std.sync
+class Node {
+    i64 v
+}
+void main() {
+    var s = sync.Shared<Node>(Node())
+}

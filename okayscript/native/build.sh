@@ -152,6 +152,9 @@ if [[ "${1:-}" == "--test" ]]; then
     "$HERE/$B/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$HERE/$B/okayscript" || status=1
+  # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
+  # the AArch64 simulator and (with valgrind) on x86-64, against tests/bench/baseline.txt; more than 2% above fails.
+  python3 -I tests/bench/bench_check.py --okayscript "$HERE/$B/okayscript" --arm64-run "$HERE/$B/arm64_run" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

@@ -30,7 +30,8 @@ bool BehindRawPointer(const Expr& e) {
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
-    bool need = t->kind == Type::Kind::Func;  // a closure may own its captures (section 26)
+    // a closure may own its captures, an interface value its struct, a type parameter anything (section 26)
+    bool need = t->kind == Type::Kind::Func || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param;
     if (t->kind == Type::Kind::Array) {
         need = TypeNeedsCleanup(P, t->elem);
     } else if (t->kind == Type::Kind::Struct) {
@@ -299,6 +300,7 @@ struct ModScope {
     std::map<std::string, int> enums;            // name -> index into Program::enums
     std::map<std::string, int> consts;           // name -> index into Program::consts
     std::map<std::string, int> globals;          // name -> index into Program::globals
+    std::map<std::string, int> ifaces;           // name -> index into Program::ifaces
     std::map<std::string, std::string> imports;  // alias -> module path
 };
 
@@ -337,9 +339,26 @@ public:
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
             if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.ifaces.size(); ++i) InFile(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
             if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
         signaturesDone = true;
+        for (std::size_t i = 0; i < P.structs.size(); ++i)
+            InFile(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
+        // a generic function with constraints is checked once against them (design note 2.3): an instance whose type
+        // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
+        for (std::size_t i = 0, n = P.funcs.size(); i < n; ++i) {
+            const FuncInfo& f = P.funcs[i];
+            if (!f.isGeneric) continue;
+            bool constrained = false;
+            for (const TypeParam& tp : f.decl->typeParams) constrained = constrained || !tp.constraints.empty();
+            if (!constrained) continue;
+            std::vector<const Type*> args;
+            InFile(f.file, [&] {
+                for (const TypeParam& tp : f.decl->typeParams) args.push_back(ParamType(tp, ScopeOf(f.module)));
+            });
+            InstFunc(static_cast<int>(i), args, "");
+        }
         // The prelude's print helpers and the panic function.
         ModScope& core = mods[1];
         for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
@@ -429,6 +448,7 @@ private:
     // Lambdas being checked (section 26), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
+    bool bindIs = false;  // the `if` condition being checked may name what `is` finds
 
     // ---- types
     const Type* Make(Type::Kind k, const std::string& name, int size, int align) {
@@ -625,6 +645,10 @@ private:
         if (n == "string") n = "String";  // the script files' name for std.text's String (design note 1.2)
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
+        if (r.args.empty()) {  // an interface
+            int ii = n.find('.') == std::string::npos && ms.ifaces.count(n) ? ms.ifaces.at(n) : FindNamed(n, ms, kFindIface, r.line, r.col);
+            if (ii >= 0) return P.ifaces[static_cast<std::size_t>(ii)].type;
+        }
         // the module's own names first (an `enum List` of the module hides std's List), then the prelude's
         int sid = -1, eid = -1;
         if (n.find('.') == std::string::npos && ms.enums.count(n)) {
@@ -673,6 +697,136 @@ private:
         return b;
     }
 
+    // ---- interfaces (design note 2.3, section 26)
+    // The methods an interface lists: each one's parameters and result, as a FuncInfo that calls are checked against.
+    void IfaceMethods(IfaceInfo& ii) {
+        const ModScope& ms = ScopeOf(ii.module);
+        std::set<std::string> names;
+        for (const FuncDecl& md : ii.decl->methods) {
+            if (!names.insert(md.name).second) Fail("OS2004", md.line, md.col, "method `" + md.name + "` is already in " + ii.name);
+            if (md.thisMode == ParamMode::Own)
+                Fail("OS2063", md.line, md.col, "an interface method takes `this` or `ref this` (the interface value keeps its struct)");
+            FuncInfo g;
+            g.name = md.name;
+            g.module = ii.module;
+            g.display = ii.name + "." + md.name;
+            g.decl = &md;
+            g.params.push_back(ii.type);
+            g.modes.push_back(md.thisMode);
+            g.result = md.result ? Resolve(*md.result, ms) : voidT;
+            for (const Param& p : md.params) {
+                if (p.def) FailAt("OS2066", *p.def, "an interface method's parameters have no default values");
+                g.params.push_back(Resolve(*p.type, ms));
+                g.modes.push_back(p.mode);
+            }
+            ii.methods.push_back(std::move(g));
+        }
+    }
+    // `struct S : I, J`: S has each method of I and J, with the same `this`, parameters and result.
+    void Implements(int sid) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        if (si.decl->implements.empty() || si.templ >= 0) return;
+        if (si.isGeneric)
+            Fail("OS2011", si.decl->line, si.decl->col, "a generic struct that implements an interface is not in the language yet");
+        const ModScope& ms = ScopeOf(si.module);
+        for (const auto& r : si.decl->implements) {
+            const Type* it = Resolve(*r, ms);
+            if (it->kind != Type::Kind::Iface) Fail("OS2062", r->line, r->col, "`" + it->name + "` is not an interface");
+            const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(it->ifaceId)];
+            for (const FuncInfo& want : ii.methods) {
+                auto m = si.methods.find(want.name);
+                if (m == si.methods.end())
+                    Fail("OS2063", r->line, r->col, si.name + " does not have `" + want.name + "`, which " + ii.name + " needs");
+                const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
+                bool same = have.result == want.result && !have.refResult && have.params.size() == want.params.size() &&
+                            !have.isUnsafe;
+                for (std::size_t k = 0; same && k < want.params.size(); ++k)
+                    same = have.modes[k] == want.modes[k] && (k == 0 || have.params[k] == want.params[k]);
+                if (!same)
+                    Fail("OS2063", have.decl->line, have.decl->col,
+                         "`" + have.display + "` does not match " + ii.name + "." + want.name + ": it must be written " +
+                             Shape(want, si.name));
+            }
+            for (int done : si.implements)
+                if (done == it->ifaceId) Fail("OS2004", r->line, r->col, si.name + " already implements " + ii.name);
+            si.implements.push_back(it->ifaceId);
+        }
+    }
+    static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
+    static std::string Shape(const FuncInfo& want, const std::string&) {
+        std::string out = "`" + want.result->name + " " + want.name + "(" + ModeWord(want.modes[0]) + "this";
+        for (std::size_t k = 1; k < want.params.size(); ++k) out += ", " + ModeWord(want.modes[k]) + want.params[k]->name;
+        return out + ")`";
+    }
+    // Whether a value of type t can be seen as interface `iface`: a struct that implements it, or a type parameter
+    // constrained by it.
+    bool HasIface(const Type* t, int iface) const {
+        if (t->kind == Type::Kind::Struct) {
+            for (int i : P.structs[static_cast<std::size_t>(t->structId)].implements)
+                if (i == iface) return true;
+        }
+        if (t->kind == Type::Kind::Param)
+            for (int i : t->bounds)
+                if (i == iface) return true;
+        return false;
+    }
+    // A type parameter as a generic body is checked against its constraints.
+    const Type* ParamType(const TypeParam& tp, const ModScope& ms) {
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Param;
+        t->name = tp.name;
+        t->size = 8;
+        t->align = 8;
+        for (const auto& c : tp.constraints) t->bounds.push_back(Constraint(*c, ms)->ifaceId);
+        const Type* r = t.get();
+        P.typeStore.push_back(std::move(t));
+        return r;
+    }
+    const Type* Constraint(const TypeRef& r, const ModScope& ms) {
+        const Type* it = Resolve(r, ms);
+        if (it->kind != Type::Kind::Iface)
+            Fail("OS2062", r.line, r.col, "a constraint is an interface, and `" + it->name + "` is not one");
+        return it;
+    }
+    // The type arguments of a generic meet its constraints: each implements the interfaces its parameter lists.
+    void NeedConstraints(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args, const std::string& module,
+                         const std::string& what, const std::string& at) {
+        for (std::size_t i = 0; i < tps.size() && i < args.size(); ++i)
+            for (const auto& c : tps[i].constraints) {
+                const Type* it = nullptr;
+                InFile(ScopeOf(module).file, [&] { it = Constraint(*c, ScopeOf(module)); });
+                if (!HasIface(args[i], it->ifaceId)) {
+                    std::string msg = args[i]->name + " does not implement " + it->name + ", which " + what + " needs of `" +
+                                      tps[i].name + "`" + (at.empty() ? "" : " (used at " + at + ")");
+                    Fail("OS2062", c->line, c->col, msg);
+                }
+            }
+    }
+    // Where a struct value becomes an interface value: its vtable is made, and its methods are compiled.
+    void UseVtable(const Type* st, const Type* it) {
+        if (st->kind != Type::Kind::Struct) return;  // a type parameter (a body that is only checked)
+        if (!P.vtables.insert({st->structId, it->ifaceId}).second) return;
+        StructInfo& si = P.structs[static_cast<std::size_t>(st->structId)];
+        for (const FuncInfo& m : P.ifaces[static_cast<std::size_t>(it->ifaceId)].methods)
+            P.funcs[static_cast<std::size_t>(si.methods.at(m.name))].used = true;
+        if (si.boxDrop >= 0) return;
+        const ModScope& mem = ScopeOf("std.mem");
+        P.memAlloc = mem.funcs.at("Alloc");
+        P.memFree = mem.funcs.at("Free");
+        FuncInfo d;
+        d.name = si.name + " box cleanup";
+        d.module = si.module;
+        d.file = ScopeOf(si.module).file;
+        d.decl = si.decl->methods.empty() ? nullptr : &si.decl->methods.front();
+        d.display = d.name;
+        d.symbol = UniqueSymbol(si.module + "." + si.name + ".$box");
+        d.result = voidT;
+        d.boxDropOf = st->structId;
+        d.checked = true;
+        si.boxDrop = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(d));
+    }
+
     // ---- generics (design note 2.2): one instance per template and list of type arguments, made on first use
     std::map<std::pair<int, std::vector<const Type*>>, int> structInst, enumInst, funcInst;
 
@@ -681,6 +835,7 @@ private:
         auto it = structInst.find(key);
         if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
         const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
+        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, "");
         auto decl = std::make_shared<StructDecl>();
         decl->name = tp.decl->name;
         decl->line = tp.decl->line;
@@ -759,6 +914,7 @@ private:
         auto it = funcInst.find(key);
         if (it != funcInst.end()) return it->second;
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
+        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
         auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
         FuncInfo fi;
         fi.name = tp.name;
@@ -860,6 +1016,26 @@ private:
             if (inits && !hasInitMethod) const_cast<StructDecl&>(sd).methods.push_back(MakeInitMethod(sd));
             if (!sd.typeParams.empty()) continue;  // a template: its instances get the methods
             for (const FuncDecl& md : sd.methods) DeclareMethod(id, md, ms);
+        }
+        for (const InterfaceDecl& id : file.interfaces) {
+            int prev = 0;
+            if (ms.structs.count(id.name)) prev = P.structs[static_cast<std::size_t>(ms.structs[id.name])].decl->line;
+            if (ms.ifaces.count(id.name)) prev = P.ifaces[static_cast<std::size_t>(ms.ifaces[id.name])].decl->line;
+            if (prev) Fail("OS2004", id.line, id.col, "`" + id.name + "` is already defined (line " + std::to_string(prev) + ")");
+            IfaceInfo ii;
+            ii.name = id.name;
+            ii.module = ms.name;
+            ii.decl = &id;
+            auto t = std::make_unique<Type>();
+            t->kind = Type::Kind::Iface;
+            t->name = id.name;
+            t->size = 16;
+            t->align = 8;
+            t->ifaceId = static_cast<int>(P.ifaces.size());
+            ii.type = t.get();
+            P.typeStore.push_back(std::move(t));
+            ms.ifaces[id.name] = static_cast<int>(P.ifaces.size());
+            P.ifaces.push_back(std::move(ii));
         }
         for (const EnumDecl& ed : file.enums) {
             int prev = 0;
@@ -1198,6 +1374,84 @@ private:
         const FuncInfo& Ld = P.funcs[static_cast<std::size_t>(li)];
         return FuncOf(Ld.params, Ld.result);
     }
+    // x.M(args) where x is an interface value (through its vtable), or a type parameter in a body checked against its
+    // constraints (the method of the interface that has it).
+    const Type* IfaceCall(Expr& e, const Type* bt) {
+        Expr& callee = *e.kids[0];
+        Expr& base = *callee.kids[0];
+        const std::string& member = callee.text;
+        const FuncInfo* g = nullptr;
+        int index = -1;
+        std::vector<int> ids = bt->kind == Type::Kind::Iface ? std::vector<int>{bt->ifaceId} : bt->bounds;
+        for (int id : ids) {
+            const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(id)];
+            for (std::size_t k = 0; k < ii.methods.size(); ++k)
+                if (ii.methods[k].name == member && !g) {
+                    g = &ii.methods[k];
+                    index = static_cast<int>(k);
+                }
+        }
+        if (!g) {
+            if (bt->kind == Type::Kind::Param)
+                Fail("OS2010", callee.line, callee.col,
+                     "`" + bt->name + "` has no method `" + member + "`: a type parameter has only the methods of the interfaces it is constrained by");
+            Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
+        }
+        std::size_t nargs = e.kids.size() - 1;
+        if (nargs != g->params.size() - 1)
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + g->display + "` takes " + Plural(g->params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+        if (g->modes[0] == ParamMode::Ref && !IsTemporary(base)) {
+            int root = Changeable(base);
+            if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+        }
+        e.thisMode = static_cast<int>(g->modes[0]);
+        Args(e, *g, 1, callee);
+        Consume(base, false);
+        e.builtin = kIfaceCall;
+        e.made = bt;
+        e.variant = index;
+        return g->result;
+    }
+    // `x is Circle`: whether the interface value x holds a Circle; `if (x is Circle c)` also names it c (read only).
+    const Type* IsType(Expr& e) {
+        const Type* it = Check(*e.kids[0], nullptr);
+        Consume(*e.kids[0], false);
+        const Type* st = Resolve(*e.type, *mod);
+        if (it->kind != Type::Kind::Iface) FailAt("OS2002", *e.kids[0], "`is` looks into an interface value, not a " + it->name);
+        if (!HasIface(st, it->ifaceId) || st->kind != Type::Kind::Struct)
+            FailAt("OS2062", e, st->name + " does not implement " + it->name + ": a " + it->name + " never holds one");
+        e.made = st;
+        if (!e.text.empty()) {
+            if (!bindIs)
+                Fail("OS2002", e.fieldLines[0], e.fieldCols[0], "a name after `is` is only for `if (x is T name)`");
+            bindIs = false;
+            CheckNewName(e.text, e.fieldLines[0], e.fieldCols[0]);
+            int v = NewVar(e.text, st, e.fieldLines[0], true);
+            fn->vars[static_cast<std::size_t>(v)].isRef = true;
+            fn->vars[static_cast<std::size_t>(v)].borrowed = true;
+            MarkSet(v);
+            e.var = v;
+        }
+        return boolT;
+    }
+    // `x as Circle` where x is an interface value: a Circle? (std.core's Optional): Has(a copy) when it holds one, else
+    // None. Only for structs without cleanup (a copy of one with cleanup would own what the interface value owns).
+    const Type* IfaceCast(Expr& e, const Type* to) {
+        Expr& k = *e.kids[0];
+        const Type* it = k.ty;
+        if (to->kind != Type::Kind::Struct || !HasIface(to, it->ifaceId))
+            FailAt("OS2062", e, to->name + " does not implement " + it->name + ": `as` on a " + it->name + " gives one of the structs that implement it");
+        if (NeedsCleanup(to))
+            FailAt("OS2065", e, "`as " + to->name + "` would copy a value that needs cleanup: write `if (x is " + to->name + " name)` to look at it");
+        Consume(k, false);
+        int opt = FindNamed("Optional", *mod, kFindEnum, e.line, e.col);
+        if (opt < 0) Fail("OS2001", e.line, e.col, "std.core has no Optional");
+        e.made = to;
+        const Type* r = InstEnum(opt, {to});
+        LayoutEnum(r->enumId);
+        return r;
+    }
     // A function named as a value (section 26): {its code, no env}. Only a plain function of this program's own
     // convention, with read parameters, can be called through a value.
     const Type* FuncName(Expr& e, int fi) {
@@ -1509,13 +1763,14 @@ private:
     // What a (maybe qualified) name of a struct (which 0), an enum (1) or a function (2) stands for: its index, or
     // -1. An unqualified name not in the module is looked up in the prelude last: std.core and the std modules it
     // imports (their public names are usable everywhere, as `print` is).
-    enum { kFindStruct = 0, kFindEnum = 1, kFindFunc = 2 };
+    enum { kFindStruct = 0, kFindEnum = 1, kFindFunc = 2, kFindIface = 3 };
     static const std::map<std::string, int>& Names(const ModScope& m, int which) {
-        return which == kFindStruct ? m.structs : which == kFindEnum ? m.enums : m.funcs;
+        return which == kFindStruct ? m.structs : which == kFindEnum ? m.enums : which == kFindIface ? m.ifaces : m.funcs;
     }
     bool IsPublicItem(int which, int idx) const {
         if (which == kFindStruct) return P.structs[static_cast<std::size_t>(idx)].decl->isPublic;
         if (which == kFindEnum) return P.enums[static_cast<std::size_t>(idx)].decl->isPublic;
+        if (which == kFindIface) return P.ifaces[static_cast<std::size_t>(idx)].decl->isPublic;
         return P.funcs[static_cast<std::size_t>(idx)].decl->isPublic;
     }
     std::vector<const ModScope*> PreludeScopes() {
@@ -2058,9 +2313,16 @@ private:
             if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
             return;
         case StmtKind::If: {
+            bool binds = s.expr->kind == ExprKind::IsType && !s.expr->text.empty();
+            if (binds) {  // `if (x is Circle c)`: c is in the `then` part only
+                scopes.emplace_back();
+                bindIs = true;
+            }
             Condition(*s.expr);
+            bindIs = false;
             Flow before = flow;
             Scoped(*s.thenS);
+            if (binds) scopes.pop_back();
             Flow afterThen = flow;
             flow = before;
             if (s.elseS) Scoped(*s.elseS);
@@ -2573,6 +2835,14 @@ private:
             e.toSlice = true;
             return;
         }
+        if (to->kind == Type::Kind::Iface && HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
+            e.boxTo = to;
+            UseVtable(from, to);
+            return;
+        }
+        if (to->kind == Type::Kind::Iface && (from->kind == Type::Kind::Struct || from->kind == Type::Kind::Param))
+            FailAt("OS2062", e, "expected " + to->name + ", found " + from->name + ", which does not implement it" +
+                                    (from->kind == Type::Kind::Struct ? " (write `struct " + from->name + " : " + to->name + "`)" : std::string()));
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
     }
 
@@ -3028,6 +3298,7 @@ private:
         case ExprKind::Unary: return Unary(e, want);
         case ExprKind::Binary: return Binary(e, want);
         case ExprKind::Lambda: return LambdaExpr(e, want);
+        case ExprKind::IsType: return IsType(e);
         case ExprKind::Call: return Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
@@ -3492,6 +3763,7 @@ private:
             e.builtin = member == "Length" ? kStrLength : kStrData;
             return member == "Length" ? u64 : PtrTo(u8);
         }
+        if (bt->kind == Type::Kind::Iface || bt->kind == Type::Kind::Param) return IfaceCall(e, bt);
         if (bt->kind == Type::Kind::Struct) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
             auto m = si.methods.find(member);
@@ -3539,6 +3811,7 @@ private:
     // (dropAfter); a variable's value that moves is no longer its (moveFrom); a value that is only lent, or lives in a
     // field, an element or a place a call lends, cannot move: its owner keeps it.
     void Consume(Expr& e, bool move) {
+        if (e.boxTo) e.boxOwn = move;  // given away: the interface value owns it; only lent: it looks at it
         const Type* t = e.ty;
         if (!t || t == voidT || !NeedsCleanup(t)) return;
         if (move && e.kind == ExprKind::Lambda && e.borrowing)
@@ -3751,6 +4024,8 @@ private:
         }
         case Type::Kind::Slice: why = "a slice"; return false;
         case Type::Kind::Func: why = "a function value has no zero (it must name a function or be a lambda)"; return false;
+        case Type::Kind::Iface: why = "an interface value has no zero (it must hold a struct)"; return false;
+        case Type::Kind::Param: why = "a type parameter's zero is not known"; return false;
         default: return true;
         }
     }
@@ -4102,6 +4377,14 @@ private:
         const Type* to = Resolve(*e.type, *mod);
         Expr& k = *e.kids[0];
         const Type* from = nullptr;
+        if (!IsLiteralConst(k) && !IsFloatLiteralConst(k)) {
+            const Type* kt = Check(k, nullptr);
+            k.prechecked = true;
+            if (kt->kind == Type::Kind::Iface) {
+                Check(k, nullptr);  // (its annotations stand)
+                return IfaceCast(e, to);
+            }
+        }
         if (IsLiteralConst(k)) {
             // A literal converted with `as` takes the target type when it fits, else the widest that holds it.
             i128 v = Eval(k, i64);

@@ -1,0 +1,1 @@
+bad/is_name_outside_if.okay:15:26: error OS2002: a name after `is` is only for `if (x is T name)`

@@ -1,0 +1,16 @@
+module constraint_not_interface
+// A constraint is an interface (section 26).
+interface Shape {
+    f64 Area(this)
+}
+struct Circle : Shape {
+    f64 r
+    f64 Area(this) { return r }
+}
+struct Rock {
+    i32 w
+}
+f64 F<T: Rock>(T s) {
+    return 1.0
+}
+void main() {}

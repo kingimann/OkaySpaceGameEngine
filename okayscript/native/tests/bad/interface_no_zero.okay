@@ -1,0 +1,18 @@
+module interface_no_zero
+// An interface value has no zero: it always holds a struct (section 26).
+interface Shape {
+    f64 Area(this)
+}
+struct Circle : Shape {
+    f64 r
+    f64 Area(this) { return r }
+}
+struct Rock {
+    i32 w
+}
+struct Holder {
+    Shape s
+}
+void main() {
+    Holder h = Holder()
+}

@@ -12,6 +12,7 @@
 
 #include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,7 +25,7 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -38,6 +39,12 @@ struct Type {
     // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
     std::vector<const Type*> fparams;
     const Type* fresult = nullptr;
+    // Iface (section 26): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
+    // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
+    int ifaceId = -1;
+    // Param: a type parameter while a generic body is checked against its constraints (never compiled): what it must
+    // implement.
+    std::vector<int> bounds;
     mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
     mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
@@ -48,7 +55,7 @@ struct Type {
     // length, 16 bytes).
     bool IsAggregate() const {
         return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
-               (kind == Kind::Enum && payload) || kind == Kind::Func;
+               (kind == Kind::Enum && payload) || kind == Kind::Func || kind == Kind::Iface || kind == Kind::Param;
     }
     bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
@@ -74,7 +81,11 @@ struct StructInfo {
     std::vector<const Type*> targs;          // an instance: its type arguments
     std::map<std::string, const Type*> tbind;  // an instance: type parameter name -> type argument
     std::shared_ptr<StructDecl> ownDecl;
+    std::vector<int> implements;  // the interfaces it implements (index into Program::ifaces)
+    int boxDrop = -1;             // the cleanup function of a block that an interface value owns (see Type::Iface)
 };
+
+struct FuncInfo;
 
 struct VariantInfo {
     std::string name;
@@ -157,7 +168,18 @@ struct FuncInfo {
     std::vector<int> capVars;
     std::vector<int> capOffsets;
     int closureOf = -1;  // the cleanup function of an owning lambda's env: the lambda's index (no body of its own)
+    int boxDropOf = -1;  // the cleanup function of a struct's block owned by an interface value: the struct's index
     int dropFn = -1;     // an owning lambda: its env's cleanup function
+};
+
+// An interface (section 26). Each method is described by a FuncInfo that is never compiled (params[0] is the
+// interface itself, as `this`), so calls are checked like a method's.
+struct IfaceInfo {
+    std::string name;
+    std::string module;
+    const InterfaceDecl* decl = nullptr;
+    Type* type = nullptr;
+    std::vector<FuncInfo> methods;
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -215,7 +237,8 @@ enum Builtin {
     kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
     // Function values (section 26)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
-    kFuncName = 41      // a function named as a value (Expr::callee): {its code, 0}
+    kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
+    kIfaceCall = 42     // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
 };
 
 struct Program {
@@ -225,6 +248,8 @@ struct Program {
     std::deque<StructInfo> structs;
     std::deque<EnumInfo> enums;
     std::deque<FuncInfo> funcs;
+    std::deque<IfaceInfo> ifaces;
+    std::set<std::pair<int, int>> vtables;  // (struct, interface) pairs a value is converted for: one vtable each
     std::vector<ConstInfo> consts;
     std::vector<GlobalInfo> globals;
     int mainFunc = -1;

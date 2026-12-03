@@ -1,0 +1,17 @@
+module interface_moved
+// An interface value owns its struct: it moves, it is not copied (section 26).
+interface Shape {
+    f64 Area(this)
+}
+struct Circle : Shape {
+    f64 r
+    f64 Area(this) { return r }
+}
+struct Rock {
+    i32 w
+}
+void main() {
+    Shape s = Circle { r = 1.0 }
+    Shape t = s
+    print(s.Area())
+}

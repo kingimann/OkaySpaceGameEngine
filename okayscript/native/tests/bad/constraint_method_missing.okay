@@ -1,0 +1,16 @@
+module constraint_method_missing
+// A generic body is checked against its constraints: T has only what Shape gives (section 26).
+interface Shape {
+    f64 Area(this)
+}
+struct Circle : Shape {
+    f64 r
+    f64 Area(this) { return r }
+}
+struct Rock {
+    i32 w
+}
+f64 F<T: Shape>(T s) {
+    return s.Perimeter()
+}
+void main() {}

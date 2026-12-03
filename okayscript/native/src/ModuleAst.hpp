@@ -45,6 +45,7 @@ enum class ExprKind {
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
     ArrayLit,   // [a, b, c]: kids are the elements
     Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
+    IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
                 // captures (as the code around it sees them)
 };
@@ -89,6 +90,8 @@ struct Expr {
     bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
     bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)
     std::shared_ptr<FuncDecl> lambda;  // Lambda: its parameters (a parameter's type may be left out) and body
+    const Type* boxTo = nullptr;  // filled by the checker: this struct value becomes a value of this interface
+    bool boxOwn = true;      // boxTo: the interface value owns the struct (moved in); else it only looks at it (lent)
     bool owning = false;     // Lambda written `own (..) => ..`: it keeps copies of what it captures (section 26)
     bool borrowing = false;  // Lambda (filled by the checker): it captures names by reference, so it cannot be kept
 };
@@ -178,6 +181,8 @@ struct TypeParam {
     std::string name;
     int line = 0;
     int col = 0;
+    // `T: Shape` (section 26): the interfaces a type argument must implement. Shared, so declarations copy cheaply.
+    std::vector<std::shared_ptr<TypeRef>> constraints;
 };
 
 struct FuncDecl {
@@ -219,6 +224,17 @@ struct StructDecl {
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
     std::vector<TypeParam> typeParams;  // a generic struct
+    std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 26)
+};
+
+// `interface Shape { f32 Area(this) void Grow(ref this, f32 by) }` (design note 2.3, section 26): methods without bodies
+// that a struct implementing it must have, with the same parameters, result, and `this` or `ref this`.
+struct InterfaceDecl {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    bool isPublic = false;
+    std::vector<FuncDecl> methods;  // no bodies
 };
 
 // One case of an enum: `Name`, `Name(T a, U b)` (a case with data), or `Name = 5` (a plain enum's number).
@@ -266,6 +282,7 @@ struct ModuleFile {
     std::vector<ImportDecl> imports;
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
+    std::vector<InterfaceDecl> interfaces;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
 };

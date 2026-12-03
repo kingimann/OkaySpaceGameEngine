@@ -26,7 +26,7 @@ using StmtP = std::unique_ptr<Stmt>;
 
 const char* LaterStage(const std::string& word) {
     if (word == "do") return "stage 3";
-    if (word == "interface" || word == "extend") return "stage 4, its interface part";
+    if (word == "extend") return "stage 4, its interface part";
     if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
     if (word == "spawn" || word == "async" || word == "await") return "a later stage";
@@ -39,12 +39,12 @@ public:
         // Struct names, so `Name {` can be read as a struct literal; struct and enum names, so `Name<` can be read as
         // the start of a type.
         for (std::size_t i = 0; i + 1 < t_.size(); ++i)
-            if (t_[i].type == Tok::Ident && (t_[i].text == "struct" || t_[i].text == "enum") &&
+            if (t_[i].type == Tok::Ident && (t_[i].text == "struct" || t_[i].text == "enum" || t_[i].text == "interface") &&
                 t_[i + 1].type == Tok::Ident) {
                 if (t_[i].text == "struct") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
-        for (const char* w : {"List", "Map", "Box", "String"}) types_.insert(w);  // the standard library's (std.core)
+        for (const char* w : {"List", "Map", "Box", "String", "Optional"}) types_.insert(w);  // the standard library's (std.core)
     }
 
     ModuleFile File(const std::string& path) {
@@ -178,6 +178,15 @@ private:
             ty->name = word;
             if (Is(Tok::Lt) && Peek().line == ty->line) TypeArgs(ty->args);
         }
+        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: std.core's Optional<T> (design note 2.1)
+            Next();
+            auto opt = std::make_unique<TypeRef>();
+            opt->line = ty->line;
+            opt->col = ty->col;
+            opt->name = "Optional";
+            opt->args.push_back(std::move(ty));
+            ty = std::move(opt);
+        }
         if (!dims || !Is(Tok::LBracket)) return ty;
         const int startLine = ty->line, startCol = ty->col;  // errors about the whole type point at its first word
         struct Dim {
@@ -231,9 +240,14 @@ private:
             tp.name = ExpectPlainIdent("a type parameter name");
             for (const TypeParam& o : out)
                 if (o.name == tp.name) Fail("OS2004", tp.line, tp.col, "type parameter `" + tp.name + "` is already defined");
-            if (Is(Tok::Colon))
-                Fail("OS2011", Peek().line, Peek().column,
-                     "constraints on type parameters are interfaces, not in the language yet (stage 4, its interface part)");
+            if (Is(Tok::Colon)) {  // `T: Shape`, `T: Shape + Named`
+                Next();
+                for (;;) {
+                    tp.constraints.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+                    if (!Is(Tok::Plus)) break;
+                    Next();
+                }
+            }
             if (IsWord("const"))
                 Fail("OS2011", Peek().line, Peek().column, "`const` type parameters are not in the language yet");
             out.push_back(tp);
@@ -245,7 +259,7 @@ private:
     }
 
     // `(params) { body }` of a function or a method; a method may start with `this`, `ref this` or `own this`.
-    void FuncRest(FuncDecl& f) {
+    void FuncRest(FuncDecl& f, bool bodyless = false) {
         Expect(Tok::LParen);
         if (!Is(Tok::RParen)) {
             for (bool first = true;; first = false) {
@@ -286,6 +300,11 @@ private:
         }
         Expect(Tok::RParen);
         if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
+        if (bodyless) {  // an interface method: what implements it has the body
+            if (Is(Tok::LBrace)) Fail("OS2063", Peek().line, Peek().column, "an interface method has no body: the structs that implement it have one");
+            EndOfStatement();
+            return;
+        }
         if (f.cExtern) {
             // A C function defined elsewhere: calling it is unsafe (design note 6.7), it has no body.
             if (Is(Tok::LBrace)) Fail("OS2040", Peek().line, Peek().column, "an `extern \"C\"` function has no body here");
@@ -393,6 +412,10 @@ private:
             Enum(m, isPublic);
             return;
         }
+        if (IsWord("interface")) {
+            Interface(m, isPublic);
+            return;
+        }
         if (IsWord("unsafe")) {
             Next();
             isUnsafe = true;
@@ -471,6 +494,37 @@ private:
         m.funcs.push_back(std::move(f));
     }
 
+    // interface Name { R Method(this, T a) ... } (section 26): method declarations without bodies.
+    void Interface(ModuleFile& m, bool isPublic) {
+        Next();  // interface
+        InterfaceDecl d;
+        d.isPublic = isPublic;
+        d.line = Peek().line;
+        d.col = Peek().column;
+        d.name = ExpectPlainIdent("an interface name");
+        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a generic interface is not in the language yet");
+        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "an interface that extends another is not in the language yet");
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            FuncDecl f;
+            f.isMethod = true;
+            f.isPublic = true;
+            if (IsWord("ref") && Peek(1).type == Tok::Ident)
+                Fail("OS2063", Peek().line, Peek().column, "an interface method cannot return a `ref` place");
+            if (IsWord("void")) Next();
+            else f.result = Type();
+            f.line = Peek().line;
+            f.col = Peek().column;
+            f.name = ExpectPlainIdent("a method name");
+            if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
+            FuncRest(f, true);
+            d.methods.push_back(std::move(f));
+        }
+        Next();
+        m.interfaces.push_back(std::move(d));
+    }
+
     void Struct(ModuleFile& m, bool isPublic) {
         Next();  // struct
         StructDecl s;
@@ -479,7 +533,14 @@ private:
         s.col = Peek().column;
         s.name = ExpectPlainIdent("a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
-        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "interfaces are not in the language yet (stage 4, its interface part)");
+        if (Is(Tok::Colon)) {  // the interfaces it implements
+            Next();
+            for (;;) {
+                s.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+        }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
@@ -602,6 +663,7 @@ private:
             }
             ++o;
         }
+        if (Peek(o).type == Tok::Question && Peek(o).line == Peek().line) ++o;  // `Circle? c`
         while (Peek(o).type == Tok::LBracket && Peek(o).line == Peek().line) {
             int depth = 0;
             for (;; ++o) {
@@ -1025,11 +1087,18 @@ private:
     }
     ExprP AsCast() {
         ExprP l = Unary();
-        while (IsWord("as") && Continues()) {
+        while ((IsWord("as") || IsWord("is") || Is(Tok::Is)) && Continues()) {
             Token op = Next();
-            ExprP e = NewExpr(ExprKind::Cast, op.line, op.column);
+            const bool isIs = op.type == Tok::Is || op.text == "is";
+            ExprP e = NewExpr(isIs ? ExprKind::IsType : ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
             e->type = Type(false);
+            if (isIs && Is(Tok::Ident) && !IsWord("as") && Continues()) {  // `x is Circle c`
+                e->text = Peek().text;
+                e->fieldLines.push_back(Peek().line);
+                e->fieldCols.push_back(Peek().column);
+                Next();
+            }
             l = std::move(e);
         }
         return l;

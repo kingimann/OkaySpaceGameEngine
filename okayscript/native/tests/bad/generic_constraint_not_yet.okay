@@ -1,6 +1,0 @@
-module m
-
-T Max<T: Ordered>(T a, T b) { return a }
-
-void main() {
-}

@@ -1358,11 +1358,14 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
 - **The C library** (`tools/okaycc/lib/*.c`): the system call numbers are names from `include/__okay_sysnum.h` (x86-64
   numbers on x86-64, the numbers of the kernel's generic system call table on AArch64: read 63, write 64, brk 214,
   mmap 222, clock_gettime 113, ...). The generated x86-64 code is unchanged. setjmp, longjmp, the atomics and the
-  `syscall` helper are intrinsics of the back end, so they needed no library code. Calls the generic table has no number
-  for (open, stat, pipe, poll, fork, unlink, mkdir, rename, readlink, access, chmod, select, pause) are `-1` on AArch64:
-  the kernel answers ENOSYS and the function fails with errno ENOSYS. `getenv` reads `/proc/self/environ` with `openat`.
-  `fstat` and the `struct stat` of `include/sys/stat.h` (x86-64 layout) and the `struct sigaction` of `lib/signal.c`
-  (it has a restorer field the AArch64 kernel structure lacks) are not ported.
+  `syscall` helper are intrinsics of the back end, so they needed no library code. The calls the generic table has no
+  number for (open, stat, lstat, fstat, pipe, poll, select, fork, pause, unlink, rmdir, mkdir, rename, readlink, access,
+  chmod, symlink) go through one set of functions in `lib/sys.c`, `__okay_sys_*`, used by the rest of the library and by
+  `<filesystem>`: on AArch64 they are the `*at` forms with `AT_FDCWD`, `ppoll`, `pselect6`, `clone(SIGCHLD)` and `statx`
+  written out in the x86-64 `struct stat` layout of `include/sys/stat.h`; the four open flags whose values differ are
+  moved. `getenv` reads `/proc/self/environ` with `openat`. `lib/signal.c` is unchanged: the AArch64 kernel's
+  `struct sigaction` has the restorer field too, because its uapi `signal.h` defines `SA_RESTORER` (read from the
+  kernel's headers as documented; unverified on hardware).
 - **The linker** (`link/link.cpp`, the one linker): objects of either machine (not mixed); on AArch64 the relocations
   `ABS64`, `PREL32`, `CONDBR19`, `JUMP26`, `CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `LDST8/16/32/64/128_ABS_LO12_NC`
   (range and alignment checked), a start stub written with the AArch64 encoder (argc, argv, envp, `__okay_init_*`,
@@ -1377,6 +1380,22 @@ Written from: Microsoft Learn (x64 calling convention, x64 stack usage, PE Forma
   OkayCodegen's AArch64 interpreter and compares exit code and output with the same program built for x86-64 and run
   natively. `OKAY_ARM64_CPP=1` adds the C++ programs of `test_cppdiff`. `tools/okaycodegen/tests/test_arm64_link.cpp`
   tests the linker alone. The interpreter learnt brk, mmap, mprotect, munmap, getpid, read, close and openat (no files).
+- **Round 2 (2026-12-03): the C++ programs in the interpreter.** `okaycodegen-run`'s step (`OKAY_ARM64_CPP=1`) failed
+  with 22 programs that differed and 4 the interpreter could not run. None was a code generation bug. Three causes:
+  (1) the AArch64 C library had no open, stat, pipe, fork, unlink, ... (they were ENOSYS, see above), and `<filesystem>`
+  and `<random>` called x86-64 system call numbers directly (on AArch64, 4 is epoll_create1 and 318 nothing): wrong on
+  real hardware too; fixed as above. (2) The interpreter was a model with no files, environment, clock, sockets, child
+  processes or signals. `test_arm64` now runs each AArch64 program the way it runs the x86-64 one: in a child process
+  with this process's environment and standard output to a file, its system calls done by this machine's kernel
+  through `tools/okaycodegen/tests/arm64_host.hpp` (moved out of `okayscript/native/tests/arm64_run.cpp`, which uses it
+  too, and extended with lseek, fcntl, statfs, uname, getrandom, the `*at` calls, ppoll, pselect6, sockets, inotify,
+  kill of its own children, ...). Signals a program sends itself are modelled in `arm64_sim.hpp` as Linux delivers them
+  (rt_sigaction, rt_sigprocmask, kill and tgkill to itself, rt_sigtimedwait of a pending signal, the handler frame and
+  rt_sigreturn, a default action that ends the program); signals from outside the program are not. (3) One program is
+  just slow: `std_strtod43` takes 0.82e9 steps, so the limit is 2e9 (the test is built with `-O2`; the whole step takes
+  about 10 minutes here). Result: 511 programs, 510 built (`std_asm40` is x86 assembly), 509 matched the x86-64 run, 0
+  differ, 0 not run, and one is listed as not comparable (`std_posix39` prints `uname`'s machine, which the hook answers
+  as an ARM64 machine would, `aarch64`). `OKAY_ARM64_ONLY=<name>,...` runs only the named programs.
 - **Hardware:** `okaycodegen-run` writes these executables on the Linux job (`OKAYCC_ONLY=arm64 bash tools/okaycc/build.sh`
   with `OKAY_ARM64_CC_OUT`) and the ARM64 job runs each, one line per program and a total. Unverified until that run.
 - **Differences from the ABI, because okay-cc has no other callers:** `char` is signed (AArch64 Linux's is unsigned),

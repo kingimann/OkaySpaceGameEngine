@@ -16,6 +16,7 @@ void free(void *p);
 int open(const char *path, int flags, ...);
 long read(int fd, void *buf, unsigned long n);
 int close(int fd);
+long __okay_sys_select(long n, void *r, void *w, void *e, long *tv); /* lib/sys.c */
 
 static long __okay_net_fail(long r) {
     if (r < 0 && r > -4096) {
@@ -103,7 +104,7 @@ void __okay_fd_zero(fd_set *s) {
     for (i = 0; i < 16; ++i) s->fds_bits[i] = 0;
 }
 int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *timeout) {
-    return (int)__okay_net_fail(syscall(__NR_select, n, (long)r, (long)w, (long)e, (long)timeout));
+    return (int)__okay_net_fail(__okay_sys_select(n, r, w, e, (long *)timeout));
 }
 
 /* Byte order: the network's is big-endian, x86-64's little-endian. */

@@ -1,0 +1,6 @@
+module interface_method_body
+// An interface method has no body (section 29).
+interface Shape {
+    f64 Area(this) { return 1.0 }
+}
+void main() {}

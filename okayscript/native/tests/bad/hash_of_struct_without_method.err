@@ -1,1 +1,1 @@
-std/collections.okay:311:17: error OS2010: P has no method `Hash` (in Map<P, i32>.Set, used at bad/hash_of_struct_without_method.okay:11:7)
+std/collections.okay:314:17: error OS2010: P has no method `Hash` (in Map<P, i32>.Set, used at bad/hash_of_struct_without_method.okay:11:7)

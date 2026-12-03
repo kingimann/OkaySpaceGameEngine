@@ -1,0 +1,1 @@
+bad/func_value_export_c.okay:3:20: error OS2041: a function value ((i32) => i32) cannot cross the C boundary: a closure carries its captures, which C cannot call with; export a plain function and call it from C instead

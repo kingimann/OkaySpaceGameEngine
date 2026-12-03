@@ -1,9 +1,0 @@
-module fs_on_windows
-import std.fs
-
-// std.fs on windows-x64: refused while compiling (OS2031 for OPENAT, in std/fs.okay) until CreateFileW and a handle
-// table are done (design note 27).
-void main() {
-    String text = String("")
-    print(fs.ReadAll("a.txt", ref text))
-}

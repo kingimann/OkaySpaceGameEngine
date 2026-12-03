@@ -1,0 +1,95 @@
+module interfaces
+// Interfaces (design note 2.3, 23.4, section 29). A struct says which interfaces it implements and has their methods.
+// A value of an interface type owns a struct that implements it (in a block of its own; its cleanup runs when the
+// interface value ends) and calls its methods through a vtable. `T: Shape` on a generic is checked once against the
+// interface and then compiled per type with direct calls. `x is S`, `if (x is S name)` and `x as S` (an S?) look
+// at which struct an interface value holds.
+import std.mem
+
+interface Shape {
+    f64 Area(this)
+    void Grow(ref this, f64 by)
+}
+interface Named {
+    str Name(this)
+}
+struct Circle : Shape, Named {
+    f64 r
+    f64 Area(this) { return 3.0 * r * r }
+    void Grow(ref this, f64 by) { r = r + by }
+    str Name(this) { return "circle" }
+}
+struct Square : Shape {
+    f64 side
+    String label
+    f64 Area(this) { return side * side }
+    void Grow(ref this, f64 by) { side = side + by }
+}
+f64 Total(List<Shape> shapes) {
+    f64 t = 0.0
+    for (u64 i = 0; i < shapes.Length(); i++) {
+        t = t + shapes[i].Area()
+    }
+    return t
+}
+// static dispatch: one compiled copy per type, each with a direct call
+f64 AreaOf<T: Shape>(T s) {
+    return s.Area()
+}
+str Describe<T: Shape + Named>(T s) {
+    return s.Name()
+}
+// a generic struct whose type parameter must implement Shape
+struct Pair<T: Shape> {
+    T a
+    T b
+    f64 Sum(this) { return a.Area() + b.Area() }
+}
+f64 Look(Shape s) {
+    return s.Area()
+}
+Shape Make(bool round) {
+    if (round) {
+        return Circle { r = 1.0 }
+    }
+    return Square { side = 3.0, label = String("made") }
+}
+void main() {
+    List<Shape> shapes = List<Shape>()
+    shapes.Push(Circle { r = 1.0 })
+    shapes.Push(Square { side = 2.0, label = String("sq") })
+    print(Total(shapes))
+    shapes.At(0).Grow(1.0)
+    print(Total(shapes))
+    print(AreaOf(Circle { r = 2.0 }))
+    print(AreaOf(Square { side = 1.5, label = String("x") }))
+    print(Describe(Circle { r = 1.0 }))
+    Pair<Circle> p = Pair<Circle> { a = Circle { r = 1.0 }, b = Circle { r = 2.0 } }
+    print(p.Sum())
+    Circle c = Circle { r = 3.0 }
+    print(Look(c))  // lent: c stays c's
+    print(c.r)
+    Shape one = Square { side = 5.0, label = String("five") }
+    print(one is Square)
+    print(one is Circle)
+    if (one is Square q) {
+        print(q.label.Length())
+    }
+    Circle? maybe = shapes[0] as Circle
+    match (maybe) {
+        Has(v) => print(v.r)
+        None => print(0)
+    }
+    Circle? nothing = one as Circle
+    match (nothing) {
+        Has(v) => print(v.r)
+        None => print("none")
+    }
+    one.Grow(1.0)
+    print(one.Area())
+    print(Make(true).Area() + Make(false).Area())
+    one = Make(true)  // the old Square (and its String) is cleaned up
+    print(one.Area())
+    // still alive: shapes' buffer, its 2 boxes and the String in one, the box in `one`
+    print(mem.LiveBlocks())
+}

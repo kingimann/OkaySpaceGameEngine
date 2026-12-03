@@ -1,0 +1,1 @@
+bad/default_too_few.okay:6:11: error OS2005: `Add` takes 1 to 3 arguments, got 0

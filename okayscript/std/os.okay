@@ -1,40 +1,117 @@
 module std.os
 import std.arch.linux_x64 as sys
+import std.os.layer as layer
+import std.os.cmdline as cmdline
 
-// The process (design note 8, std.os; first part, design note 27): its command-line arguments and writing bytes out.
-// Our own code, written from the System V AMD64 ABI (3.4.1: the process starts with argc and argv on the stack; our
-// start code passes them to main) and the Linux write(2) man page.
+// The process (design note 8, std.os; design note 28): its arguments, its environment, clocks, sleeping, ending it,
+// running other programs, the current folder and the CPU count. The same on linux-x64, linux-arm64 and windows-x64:
+// the work is done by std.os.layer, one file per operating system (std/os/linux.okay, std/os/windows.okay).
+// A failure is returned as a value until `throws` comes (design note 4, 23.2 row 13): a negative number, the Linux
+// error number made negative on every target (Windows errors are translated to them); ErrorText says it in words.
+// Our own code.
 
-// The program's arguments as Strings: [0] the program as it was started, then each argument (the bytes the OS gave,
-// usually UTF-8). On linux-x64 and linux-arm64 they are the argv main got from the start code. On windows-x64 a call
-// is a compile error (OS2031) until kernel32's GetCommandLineW is done. Empty in an object linked into a C or C++
-// program (`--emit obj`), whose main is the host's.
+// The program's arguments as Strings: [0] the program as it was started, then each argument. Linux: the bytes the OS
+// gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (std.os.cmdline), as UTF-8.
+// Empty in an object linked into a C or C++ program (`--emit obj`) on Linux, whose main is the host's.
 public List<String> Args() {
-    List<String> out = List<String>()
-    unsafe {
-        ptr<u64> args = sys.ProcessArgs()
-        if ((args as u64) == 0) {
-            return out
-        }
-        u64 count = args[0]
-        ptr<u64> argv = args[1] as ptr<u64>
-        for (u64 i = 0; i < count; i++) {
-            ptr<u8> p = argv[i] as ptr<u8>
-            u64 n = 0
-            while (p[n] != 0) {
-                n++
-            }
-            String one = String("")
-            one.AppendBytes(p, n)
-            out.Push(one)
-        }
-    }
-    return out
+    return layer.Args()
 }
 
 // All of `text` to file descriptor `fd` (1 standard output, 2 standard error), with no newline added.
 public void Write(i64 fd, str text) {
     unsafe {
         WriteAll(fd, text.Data(), text.Length())
+    }
+}
+
+// The value of environment variable `name` appended to `out`; false when it is not set. Linux compares names exactly,
+// Windows without regard to case (as each system does).
+public bool Env(str name, ref String out) {
+    return layer.Env(name, ref out)
+}
+
+// Every variable of the environment as "NAME=value", in the order the system keeps them. (Windows keeps a few hidden
+// ones whose names start with '=', for the current folder of each drive; they are left out.)
+public List<String> EnvList() {
+    return layer.Environment()
+}
+
+// Nanoseconds on a clock that never goes back, from a fixed point: for measuring how long something takes.
+public i64 MonotonicNs() {
+    return layer.MonotonicNs()
+}
+
+// The wall clock: nanoseconds since 1970-01-01 00:00:00 UTC (Unix time; it can jump when the system clock is set).
+public i64 UnixTimeNs() {
+    return layer.UnixTimeNs()
+}
+
+// Wait `ms` milliseconds (0 or less: return at once).
+public void SleepMs(i64 ms) {
+    if (ms > 0) {
+        layer.SleepMs(ms)
+    }
+}
+
+// End the program now with exit code `code` (0 to 255 on Linux, a 32-bit code on Windows). Nothing is cleaned up;
+// output already written is not lost (writes are not buffered).
+public void Exit(i32 code) {
+    unsafe {
+        sys.Syscall1(sys.EXIT_GROUP, code as i64)
+    }
+}
+
+// Run `program` with `args`, wait for it and return its exit code; a negative error when it could not be started
+// (-2: no such program). Its standard input, output and error are this program's. Linux finds a program without a '/'
+// through PATH; Windows (CreateProcessW) looks beside this program, in the current folder, the system folders and
+// PATH, and adds ".exe" when the name has no extension. A program ended by a signal (Linux) gives 128 + the signal.
+public i64 Run(str program, List<String> args) {
+    String none = String("")
+    return layer.Run(program, args, false, ref none)
+}
+
+// Run as Run does, but what the program writes to its standard output is appended to `output`.
+public i64 RunCapture(str program, List<String> args, ref String output) {
+    return layer.Run(program, args, true, ref output)
+}
+
+// The current folder (a full path) appended to `out`; 0 or the error.
+public i64 CurrentDir(ref String out) {
+    return layer.CurrentDir(ref out)
+}
+
+// How many CPUs this program can run on (at least 1).
+public i64 CpuCount() {
+    return layer.CpuCount()
+}
+
+// The Windows command line of `program` and `args` (std.os.cmdline.Join), what Run hands CreateProcessW on Windows.
+public String CommandLine(str program, List<String> args) {
+    return cmdline.Join(program, args)
+}
+
+// A failure number of std.os or std.fs in words.
+public str ErrorText(i64 error) {
+    match (-error) {
+        0 => return "no error"
+        1 => return "not allowed"
+        2 => return "no such file or folder"
+        5 => return "input/output error"
+        8 => return "not a program that can be run"
+        9 => return "not an open file"
+        12 => return "out of memory"
+        13 => return "permission denied"
+        16 => return "in use"
+        17 => return "already there"
+        18 => return "on another drive or file system"
+        20 => return "not a folder"
+        21 => return "a folder"
+        22 => return "invalid argument"
+        24 => return "too many open files"
+        28 => return "no space left"
+        32 => return "the other end of the pipe is closed"
+        36 => return "name too long"
+        39 => return "folder not empty"
+        _ => return "error"
     }
 }

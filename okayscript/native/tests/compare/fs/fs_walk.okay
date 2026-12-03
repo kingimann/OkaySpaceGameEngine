@@ -1,0 +1,173 @@
+module fs_walk
+import std.os
+import std.fs
+import std.math as math
+
+// The comparison of std.fs and std.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
+// <fstream>, and run_fs_compare.sh requires the two outputs to be equal, byte for byte, on every target.
+//   fs_walk ROOT SCRATCH
+// Every file under ROOT (folders in byte order, `build` and `build-san` left out: they hold this machine's build
+// output), one line each: its path from ROOT, its size from Stat, then from its bytes (ReadAll): the line count, the
+// word count (runs of bytes that are not space, tab, newline, carriage return, vertical tab or form feed) and the
+// 64-bit FNV-1a hash as the engine's okay::StringId::HashOf gives it (0 for no bytes, never 0 otherwise). Then the
+// totals, and a copy of the largest file into SCRATCH through an open File (64 KiB reads and writes), read back and
+// compared, and removed.
+
+struct Totals {
+    u64 files
+    u64 folders
+    u64 bytes
+    u64 lines
+    u64 words
+    u64 largest
+}
+
+bool IsSpace(u8 c) {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+}
+
+void Hex(ref String out, u64 v) {
+    str digits = "0123456789abcdef"
+    i64 shift = 60
+    while (shift >= 0) {
+        out.PushByte(digits[((v >> (shift as u64)) & 15)])
+        shift = shift - 4
+    }
+}
+
+void Walk(str dir, str shown, ref Totals t, ref String largest) {
+    List<String> names = List<String>()
+    i64 r = fs.ListDir(dir, ref names)
+    if (r < 0) {
+        print("cannot list folder")
+        os.Exit(1)
+    }
+    t.folders++
+    for (u64 i = 0; i < names.Length(); i++) {
+        str name = names.Get(i).AsStr()
+        String path = fs.Join(dir, name)
+        String rel = String("")
+        if (shown.length > 0) {
+            rel.Append(shown)
+            rel.Append("/")
+        }
+        rel.Append(name)
+        var info = fs.Info { size = 0, isDir = false, modifiedNs = 0 }
+        if (fs.Stat(path.AsStr(), ref info) < 0) {
+            print("cannot stat")
+            os.Exit(1)
+        }
+        if (info.isDir) {
+            if (name != "build" && name != "build-san") {
+                Walk(path.AsStr(), rel.AsStr(), ref t, ref largest)
+            }
+            continue
+        }
+        String data = String("")
+        if (fs.ReadAll(path.AsStr(), ref data) < 0) {
+            print("cannot read")
+            os.Exit(1)
+        }
+        str d = data.AsStr()
+        u64 lines = 0
+        u64 words = 0
+        bool inWord = false
+        u64 hash = 14695981039346656037
+        for (u64 k = 0; k < d.length; k++) {
+            u8 c = d[k]
+            if (c == 10) {
+                lines++
+            }
+            if (IsSpace(c)) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                words++
+            }
+            hash = math.WrappingMul(hash ^ (c as u64), 1099511628211)
+        }
+        if (d.length == 0) {
+            hash = 0
+        } else if (hash == 0) {
+            hash = 1
+        }
+        String line = String(rel.AsStr())
+        line.Append(" ")
+        line.AppendI64(info.size)
+        line.Append(" ")
+        line.AppendU64(lines)
+        line.Append(" ")
+        line.AppendU64(words)
+        line.Append(" ")
+        Hex(ref line, hash)
+        print(line.AsStr())
+        t.files++
+        t.bytes = t.bytes + d.length
+        t.lines = t.lines + lines
+        t.words = t.words + words
+        if (d.length > t.largest) {
+            t.largest = d.length
+            largest.Clear()
+            largest.Append(path.AsStr())
+        }
+    }
+}
+
+void main() {
+    List<String> args = os.Args()
+    if (args.Length() != 3) {
+        os.Write(2, "usage: fs_walk ROOT SCRATCH\n")
+        os.Exit(64)
+    }
+    var t = Totals { files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0 }
+    String largest = String("")
+    Walk(args.Get(1).AsStr(), "", ref t, ref largest)
+    String sum = String("files ")
+    sum.AppendU64(t.files)
+    sum.Append(" folders ")
+    sum.AppendU64(t.folders)
+    sum.Append(" bytes ")
+    sum.AppendU64(t.bytes)
+    sum.Append(" lines ")
+    sum.AppendU64(t.lines)
+    sum.Append(" words ")
+    sum.AppendU64(t.words)
+    print(sum.AsStr())
+
+    // the copy, in 64 KiB pieces through two open Files
+    String copy = fs.Join(args.Get(2).AsStr(), "fs_walk_copy.tmp")
+    u64 copied = 0
+    {
+        fs.File from = fs.NewFile()
+        fs.File to = fs.NewFile()
+        if (fs.Open(largest.AsStr(), ref from) < 0 || fs.Create(copy.AsStr(), ref to) < 0) {
+            print("cannot open for the copy")
+            os.Exit(1)
+        }
+        String piece = String("")
+        while (true) {
+            piece.Clear()
+            i64 n = from.Read(ref piece, 65536)
+            if (n <= 0) {
+                break
+            }
+            to.Write(piece.AsStr())
+            copied = copied + n as u64
+        }
+    }
+    String a = String("")
+    String b = String("")
+    fs.ReadAll(largest.AsStr(), ref a)
+    fs.ReadAll(copy.AsStr(), ref b)
+    String done = String("copy ")
+    done.AppendU64(copied)
+    if (a.Equals(b)) {
+        done.Append(" bytes, same")
+    } else {
+        done.Append(" bytes, DIFFERENT")
+    }
+    print(done.AsStr())
+    if (fs.Remove(copy.AsStr()) == 0 && !fs.Exists(copy.AsStr())) {
+        print("removed")
+    }
+}

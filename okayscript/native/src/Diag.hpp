@@ -28,6 +28,8 @@ namespace native {
 //   OS2054 not valid as zeros   OS2055 `this` misused   OS2056 type argument count   OS2057 move out of a lent value
 //   OS2058 move out of a field, element or `ref` result   OS2059 use after move, move in a loop
 //   OS2060 a module variable that needs cleanup   OS2061 a `ref` result not inside a parameter
+//   OS2062 not an interface it implements, unmet constraint   OS2063 an interface method missing or of the wrong shape
+//   OS2064 a lambda that borrows kept too long   OS2065 an operator method misused   OS2066 a default value misused
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

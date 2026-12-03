@@ -5,7 +5,8 @@
 // ARM64 hardware. It decodes only the instructions the back end emits (the A64 families of the
 // Arm Architecture Reference Manual: data processing immediate and register, loads and stores,
 // branches, scalar floating point, SVC) and answers the Linux arm64 system calls exit (93),
-// exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid (172) with 1.
+// exit_group (94), write (64) and writev (66, an array of { base, length }), and getpid (172) with 1; a caller may
+// answer more (Machine::hook; okayscript/native/tests/arm64_run.cpp passes files and processes on to the host).
 // Machine::stackBytes sets the size of the stack (1 MiB unless set). Written from the manual's instruction descriptions and decode
 // tables, without looking at the encoder; it is a test tool, not a faithful model (no caches, floating point uses the
 // host's IEEE arithmetic). A real ARM64 machine remains the proof (stage 13's exit test).
@@ -44,6 +45,16 @@ public:
     Result run(const std::vector<unsigned char>& elf, std::uint64_t maxSteps = 200000000ULL);
     std::size_t stackBytes = 1u << 20;
     std::uint64_t seed = 1;  // picks the slice lengths, so the order in which threads take turns
+    // The program's arguments and environment ("NAME=value"), laid out on the stack as Linux does (argc, argv, 0,
+    // the environment, 0, an empty auxiliary vector). No arguments: one, "prog".
+    std::vector<std::string> args, env;
+    // A system call handler of the caller's, asked first (x8 the number, x0 to x5 the arguments): true when it did the
+    // call (and put the result in x0). It may use reg() and bytes(); a bad address there stops the run as one here does.
+    bool (*hook)(Machine& m, void* context) = nullptr;
+    void* hookContext = nullptr;
+    std::uint64_t& reg(unsigned r) { return x_[r]; }
+    // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
+    unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
 
 private:
     struct Fault {
@@ -281,6 +292,7 @@ private:
 };
 
 inline void Machine::syscall() {
+    if (hook && hook(*this, hookContext)) return;
     std::uint64_t nr = x_[8];
     if (nr == 94) {
         res_.ok = true;
@@ -730,13 +742,27 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         regions_.push_back(heap);
         mmapNext_ = 0x40000000ULL;
         std::uint64_t top = stack.base + stack.data.size();
-        std::uint64_t name = top - 16;  // "prog"
-        write(name, 0x676F7270ULL, 4);
-        sp_ = top - 64;
-        write(sp_, 1, 8);        // argc
-        write(sp_ + 8, name, 8); // argv[0]
-        write(sp_ + 16, 0, 8);   // argv end
-        write(sp_ + 24, 0, 8);   // envp end
+        std::vector<std::string> argv = args.empty() ? std::vector<std::string>{"prog"} : args;
+        std::vector<std::uint64_t> where;  // the texts at the top of the stack, each with its 0 byte
+        std::uint64_t at = top - 16;
+        for (const std::vector<std::string>* list : {&argv, &env})
+            for (const std::string& t : *list) {
+                at -= t.size() + 1;
+                for (std::size_t k = 0; k < t.size(); ++k) write(at + k, static_cast<unsigned char>(t[k]), 1);
+                write(at + t.size(), 0, 1);
+                where.push_back(at);
+            }
+        std::uint64_t words = 1 + argv.size() + 1 + env.size() + 1 + 2;
+        sp_ = ((at - 8 * words) & ~15ULL) - 16;
+        std::uint64_t w = sp_;
+        write(w, argv.size(), 8);  // argc
+        for (std::size_t i = 0; i < where.size(); ++i) {
+            write(w += 8, where[i], 8);
+            if (i + 1 == argv.size()) write(w += 8, 0, 8);  // argv end
+        }
+        write(w += 8, 0, 8);  // envp end
+        write(w += 8, 0, 8);  // AT_NULL
+        write(w += 8, 0, 8);
         pc_ = entry;
         threads_.assign(1, Thread());
         threads_[0].id = 1;

@@ -47,6 +47,23 @@ public struct String {
         CopyBytes(bytes + count, p, n)
         count = count + n
     }
+    // `n` UTF-16 code units from `p` (RFC 2781; Windows text, design note 28) as UTF-8. A surrogate without its pair
+    // becomes U+FFFD (it has no UTF-8 form).
+    public unsafe void AppendUtf16(ref this, ptr<u16> p, u64 n) {
+        u64 i = 0
+        while (i < n) {
+            u32 u = p[i] as u32
+            i++
+            if (u >= 55296 && u <= 56319 && i < n && (p[i] as u32) >= 56320 && (p[i] as u32) <= 57343) {
+                u = 65536 + ((u - 55296) << 10) + ((p[i] as u32) - 56320)  // a high and a low surrogate
+                i++
+            } else if (u >= 55296 && u <= 57343) {
+                u = 65533
+            }
+            Reserve(count + 4)
+            count = count + Utf8Encode(u, bytes + count)
+        }
+    }
     // One char, as its UTF-8 bytes.
     public void Push(ref this, char c) {
         Reserve(count + 4)
@@ -412,4 +429,28 @@ f64 Pow10(i64 k) {
         p = p * 10.0
     }
     return p
+}
+
+// The UTF-16 code units (RFC 2781) of the UTF-8 text `s`, appended to `out` (Windows text, design note 28); false when s
+// is not valid UTF-8 (out then holds the units before the bad byte). No 0 unit is added.
+public bool AppendUtf16(ref List<u16> out, str s) {
+    u64 i = 0
+    u32 cp = 0
+    while (i < s.length) {
+        u64 n = 0
+        unsafe {
+            n = Utf8Decode(s.Data() + i, s.length - i, &cp)
+        }
+        if (cp == 65533 && n == 1) {
+            return false  // a real U+FFFD is 3 bytes; 1 byte is a byte that is not UTF-8
+        }
+        i = i + n
+        if (cp < 65536) {
+            out.Push(cp as u16)
+        } else {
+            out.Push((55296 + ((cp - 65536) >> 10)) as u16)
+            out.Push((56320 + ((cp - 65536) & 1023)) as u16)
+        }
+    }
+    return true
 }

@@ -12,6 +12,7 @@
 
 #include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,7 +25,7 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -33,8 +34,19 @@ struct Type {
     int structId = -1;           // Struct
     int enumId = -1;             // Enum
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
-    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>
+    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
+    // Func (section 29): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
+    // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
+    std::vector<const Type*> fparams;
+    const Type* fresult = nullptr;
+    // Iface (section 29): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
+    // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
+    int ifaceId = -1;
+    // Param: a type parameter while a generic body is checked against its constraints (never compiled): what it must
+    // implement.
+    std::vector<int> bounds;
     mutable int cleanup = -1;    // worked out on first use: 1 when the value owns something (design note 3.1 rule 1)
+    mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
     bool IsInt() const { return kind == Kind::Int; }
     bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
@@ -43,7 +55,7 @@ struct Type {
     // length, 16 bytes).
     bool IsAggregate() const {
         return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
-               (kind == Kind::Enum && payload);
+               (kind == Kind::Enum && payload) || kind == Kind::Func || kind == Kind::Iface || kind == Kind::Param;
     }
     bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
@@ -69,7 +81,11 @@ struct StructInfo {
     std::vector<const Type*> targs;          // an instance: its type arguments
     std::map<std::string, const Type*> tbind;  // an instance: type parameter name -> type argument
     std::shared_ptr<StructDecl> ownDecl;
+    std::vector<int> implements;  // the interfaces it implements (index into Program::ifaces)
+    int boxDrop = -1;             // the cleanup function of a block that an interface value owns (see Type::Iface)
 };
+
+struct FuncInfo;
 
 struct VariantInfo {
     std::string name;
@@ -106,6 +122,9 @@ struct VarInfo {
     bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names
     bool borrowed = false;   // may not be moved out of: parameters without `own`, `foreach` items, `match` names
     bool everMoved = false;  // some statement moves its value out (the lowering then keeps a drop flag for it)
+    bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
+    bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
+    int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
 };
 
 struct FuncInfo {
@@ -140,6 +159,27 @@ struct FuncInfo {
     // "C"); isExtern ones have no body here (a C function linked in from elsewhere). Their symbol is their own name.
     bool cAbi = false;
     bool isExtern = false;
+    // A lambda's body (section 29): it takes the closure's env as one more integer argument after the others.
+    // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
+    // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
+    bool isLambda = false;
+    int envKind = 0;
+    int envSize = 0;
+    std::vector<int> capVars;
+    std::vector<int> capOffsets;
+    int closureOf = -1;  // the cleanup function of an owning lambda's env: the lambda's index (no body of its own)
+    int boxDropOf = -1;  // the cleanup function of a struct's block owned by an interface value: the struct's index
+    int dropFn = -1;     // an owning lambda: its env's cleanup function
+};
+
+// An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
+// interface itself, as `this`), so calls are checked like a method's.
+struct IfaceInfo {
+    std::string name;
+    std::string module;
+    const InterfaceDecl* decl = nullptr;
+    Type* type = nullptr;
+    std::vector<FuncInfo> methods;
 };
 
 // A module-level `const` (its value is known while compiling) or variable.
@@ -202,7 +242,11 @@ enum Builtin {
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
     kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
     kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
-    kThreadsUsed = 96  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
+    kThreadsUsed = 96,  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
+    // Function values (section 29)
+    kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
+    kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
+    kIfaceCall = 42     // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
 };
 
 struct Program {
@@ -212,6 +256,8 @@ struct Program {
     std::deque<StructInfo> structs;
     std::deque<EnumInfo> enums;
     std::deque<FuncInfo> funcs;
+    std::deque<IfaceInfo> ifaces;
+    std::set<std::pair<int, int>> vtables;  // (struct, interface) pairs a value is converted for: one vtable each
     std::vector<ConstInfo> consts;
     std::vector<GlobalInfo> globals;
     int mainFunc = -1;
@@ -228,6 +274,7 @@ struct Program {
     int tlsSize = 0;
     std::vector<int> spawns;
     std::map<std::string, int> threadFn;
+    int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
@@ -241,6 +288,9 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+// Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
+// a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
+bool TypeHasInits(const Program& p, const Type* t);
 // The checked place `e` is behind a raw pointer (`*p`, `p[i]`, or a field or array element of one).
 bool BehindRawPointer(const Expr& e);
 

@@ -1,0 +1,1 @@
+bad/interface_no_zero.okay:17:16: error OS2054: Holder cannot start as zeros: an interface value has no zero (it must hold a struct)

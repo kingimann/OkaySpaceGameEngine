@@ -434,6 +434,9 @@ i32 main() {
 - **Static dispatch:** a generic parameter with an interface constraint. Calls are direct.
 - **Dynamic dispatch:** the interface's name used as a type, behind `ref`, `Box<>` or a class. The value is then a
   data pointer plus a vtable pointer (a table of function addresses per type and interface).
+- As built in compiled OkayScript (section 29): the interface's name is a type of its own (no `Box<>` needed); its
+  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies and
+  `extend` are not built yet.
 - Built-in capability interfaces, worked out by the compiler from the fields: `Copyable`, `Transferable` (may move to
   another thread), `Shareable` (may be read from several threads). See section 5.
 
@@ -828,8 +831,8 @@ bootstrap from source until the owner decides to drop it (default: keep it froze
 | Profiler | `okayscript profile`: a timer signal samples the program counter and walks frame pointers; results by function and line. Linux first, Windows through a sampling thread. | frame pointers, DWARF lines |
 | Package manager | `okayscript pkg`. The manifest is itself a module file (`package.okay`, constants only), so there is no new file format. Packages are hosted on our Supabase project (rule 19b: nothing public on GitHub); a lock file pins versions and SHA-256 sums; signatures use libsodium (rule 18). | Supabase storage |
 | Build | `okayscript build` follows `import`s itself (no build file for pure OkayScript). Mixed C, C++ and OkayScript projects use okay-build with an `okayscript` action. Not a second build system. | okay-build |
-| Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. | Checker, `Complete.cpp` |
-| Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. | Script Editor |
+| Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. **Done 2026-12-03 except rename** (section 31): diagnostics, hover, definition, completion, document symbols; script files use `Complete.cpp` and `ValidateSource`. | Checker (`Frontend.hpp`), `Complete.cpp` |
+| Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. **VS Code extension 2026-12-03** (section 31, `tools/okayscript-vscode/`, unverified in VS Code). | Script Editor |
 | Formatter | `okayscript fmt`, one fixed style, on the syntax tree. | Parser |
 | Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). | Checker |
 
@@ -1899,24 +1902,24 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
 | 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | being built (section 21) |
-| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
+| 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); files, args and env on Windows done in section 28 (`std.os.layer`) |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
-| 5 | Methods on structs, and field starting values | 4 | all | methods done (section 22); field starting values next |
+| 5 | Methods on structs, and field starting values | 4 | all | done (sections 22 and 29) |
 | 6 | Enums, enums with data, `match` with coverage check | 4 | all | done (section 22) |
-| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done without constraints (section 22; constraints need row 10) |
+| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done (section 22); constraints `T: I` done (section 29) |
 | 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
 | 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 correctly rounded for every input since section 27 |
-| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
-| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend` and generic structs that implement an interface not yet |
+| 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
-| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | started (section 27): `os.Args`, `os.Write`, `fs.ReadAll` on linux-x64 and linux-arm64; Windows, env, clocks, writing files, folders, processes after 13 |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are values until row 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
-| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning closures waits on row 11 |
+| 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
-| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | after 7 |
-| 19 | Default argument values | new (23.4) | most engine APIs | with 5 |
+| 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
+| 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
@@ -1951,7 +1954,10 @@ Features no stage had planned. Picked by rule 1 (safe default, said, carried on)
   yes**, which covers most of today's overloads.
 - **Compile-time choices: `when` blocks on build constants** (`when os == windows { ... }`), checked and evaluated by
   the compiler; no text preprocessor.
-- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values.
+- **Downcasts:** `x is T` and `x as T` (giving `T?`) on interface values. Built (section 29), plus `if (x is T name)`;
+  `as` only for structs without cleanup (a copy of one with cleanup would own what the interface value owns).
+- **Operator method names (section 29):** `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`
+  (`==`, `!=`), `Compare` (one method for `<`, `<=`, `>`, `>=`), `Get` and `At` (`x[i]`, to read and to change).
 - **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
 - **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
   threads. No copies of C intrinsic names.
@@ -2377,6 +2383,200 @@ standard's strtod (7.22.1.3, ERANGE) for ParseF64Status, with glibc's observed b
 taken from running strtod, not from its code; RFC 3629 for UTF-8. glibc's strtod and g++ were used only as the
 comparison in tests. No code from any other lexer, compiler or C library. **Possible IP conflicts:** none found.
 
+## 28. std.os and std.fs on every target (2026-12-03)
+
+23.2 row 14 (stage 7): the process and the file system for compiled OkayScript on linux-x64, linux-arm64 and
+windows-x64, with real implementations on all three. Built on the local branch `local/okayscript-os` (from
+`local/okayscript-selfhost`). Nothing in the engine, CMake, CI or releases uses it (rule 24a).
+
+### 28.1 The design: one interface, one file per operating system
+
+As section 8 planned: `std.os` (`okayscript/std/os.okay`) and `std.fs` (`okayscript/std/fs.okay`) never name an
+operating system. They import `std.os.layer`, and the compiler (`Driver.cpp`, `FindModule`) gives that one module name
+the file of the target: `okayscript/std/os/linux.okay` for linux-x64 and linux-arm64, `okayscript/std/os/windows.okay`
+for windows-x64. Both files have the same public functions with the same meaning (Args, Environment, Env, MonotonicNs,
+UnixTimeNs, SleepMs, CpuCount, CurrentDir, Open/Read/Write/Close, Stat, MakeDir, Remove, Rename, ListDir, Run,
+IsSeparator). Pure text rules that Windows needs but every target can test live in `okayscript/std/os/cmdline.okay`
+(`std.os.cmdline`) and `std.text` (UTF-16).
+
+- **Linux** (`std/os/linux.okay`): system calls through `std.arch.linux_x64`, as before; the one OS-call table
+  (`okayscript/native/src/Target.cpp`) got 14 rows with their arm64 numbers: GETDENTS64, STATX, MKDIRAT, UNLINKAT,
+  RENAMEAT2, GETCWD, CLOCK_GETTIME, NANOSLEEP, SCHED_GETAFFINITY, PIPE2, DUP3, CLONE, EXECVE, WAIT4. Calls arm64 lacks
+  are not used (fork: clone with only SIGCHLD; dup2: dup3; renameat: renameat2; stat: statx, whose layout is the same on
+  every architecture), nor flags whose values differ (O_DIRECTORY). The environment is read after argv's 0, as the
+  System V ABI lays the process stack out (3.4.1).
+- **Windows** (`std/os/windows.okay`): kernel32 functions declared with `extern "C"`. In the standard library of a
+  windows-x64 program an `extern "C"` function is now a kernel32.dll import (`Check.cpp`; a program's own `extern "C"`
+  is still for objects only, OS2040): the call goes to OkayCodegen's System V adapter `__okay_win_<Name>`, and the driver
+  adds the name to the .exe's imports and the map (`Kernel32Imports`). The adapter learned imports with more than six
+  arguments (`PeOptions::importArgs`; CreateFileW 7, CreateProcessW 10): the 7th and later are copied from the System V
+  stack to the Microsoft x64 slots above the 6th. Text is turned from UTF-8 to UTF-16 and back (`std.text`:
+  `AppendUtf16`, `String.AppendUtf16`, RFC 2781; a lone surrogate becomes U+FFFD, bytes that are not UTF-8 are refused
+  with -22). GetLastError codes become the Linux error numbers (`Errno`). The arguments are GetCommandLineW split by
+  Microsoft's documented rules (`std.os.cmdline.Split`); Run writes the command line with the inverse
+  (`cmdline.Join`/`AppendArgument`) for CreateProcessW. Imports used: GetCommandLineW, GetEnvironmentStringsW,
+  FreeEnvironmentStringsW, GetEnvironmentVariableW, SetLastError, GetLastError, QueryPerformanceCounter/Frequency,
+  GetSystemTimePreciseAsFileTime (Windows 8 or later), Sleep, GetCurrentDirectoryW, GetSystemInfo, GetStdHandle,
+  CreateFileW, ReadFile, WriteFile, CloseHandle, GetFileAttributesExW, CreateDirectoryW, DeleteFileW, RemoveDirectoryW,
+  MoveFileExW, FindFirstFileW, FindNextFileW, FindClose, CreatePipe, SetHandleInformation, CreateProcessW,
+  WaitForSingleObject, GetExitCodeProcess (33 imports with the 8 of the compiler's own layer).
+- **Files are one i64 on both.** A Linux descriptor and a Windows HANDLE are both whole numbers that are never
+  negative, so `fs.File` holds one i64 (`handle`, -1 when closed) and only `std.os.layer` knows which it is; no handle
+  table was needed. The compiler's IR layer (`WindowsOs.cpp`, READ/WRITE for descriptors 0 to 2 through GetStdHandle) is
+  unchanged: std.core's printing still uses it.
+- **Errors** stay values (section 4; `throws` is 23.2 row 13): 0 or a negative Linux error number on every target, as
+  `fs.ReadAll` already did; `os.ErrorText(e)` names them in words.
+
+### 28.2 What a program can call
+
+| Module | Functions |
+|---|---|
+| `std.os` | `Args()`, `Write(fd, text)`, `Env(name, ref out) -> bool` (case-insensitive names on Windows), `EnvList()` (Windows' hidden `=C:` entries left out), `MonotonicNs()`, `UnixTimeNs()`, `SleepMs(ms)`, `Exit(code)`, `Run(program, args) -> exit code or -error`, `RunCapture(program, args, ref output)`, `CurrentDir(ref out)`, `CpuCount()`, `CommandLine(program, args)`, `ErrorText(e)` |
+| `std.fs` | `ReadAll(path, ref out)`, `WriteAll(path, data)` (create/truncate), `Append(path, data)`; `File` (owned, closed by its Cleanup): `NewFile()`, `Open`, `Create`, `OpenAppend`, `f.Read(ref out, max)`, `f.Write(data)`, `f.Close()`, `f.IsOpen()`; `Info` and `Stat(path, ref info)` (size, isDir, modifiedNs), `Exists`, `IsDir`; `MakeDir`, `MakeDirs` (recursive), `Remove` (a file or an empty folder), `RemoveAll`, `Rename` (replaces); `ListDir(dir, ref names)` (sorted by bytes, no `.`/`..`); path text: `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator` ('\' too on Windows) |
+| `std.os.cmdline` | `Split(line)`, `AppendArgument(ref line, arg)`, `Join(program, args)`: Microsoft's command-line rules |
+
+Run: Linux finds a name without '/' through PATH, starts it with clone(SIGCHLD) and execve, reports an execve failure
+through a close-on-exec pipe (so a missing program is -2, not exit 127), waits with wait4; a program ended by a signal
+gives 128 + the signal. Windows: CreateProcessW with no application name (Windows' own search), the standard handles
+passed with STARTF_USESTDHANDLES (made inheritable), the captured output through CreatePipe, WaitForSingleObject and
+GetExitCodeProcess.
+
+### 28.3 How it is tested on the three targets
+
+- **linux-arm64, in the simulator:** OkayCodegen's AArch64 simulator (`tools/okaycodegen/tests/arm64_sim.hpp`) got a
+  system call hook, the program's arguments and environment laid out on its stack as Linux does, and register/memory
+  access for the hook; `okayscript/native/tests/arm64_run.cpp` uses it to do the program's calls with this machine's
+  kernel (the arm64 number turned into the same call; the structures are the generic UAPI ones, identical on both;
+  the four open flags whose values differ are translated). So files, folders, clocks and pipes are real; clone with
+  SIGCHLD is fork of the simulator, and execve of an AArch64 ELF starts the simulator again on it (`--argv0`).
+- **windows-x64, with stand-ins:** the new kernel32 functions have stand-ins written in OkayScript
+  (`okayscript/native/src/kernel32_standins.okay`, built into the compiler): in a `--windows-stand-ins` build of a
+  program that imports more than the compiler's own layer, the driver compiles that file for linux-x64 as an object,
+  renames its symbols (`__okay_si.`) and adds it to the module (`AddStandIns`). OkayCodegen's stand-in for such a
+  function checks the Microsoft x64 promises as before (rsp 8 mod 16, shadow space) and calls `__okay_standin_<Name>`
+  with the address of the argument slots (`windows_pe.cpp`, `standIn`); `__okay_standin_start` gets the Linux start
+  stack. Each stand-in does the documented job with Linux calls and sets the last error as Windows would (a folder
+  opened as a file is ERROR_ACCESS_DENIED, a pipe whose writer is gone ERROR_BROKEN_PIPE, ...). A started program gets
+  its exact command line in OKAY_STANDIN_COMMAND_LINE, which its GetCommandLineW gives back. Not modelled (written at the
+  top of the file): inheritance flags, share modes, file times other than the last write, the sizes and times of
+  WIN32_FIND_DATAW, waits other than INFINITE, Windows' program search. The real .exe never holds the stand-ins;
+  check_pe checks its imports against the map.
+- **Exit-test programs** (all three targets, the same expected output): `run/os_cmdline` (the splitting rules on 12
+  lines worked out by hand from Microsoft's page, two round trips of nine awkward arguments, UTF-16 with a surrogate
+  pair, a lone surrogate, bytes that are not UTF-8), `run/fs_files` (whole files, an open File in 1,000 writes and 4
+  reads, append, Stat, MakeDirs, sorted ListDir, Rename over a file, Remove of full and empty folders, RemoveAll, the
+  error numbers, path text; in the folder OKAY_TEST_DIR that `run_tests.sh` now gives every program),
+  `run/os_clock` (clocks, sleeping, CPU count, current folder, environment), `run/os_process` (the program starts
+  itself with arguments that need quoting, captured and not, exit code 7, and a missing program: -2). They are also in
+  `tests/target_programs.sh`, so `okaycodegen-run` runs them on a real Windows and a real ARM64 machine.
+- **bad/**: `os_args_on_windows` and `fs_on_windows` became `process_args_on_windows` (ProcessArgs itself on Windows:
+  OS2031) and `openat_on_windows` (a Linux call with no Windows function: OS2031), since std.os and std.fs now build there.
+- **Comparison with C++** (`okayscript/native/tests/compare/fs/run_fs_compare.sh`, run by `build.sh --test`):
+  `fs_walk.okay` and `fs_walk.cpp` (<filesystem>, <fstream>) walk `okayscript/` (without build folders) and print every
+  file's path, Stat size, line count, word count and FNV-1a hash, the totals, then copy the largest file in 64 KiB
+  pieces through two open Files, compare and remove it.
+
+### 28.4 Results (as run, linux-x64 machine, 4 cores, shared)
+
+- `run_fs_compare.sh`: the OkayScript output equals the C++ output byte for byte on linux-x64, linux-arm64 (simulator)
+  and windows-x64 (stand-ins): 796 files, 41 folders, 1,724,897 bytes, 51,030 lines, 228,460 words; the 179,487-byte
+  copy the same. Time (linux-x64, `--release`, best of 3): OkayScript 0.089 s, C++ -O2 0.022 s; the per-byte loop
+  (counting and hashing) is where it goes: no inlining of `WrappingMul`, every index checked (23.2 row 25).
+- `JOBS=1 bash okayscript/native/build.sh --test`: for each of linux-x64, linux-arm64 (simulator) and windows-x64
+  (stand-ins, plus check_pe on the real .exe): native programs 125 passed, panic programs 30 passed, bad programs 150
+  passed, 0 failed; interop 4 passed; the selfhost short run the same dumps; std.math PASS on all three; the four new
+  programs also give the same output with `--no-opt`. `bash tools/okaycodegen/build.sh --test`: every suite 0 failed
+  (the adapter of an import with at most six arguments is byte for byte the old one).
+
+### 28.5 Not done, unverified
+
+- Unverified: everything on a real Windows machine and a real ARM64 machine until `okaycodegen-run` runs the four new
+  programs there (the stand-ins and the simulator are models; the stand-ins could share a wrong idea of a Windows
+  function with the layer). Windows: console code pages, paths over 260 characters (no `\\?\` prefix), handles that are
+  not inheritable in the caller's console.
+- Not done: environment changes (SetEnv) and a child environment of one's own; a working folder for Run; Run without
+  waiting (a process handle), standard input to a child, timeouts; reading a file part by part at an offset (seek);
+  file times other than the last write, permissions, symbolic links (Stat follows them; ListDir lists them as names);
+  `std.io` buffered readers and writers; a monotonic clock that counts sleep on Linux (CLOCK_BOOTTIME).
+- `extern "C"` in a program's own module on windows-x64 stays refused; only the standard library imports kernel32.
+
+### 28.6 Written from, and IP
+
+Linux: the man pages of openat, read, write, close, getdents64, statx, mkdirat, unlinkat, renameat2, getcwd,
+clock_gettime, nanosleep, sched_getaffinity, pipe2, dup3, clone, execve, wait4, and the kernel's system call tables
+(x86-64 `syscall_64.tbl`, the generic `asm-generic/unistd.h`), the System V AMD64 ABI 3.4.1. Windows: Microsoft Learn's
+Win32 reference pages of the 33 kernel32 functions above, their structures' documented x64 layouts, "System Error
+Codes" and "Parsing C command-line arguments"; UTF-16 from RFC 2781. FNV-1a's constants (offset basis and prime) are
+the published parameters of that public-domain hash, used in the test only. g++ and its <filesystem> were used only to
+build the C++ side of the comparison. No code from any C library, runtime or other project. **Possible IP conflicts:**
+none found (kernel32 function names, structure layouts and error codes are interface facts needed to call Windows).
+
+## 29. Stage 4 completion: interfaces, closures, operators (2026-12-03)
+
+Rows 5, 10, 11, 18 and 19 of 23.2, with the decisions of 23.4. Every part has run, panic and bad tests, run on
+linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins and the PE structure check). Our own code, written from
+this design note; no other compiler's or language's code or names were used.
+
+### 29.1 What works
+
+- **Field starting values** (`i32 hp = 100` in a struct). The checker gives the struct a hidden `$init` method that
+  sets them; `T()`, `T(args)` (before Init), arrays without a value and struct literals that leave a field out use
+  them. The value is worked out in the struct's module. A panic in one is reported in `S.$init`.
+- **Default argument values** (`void Hit(i32 n = 1, str why = "")`). Only the last parameters; never on `ref`
+  (OS2066). Each value is checked where it is written and again at each call that leaves it out, in the module of
+  the function (so a constant there is that module's). No function overloading (23.4).
+- **Operators on value structs** as methods with fixed names (23.4): `Plus`, `Minus`, `Times`, `Divide`,
+  `Remainder`, `Negate`, `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=` all from one method that returns a
+  signed number), and `Get`/`At` for `x[i]` (At where the place is changed; `List` and `Map` have them, so
+  `list[i] = v` works). `a += b` is `a = a + b`. Arithmetic and comparison are refused on a struct that needs cleanup
+  (OS2065): they would copy it. Indexing is allowed on any struct, as it lends a place and copies nothing.
+- **Function values and lambdas.** `(i32, i32) => bool` is a type. A function named on its own is a value (not a
+  generic, unsafe, C-convention or `ref`-parameter one). `(i32 a) => a + 1`, `(a, b) => a < b` (types from the function
+  type it goes to), `() => { ... }`. A lambda borrows the names it uses and can change them; it can only be passed to a
+  parameter or kept in a local variable (OS2064 otherwise), and a name a kept lambda borrows cannot move out while the
+  lambda lives. `own (..) => ..` (or `own` before a lambda argument) keeps copies, moving in the ones that need
+  cleanup; it can be returned, stored in a field and given away. A value is 16 bytes {code, env}: env is 0, the
+  addresses of what it borrows (in the frame), or a block from `std.mem` that starts with its cleanup function. A call
+  through a value passes env as the last integer argument (a plain function ignores it). `export "C"` refuses
+  function values (OS2041): C cannot call a closure.
+- **`List.SortBy(before)`**: `Sort()` is now `SortBy((a, b) => a < b)`, one sort (introsort, as before). The sort now
+  only swaps items, so a list of `String`s can be sorted too.
+- **Interfaces** (2.3). `interface Shape { f64 Area(this) void Grow(ref this, f64 by) }`; `struct Circle : Shape,
+  Named` must have each method with the same `this`, parameters and result (OS2063). A value of type `Shape` owns its
+  struct in a block of its own (like `Box`, so the struct's Cleanup runs) and calls through a vtable [cleanup, size,
+  struct, methods in the interface's order]. Given to a read parameter, a struct is only looked at (a vtable without
+  cleanup, no block). Constraints: `f64 AreaOf<T: Shape>(T s)`, `T: Shape + Named`, also on generic structs; a generic
+  function with constraints is checked once with `T` having only the interfaces' methods, then each instance is
+  compiled with direct calls; a type argument must implement them (OS2062). `x is Circle`, `if (x is Circle c)` (c
+  reads the struct inside) and `x as Circle`, which gives `Circle?`: `T?` is std.core's new `Optional<T>`
+  (`None`, `Has(T value)`).
+
+### 29.2 The Vec3 port and comparison
+
+`okayscript/engine/math/vec3.okay` ports `okay::Vec3` with the operators and a default argument (`SmoothDamp`'s
+`maxSpeed`). `tests/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
+inputs each (zero vectors, values near `Mathf::Epsilon`, large values, negative zero): **0 differ** on every
+function, bit for bit. Not ported: Angle, SignedAngle and Slerp (they use the C library's acos, sin and cos, which
+std.math does not match bit for bit).
+
+Timings (this machine, best of 5; `OKAY_INTEROP_TIMING=1`): a 1,000,000-step loop of SmoothDamp, Cross, Normalized,
+Dot, Reflect and Distance: **C++ -O2 0.014 s, OkayScript 0.32 s (about 22 times slower)**, the same with
+`--release`. Every Vec3 is passed and returned through memory and every method is a call; row 25 (floats in
+registers, inlining) is what closes this. `List.Sort` through a comparator: `tests/compare/list_bench` went from
+0.138 s to 0.207 s (C++ 0.065 to 0.081 s on the same runs), because each comparison is now a call through a function
+value; inlining a lambda that captures nothing (row 25) would win it back.
+
+### 29.3 Not done, and limits
+
+- Interface default bodies, `extend`, generic interfaces, an interface that extends another, a generic struct that
+  implements an interface (OS2011 for each).
+- `as` only for structs without cleanup; use `if (x is T name)`.
+- Lambda parameters are read only; a function value cannot be compared or printed.
+- A panic inside a default argument taken from another module shows the caller's file with the callee's line.
+- A lambda that borrows a name and is passed in the same call that moves that name is not caught.
+- The constraint error (OS2062) points at the constraint, with "used at" the call.
+---
+
 ## 30. Stage 10: threads (2026-12-03)
 
 Threads in compiled OkayScript on linux-x64, linux-arm64 and windows-x64 (section 11 stage 10, 23.2 row 16, 23.4
@@ -2390,8 +2590,8 @@ uses it (rule 24a).
   for a function without one); a Handle that ends without Join waits for its thread there, so a thread never outlives
   what it was given. `thread.Current()` and `Handle.Number()` give thread numbers (main is 0). Arguments are moved into
   the thread: each must be Transferable (30.2), `ref` and read-borrowed values that need cleanup cannot be passed
-  (OS2081), and methods are not spawned yet (OS2080: write a function that takes the value with `own`). **Closures plug
-  in at one place:** the compiler makes one entry function per spawned function (`__okay_spawn.NAME`: ThreadEnter,
+  (OS2081), and methods are not spawned yet (OS2080: write a function that takes the value with `own`). **Closures
+  (section 29) plug in at one place:** the compiler makes one entry function per spawned function (`__okay_spawn.NAME`: ThreadEnter,
   the arguments read from the thread's block, F, the result stored, ThreadLeave); a closure is a function plus an
   environment, so `spawn` of a closure value becomes an entry that passes the environment as F's first argument, with
   the same block, Transferable check on the captured values, and Handle.
@@ -2535,7 +2735,9 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 ### 30.7 Not done, unverified
 
-- Not done: spawning closures and methods (waits on 23.2 row 11; the entry function is the one place it plugs in);
+- Not done: spawning closures and methods (closures arrived with section 29 while this stage was built; the entry
+  function of 30.1 is the one place they plug in, and the race walk does not follow calls through function values or
+  interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; threads in `--emit obj`; Transferable for user `class` types (no `class`
   yet); the Guard gaps of 30.6.
@@ -2555,3 +2757,90 @@ CMPXCHG/XADD, XCHG, MFENCE, PAUSE, MOV with FS; vol. 3 8.2 memory ordering) and 
 model as published (orders and what each guarantees); the three-state futex lock and the test-and-test-and-set spin
 lock as textbook algorithms. The stand-in machine code was encoded by hand from the SDM. No code from any C library,
 threading library, runtime or other language. **Possible IP conflicts:** none found.
+
+## 31. Editor support: `okayscript lsp` and VS Code (2026-12-03)
+
+The owner asked (2026-12-03) to write, build and run `.okay` files in VS Code on Windows, with errors and completion.
+Three parts, on the local branch `local/okayscript-vscode`.
+
+### 31.1 `okayscript.exe` for Windows
+
+- `okayscript/native/build.sh --windows` cross-compiles the native compiler (the same sources: OkayCodegen, okay-ms's
+  linker parts, the VM command line and `okayscript/native/src`) with the MinGW release compiler
+  (`x86_64-w64-mingw32-g++`, win32 threads, rule 21a) into one static `build-win/okayscript.exe`. It is THE
+  `okayscript` command: `build`, `check`, `run`, `lsp`, and every older use (`okayscript file.okay`, `--compile`, ...)
+  goes to the unchanged VM command line, as on Linux.
+- On Windows the default target is `windows-x64` (`HostTarget()`, `Target.hpp`); `run` writes the program to `%TEMP%`
+  and starts it with `_spawnv`, arguments quoted by the rules of `CommandLineToArgvW` (Microsoft's documented parsing
+  rules). Import paths accept `\` as well as `/`.
+- The standard library is inside the compiler (`StdFiles.hpp`), so compiling needs no files. The `.okay` files of
+  `std/` are shipped beside `okayscript.exe` for reading and for go to definition; the server finds them through
+  `$OKAYSCRIPT_STD`, else `std/` beside the program, else the source tree's `okayscript/std`.
+- Test builds only (`.github/workflows/dev-build.yml`, "Build okayscript.exe ..."): `Tools/okayscript.exe` (this one
+  replaces the CMake-built script runner in the test build), `Tools/std/`, `Tools/okayscript-vscode.vsix`, put in
+  before the installer is made, so the installer carries them; also in the `dev-dist` artifact. `release.yml` and
+  `scripts/build-windows-dist.sh` are unchanged (rule 24a keeps OkayCodegen out of releases until the owner says).
+- The cross-compile was built here with MinGW 13 (win32 threads) and is a PE32+ x86-64 console program. **Running it
+  on Windows is unverified** (no Windows machine here).
+
+### 31.2 `okayscript lsp` (`okayscript/native/src/Lsp.cpp`)
+
+Written from the Language Server Protocol specification 3.17: the base protocol (Content-Length headers, JSON-RPC
+2.0), `initialize`/`initialized`/`shutdown`/`exit`, full text sync (`didOpen`, `didChange` with change kind 1,
+`didClose`), `publishDiagnostics`, `hover`, `definition`, `completion`, `documentSymbol`; positions in UTF-16 units
+(the protocol's default `positionEncoding`), converted from the compiler's 1-based byte columns.
+
+- **One front end, no second checker.** The loading of imports, the parse and the check moved from `Driver.cpp` into
+  `Frontend.hpp`/`Frontend.cpp` (`CheckSource`, unchanged in behaviour), used by `okayscript check` and by the server,
+  which passes the editor's unsaved text for open files. The import search picks `std.os.layer`'s file for the target
+  (section 28) there too, so the server checks for the machine it runs on (`HostTarget()`), and the kernel32 stand-ins
+  of `--windows-stand-ins` are checked through it as well. JSON is read and written with the language's own JSON code
+  (`CoreBuiltins.hpp`: `detail::JsonReader`, `detail::JsonEscape`); the engine's `okay::json` cannot be used here
+  because nothing under `okayscript/` may include an engine header (`okayscript_no_engine`).
+- **Diagnostics:** the checker stops at the first mistake, so there is at most one, with its code (`OS2001`...), message
+  and the range of the word it points at. A mistake in an imported file is published in that file and at the
+  `import` line of the open file (with "in file:line:col:"); script files (no `module` line) get the script language's
+  `ValidateSource` (all its errors and warnings).
+- **Hover and definition** read the checker's annotations of the last version that checked cleanly (while the file has
+  a mistake, positions may be off by the lines changed since): variables and parameters (type, owner), functions and
+  methods (signature, module), structs (fields, size), enums and cases, fields (type, offset), constants (value), module
+  variables, import aliases; definitions go into imported files and, when `std/` is found, the standard library.
+- **Completion:** after `alias.` a module's public names (std.math also gets its compiler intrinsics Sqrt, Floor,
+  Wrapping*), after `Enum.` its cases, after `value.` the fields and methods of its type (`str` and arrays too), after
+  `import` the standard library's modules; otherwise locals and parameters above the cursor, the file's names, imports,
+  the prelude's public names, `print`, keywords and types. Script files use `CompleteAt` (`Complete.cpp`, 13.8.11).
+- **Not done:** rename, references, signature help, incremental sync, more than one diagnostic per check (needs a checker
+  that goes on after a mistake), and `Complete.cpp` itself is not yet moved onto the checker for the Script Editor.
+- **Tests:** `okayscript/native/tests/lsp/test_lsp.py` (in `build.sh --test`) pipes requests into `okayscript lsp` and
+  checks 49 replies: a clean file (no diagnostics), a bad one (OS2001, message, exact range), 12 hovers, 9 definitions
+  (one into `std/math.okay`), 6 completions, document symbols, a change that breaks and fixes the file, a mistake in an
+  imported file, didClose clearing, a script file, an unknown method (-32601), a request before initialize (-32002),
+  and exit code 0 after shutdown.
+
+### 31.3 The VS Code extension (`tools/okayscript-vscode/`)
+
+- `package.json`: the `okayscript` language for `.okay`, `language-configuration.json` (comments `//` and `/* */`,
+  brackets, auto-closing pairs), the colour grammar `syntaxes/okayscript.tmLanguage.json` (written from the lexer's
+  comment, string, character and number forms and the module parser's words), commands **OkayScript: Build / Run /
+  Check / Restart the language server** (Ctrl+Shift+B and Ctrl+F5 in `.okay` files, and the editor's Run menu), a
+  problem matcher for `file:line:col: error CODE: message`, settings `okayscript.path` (empty: the installer's
+  `%LOCALAPPDATA%\OkaySpace\Tools\okayscript.exe`, else PATH), `okayscript.target`, `okayscript.languageServer`.
+- `extension.js`: our own language client over the child process's stdio (no `vscode-languageclient` or any npm
+  package, rule 19a); Build/Run/Check run `okayscript.exe` as a VS Code task.
+- `make_vsix.py` writes the `.vsix` with Python's `zipfile` from the documented layout (Open Packaging Conventions:
+  `[Content_Types].xml`; the VSIX manifest 2.0 `extension.vsixmanifest`; the files under `extension/`), the same bytes
+  every time, and checks it: ZIP layout, both XML files well formed and matching `package.json`, every content type
+  declared, every named file present, every JSON file parses, every grammar pattern compiles in Python's `re`, only
+  VS Code's and Node's own modules required, and 12 sample lines coloured as worked out by hand. No node, npm or vsce
+  was installed or run. **Unverified in VS Code**: nobody has installed it yet (Extensions view, "..." menu,
+  "Install from VSIX...").
+
+### 31.4 Sources and possible IP conflicts
+
+Written from: the Language Server Protocol specification 3.17, the VS Code extension API reference and its
+contribution points (languages, grammars, commands, configuration, problem matchers, task definitions), the TextMate
+grammar format, ECMA-376 part 2 (Open Packaging Conventions) and the VSIX manifest 2.0 schema, RFC 8089 (file URIs) and
+RFC 3986 (percent-encoding), Microsoft's documented `CommandLineToArgvW` rules. No code from any other language server,
+LSP client, extension or packaging tool. Possible conflicts: none found. "VS Code" and "Visual Studio Code" are
+Microsoft's trademarks, used only to say what the extension is for; the extension's name and display name are
+"okayscript" / "OkayScript".

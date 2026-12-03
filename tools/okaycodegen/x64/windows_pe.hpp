@@ -3,6 +3,7 @@
 #include "ir/ir.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,10 @@ Module windowsRuntime();
 struct PeOptions {
     bool systemVInside = false;
     std::vector<std::string> imports;  // kernel32.dll function names, each with an adapter (systemVInside only)
+    // How many arguments an import takes, for those that take more than 6 (CreateFileW 7, CreateProcessW 10): System V
+    // passes the 7th and later on the stack above the return address, the adapter copies them to the Microsoft x64
+    // places (above the shadow space and the 5th and 6th). Imports not listed take at most 6.
+    std::map<std::string, int> importArgs;
     std::uint64_t stackReserve = 0;    // bytes of address space for the stack; 0 is the linker's default (1 MiB)
 };
 std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options);
@@ -41,11 +46,19 @@ std::vector<unsigned char> peExecutable(const Module& m, std::string& error, con
 // makes, written as a static Linux ELF executable in which each import is a stand-in that checks the Microsoft x64
 // convention (stack alignment, shadow space, the stack argument) and does its job with a Linux system call (x64/
 // windows_pe.cpp, standIn). Only the PE file and kernel32 itself are left out. Stand-ins exist for GetStdHandle,
-// WriteFile, ReadFile, GetLastError, GetCurrentProcessId and ExitProcess; another import is refused.
+// WriteFile, ReadFile, GetLastError, GetCurrentProcessId, ExitProcess, VirtualAlloc and VirtualFree. A front end can
+// bring its own: when the module defines `__okay_standin_<Name>` (System V, one argument: the address of the Microsoft
+// x64 argument slots, 8 bytes each, the four register ones copied into the shadow space first), the stand-in for Name
+// checks the convention as the others do and calls it, keeping rsi and rdi; it wins over a built-in one. When the
+// module defines `__okay_standin_start`, the start code calls it first with the stack pointer Linux started the
+// program with (argc, argv, the environment). Another import is refused.
 std::vector<unsigned char> standInElf(const Module& m, std::string& error, const PeOptions& options);
 
 // The prefix of the adapters' names.
 extern const char* const kWin64AdapterPrefix;
+// The prefix of a front end's own stand-ins (`__okay_standin_`), and the start hook (`__okay_standin_start`).
+extern const char* const kStandInPrefix;
+extern const char* const kStandInStart;
 
 }  // namespace x64
 }  // namespace okaycodegen

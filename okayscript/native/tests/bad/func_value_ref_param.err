@@ -1,0 +1,1 @@
+bad/func_value_ref_param.okay:7:23: error OS2011: `Bump` cannot be used as a value: a function value's parameters are read only, and it has a `ref` or `own` parameter

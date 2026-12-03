@@ -1,0 +1,1 @@
+bad/closure_escape_return.okay:5:12: error OS2064: this lambda borrows `k`: it can only be passed to a parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)

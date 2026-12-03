@@ -1,0 +1,1 @@
+bad/operator_cleanup_type.okay:11:17: error OS2065: `+` is for value structs, and Owner needs cleanup: call Owner.Plus by name

@@ -1,0 +1,1 @@
+bad/closure_kept_moved.okay:7:14: error OS2064: `f` holds a lambda that borrows names: it cannot move out of this function's variables (write `own (..) => ..` to keep copies)

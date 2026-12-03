@@ -557,45 +557,27 @@ private:
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
     // a parameter: never a field, an array element, a variable of the module, or a result.
-    // A function type (section 29): one Type per list of parameter types and result.
-    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result) {
+    // A function type (section 29): one Type per list of parameter types and result. With `c`, a C function pointer
+    // type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows the target's C calling
+    // convention (an OkayScript function value is 16: code and captures).
+    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result, bool c = false) {
         auto key = std::make_pair(params, result);
-        auto it = funcTypes.find(key);
-        if (it != funcTypes.end()) return it->second;
-        std::string name = "(";
+        auto& types = c ? cFuncTypes : funcTypes;
+        auto it = types.find(key);
+        if (it != types.end()) return it->second;
+        std::string name = c ? "extern \"C\" (" : "(";
         for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
         name += ") => " + result->name;
         auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::Func;
+        t->kind = c ? Type::Kind::CFunc : Type::Kind::Func;
         t->name = name;
-        t->size = 16;
+        t->size = c ? 8 : 16;
         t->align = 8;
         t->fparams = params;
         t->fresult = result;
         const Type* r = t.get();
         P.typeStore.push_back(std::move(t));
-        funcTypes[key] = r;
-        return r;
-    }
-    // A C function pointer type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows
-    // the target's C calling convention.
-    const Type* CFuncOf(const std::vector<const Type*>& params, const Type* result) {
-        auto key = std::make_pair(params, result);
-        auto it = cFuncTypes.find(key);
-        if (it != cFuncTypes.end()) return it->second;
-        std::string name = "extern \"C\" (";
-        for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
-        name += ") => " + result->name;
-        auto t = std::make_unique<Type>();
-        t->kind = Type::Kind::CFunc;
-        t->name = name;
-        t->size = 8;
-        t->align = 8;
-        t->fparams = params;
-        t->fresult = result;
-        const Type* r = t.get();
-        P.typeStore.push_back(std::move(t));
-        cFuncTypes[key] = r;
+        types[key] = r;
         return r;
     }
     // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
@@ -691,7 +673,7 @@ private:
             }
             const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
             if (res != voidT) NeedCPointerValue(res, r.elem->line, r.elem->col);
-            return CFuncOf(ps, res);
+            return FuncOf(ps, res, true);
         }
         if (r.kind == TypeRef::Kind::Func) {
             std::vector<const Type*> ps;
@@ -1618,7 +1600,7 @@ private:
                 refuse("its result " + g.result->name + " cannot come through a C function pointer yet");
             e.builtin = kCFuncName;
             e.callee = fi;
-            return CFuncOf(g.params, g.result);
+            return FuncOf(g.params, g.result, true);
         }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");

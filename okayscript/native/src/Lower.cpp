@@ -3864,24 +3864,33 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             m.globals.push_back(std::move(g));
         }
     }
-    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
-    // [5] column, [6] kind.
-    for (const auto& s : sites.order) {
+    // A 56-byte record of a place in the source: at `at` a text (pointer, length), then the file (pointer, length),
+    // the line and the column; the rest of its words are the caller's.
+    auto siteRecord = [&](const std::string& symbol, bool rodata, int at, const std::string& text, const std::string& file,
+                          int line, int col, const std::string& module) {
         Global g;
-        g.name = s.symbol;
-        g.rodata = !options.objectFile;  // it holds two addresses (see LowerOptions::objectFile)
+        g.name = symbol;
+        g.rodata = rodata;
         g.localSym = true;
         g.size = 56;
         g.bytes.assign(56, 0);
-        PutWord(g.bytes, 8, s.message.size());
-        PutWord(g.bytes, 24, s.file.size());
-        PutWord(g.bytes, 32, static_cast<std::uint64_t>(s.line));
-        PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.col));
+        const auto a = static_cast<std::size_t>(at);
+        PutWord(g.bytes, a + 8, text.size());
+        PutWord(g.bytes, a + 24, file.size());
+        PutWord(g.bytes, a + 32, static_cast<std::uint64_t>(line));
+        PutWord(g.bytes, a + 40, static_cast<std::uint64_t>(col));
+        g.relocs.push_back({at, strs.Get(text, module)});
+        g.relocs.push_back({at + 16, strs.Get(file, module)});
+        map.push_back(MapEntry{"data", symbol, module});
+        return g;
+    };
+    // Run-time check records: [0] message pointer, [1] its length, [2] file pointer, [3] its length, [4] line,
+    // [5] column, [6] kind.
+    for (const auto& s : sites.order) {
+        // rodata unless an object: it holds two addresses (see LowerOptions::objectFile)
+        Global g = siteRecord(s.symbol, !options.objectFile, 0, s.message, s.file, s.line, s.col, s.module);
         PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.kind));
-        g.relocs.push_back({0, strs.Get(s.message, s.module)});
-        g.relocs.push_back({16, strs.Get(s.file, s.module)});
         m.globals.push_back(std::move(g));
-        map.push_back(MapEntry{"data", s.symbol, s.module});
     }
     // The places that make class objects (debug builds, ObjSitePool) and their list for the leak check.
     if (p.usesClasses && options.overflowChecks && !options.objectFile) {
@@ -3894,20 +3903,8 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         PutWord(list.bytes, 0, objSites.order.size());
         for (std::size_t i = 0; i < objSites.order.size(); ++i) {
             const ObjSitePool::Entry& s = objSites.order[i];
-            Global g;
-            g.name = s.symbol;
-            g.rodata = false;  // [0] counts
-            g.localSym = true;
-            g.size = 56;
-            g.bytes.assign(56, 0);
-            PutWord(g.bytes, 16, s.cls.size());
-            PutWord(g.bytes, 32, s.file.size());
-            PutWord(g.bytes, 40, static_cast<std::uint64_t>(s.line));
-            PutWord(g.bytes, 48, static_cast<std::uint64_t>(s.col));
-            g.relocs.push_back({8, strs.Get(s.cls, s.module)});
-            g.relocs.push_back({24, strs.Get(s.file, s.module)});
-            m.globals.push_back(std::move(g));
-            map.push_back(MapEntry{"data", s.symbol, s.module});
+            // writable: [0] counts the live objects made here; then the class name and the place
+            m.globals.push_back(siteRecord(s.symbol, false, 8, s.cls, s.file, s.line, s.col, s.module));
             list.relocs.push_back({static_cast<int>(8 * (i + 1)), s.symbol});
         }
         m.globals.push_back(std::move(list));

@@ -2910,6 +2910,14 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 const std::uint32_t* px = nullptr;
                 std::vector<std::uint32_t> stackHold;
                 const okay::CameraStackPlan stackPlan = okay::PlanCameraStack(scene, w, h, ignore);
+                // Particles: drawn inside the 3D frame by the OpenGL and Direct3D 11 renderers (one instanced draw per system, depth
+                // tested on the GPU; docs/rendering/rhi.md) for a single full camera. Camera stacks, Direct3D 12 and the software
+                // renderer keep the CPU billboards below (gpuParticles stays false).
+                if (glRenderer) glRenderer->SetDrawParticles(stackPlan.singleFullFrame);
+#if defined(_WIN32)
+                if (d3dRenderer) d3dRenderer->SetDrawParticles(stackPlan.singleFullFrame);
+#endif
+                bool gpuParticles = false;
                 if (!stackPlan.singleFullFrame) {
                     auto onePass = [&](const okay::CameraPass& p) -> const std::uint32_t* {
                         const bool prevSky = okay::SkyPassEnabled();
@@ -2988,7 +2996,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                         } else frameDone = painterDone;   // not drawn: the painter waits on (and deletes) its own fence
                         renderer->GLTextureWritten(mesh3DTex, frameDone);
                     }
-                    if (direct) { rendererUsed = "OpenGL (GPU, no read-back)"; gpuFails = 0; }
+                    if (direct) { rendererUsed = "OpenGL (GPU, no read-back)"; gpuFails = 0; gpuParticles = true; }
                     else {   // the read-back path from now on
                         glShared = false;
                         pb->Log("OpenGL: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
@@ -3004,7 +3012,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                     if (!px && d3dReady && d3dRenderer) {
                         px = d3dRenderer->RenderToPixels(scene, vp, camPos, vw, vh, 4,
                                                          0.0f, 0.0f, 0.0f, 0.0f, ignore);
-                        if (px) rendererUsed = "Direct3D 11 (GPU)";
+                        if (px) { rendererUsed = "Direct3D 11 (GPU)"; gpuParticles = true; }
                     }
 #endif
                     if (!px && glReady && glRenderer && glWindow && glCtx) {
@@ -3012,7 +3020,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                             px = glRenderer->RenderToPixels(scene, vp, camPos, vw, vh, 4,
                                                             0.0f, 0.0f, 0.0f, 0.0f, ignore);
                             okay::platform::Default()->ReleaseCurrent();
-                            if (px) rendererUsed = "OpenGL (GPU)";
+                            if (px) { rendererUsed = "OpenGL (GPU)"; gpuParticles = true; }
                         }
                     }
                     if (!px) ++gpuFails; else gpuFails = 0;
@@ -3059,7 +3067,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 if (!SceneOcclusionDepth().valid) {
                     // (or lines / trails: they hide behind geometry the same way). A particle system with no live particle does
                     // not count: the Voxel Digger's dust object exists from the first dig on and made every later frame pay for this pass.
-                    const bool anyParticles = okay::SceneHasOverlayNeedingDepth(scene);
+                    const bool anyParticles = okay::SceneHasOverlayNeedingDepth(scene, gpuParticles);   // GPU particles: lines and trails only
                     if (anyParticles) {
                         static Raster occWork; static std::vector<std::uint32_t> occDown;
                         int hw = w > 1 ? std::min(w / 2, 427) : 1, hh = h > 1 ? std::max(1, hw * h / std::max(1, w)) : 1;   // half resolution, but never above 427 wide: a coarse depth test is enough for particles
@@ -3069,8 +3077,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 // Particles in 3D: camera-facing billboards projected with the camera
                 // (the 2D quad path below only runs for orthographic scenes, so 3D games
                 // showed no particles at all). Collected, depth-sorted back-to-front, and
-                // drawn as soft volumetric puffs so the 3D particle motion reads as depth.
-                {
+                // drawn as soft volumetric puffs so the 3D particle motion reads as depth. Not when the GPU renderer drew them.
+                if (!gpuParticles) {
                     // len/wid = half-extents along/across the billboard; ang = long-axis angle (deg).
                     struct PP { float depth, sx, sy, len, wid, ang; ui2d::RGBA col; ui2d::Tex tex; bool stretch; };
                     std::vector<PP> pp;

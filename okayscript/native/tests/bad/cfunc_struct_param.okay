@@ -1,0 +1,9 @@
+module cfunc_struct_param
+
+// A C function pointer's parameters and result are numbers, bools, pointers or C function pointers; structs are not
+// done yet (design note 41).
+struct V { f64 x; f64 y }
+
+export "C" f64 run(extern "C" (V) => f64 f) {
+    return 0.0
+}

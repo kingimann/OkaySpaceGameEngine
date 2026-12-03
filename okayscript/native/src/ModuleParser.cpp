@@ -176,9 +176,16 @@ private:
         auto ty = std::make_unique<TypeRef>();
         ty->line = Peek().line;
         ty->col = Peek().column;
+        bool cFunc = false;
+        if (StartsCFuncType()) {  // `extern "C" (T, U) => R`: the address of a C function (design note 41)
+            Next();
+            Next();
+            cFunc = true;
+        }
         if (Is(Tok::LParen)) {
             // a function type (design note 2.1): `(T, U) => R`, `() => void`
             ty->kind = TypeRef::Kind::Func;
+            ty->cFunc = cFunc;
             Next();
             ++depth_;
             while (!Is(Tok::RParen)) {
@@ -247,6 +254,11 @@ private:
     }
 
     // `<T, U>` after a generic's name, where a type is expected.
+    // `extern "C" (`: a C function pointer type, not a declaration of a C function
+    bool StartsCFuncType(int o = 0) const {
+        return Peek(o).type == Tok::Ident && Peek(o).text == "extern" && Peek(o + 1).type == Tok::String &&
+               Peek(o + 1).text == "C" && Peek(o + 2).type == Tok::LParen;
+    }
     void TypeArgs(std::vector<std::unique_ptr<TypeRef>>& out) {
         Expect(Tok::Lt);
         for (;;) {
@@ -433,7 +445,8 @@ private:
         bool isPublic = false;
         bool isUnsafe = false;
         if (c < 0) {
-            c = CLinkage();
+            // `extern "C" (T) => R name ...`: a module variable or function whose type is a C function pointer
+            c = StartsCFuncType() ? 0 : CLinkage();
             if (c == 2 && Is(Tok::LBrace)) {
                 Next();
                 while (!Is(Tok::RBrace)) {
@@ -706,6 +719,7 @@ private:
         }
     }
     bool StartsDeclaration() const {
+        if (StartsCFuncType()) return true;  // `extern "C" (i32) => i32 f = ...` (design note 41)
         if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))

@@ -926,9 +926,10 @@ private:
     }
     static bool Variadic(const FuncInfo& g) { return g.decl && g.decl->variadic; }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
-    Operand CallC(const Expr& e, const FuncInfo& g) {
-        if (MsAbi(g)) return CallMs(e, g);
-        if (A64Abi(g)) return CallA64(e, g);
+    // `through`: a call through a C function pointer (design note 41) instead of to g's symbol.
+    Operand CallC(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
+        if (MsAbi(g)) return CallMs(e, g, through);
+        if (A64Abi(g)) return CallA64(e, g, through);
         const std::vector<const Type*> ps = CParams(e, g);
         CPlan plan = PlanCCall(P, ps, g.result);
         Inst in;
@@ -938,6 +939,10 @@ private:
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
+        if (through) {
+            in.func.clear();
+            in.a = *through;
+        }
         CArgs a;
         const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes);
         std::vector<Operand>& ints = a.ints;
@@ -1004,12 +1009,16 @@ private:
     // padded to 16 bytes. A result through x8 or an HFA of 2-4 members goes through the edge stub
     // (`__okay_ccall.<name>`, arm64/c_edge.hpp): two more stack words after the arguments hold the result's address
     // (and room for the stub's x30), and the stub fills the result.
-    Operand CallA64(const Expr& e, const FuncInfo& g) {
+    Operand CallA64(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
         const std::vector<const Type*> ps = CParams(e, g);  // Linux AAPCS64 passes further arguments as named ones
         CPlan plan = PlanA64Call(P, ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = plan.edge ? okaycodegen::arm64::kExternEdgePrefix + g.symbol : g.symbol;
+        if (through) {  // the checker allows no struct through a pointer, so there is no edge stub here
+            in.func.clear();
+            in.a = *through;
+        }
         CArgs a;
         const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes, plan.edge ? 2 : 0);
         std::vector<Operand>& ints = a.ints;
@@ -1084,12 +1093,16 @@ private:
     // 1, 0, 2, 3, whose xmm0-xmm3 hold the float positions, and whose stack arguments are 32 bytes of shadow space and
     // then positions 4 on, so at the call they sit where the Microsoft x64 callee reads them. System V keeps no register
     // the callee may change, and the callee keeps more (rsi, rdi, xmm6-xmm15) than System V asks, so the call is safe.
-    Operand CallMs(const Expr& e, const FuncInfo& g) {
+    Operand CallMs(const Expr& e, const FuncInfo& g, const Operand* through = nullptr) {
         const std::vector<const Type*> ps = CParams(e, g);
         CPlan plan = PlanMsCall(ps, g.result);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
+        if (through) {
+            in.func.clear();
+            in.a = *through;
+        }
         const int fpCount = plan.fps < okaycodegen::x64::kWin64FpArgRegs ? plan.fps : okaycodegen::x64::kWin64FpArgRegs;
         CArgs a;  // the stack words: the shadow space, then positions 4 on
         const int result = CCallStart(g.result, a, okaycodegen::x64::kSysvIntArgRegs, fpCount,
@@ -3090,6 +3103,8 @@ private:
             return HoldsStruct(box, e.made);
         }
         case ExprKind::Name: {
+            if (e.builtin == kCFuncName)  // a C function's address (design note 41)
+                return R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol));
             if (e.builtin == kFuncName) {  // a function as a value: its code, no env
                 int tmp = Local(16);
                 Store(R(tmp), R(SymAddr(P.funcs[static_cast<std::size_t>(e.callee)].symbol)), 8);
@@ -3530,6 +3545,15 @@ private:
             const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
             return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
         }
+        if (e.builtin == kCallCValue) {  // through a C function pointer (design note 41): the C convention
+            Operand target = Value(*e.kids[0]);
+            const Type* ft = e.kids[0]->ty;
+            FuncInfo sig;
+            sig.cAbi = true;
+            sig.params = ft->fparams;
+            sig.result = ft->fresult;
+            return CallC(e, sig, &target);
+        }
         if (e.builtin == kCallValue) {  // through a function value: its code, with its env after the arguments
             Operand fv = Value(*e.kids[0]);
             if (RefersToStorage(*e.kids[0])) LendOf(*e.kids[0], false, preLends_);
@@ -3913,7 +3937,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
                 for (int pass = 0; pass < 2; ++pass) {
                     Global& g = pass == 0 ? img : mb;
                     int at = gi.tlsOffset + it.offset + (pass == 0 ? 0 : kThreadHeader);
-                    if (it.isStr) {
+                    if (!it.code.empty()) {
+                        g.relocs.push_back({at, it.code});
+                    } else if (it.isStr) {
                         g.relocs.push_back({at, strs.Get(it.text, gi.module)});
                         PutWord(g.bytes, static_cast<std::size_t>(at) + 8, it.text.size());
                     } else {
@@ -3958,7 +3984,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         g.size = gi.type->size > 0 ? gi.type->size : 1;
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {
-            if (it.isStr) {
+            if (!it.code.empty()) {
+                g.relocs.push_back({it.offset, it.code});
+            } else if (it.isStr) {
                 g.relocs.push_back({it.offset, strs.Get(it.text, gi.module)});
                 PutWord(g.bytes, static_cast<std::size_t>(it.offset) + 8, it.text.size());
             } else {

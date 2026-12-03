@@ -309,6 +309,11 @@ std::string TypeRefText(const TypeRef* t) {
     switch (t->kind) {
     case TypeRef::Kind::Ptr: return "ptr<" + TypeRefText(t->elem.get()) + ">";
     case TypeRef::Kind::Slice: return TypeRefText(t->elem.get()) + "[]";
+    case TypeRef::Kind::Func: {  // `(T, U) => R`, or a C function pointer `extern "C" (T) => R` (design note 41)
+        std::string s = t->cFunc ? "extern \"C\" (" : "(";
+        for (std::size_t i = 0; i < t->args.size(); ++i) s += (i ? ", " : "") + TypeRefText(t->args[i].get());
+        return s + ") => " + TypeRefText(t->elem.get());
+    }
     case TypeRef::Kind::Array:
         return TypeRefText(t->elem.get()) + "[" +
                (t->size && t->size->kind == ExprKind::Int ? t->size->text : t->size ? t->size->text : std::string()) + "]";

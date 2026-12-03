@@ -1686,7 +1686,7 @@ error) is not done: it needs weak undefined symbols in our object writer.
 
 Not done: `--lib`/`--shared`, a panic hook (windows-x64 objects: done in section 33; linux-arm64 objects with AAPCS64 and
 `.eh_frame`: done in section 37),
-calls of variadic C functions (done in section 40), function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
+calls of variadic C functions (done in section 40), function pointers across the boundary (done in section 41), `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
 generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
 with <cmath> within a stated error), `const` arrays in read-only data (the gradient tables are writable module variables), inlining and xmm register
@@ -3180,7 +3180,7 @@ panic_in_host` checks the message and the exit code.
 ### 33.5 Not done
 
 `.pdata` in OkayScript's own `.exe` files (okay-link writes no exception directory yet; a C++ exception never passes
-through them); `export "C"` in a windows-x64 executable (OS2040); calls of variadic C functions (done in section 40) and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
+through them); `export "C"` in a windows-x64 executable (OS2040); calls of variadic C functions (done in section 40) and function pointers across the boundary (done in section 41); MSVC's `link.exe` was not tried (only MinGW's ld).
 
 ### 33.6 Written from, and IP
 
@@ -3904,8 +3904,43 @@ okaycodegen-run's jobs (unverified until they run). `bad/varargs_not_extern`, `b
 `bad/varargs_too_few`.
 
 **Not done.** An OkayScript function that itself takes `...` (`export "C"` with `...`, reading the arguments: a
-`va_list` in the language); function pointers across the boundary (still the next item).
+`va_list` in the language); function pointers across the boundary (done in section 41).
 
 **Written from**, and IP: ISO C17 6.5.2.2 and 7.16 (default argument promotions, `<stdarg.h>`); the System V AMD64
 psABI 3.2.3 and 3.5.7; Microsoft's x64 calling convention documentation (varargs); AAPCS64 6.4 and the Linux use of it.
 Our own code. Possible IP conflicts: none found.
+
+## 41. C function pointers across the boundary (2026-12-03)
+
+**What.** A new type, `extern "C" (T, U) => R`: the address of a function that follows the target's C calling
+convention, 8 bytes. It closes the other C interop gap of 21.7, 33.5 and 37.7 (with section 40).
+
+- **Made from** the name of an `export "C"` or `extern "C"` function used as a value (before this, OS2011 refused
+  that): `host_sort(&items[0], 5, okay_descending)`. It may also start a module variable (`extern "C" (f64, i32) =>
+  f64 saved = okay_scale_twice`: the address is a relocation in the data). A plain OkayScript function or a lambda
+  cannot be one (they use this program's own convention and may carry captures): "only an `export "C"` or `extern
+  "C"` function has a C address" (OS2002).
+- **Passed** to and from C as a parameter or result of `extern "C"` and `export "C"` functions, kept in locals,
+  struct fields and module variables.
+- **Called** with `f(args)`, `s.f(args)` or through a module variable, inside `unsafe` (OS2009: C's code runs), with
+  the C convention of the target: System V on linux-x64 (`call` through a register), the Microsoft x64 convention in
+  windows-x64 objects, AAPCS64 on linux-arm64.
+- **Limits:** its parameters and result are numbers, bools, pointers and other C function pointers (OS2041 for a
+  struct: an AAPCS64 HFA or an x8 result needs the edge stub of 37.2, which is per named function today); no zero
+  value (OS2050's "has no zero"), no `==`; a C function with `...` cannot be named as one yet.
+- Also: a call through a module variable that holds a function value (closure or C pointer) now works (it was
+  "unknown name"), and `okayscript lsp` writes function types as `(T) => R` and `extern "C" (T) => R` (it wrote
+  `<T>` before).
+
+**Tests.** `interop/cfunc`: OkayScript's compare function given to a C++ insertion sort; C++ calling back through a
+pointer; a pointer C returns, called from a local, a struct field and a module variable; a C++ pointer and an
+OkayScript one passed in and called with an f64 and an i32 argument. Passes on linux-x64, the windows-stand-ins run
+(`ms_abi` pointers) and linux-arm64 in our simulator with okay-cc; real Windows and ARM64 in okaycodegen-run
+(unverified until it runs). `bad/cfunc_needs_unsafe`, `bad/cfunc_struct_param`, `bad/cfunc_from_plain`.
+
+**Not done.** Structs through C function pointers; a null test (C may hand over a null pointer; calling it crashes as
+in C); OkayScript closures given to C with a context pointer (the usual `void* user` pattern can be written by hand).
+
+**Written from**, and IP: the System V AMD64 psABI 3.2.3, Microsoft's x64 calling convention documentation, AAPCS64
+6.4; ISO C17 6.3.2.1 and 6.5.2.2 (function designators and calls through pointers). Our own code. Possible IP
+conflicts: none found.

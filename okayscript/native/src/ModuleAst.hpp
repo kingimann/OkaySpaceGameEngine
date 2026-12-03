@@ -23,6 +23,7 @@ struct TypeRef {
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
     std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`); Func: parameters
+    bool cFunc = false;  // Func written `extern "C" (T, U) => R`: a C function pointer (design note 41)
     int line = 0;
     int col = 0;
     TypeRef();   // defined below Expr, which the size member needs complete

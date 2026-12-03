@@ -433,6 +433,7 @@ private:
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> funcTypes;
+    std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> cFuncTypes;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
     bool signaturesDone = false;
@@ -576,6 +577,39 @@ private:
         funcTypes[key] = r;
         return r;
     }
+    // A C function pointer type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows
+    // the target's C calling convention.
+    const Type* CFuncOf(const std::vector<const Type*>& params, const Type* result) {
+        auto key = std::make_pair(params, result);
+        auto it = cFuncTypes.find(key);
+        if (it != cFuncTypes.end()) return it->second;
+        std::string name = "extern \"C\" (";
+        for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
+        name += ") => " + result->name;
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::CFunc;
+        t->name = name;
+        t->size = 8;
+        t->align = 8;
+        t->fparams = params;
+        t->fresult = result;
+        const Type* r = t.get();
+        P.typeStore.push_back(std::move(t));
+        cFuncTypes[key] = r;
+        return r;
+    }
+    // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
+    // either class on every target. Structs are not yet (an AAPCS64 HFA or x8 result needs a stub per call site).
+    static bool CPointerValue(const Type* t) {
+        return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Bool ||
+               t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc;
+    }
+    void NeedCPointerValue(const Type* t, int line, int col) {
+        if (!CPointerValue(t))
+            Fail("OS2041", line, col,
+                 "a C function pointer's parameters and result are numbers, bools, pointers or C function pointers, "
+                 "found " + t->name + " (structs are not done yet)");
+    }
     static bool ContainsSlice(const Type* t) {
         if (t->kind == Type::Kind::Slice) return true;
         return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
@@ -648,6 +682,17 @@ private:
     }
 
     const Type* Resolve(const TypeRef& r, const ModScope& ms) {
+        if (r.kind == TypeRef::Kind::Func && r.cFunc) {
+            std::vector<const Type*> ps;
+            for (const auto& a : r.args) {
+                const Type* t = Resolve(*a, ms);
+                NeedCPointerValue(t, a->line, a->col);
+                ps.push_back(t);
+            }
+            const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
+            if (res != voidT) NeedCPointerValue(res, r.elem->line, r.elem->col);
+            return CFuncOf(ps, res);
+        }
         if (r.kind == TypeRef::Kind::Func) {
             std::vector<const Type*> ps;
             for (const auto& a : r.args) {
@@ -1563,7 +1608,18 @@ private:
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
         auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
         if (g.isGeneric) refuse("it is generic (a value names one function; wrap a call in a lambda)");
-        if (g.cAbi) refuse("it uses the C calling convention (export or extern \"C\"); wrap a call in a lambda");
+        if (g.cAbi) {  // its address, a C function pointer (design note 41)
+            if (g.decl && g.decl->variadic) refuse("it takes `...`; a C function pointer to one is not done yet");
+            for (std::size_t i = 0; i < g.params.size(); ++i)
+                if (!CPointerValue(g.params[i]))
+                    refuse("its parameter " + g.params[i]->name + " cannot go through a C function pointer yet "
+                           "(numbers, bools, pointers and C function pointers can)");
+            if (g.result != voidT && !CPointerValue(g.result))
+                refuse("its result " + g.result->name + " cannot come through a C function pointer yet");
+            e.builtin = kCFuncName;
+            e.callee = fi;
+            return CFuncOf(g.params, g.result);
+        }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");
         if (g.error)
@@ -1591,6 +1647,25 @@ private:
             Consume(arg, false);
         }
         e.builtin = kCallValue;
+        return ft->fresult;
+    }
+    // A call through a C function pointer (design note 41): unsafe, as a call of an `extern "C"` function is (the code
+    // is C's); arguments by value with the C convention.
+    const Type* CallCValue(Expr& e, const Type* ft) {
+        Expr& callee = *e.kids[0];
+        std::size_t nargs = e.kids.size() - 1;
+        if (unsafeDepth == 0) FailAt("OS2009", callee, "a call through a C function pointer needs an `unsafe` block");
+        if (nargs != ft->fparams.size())
+            FailAt("OS2005", callee, "this " + ft->name + " takes " + Plural(ft->fparams.size(), "argument") + ", got " +
+                                         std::to_string(nargs));
+        Consume(callee, false);
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& arg = *e.kids[i + 1];
+            if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "a C function takes its arguments by value: leave `ref` and `own` out");
+            Require(arg, Check(arg, ft->fparams[i]), ft->fparams[i]);
+            Consume(arg, false);
+        }
+        e.builtin = kCallCValue;
         return ft->fresult;
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
@@ -1819,6 +1894,12 @@ private:
             out.push_back(InitItem{off, 16, 0, true, e.text});
             return;
         }
+        if (t->kind == Type::Kind::CFunc && e.builtin == kCFuncName) {  // a C function's address (design note 41)
+            InitItem it{off, 8, 0, false, ""};
+            it.code = P.funcs[static_cast<std::size_t>(e.callee)].symbol;
+            out.push_back(it);
+            return;
+        }
         if (t->kind == Type::Kind::Struct && e.kind == ExprKind::StructLit) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             for (std::size_t i = 0; i < e.kids.size(); ++i)
@@ -1831,7 +1912,7 @@ private:
                 Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
             return;
         }
-        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, or a struct or array of them");
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, a C function, or a struct or array of them");
     }
 
     // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name
@@ -2126,6 +2207,7 @@ private:
     static bool CLayout(const Type* t, bool inStruct) {
         switch (t->kind) {
         case Type::Kind::Int: case Type::Kind::Float: case Type::Kind::Bool: case Type::Kind::Ptr: return true;
+        case Type::Kind::CFunc: return true;  // a code address (design note 41)
         case Type::Kind::Array: return inStruct && CLayout(t->elem, true);
         default: return false;
         }
@@ -3089,6 +3171,9 @@ private:
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (to->kind == Type::Kind::CFunc && from->kind == Type::Kind::Func)
+            FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
+                                    ": only an `export \"C\"` or `extern \"C\"` function has a C address (design note 41)");
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
         if (from == f32T && to == f64T) {  // f32 widens to f64 (exactly); an integer never turns into a float without `as`
             if (e.isConst) {
@@ -3987,6 +4072,7 @@ private:
         std::size_t nargs = e.kids.size() - 1;
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
             const Type* ft = Check(callee, nullptr);
+            if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
             if (ft->kind != Type::Kind::Func) FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
             return CallValue(e, ft);
         }
@@ -4009,9 +4095,16 @@ private:
             if (cv >= 0) {
                 const Type* ft = Check(callee, nullptr);
                 if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
+                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
                 Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
             }
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
+            if (mod->globals.count(name) && !mod->funcs.count(name)) {  // a module variable holding a function value
+                const Type* ft = Check(callee, nullptr);
+                if (ft->kind == Type::Kind::Func) return CallValue(e, ft);
+                if (ft->kind == Type::Kind::CFunc) return CallCValue(e, ft);
+                Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
+            }
             if (name == "print" && !mod->funcs.count(name)) {
                 if (nargs > 1)
                     Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
@@ -4129,10 +4222,10 @@ private:
             auto m = si.methods.find(member);
             if (m == si.methods.end()) {
                 for (const FieldInfo& f : si.fields) {
-                    if (f.name != member || f.type->kind != Type::Kind::Func) continue;
+                    if (f.name != member || (f.type->kind != Type::Kind::Func && f.type->kind != Type::Kind::CFunc)) continue;
                     base.prechecked = true;  // `s.f(args)`: the field's function value is called
                     const Type* ft = Check(callee, nullptr);
-                    return CallValue(e, ft);
+                    return ft->kind == Type::Kind::CFunc ? CallCValue(e, ft) : CallValue(e, ft);
                 }
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
@@ -4434,6 +4527,7 @@ private:
         }
         case Type::Kind::Slice: why = "a slice"; return false;
         case Type::Kind::Func: why = "a function value has no zero (it must name a function or be a lambda)"; return false;
+        case Type::Kind::CFunc: why = "a C function pointer has no zero (it must name a C function)"; return false;
         case Type::Kind::Iface: why = "an interface value has no zero (it must hold a struct)"; return false;
         case Type::Kind::Param: why = "a type parameter's zero is not known"; return false;
         default: return true;

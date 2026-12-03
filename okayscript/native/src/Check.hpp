@@ -25,13 +25,18 @@ namespace native {
 inline const char* const kArchModule = "std.arch.linux_x64";
 
 struct Type {
-    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param } kind = Kind::Int;
+    enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak } kind = Kind::Int;
     int size = 0;
     int align = 1;
     bool isSigned = false;
     const Type* elem = nullptr;  // Ptr, Array, Slice
     long long count = 0;         // Array: the number of elements
     int structId = -1;           // Struct
+    // Struct of a `class` (design note 38): the value is one word, the address of the object on the heap (a 16-byte
+    // header: the strong count, the weak count and the busy word; then the fields). Weak: a `weak` field's reference to
+    // the class `elem`, read as `elem?`.
+    bool isClass = false;
+    bool shareable = false;      // a `shareable class`: atomic counts, fields fixed after Init
     int enumId = -1;             // Enum
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
     std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
@@ -55,7 +60,8 @@ struct Type {
     // length, 16 bytes).
     bool IsAggregate() const {
         return kind == Kind::Struct || kind == Kind::Str || kind == Kind::Array || kind == Kind::Slice ||
-               (kind == Kind::Enum && payload) || kind == Kind::Func || kind == Kind::Iface || kind == Kind::Param;
+               (kind == Kind::Enum && payload) || kind == Kind::Func || kind == Kind::Iface || kind == Kind::Param ||
+               kind == Kind::Weak;
     }
     bool IsPlainEnum() const { return kind == Kind::Enum && !payload; }  // a number with names: held like an integer
 };
@@ -83,6 +89,15 @@ struct StructInfo {
     std::shared_ptr<StructDecl> ownDecl;
     std::vector<int> implements;  // the interfaces it implements (index into Program::ifaces)
     int boxDrop = -1;             // the cleanup function of a block that an interface value owns (see Type::Iface)
+    // A `class` (design note 38): fields sit after the 16-byte object header (their offsets count it); objSize is the
+    // whole object's size. weakUsed: some `weak` field refers to this class, so the object's memory waits for its weak
+    // count (else it is freed as soon as the strong count reaches zero). release / destroy: the functions that drop one
+    // reference (an interface value's cleanup) and that clean up and free an object whose count reached zero.
+    bool isClass = false;
+    bool isShareable = false;
+    int objSize = 16;
+    int objAlign = 8;
+    bool weakUsed = false;
 };
 
 struct FuncInfo;
@@ -176,6 +191,7 @@ struct FuncInfo {
     int closureOf = -1;  // the cleanup function of an owning lambda's env: the lambda's index (no body of its own)
     int boxDropOf = -1;  // the cleanup function of a struct's block owned by an interface value: the struct's index
     int dropFn = -1;     // an owning lambda: its env's cleanup function
+    int classDropOf = -1;  // design note 38: the function that cleans up and frees an object of this class (its one argument)
 };
 
 // An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
@@ -252,7 +268,9 @@ enum Builtin {
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
-    kIfaceCall = 42     // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
+    kIfaceCall = 42,    // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
+    // Classes (design note 38)
+    kClassSame = 50     // a == b, a != b on references to class objects with no Equals method: the same object
 };
 
 struct Program {
@@ -281,6 +299,10 @@ struct Program {
     std::vector<int> spawns;
     std::map<std::string, int> threadFn;
     int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
+    // Classes (design note 38): the program makes class objects; `classDrop[structId]` is the index of that class's
+    // cleanup-and-free function (Program::funcs).
+    bool usesClasses = false;
+    std::map<int, int> classDrop;
 };
 
 // Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the

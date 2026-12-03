@@ -981,3 +981,23 @@ public enum Optional<T> {
     None,
     Has(T value)
 }
+
+// The leak check of a debug build (design note 38): the compiler calls it at the end of `main` in a program that makes
+// class objects. An object still alive then is held by a cycle of strong references (or by unsafe code): this says
+// how many on standard error, and the program ends as it would have.
+public void ClassLeakCheck() {
+    i64 n = mem.LiveObjects()
+    if (n == 0) {
+        return
+    }
+    str before = "leak check: "
+    str after = " class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)\n"
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsafe {
+        WriteAll(2, before.Data(), before.Length())
+        ptr<u8> end = (&buf as ptr<u8>) + 23  // without Format's newline
+        ptr<u8> start = Format((&buf as ptr<u8>) + 24, n as u64, false)
+        WriteAll(2, start, (end as u64) - (start as u64))
+        WriteAll(2, after.Data(), after.Length())
+    }
+}

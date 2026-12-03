@@ -1,0 +1,78 @@
+module class_loops
+import std.mem
+
+// foreach and match over the fields of objects (design note 38). While a list inside an object is walked, or an
+// optional inside an object is matched, other fields of the object (and other objects) may be changed freely.
+enum State {
+    Idle,
+    Moving(f64 speed),
+}
+
+class Unit {
+    i64 id
+    State state
+    i64 steps
+    void Init(ref this, i64 i) {
+        id = i
+    }
+}
+
+class World {
+    List<Unit> units
+    i64[3] weights
+    i64 ticks
+    Unit? leader
+
+    void Tick() {
+        for (u64 i = 0; i < units.Length(); i++) {
+            Unit u = units.Get(i)
+            match (u.state) {
+                Moving(s) => {
+                    u.steps += s as i64
+                    ticks += 1         // another field of the world: fine while units is walked
+                }
+                Idle => u.state = State.Moving(2.0)
+            }
+        }
+    }
+}
+
+void Run() {
+    World w = World()
+    for (i64 i = 0; i < 4; i++) {
+        w.units.Push(Unit(i))
+    }
+    w.units.Get(1).state = State.Moving(5.0)
+    for (i64 t = 0; t < 3; t++) {
+        w.Tick()
+    }
+    i64 total = 0
+    for (u64 i = 0; i < w.units.Length(); i++) {
+        total += w.units.Get(i).steps
+    }
+    w.weights[0] = 1
+    w.weights[2] = 4
+    foreach (k in w.weights) {
+        w.ticks += k                 // the walked array is not changed: other fields are fine
+    }
+    print(w.ticks)                   // 3 ticks: 1 + 4 + 4 moving units = 9, then 1 + 0 + 4 = 14
+    print(total)                     // unit 1: 5+5+5; units 0, 2, 3: 0+2+2 each = 27
+    w.leader = Optional<Unit>.Has(w.units.Get(2))
+    match (w.leader) {
+        Has(l) => {
+            l.steps = 100
+            w.ticks = 0              // the world's other fields stay changeable here
+        }
+        None => {}
+    }
+    print(w.units.Get(2).steps)      // 100
+    Unit u = w.units.Get(3)
+    w.units.Clear()                  // the list lets its units go; u still holds unit 3
+    print(u.id)                      // 3
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

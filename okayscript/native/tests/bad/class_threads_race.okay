@@ -1,0 +1,14 @@
+module class_threads_race
+import std.thread
+class Counter {
+    i64 n
+}
+i64 Bump(own Counter c) {
+    c.n += 1
+    return c.n
+}
+void main() {
+    Counter c = Counter()
+    var h = spawn Bump(c)
+    print(h.Join())
+}

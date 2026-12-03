@@ -1,0 +1,65 @@
+module class_shared_weak
+import std.mem
+import std.sync
+import std.thread
+
+// Weak references to a shareable class across threads (design note 38): a reader on another thread turns its weak
+// reference into a strong one (an atomic compare-and-swap on the count) while the object is alive, and gets None
+// after the last strong reference has gone. Copies made on several threads at once keep the count exact.
+shareable class Config {
+    i64 level
+    void Init(ref this, i64 l) {
+        level = l
+    }
+}
+
+shareable class Watcher {
+    weak Config target
+    void Init(ref this, Config c) {
+        target = c
+    }
+    i64 Look() {
+        match (target) {
+            Has(c) => return c.level
+            None => return -1
+        }
+        return -2
+    }
+}
+
+i64 Copies(own Config c, i64 n) {
+    i64 sum = 0
+    for (i64 i = 0; i < n; i++) {
+        Config k = c                 // one atomic add and one atomic subtract
+        sum += k.level
+    }
+    return sum
+}
+
+i64 LookMany(own Watcher w, i64 n) {
+    i64 sum = 0
+    for (i64 i = 0; i < n; i++) {
+        sum += w.Look()
+    }
+    return sum
+}
+
+void Run() {
+    Config c = Config(3)
+    Watcher w = Watcher(c)
+    var h1 = spawn Copies(c, 100000)
+    var h2 = spawn Copies(c, 100000)
+    var h3 = spawn LookMany(w, 100000)
+    print(Copies(c, 100000) + h1.Join() + h2.Join())  // 3 * 300000 = 900000
+    print(h3.Join())                 // 300000
+    c = Config(4)                    // the first Config ends: the watcher's weak reference reads None
+    print(w.Look())                  // -1
+    var h4 = spawn LookMany(w, 10)
+    print(h4.Join())                 // -10
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

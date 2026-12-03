@@ -1,0 +1,9 @@
+module class_shareable_weak_plain
+class Plain {
+    i64 v
+}
+shareable class Holder {
+    weak Plain p
+}
+void main() {
+}

@@ -1,0 +1,1 @@
+bad/class_lend_reach.okay:17:24: error OS2049: `o` is lent to be changed in this statement, so the object it refers to cannot be used in it (it could be replaced and end while it is used)

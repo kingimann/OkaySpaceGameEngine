@@ -1,0 +1,7 @@
+module class_c_boundary
+class Node {
+    i64 v
+}
+extern "C" i64 Measure(Node n)
+void main() {
+}

@@ -1,0 +1,65 @@
+module class_fields
+import std.mem
+
+// Class fields (design note 38): starting values, owned values (String, List) inside an object, structs inside an
+// object, an optional reference to another object, and fields read and changed through any reference.
+struct Pos {
+    f64 x
+    f64 y
+}
+
+class Tag {
+    String text
+    void Init(ref this, str s) {
+        text = String(s)
+    }
+}
+
+class Thing {
+    String name = String("thing")
+    Pos at
+    i64[3] marks
+    Tag tag = Tag("none")
+    Thing? next
+    List<String> notes
+
+    void Init(ref this, f64 x) {
+        at.x = x
+    }
+}
+
+void Rename(Thing t, str s) {
+    t.name = String(s)           // a field of an object is changed through any reference
+}
+
+void Run() {
+    Thing a = Thing(1.5)
+    print(a.name.Length())       // 5
+    print(a.at.x + a.at.y)       // 1.5
+    a.marks[1] = 7
+    a.notes.Push(String("one"))
+    a.notes.Push(String("two"))
+    Thing b = Thing(2.0)
+    b.next = Optional<Thing>.Has(a)
+    Rename(b, "second")
+    print(b.name.Length())       // 6
+    match (b.next) {
+        Has(n) => {
+            print(n.marks[1])    // 7
+            print(n.notes.Get(1).Length())  // 3
+        }
+        None => print("none")
+    }
+    b.tag = Tag("tagged")
+    print(b.tag.text.Length())   // 6
+    a.tag = b.tag                // one Tag shared by both
+    b.tag.text.Append("!")
+    print(a.tag.text.Length())   // 7
+    print(mem.LiveObjects())     // a, b, the shared tag: 3 (both "none" tags ended)
+}
+
+void main() {
+    Run()
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

@@ -1,0 +1,12 @@
+module class_shareable_method
+shareable class Log {
+    List<i64> lines
+    void Init(ref this) {
+        lines.Push(1)
+    }
+    void Add(i64 v) {
+        lines.Push(v)
+    }
+}
+void main() {
+}

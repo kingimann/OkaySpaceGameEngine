@@ -354,9 +354,12 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     return s;
 }
 
+// "struct", "class" or "shareable class" (design note 38).
+std::string StructWord(const StructDecl& d) { return d.isShareable ? "shareable class" : d.isClass ? "class" : "struct"; }
+
 std::string StructText(const StructDecl& d) {
-    std::string s = (d.isPublic ? "public struct " : "struct ") + d.name + TypeParams(d.typeParams) + " {";
-    for (const FieldDecl& f : d.fields) s += "\n    " + TypeRefText(f.type.get()) + " " + f.name;
+    std::string s = (d.isPublic ? "public " : "") + StructWord(d) + " " + d.name + TypeParams(d.typeParams) + " {";
+    for (const FieldDecl& f : d.fields) s += "\n    " + std::string(f.isWeak ? "weak " : "") + TypeRefText(f.type.get()) + " " + f.name;
     return s + (d.fields.empty() ? "}" : "\n}");
 }
 
@@ -1084,7 +1087,10 @@ private:
         case Hit::Struct: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
             text = s.decl ? StructText(*s.decl) : "struct " + s.name;
-            if (s.type && s.state == 2) text += "   // " + std::to_string(s.type->size) + " bytes";
+            if (s.type && s.state == 2 && s.isClass)  // a reference to an object on the heap (design note 38)
+                text += "   // a reference (8 bytes) to an object of " + std::to_string(s.objSize) + " bytes";
+            else if (s.type && s.state == 2)
+                text += "   // " + std::to_string(s.type->size) + " bytes";
             break;
         }
         case Hit::Enum: {
@@ -1198,7 +1204,7 @@ private:
         for (const FuncDecl& f : m.funcs)
             if (!onlyPublic || f.isPublic) out.push_back({f.name, 3, Signature(f)});
         for (const StructDecl& s : m.structs)
-            if (!onlyPublic || s.isPublic) out.push_back({s.name, 22, "struct " + s.name + TypeParams(s.typeParams)});
+            if (!onlyPublic || s.isPublic) out.push_back({s.name, s.isClass ? 7 : 22, StructWord(s) + " " + s.name + TypeParams(s.typeParams)});
         for (const EnumDecl& e : m.enums)
             if (!onlyPublic || e.isPublic) out.push_back({e.name, 13, "enum " + e.name + TypeParams(e.typeParams)});
         for (const GlobalDecl& g : m.globals)
@@ -1436,10 +1442,11 @@ private:
         for (const StructDecl& s : m->structs) {
             std::string kids;
             for (const FieldDecl& f : s.fields)
-                kids += (kids.empty() ? "" : ",") + Symbol(d.text, f.name, TypeRefText(f.type.get()), 8, f.line, f.col, "");
+                kids += (kids.empty() ? "" : ",") +
+                        Symbol(d.text, f.name, std::string(f.isWeak ? "weak " : "") + TypeRefText(f.type.get()), 8, f.line, f.col, "");
             for (const FuncDecl& f : s.methods)
                 kids += (kids.empty() ? "" : ",") + Symbol(d.text, f.name, Signature(f, s.name), 6, f.line, f.col, "");
-            list.push_back(Symbol(d.text, s.name, "struct", 23, s.line, s.col, kids));
+            list.push_back(Symbol(d.text, s.name, StructWord(s), s.isClass ? 5 : 23, s.line, s.col, kids));  // 5: Class
         }
         for (const EnumDecl& e : m->enums) {
             std::string kids;

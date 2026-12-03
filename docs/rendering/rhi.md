@@ -146,3 +146,27 @@ one; it stays until step 7, when the owner chooses one look (the RHI pass makes 
   source for GLSL, HLSL and the CPU program, so the hand-written twins in `BloomPass.cpp` go); HLSL for OkayShader
   surfaces (`ShaderFromSurface`: its property cbuffer is at b4 with its own layout, the RHI has one block at b0);
   a real Direct3D 11 swap chain (DXGI, a window).
+
+## Presentation
+
+How a finished 3D frame reaches the screen (2026-12-03, branch `local/render-present`). Before: every GPU frame was read
+back (`glReadPixels` + a row flip on the CPU, or a D3D11 staging copy), then uploaded again into the 2D painter's texture:
+two full-frame copies through the CPU per frame.
+
+- OpenGL, now: the renderer's hidden context is made with `GLAttributes::shareWith` = the GL painter's window
+  (`Painter::GLShareWindow`), so the two contexts share textures (OpenGL 3.3 core specification, appendix D). Per frame the
+  host takes a fence from the painter (`Painter::GLFence`), `GLRenderer::RenderToGLTexture` waits for it on the GPU, draws
+  the frame and blits it, rows flipped, into the painter's view texture (`Painter::GLTextureName`), then makes its own fence,
+  which the painter waits for on the GPU (`Painter::GLTextureWritten`). Copies through the CPU: none; one GPU blit. Pixels
+  equal the read-back path's exactly (test `gl_painter`). Hosts: the editor's views (`Render3DTexture`) and the player's
+  single-camera frame. The player uses the OpenGL painter whenever OpenGL draws its 3D (Linux; Windows with "OpenGL only").
+- Still read back: camera stacks (composited on the CPU), the colour vision filter (a CPU pass), a camera that also writes
+  a render texture, thumbnails and screenshots; the software painter; a driver that refuses to share (the context is then
+  made unshared, as before) or a direct frame that fails (the host goes back to the read-back path and logs it).
+  `GLRenderer::PixelReadbacks` and `SharedTextureFrames` count both kinds of frame.
+- Direct3D 11: `okay/Render/D3D11Present.hpp` (`D3D11SwapChain`) is the one flip-model swap chain (HWND or CoreWindow,
+  `RenderToTexture` into the back buffer); the Xbox presenter is built on it. The desktop hosts do not use it yet and
+  `g_d3dDirect` stays off: their 2D painter is OpenGL or software, and neither can draw the UI into a Direct3D 11 back
+  buffer, so a Direct3D 11 painter comes first. Until then Direct3D 11 reads back (the editor's pipelined read-back).
+  Compiled with MinGW only; never run on Windows.
+- Direct3D 12: unchanged (a full GPU wait and a read-back per frame); a later wave.

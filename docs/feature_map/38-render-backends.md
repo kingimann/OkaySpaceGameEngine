@@ -39,12 +39,12 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.2.5 GPU skinning - `Render/GLRenderer` - bone rows in the vertex shader (`SupportsGpuSkinning`, `GpuSkinJoints`)
   - 38.2.6 Cleanup - `Render/GLRenderer` - `Destroy()` frees every GL object with the context current
 - **Code:** `Render/GLRenderer`
-- **API:** `GLRenderer`, `GLRenderer::LoadGL`, `GLRenderer::RenderToPixels`, `GLRenderer::SupportsGpuSkinning`
+- **API:** `GLRenderer`, `GLRenderer::LoadGL`, `GLRenderer::RenderToPixels`, `GLRenderer::RenderToGLTexture`, `GLRenderer::SupportsGpuSkinning`
 - **Editor:** the Scene, Game and Camera Preview views when OpenGL is the backend; Lighting panel effects (2.4, 2.5)
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** `light_shadows`, `shadows` (the shadow plan, not a GL run)
 - **Status:** Works - read the header and the shader and uniform lists in `GLRenderer.cpp` (2.5k lines); no test creates a GL context
-- **Open:** every frame is read back to the CPU (no direct present); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
+- **Open:** frames are read back to the CPU only when the painter is not OpenGL or the driver will not share contexts (38.10.1); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
 - **Related:** 38.1, 38.8, 38.9, 2.3, 2.5
 - **Words:** GLRenderer, OpenGL, GL, MSAA, FBO, GLSL, shadow atlas, SSAO, bloom, depth of field, GPU skinning, hidden GL window
 - **Seen as:** shadows or bloom missing on Linux; black view with an old driver; the editor stutters on a big scene
@@ -202,19 +202,19 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Renderer
 - **What:** The journey from a rendered 3D image to the screen in the editor and the player, including the fallbacks and what is drawn on top.
 - **Parts:**
-  - 38.10.1 Offscreen render and upload - `editor/main.cpp`, `player/PlayerRun.cpp` - the backend renders to an offscreen target and returns RGBA8; the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`) and draws it under the UI
+  - 38.10.1 Offscreen render, then shared texture or upload - `editor/main.cpp`, `player/PlayerRun.cpp`, `Render/GLRenderer`, `Platform/GLPainter` - OpenGL with the OpenGL painter: the renderer's context shares textures with the painter's and draws straight into the view texture (`RenderToGLTexture`, fences both ways, no read-back; docs/rendering/rhi.md "Presentation"); otherwise the backend returns RGBA8 and the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`); either way the texture is drawn under the UI
   - 38.10.2 Editor view slots - `editor/main.cpp` - `Render3DTexture` serves the Scene view, Game view, Camera Preview and Animation preview with separate textures; supersampling and auto render scale for software
-  - 38.10.3 Windows direct path - `Render/D3D11Renderer` - `RenderToTexture` into the view texture with no CPU read-back (not for the Animation preview); off since SDL left: `g_d3dDirect` needs a shared device and the painters have none
+  - 38.10.3 Windows direct path - `Render/D3D11Renderer`, `Render/D3D11Present` - `RenderToTexture` into the view texture or a flip-model swap chain's back buffer (`D3D11SwapChain`, shared with the Xbox presenter) with no CPU read-back; off on the desktop: `g_d3dDirect` and the swap chain need a Direct3D 11 painter for the UI, and the painters are OpenGL or software
   - 38.10.4 Pipelined read-back - `Render/D3D11Renderer` - one frame of latency in exchange for no GPU stall
   - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/PlayerRun.cpp` - repeated failures drop to software (editor retries after 5 s)
   - 38.10.6 Host-drawn layers - `player/PlayerRun.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
 - **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/PlayerRun.cpp`
-- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`
+- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `platform::Painter::GLTextureName`, `platform::Painter::GLFence`, `platform::GLAttributes::shareWith`, `GLRenderer::RenderToGLTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`, `D3D11SwapChain`
 - **Editor:** Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
 - **Docs:** -
-- **Tests:** -
-- **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; no test covers the host paths
-- **Open:** every GPU frame goes through the CPU in the player and the editor (the Windows direct path is off since SDL left, 38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
+- **Tests:** `gl_painter` (the shared-texture frame equals the read-back frame pixel for pixel and makes no read-back; Xvfb, Mesa)
+- **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; `gl_painter` covers the shared-texture path, not the hosts themselves
+- **Open:** Direct3D 11 / 12, the software painter, camera stacks and the colour vision filter still read every frame back (38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
 - **Related:** 38.1, 38.3, 38.5, 2.7, 15.3, 1.10
 - **Words:** present, swap chain, readback, frame path, view texture, view slot, Scene view render, Game view render, supersampling, auto performance
 - **Seen as:** a frame of delay in the Scene view; the editor view freezes while the GPU recovers; particles show through walls only with a GPU backend

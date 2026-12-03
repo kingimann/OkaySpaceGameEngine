@@ -2791,3 +2791,134 @@ and the Intel SDM vol. 2 for the encodings. Our own code; no code, tables or tes
 any other project. MinGW's g++ and ld were used only to compile and link the test programs (as the engine's Windows
 build does). IP conflicts: none found (kernel32's function names and the unwind format's numbers are interface facts
 needed to work with Windows).
+
+## 34. Standard library speed (2026-12-03)
+
+Owner rule 2b (speed first): this change makes the standard library written in OkayScript (`okayscript/std/`) faster
+by changing only its own algorithms and data layout. The compiler and OkayCodegen are not changed here (another
+change works on them); what only the compiler can fix is listed in 34.4. Every result stays the same, bit for bit.
+
+### 34.1 What changed
+
+- **`List.Sort` and `List.SortBy`** (`collections.okay`): one introsort, `SortItems<T, O>`, generic over an order
+  type with a `Before` method. `Sort` passes `NaturalOrder<T>` (`a < b`, inlined at `--release`); `SortBy` passes
+  `OrderByFunction<T>`, which calls the caller's function value as before. Before, `Sort` was `SortBy((a, b) => a < b)`,
+  so every comparison was a call through a function value (29.2). The loops now walk pointers instead of indices.
+- **`std.math`**: the double-double helpers return only the low part as an `f64` (`TwoSumLo`, `QuickSumLo`,
+  `TwoProdLo`: the caller already has the high part), and every function that gives a hi + lo value writes it to a
+  `ref DD` argument instead of returning a `DD` (a struct result goes through memory and is never inlined; a `ref`
+  argument is). `Reduce` returns the quadrant and writes the reduced angle the same way. Where the value cannot be a
+  NaN, `Abs`, `CopySign` and the `Bits` trick that turns 1.5 * 2^52 + x into an integer are replaced by float compares
+  and a conversion (`Bits` and `FromBits` go through a stack slot and are calls). The same floating point operations
+  run in the same order, so no result changed: the raw records of `acc.okay` (argument and result bits) for all 56
+  functions, 1,000,000 each, are byte for byte the same as before, in debug and `--release` builds, and
+  `run_math.sh` prints exactly the same lines.
+- **`ParseF64Status`** (`text.okay`): the common path no longer fills an 801-byte digit array; it keeps the first 19
+  significant digits as a whole number D. One f64 multiply or divide is used for every D up to 2^53 with |exp10| <= 22
+  (was: at most 15 digits), and D * 10^(exp10 - 22) up to 2^53 for exponents up to 37 (Clinger 1990). The exact path
+  (big integers, long division) reads the digits from the text again and uses only the 32-bit limbs the value can
+  need (10^d < 2^(3.4 d), plus 56 bits for the scaling) instead of all 160. Correct rounding makes the result unique,
+  so it is the same as before: the selfhost comparison with C's strtod (20,687 random number texts) and 200,009 more
+  (16 to 40 digits, exponents -40 to 45, values next to 2^53) give the same bits and status.
+- **Number formatting** (`core.okay`, `ShortestDigits`, used by `print` and `String.AppendF64`): a whole number below
+  2^p (f64: 2^53, f32: 2^24) is written straight from its digits (its neighbours are at most 1 away, so no shorter
+  text reads back as it), and the big numbers use only the limbs they can need (from the exponent and the power of
+  ten) instead of all 40. 2,118,006 printed values (random bits, whole numbers, f32, subnormals, values near 1, 2^53
+  and 2^24) and 1,200,000 more are the same text as before.
+- **`fs.ReadAll`** asks `Stat` for the size and reserves it once, then reads into the room that is left (a file that
+  fits: one read and one more that sees the end). Before, each read reserved 64 KiB more, so every file grew its
+  String to 64 KiB and then to 128 KiB, and std.mem's `Realloc` copied the whole old block. **`String.Reserve`** now
+  copies only the bytes in use; **`AppendBytes`** does not copy bytes the OS already wrote in place; **`AppendU64`**
+  reserves once instead of once per digit.
+
+### 34.2 Results (linux-x64, as run; the machine was shared with other builds, load 3 to 6)
+
+Wall clock, best of 5, the old and the new standard library built into the same compiler, run back to back:
+
+| Comparison | C++ (g++ -O2) | before | after | after / C++ |
+|---|---|---|---|---|
+| `tests/compare/list_bench` (1,000,000 pushed, summed, sorted) | 0.077 s | 0.152 s | 0.084 s | 1.1 |
+| `tests/compare/map_bench` | 0.436 s | 0.265 s | 0.242 s | 0.6 |
+| `tests/compare/fs/fs_walk` (932 files, 1.97 MB) | 0.014-0.018 s | 0.045 s | 0.017 s | about 1.0-1.2 |
+| selfhost lexer, raw (20 rounds, 84,285 tokens) | 112 ms | 746 ms | 311 ms | 2.8 |
+| selfhost lexer, module | 235 ms | 1,130 ms | 554 ms | 2.4 |
+| 400,000 `AppendF64` (200,000 whole numbers, 200,000 multiples of 0.37) | 17 ms (`std::to_chars`, a different text) | 3,297 ms | 377 ms | 22 |
+
+`std.math`: instructions per call (callgrind, the difference of 30 and 10 passes over 4,096 inputs, the call through
+`fns.Run` included on both sides; deterministic, unlike the wall clock here, which moved by up to 50 % between runs):
+
+| Function | <cmath> | before | after | before / after |
+|---|---|---|---|---|
+| Sin, Cos (and F32) | 120-124 (60) | 667-703 | 428-457 | 1.55 |
+| Tan | 126 | 1,058 | 679 | 1.56 |
+| Asin, Acos | 95-100 | 1,468-1,524 | 893-942 | 1.63 |
+| Atan | 96 | 1,191 | 718 | 1.66 |
+| Atan2 | 178 | 1,360 | 816 | 1.67 |
+| Exp, Exp2 | 77-92 | 356-479 | 329-422 | 1.08-1.14 |
+| Log, Log2, Log10 | 82-122 | 682-805 | 527-614 | 1.29-1.32 |
+| Pow | 145 | 807 | 651 | 1.24 |
+| Hypot | 80 | 780 | 508 | 1.54 |
+| Sqrt, Floor, Ceil, Trunc, Round, Min, Max, CopySign, IsNan, IsFinite, Fmod | 30-49 | 125-335 | the same | 1.0 |
+| Abs, IsInf | 29-32 | 176-215 | 152-207 | 1.04-1.17 |
+| Clamp (the harness passes `Abs(y)`) | 34-35 | 285-305 | 237-252 | 1.2 |
+
+Over the 28 transcendental functions (f64 and f32) the geometric mean went from 9.4 to 6.6 times <cmath>'s
+instructions; over all 56, from 7.2 to 6.0. About 90 of the 124 instructions of `Sqrt` are the harness (`fns.Run`'s
+switch and two `Bits`/`FromBits` calls), so the small functions are mostly harness on our side. Wall clock (best of 5,
+noisy): geometric mean over the 56 functions 6.7 times <cmath> before, 6.0 after; Sin 3.6 to 2.8, Atan 12.1 to 6.7,
+Log 10.1 to 6.9, Exp 2.1 to 1.6.
+
+### 34.3 Tests
+
+`JOBS=1 okayscript/native/build.sh --test`: linux-x64, linux-arm64 and windows-x64 each 131 programs, 36 panic and 190
+bad programs pass; interop 5 + 5; lsp 49 checks; selfhost raw, module and numbers; fs compare on all three targets;
+std.math on all three. `run_math.sh` (1,000,000 records, linux-x64) passes and prints the same lines as before;
+`run_selfhost.sh --full` (20,000 random inputs) passes. Three expected files changed only because std.collections'
+lines moved: `panic/map_missing_key.err`, `panic/sort_comparator_panic.err` (the trace now goes through
+`OrderByFunction.Before` and `SortItems`) and `bad/hash_of_struct_without_method.err`.
+
+### 34.4 What only the compiler can fix (for the compiler speed work)
+
+Measured on the code above with callgrind and the disassembly:
+
+1. **Functions that take an address of a local are never inlined.** `math.Bits(x)` (`var x = v; (&x as
+   ptr<u64>)[0]`) costs a call, a store and a load; `Abs`, `CopySign`, `Trunc`, `Round`, `Fmod`, every rounding and
+   every `fns.Run` record pays it. A bit-cast intrinsic (`movq` on x86-64, `fmov` on AArch64) or store-to-load
+   forwarding of such locals before inlining would fix it.
+2. **Struct results go through memory and stop inlining** (26.4, "struct results in registers"). A two-`f64` result
+   cost 61 instructions per call in a test loop against 28 for the same work through a `ref` argument.
+3. **Copies between registers are not coalesced**: most float code is `movaps` chains (`mulsd` into a temporary, then
+   copied); `QuickSum` inlined is about twice the instructions it needs.
+4. **A compare whose result is a `bool` returned from an inlined function is materialised** (`setl`, `movzx`,
+   `test`, `je`) instead of becoming one compare and branch; this is most of the sort's inner loop, and why the
+   per-byte `IsSpace` in `fs_walk` is a call (the `||` chain is too long for the inliner as built).
+5. **Bounds checks on `table[k & 63]`** and float constants built with `movabs` + `movq` each time (no constant pool).
+6. **`f64 as i64`** checks NaN and range (about 12 instructions) even when the value is known to be a small whole
+   number.
+7. **A generic call with an integer literal argument** (`F(a, 0, n)` for a `u64` parameter) is refused (OS2002, the
+   literal is taken as `i32`); the std code writes `0 as u64`.
+
+Example for 1 and 2: `f64 Abs(f64 x) { return FromBits(Bits(x) & ABS_MASK) }` compiles to a call to `Abs`, which calls
+`Bits` and `FromBits` (each `push rbp`, a store, a load, `ret`): about 50 instructions for one `andpd`.
+
+Also outside this change's files: **std.mem** (another change makes it thread-safe): every block over 4,096 bytes is
+its own `mmap` and `munmap`, so a growing `List` or `String` maps and unmaps at each doubling, and `Realloc` copies the
+whole old block; `CopyBytes` moves 8 bytes per loop step. This is 14 % of the selfhost lexer's instructions (its token
+lists). `print` makes one `write` system call per line (no buffer).
+
+### 34.5 Not done
+
+A table-driven shortest float printer (Grisu or Ryu style: our own table of powers of ten from a script) would bring
+`AppendF64` of non-whole numbers near C++; not done (the digits must stay exactly the same, which needs care with
+ties). `ParseF64` for 17 to 19 digits with large exponents still takes the big-integer path (an Eisel-Lemire style
+128-bit table would fix it). The f32 functions still compute in f64. `std.math`'s algorithms (polynomials, reductions)
+are unchanged: their results had to stay the same, and the time now goes to the code generator (34.4).
+
+### 34.6 Written from, and IP
+
+IEEE 754-2019; ISO C17 7.22.1.3 (strtod); W. D. Clinger, "How to read floating point numbers accurately" (PLDI 1990,
+the exact-operation fast path); G. L. Steele and J. L. White, "How to print floating-point numbers accurately" (1990,
+the existing ShortestDigits, unchanged apart from its size bound and the whole-number case, worked out here);
+D. Musser, "Introspective sorting and selection algorithms" (1997, introsort; the sort was already introsort); T. J.
+Dekker (1971) and D. Knuth, TAOCP vol. 2 (the exact sum and product, unchanged). Our own code; nothing taken from
+glibc, musl, fdlibm, libstdc++, Rust's std, Go or any other library. Possible IP conflicts: none found.

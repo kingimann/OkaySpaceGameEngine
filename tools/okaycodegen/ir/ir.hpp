@@ -93,6 +93,9 @@ struct Function {
     int varFpNamed = 0;    // named float registers before "..."
     bool localSym = false;
     bool weakSym = false;  // an inline function: every file may define it, the linker keeps one
+    // The front end's promise that memory is plain: no load is volatile, and no other thread writes what this function
+    // reads except across a call. opt/cse.cpp may then merge loads, and opt/licm.cpp move them out of loops.
+    bool plainLoads = false;
     std::vector<int> fpParams;       // vreg that receives float parameter register 0, 1, ...
     std::vector<int> fpParamWidths;  // 4 or 8 for each of those
     std::vector<Block> blocks;

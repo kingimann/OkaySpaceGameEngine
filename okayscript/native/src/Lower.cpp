@@ -257,6 +257,9 @@ public:
     Function Run() {
         f_.name = F.symbol;
         f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        // OkayScript has no volatile, and another thread's writes are seen only through std.sync's calls (design note
+        // 32): loads may be merged and moved out of loops.
+        f_.plainLoads = true;
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
         bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax

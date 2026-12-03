@@ -295,9 +295,11 @@ void rotateLoops(Function& f) {
         if (h == p || idom[static_cast<std::size_t>(p)] < 0 || !dominates(idom, h, p)) continue;  // not a back edge
         const Block& hb = f.blocks[static_cast<std::size_t>(h)];
         if (hb.code.empty() || hb.code.back().op != Inst::Op::Br || hb.code.size() > 4) continue;
+        // pure instructions and loads: a load in the copy runs when the test's load would have run next
         bool small = true;
-        for (std::size_t k = 0; k + 1 < hb.code.size(); ++k) small = small && pureOp(hb.code[k]) && !hb.code[k].fp &&
-                                                                      hb.code[k].op != Inst::Op::Local;
+        for (std::size_t k = 0; k + 1 < hb.code.size(); ++k)
+            small = small && (pureOp(hb.code[k]) || hb.code[k].op == Inst::Op::Load) && !hb.code[k].fp &&
+                    hb.code[k].op != Inst::Op::Local;
         if (!small) continue;
         // registers set in the test and read only there get a register of their own in the copy (a compare stays
         // fused with its branch: x64/select.cpp fuses a compare read once)

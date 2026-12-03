@@ -9,6 +9,7 @@
 //   inline.cpp  inlining of small functions
 //   licm.cpp    loop-invariant code motion
 //   promote.cpp scalar replacement of stack slots (their parts in registers)
+//   cse.cpp     redundancy elimination (common subexpressions, repeated loads, compares a branch decided)
 // The IR is not SSA (a register may be set twice), and the passes work on that form with explicit dataflow facts
 // instead of renaming; docs/scripting/okayscript_systems_design.md says why.
 // Written from: Aho, Lam, Sethi, Ullman, "Compilers" (dataflow analysis, loops, code motion); Cooper, Harvey,
@@ -89,12 +90,14 @@ void foldAndPropagate(Function& f);  // constant folding and propagation, copy p
 void eliminateDead(Function& f);     // removes instructions whose result nobody reads
 void hoistInvariants(Function& f);   // loop-invariant code motion
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
+void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);
-// Loop rotation: a back edge that jumps to a small loop test (a few pure instructions and a branch) gets a copy of
-// the test, so each turn of the loop runs one conditional branch instead of a jump and a branch. Run at the end.
+// Loop rotation: a back edge that jumps to a small loop test (a few pure instructions or loads and a branch) gets a
+// copy of the test, so each turn of the loop runs one conditional branch instead of a jump and a branch. Runs before
+// loop-invariant code motion (level 2) and at the end.
 void rotateLoops(Function& f);
 
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the

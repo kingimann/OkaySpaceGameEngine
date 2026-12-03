@@ -126,6 +126,7 @@ void shiftOperand(Operand& o, int base) {
 void splice(Function& caller, std::size_t bi, std::size_t k, const Function& callee, int& nextReg, int& serial,
             std::set<std::string>& names) {
     const Inst call = caller.blocks[bi].code[k];
+    caller.plainLoads = caller.plainLoads && callee.plainLoads;  // the copy's loads keep their callee's promise
     const int base = nextReg;
     nextReg += registerCount(callee);
 

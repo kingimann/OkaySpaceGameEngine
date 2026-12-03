@@ -433,6 +433,7 @@ Module randomModule(std::uint64_t seed) {
     }
     g.emit(ret(acc));
     Function f = func("test", 2, std::move(g.blocks));
+    f.plainLoads = g.rng.below(2) == 0;  // the programs are plain memory: loads may be merged (opt/cse.cpp)
     Module m;
     // helper(a, b): a small leaf with a branch
     m.funcs.push_back(func("helper", 2,
@@ -1062,7 +1063,92 @@ void promoteTests() {
     }
 }
 
+// opt/cse.cpp and the loads opt/licm.cpp moves. The slot at v1 stays in memory: keep() gets its address without the
+// no-escape promise.
+void redundancyTests() {
+    // keep(p) writes p's second word 200 times: too big to inline, so p stays an address in memory
+    auto keepFn = [] {
+        std::vector<Inst> code{op(Op::Add, 1, v(0), n(8))};
+        for (int i = 0; i < 200; ++i) code.push_back(store(v(1), n(i), 8));
+        code.push_back(ret(Operand::none()));
+        return func("keep", 1, {block("entry", code)});
+    };
+    auto checked = [&](bool plain) {
+        Module m;
+        m.funcs.push_back(keepFn());
+        Function f = func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), n(5), 8), call("keep", -1, {v(1)}),
+                                                   withExtra(op(Op::Load, 3, v(1)), 8), op(Op::Clt, 4, v(0), v(3)),
+                                                   br(v(4), "in", "out")}),
+                                   block("in", {withExtra(op(Op::Load, 6, v(1)), 8), op(Op::Cge, 7, v(0), v(6)),
+                                                br(v(7), "bad", "good")}),
+                                   block("bad", {ret(n(99))}), block("good", {ret(n(1))}), block("out", {ret(n(2))})});
+        f.plainLoads = plain;
+        m.funcs.push_back(f);
+        optimizeModule(m, 1);
+        return m;
+    };
+    {  // the load is read again and the bounds check after the loop test is decided by it
+        Module m = checked(true);
+        const Function& f = *find(m, "f");
+        check("cse: one load, the second compare gone", countOp(f, Op::Load) == 1 && countOp(f, Op::Cge) == 0 &&
+                                                          countOp(f, Op::Clt) + countOp(f, Op::Cgt) == 1, text(m));
+        check("cse: runs", runFunction(m, "f", {3}).value == 1 && runFunction(m, "f", {7}).value == 2, text(m));
+    }
+    {  // without the plain-memory promise the loads stay
+        Module m = checked(false);
+        check("cse: loads stay without the promise", countOp(*find(m, "f"), Op::Load) == 2, text(m));
+        check("cse: runs without the promise", runFunction(m, "f", {3}).value == 1, text(m));
+    }
+    {  // a store between two loads of one address: both loads stay
+        Module m;
+        m.funcs.push_back(keepFn());
+        Function f = func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), n(5), 8), call("keep", -1, {v(1)}),
+                                                   withExtra(op(Op::Load, 2, v(1)), 8), store(v(1), v(0), 8),
+                                                   withExtra(op(Op::Load, 3, v(1)), 8), op(Op::Add, 4, v(2), v(3)),
+                                                   ret(v(4))})});
+        f.plainLoads = true;
+        m.funcs.push_back(f);
+        optimizeModule(m, 1);
+        check("cse: a store keeps the second load", countOp(*find(m, "f"), Op::Load) == 2, text(m));
+        check("cse: store between runs", runFunction(m, "f", {10}).value == 15, text(m));
+    }
+    {  // the same computation twice from registers set once: one stays
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mul, 2, v(0), v(1)), op(Op::Mul, 3, v(1), v(0)),
+                                                     op(Op::Sub, 4, v(2), v(3)), op(Op::Add, 5, v(4), v(2)), ret(v(5))})}));
+        optimizeModule(m, 1);
+        check("cse: a common subexpression", countOp(m.funcs[0], Op::Mul) == 1 && countOp(m.funcs[0], Op::Sub) == 0,
+              text(m));
+        check("cse: common subexpression runs", runFunction(m, "f", {6, 7}).value == 42, text(m));
+    }
+    {  // a loop that writes no memory: the invariant load of the loop test leaves the loop (level 2)
+        Module m;
+        m.funcs.push_back(keepFn());
+        Function f = func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), v(0), 8), call("keep", -1, {v(1)}),
+                                                   op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("test")}),
+                                   block("test", {withExtra(op(Op::Load, 4, v(1)), 8), op(Op::Clt, 5, v(2), v(4)),
+                                                  br(v(5), "body", "out")}),
+                                   block("body", {op(Op::Add, 3, v(3), v(2)), op(Op::Add, 2, v(2), n(1)), jmp("test")}),
+                                   block("out", {ret(v(3))})});
+        f.plainLoads = true;
+        m.funcs.push_back(f);
+        optimizeModule(m, 2);
+        const Function& g = *find(m, "f");
+        int loopLoads = 0;
+        for (const Block& b : g.blocks) {
+            bool inLoop = false;
+            for (const Inst& in : b.code)
+                if (in.op == Op::Br && (in.label == b.name || in.label2 == b.name)) inLoop = true;
+            if (inLoop)
+                for (const Inst& in : b.code) loopLoads += in.op == Op::Load ? 1 : 0;
+        }
+        check("licm: the loop test's load leaves the loop", loopLoads == 0 && countOp(g, Op::Load) >= 1, text(m));
+        check("licm: hoisted load runs", runFunction(m, "f", {5}).value == 10 && runFunction(m, "f", {0}).value == 0,
+              text(m));
+    }
+}
+
 int main() {
+    redundancyTests();
     promoteTests();
     foldingTests();
     algebraTests();

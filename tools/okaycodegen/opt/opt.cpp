@@ -68,6 +68,7 @@ void scalarRounds(Function& f) {
     for (int round = 0; round < 8; ++round) {
         simplifyCfg(f);
         foldAndPropagate(f);
+        eliminateRedundancy(f);
         simplifyCfg(f);
         eliminateDead(f);
         std::uint64_t now = fingerprint(f);
@@ -156,6 +157,7 @@ static void optimizeMore(Module& m) {
     for (Function& f : m.funcs) {
         if (!understood(f)) continue;
         std::uint64_t before = fingerprint(f);
+        rotateLoops(f);  // first: a loop test's loads, copied to the bottom, can then leave the loop
         hoistInvariants(f);
         if (fingerprint(f) != before) scalarRounds(f);
     }

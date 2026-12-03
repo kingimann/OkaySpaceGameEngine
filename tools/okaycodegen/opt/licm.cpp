@@ -10,6 +10,12 @@
 //   - no register involved has its address taken.
 // Because it cannot fault and writes only a register nobody reads before the loop has set it, running it once before the
 // loop (even if the loop would run zero times) is not visible.
+// A Load moves too, under the same register rules, when the function's memory is plain (Function::plainLoads), nothing
+// in the loop writes memory (no Store, no GStore, no Call but one that never returns), and the load cannot fault where
+// it did not before: it is in h ahead of any call (h runs whenever the loop is entered, and the moved load goes to the
+// block in front of h), or a block outside the loop that dominates h already loads the same width from the same
+// address register (one set at most once in the function). The second case is a loop test copied by loop rotation
+// (cfg.cpp): the copy at the bottom of the loop reads what the test in front of the loop read.
 #include "opt/opt.hpp"
 
 #include <algorithm>
@@ -39,8 +45,53 @@ bool movable(const Inst& in) {
     }
 }
 
+// Loads that may run in front of the loop headed by h without faulting where they did not before (see the top).
+struct SafeLoads {
+    bool any = false;                          // the loop writes no memory and the memory is plain
+    std::set<std::pair<int, int>> dominating;  // (address register, width) loaded before the loop
+    std::size_t headerCalls = 0;               // loads in h before this index are safe
+};
+
+SafeLoads safeLoads(const Function& f, const Cfg& g, const std::vector<int>& idom, const std::vector<char>& body, int h,
+                    const std::vector<int>& fnDefs) {
+    SafeLoads s;
+    if (!f.plainLoads) return s;
+    for (int b = 0; b < g.n; ++b) {
+        if (!body[static_cast<std::size_t>(b)]) continue;
+        const Block& blk = f.blocks[static_cast<std::size_t>(b)];
+        for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
+            const Inst& in = blk.code[k];
+            if (in.op == Inst::Op::Store || in.op == Inst::Op::GStore) return s;
+            if (in.op == Inst::Op::Call && !in.noReturn) return s;
+        }
+    }
+    s.any = true;
+    const Block& hb = f.blocks[static_cast<std::size_t>(h)];
+    s.headerCalls = effectiveSize(hb);
+    for (std::size_t k = 0; k < effectiveSize(hb); ++k)
+        if (hb.code[k].op == Inst::Op::Call) {
+            s.headerCalls = k;
+            break;
+        }
+    for (int d = idom[static_cast<std::size_t>(h)]; d >= 0; d = idom[static_cast<std::size_t>(d)]) {
+        if (!body[static_cast<std::size_t>(d)]) {
+            const Block& db = f.blocks[static_cast<std::size_t>(d)];
+            for (std::size_t k = 0; k < effectiveSize(db); ++k) {
+                const Inst& in = db.code[k];
+                if (in.op == Inst::Op::Call && in.noReturn) break;
+                if (in.op != Inst::Op::Load || in.a.kind != Operand::Kind::Reg) continue;
+                const int r = in.a.reg;
+                if (r >= 0 && r < static_cast<int>(fnDefs.size()) && fnDefs[static_cast<std::size_t>(r)] <= 1)
+                    s.dominating.insert({r, in.extra});
+            }
+        }
+        if (d == 0) break;
+    }
+    return s;
+}
+
 bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, const Liveness& live,
-             const std::vector<char>& taken) {
+             const std::vector<char>& taken, const SafeLoads& safe) {
     if (h == 0) return false;  // the entry has no block before it to hold the moved code
     const int regs = live.regs;
     std::vector<int> defs(static_cast<std::size_t>(regs), 0);
@@ -49,6 +100,11 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
         const Block& blk = f.blocks[static_cast<std::size_t>(b)];
         for (std::size_t k = 0; k < effectiveSize(blk); ++k) forDefs(blk.code[k], [&](int d) { defs[static_cast<std::size_t>(d)] += 1; });
     }
+    auto loadMoves = [&](const Inst& in, int b, std::size_t k) {
+        if (!safe.any || in.op != Inst::Op::Load || in.dst < 0 || in.a.kind != Operand::Kind::Reg) return false;
+        if (b == h && k < safe.headerCalls) return true;
+        return safe.dominating.count({in.a.reg, in.extra}) > 0;
+    };
     std::vector<char> moving(static_cast<std::size_t>(regs), 0);  // registers whose only definition has been chosen
     std::vector<std::pair<int, int>> chosen;
     std::set<std::pair<int, int>> have;
@@ -60,7 +116,7 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
             const Block& blk = f.blocks[static_cast<std::size_t>(b)];
             for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
                 const Inst& in = blk.code[k];
-                if (have.count({b, static_cast<int>(k)}) || !movable(in)) continue;
+                if (have.count({b, static_cast<int>(k)}) || !(movable(in) || loadMoves(in, b, k))) continue;
                 const std::size_t d = static_cast<std::size_t>(in.dst);
                 if (taken[d] || defs[d] != 1 || live.in[static_cast<std::size_t>(h)][d]) continue;
                 bool ok = true;
@@ -185,9 +241,15 @@ void hoistInvariants(Function& f) {
             order.push_back({size, l.first});
         }
         std::sort(order.begin(), order.end());
+        std::vector<int> fnDefs(static_cast<std::size_t>(live.regs), 0);
+        for (const Block& b : f.blocks)
+            for (const Inst& in : b.code) forDefs(in, [&](int d) {
+                    if (d >= 0 && d < live.regs) fnDefs[static_cast<std::size_t>(d)] += 1;
+                });
         bool did = false;
         for (const auto& o : order) {
-            if (tryLoop(f, g, loops[o.second], o.second, live, taken)) {
+            SafeLoads safe = safeLoads(f, g, idom, loops[o.second], o.second, fnDefs);
+            if (tryLoop(f, g, loops[o.second], o.second, live, taken, safe)) {
                 did = true;
                 break;  // the graph changed: look again
             }

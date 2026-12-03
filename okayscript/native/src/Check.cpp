@@ -1637,7 +1637,10 @@ private:
             return;
         }
         if (t->kind != Type::Kind::Struct) return;
-        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        UseStructInits(P.structs[static_cast<std::size_t>(t->structId)]);
+    }
+    // A struct's (or class's) `$init` method is compiled, and those of its fields' types.
+    void UseStructInits(const StructInfo& si) {
         auto m = si.methods.find("$init");
         if (m != si.methods.end()) P.funcs[static_cast<std::size_t>(m->second)].used = true;
         for (const FieldInfo& f : si.fields) UseInits(f.type);
@@ -4397,10 +4400,7 @@ private:
     // A new object of class t is made here (design note 38): its starting values are compiled, and the heap is used.
     void MakesObject(const Type* t) {
         P.usesClasses = true;
-        StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        auto m = si.methods.find("$init");
-        if (m != si.methods.end()) P.funcs[static_cast<std::size_t>(m->second)].used = true;
-        for (const FieldInfo& f : si.fields) UseInits(f.type);
+        UseStructInits(P.structs[static_cast<std::size_t>(t->structId)]);
     }
     // Every class that is laid out gets the function that cleans up and frees one of its objects when its strong count
     // reaches zero (design note 38; the lowering writes its body), and the program uses std.mem's Alloc and Free.

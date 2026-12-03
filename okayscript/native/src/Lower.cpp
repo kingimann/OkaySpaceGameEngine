@@ -106,6 +106,12 @@ struct CPlan {
     // AAPCS64: the result needs the edge stub (arm64/c_edge.hpp): through x8 (hiddenResult), or an HFA of 2-4 members.
     bool edge = false;
 };
+// A C call's argument lists as the Call instruction takes them: integer registers, float registers with their widths,
+// and the stack words.
+struct CArgs {
+    std::vector<Operand> ints, fps, mem;
+    std::vector<int> fpW;
+};
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
     if (t->kind == Type::Kind::Struct) {
@@ -675,8 +681,8 @@ private:
     // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
     // ABI leaves the upper bits of a register undefined), an aggregate's address.
-    // The scalar result of a C call (System V or Microsoft x64, section 33): a float in xmm0 with its own width, a whole
-    // number in rax, widened from a narrow type because C leaves the bits above it undefined.
+    // The scalar result of a C call (System V, Microsoft x64 or AAPCS64; sections 33 and 37): a float in xmm0 (v0) with
+    // its own width, a whole number in rax (x0), widened from a narrow type because C leaves the bits above it undefined.
     Operand CScalarResult(Inst& in, const Type* rt) {
         in.dst = NewReg();
         if (rt->IsFloat()) {
@@ -688,8 +694,8 @@ private:
         if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));
         return R(got);
     }
-    // The start of a C entry (System V or Microsoft x64): `count` float parameter registers, each read with its own
-    // width (movss for an f32) unless it carries a struct's eightbyte (movsd), then the entry block.
+    // The start of a C entry (System V, Microsoft x64 or AAPCS64): `count` float parameter registers, each read with its
+    // piece's width (movss for an f32; 8 for a struct's eightbyte; an HFA member's own width), then the entry block.
     std::vector<int> CEntryStart(int count) {
         std::vector<int> fpRegs(static_cast<std::size_t>(count), -1);
         for (int& r : fpRegs) {
@@ -697,12 +703,39 @@ private:
             f_.fpParams.push_back(r);
             f_.fpParamWidths.push_back(8);
         }
-        for (std::size_t i = 0; i < F.params.size(); ++i)
-            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
-                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        for (const CValue& v : cplan_.params)
+            for (const CPiece& pc : v.pieces)
+                if (pc.kind == CPiece::FpReg) f_.fpParamWidths[static_cast<std::size_t>(pc.index)] = pc.width;
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         return fpRegs;
+    }
+    // The frame address `off` bytes from the frame base (a C entry's stack arguments, or the edge stub's slots).
+    int FrameAddr(int off) {
+        Inst in;
+        in.op = Op::LeaFrame;
+        in.dst = NewReg();
+        in.a = I(off);
+        return Emit(in).dst;
+    }
+    // A C entry's aggregate that came in registers: its pieces stored side by side (k * width) into a local of at least
+    // 16 bytes (System V eightbytes, AAPCS64 eightbytes or HFA members).
+    int CEntryAggregate(const CValue& v, const Type* t, const std::vector<int>& fpRegs) {
+        int local = Local(t->size < 16 ? 16 : t->size);
+        for (std::size_t k = 0; k < v.pieces.size(); ++k) {
+            const CPiece& pc = v.pieces[k];
+            int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
+            Store(Plus(R(local), static_cast<int>(k) * pc.width), R(src), pc.width);
+        }
+        return local;
+    }
+    // A C entry's scalar: loaded from its stack slot (argBase + offset), its float register, or its integer register
+    // with a narrow integer extended again (System V and AAPCS64 leave the upper bits undefined).
+    int CEntryScalar(const CPiece& pc, const Type* t, const std::vector<int>& fpRegs, int argBase) {
+        if (pc.kind == CPiece::Mem) return Load(R(FrameAddr(argBase + pc.index)), Width(t), Unsigned(t));
+        if (pc.kind == CPiece::FpReg) return fpRegs[static_cast<std::size_t>(pc.index)];
+        if (Width(t) < 8) return Mov(R(pc.index), Width(t), Unsigned(t));
+        return pc.index;
     }
     void CEntry(std::vector<int>& preg) {
         if (MsAbi(F)) {
@@ -718,33 +751,12 @@ private:
         next_ = cplan_.ints;
         std::vector<int> fpRegs = CEntryStart(cplan_.fps);
         const int argBase = okaycodegen::x64::sysv().memArgBase();
-        auto frameAddr = [&](int off) {
-            Inst in;
-            in.op = Op::LeaFrame;
-            in.dst = NewReg();
-            in.a = I(argBase + off);
-            return Emit(in).dst;
-        };
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             const CValue& v = cplan_.params[i];
             const Type* t = F.params[i];
-            if (v.aggregate && v.memory) {
-                preg[i] = frameAddr(v.memOff);  // the caller's copy in the argument area
-            } else if (v.aggregate) {
-                int local = Local(16);
-                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
-                    const CPiece& pc = v.pieces[k];
-                    int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
-                    Store(Plus(R(local), static_cast<int>(8 * k)), R(src), 8);
-                }
-                preg[i] = local;
-            } else {
-                const CPiece& pc = v.pieces[0];
-                if (pc.kind == CPiece::Mem) preg[i] = Load(R(frameAddr(pc.index)), Width(t), Unsigned(t));
-                else if (pc.kind == CPiece::FpReg) preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
-                else if (Width(t) < 8) preg[i] = Mov(R(pc.index), Width(t), Unsigned(t));
-                else preg[i] = pc.index;
-            }
+            if (v.aggregate && v.memory) preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy in the argument area
+            else if (v.aggregate) preg[i] = CEntryAggregate(v, t, fpRegs);  // at most 16 bytes: a 16-byte local
+            else preg[i] = CEntryScalar(v.pieces[0], t, fpRegs, argBase);
         }
         if (cplan_.hiddenResult) hidden_ = 0;            // rdi: where the caller wants the struct
         else if (F.result->IsAggregate()) hidden_ = Local(16);  // built here, returned in registers
@@ -767,11 +779,7 @@ private:
         auto word = [&](const CPiece& pc) {
             if (pc.kind == CPiece::FpReg) return fpRegs[static_cast<std::size_t>(pc.index)];
             if (pc.kind == CPiece::IntReg) return SysvIndexOfMsPosition(pc.index);
-            Inst in;
-            in.op = Op::LeaFrame;
-            in.dst = NewReg();
-            in.a = I(argBase + pc.index);
-            return Load(R(Emit(in).dst), 8, true);
+            return Load(R(FrameAddr(argBase + pc.index)), 8, true);
         };
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             const CValue& v = cplan_.params[i];
@@ -786,11 +794,7 @@ private:
             } else if (pc.kind == CPiece::FpReg) {
                 preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
             } else if (pc.kind == CPiece::Mem) {
-                Inst in;
-                in.op = Op::LeaFrame;
-                in.dst = NewReg();
-                in.a = I(argBase + pc.index);
-                preg[i] = Load(R(Emit(in).dst), Width(t), Unsigned(t));  // only the argument's own bytes
+                preg[i] = Load(R(FrameAddr(argBase + pc.index)), Width(t), Unsigned(t));  // only the argument's own bytes
             } else {
                 // The convention leaves the bits above a narrow argument undefined: extended again.
                 const int r = SysvIndexOfMsPosition(pc.index);
@@ -811,52 +815,25 @@ private:
         cplan_ = PlanA64Call(P, F.params, F.result);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
-        std::vector<int> fpRegs(static_cast<std::size_t>(cplan_.fps), -1);
-        for (int& r : fpRegs) {
-            r = NewReg();
-            f_.fpParams.push_back(r);
-            f_.fpParamWidths.push_back(8);
-        }
-        for (const CValue& v : cplan_.params)
-            for (const CPiece& pc : v.pieces)
-                if (pc.kind == CPiece::FpReg) f_.fpParamWidths[static_cast<std::size_t>(pc.index)] = pc.width;
-        StartBlock("entry");
-        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        std::vector<int> fpRegs = CEntryStart(cplan_.fps);
         const int argBase =
             okaycodegen::arm64::aapcs64().memArgBase() + (cplan_.edge ? okaycodegen::arm64::kExportEdgeFrame : 0);
-        auto frameAddr = [&](int off) {
-            Inst in;
-            in.op = Op::LeaFrame;
-            in.dst = NewReg();
-            in.a = I(off);
-            return Emit(in).dst;
-        };
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             const CValue& v = cplan_.params[i];
             const Type* t = F.params[i];
             if (v.memory) {
-                preg[i] = frameAddr(argBase + v.memOff);  // the caller's copy on the stack
+                preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy on the stack
             } else if (v.byRef) {
                 const CPiece& pc = v.pieces[0];  // the address of the caller's copy
-                preg[i] = pc.kind == CPiece::Mem ? Load(R(frameAddr(argBase + pc.index)), 8, true) : pc.index;
+                preg[i] = pc.kind == CPiece::Mem ? Load(R(FrameAddr(argBase + pc.index)), 8, true) : pc.index;
             } else if (v.aggregate) {
-                int local = Local(t->size < 16 ? 16 : t->size);
-                for (std::size_t k = 0; k < v.pieces.size(); ++k) {
-                    const CPiece& pc = v.pieces[k];
-                    int src = pc.kind == CPiece::FpReg ? fpRegs[static_cast<std::size_t>(pc.index)] : pc.index;
-                    Store(Plus(R(local), static_cast<int>(k) * pc.width), R(src), pc.width);
-                }
-                preg[i] = local;
+                preg[i] = CEntryAggregate(v, t, fpRegs);
             } else {
-                const CPiece& pc = v.pieces[0];
-                if (pc.kind == CPiece::Mem) preg[i] = Load(R(frameAddr(argBase + pc.index)), Width(t), Unsigned(t));
-                else if (pc.kind == CPiece::FpReg) preg[i] = fpRegs[static_cast<std::size_t>(pc.index)];
-                else if (Width(t) < 8) preg[i] = Mov(R(pc.index), Width(t), Unsigned(t));
-                else preg[i] = pc.index;
+                preg[i] = CEntryScalar(v.pieces[0], t, fpRegs, argBase);
             }
         }
-        if (cplan_.hiddenResult) hidden_ = Load(R(frameAddr(16)), 8, true);  // x8, kept by the stub
-        else if (cplan_.edge) hidden_ = frameAddr(32);                       // the stub's result space
+        if (cplan_.hiddenResult) hidden_ = Load(R(FrameAddr(16)), 8, true);  // x8, kept by the stub
+        else if (cplan_.edge) hidden_ = FrameAddr(32);                       // the stub's result space
         else if (F.result->IsAggregate()) hidden_ = Local(16);
     }
     // Return the aggregate result that is at hidden_ (after a `return` copied it there).
@@ -890,6 +867,31 @@ private:
         }
         Emit(in);
     }
+    // The start of a C call: the local an aggregate result is built in (at least 16 bytes; -1 for none), and argument
+    // lists of `ints` and `fps` registers (unset: 0; floats 8 bytes wide) and `bytes` of stack arguments in whole words,
+    // an even count so the stack stays 16-byte aligned at the call (System V 3.2.2, AAPCS64 6.4.5.1), plus `extra` words.
+    int CCallStart(const Type* rt, CArgs& a, int ints, int fps, int bytes, int extra = 0) {
+        int result = -1;
+        if (rt->IsAggregate()) result = Local(rt->size < 16 ? 16 : rt->size);
+        a.ints.assign(static_cast<std::size_t>(ints), I(0));
+        a.fps.assign(static_cast<std::size_t>(fps), I(0));
+        a.fpW.assign(static_cast<std::size_t>(fps), 8);
+        int words = (bytes + 7) / 8;
+        if (words % 2) ++words;
+        a.mem.assign(static_cast<std::size_t>(words + extra), I(0));
+        return result;
+    }
+    // The arguments onto a C call at e's position; a call with no result is emitted here (true).
+    bool CCallArgs(Inst& in, CArgs& a, const Expr& e, const Type* rt) {
+        in.args = std::move(a.ints);
+        in.fpArgs = std::move(a.fps);
+        in.fpWidths = std::move(a.fpW);
+        if (!a.mem.empty()) in.memArgs = std::move(a.mem);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        if (rt->kind != Type::Kind::Void) return false;
+        Emit(in);
+        return true;
+    }
     // A call of a cAbi function (extern "C", or an `export "C"` one of this program).
     Operand CallC(const Expr& e, const FuncInfo& g) {
         if (MsAbi(g)) return CallMs(e, g);
@@ -901,14 +903,12 @@ private:
         // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
-        int result = -1;
-        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
-        std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
-        std::vector<Operand> fps(static_cast<std::size_t>(plan.fps), I(0));
-        std::vector<int> fpW(static_cast<std::size_t>(plan.fps), 8);
-        int words = (plan.memBytes + 7) / 8;
-        if (words % 2) ++words;  // the argument area keeps the stack 16-byte aligned at the call (3.2.2)
-        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        CArgs a;
+        const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes);
+        std::vector<Operand>& ints = a.ints;
+        std::vector<Operand>& fps = a.fps;
+        std::vector<int>& fpW = a.fpW;
+        std::vector<Operand>& mem = a.mem;
         if (plan.hiddenResult) ints[0] = R(result);
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             const CValue& v = plan.params[i - 1];
@@ -942,16 +942,8 @@ private:
                 fpW[static_cast<std::size_t>(pc.index)] = t->size;
             } else ints[static_cast<std::size_t>(pc.index)] = val;
         }
-        in.args = ints;
-        in.fpArgs = fps;
-        in.fpWidths = fpW;
-        if (words) in.memArgs = mem;
-        pos_ = SrcPos{F.file, e.line, e.col};
         const Type* rt = g.result;
-        if (rt->kind == Type::Kind::Void) {
-            Emit(in);
-            return I(0);
-        }
+        if (CCallArgs(in, a, e, rt)) return I(0);
         if (rt->IsAggregate()) {
             if (!plan.hiddenResult) {
                 const auto& pcs = plan.result.pieces;
@@ -982,17 +974,13 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = plan.edge ? okaycodegen::arm64::kExternEdgePrefix + g.symbol : g.symbol;
-        int result = -1;
-        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
-        std::vector<Operand> ints(static_cast<std::size_t>(plan.ints), I(0));
-        std::vector<Operand> fps(static_cast<std::size_t>(plan.fps), I(0));
-        std::vector<int> fpW(static_cast<std::size_t>(plan.fps), 8);
-        int words = (plan.memBytes + 7) / 8;
-        if (words % 2) ++words;  // the stack stays 16-byte aligned (AAPCS64 6.4.5.1)
-        const int edgeAt = words;
-        if (plan.edge) words += 2;
-        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
-        if (plan.edge) mem[static_cast<std::size_t>(edgeAt)] = R(result);
+        CArgs a;
+        const int result = CCallStart(g.result, a, plan.ints, plan.fps, plan.memBytes, plan.edge ? 2 : 0);
+        std::vector<Operand>& ints = a.ints;
+        std::vector<Operand>& fps = a.fps;
+        std::vector<int>& fpW = a.fpW;
+        std::vector<Operand>& mem = a.mem;
+        if (plan.edge) mem[mem.size() - 2] = R(result);  // the edge words come after the arguments
         auto put = [&](const CPiece& pc, Operand val) {
             if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = val;
             else if (pc.kind == CPiece::FpReg) {
@@ -1031,16 +1019,8 @@ private:
                 put(v.pieces[0], val);
             }
         }
-        in.args = ints;
-        in.fpArgs = fps;
-        in.fpWidths = fpW;
-        if (words) in.memArgs = mem;
-        pos_ = SrcPos{F.file, e.line, e.col};
         const Type* rt = g.result;
-        if (rt->kind == Type::Kind::Void) {
-            Emit(in);
-            return I(0);
-        }
+        if (CCallArgs(in, a, e, rt)) return I(0);
         if (rt->IsAggregate()) {
             const auto& pcs = plan.result.pieces;
             if (plan.edge) {
@@ -1061,15 +1041,7 @@ private:
             }
             return R(result);
         }
-        in.dst = NewReg();
-        if (rt->IsFloat()) {
-            in.fp = true;
-            in.extra = rt->size;
-            return R(Emit(in).dst);
-        }
-        int got = Emit(in).dst;
-        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // AAPCS64 leaves the upper bits unspecified
-        return R(got);
+        return CScalarResult(in, rt);  // AAPCS64 leaves the upper bits of a narrow integer unspecified
     }
     // A call with the Microsoft x64 convention from System V code (section 33): a System V call (OkayCodegen's selection
     // for SysVOnWindows) whose integer arguments rdx, rcx, r8, r9 (System V positions 2-5) hold Microsoft x64 positions
@@ -1081,15 +1053,14 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
-        int result = -1;
-        if (g.result->IsAggregate()) result = Local(g.result->size < 16 ? 16 : g.result->size);
-        std::vector<Operand> ints(static_cast<std::size_t>(okaycodegen::x64::kSysvIntArgRegs), I(0));
         const int fpCount = plan.fps < okaycodegen::x64::kWin64FpArgRegs ? plan.fps : okaycodegen::x64::kWin64FpArgRegs;
-        std::vector<Operand> fps(static_cast<std::size_t>(fpCount), I(0));
-        std::vector<int> fpW(static_cast<std::size_t>(fpCount), 8);
-        int words = okaycodegen::x64::kWin64ShadowBytes / 8 + (plan.memBytes + 7) / 8;
-        if (words % 2) ++words;  // the stack stays 16-byte aligned at the call
-        std::vector<Operand> mem(static_cast<std::size_t>(words), I(0));
+        CArgs a;  // the stack words: the shadow space, then positions 4 on
+        const int result = CCallStart(g.result, a, okaycodegen::x64::kSysvIntArgRegs, fpCount,
+                                      okaycodegen::x64::kWin64ShadowBytes + plan.memBytes);
+        std::vector<Operand>& ints = a.ints;
+        std::vector<Operand>& fps = a.fps;
+        std::vector<int>& fpW = a.fpW;
+        std::vector<Operand>& mem = a.mem;
         auto put = [&](const CPiece& pc, Operand val, int width) {
             if (pc.kind == CPiece::Mem) {
                 mem[static_cast<std::size_t>(okaycodegen::x64::kWin64ShadowBytes / 8 + pc.index / 8)] = val;
@@ -1123,16 +1094,8 @@ private:
                 put(v.pieces[0], val, t->size);
             }
         }
-        in.args = ints;
-        in.fpArgs = fps;
-        in.fpWidths = fpW;
-        in.memArgs = mem;
-        pos_ = SrcPos{F.file, e.line, e.col};
         const Type* rt = g.result;
-        if (rt->kind == Type::Kind::Void) {
-            Emit(in);
-            return I(0);
-        }
+        if (CCallArgs(in, a, e, rt)) return I(0);
         if (rt->IsAggregate()) {
             if (plan.hiddenResult) {
                 Emit(in);

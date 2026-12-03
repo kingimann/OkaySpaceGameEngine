@@ -1684,7 +1684,8 @@ error) is not done: it needs weak undefined symbols in our object writer.
 
 ### 21.7 Not done, and the language features still missing for more ports
 
-Not done: C interop on linux-arm64 (AAPCS64) (windows-x64 objects: done in section 33), `--lib`/`--shared`, a panic hook,
+Not done: `--lib`/`--shared`, a panic hook (windows-x64 objects: done in section 33; linux-arm64 objects with AAPCS64 and
+`.eh_frame`: done in section 37),
 variadic C functions, function pointers across the boundary, `@c_layout`. Missing for the next ports (the coordinator
 gave methods, generics, enums/`match` and heap collections to another agent): methods (the seed had to be an argument),
 generics (the math intrinsics are per-call type rules), float math beyond Sqrt/Floor (done in section 24, compared
@@ -1926,7 +1927,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 
 | # | Capability | Stage | Needed by | Who / state |
 |---|---|---|---|---|
-| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | done on linux-x64 (section 21); windows-x64 objects for MinGW with the Microsoft x64 convention and unwind tables (section 33; run on real Windows only through `okaycodegen-run`); linux-arm64 not yet |
+| 1 | C interop: `export "C"` (C++ calls OkayScript), `extern "C"` (OkayScript calls C++), `--emit obj`, System V struct layout | 9 (moved first) | every gradual migration step; self-hosting steps 1-4 (9.2) | done on linux-x64 (section 21); windows-x64 objects for MinGW with the Microsoft x64 convention and unwind tables (section 33; run on real Windows only through `okaycodegen-run`); linux-arm64 objects with AAPCS64 at the edge and `.eh_frame` on both Linux targets (section 37; run on real ARM64 only through `okaycodegen-run`) |
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); files, args and env on Windows done in section 28 (`std.os.layer`) |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
@@ -3175,9 +3176,7 @@ panic_in_host` checks the message and the exit code.
 ### 33.5 Not done
 
 `.pdata` in OkayScript's own `.exe` files (okay-link writes no exception directory yet; a C++ exception never passes
-through them); `export "C"` in a windows-x64 executable (OS2040); C interop on linux-arm64; Linux objects have no
-`.eh_frame` yet, so a C++ exception through OkayScript frames works only on Windows (`throw_through.only`); variadic C
-functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
+through them); `export "C"` in a windows-x64 executable (OS2040); variadic C functions and function pointers across the boundary (as on Linux); MSVC's `link.exe` was not tried (only MinGW's ld).
 
 ### 33.6 Written from, and IP
 
@@ -3479,6 +3478,120 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 Written from: section 4 of this note and the System V AMD64 and AAPCS64 return-register rules. Possible IP conflicts:
 none found.
+
+## 37. ARM64 objects and unwind tables (2026-12-03): `okayscript build --target linux-arm64 --emit obj`
+
+Why: the engine's mobile and ARM64 builds (rule 24e) need OkayScript code linked into C++ programs on AArch64, as
+section 21 does on linux-x64 and section 33 on windows-x64. It finishes the existing C interop on one more target and
+adds the unwind tables Linux objects lacked; it adds no language feature. Still outside CMake and the engine build
+(rule 24a).
+
+### 37.1 The object
+
+`okayscript build --target linux-arm64 --emit obj f.okay -o f.o` writes an ELF64 relocatable object for AArch64
+(`EM_AARCH64`, little-endian) through OkayCodegen's one ELF writer (`obj/elf.cpp`), with the arm64 back end's code and
+its relocations (CALL26, ADR_PREL_PG_HI21, ADD_ABS_LO12_NC and the load/store LO12 forms), `.note.GNU-stack` and
+`.eh_frame`. Only the `export "C"` functions are global; the rest are local, so two OkayScript objects link side by side.
+
+### 37.2 AAPCS64 at the edge
+
+Inside, the program keeps OkayCodegen's arm64 convention. At the edge `Lower.cpp`'s `PlanA64Call` places every
+parameter and result of an `export "C"` or `extern "C"` function by AAPCS64 6.8.2 (stages B and C) and 6.9, reusing
+OkayCodegen's `Aapcs64CallConv` (`arm64/abi_aapcs64.hpp`) for the counts NGRN, NSRN and NSAA:
+- integers, bools and pointers in x0-x7, floats in v0-v7 (narrow integers extended again on entry: AAPCS64 leaves the
+  upper bits unspecified), then 8-byte stack slots;
+- a homogeneous floating-point aggregate (HFA: 1 to 4 members of one float type, at any depth) one member per v
+  register if they all fit, else NSRN = 8 and a copy on the stack;
+- another composite over 16 bytes: the caller's copy, its address passed like an integer;
+- another composite: rounded up to 8 bytes, in consecutive x registers if they all fit, else NGRN = 8 and on the stack.
+
+Two parts cannot be said in the IR, so OkayCodegen writes a small stub for each (`arm64/c_edge.cpp`, one per function
+that needs it): a composite result over 16 bytes, whose address the caller gives in x8, and an HFA result of 2 to 4
+members, which comes back in v0-v3. An export's C name is then the stub (it keeps x8 and x30 and 32 bytes of result
+space in a 48-byte frame and calls the body, `__okay_cbody.<name>`, local); an extern call goes through the local stub
+`__okay_ccall.<name>`, which loads x8 from a word the caller left above its stack arguments, calls the C function and
+stores v0-v3 for an HFA. x19-x28 and d8-d15 are kept by every function (the back end saves what it uses; the stubs use
+none of them), and the stack stays 16-byte aligned (the stubs' frames are 48 bytes or none).
+
+### 37.3 Unwind tables (.eh_frame), one writer for both Linux targets
+
+So that a C++ exception, a debugger or a profiler can walk through OkayScript frames, every Linux object now has an
+`.eh_frame` (DWARF 5, 6.4; the Linux Standard Base's `.eh_frame` with the "zR" augmentation and pc-relative 4-byte
+pointers). One writer, `obj/eh_frame.cpp`, turns `Image::frames` (the prologue steps both selectors already record for
+Windows, section 33.2, now with the frame register and the epilogue) into one CIE and one FDE per function, adapter and
+stub, for both machines:
+- x86-64: code alignment 1, data alignment -8, return address column 16, CFA = rsp + 8 at entry; after
+  `push rbp; mov rbp, rsp` the CFA is rbp + 16, so the stretches around stack arguments need no rules;
+- AArch64: code alignment 4, return address column 30, CFA = sp at entry; after `stp x29, x30, [sp, #-16]!;
+  mov x29, sp` the CFA is x29 + 16, each saved x or d register at its slot;
+- at the epilogue: the entry rule again and every saved register restored.
+
+The FDE's pc_begin is relocated with R_X86_64_PC32 or R_AARCH64_PREL32 against `.text`; the section is
+SHT_X86_64_UNWIND on x86-64 and PROGBITS on AArch64, as the psABIs ask. OkayScript frames have no personality routine:
+an exception passing through runs no OkayScript cleanups (as in C). OkayScript's own executables have no `.eh_frame`
+(no C++ code throws through them).
+
+### 37.4 Panics
+
+As on linux-x64 (21.3): `panic: <message>` and the failed check's position on standard error, then exit_group(70).
+`interop/panic_in_host` checks both on every target that runs it.
+
+### 37.5 Tests (as run, linux-x64 machine, 4 cores, shared)
+
+- `bash tools/okaycodegen/build.sh --test`: every suite passes, with the new `eh_frame` suite 38 checks
+  (`tests/test_eh_frame.cpp`): the CIE and FDE bytes of both machines worked out by hand (an x86-64 frame with rbp, an
+  x86-64 frame without a frame register around a stretch of stack arguments, an AArch64 frame with saved x and d
+  registers), the two stubs' instruction words and FDEs, and whole objects: section types and flags, the
+  R_X86_64_PC32 / R_AARCH64_PREL32 relocations and addends, no `.eh_frame` when the option is off.
+- `JOBS=1 bash okayscript/native/build.sh --test`: all green (162 native, 40 panic and 232 bad programs on each of
+  the three targets; interop linux-x64 8 programs, windows-stand-ins 7, windows-x64 objects linked by MinGW). The
+  linux-x64 run now includes `throw_through` (a C++ exception through OkayScript frames, caught in main with main's
+  callee-saved values intact): it passes with `.eh_frame`, and terminates when the section is stripped from the
+  object (checked once by hand). New in the test: `OKAY_INTEROP_TARGET=linux-arm64` writes every program's objects
+  (8), and `linux-arm64-okaycc` runs 5 programs in our ARM64 simulator with the C++ side
+  compiled by okay-cc and linked by okay-ld: typed_errors, two_modules, panic_in_host (its message and exit code 70),
+  throw_through and `c_self` (OkayScript calling its own `export "C"` functions through the C convention: HFA arguments
+  and results of 2 and 4 members, results through x8, a by-reference copy, stack arguments under an x8 result, an HFA
+  that no longer fits in v0-v7); the same with `--no-opt` and `--release`.
+- abi, vec3_compare and noise_compare (structs and HFAs to and from C++) need a compiler with AAPCS64's struct rules:
+  they run with g++ in `okaycodegen-run`'s ARM64 job (the build job writes the objects with
+  `OKAY_INTEROP_KEEP`, the ARM64 job links them with its g++ and runs them, `OKAY_INTEROP_OBJECTS`).
+- okay-cc unchanged: `bash tools/okaycc/build.sh` cppdiff 484 passed (test_chat_json and test_blocks_privacy fail, as
+  before).
+
+### 37.6 Speed and security
+
+Speed: an `export "C"` call from C++ costs the same as a call to a C++ function: 19 instructions per call in the
+simulator for both (100,000 calls of `a * b + c`, okay-cc's C++ loop, `--release`). The stubs add 5 instructions to a
+call whose result goes through x8 or is an HFA of 2-4 members, and nothing to any other call. Unwind tables add no
+instructions: the selectors only record the prologue they already write, and OkayScript executables are unchanged:
+1,182 executables (the run and panic programs, the benchmarks of `tests/compare` and `tests/math`, the self-hosted
+lexer and the noise port, for all three targets, with and without `--release`) are byte for byte the same as the base
+compiler's, so the benchmark counts cannot move.
+Security: the CFI writer refuses a frame it cannot describe (an offset that is not a multiple of 8) instead of writing
+wrong tables; the stub refuses a call with more stack arguments than its offsets reach. No input is read that a user
+controls beyond the source the compiler already checks.
+
+### 37.7 Not done / unverified
+
+- Real ARM64 hardware: the g++ run of the interop programs is in `okaycodegen-run`'s ARM64 job (unverified until it
+  runs). Here the C++ side is compiled by okay-cc, which passes structs its own way on AArch64 (18.1), so abi,
+  vec3_compare and noise_compare (struct arguments and results, HFAs, x8) run only on real ARM64 (`.only`).
+- `--lib`/`--shared`: the objects are for static linking. A shared library would need `-fPIC`-style code (GOT loads)
+  for global data references.
+- x18 (the platform register) is never used, as AAPCS64 asks for Linux and Android; variadic C functions and function
+  pointers across the boundary (as on the other targets).
+- Unwind tables in OkayScript's own executables.
+
+### 37.8 Written from, and IP
+
+The Procedure Call Standard for the Arm 64-bit Architecture (AAPCS64: 5.9.5, 6.8.2, 6.9), ELF for the Arm 64-bit
+Architecture (relocation numbers and their calculations), DWARF for the Arm 64-bit Architecture (register numbers), the
+System V gABI and AMD64 psABI (ELF layout, SHT_X86_64_UNWIND, DWARF register numbers), DWARF 5 chapter 6.4 and the
+Linux Standard Base's `.eh_frame` description; the A64 encodings from the Arm Architecture Reference Manual (through the
+existing encoder). Our own code; no code, tables or tests from GCC, binutils, LLVM or any other project. The CFI bytes in
+`tools/okaycodegen/tests/test_eh_frame.cpp` were worked out by hand from those documents. Possible IP conflicts: none
+found (register numbers, relocation numbers and the CFI encoding are interface facts needed to work with the tools).
 
 ## 38. Classes (2026-12-03)
 

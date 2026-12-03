@@ -13,6 +13,7 @@
 // - A local whose address is taken (`&x`) lives in memory too.
 #include "Check.hpp"
 
+#include "arm64/c_edge.hpp"
 #include "ir/ir.hpp"
 #include "x64/windows_pe.hpp"
 
@@ -48,6 +49,11 @@ okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, c
 // the caller's argument slots (the shadow space and the stack arguments), for OkayCodegen's Microsoft x64 entries
 // (x64/windows_pe.hpp, WindowsObjectOptions).
 std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p);
+
+// linux-arm64 objects (design note 37): the AAPCS64 edge stubs (arm64/c_edge.hpp) of the program's C functions whose
+// result goes through x8 or is an HFA of 2-4 members: an export stub per such `export "C"` function, and a call stub per
+// such C function that the lowered module `m` calls.
+std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const okaycodegen::Module& m);
 
 }  // namespace native
 }  // namespace okayscript

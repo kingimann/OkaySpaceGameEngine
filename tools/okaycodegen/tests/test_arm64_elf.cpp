@@ -16,10 +16,7 @@ using okaycodegen_test::check;
 namespace {
 
 std::uint64_t rd(const std::vector<unsigned char>& b, std::size_t at, int n) {
-    std::uint64_t v = 0;
-    if (at + static_cast<std::size_t>(n) > b.size()) return 0;
-    for (int i = n - 1; i >= 0; --i) v = (v << 8) | b[at + static_cast<std::size_t>(i)];
-    return v;
+    return okaycodegen_test::readLe(b, at, n);
 }
 
 std::string cstr(const std::vector<unsigned char>& b, std::size_t at) {

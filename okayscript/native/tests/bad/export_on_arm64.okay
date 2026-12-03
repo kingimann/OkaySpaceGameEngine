@@ -1,7 +1,7 @@
 module export_on_arm64
 
-// C interop is for linux-x64 and windows-x64 objects so far (sections 21 and 33). This file is built for linux-arm64
-// (export_on_arm64.flags) on every test pass.
+// A linux-arm64 executable has no C caller: `export "C"` is for linux-arm64 objects (`--emit obj`, section 37). This
+// file is built for linux-arm64 (export_on_arm64.flags) on every test pass.
 export "C" i32 okay_one() { return 1 }
 
 void main() {}

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -104,15 +105,24 @@ void WriteMessage(const std::string& json) {
 
 // ---- Text: lines, words, and the UTF-16 columns the protocol counts in (positionEncoding utf-16, its default).
 
-std::vector<std::string> SplitLines(const std::string& text) {
-    std::vector<std::string> lines(1);
-    for (char c : text) {
-        if (c == '\n') lines.emplace_back();
-        else lines.back() += c;
+int LineCount(const std::string& text) {
+    int n = 1;
+    for (char c : text) n += c == '\n';
+    return n;
+}
+// Line `line` (1-based) of `text` without its line break; "" past the end.
+std::string LineAt(const std::string& text, int line) {
+    std::size_t at = 0;
+    for (int k = 1; k < line; ++k) {
+        at = text.find('\n', at);
+        if (at == std::string::npos) return std::string();
+        ++at;
     }
-    for (std::string& l : lines)
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-    return lines;
+    if (line < 1) return std::string();
+    std::size_t end = text.find('\n', at);
+    std::string out = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    if (!out.empty() && out.back() == '\r') out.pop_back();
+    return out;
 }
 
 // UTF-16 units of the first `bytes` bytes of `line`.
@@ -160,9 +170,8 @@ std::string RangeJson(int line0, int startUnits, int endUnits) {
            "},\"end\":{\"line\":" + std::to_string(line0) + ",\"character\":" + std::to_string(endUnits) + "}}";
 }
 std::string WordRange(const std::string& text, int line, int col) {
-    std::vector<std::string> lines = SplitLines(text);
-    int l = std::max(1, std::min(line, static_cast<int>(lines.size())));
-    const std::string& s = lines[static_cast<std::size_t>(l - 1)];
+    int l = std::max(1, std::min(line, LineCount(text)));
+    const std::string s = LineAt(text, l);
     int b = std::max(0, std::min(col - 1, static_cast<int>(s.size())));
     int ws, we;
     int endByte = b < static_cast<int>(s.size()) ? b + 1 : b;
@@ -364,18 +373,6 @@ std::string EnumText(const EnumDecl& e) {
     std::string s = (e.isPublic ? "public enum " : "enum ") + e.name + TypeParams(e.typeParams) + " {";
     for (const VariantDecl& v : e.variants) s += "\n    " + VariantText(e, v).substr(e.name.size() + 1);
     return s + (e.variants.empty() ? "}" : "\n}");
-}
-
-std::string Dec128(__int128 v) {
-    if (v == 0) return "0";
-    bool neg = v < 0;
-    unsigned __int128 u = neg ? static_cast<unsigned __int128>(-(v + 1)) + 1 : static_cast<unsigned __int128>(v);
-    std::string s;
-    while (u) {
-        s.insert(s.begin(), static_cast<char>('0' + static_cast<int>(u % 10)));
-        u /= 10;
-    }
-    return neg ? "-" + s : s;
 }
 
 // ---- Finding what a word of the program file is: walks the checked syntax tree (the checker's annotations).
@@ -991,9 +988,8 @@ private:
 
     // The 1-based line and byte column of a protocol position in `text`, and that line.
     static void ToSource(const std::string& text, int line0, int ch, int& line, int& col, std::string& lineText) {
-        std::vector<std::string> lines = SplitLines(text);
         line = line0 + 1;
-        lineText = line0 >= 0 && line0 < static_cast<int>(lines.size()) ? lines[static_cast<std::size_t>(line0)] : std::string();
+        lineText = LineAt(text, line);
         col = ByteCol(lineText, ch) + 1;
     }
 
@@ -1013,8 +1009,7 @@ private:
         } else {
             uri = PathToUri(sf.path);
         }
-        std::vector<std::string> lines = SplitLines(text);
-        const std::string lt = line - 1 < static_cast<int>(lines.size()) ? lines[static_cast<std::size_t>(line - 1)] : "";
+        const std::string lt = LineAt(text, line);
         int start = Utf16Col(lt, col - 1);
         int end = Utf16Col(lt, col - 1 + static_cast<int>(name.size()));
         return "{\"uri\":" + Q(uri) + ",\"range\":" + RangeJson(line - 1, start, end) + "}";
@@ -1072,7 +1067,10 @@ private:
         }
         case Hit::Const: {
             const ConstInfo& c = P.consts[static_cast<std::size_t>(h.index)];
-            std::string value = c.isFloat ? std::to_string(c.fvalue) : Dec128(c.value);
+            // a constant of a type of at most 64 bits: its value fits a long long, or an unsigned one above it
+            std::string value = c.isFloat                                   ? std::to_string(c.fvalue)
+                                : c.value >= 0 && c.value > (__int128)INT64_MAX ? std::to_string(static_cast<unsigned long long>(c.value))
+                                                                                : std::to_string(static_cast<long long>(c.value));
             text = "const " + (c.type ? c.type->name + " " : std::string()) + c.name + " = " + value;
             break;
         }
@@ -1414,8 +1412,7 @@ private:
 
     static std::string Symbol(const std::string& text, const std::string& name, const std::string& detail, int kind, int line,
                               int col, const std::string& children) {
-        std::vector<std::string> lines = SplitLines(text);
-        const std::string lt = line >= 1 && line <= static_cast<int>(lines.size()) ? lines[static_cast<std::size_t>(line - 1)] : "";
+        const std::string lt = LineAt(text, line);
         std::string range = RangeJson(line - 1, Utf16Col(lt, col - 1), Utf16Col(lt, col - 1 + static_cast<int>(name.size())));
         std::string s = "{\"name\":" + Q(name) + ",\"detail\":" + Q(detail) + ",\"kind\":" + std::to_string(kind) +
                         ",\"range\":" + range + ",\"selectionRange\":" + range;

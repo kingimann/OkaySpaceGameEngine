@@ -2634,10 +2634,11 @@ uses it (rule 24a).
   bucket's lock, so no wake is lost), `SwitchToThread`, `VirtualProtect`, plus `TlsAlloc`/`TlsGetValue`/`TlsSetValue`,
   `CreateThread`, `CloseHandle`, `ExitThread`. Not `WaitOnAddress`: it lives in an api-ms DLL, and our programs import
   only kernel32.dll (check_pe). The stand-in ELF (`--windows-stand-ins`) got Linux stand-ins for all twelve, which make
-  real Linux threads, so every Windows test runs here with real concurrency.
+  real Linux threads, so every Windows test runs here with real concurrency. Their SRW lock is a three-state futex lock (0 free, 1 held,
+  2 held with waiters), so a waiting thread sleeps in the kernel instead of spinning with sched_yield.
 - **The heap** (`std/mem.okay`) is thread-safe: the first `spawn` calls `mem.ShareHeap()`, and from then on Alloc and
-  Free take a spin lock (test and test-and-set, PAUSE/YIELD while waiting). Before any thread starts the fast path is
-  one load and compare of `heapShared` (30.4 has the cost).
+  Free take a spin lock (test and test-and-set, PAUSE/YIELD while waiting). In a program with no `spawn` the check is a compile-time
+  false and costs nothing; before any thread starts it is one load and compare of `heapShared` (30.4 has the cost).
 - **Panics on any thread** print `panic in thread N: message` and that thread's stack trace (it stops at the thread's
   entry function), then end the whole process with exit code 70; a second panicking thread waits so the traces do not
   mix. Main's panics still print `panic: message`.
@@ -2672,7 +2673,7 @@ uses it (rule 24a).
   three-stage pipeline with Strings, parallel sum and histogram through ParallelFor, a read-only List shared by four
   threads, owned values in and out, Join at the end of a scope, 64 threads and then 200 started and joined one by one
   with zero live blocks after, release/acquire message passing, thread numbers and threadlocal copies), 1 panic program
-  (`panic/thread_panic.okay`) and 17 bad programs (`bad/thread_*.okay`, every code of 30.2).
+  (`panic/thread_panic.okay`) and 19 bad programs (`bad/thread_*.okay`, every code of 30.2).
 - **Every target:** `JOBS=1 bash okayscript/native/build.sh --test` runs them once per target in `run_tests.sh`, then
   10 more runs each natively and with the Windows stand-ins and 3 seeds in the simulator (`tests/thread_stress.sh`,
   the short run). **The 1,000-run test:** `bash okayscript/native/tests/thread_stress.sh build/okayscript
@@ -2705,7 +2706,29 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 ### 30.5 Results
 
-(filled in below by the runs of this stage)
+- **The full test** (`JOBS=1 bash okayscript/native/build.sh --test`, after the merge of sections 28, 29 and 31): on
+  each of linux-x64, linux-arm64 and windows-x64 147 native, 37 panic and 208 bad programs passed, 0 failed; interop 5,
+  lsp 49, selfhost and std.math as before; the short thread stress 160 + 48 + 160 runs, 0 failed.
+- **The 1,000-run test** (every run's output and exit code compared): linux-x64 16,000 runs (16 programs x 1,000),
+  0 failed; windows-x64 with the stand-ins 16,000 runs, 0 failed; linux-arm64 in the simulator with seeds 1 to 1,000
+  (every seed a different interleaving): 16,000 runs (two processes of seeds 1 to 500 and
+  501 to 1,000), 0 failed, in about 1 hour 55 minutes (the programs built before the merge of sections 28, 29 and 31;
+  the x64 runs used the merged compiler).
+- **Two bugs the stand-ins found and fixed on the way:** (1) the x64 writers laid the first writable global right after
+  the read-only bytes at any offset (`Image::dataAlign` was 1), so the Windows futex table was misaligned, futex(2)
+  refused every wait with EINVAL and the waits became busy loops (a three-stage channel program took 24 s instead of
+  0.2 s; the answers were right). Every global is now 8-aligned on every target (`tests/test_objfile.cpp` checks it,
+  and fails with the old alignment). On real Windows the SRW locks of that table were misaligned too. (2) the stand-in
+  SRW lock spun with sched_yield; it is now a three-state futex lock (30.1).
+- **Comparison with C++** (`tests/compare/run_compare.sh`, `thread_sum`: four threads each hash a quarter of
+  200,000,000 numbers into a sum and a 256-bucket histogram and return them through Join; the C++ one uses std::thread,
+  g++ -O2): the same
+  checksums `6553505707764 25500000477 200000000`. Best of 5, wall clock, 4 cores shared with other work: OkayScript
+  0.276 to 0.311 s against C++ 0.080 to 0.082 s (load 5 to 9); 1.044 s against 0.244 s in a later run (load 11). The
+  gap is OkayCodegen's code for the hash loop (the one-thread list benchmark in the same runs: 0.118 against 0.082 s),
+  not the threads: both start four threads once and share nothing while they run.
+- **Probes:** a thread that recurses past its stack ends with SIGSEGV (exit status 139); threads with std.fs work on
+  all three targets.
 
 ### 30.6 Security
 
@@ -2739,7 +2762,8 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   function of 30.1 is the one place they plug in, and the race walk does not follow calls through function values or
   interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
-  thread-local variables that need cleanup; threads in `--emit obj`; Transferable for user `class` types (no `class`
+  thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; Transferable for user `class` types (no `class`
   yet); the Guard gaps of 30.6.
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the

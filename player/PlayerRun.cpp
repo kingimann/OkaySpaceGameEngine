@@ -72,6 +72,7 @@
 #ifdef OKAY_HAVE_OKAYUI
 #include "okay/UI/OkayUI.hpp"
 #include "OkayUI_SoftPainter.hpp"   // the software painter of the own platform backend (own code, not ready)
+#include "OwnPainter.hpp"           // OpenGL painter first when the 3D frame is OpenGL too (no read-back), else software
 #include "OkayScriptUIBridge.hpp"
 #include "OkayTestPanel.hpp"
 #endif
@@ -1962,6 +1963,18 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     cfg.width  = okay::platform::ValidWindowExtent(cfg.width, 960);
     cfg.height = okay::platform::ValidWindowExtent(cfg.height, 600);
     wd.width = cfg.width; wd.height = cfg.height;
+#if !defined(__EMSCRIPTEN__) && defined(OKAY_HAVE_OKAYUI)
+    // The 2D painter is OpenGL when OpenGL will draw the 3D frame: the renderer's context then shares textures with the painter's
+    // and the frame reaches the screen with no read-back (docs/rendering/rhi.md, "Presentation"). Build Settings > 3D renderer:
+    // 1 = Direct3D 11 only, 2 = OpenGL only, 3 = software. On Windows Direct3D 11 draws first, so there only "OpenGL only" asks for it.
+    // OKAY_OWN_PAINTER=software keeps the software painter.
+#if defined(_WIN32)
+    const bool glPainterWanted = cfg.gpu && cfg.extra.renderer == 2;
+#else
+    const bool glPainterWanted = cfg.gpu && cfg.extra.renderer != 1 && cfg.extra.renderer != 3;
+#endif
+    wd.opengl = glPainterWanted && okay::pb::OwnWindowsWantGL(pb);
+#endif
     std::unique_ptr<okay::platform::Window> windowOwner = pb->MakeWindow(wd);
     okay::platform::Window* window = windowOwner.get();
     if (!window) {   // the main loop reads the window every frame: stop here with a message, not a crash
@@ -1997,7 +2010,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
 #if defined(__EMSCRIPTEN__)
         painterOwner = okay::platform::CreateGLPainter(*window, *pb, pd, &perr);
 #elif defined(OKAY_HAVE_OKAYUI)
-        painterOwner = OkayUI::soft::CreateWindowPainter(*window, pd, &perr);
+        if (wd.opengl) painterOwner = okay::pb::MakeOwnPainter(*window, pd);   // OpenGL, else the software painter (the reason is logged)
+        if (!painterOwner) painterOwner = OkayUI::soft::CreateWindowPainter(*window, pd, &perr);
 #else
         perr = "this build has no software painter (OkayUI is not part of it)";
 #endif
@@ -2074,6 +2088,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
 #endif
     std::unique_ptr<okay::platform::Window> glWindow;   // hidden context window for the GL path
     bool                 glCtx = false;                 // its GL context exists
+    bool                 glShared = false;              // it shares textures with the painter's: the frame needs no read-back
     bool                 glReady = false, d3dReady = false, d3d12Ready = false;
     okay::rhi::Caps      glCaps;                         // the GL context's caps once it started (okay::hw)
 #ifndef __EMSCRIPTEN__
@@ -2102,7 +2117,11 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         gd.resizable = false; gd.opengl = true; gd.hidden = true;
         if (rendererChoice != 1) glWindow = pb->MakeWindow(gd);   // "Direct3D 11 only" never starts OpenGL
         if (glWindow) {
-            glCtx = glWindow->CreateGLContext(okay::platform::GLAttributes());
+            okay::platform::GLAttributes ga;   // shares with the OpenGL painter's context when there is one; else isolated, as before
+            ga.shareWith = renderer ? renderer->GLShareWindow() : nullptr;
+            glShared = ga.shareWith && glWindow->CreateGLContext(ga);
+            if (!glShared) { ga.shareWith = nullptr; glCtx = glWindow->CreateGLContext(ga); }
+            else glCtx = true;
             if (glCtx) {   // CreateGLContext also made it current
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     glRenderer = new okay::GLRenderer();
@@ -2938,7 +2957,44 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 // offscreen target and reading back RGBA8. A self-heal counter disables
                 // the GPU path after repeated failures so the game is never stuck.
                 const char* rendererUsed = nullptr;   // which renderer drew this frame (shown in the F3 overlay)
-                if (cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
+                // The painter texture that shows the 3D frame, at the frame's size.
+                auto ensureMesh3DTex = [&]() {
+                    if (mesh3DTex && mesh3DW == vw && mesh3DH == vh) return;
+                    if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
+                    okay::platform::TextureDesc td;
+                    td.width = vw; td.height = vh; td.streaming = true;
+                    mesh3DTex = renderer->CreateTexture(td, nullptr);
+                    mesh3DW = vw; mesh3DH = vh;
+                };
+                // OpenGL with no read-back: the renderer's context shares textures with the OpenGL painter's, so the frame is
+                // drawn straight into mesh3DTex (docs/rendering/rhi.md, "Presentation"). Not when the CPU needs the pixels: a
+                // camera stack composited on the CPU, the colour vision filter, a camera that also writes a render texture.
+                bool direct = false;
+                const bool cpuNeedsPixels = px || okay::Accessibility::Get().colorblind != okay::ColorblindMode::None ||
+                                            (cam && !cam->renderTarget.empty());
+                if (cfg.gpu && glShared && !cpuNeedsPixels && glReady && glRenderer && glWindow && glCtx && gpuFails < 3
+#if defined(_WIN32)
+                    && !d3d12Ready && !d3dReady
+#endif
+                ) {
+                    ensureMesh3DTex();
+                    if (const unsigned name = mesh3DTex ? renderer->GLTextureName(mesh3DTex) : 0u) {
+                        void* painterDone = renderer->GLFence();   // the painter's queued draws (last frame's read of mesh3DTex) first
+                        void* frameDone = nullptr;
+                        if (glWindow->MakeCurrent()) {
+                            direct = glRenderer->RenderToGLTexture(scene, vp, camPos, vw, vh, 4, 0.0f, 0.0f, 0.0f, 0.0f, name,
+                                                                   painterDone, painterDone ? &frameDone : nullptr, ignore);
+                            okay::platform::Default()->ReleaseCurrent();
+                        } else frameDone = painterDone;   // not drawn: the painter waits on (and deletes) its own fence
+                        renderer->GLTextureWritten(mesh3DTex, frameDone);
+                    }
+                    if (direct) { rendererUsed = "OpenGL (GPU, no read-back)"; gpuFails = 0; }
+                    else {   // the read-back path from now on
+                        glShared = false;
+                        pb->Log("OpenGL: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
+                    }
+                }
+                if (!direct && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)
                     if (!px && d3d12Ready && d3d12Renderer) {
                         px = d3d12Renderer->RenderToPixels(scene, vp, camPos, vw, vh, 4,
@@ -2968,7 +3024,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 // GPU renderers don't read back depth, so particle occlusion is off for
                 // them; the software path (next line) fills + validates the depth buffer.
                 SceneOcclusionDepth().valid = false;
-                if (!px) {
+                if (!px && !direct) {
                     px = RenderMeshesSS(mesh3D, mesh3DDown, scene, vp, camPos, vw, vh,
                                         cfg.antialias < 1 ? 1 : cfg.antialias, ignore);
                     rendererUsed = !cfg.gpu ? "SOFTWARE (CPU; GPU switched off in the config)"
@@ -2977,21 +3033,15 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 if (rendererUsed) okay::FrameOverlay::RendererName() = rendererUsed;
                 if (px && cam && !cam->renderTarget.empty() && stackPlan.singleFullFrame)
                     okay::StoreCameraTarget(cam->renderTarget, px, vw, vh);
-                if (px) {
-                    if (!mesh3DTex || mesh3DW != vw || mesh3DH != vh) {
-                        if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
-                        okay::platform::TextureDesc td;
-                        td.width = vw; td.height = vh; td.streaming = true;
-                        mesh3DTex = renderer->CreateTexture(td, nullptr);
-                        mesh3DW = vw; mesh3DH = vh;
-                    }
-                    if (okay::Accessibility::Get().colorblind != okay::ColorblindMode::None) {   // colour vision filter over the 3D frame
+                if (px || direct) {
+                    ensureMesh3DTex();
+                    if (px && okay::Accessibility::Get().colorblind != okay::ColorblindMode::None) {   // colour vision filter over the 3D frame
                         static std::vector<std::uint32_t> a11yFrame;
                         a11yFrame.assign(px, px + (std::size_t)vw * (std::size_t)vh);
                         okay::Accessibility::FilterFrame((std::uint8_t*)a11yFrame.data(), a11yFrame.size());
                         px = a11yFrame.data();
                     }
-                    renderer->UpdateTexture(mesh3DTex, nullptr, px, vw * 4);
+                    if (px) renderer->UpdateTexture(mesh3DTex, nullptr, px, vw * 4);   // the read-back / software frame (direct: already there)
                     if (fullView) renderer->Copy(mesh3DTex, nullptr, nullptr);
                     else {   // outside the camera's rect stays black, like an empty screen area
                         renderer->SetDrawColor(0, 0, 0, 255);

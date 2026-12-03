@@ -255,6 +255,7 @@ public:
         if (m_dc) { ReleaseDC(m_hwnd, m_dc); m_dc = nullptr; }
     }
     bool MakeCurrent() override { return m_rc && wglMakeCurrent(m_dc, m_rc); }
+    void* GLContextHandle() const override { return m_rc; }
     void SwapBuffers() override { if (m_dc) ::SwapBuffers(m_dc); }
     bool SetSwapInterval(int i) override {
         typedef BOOL (WINAPI *Fn)(int);
@@ -1068,13 +1069,32 @@ WinWindow::~WinWindow() {
 
 bool WinWindow::CreateGLContext(const GLAttributes& a) {
     DestroyGLContext();
+    // shareWith: the other window's context. Sharing wants the same pixel format on both (wglShareLists' rule; the safe reading of
+    // WGL_ARB_create_context), so this window takes the other window's format; the 3D renderer draws into its own framebuffer
+    // objects and never uses this window's depth buffer.
+    HGLRC share = a.shareWith ? (HGLRC)a.shareWith->GLContextHandle() : nullptr;
+    if (a.shareWith && !share) return false;
     m_dc = GetDC(m_hwnd);
     PIXELFORMATDESCRIPTOR pfd; std::memset(&pfd, 0, sizeof(pfd));
     pfd.nSize = sizeof(pfd); pfd.nVersion = 1;
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA; pfd.cColorBits = 32; pfd.cAlphaBits = 8; pfd.cDepthBits = (BYTE)a.depthBits;
-    const int fmt = ChoosePixelFormat(m_dc, &pfd);
-    if (!fmt || !SetPixelFormat(m_dc, fmt, &pfd)) return false;
+    int fmt = 0;
+    if (share) {
+        const HWND other = (HWND)a.shareWith->NativeHandle();
+        if (HDC odc = other ? GetDC(other) : nullptr) {
+            fmt = GetPixelFormat(odc);
+            if (fmt) DescribePixelFormat(odc, fmt, sizeof(pfd), &pfd);
+            ReleaseDC(other, odc);
+        }
+    }
+    if (const int have = GetPixelFormat(m_dc)) {   // a window's pixel format can be set only once: a second context keeps it
+        if (!share || have == fmt || !fmt) fmt = have;
+        else return false;
+    } else {
+        if (!fmt) fmt = ChoosePixelFormat(m_dc, &pfd);
+        if (!fmt || !SetPixelFormat(m_dc, fmt, &pfd)) return false;
+    }
     HGLRC legacy = wglCreateContext(m_dc);
     if (!legacy) return false;
     wglMakeCurrent(m_dc, legacy);
@@ -1083,9 +1103,14 @@ bool WinWindow::CreateGLContext(const GLAttributes& a) {
     if (create) {
         const int attrs[] = {kWglContextMajor, a.major, kWglContextMinor, a.minor,
                              kWglProfileMask, a.compatibility ? kWglProfileCompat : kWglProfileCore, 0};
-        m_rc = create(m_dc, nullptr, attrs);
+        m_rc = create(m_dc, share, attrs);
     }
     if (m_rc) { wglMakeCurrent(nullptr, nullptr); wglDeleteContext(legacy); }
+    else if (share && (create || !wglShareLists(share, legacy))) {   // the driver will not share: no context (the caller makes an unshared one)
+        wglMakeCurrent(nullptr, nullptr); wglDeleteContext(legacy);
+        ReleaseDC(m_hwnd, m_dc); m_dc = nullptr;
+        return false;
+    }
     else m_rc = legacy;   // no ARB_create_context: the legacy context is what the driver offers
     return wglMakeCurrent(m_dc, m_rc) != FALSE;
 }

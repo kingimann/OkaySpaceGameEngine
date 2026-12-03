@@ -191,6 +191,12 @@ typedef void   (*PFNDeleteQueries)(GLsizei, const GLuint*);
 typedef void   (*PFNQueryCounter)(GLuint, GLenum);
 typedef void   (*PFNGetQueryObjectiv)(GLuint, GLenum, GLint*);
 typedef void   (*PFNGetQueryObjectui64v)(GLuint, GLenum, std::uint64_t*);
+// Optional: presenting through a texture shared with the GL painter's context (RenderToGLTexture). GLsync is a pointer.
+typedef void*  (*PFNFenceSync)(GLenum, GLbitfield);
+typedef void   (*PFNWaitSync)(void*, GLbitfield, unsigned long long);
+typedef void   (*PFNDeleteSync)(void*);
+typedef void   (*PFNFinish)(void);
+typedef void   (*PFNFlush)(void);
 
 struct GL {
     PFNCreateShader CreateShader; PFNShaderSource ShaderSource; PFNCompileShader CompileShader;
@@ -229,6 +235,9 @@ struct GL {
     // optional: GPU timestamps (GLRenderer::HardwareTimer)
     PFNGenQueries GenQueries = nullptr; PFNDeleteQueries DeleteQueries = nullptr; PFNQueryCounter QueryCounter = nullptr;
     PFNGetQueryObjectiv GetQueryObjectiv = nullptr; PFNGetQueryObjectui64v GetQueryObjectui64v = nullptr;
+    // optional: RenderToGLTexture (fences from GL 3.2 / ARB_sync; Finish / Flush are GL 1.0)
+    PFNFenceSync FenceSync = nullptr; PFNWaitSync WaitSync = nullptr; PFNDeleteSync DeleteSync = nullptr;
+    PFNFinish Finish = nullptr; PFNFlush Flush = nullptr;
     bool ok = false;
 };
 extern GL g;   // resolved entry points (defined in GLRendererShaders.cpp)

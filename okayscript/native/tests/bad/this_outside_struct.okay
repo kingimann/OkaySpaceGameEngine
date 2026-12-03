@@ -1,0 +1,6 @@
+module m
+
+void F(ref this) { }
+
+void main() {
+}

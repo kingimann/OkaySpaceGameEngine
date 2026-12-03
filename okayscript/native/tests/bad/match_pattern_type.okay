@@ -1,0 +1,11 @@
+module m
+
+enum Shape { Circle(i32 r), Dot }
+
+void main() {
+    var s = Shape.Dot
+    match (s) {
+        Circle("big") => print(1)
+        _ => print(0)
+    }
+}

@@ -1,0 +1,49 @@
+module refparams
+
+// `ref` parameters change the caller's storage; methods call each other on their own; a method on a struct field.
+struct Counter {
+    i32 hits
+    i32 misses
+    void Hit(ref this) { hits++ }
+    void Miss(ref this, i32 n) { misses += n; Note() }
+    void Note(ref this) { hits = hits + 0 }
+    i32 Total() { return hits + misses }
+}
+
+struct Pair {
+    Counter left
+    Counter right
+}
+
+void Swap(ref i32 a, ref i32 b) {
+    i32 t = a
+    a = b
+    b = t
+}
+
+void Fill(ref i32[4] cells, i32 v) {
+    for (i32 i = 0; i < 4; i++) cells[i] = v + i
+}
+
+void Reset(ref Counter c) { c = Counter { hits = 0, misses = 0 } }
+
+void main() {
+    var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
+    p.left.Hit()
+    p.left.Hit()
+    p.right.Miss(3)
+    print(p.left.Total())   // 2
+    print(p.right.Total())  // 9
+    i32 x = 1
+    i32 y = 2
+    Swap(ref x, ref y)
+    print(x)                // 2
+    print(y)                // 1
+    i32[4] cells
+    Fill(ref cells, 10)
+    print(cells[3])         // 13
+    Swap(ref cells[0], ref cells[3])
+    print(cells[0])         // 13
+    Reset(ref p.right)
+    print(p.right.Total())  // 0
+}

@@ -1,0 +1,1 @@
+bad/enum_case_needs_data.okay:6:19: error OS2005: `Shape.Rect` carries 2 values: write Shape.Rect(..)

@@ -1,0 +1,1 @@
+bad/method_arg_count.okay:10:13: error OS2005: `P.Add` takes 1 argument, got 0

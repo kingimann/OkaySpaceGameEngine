@@ -15,6 +15,36 @@
 
 namespace okayscript {
 namespace native {
+// The checked place `e` is behind a raw pointer: `*p`, `p[i]`, or a field or array element of one (unsafe code; the
+// checker does not track moves there and the lowering does not clean up what an assignment overwrites there).
+bool BehindRawPointer(const Expr& e) {
+    const Expr* r = &e;
+    while (r->kind == ExprKind::Field ||
+           (r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Array))
+        r = r->kids[0].get();
+    if (r->kind == ExprKind::Unary && r->op == "*") return true;
+    return r->kind == ExprKind::Index && r->kids[0]->ty && r->kids[0]->ty->kind == Type::Kind::Ptr;
+}
+
+// Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does
+// (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
+bool TypeNeedsCleanup(const Program& P, const Type* t) {
+    if (t->cleanup >= 0) return t->cleanup == 1;
+    bool need = false;
+    if (t->kind == Type::Kind::Array) {
+        need = TypeNeedsCleanup(P, t->elem);
+    } else if (t->kind == Type::Kind::Struct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        need = si.methods.count("Cleanup") != 0;
+        for (const FieldInfo& f : si.fields) need = TypeNeedsCleanup(P, f.type) || need;
+    } else if (t->kind == Type::Kind::Enum) {
+        for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+            for (const FieldInfo& f : v.fields) need = TypeNeedsCleanup(P, f.type) || need;
+    }
+    t->cleanup = need ? 1 : 0;
+    return need;
+}
+
 namespace {
 
 using i128 = __int128;
@@ -57,6 +87,141 @@ void StartPos(const Expr& e, int& line, int& col) {
     Fail(code, line, col, msg);
 }
 
+// ---- copies of declarations, for the instances of generics (each instance is checked and annotated on its own copy)
+std::unique_ptr<TypeRef> CloneType(const TypeRef* t);
+std::unique_ptr<Expr> CloneExpr(const Expr* e);
+std::unique_ptr<Stmt> CloneStmt(const Stmt* s);
+
+std::vector<std::unique_ptr<TypeRef>> CloneTypes(const std::vector<std::unique_ptr<TypeRef>>& v) {
+    std::vector<std::unique_ptr<TypeRef>> out;
+    for (const auto& t : v) out.push_back(CloneType(t.get()));
+    return out;
+}
+std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
+    if (!t) return nullptr;
+    auto c = std::make_unique<TypeRef>();
+    c->kind = t->kind;
+    c->name = t->name;
+    c->elem = CloneType(t->elem.get());
+    c->size = CloneExpr(t->size.get());
+    c->args = CloneTypes(t->args);
+    c->line = t->line;
+    c->col = t->col;
+    return c;
+}
+std::unique_ptr<Expr> CloneExpr(const Expr* e) {
+    if (!e) return nullptr;
+    auto c = std::make_unique<Expr>();
+    c->kind = e->kind;
+    c->line = e->line;
+    c->col = e->col;
+    c->text = e->text;
+    c->op = e->op;
+    c->boolValue = e->boolValue;
+    if (e->kind == ExprKind::Char) c->value = e->value;  // the parser's code point
+    for (const auto& k : e->kids) c->kids.push_back(CloneExpr(k.get()));
+    c->fieldNames = e->fieldNames;
+    c->fieldLines = e->fieldLines;
+    c->fieldCols = e->fieldCols;
+    c->type = CloneType(e->type.get());
+    c->parens = e->parens;
+    c->refArg = e->refArg;
+    c->ownArg = e->ownArg;
+    c->typeArgs = CloneTypes(e->typeArgs);
+    c->qual = e->qual;
+    return c;
+}
+Pattern ClonePattern(const Pattern& p) {
+    Pattern c;
+    c.kind = p.kind;
+    c.name = p.name;
+    c.literal = CloneExpr(p.literal.get());
+    for (const Pattern& s : p.subs) c.subs.push_back(ClonePattern(s));
+    c.hasParens = p.hasParens;
+    c.line = p.line;
+    c.col = p.col;
+    return c;
+}
+std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
+    if (!s) return nullptr;
+    auto c = std::make_unique<Stmt>();
+    c->kind = s->kind;
+    c->line = s->line;
+    c->col = s->col;
+    for (const auto& b : s->body) c->body.push_back(CloneStmt(b.get()));
+    c->name = s->name;
+    c->nameLine = s->nameLine;
+    c->nameCol = s->nameCol;
+    c->declType = CloneType(s->declType.get());
+    c->expr = CloneExpr(s->expr.get());
+    c->target = CloneExpr(s->target.get());
+    c->op = s->op;
+    c->thenS = CloneStmt(s->thenS.get());
+    c->elseS = CloneStmt(s->elseS.get());
+    c->loop = CloneStmt(s->loop.get());
+    c->init = CloneStmt(s->init.get());
+    c->step = CloneStmt(s->step.get());
+    c->opLine = s->opLine;
+    c->opCol = s->opCol;
+    c->idxName = s->idxName;
+    c->idxLine = s->idxLine;
+    c->idxCol = s->idxCol;
+    for (const auto& cv : s->caseValues) {
+        std::vector<std::unique_ptr<Expr>> vs;
+        for (const auto& v : cv) vs.push_back(CloneExpr(v.get()));
+        c->caseValues.push_back(std::move(vs));
+    }
+    c->caseLines = s->caseLines;
+    c->caseCols = s->caseCols;
+    for (const MatchArm& a : s->arms) {
+        MatchArm m;
+        m.pattern = ClonePattern(a.pattern);
+        m.guard = CloneExpr(a.guard.get());
+        m.body = CloneStmt(a.body.get());
+        m.line = a.line;
+        m.col = a.col;
+        c->arms.push_back(std::move(m));
+    }
+    return c;
+}
+FuncDecl CloneFunc(const FuncDecl& f) {
+    FuncDecl c;
+    c.name = f.name;
+    c.line = f.line;
+    c.col = f.col;
+    c.isPublic = f.isPublic;
+    c.isUnsafe = f.isUnsafe;
+    c.result = CloneType(f.result.get());
+    c.refResult = f.refResult;
+    c.cExport = f.cExport;
+    c.cExtern = f.cExtern;
+    for (const Param& p : f.params) {
+        Param q;
+        q.type = CloneType(p.type.get());
+        q.name = p.name;
+        q.line = p.line;
+        q.col = p.col;
+        q.mode = p.mode;
+        c.params.push_back(std::move(q));
+    }
+    c.body = CloneStmt(f.body.get());
+    c.isMethod = f.isMethod;
+    c.thisMode = f.thisMode;
+    return c;  // type parameters are not copied: an instance has none
+}
+std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
+    std::vector<FieldDecl> out;
+    for (const FieldDecl& f : v) {
+        FieldDecl c;
+        c.type = CloneType(f.type.get());
+        c.name = f.name;
+        c.line = f.line;
+        c.col = f.col;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 // Linux x86-64 system call numbers std.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
 // targets' calls beside them).
 const std::map<std::string, int>& SyscallNumbers() {
@@ -74,6 +239,7 @@ struct ModScope {
     int file = 0;
     std::map<std::string, int> funcs;
     std::map<std::string, int> structs;
+    std::map<std::string, int> enums;            // name -> index into Program::enums
     std::map<std::string, int> consts;           // name -> index into Program::consts
     std::map<std::string, int> globals;          // name -> index into Program::globals
     std::map<std::string, std::string> imports;  // alias -> module path
@@ -111,8 +277,12 @@ public:
         }
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
-            InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
-        for (std::size_t i = 0; i < P.funcs.size(); ++i) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+            if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.enums.size(); ++i)
+            if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.funcs.size(); ++i)
+            if (!P.funcs[i].isGeneric) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+        signaturesDone = true;
         // The prelude's print helpers and the panic function.
         ModScope& core = mods[1];
         for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
@@ -129,8 +299,18 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
-        for (std::size_t i = 0; i < P.funcs.size(); ++i)
-            if (!P.funcs[i].isExtern) InFile(P.funcs[i].file, [&] { Body(P.funcs[i]); });
+        // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
+        // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
+        for (bool again = true; again;) {
+            again = false;
+            for (std::size_t i = 0; i < P.funcs.size(); ++i) {
+                FuncInfo& f = P.funcs[i];
+                if (f.isGeneric || f.isExtern || f.checked || (f.lazy && !f.used)) continue;
+                f.checked = true;
+                again = true;
+                InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
+            }
+        }
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
@@ -163,6 +343,10 @@ private:
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
+    bool signaturesDone = false;
+    std::set<std::string> symbols;
+    // The type parameters of the generic instance being worked on (its struct's, enum's or function's), or null.
+    const std::map<std::string, const Type*>* bind = nullptr;
     std::map<std::string, std::string> cSymbols;  // C names of export "C" / extern "C" functions: where each is
 
     // The function being checked.
@@ -171,6 +355,8 @@ private:
     std::vector<std::map<std::string, int>> scopes;
     struct Flow {
         std::vector<char> set;  // per variable: set on every path to here
+        // per variable: where its value moved out on some path to here (line, column; line 0: not moved)
+        std::vector<std::pair<int, int>> moved;
         bool dead = false;      // no path reaches here (after `return`)
     } flow;
     int unsafeDepth = 0;
@@ -305,6 +491,7 @@ private:
                 Fail("OS2011", r.line, r.col,
                      "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
+            if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
             if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
@@ -323,6 +510,10 @@ private:
             {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"},
             {"float", "f32"}, {"double", "f64"}};
         std::string n = r.name;
+        if (bind && r.args.empty()) {  // a type parameter of the generic instance being worked on
+            auto b = bind->find(n);
+            if (b != bind->end()) return b->second;
+        }
         auto a = alias.find(n);
         if (a != alias.end()) n = a->second;
         if (n == "i8") return i8;
@@ -338,12 +529,195 @@ private:
         if (n == "f32") return f32T;
         if (n == "f64") return f64T;
         if (n == "char") return charT;
-        if (n == "String" || n == "string")
-            Fail("OS2011", r.line, r.col, "`" + r.name + "` is not in the language yet (stage 5)");
+        if (n == "string") n = "String";  // the script files' name for std.text's String (design note 1.2)
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
-        if (const StructInfo* si = FindStruct(n, ms, r.line, r.col)) return si->type;
+        // the module's own names first (an `enum List` of the module hides std's List), then the prelude's
+        int sid = -1, eid = -1;
+        if (n.find('.') == std::string::npos && ms.enums.count(n)) {
+            eid = ms.enums.at(n);
+        } else {
+            sid = FindNamed(n, ms, kFindStruct, r.line, r.col);
+            eid = sid < 0 ? FindNamed(n, ms, kFindEnum, r.line, r.col) : -1;
+        }
+        if (sid >= 0 || eid >= 0) {
+            bool generic = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].isGeneric : P.enums[static_cast<std::size_t>(eid)].isGeneric;
+            const std::vector<TypeParam>& tps =
+                sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].decl->typeParams : P.enums[static_cast<std::size_t>(eid)].decl->typeParams;
+            const std::string& shown = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].name : P.enums[static_cast<std::size_t>(eid)].name;
+            if (!generic && !r.args.empty())
+                Fail("OS2056", r.line, r.col, "`" + shown + "` takes no type arguments");
+            if (generic && r.args.size() != tps.size())
+                Fail("OS2056", r.line, r.col,
+                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                         ">), got " + std::to_string(r.args.size()));
+            if (!generic) {
+                // an enum is laid out where its size is needed (a field, an element, a variable), not here: a Box<E>
+                // inside E's own cases must be able to name E while E is being laid out
+                if (sid >= 0) return P.structs[static_cast<std::size_t>(sid)].type;
+                return P.enums[static_cast<std::size_t>(eid)].type;
+            }
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+            return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
+        }
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
+    }
+
+    static std::string ParamList(const std::vector<TypeParam>& tps) {
+        std::string out;
+        for (std::size_t i = 0; i < tps.size(); ++i) out += (i ? ", " : "") + tps[i].name;
+        return out;
+    }
+    static std::string ArgNames(const std::vector<const Type*>& args) {
+        std::string out;
+        for (std::size_t i = 0; i < args.size(); ++i) out += (i ? ", " : "") + args[i]->name;
+        return out;
+    }
+    static std::map<std::string, const Type*> Bindings(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args) {
+        std::map<std::string, const Type*> b;
+        for (std::size_t i = 0; i < tps.size(); ++i) b[tps[i].name] = args[i];
+        return b;
+    }
+
+    // ---- generics (design note 2.2): one instance per template and list of type arguments, made on first use
+    std::map<std::pair<int, std::vector<const Type*>>, int> structInst, enumInst, funcInst;
+
+    const Type* InstStruct(int templ, const std::vector<const Type*>& args) {
+        auto key = std::make_pair(templ, args);
+        auto it = structInst.find(key);
+        if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
+        const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<StructDecl>();
+        decl->name = tp.decl->name;
+        decl->line = tp.decl->line;
+        decl->col = tp.decl->col;
+        decl->isPublic = tp.decl->isPublic;
+        decl->fields = CloneFields(tp.decl->fields);
+        for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
+        StructInfo si;
+        si.name = tp.name + "<" + ArgNames(args) + ">";
+        si.module = tp.module;
+        si.decl = decl.get();
+        si.ownDecl = decl;
+        si.templ = templ;
+        si.targs = args;
+        si.tbind = Bindings(tp.decl->typeParams, args);
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Struct;
+        t->name = si.name;
+        int id = static_cast<int>(P.structs.size());
+        t->structId = id;
+        si.type = t.get();
+        P.typeStore.push_back(std::move(t));
+        P.structs.push_back(std::move(si));
+        structInst[key] = id;
+        const ModScope& ms = ScopeOf(P.structs[static_cast<std::size_t>(id)].module);
+        Layout(id);
+        for (const FuncDecl& md : P.structs[static_cast<std::size_t>(id)].ownDecl->methods) DeclareMethod(id, md, ms);
+        return P.structs[static_cast<std::size_t>(id)].type;
+    }
+
+    const Type* InstEnum(int templ, const std::vector<const Type*>& args) {
+        auto key = std::make_pair(templ, args);
+        auto it = enumInst.find(key);
+        if (it != enumInst.end()) return P.enums[static_cast<std::size_t>(it->second)].type;
+        const EnumInfo& tp = P.enums[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<EnumDecl>();
+        decl->name = tp.decl->name;
+        decl->line = tp.decl->line;
+        decl->col = tp.decl->col;
+        decl->isPublic = tp.decl->isPublic;
+        decl->base = CloneType(tp.decl->base.get());
+        for (const VariantDecl& v : tp.decl->variants) {
+            VariantDecl c;
+            c.name = v.name;
+            c.line = v.line;
+            c.col = v.col;
+            c.fields = CloneFields(v.fields);
+            c.value = CloneExpr(v.value.get());
+            decl->variants.push_back(std::move(c));
+        }
+        EnumInfo ei;
+        ei.name = tp.name + "<" + ArgNames(args) + ">";
+        ei.module = tp.module;
+        ei.decl = decl.get();
+        ei.ownDecl = decl;
+        ei.templ = templ;
+        ei.targs = args;
+        ei.tbind = Bindings(tp.decl->typeParams, args);
+        auto t = std::make_unique<Type>();
+        t->kind = Type::Kind::Enum;
+        t->name = ei.name;
+        for (const VariantDecl& v : decl->variants) t->payload = t->payload || !v.fields.empty();
+        int id = static_cast<int>(P.enums.size());
+        t->enumId = id;
+        ei.type = t.get();
+        P.typeStore.push_back(std::move(t));
+        P.enums.push_back(std::move(ei));
+        enumInst[key] = id;
+        LayoutEnum(id);
+        return P.enums[static_cast<std::size_t>(id)].type;
+    }
+
+    // An instance of the generic function `templ`; `at` says where it was first used (for messages).
+    int InstFunc(int templ, const std::vector<const Type*>& args, const std::string& at) {
+        auto key = std::make_pair(templ, args);
+        auto it = funcInst.find(key);
+        if (it != funcInst.end()) return it->second;
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
+        auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
+        FuncInfo fi;
+        fi.name = tp.name;
+        fi.display = tp.name + "<" + ArgNames(args) + ">";
+        fi.module = tp.module;
+        fi.file = tp.file;
+        fi.decl = decl.get();
+        fi.ownDecl = decl;
+        fi.isUnsafe = tp.isUnsafe;
+        fi.tbind = Bindings(tp.decl->typeParams, args);
+        fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
+        fi.usedAt = at;
+        int id = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(fi));
+        funcInst[key] = id;
+        FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
+        return id;
+    }
+
+    // Work out type parameters from a pattern written with them (`List<T>`, `ptr<T>`, `T[]`) and the actual type.
+    // Fills `out` for the parameters it can; a mismatch is left for the argument check to report.
+    void Unify(const TypeRef& pat, const Type* actual, const std::vector<TypeParam>& tps, const ModScope& ms,
+               std::map<std::string, const Type*>& out) {
+        switch (pat.kind) {
+        case TypeRef::Kind::Ptr:
+            if (actual->kind == Type::Kind::Ptr) Unify(*pat.elem, actual->elem, tps, ms, out);
+            return;
+        case TypeRef::Kind::Slice:
+        case TypeRef::Kind::Array:
+            if (actual->kind == Type::Kind::Array || actual->kind == Type::Kind::Slice) Unify(*pat.elem, actual->elem, tps, ms, out);
+            return;
+        case TypeRef::Kind::Named: break;
+        }
+        if (pat.args.empty()) {
+            for (const TypeParam& tp : tps)
+                if (tp.name == pat.name && !out.count(tp.name)) out[tp.name] = actual;
+            return;
+        }
+        const std::vector<const Type*>* targs = nullptr;
+        int templ = -1;
+        if (actual->kind == Type::Kind::Struct) {
+            templ = P.structs[static_cast<std::size_t>(actual->structId)].templ;
+            targs = &P.structs[static_cast<std::size_t>(actual->structId)].targs;
+            if (templ >= 0 && FindNamed(pat.name, ms, kFindStruct, pat.line, pat.col) != templ) return;
+        } else if (actual->kind == Type::Kind::Enum) {
+            templ = P.enums[static_cast<std::size_t>(actual->enumId)].templ;
+            targs = &P.enums[static_cast<std::size_t>(actual->enumId)].targs;
+            if (templ >= 0 && FindNamed(pat.name, ms, kFindEnum, pat.line, pat.col) != templ) return;
+        }
+        if (templ < 0 || !targs || targs->size() != pat.args.size()) return;
+        for (std::size_t i = 0; i < pat.args.size(); ++i) Unify(*pat.args[i], (*targs)[i], tps, ms, out);
     }
 
     // ---- declarations
@@ -371,14 +745,38 @@ private:
             si.name = sd.name;
             si.module = ms.name;
             si.decl = &sd;
+            si.isGeneric = !sd.typeParams.empty();
             auto t = std::make_unique<Type>();
             t->kind = Type::Kind::Struct;
             t->name = sd.name;
             t->structId = static_cast<int>(P.structs.size());
             si.type = t.get();
             P.typeStore.push_back(std::move(t));
-            ms.structs[sd.name] = static_cast<int>(P.structs.size());
+            int id = static_cast<int>(P.structs.size());
+            ms.structs[sd.name] = id;
             P.structs.push_back(std::move(si));
+            if (!sd.typeParams.empty()) continue;  // a template: its instances get the methods
+            for (const FuncDecl& md : sd.methods) DeclareMethod(id, md, ms);
+        }
+        for (const EnumDecl& ed : file.enums) {
+            int prev = 0;
+            if (ms.structs.count(ed.name)) prev = P.structs[static_cast<std::size_t>(ms.structs[ed.name])].decl->line;
+            if (ms.enums.count(ed.name)) prev = P.enums[static_cast<std::size_t>(ms.enums[ed.name])].decl->line;
+            if (prev) Fail("OS2004", ed.line, ed.col, "`" + ed.name + "` is already defined (line " + std::to_string(prev) + ")");
+            EnumInfo ei;
+            ei.name = ed.name;
+            ei.module = ms.name;
+            ei.decl = &ed;
+            ei.isGeneric = !ed.typeParams.empty();
+            auto t = std::make_unique<Type>();
+            t->kind = Type::Kind::Enum;
+            t->name = ed.name;
+            for (const VariantDecl& v : ed.variants) t->payload = t->payload || !v.fields.empty();
+            t->enumId = static_cast<int>(P.enums.size());
+            ei.type = t.get();
+            P.typeStore.push_back(std::move(t));
+            ms.enums[ed.name] = static_cast<int>(P.enums.size());
+            P.enums.push_back(std::move(ei));
         }
         for (const FuncDecl& fd : file.funcs) {
             auto dup = ms.funcs.find(fd.name);
@@ -388,10 +786,12 @@ private:
                          std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")");
             FuncInfo fi;
             fi.name = fd.name;
+            fi.display = fd.name;
             fi.module = ms.name;
             fi.file = ms.file;
             fi.decl = &fd;
             fi.isUnsafe = fd.isUnsafe;
+            fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
             if (fd.cExtern && !P.objectMode)
                 Fail("OS2040", fd.line, fd.col,
@@ -399,6 +799,9 @@ private:
             if ((fd.cExport || fd.cExtern) && target != Target::LinuxX64)
                 Fail("OS2040", fd.line, fd.col,
                      "`export \"C\"` and `extern \"C\"` are linux-x64 only so far (section 21: the System V convention)");
+            if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
+                Fail("OS2040", fd.line, fd.col,
+                     "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
             if (fd.cExport || fd.cExtern) {
                 // The C name is the function's own name; two C functions of that name would be one symbol.
                 auto prev = cSymbols.find(fd.name);
@@ -410,6 +813,7 @@ private:
                 fi.cAbi = true;
                 fi.isExtern = fd.cExtern;
             }
+            symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
             P.funcs.push_back(std::move(fi));
         }
@@ -443,6 +847,51 @@ private:
         }
     }
 
+    // A method of struct `sid` (a non-generic struct, or an instance of a generic one): a function whose first
+    // parameter is `this`, named "Struct.Method" in messages and "module.Struct.Method" in the executable.
+    int DeclareMethod(int sid, const FuncDecl& md, const ModScope& ms) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        auto dup = si.methods.find(md.name);
+        if (dup != si.methods.end())
+            Fail("OS2004", md.line, md.col,
+                 "`" + md.name + "` is already defined in " + si.name + " (line " +
+                     std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")");
+        for (const FieldDecl& fd : si.decl->fields)
+            if (fd.name == md.name)
+                Fail("OS2004", md.line, md.col, "`" + md.name + "` is already a field of " + si.name + " (line " +
+                                                    std::to_string(fd.line) + ")");
+        if (md.name == "Cleanup" && (md.thisMode != ParamMode::Ref || !md.params.empty() || md.result))
+            Fail("OS2046", md.line, md.col, "a Cleanup method is written `void Cleanup(ref this)`");
+        if (md.name == "Init" && (md.thisMode != ParamMode::Ref || md.result))
+            Fail("OS2046", md.line, md.col, "an Init method is written `void Init(ref this, ...)`");
+        FuncInfo fi;
+        fi.name = md.name;
+        fi.display = si.name + "." + md.name;
+        fi.module = ms.name;
+        fi.file = ms.file;
+        fi.decl = &md;
+        fi.isUnsafe = md.isUnsafe;
+        fi.methodOf = sid;
+        fi.tbind = si.tbind;
+        fi.lazy = si.templ >= 0 && md.name != "Cleanup";
+        fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
+        int idx = static_cast<int>(P.funcs.size());
+        si.methods[md.name] = idx;
+        P.funcs.push_back(std::move(fi));
+        if (signaturesDone) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
+        return idx;
+    }
+    // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
+    // symbol is made unique with a number.
+    std::string UniqueSymbol(const std::string& want) {
+        std::string s;
+        for (char c : want)
+            if (c != ' ') s += c;  // "Pair<i32, str>" is "Pair<i32,str>" in the executable: symbols have no spaces
+        const std::string base = s;
+        for (int n = 2; !symbols.insert(s).second; ++n) s = base + "#" + std::to_string(n);
+        return s;
+    }
+
     // Everything the checker keeps while it works on one function, so a module-level constant can be worked out in
     // the middle of another function's body without seeing its names.
     struct Context {
@@ -453,8 +902,9 @@ private:
         int unsafeDepth;
         std::vector<ConstInfo> localConsts;
         std::vector<LoopCtx> loops;
+        const std::map<std::string, const Type*>* bind;
     };
-    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops}; }
+    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind}; }
     void RestoreContext(Context& c) {
         fn = c.fn;
         mod = c.mod;
@@ -463,6 +913,7 @@ private:
         unsafeDepth = c.unsafeDepth;
         localConsts = std::move(c.localConsts);
         loops = std::move(c.loops);
+        bind = c.bind;
     }
     void EnterModule(const std::string& module) {
         fn = nullptr;
@@ -472,6 +923,25 @@ private:
         unsafeDepth = 0;
         localConsts.clear();
         loops.clear();
+        bind = nullptr;
+    }
+    // A mistake inside an instance of a generic says which instance and where it was first used.
+    template <class Fn>
+    void InInstance(const FuncInfo& f, Fn run) {
+        if (f.usedAt.empty()) {
+            run();
+            return;
+        }
+        try {
+            run();
+        } catch (CompileError& e) {
+            if (std::string(e.what()).find(" (in ") == std::string::npos) {
+                CompileError again(e.code, e.line, e.col, std::string(e.what()) + " (in " + f.display + ", used at " + f.usedAt + ")");
+                again.file = e.file;
+                throw again;
+            }
+            throw;
+        }
     }
 
     void EnsureConst(int idx) {
@@ -546,6 +1016,10 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (NeedsCleanup(t))
+                    Fail("OS2060", g.decl->line, g.decl->col,
+                         "a module variable cannot hold a " + t->name + ": it needs cleanup, and a module variable never "
+                         "ends (keep it in a function and lend it with `ref`)");
                 if (d.init) Flatten(*d.init, t, 0, g.init);
             });
         } catch (...) {
@@ -641,22 +1115,59 @@ private:
         e.global = g->second;
         return P.globals[static_cast<std::size_t>(g->second)].type;
     }
-    // The struct a (maybe qualified) type name stands for, or null.
-    const StructInfo* FindStruct(const std::string& name, const ModScope& ms, int line, int col) {
+    // What a (maybe qualified) name of a struct (which 0), an enum (1) or a function (2) stands for: its index, or
+    // -1. An unqualified name not in the module is looked up in the prelude last: std.core and the std modules it
+    // imports (their public names are usable everywhere, as `print` is).
+    enum { kFindStruct = 0, kFindEnum = 1, kFindFunc = 2 };
+    static const std::map<std::string, int>& Names(const ModScope& m, int which) {
+        return which == kFindStruct ? m.structs : which == kFindEnum ? m.enums : m.funcs;
+    }
+    bool IsPublicItem(int which, int idx) const {
+        if (which == kFindStruct) return P.structs[static_cast<std::size_t>(idx)].decl->isPublic;
+        if (which == kFindEnum) return P.enums[static_cast<std::size_t>(idx)].decl->isPublic;
+        return P.funcs[static_cast<std::size_t>(idx)].decl->isPublic;
+    }
+    std::vector<const ModScope*> PreludeScopes() {
+        std::vector<const ModScope*> out;
+        if (mods.size() < 2) return out;
+        out.push_back(&mods[1]);
+        for (const auto& im : mods[1].imports)
+            if (im.second != kArchModule) out.push_back(&ScopeOf(im.second));
+        return out;
+    }
+    int FindNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
         std::size_t dot = name.rfind('.');
         const ModScope* owner = &ms;
         std::string plain = name;
         if (dot != std::string::npos) {
             auto imp = ms.imports.find(name.substr(0, dot));
-            if (imp == ms.imports.end() || imp->second == kArchModule) return nullptr;
+            if (imp == ms.imports.end() || imp->second == kArchModule) return -1;
             owner = &ScopeOf(imp->second);
             plain = name.substr(dot + 1);
         }
-        auto s = owner->structs.find(plain);
-        if (s == owner->structs.end()) return nullptr;
-        const StructInfo& si = P.structs[static_cast<std::size_t>(s->second)];
-        if (owner != &ms) NeedPublic(si.decl->isPublic, plain, *owner, line, col);
-        return &si;
+        const auto& names = Names(*owner, which);
+        auto s = names.find(plain);
+        if (s != names.end()) {
+            if (owner != &ms) NeedPublic(IsPublicItem(which, s->second), plain, *owner, line, col);
+            return s->second;
+        }
+        if (dot != std::string::npos) return -1;
+        for (const ModScope* pre : PreludeScopes()) {
+            if (pre == &ms) continue;
+            const auto& pn = Names(*pre, which);
+            auto f = pn.find(plain);
+            if (f != pn.end() && IsPublicItem(which, f->second)) return f->second;
+        }
+        return -1;
+    }
+    // The struct a (maybe qualified) type name stands for, or null.
+    const StructInfo* FindStruct(const std::string& name, const ModScope& ms, int line, int col) {
+        int i = FindNamed(name, ms, kFindStruct, line, col);
+        return i < 0 ? nullptr : &P.structs[static_cast<std::size_t>(i)];
+    }
+    EnumInfo* FindEnum(const std::string& name, const ModScope& ms, int line, int col) {
+        int i = FindNamed(name, ms, kFindEnum, line, col);
+        return i < 0 ? nullptr : &P.enums[static_cast<std::size_t>(i)];
     }
 
     ModScope& ScopeOf(const std::string& module) {
@@ -674,6 +1185,13 @@ private:
         if (si.state == 1) Fail("OS2018", si.decl->line, si.decl->col, "struct " + si.name + " contains itself");
         si.state = 1;
         const ModScope& ms = ScopeOf(si.module);
+        const auto* savedBind = bind;
+        bind = si.tbind.empty() ? nullptr : &si.tbind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
         int offset = 0;
         int align = 1;
         std::set<std::string> names;
@@ -684,6 +1202,7 @@ private:
             if (ContainsSlice(ft))
                 Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
             if (ft->kind == Type::Kind::Struct) Layout(ft->structId);
+            if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
             offset += ft->size;
@@ -695,6 +1214,107 @@ private:
         si.state = 2;
     }
 
+    // An enum: a plain one is a number of its tag type (i32 unless `enum E : u8`), its cases 0, 1, 2... or the values
+    // written; one with data is the tag, then (at the largest alignment of any case's data) the case's fields, sized
+    // for the largest case.
+    void LayoutEnum(int id) {
+        EnumInfo& en = P.enums[static_cast<std::size_t>(id)];
+        if (en.state == 2) return;
+        if (en.state == 1) Fail("OS2018", en.decl->line, en.decl->col, "enum " + en.name + " contains itself");
+        en.state = 1;
+        const ModScope& ms = ScopeOf(en.module);
+        const auto* savedBind = bind;
+        bind = en.tbind.empty() ? nullptr : &en.tbind;
+        en.tagType = i32;
+        if (en.decl->base) {
+            en.tagType = Resolve(*en.decl->base, ms);
+            if (!en.tagType->IsInt())
+                Fail("OS2002", en.decl->base->line, en.decl->base->col, "an enum's number is an integer type, not " + en.tagType->name);
+        }
+        bool payload = false;
+        for (const VariantDecl& v : en.decl->variants) payload = payload || !v.fields.empty();
+        int dataAlign = 1;
+        std::vector<std::vector<const Type*>> types;
+        std::set<std::string> names;
+        i128 next = 0;
+        std::map<std::string, int> seenValue;
+        en.variants.clear();
+        for (const VariantDecl& v : en.decl->variants) {
+            if (!names.insert(v.name).second)
+                Fail("OS2004", v.line, v.col, "case `" + v.name + "` is already defined in " + en.name);
+            VariantInfo vi;
+            vi.name = v.name;
+            vi.decl = &v;
+            if (v.value) {
+                if (payload) FailAt("OS2052", *v.value, "only a plain enum (no case carries data) gives its cases numbers");
+                next = SizeConst(*v.value, ms);
+            }
+            if (!Fits(next, en.tagType))
+                Fail("OS2003", v.line, v.col, Dec(next) + " does not fit in " + en.tagType->name);
+            auto dupv = seenValue.find(Dec(next));
+            if (dupv != seenValue.end())
+                Fail("OS2004", v.line, v.col, "the number " + Dec(next) + " is already used by case `" +
+                                                  en.decl->variants[static_cast<std::size_t>(dupv->second)].name + "`");
+            seenValue[Dec(next)] = static_cast<int>(en.variants.size());
+            vi.value = next++;
+            std::vector<const Type*> ft;
+            std::set<std::string> fnames;
+            for (const FieldDecl& fd : v.fields) {
+                if (!fnames.insert(fd.name).second)
+                    Fail("OS2004", fd.line, fd.col, "`" + fd.name + "` is already used in case " + v.name);
+                const Type* t = Resolve(*fd.type, ms);
+                if (ContainsSlice(t)) Fail("OS2011", fd.line, fd.col, "a slice in an enum case is not in the language yet (stage 5: borrows)");
+                if (t->kind == Type::Kind::Struct) Layout(t->structId);
+                if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
+                if (t->align > dataAlign) dataAlign = t->align;
+                ft.push_back(t);
+            }
+            types.push_back(ft);
+            en.variants.push_back(vi);
+        }
+        int tagSize = en.tagType->size;
+        int start = tagSize % dataAlign ? tagSize + dataAlign - tagSize % dataAlign : tagSize;
+        int biggest = 0;
+        for (std::size_t i = 0; i < en.variants.size(); ++i) {
+            int off = start;
+            for (std::size_t k = 0; k < types[i].size(); ++k) {
+                const Type* t = types[i][k];
+                if (off % t->align) off += t->align - off % t->align;
+                en.variants[i].fields.push_back(FieldInfo{en.decl->variants[i].fields[k].name, t, off});
+                off += t->size;
+            }
+            if (off - start > biggest) biggest = off - start;
+        }
+        Type* t = en.type;
+        t->payload = payload;
+        t->isSigned = en.tagType->isSigned;
+        int align = payload ? (dataAlign > en.tagType->align ? dataAlign : en.tagType->align) : en.tagType->align;
+        int size = payload ? start + biggest : tagSize;
+        if (size % align) size += align - size % align;
+        t->size = size;
+        t->align = align;
+        en.state = 2;
+        bind = savedBind;
+    }
+    // `E.Case` where `base` names the enum E (maybe `lib.E`): the enum, or null when base is not an enum's name.
+    EnumInfo* EnumOfName(const Expr& base) {
+        if (base.kind == ExprKind::Name && Lookup(base.text) == -1 && !mod->imports.count(base.text) &&
+            !mod->consts.count(base.text) && !mod->globals.count(base.text) && !ThisField(base.text))
+            return FindEnum(base.text, *mod, base.line, base.col);
+        if (base.kind == ExprKind::Field && base.kids.size() == 1 && IsModuleAlias(*base.kids[0]))
+            return FindEnum(base.kids[0]->text + "." + base.text, *mod, base.line, base.col);
+        return nullptr;
+    }
+    int VariantIndex(const EnumInfo& en, const std::string& name) const {
+        for (std::size_t i = 0; i < en.variants.size(); ++i)
+            if (en.variants[i].name == name) return static_cast<int>(i);
+        return -1;
+    }
+    std::string CaseList(const EnumInfo& en) const {
+        std::string out;
+        for (std::size_t i = 0; i < en.variants.size(); ++i) out += (i ? ", " : "") + en.variants[i].name;
+        return out;
+    }
     // A type that can cross the C boundary (section 21): numbers, bool, pointers, and structs of those (arrays of them
     // inside a struct too). Their layout is C's: fields in order at natural alignment (the compiler never reorders).
     static bool CLayout(const Type* t, bool inStruct) {
@@ -729,7 +1349,35 @@ private:
 
     void Signature(FuncInfo& f) {
         const ModScope& ms = ScopeOf(f.module);
+        const auto* savedBind = bind;
+        bind = f.tbind.empty() ? nullptr : &f.tbind;
+        struct Restore {
+            const std::map<std::string, const Type*>*& b;
+            const std::map<std::string, const Type*>* v;
+            ~Restore() { b = v; }
+        } restore{bind, savedBind};
+        f.params.clear();
+        f.vars.clear();
+        f.modes.clear();
+        if (f.methodOf >= 0) {
+            // `this`: the struct the method is called on (passed by its address unless the method takes it with `own`)
+            const StructInfo& si = P.structs[static_cast<std::size_t>(f.methodOf)];
+            f.params.push_back(si.type);
+            f.modes.push_back(f.decl->thisMode);
+            VarInfo v;
+            v.name = "this";
+            v.type = si.type;
+            v.isParam = true;
+            v.mode = f.decl->thisMode;
+            v.isRef = f.decl->thisMode == ParamMode::Ref;
+            v.borrowed = f.decl->thisMode != ParamMode::Own;
+            v.line = f.decl->line;
+            f.vars.push_back(v);
+        }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        f.refResult = f.decl->refResult;
+        if (f.refResult && f.cAbi)
+            Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
         if (ContainsSlice(f.result))
             Fail("OS2011", f.decl->result->line, f.decl->result->col,
@@ -740,22 +1388,35 @@ private:
                 Fail("OS2004", p.line, p.col, "parameter `" + p.name + "` is already defined");
             if (ms.consts.count(p.name) || ms.globals.count(p.name))
                 Fail("OS2004", p.line, p.col, "`" + p.name + "` is already defined at the top of the module");
+            if (f.methodOf >= 0) {
+                for (const FieldDecl& fi : P.structs[static_cast<std::size_t>(f.methodOf)].decl->fields)
+                    if (fi.name == p.name)
+                        Fail("OS2004", p.line, p.col, "`" + p.name + "` is already a field of " +
+                                                          P.structs[static_cast<std::size_t>(f.methodOf)].name);
+            }
             const Type* t = Resolve(*p.type, ms);
             if (f.cAbi) NeedCType(t, p.type->line, p.type->col);
             f.params.push_back(t);
+            f.modes.push_back(p.mode);
             VarInfo v;
             v.name = p.name;
             v.type = t;
             v.isParam = true;
             v.line = p.line;
+            v.mode = p.mode;
+            v.isRef = p.mode == ParamMode::Ref;
+            v.borrowed = p.mode != ParamMode::Own;
             f.vars.push_back(v);
         }
+        f.refChangeable = false;
+        for (ParamMode m : f.modes) f.refChangeable = f.refChangeable || m == ParamMode::Ref;
     }
 
     // ---- bodies
     void Body(FuncInfo& f) {
         fn = &f;
         mod = &ScopeOf(f.module);
+        bind = f.tbind.empty() ? nullptr : &f.tbind;
         scopes.assign(1, {});
         flow = Flow{};
         flow.set.assign(f.vars.size(), 1);
@@ -765,8 +1426,9 @@ private:
         loops.clear();
         BlockStmts(*f.decl->body);
         if (!flow.dead && f.result != voidT)
-            Fail("OS2008", f.decl->line, f.decl->col, "`" + f.name + "` can reach its end without returning a value");
+            Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         fn = nullptr;
+        bind = nullptr;
     }
 
     int Lookup(const std::string& name) const {
@@ -787,8 +1449,31 @@ private:
         else if (raw <= -2) prev = localConsts[static_cast<std::size_t>(-2 - raw)].line;
         else if (mod->consts.count(name)) prev = P.consts[static_cast<std::size_t>(mod->consts.at(name))].decl->line;
         else if (mod->globals.count(name)) prev = P.globals[static_cast<std::size_t>(mod->globals.at(name))].decl->line;
+        else if (const FieldDecl* fd = ThisField(name))
+            Fail("OS2004", line, col, "`" + name + "` is already a field of " + P.structs[static_cast<std::size_t>(fn->methodOf)].name +
+                                          " (line " + std::to_string(fd->line) + ")");
         else return;
         Fail("OS2004", line, col, "`" + name + "` is already defined (line " + std::to_string(prev) + ")");
+    }
+    // Inside a method, the field `name` of the struct it belongs to, or null.
+    const FieldDecl* ThisField(const std::string& name) const {
+        if (!fn || fn->methodOf < 0) return nullptr;
+        for (const FieldDecl& fd : P.structs[static_cast<std::size_t>(fn->methodOf)].decl->fields)
+            if (fd.name == name) return &fd;
+        return nullptr;
+    }
+    // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
+    bool ToThisField(Expr& e) {
+        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !ThisField(e.text)) return false;
+        auto self = std::make_unique<Expr>();
+        self->kind = ExprKind::Name;
+        self->text = "this";
+        self->line = e.line;
+        self->col = e.col;
+        e.kind = ExprKind::Field;
+        e.kids.clear();
+        e.kids.push_back(std::move(self));
+        return true;
     }
     int NewVar(const std::string& name, const Type* t, int line, bool readOnly) {
         VarInfo v;
@@ -821,12 +1506,39 @@ private:
         m.set.assign(n, 0);
         for (std::size_t i = 0; i < n; ++i)
             m.set[i] = (i < a.set.size() && a.set[i]) && (i < b.set.size() && b.set[i]);
+        std::size_t nm = a.moved.size() > b.moved.size() ? a.moved.size() : b.moved.size();
+        m.moved.assign(nm, {0, 0});
+        for (std::size_t i = 0; i < nm; ++i) {
+            if (i < a.moved.size() && a.moved[i].first) m.moved[i] = a.moved[i];
+            else if (i < b.moved.size()) m.moved[i] = b.moved[i];
+        }
         return m;
     }
     void MarkSet(int v) {
         if (v < 0) return;
         if (static_cast<std::size_t>(v) >= flow.set.size()) flow.set.resize(static_cast<std::size_t>(v) + 1, 0);
         flow.set[static_cast<std::size_t>(v)] = 1;
+        if (static_cast<std::size_t>(v) < flow.moved.size()) flow.moved[static_cast<std::size_t>(v)] = {0, 0};
+    }
+    std::pair<int, int> MovedAt(int v) const {
+        if (flow.dead || v < 0 || static_cast<std::size_t>(v) >= flow.moved.size()) return {0, 0};
+        return flow.moved[static_cast<std::size_t>(v)];
+    }
+    void MarkMoved(int v, int line, int col) {
+        if (static_cast<std::size_t>(v) >= flow.moved.size()) flow.moved.resize(static_cast<std::size_t>(v) + 1, {0, 0});
+        flow.moved[static_cast<std::size_t>(v)] = {line, col};
+    }
+    // Design note 3.1 rule 2 in a loop: a variable from before the loop whose value moves out in the body (and is not
+    // set again by the end of the round) would be used moved in the next round.
+    void LoopMoves(const Flow& before, const Flow& end, std::size_t outer) {
+        if (end.dead) return;
+        for (std::size_t i = 0; i < outer && i < end.moved.size(); ++i) {
+            if (!end.moved[i].first) continue;
+            if (i < before.moved.size() && before.moved[i].first) continue;
+            Fail("OS2059", end.moved[i].first, end.moved[i].second,
+                 "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
+                 "again before the round ends, or `break` after the move)");
+        }
     }
     bool IsSet(int v) const {
         return flow.dead || (static_cast<std::size_t>(v) < flow.set.size() && flow.set[static_cast<std::size_t>(v)]);
@@ -851,6 +1563,13 @@ private:
             } else {
                 t = Check(*s.expr, nullptr);
                 if (t == voidT) FailAt("OS2002", *s.expr, "expected a value, found void");
+            }
+            if (s.expr) Consume(*s.expr, true);
+            if (!s.expr && t->kind == Type::Kind::Array && NeedsCleanup(t)) {
+                std::string why;
+                if (!Zeroable(t, why))
+                    Fail("OS2054", s.nameLine, s.nameCol,
+                         "an array of " + t->elem->name + " without a value would start as zeros, but " + why);
             }
             s.var = NewVar(s.name, t, s.nameLine, false);
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
@@ -877,6 +1596,7 @@ private:
                 if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
+                Consume(*s.expr, true);
             } else {
                 std::string op = s.op.substr(0, 1);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
@@ -897,6 +1617,8 @@ private:
         case StmtKind::ExprStmt:
             if (s.expr->kind != ExprKind::Call) Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
+            Consume(*s.expr, false);
+            if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
             return;
         case StmtKind::If: {
             Condition(*s.expr);
@@ -911,10 +1633,13 @@ private:
         case StmtKind::While: {
             Condition(*s.expr);
             Flow before = flow;
+            std::size_t outer = fn->vars.size();
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            LoopMoves(before, flow, outer);
             flow = before;
             // `while (true)` is only left by `break` or `return`.
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
@@ -927,6 +1652,7 @@ private:
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
             Flow before = flow;
+            std::size_t outer = fn->vars.size();
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
@@ -934,6 +1660,7 @@ private:
             // The step runs after the body and after every `continue`.
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             if (s.step) Statement(*s.step);
+            LoopMoves(before, flow, outer);
             flow = before;
             if (forever) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
@@ -944,6 +1671,8 @@ private:
             const Type* ct = Check(*s.expr, nullptr);
             if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
                 FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a str, found " + ct->name);
+            Consume(*s.expr, false);
+            std::size_t outer = fn->vars.size();
             scopes.emplace_back();
             if (!s.idxName.empty()) {
                 CheckNewName(s.idxName, s.idxLine, s.idxCol);
@@ -955,12 +1684,15 @@ private:
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
             s.var = NewVar(s.name, ct == strT ? charT : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
             loops.emplace_back();
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
+            for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            LoopMoves(before, flow, outer);
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
@@ -985,8 +1717,8 @@ private:
         }
         case StmtKind::Switch: {
             const Type* st = Check(*s.expr, nullptr);
-            if (!st->IsInt() && !st->IsChar())
-                FailAt("OS2012", *s.expr, "`switch` needs an integer or a char, found " + st->name);
+            if (!st->IsInt() && !st->IsChar() && !st->IsPlainEnum())
+                FailAt("OS2012", *s.expr, "`switch` needs an integer, a char or a plain enum, found " + st->name);
             Flow before = flow;
             std::vector<Flow> ends;
             std::map<std::string, int> seen;
@@ -1023,13 +1755,26 @@ private:
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
         }
+        case StmtKind::Match: {
+            MatchStmt(s);
+            return;
+        }
         case StmtKind::Return: {
             if (fn->result == voidT) {
                 if (s.expr)
                     FailAt("OS2017", *s.expr, "`" + fn->name + "` returns nothing: `return` takes no value here");
             } else {
                 if (!s.expr) Fail("OS2017", s.line, s.col, "`" + fn->name + "` must return a " + fn->result->name);
-                Require(*s.expr, Check(*s.expr, fn->result), fn->result);
+                const Type* rt = Check(*s.expr, fn->result);
+                if (fn->refResult) {
+                    if (rt != fn->result)
+                        FailAt("OS2002", *s.expr, "expected " + fn->result->name + ", found " + rt->name +
+                                                      " (a `ref` result is a place of exactly the result's type)");
+                    RefResultPlace(*s.expr, *s.expr);
+                } else {
+                    Require(*s.expr, rt, fn->result);
+                    Consume(*s.expr, true);
+                }
             }
             flow.dead = true;
             return;
@@ -1037,7 +1782,217 @@ private:
         }
     }
 
-    void Condition(Expr& e) { Require(e, Check(e, boolT), boolT); }
+    void Condition(Expr& e) {
+        Require(e, Check(e, boolT), boolT);
+        Consume(e, false);
+    }
+
+    // ---- match (design note 1.4, 2.1: "`match` must cover every case")
+    // An arm covers a case fully when its pattern takes every value of it (names and `_` for all its data) and it has
+    // no `if`. Coverage is per case of an enum; for other types (integers, char, bool, str) only `_` or a name covers
+    // everything (bool: `true` and `false` together).
+    static std::string PatternCase(const std::string& name) {
+        std::size_t dot = name.rfind('.');
+        return dot == std::string::npos ? name : name.substr(dot + 1);
+    }
+    bool Irrefutable(const Pattern& p) const {
+        return p.kind == Pattern::Kind::Wild || p.kind == Pattern::Kind::Bind;
+    }
+    void MatchStmt(Stmt& s) {
+        const Type* st = Check(*s.expr, nullptr);
+        Consume(*s.expr, false);
+        bool isEnum = st->kind == Type::Kind::Enum;
+        if (!isEnum && !st->IsInt() && !st->IsChar() && st != boolT && st != strT)
+            FailAt("OS2012", *s.expr, "`match` needs an enum, an integer, a char, a bool or a str, found " + st->name);
+        const EnumInfo* en = isEnum ? &P.enums[static_cast<std::size_t>(st->enumId)] : nullptr;
+        std::vector<char> covered(en ? en->variants.size() : 0, 0);
+        bool all = false;
+        bool seenTrue = false, seenFalse = false;
+        std::set<std::string> literals;
+        Flow before = flow;
+        std::vector<Flow> ends;
+        for (MatchArm& arm : s.arms) {
+            Pattern& p = arm.pattern;
+            if (isEnum && p.kind == Pattern::Kind::Bind && VariantIndex(*en, p.name) >= 0) p.kind = Pattern::Kind::Variant;
+            if (all) Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every value");
+            flow = before;
+            scopes.emplace_back();
+            BindPattern(p, st, true);
+            if (p.kind == Pattern::Kind::Variant && covered[static_cast<std::size_t>(p.variant)])
+                Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every " + en->name +
+                                                  "." + en->variants[static_cast<std::size_t>(p.variant)].name);
+            if (p.kind == Pattern::Kind::Literal) {
+                std::string key = st == strT ? "s" + p.literal->text : Dec(p.literal->value);
+                if (!literals.insert(key).second)
+                    Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above has the same value");
+            }
+            if (arm.guard) Condition(*arm.guard);
+            Scoped(*arm.body);
+            ends.push_back(flow);
+            scopes.pop_back();
+            if (arm.guard) continue;
+            if (Irrefutable(p)) all = true;
+            if (p.kind == Pattern::Kind::Variant) {
+                bool full = true;
+                for (const Pattern& sub : p.subs) full = full && Irrefutable(sub);
+                if (full) covered[static_cast<std::size_t>(p.variant)] = 1;
+            }
+            if (st == boolT && p.kind == Pattern::Kind::Literal) (p.literal->value ? seenTrue : seenFalse) = true;
+        }
+        if (st == boolT && seenTrue && seenFalse) all = true;
+        if (!all) {
+            std::string missing;
+            if (en) {
+                // a case is covered when the arms for it (without `if`) take every combination of its values
+                int n = 0;
+                for (std::size_t i = 0; i < covered.size(); ++i) {
+                    if (covered[i]) continue;
+                    std::vector<std::vector<const Pattern*>> rows;
+                    for (const MatchArm& arm : s.arms) {
+                        if (arm.guard || arm.pattern.kind != Pattern::Kind::Variant ||
+                            arm.pattern.variant != static_cast<int>(i))
+                            continue;
+                        std::vector<const Pattern*> row;
+                        for (const Pattern& sub : arm.pattern.subs) row.push_back(&sub);
+                        rows.push_back(row);
+                    }
+                    std::vector<const Type*> types;
+                    for (const FieldInfo& f : en->variants[i].fields) types.push_back(f.type);
+                    if (!rows.empty() && Covers(rows, types, 0)) continue;
+                    missing += (n++ ? ", " : "") + en->name + "." + en->variants[i].name;
+                }
+                if (missing.empty()) all = true;
+            } else {
+                missing = st == boolT ? (seenTrue ? "false" : "true") : "every other value (add `_ =>`)";
+            }
+            if (!all) Fail("OS2050", s.line, s.col, "this `match` does not cover " + missing);
+        }
+        flow = before;
+        flow.dead = true;  // every value has an arm: only the arms leave the match
+        for (const Flow& f : ends) flow = Merge(flow, f);
+    }
+    // Do the rows of patterns (one per arm, one pattern per column) take every combination of values of `types`,
+    // from column `col` on? Bools and enums are split into their values or cases; other types (numbers, chars,
+    // strs) are only covered by a name or `_`.
+    bool Covers(const std::vector<std::vector<const Pattern*>>& rows, const std::vector<const Type*>& types, std::size_t col) {
+        if (rows.empty()) return false;
+        if (col == types.size()) return true;
+        const Type* t = types[col];
+        std::vector<std::vector<const Pattern*>> rest;
+        auto keep = [&](bool (*fits)(const Pattern&, const void*), const void* what) {
+            std::vector<std::vector<const Pattern*>> out;
+            for (const auto& r : rows)
+                if (Irrefutable(*r[col]) || fits(*r[col], what)) out.push_back(r);
+            return out;
+        };
+        if (t == boolT) {
+            for (int b = 0; b < 2; ++b) {
+                auto sub = keep([](const Pattern& p, const void* w) {
+                    return p.kind == Pattern::Kind::Literal && p.literal->value == *static_cast<const int*>(w);
+                }, &b);
+                if (!Covers(sub, types, col + 1)) return false;
+            }
+            return true;
+        }
+        if (t->kind == Type::Kind::Enum) {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            for (std::size_t v = 0; v < en.variants.size(); ++v) {
+                // rows for case v: its sub-patterns go in as new columns in front of the rest
+                std::vector<std::vector<const Pattern*>> sub;
+                std::vector<const Type*> subTypes;
+                for (const FieldInfo& f : en.variants[v].fields) subTypes.push_back(f.type);
+                for (std::size_t k = col + 1; k < types.size(); ++k) subTypes.push_back(types[k]);
+                static const Pattern wild;
+                for (const auto& r : rows) {
+                    const Pattern& p = *r[col];
+                    std::vector<const Pattern*> nr;
+                    if (Irrefutable(p)) {
+                        for (std::size_t k = 0; k < en.variants[v].fields.size(); ++k) nr.push_back(&wild);
+                    } else if (p.kind == Pattern::Kind::Variant && p.variant == static_cast<int>(v)) {
+                        for (const Pattern& q : p.subs) nr.push_back(&q);
+                    } else {
+                        continue;
+                    }
+                    for (std::size_t k = col + 1; k < r.size(); ++k) nr.push_back(r[k]);
+                    sub.push_back(nr);
+                }
+                if (!Covers(sub, subTypes, 0)) return false;
+            }
+            return true;
+        }
+        for (const auto& r : rows)
+            if (Irrefutable(*r[col])) rest.push_back(r);
+        return Covers(rest, types, col + 1);
+    }
+
+    // Check pattern `p` against a value of type `t` and declare the names it binds (read-only; they borrow the value).
+    void BindPattern(Pattern& p, const Type* t, bool top) {
+        switch (p.kind) {
+        case Pattern::Kind::Wild: return;
+        case Pattern::Kind::Bind: {
+            if (t->kind == Type::Kind::Enum && VariantIndex(P.enums[static_cast<std::size_t>(t->enumId)], p.name) >= 0) {
+                p.kind = Pattern::Kind::Variant;
+                BindPattern(p, t, top);
+                return;
+            }
+            CheckNewName(p.name, p.line, p.col);
+            p.var = NewVar(p.name, t, p.line, true);
+            VarInfo& v = fn->vars[static_cast<std::size_t>(p.var)];
+            v.borrowed = true;
+            v.isRef = t->IsAggregate();
+            MarkSet(p.var);
+            return;
+        }
+        case Pattern::Kind::Literal: {
+            Expr& lit = *p.literal;
+            const Type* lt = Check(lit, t);
+            if (lt != t && !(t->IsInt() && lt->IsInt())) FailAt("OS2052", lit, "this pattern is a " + lt->name + ", the value is a " + t->name);
+            Require(lit, lt, t);
+            if (!lit.isConst && lit.kind != ExprKind::Str) FailAt("OS2052", lit, "a pattern's value is known while compiling");
+            if (t->kind == Type::Kind::Enum || (t->IsAggregate() && t != strT))
+                FailAt("OS2052", lit, "a " + t->name + " is matched with its cases, not a literal");
+            return;
+        }
+        case Pattern::Kind::Variant: {
+            if (t->kind != Type::Kind::Enum)
+                Fail("OS2052", p.line, p.col, "`" + p.name + "` is a case of an enum, but the value is a " + t->name);
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            std::size_t dot = p.name.rfind('.');
+            if (dot != std::string::npos) {
+                std::string owner = p.name.substr(0, dot);
+                std::size_t d2 = owner.rfind('.');
+                std::string plainOwner = d2 == std::string::npos ? owner : owner.substr(d2 + 1);
+                std::size_t lt = en.name.find('<');
+                if (plainOwner != en.name.substr(0, lt))
+                    Fail("OS2052", p.line, p.col, "`" + p.name + "` is not a case of " + en.name);
+            }
+            int vi = VariantIndex(en, PatternCase(p.name));
+            if (vi < 0)
+                Fail("OS2052", p.line, p.col, en.name + " has no case `" + PatternCase(p.name) + "` (its cases: " + CaseList(en) + ")");
+            const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
+            p.variant = vi;
+            if (p.hasParens || !p.subs.empty()) {
+                if (v.fields.empty())
+                    Fail("OS2052", p.line, p.col, "`" + en.name + "." + v.name + "` carries no values: leave the ( ) out");
+                if (p.subs.size() != v.fields.size())
+                    Fail("OS2052", p.line, p.col, "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") +
+                                                      ", the pattern has " + std::to_string(p.subs.size()));
+                for (std::size_t i = 0; i < p.subs.size(); ++i) BindPattern(p.subs[i], v.fields[i].type, false);
+            } else if (!v.fields.empty()) {
+                // `Number` alone for a case with data: takes any of its values (as `Number(_)` would)
+                p.subs.clear();
+                for (std::size_t i = 0; i < v.fields.size(); ++i) {
+                    Pattern w;
+                    w.line = p.line;
+                    w.col = p.col;
+                    p.subs.push_back(std::move(w));
+                }
+            }
+            return;
+        }
+        }
+        (void)top;
+    }
 
     void NeedUnsafe(int line, int col, const std::string& what) {
         if (unsafeDepth == 0) Fail("OS2009", line, col, what + " needs an `unsafe` block");
@@ -1046,6 +2001,7 @@ private:
     // The left side of an assignment: a variable (not a parameter, a `foreach` item or a constant), a field or an array
     // element of one, *p, p[i], or an element of a slice.
     const Type* Target(Expr& e, bool plain) {
+        ToThisField(e);
         if (e.kind == ExprKind::Field && IsModuleAlias(*e.kids[0])) ResolveQualified(e);
         if (e.kind == ExprKind::Name && !e.qual.empty()) {
             if (ScopeOf(e.qual).consts.count(e.text))
@@ -1066,9 +2022,17 @@ private:
             }
             return Check(e, nullptr);  // a variable of the module, or an unknown name
         }
-        if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*")))
+        if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*") ||
+              e.kind == ExprKind::Call))
             FailAt("OS2019", e, "this cannot be assigned to");
         const Type* t = Check(e, nullptr);
+        if (e.kind == ExprKind::Call && !e.refPlace) FailAt("OS2019", e, "this cannot be assigned to");
+        Changeable(e);
+        return t;
+    }
+    // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
+    // field or array element of one, *p, p[i], or an element of a slice. The root variable's index, or -1.
+    int Changeable(const Expr& e) {
         if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a str cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
@@ -1081,15 +2045,28 @@ private:
                 break;
             }
         }
+        if (root->kind == ExprKind::Call && root->refPlace) {
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
+            if (!g.refChangeable)
+                FailAt("OS2006", *root, "`" + g.display + "` lends this place to be read only (it has no `ref` parameter)");
+            return -1;
+        }
         if (!(root->kind == ExprKind::Name || root->kind == ExprKind::Index ||
               (root->kind == ExprKind::Unary && root->op == "*")))
             FailAt("OS2019", e, "this cannot be assigned to");
-        if (root->kind == ExprKind::Name && root->var >= 0)
+        if (root->kind == ExprKind::Name && root->var >= 0) {
             ReadOnlyCheck(fn->vars[static_cast<std::size_t>(root->var)], root->line, root->col);
-        return t;
+            return root->var;
+        }
+        if (root->kind == ExprKind::Name && root->isConst)
+            FailAt("OS2022", *root, "`" + root->text + "` is a constant: it cannot be changed");
+        return -1;
     }
     void ReadOnlyCheck(const VarInfo& vi, int line, int col) {
-        if (vi.isParam) Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed");
+        if (vi.isParam && vi.mode == ParamMode::Read && vi.name == "this")
+            Fail("OS2006", line, col, "this method borrows `this` to read: write `ref this` to change it");
+        if (vi.isParam && vi.mode == ParamMode::Read)
+            Fail("OS2006", line, col, "`" + vi.name + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)");
         if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
     }
 
@@ -1362,6 +2339,13 @@ private:
         if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         const Type* t = CheckInner(e, want);
         e.ty = t;
+        if (e.kind == ExprKind::Call && e.callee >= 0) {
+            FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+            if (g.lazy && !g.used) g.usedAt = Where(e);  // its mistakes say where it was first called
+            g.used = true;
+        }
+        if (e.kind == ExprKind::Call && e.builtin == 0 && e.callee >= 0 && P.funcs[static_cast<std::size_t>(e.callee)].refResult)
+            e.refPlace = true;
         Fold(e);
         return t;
     }
@@ -1514,6 +2498,7 @@ private:
         case ExprKind::Name: {
             if (!e.qual.empty()) return QualifiedName(e);
             int v = Lookup(e.text);
+            if (v == -1 && ToThisField(e)) return CheckInner(e, want);
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
@@ -1544,6 +2529,9 @@ private:
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+            if (MovedAt(v).first)
+                Fail("OS2059", e.line, e.col, "`" + e.text + "` was moved on line " + std::to_string(MovedAt(v).first) +
+                                                  ": it cannot be used until it is set again");
             e.var = v;
             return fn->vars[static_cast<std::size_t>(v)].type;
         }
@@ -1552,6 +2540,7 @@ private:
         case ExprKind::Call: return Call(e);
         case ExprKind::Field: {
             Expr& base = *e.kids[0];
+            if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, want, 0);
             if (IsModuleAlias(base)) {
                 ResolveQualified(e);
                 return CheckInner(e, want);
@@ -1560,6 +2549,7 @@ private:
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
             const Type* bt = Check(base, nullptr);
+            Consume(base, false);
             if ((bt->kind == Type::Kind::Array || bt->kind == Type::Kind::Slice) && e.text == "length") {
                 e.isLength = true;
                 if (bt->kind == Type::Kind::Array) {
@@ -1590,6 +2580,7 @@ private:
         }
         case ExprKind::Index: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
             if (bt->kind == Type::Kind::Ptr) {
                 NeedUnsafe(e.line, e.col, "indexing a pointer");
@@ -1647,7 +2638,10 @@ private:
                 et = Check(*e.kids[0], nullptr);
                 if (et == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
             }
-            for (auto& k : e.kids) Require(*k, Check(*k, et), et);
+            for (auto& k : e.kids) {
+                Require(*k, Check(*k, et), et);
+                Consume(*k, true);
+            }
             if (ContainsSlice(et))
                 Fail("OS2011", e.line, e.col, "a slice inside an array is not in the language yet (stage 5: borrows)");
             if (static_cast<long long>(e.kids.size()) * (et->size > 0 ? et->size : 1) > kMaxArrayBytes)
@@ -1738,6 +2732,10 @@ private:
                 Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
             } else if (a == strT && (op == "==" || op == "!=")) {
                 e.builtin = kStrEq;
+            } else if (a->kind == Type::Kind::Enum) {
+                if (a->payload)
+                    Fail("OS2012", e.line, e.col, "`" + op + "` cannot compare " + a->name + " values (they carry data): use `match`");
+                if (op != "==" && op != "!=") Fail("OS2012", e.line, e.col, "`" + op + "` does not order " + a->name + " values");
             } else if (a->kind == Type::Kind::Bool) {
                 if (op != "==" && op != "!=") Fail("OS2012", e.line, e.col, "`" + op + "` does not order bool values");
             } else if (a->kind != Type::Kind::Ptr) {
@@ -1786,6 +2784,17 @@ private:
     const Type* Call(Expr& e) {
         Expr& callee = *e.kids[0];
         std::size_t nargs = e.kids.size() - 1;
+        if (callee.kind == ExprKind::Name && fn && fn->methodOf >= 0 && Lookup(callee.text) == -1 &&
+            P.structs[static_cast<std::size_t>(fn->methodOf)].methods.count(callee.text)) {
+            // inside a method, another method of the same struct is called on its own: `Other()` is `this.Other()`
+            auto self = std::make_unique<Expr>();
+            self->kind = ExprKind::Name;
+            self->text = "this";
+            self->line = callee.line;
+            self->col = callee.col;
+            callee.kind = ExprKind::Field;
+            callee.kids.push_back(std::move(self));
+        }
         if (callee.kind == ExprKind::Name) {
             const std::string& name = callee.text;
             if (Lookup(name) >= 0) Fail("OS2002", callee.line, callee.col, "`" + name + "` is a variable, not a function");
@@ -1805,16 +2814,19 @@ private:
                 else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a str, found " + t->name);
                 return voidT;
             }
-            auto it = mod->funcs.find(name);
-            if (it == mod->funcs.end() && mod->name == "std.math") {  // std.math's own calls of its intrinsics
+            int fi = FindNamed(name, *mod, kFindFunc, callee.line, callee.col);
+            if (fi >= 0) return CallFunction(e, fi, callee, name);
+            if (mod->name == "std.math") {  // std.math's own calls of its intrinsics
                 if (const Type* r = MathIntrinsic(e, name, callee)) return r;
             }
-            if (it == mod->funcs.end()) Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
-            return CallFunction(e, it->second, callee, name);
+            if (const Type* t = Intrinsic(e, callee)) return t;
+            if (const Type* t = TypeCallee(e, callee)) return t;
+            Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         Expr& base = *callee.kids[0];
         const std::string& member = callee.text;
+        if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, nullptr, 1);
         if (IsModuleAlias(base)) {  // a function of another module: it must be public
             const std::string path = mod->imports.at(base.text);
             ModScope& t = ScopeOf(path);
@@ -1872,9 +2884,472 @@ private:
             e.builtin = member == "Length" ? kStrLength : kStrData;
             return member == "Length" ? u64 : PtrTo(u8);
         }
-        if (bt->kind == Type::Kind::Struct)
-            Fail("OS2011", callee.line, callee.col, "methods are not in the language yet (stage 4)");
+        if (bt->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+            auto m = si.methods.find(member);
+            if (m == si.methods.end()) Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
+            if (member == "Cleanup")
+                Fail("OS2045", callee.line, callee.col,
+                     "Cleanup runs by itself when the owner of the value ends; it is not called by hand");
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
+            if (g.isUnsafe && unsafeDepth == 0)
+                Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
+            if (nargs + 1 != g.params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+            ParamMode mode = g.modes[0];
+            if (mode == ParamMode::Ref) {
+                // `ref this`: the method changes the value it is called on, so that must be changeable storage (or a
+                // new value, which is changed and then cleaned up)
+                if (!IsTemporary(base)) {
+                    int root = Changeable(base);
+                    if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                }
+            }
+            e.thisMode = static_cast<int>(mode);
+            Args(e, g, 1, callee);
+            Consume(base, mode == ParamMode::Own);
+            ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
+            e.callee = m->second;
+            return g.result;
+        }
         Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
+    }
+
+    // How a checked value is used (design note 3.1 rules 1 and 2): `move` when it goes to a new owner (a variable,
+    // an `own` parameter, a field of a new struct or case, a result), else it is only lent. Only values that need
+    // cleanup are tracked (the others are copied). A new value that is only lent is cleaned up when its statement ends
+    // (dropAfter); a variable's value that moves is no longer its (moveFrom); a value that is only lent, or lives in a
+    // field, an element or a place a call lends, cannot move: its owner keeps it.
+    void Consume(Expr& e, bool move) {
+        const Type* t = e.ty;
+        if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (IsTemporary(e) || e.builtin == kEnumMake) {
+            if (!move) e.dropAfter = true;
+            return;
+        }
+        if (!move) return;
+        if (e.kind == ExprKind::Name && e.var >= 0) {
+            VarInfo& v = fn->vars[static_cast<std::size_t>(e.var)];
+            if (v.borrowed)
+                FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
+                                        (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
+                                        "): its value cannot move out of it");
+            e.moveFrom = true;
+            v.everMoved = true;
+            MarkMoved(e.var, e.line, e.col);
+            return;
+        }
+        if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
+        if (e.kind == ExprKind::Name)
+            FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
+        FailAt("OS2058", e, "a " + t->name + " cannot move out of a field, an element or a place a call lends: it stays "
+                            "with its owner (put another value in its place, or call a method that takes it out)");
+    }
+    static bool RawRoot(const Expr& e) { return BehindRawPointer(e); }
+    // `return e` in a function with a `ref` result: e must be a place inside a parameter that the caller lent (a
+    // `ref` one when the result may be changed through; a read one is enough otherwise, for an aggregate, which is
+    // passed by its address), or behind a pointer in `unsafe` code, or such a place lent by another call of this kind
+    // on one of those. Anything else (a local, a new value) is gone when the function returns.
+    void RefResultPlace(const Expr& e, const Expr& shown) {
+        const Expr* r = &e;
+        while (r->kind == ExprKind::Field || (r->kind == ExprKind::Index && r->kids[0]->ty &&
+                                              (r->kids[0]->ty->kind == Type::Kind::Array || r->kids[0]->ty->kind == Type::Kind::Slice)))
+            r = r->kids[0].get();
+        if (RawRoot(*r)) return;
+        if (r->kind == ExprKind::Call && r->refPlace) {
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(r->callee)];
+            if (g.refChangeable && !fn->refChangeable)
+                FailAt("OS2061", shown, "`" + fn->display + "` has no `ref` parameter, so its result is only read: it "
+                                        "cannot hand on a place lent to be changed");
+            const Expr* first = r->kids[0]->kind == ExprKind::Field && g.methodOf >= 0 ? r->kids[0]->kids[0].get()
+                                : r->kids.size() > 1 ? r->kids[1].get() : nullptr;
+            if (!first) FailAt("OS2061", shown, "a `ref` result must be a place inside a parameter");
+            RefResultPlace(*first, shown);
+            return;
+        }
+        if (r->kind == ExprKind::Name && r->var >= 0) {
+            const VarInfo& v = fn->vars[static_cast<std::size_t>(r->var)];
+            if (v.isParam && v.mode == ParamMode::Ref) return;
+            if (v.isParam && v.mode == ParamMode::Read && v.type->IsAggregate()) {
+                if (fn->refChangeable)
+                    FailAt("OS2061", shown, "`" + v.name + "` is only lent to read, but this function's `ref` result may be "
+                                            "changed through (it has a `ref` parameter)");
+                return;
+            }
+            FailAt("OS2061", shown, "`" + v.name + "` " +
+                                        (v.isParam ? std::string("is passed in a register or taken with `own`: it ends with the call")
+                                                   : std::string("is a local: it ends when the function returns")) +
+                                        ", so a `ref` result cannot point into it");
+        }
+        FailAt("OS2061", shown, "a `ref` result must be a place inside a parameter (or behind a pointer in `unsafe` code)");
+    }
+
+    // `E.Case` (with `call` 0: e is the Field) or `E.Case(args)` (with `call` 1: e is the Call): a plain enum's
+    // case is a constant; a case with data is made from the arguments, which move into it.
+    const Type* EnumCase(Expr& e, EnumInfo& tmpl, const Type* want, int call) {
+        Expr& field = call ? *e.kids[0] : e;
+        EnumInfo* enp = &tmpl;
+        std::vector<const Type*> pre;
+        if (tmpl.isGeneric) {
+            // `Option<i32>.Some(3)`, or the type arguments from where the value goes or from the case's values
+            int templ = tmpl.type->enumId;
+            const Expr& base = *field.kids[0];
+            std::vector<const Type*> targs;
+            if (!base.typeArgs.empty()) {
+                targs = TypeArgsOf(e, base, tmpl.decl->typeParams, {}, 0, ScopeOf(tmpl.module), tmpl.name, pre);
+            } else if (want && want->kind == Type::Kind::Enum && P.enums[static_cast<std::size_t>(want->enumId)].templ == templ) {
+                targs = P.enums[static_cast<std::size_t>(want->enumId)].targs;
+            } else {
+                const VariantDecl* vd = nullptr;
+                for (const VariantDecl& v : tmpl.decl->variants)
+                    if (v.name == field.text) vd = &v;
+                std::vector<const TypeRef*> params;
+                if (vd)
+                    for (const FieldDecl& f : vd->fields) params.push_back(f.type.get());
+                if (!call)
+                    Fail("OS2053", field.line, field.col,
+                         "cannot tell what `" + ParamList(tmpl.decl->typeParams) + "` is for `" + tmpl.name + "." + field.text +
+                             "`: write " + tmpl.name + "<" + ParamList(tmpl.decl->typeParams) + ">." + field.text);
+                Expr shown;
+                shown.line = field.line;
+                shown.col = field.col;
+                targs = TypeArgsOf(e, shown, tmpl.decl->typeParams, params, 0, ScopeOf(tmpl.module), tmpl.name, pre);
+            }
+            enp = &P.enums[static_cast<std::size_t>(InstEnum(templ, targs)->enumId)];
+        }
+        EnumInfo& en = *enp;
+        LayoutEnum(en.type->enumId);
+        int vi = VariantIndex(en, field.text);
+        if (vi < 0)
+            Fail("OS2010", field.line, field.col, en.name + " has no case `" + field.text + "` (its cases: " + CaseList(en) + ")");
+        const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
+        std::size_t nargs = call ? e.kids.size() - 1 : 0;
+        if (!call && !v.fields.empty())
+            Fail("OS2005", field.line, field.col,
+                 "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") + ": write " + en.name + "." +
+                     v.name + "(..)");
+        if (call && v.fields.empty())
+            Fail("OS2005", field.line, field.col, "`" + en.name + "." + v.name + "` carries no values: leave the ( ) out");
+        if (call && nargs != v.fields.size())
+            Fail("OS2005", field.line, field.col,
+                 "`" + en.name + "." + v.name + "` carries " + Plural(v.fields.size(), "value") + ", got " + std::to_string(nargs));
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& a = *e.kids[i + 1];
+            if (a.refArg || a.ownArg) FailAt("OS2048", a, "an enum case takes its values as they are: leave `ref`/`own` out");
+            const Type* done = i < pre.size() ? pre[i] : nullptr;
+            Require(a, done ? done : Check(a, v.fields[i].type), v.fields[i].type);
+            Consume(a, true);
+        }
+        e.variant = vi;
+        field.variant = vi;
+        if (!en.type->payload) {
+            e.isConst = true;
+            e.value = v.value;
+        } else {
+            e.builtin = kEnumMake;
+        }
+        e.ty = en.type;
+        return en.type;
+    }
+
+    static bool IsTemporary(const Expr& e) {
+        return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit;
+    }
+
+    // The arguments of a call of `g`, from its parameter `first` on (1 for a method: 0 is `this`): their modes, types,
+    // and what moves.
+    void Args(Expr& e, const FuncInfo& g, std::size_t first, const Expr& callee,
+              const std::vector<const Type*>* pre = nullptr) {
+        std::size_t nargs = e.kids.size() - 1;
+        for (std::size_t i = 0; i < nargs; ++i) {
+            Expr& arg = *e.kids[i + 1];
+            const Type* pt = g.params[first + i];
+            ParamMode mode = g.modes[first + i];
+            const Type* done = pre && i < pre->size() ? (*pre)[i] : nullptr;  // already checked (type inference)
+            if (mode == ParamMode::Ref) {
+                if (!arg.refArg)
+                    FailAt("OS2048", arg, "`" + g.display + "` changes this argument: write `ref` before it");
+                const Type* at = done ? done : Check(arg, nullptr);
+                if (at != pt)
+                    FailAt("OS2002", arg, "expected " + pt->name + ", found " + at->name +
+                                              " (a `ref` argument has exactly the parameter's type)");
+                if (!IsTemporary(arg)) {
+                    int root = Changeable(arg);
+                    if (root >= 0 && arg.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                }
+                continue;
+            }
+            if (arg.refArg) FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `ref`: leave `ref` out");
+            if (arg.ownArg && mode != ParamMode::Own)
+                FailAt("OS2048", arg, "this parameter of `" + g.display + "` is not `own`: leave `own` out");
+            Require(arg, done ? done : Check(arg, pt), pt);
+            Consume(arg, mode == ParamMode::Own);
+        }
+        (void)callee;
+    }
+
+    // ---- making values of a type: `T()` and `T(args)`
+    // Whether a T may start as all zero bytes (`T()` without an Init): numbers, bools, chars, strs and pointers;
+    // arrays and structs of those; an enum whose zero tag is a case. A struct with an Init method is made only by it.
+    bool Zeroable(const Type* t, std::string& why) {
+        switch (t->kind) {
+        case Type::Kind::Array: return Zeroable(t->elem, why);
+        case Type::Kind::Struct: {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (si.methods.count("Init")) {
+                why = si.name + " is made by its Init method: write " + si.name + "(..) with Init's arguments";
+                return false;
+            }
+            for (const FieldInfo& f : si.fields)
+                if (!Zeroable(f.type, why)) return false;
+            return true;
+        }
+        case Type::Kind::Enum: {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+            if (t->payload) {
+                for (const FieldInfo& f : en.variants[0].fields)
+                    if (!Zeroable(f.type, why)) return false;
+                return true;
+            }
+            for (const VariantInfo& v : en.variants)
+                if (v.value == 0) return true;
+            why = "no case of " + en.name + " is 0";
+            return false;
+        }
+        case Type::Kind::Slice: why = "a slice"; return false;
+        default: return true;
+        }
+    }
+    // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
+    const Type* TypeCallee(Expr& e, Expr& callee) {
+        const std::string& name = callee.text;
+        std::vector<const Type*> pre;
+        const Type* t = nullptr;
+        int sid = FindNamed(name, *mod, kFindStruct, callee.line, callee.col);
+        if (sid >= 0 && P.structs[static_cast<std::size_t>(sid)].isGeneric && callee.typeArgs.empty()) {
+            // `Box(5)`: the type arguments from the Init method's parameters
+            const StructInfo& tp = P.structs[static_cast<std::size_t>(sid)];
+            const FuncDecl* init = nullptr;
+            for (const FuncDecl& m : tp.decl->methods)
+                if (m.name == "Init") init = &m;
+            if (!init)
+                Fail("OS2053", callee.line, callee.col, "cannot tell what `" + ParamList(tp.decl->typeParams) + "` is for `" +
+                                                            tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
+            std::vector<const TypeRef*> params;
+            for (const Param& p : init->params) params.push_back(p.type.get());
+            if (e.kids.size() - 1 != params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + tp.name + ".Init` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
+            std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
+            t = InstStruct(sid, targs);
+        } else {
+            TypeRef r;
+            r.kind = TypeRef::Kind::Named;
+            r.name = name;
+            r.line = callee.line;
+            r.col = callee.col;
+            r.args = CloneTypes(callee.typeArgs);
+            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name));
+            static const std::set<std::string> prims = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
+                                                        "bool", "f32", "f64", "char", "str", "int", "long", "short", "sbyte",
+                                                        "byte", "uint", "ulong", "ushort", "float", "double"};
+            if (!known && !prims.count(name)) return nullptr;
+            t = Resolve(r, *mod);
+        }
+        e.builtin = kMake;
+        e.made = t;
+        std::size_t nargs = e.kids.size() - 1;
+        if (t->kind == Type::Kind::Struct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto init = si.methods.find("Init");
+            if (init != si.methods.end()) {
+                const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
+                if (nargs + 1 != g.params.size())
+                    Fail("OS2005", callee.line, callee.col,
+                         "`" + g.display + "` takes " + Plural(g.params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+                if (g.isUnsafe && unsafeDepth == 0)
+                    Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
+                Args(e, g, 1, callee, &pre);
+                ExclusiveCheck(e, nullptr);
+                e.callee = init->second;
+                return t;
+            }
+        }
+        if (nargs != 0)
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + t->name + "()` makes a value that starts as zeros and takes no arguments" +
+                     (t->kind == Type::Kind::Struct ? " (" + t->name + " has no Init method)" : std::string()));
+        std::string why;
+        if (!Zeroable(t, why)) Fail("OS2054", callee.line, callee.col, t->name + " cannot start as zeros: " + why);
+        if (!t->IsAggregate()) {  // a number, bool, char, plain enum or pointer: the constant 0
+            e.isConst = true;
+            e.value = 0;
+            e.fvalue = 0;
+        }
+        return t;
+    }
+
+    // Calls the compiler answers itself (design note section 22): SizeOf<T>(), NeedsCleanup<T>().
+    const Type* Intrinsic(Expr& e, Expr& callee) {
+        const std::string name = callee.text;
+        std::size_t nargs = e.kids.size() - 1;
+        auto args = [&](std::size_t n) {
+            if (nargs != n)
+                Fail("OS2005", callee.line, callee.col, "`" + name + "` takes " + Plural(n, "argument") + ", got " + std::to_string(nargs));
+            if (!callee.typeArgs.empty()) Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
+        };
+        // `x.Name(rest)`: the call turned into a method call on its first argument
+        auto toMethod = [&](const char* method) {
+            auto f = std::make_unique<Expr>();
+            f->kind = ExprKind::Field;
+            f->text = method;
+            f->line = callee.line;
+            f->col = callee.col;
+            f->kids.push_back(std::move(e.kids[1]));
+            e.kids.erase(e.kids.begin() + 1);
+            e.kids[0] = std::move(f);
+            return Call(e);
+        };
+        if (name == "CleanupAt") {
+            // CleanupAt(p): run the cleanup of the value p points at (unsafe: p must point at one, and it must not be
+            // used afterwards); what std.mem's Box and the collections do with what they hold
+            args(1);
+            NeedUnsafe(callee.line, callee.col, "`CleanupAt`");
+            const Type* pt = Check(*e.kids[1], nullptr);
+            if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAt` takes a pointer, found " + pt->name);
+            e.builtin = kCleanupAt;
+            e.made = pt->elem;
+            return voidT;
+        }
+        if (name == "panic") {
+            args(1);
+            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a str literal: the message");
+            Check(*e.kids[1], strT);
+            e.builtin = kPanic;
+            return voidT;
+        }
+        if (name == "CheckIndex") {
+            // CheckIndex(i, n): the program panics with "index out of bounds" unless i < n (the collections' check)
+            args(2);
+            for (int k = 1; k <= 2; ++k) Require(*e.kids[static_cast<std::size_t>(k)], Check(*e.kids[static_cast<std::size_t>(k)], u64), u64);
+            e.builtin = kCheckIndex;
+            return voidT;
+        }
+        if (name == "Hash" || name == "Equal") {
+            // Hash(x): a u64 from a whole number, bool, char, plain enum or str (std.collections' HashU64 and HashStr),
+            // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
+            args(name == "Hash" ? 1 : 2);
+            const Type* t = Check(*e.kids[1], nullptr);
+            if (t->kind == Type::Kind::Struct) return toMethod(name == "Hash" ? "Hash" : "Equals");
+            if (!t->IsInt() && t != boolT && !t->IsChar() && !t->IsPlainEnum() && t != strT)
+                FailAt("OS2002", *e.kids[1], "`" + name + "` takes a whole number, a bool, a char, a plain enum, a str, or a "
+                                             "struct with a " + (name == "Hash" ? "Hash()" : "Equals(other)") + " method; found " + t->name);
+            if (name == "Equal") {
+                e.kind = ExprKind::Binary;
+                e.op = "==";
+                e.kids.erase(e.kids.begin());
+                return CheckInner(e, nullptr);
+            }
+            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("std.collections"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, "std.collections has no HashU64/HashStr");
+            e.builtin = kHash;
+            e.callee = f;
+            return u64;
+        }
+        if (name == "SizeOf" || name == "NeedsCleanup") {
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + name + "<T>()` takes no arguments");
+            const Type* t = Resolve(*callee.typeArgs[0], *mod);
+            e.made = t;
+            e.isConst = true;
+            if (t->kind == Type::Kind::Struct) Layout(t->structId);
+            if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
+            if (name == "SizeOf") {
+                e.builtin = kSizeOf;
+                e.value = t->size;
+                return u64;
+            }
+            e.builtin = kNeedsCleanup;
+            e.value = NeedsCleanup(t) ? 1 : 0;
+            return boolT;
+        }
+        return nullptr;
+    }
+    // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does.
+    bool NeedsCleanup(const Type* t) {
+        if (t->cleanup >= 0) return t->cleanup == 1;
+        if (t->kind == Type::Kind::Struct) Layout(t->structId);
+        if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
+        if (t->kind == Type::Kind::Array) NeedsCleanup(t->elem);
+        return TypeNeedsCleanup(P, t);
+    }
+
+    // Design note 3.1 rule 5: while a value is lent to be changed (`ref`), nothing else in the same call may use it.
+    static void Roots(const Expr& e, std::vector<int>& out) {
+        if (e.kind == ExprKind::Name && e.var >= 0) out.push_back(e.var);
+        for (const auto& k : e.kids)
+            if (k) Roots(*k, out);
+    }
+    static int RootVar(const Expr* e) {
+        while (e && (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
+                                                    e->kids[0]->ty->kind == Type::Kind::Array)))
+            e = e->kids[0].get();
+        return e && e->kind == ExprKind::Name ? e->var : -1;
+    }
+    // The path from the root variable: field names and constant indexes ("" for an index not known while compiling).
+    static int Path(const Expr* e, std::vector<std::string>& out) {
+        std::vector<std::string> rev;
+        while (e && (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
+                                                    e->kids[0]->ty->kind == Type::Kind::Array))) {
+            if (e->kind == ExprKind::Field) rev.push_back("." + e->text);
+            else rev.push_back(e->kids[1]->isConst ? "[" + Dec(e->kids[1]->value) + "]" : "");
+            e = e->kids[0].get();
+        }
+        out.assign(rev.rbegin(), rev.rend());
+        return e && e->kind == ExprKind::Name ? e->var : -1;
+    }
+    static bool Overlap(const Expr* a, const Expr* b) {
+        std::vector<std::string> pa, pb;
+        int ra = Path(a, pa), rb = Path(b, pb);
+        if (ra < 0 || ra != rb) return false;
+        for (std::size_t i = 0; i < pa.size() && i < pb.size(); ++i)
+            if (!pa[i].empty() && !pb[i].empty() && pa[i] != pb[i]) return false;
+        return true;
+    }
+    void ExclusiveCheck(const Expr& call, const Expr* refThis) {
+        std::vector<std::pair<int, const Expr*>> lent;
+        if (refThis) lent.push_back({RootVar(refThis), refThis});
+        for (std::size_t i = 1; i < call.kids.size(); ++i)
+            if (call.kids[i]->refArg) lent.push_back({RootVar(call.kids[i].get()), call.kids[i].get()});
+        for (const auto& l : lent) {
+            if (l.first < 0) continue;
+            std::vector<const Expr*> others;
+            if (refThis && l.second != refThis) others.push_back(refThis);
+            if (call.kids[0]->kind == ExprKind::Field && !refThis && call.thisMode >= 0) others.push_back(call.kids[0]->kids[0].get());
+            for (std::size_t i = 1; i < call.kids.size(); ++i)
+                if (call.kids[i].get() != l.second) others.push_back(call.kids[i].get());
+            for (const Expr* o : others) {
+                if (o->refArg || o == refThis) {
+                    // two things lent to be changed: a conflict unless they are different parts of the value
+                    // (different fields, or array elements at different constant indexes)
+                    if (Overlap(l.second, o))
+                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(l.first)].name +
+                                                 "` is lent to be changed twice in this call");
+                    continue;
+                }
+                // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
+                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address
+                if (o->ty && !o->ty->IsAggregate()) continue;
+                std::vector<int> used;
+                Roots(*o, used);
+                for (int u : used)
+                    if (u == l.first)
+                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(u)].name +
+                                                 "` is lent to be changed in this call, so it cannot be used again in it");
+            }
+        }
     }
 
     // std.math's intrinsics (section 21), or null when `member` is not one. The compiler lowers them itself (the
@@ -1911,15 +3386,74 @@ private:
     }
 
     // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
+    std::string Where(const Expr& e) const {
+        int file = fn ? fn->file : mod->file;
+        return P.files[static_cast<std::size_t>(file)]->path + ":" + std::to_string(e.line) + ":" + std::to_string(e.col);
+    }
+
+    // The type arguments of a call of a generic: written (`Max<i64>(..)`), or worked out from the arguments
+    // (design note 2.4: `Max(3, 7)` is `Max<i32>`; a literal takes its usual type when nothing else decides).
+    // `params` are the generic's parameter types as written, `first` the first one the arguments go to; the
+    // arguments checked on the way are left in `pre`.
+    std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,
+                                        const std::vector<const TypeRef*>& params, std::size_t first,
+                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre) {
+        std::size_t nargs = e.kids.size() - 1;
+        pre.assign(nargs, nullptr);
+        std::vector<const Type*> targs;
+        if (!callee.typeArgs.empty()) {
+            if (callee.typeArgs.size() != tps.size())
+                Fail("OS2056", callee.line, callee.col,
+                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                         ">), got " + std::to_string(callee.typeArgs.size()));
+            for (const auto& ta : callee.typeArgs) targs.push_back(Resolve(*ta, *mod));
+            return targs;
+        }
+        std::map<std::string, const Type*> got;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
+                Expr& arg = *e.kids[i + 1];
+                if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
+                const TypeRef& pr = *params[first + i];
+                if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name))) continue;
+                pre[i] = Check(arg, nullptr);
+                Unify(pr, pre[i], tps, gms, got);
+            }
+        }
+        for (const TypeParam& tp : tps) {
+            auto it = got.find(tp.name);
+            if (it == got.end())
+                Fail("OS2053", callee.line, callee.col,
+                     "cannot tell what `" + tp.name + "` is for `" + shown + "`: write " + shown + "<" + ParamList(tps) + ">(..)");
+            targs.push_back(it->second);
+        }
+        return targs;
+    }
+
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;
+        std::vector<const Type*> pre;
+        if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
+            const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
+            if (nargs != tp.decl->params.size())
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + name + "` takes " + Plural(tp.decl->params.size(), "argument") + ", got " + std::to_string(nargs));
+            std::vector<const TypeRef*> params;
+            for (const Param& p : tp.decl->params) params.push_back(p.type.get());
+            std::vector<const Type*> targs =
+                TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
+            idx = InstFunc(idx, targs, Where(callee));
+        } else if (!callee.typeArgs.empty()) {
+            Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
+        }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
         if (g.isUnsafe && unsafeDepth == 0)
             Fail("OS2009", callee.line, callee.col, "calling the unsafe function `" + name + "` needs an `unsafe` block");
         if (nargs != g.params.size())
             Fail("OS2005", callee.line, callee.col,
                  "`" + name + "` takes " + Plural(g.params.size(), "argument") + ", got " + std::to_string(nargs));
-        for (std::size_t i = 0; i < nargs; ++i) Require(*e.kids[i + 1], Check(*e.kids[i + 1], g.params[i]), g.params[i]);
+        Args(e, g, 0, callee, &pre);
+        ExclusiveCheck(e, nullptr);
         e.callee = idx;
         return g.result;
     }
@@ -1942,6 +3476,9 @@ private:
             from = Check(k, nullptr);
         }
         if (from == to) return to;
+        if (from->IsPlainEnum() && to->IsInt()) return to;  // a case's number
+        if (to->kind == Type::Kind::Enum)
+            Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`: name one of its cases");
         bool fromInt = from->IsInt() || from == boolT;
         if (to->IsInt() && fromInt) return to;
         if (to->IsInt() && from->IsFloat()) return to;
@@ -1964,6 +3501,17 @@ private:
     const Type* StructLit(Expr& e) {
         const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
         if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
+        if (found->isGeneric || !e.typeArgs.empty()) {
+            if (found->isGeneric && e.typeArgs.empty())
+                Fail("OS2053", e.line, e.col, "write the type arguments: " + found->name + "<" + ParamList(found->decl->typeParams) + "> { .. }");
+            TypeRef r;
+            r.kind = TypeRef::Kind::Named;
+            r.name = e.text;
+            r.line = e.line;
+            r.col = e.col;
+            r.args = CloneTypes(e.typeArgs);
+            found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
+        }
         const StructInfo& si = *found;
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
@@ -1974,6 +3522,7 @@ private:
             if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
             if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
             Require(*e.kids[i], Check(*e.kids[i], f->type), f->type);
+            Consume(*e.kids[i], true);
         }
         for (const FieldInfo& fi : si.fields)
             if (!seen.count(fi.name))

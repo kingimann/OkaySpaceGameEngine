@@ -1,0 +1,10 @@
+module map_missing_key
+
+// Map.Get of a key the Map does not have is a panic (section 22: ask Has first).
+
+void main() {
+    Map<str, i32> m = Map<str, i32>()
+    m.Set("a", 1)
+    print(m.Get("a"))
+    print(m.Get("b"))
+}

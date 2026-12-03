@@ -1,0 +1,1 @@
+bad/enum_contains_itself.okay:3:6: error OS2018: enum List contains itself

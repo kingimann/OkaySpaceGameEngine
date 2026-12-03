@@ -1,0 +1,18 @@
+module ref_result_read_param
+
+// A function with a `ref` parameter hands out places that may be changed: it cannot hand out one of a read parameter.
+
+struct Pair {
+    i32 a
+    i32 b
+}
+
+ref i32 Pick(ref Pair p, Pair q) {
+    return q.a
+}
+
+void main() {
+    Pair p = Pair{a = 1, b = 2}
+    Pair q = Pair{a = 3, b = 4}
+    Pick(ref p, q) = 9
+}

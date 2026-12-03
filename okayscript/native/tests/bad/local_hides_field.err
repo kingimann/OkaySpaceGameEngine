@@ -1,0 +1,1 @@
+bad/local_hides_field.okay:6:13: error OS2004: `x` is already a field of P (line 4)

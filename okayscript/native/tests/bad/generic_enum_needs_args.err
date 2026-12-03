@@ -1,0 +1,1 @@
+bad/generic_enum_needs_args.okay:6:19: error OS2053: cannot tell what `T` is for `Maybe.Nothing`: write Maybe<T>.Nothing

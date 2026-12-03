@@ -1,0 +1,1 @@
+bad/use_after_move.okay:8:11: error OS2059: `a` was moved on line 7: it cannot be used until it is set again

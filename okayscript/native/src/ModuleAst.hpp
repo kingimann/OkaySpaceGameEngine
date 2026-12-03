@@ -21,6 +21,7 @@ struct TypeRef {
     std::string name;               // Named: i32, bool, Vec2, ...
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
+    std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`)
     int line = 0;
     int col = 0;
     TypeRef();   // defined below Expr, which the size member needs complete
@@ -57,6 +58,9 @@ struct Expr {
     std::vector<int> fieldLines, fieldCols;
     std::unique_ptr<TypeRef> type;  // Cast
     bool parens = false;            // written inside ( )
+    bool refArg = false;            // a call argument written `ref x` (design note 3.1 rule 3)
+    bool ownArg = false;            // a call argument written `own x`
+    std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<i64>(..)`, `List<i32>()`
 
     // Filled by the checker.
     const Type* ty = nullptr;
@@ -72,6 +76,12 @@ struct Expr {
     std::string qual;        // Name: the module it is looked up in (`lib.LIMIT` becomes Name LIMIT with qual "lib"); "" here
     bool isLength = false;   // Field: `.length` of an array (a constant) or a slice (its second word)
     bool toSlice = false;    // an array used where a slice is wanted: the value is a view of it
+    int thisMode = -1;       // Call of a method: how the receiver (kids[0]->kids[0]) is passed (a ParamMode)
+    int variant = -1;        // an enum case: its index
+    const Type* made = nullptr;  // kMake, kSizeOf, kNeedsCleanup: the type
+    bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
+    bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
+    bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
 };
 
 enum class StmtKind {
@@ -81,7 +91,24 @@ enum class StmtKind {
     Break, Continue,
     Switch,    // expr = the value; per case i: caseValues[i] (empty: default), body[i] a Block
     Const,     // a local `const`: name, declType (may be null), expr
+    Match,     // match (expr) { arms }: one arm per case, tried in order
 };
+
+// A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
+// with patterns for its data (`Number(v)`, `Shape.Rect(w, _)`).
+struct Pattern {
+    enum class Kind { Wild, Bind, Literal, Variant } kind = Kind::Wild;
+    std::string name;                    // Bind: the new name; Variant: the case (maybe `Enum.Case` or `lib.Enum.Case`)
+    std::unique_ptr<Expr> literal;       // Literal
+    std::vector<Pattern> subs;           // Variant: one per field of the case's data
+    bool hasParens = false;              // Variant written with ( )
+    int line = 0;
+    int col = 0;
+    // Filled by the checker.
+    int variant = -1;  // Variant: the case's index in its enum
+    int var = -1;      // Bind: the variable
+};
+struct MatchArm;
 
 struct Stmt {
     StmtKind kind = StmtKind::Block;
@@ -111,10 +138,31 @@ struct Stmt {
 
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
+    std::vector<MatchArm> arms;  // Match
 };
+
+struct MatchArm {
+    Pattern pattern;
+    std::unique_ptr<Expr> guard;  // `pattern if cond =>`, may be null
+    std::unique_ptr<Stmt> body;
+    int line = 0;
+    int col = 0;
+};
+
+// How a parameter receives its argument (design note 3.1 rule 3): no word, a borrow to read; `ref`, a borrow to
+// change (the caller writes `ref x`); `own`, the argument moves in (a copyable one is copied).
+enum class ParamMode { Read, Ref, Own };
 
 struct Param {
     std::unique_ptr<TypeRef> type;
+    std::string name;
+    int line = 0;
+    int col = 0;
+    ParamMode mode = ParamMode::Read;
+};
+
+// `<T, U>` after a generic function's or struct's name.
+struct TypeParam {
     std::string name;
     int line = 0;
     int col = 0;
@@ -127,12 +175,18 @@ struct FuncDecl {
     bool isPublic = false;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
+    bool refResult = false;           // `ref T f(..)`: the result is a place inside a parameter (design note 3.1 rule 4)
     std::vector<Param> params;
     std::unique_ptr<Stmt> body;  // null for an `extern "C"` declaration
     // C interop (design note 6.7, section 21): `export "C"` makes the function callable from C under its own name with
     // the platform's C calling convention; `extern "C"` declares a C function defined elsewhere (no body).
     bool cExport = false;
     bool cExtern = false;
+    // A method (a function written inside a struct): how it takes the struct it is called on. Without a `this`
+    // parameter it borrows it to read (Read); `ref this` borrows it to change; `own this` takes it.
+    bool isMethod = false;
+    ParamMode thisMode = ParamMode::Read;
+    std::vector<TypeParam> typeParams;  // a generic function
 };
 
 struct FieldDecl {
@@ -148,6 +202,27 @@ struct StructDecl {
     int col = 0;
     bool isPublic = false;
     std::vector<FieldDecl> fields;
+    std::vector<FuncDecl> methods;
+    std::vector<TypeParam> typeParams;  // a generic struct
+};
+
+// One case of an enum: `Name`, `Name(T a, U b)` (a case with data), or `Name = 5` (a plain enum's number).
+struct VariantDecl {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    std::vector<FieldDecl> fields;
+    std::unique_ptr<Expr> value;  // plain enums only: the case's number
+};
+
+struct EnumDecl {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    bool isPublic = false;
+    std::unique_ptr<TypeRef> base;  // `enum E : u8`: the type of the number that tells the cases apart (i32 if none)
+    std::vector<VariantDecl> variants;
+    std::vector<TypeParam> typeParams;
 };
 
 struct ImportDecl {
@@ -175,6 +250,7 @@ struct ModuleFile {
     int col = 0;
     std::vector<ImportDecl> imports;
     std::vector<StructDecl> structs;
+    std::vector<EnumDecl> enums;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
 };

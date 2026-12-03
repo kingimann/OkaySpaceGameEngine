@@ -1,0 +1,9 @@
+module m
+
+struct P {
+    i32 x
+    void Set(i32 v) { x = v }
+}
+
+void main() {
+}

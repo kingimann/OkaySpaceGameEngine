@@ -1,0 +1,1 @@
+bad/array_not_zeroable.okay:16:15: error OS2054: an array of Handle without a value would start as zeros, but Handle is made by its Init method: write Handle(..) with Init's arguments

@@ -1,0 +1,85 @@
+module own_moves
+
+// Design note 3.1 rule 2 and section 22: moves. A value that needs cleanup moves to a new owner (a variable, an
+// `own` parameter, a struct field, an enum case, a result); its old variable is not cleaned up again. Moves that
+// happen on some paths only (an `if`) are tracked while running (a drop flag). At the end everything made is gone:
+// std.mem's LiveBlocks() is 0.
+
+struct Res {
+    i32 id
+    void Cleanup(ref this) {
+        print(-id)
+    }
+}
+
+struct Two {
+    Res first
+    Res second
+}
+
+enum Slot {
+    Empty,
+    Full(Res r),
+}
+
+Res Make(i32 id) {
+    return Res{id = id}
+}
+
+// a result moves out of a local: the local is not cleaned up
+Res Pass(own Res r) {
+    print(r.id)
+    return r
+}
+
+void Keep(own Res r) {
+    print(r.id)
+}
+
+void Maybe(bool give) {
+    Res a = Make(30)
+    if (give) {
+        Keep(own a)
+    }
+    print(0)
+}  // a is cleaned up here only when it was not given away
+
+Box<i64> Boxed(i64 v) {
+    Box<i64> b = Box<i64>(v)
+    return b
+}
+
+void Work() {
+    Res a = Make(1)
+    Res b = a              // moves: only b is cleaned up
+    Res c = Pass(own b)    // prints 1; b moved into Pass, the result into c
+    Two t = Two{first = c, second = Make(2)}
+    Slot s = Slot.Full(Make(3))
+    match (s) {
+        Full(r) => print(r.id)
+        Empty => print(0)
+    }
+    Maybe(true)
+    Maybe(false)
+    Res d = Make(4)
+    d = Make(5)            // 4 is cleaned up first
+    Res e = Make(6)
+    Keep(own e)
+    e = Make(7)            // e had moved: nothing to clean up, then it holds 7 again
+    for (i32 i = 0; i < 3; i++) {
+        Res r = Make(100 + i)
+        Keep(own r)        // moved out every round: never cleaned up in the loop
+    }
+    Box<i64> bx = Boxed(99)
+    print(bx.Get())
+    List<Res> keep = List<Res>()
+    keep.Push(Make(8))
+    keep.Push(Make(9))
+    Res last = keep.Pop()
+    print(last.id)
+}  // 9 (last), list(8), bx, e(7), d(5), s(3), t(c=1, 2)
+
+void main() {
+    Work()
+    print(LiveBlocks())
+}

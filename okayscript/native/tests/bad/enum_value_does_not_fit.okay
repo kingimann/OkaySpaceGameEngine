@@ -1,0 +1,6 @@
+module m
+
+enum Small : u8 { A, B = 300 }
+
+void main() {
+}

@@ -1,0 +1,7 @@
+module m
+
+struct P { i32 x }
+
+void main() {
+    var p = P(3)
+}

@@ -1,0 +1,1 @@
+bad/string_used_before_set.okay:7:11: error OS2007: `s` is used before it is set

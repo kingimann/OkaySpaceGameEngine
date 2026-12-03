@@ -421,6 +421,11 @@ i32 main() {
 - **Constraints are interfaces**, checked when the generic is declared, not when it is used: inside
   `T Max<T: Ordered>(T a, T b)` only what `Ordered` offers may be called on `a`. So a generic error points at the
   generic or at the call, never deep inside an instance.
+- **As built (section 22, 2026-12-02):** interfaces do not exist yet, so constraints are refused (OS2011) and each
+  instance is checked on its own copy of the declaration, like a C++ template; a mistake inside an instance names the
+  instance and where it was first used (`... (in Max<bool>, used at main.okay:9:11)`). A generic struct's methods are
+  checked and compiled only when called, so `List<String>` works although `List.Sort` needs `<`. When interfaces
+  come, constraints are checked at the declaration as written above.
 
 ### 2.3 Interfaces
 
@@ -473,7 +478,9 @@ The rules:
 4. **Borrows are second-class.** A borrow is not a type. It cannot be put in a variable, a field, a list, a lambda's
    captures or a return value, so it can never point at something that is gone. One exception keeps collections
    usable: a function may return `ref T` drawn from one of its `ref` parameters (`list.At(i)`); the result must be used
-   inside the same statement (`list.At(i).hp -= 5`) and cannot be stored.
+   inside the same statement (`list.At(i).hp -= 5`) and cannot be stored. (Section 22: a function with no `ref`
+   parameter may return `ref T` drawn from a read parameter, and then the place is only read: `list.Get(i).hp`. This
+   lets a read-only borrow of a List hand out its items without copying them.)
 5. **Exclusive change.** While a value is borrowed to change, nothing else may read or change it: `Swap(ref a, ref a)`
    and `Push(ref list, list[0])` are compile errors. A `foreach` borrows its collection for the whole body, so the
    body cannot add to or remove from it.
@@ -520,9 +527,12 @@ objects).
 ### 3.3 Allocation
 
 - **The runtime allocator** gets pages from the OS (`mmap` on Linux, `VirtualAlloc` on Windows) and hands out
-  blocks. Stage 5 links the allocator that already exists, okay-cc's `lib/alloc.c` (with `lib/sys.c` and
-  `lib/mem.c`), through `extern "C"`. It is not written a second time (rule 19d). When OkayScript has a better one, it
-  replaces `alloc.c` for both languages in the same change and is exported under the C names.
+  blocks. ~~Stage 5 links the allocator that already exists, okay-cc's `lib/alloc.c`, through `extern "C"`.~~
+  **Changed 2026-12-02 (section 22):** the owner asked for the allocator to be written in OkayScript on the OS layer,
+  and `extern "C"` only exists for objects linked into C++ programs (section 21), not for executables. So
+  `okayscript/std/mem.okay` is the allocator, in OkayScript. That leaves two allocators in the repository (this one and
+  okay-cc's `lib/alloc.c`); the next step is to export the OkayScript one under the C names and delete `alloc.c` in the
+  same change (rule 19d; listed in `docs/engine/shared_code.md`).
 - **Allocators are values** that implement `interface Allocator { ptr<u8> Alloc(usize size, usize align); void
   Free(ptr<u8> p, usize size) }`. Collections take one as a generic parameter with the global allocator as the default
   (`List<T, A: Allocator = Global>`), so arenas and frame allocators (games, the compiler itself) need no new
@@ -1653,6 +1663,172 @@ results); the System V ELF gABI and the GNU `.note.GNU-stack` convention (an emp
 floor and square root; the C++ `Noise.hpp` of this repository (our own code) for the port. g++ and the system linker
 were used only to build and link the test programs. No code from other compilers or libraries. **IP:** none found.
 
+## 22. Stage 4 and 5 report (2026-12-02): methods, enums and `match`, generics, ownership, the heap, collections
+
+Built on the local branch `local/okayscript-stage4` (commits `00a0966ff`, `37dd2069a`, `da4906f9d`, `d9bec0d67`,
+`cff1f0624`; the targets work of section 20 and the C interop of section 21 merged in). The code is in
+`okayscript/native/src` (ModuleParser, Check, Lower) and `okayscript/std` (`mem.okay`, `collections.okay`,
+`text.okay`, small changes to `core.okay`). Everything below runs on linux-x64, linux-arm64 and windows-x64.
+
+### 22.1 What works
+
+**Methods** (1.4): functions written inside a struct. `this` is the value the method is called on: borrowed to read
+(no word), to change (`ref this`) or taken (`own this`). Fields and other methods are named on their own inside a
+method (`hp`, `Heal(5)`). Calls work on variables, fields, array elements, `ref` results and new values
+(`MakeList().Length()`). `void Init(ref this, ...)` makes a value: `Vec2(1, 2)` is zeros, then Init; `T()` is zeros
+when T allows it (OS2054 otherwise). `void Cleanup(ref this)` runs by itself (calling it by hand is OS2045).
+
+**Parameter modes** (3.1 rule 3): `ref T x` (the caller writes `ref a`) and `own T x` (`own a`, optional), checked
+both ways (OS2048). Exclusive change (rule 5, OS2049): `Swap(ref a, ref a)` is refused, `Swap(ref c[0], ref c[3])` and
+different fields are allowed; a number, bool, char or pointer read from the lent value as another argument is allowed
+(`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not.
+
+**Enums and `match`** (2.1, 1.4): plain enums (`enum Dir : u8 { N, E = 5 }`, compared, `as` integer, `switch`) and
+enums with data (`Shape.Circle(2.0)`), laid out as the tag then the largest case. `match` takes enums, integers,
+chars, bools and strs; arms bind the data of a case (`Rect(w, _) if w > 2.0 => ...`), and the checker proves every
+value has an arm (OS2050, naming the missing cases) and that every arm can be reached (OS2051), with a usefulness
+matrix over nested patterns.
+
+**Generics** (2.2): generic functions, structs and enums, one copy per distinct list of type arguments (cached;
+symbols such as `std.collections.Map<str,i64>.Get`). Type arguments are inferred at calls from the arguments, from the
+type the value goes to, and from Init's parameters (`Box(5)` is `Box<i32>`); OS2053 when they cannot be. See 2.2 for
+the deviation: instances are checked one by one; constraints wait for interfaces. `SizeOf<T>()` and
+`NeedsCleanup<T>()` are constants.
+
+**Ownership** (3.1 rules 1 and 2): a value needs cleanup when its type has a Cleanup method or holds one that does. It
+is cleaned up when its variable's block ends (newest first), when it is overwritten, after its statement when it is a
+new value that is only lent (`Print(MakeString().AsStr())`), and on `return`, `break` and `continue` for what they
+leave. Assigning it to a variable, passing it to an `own` parameter, putting it in a struct, an enum case or a list,
+or returning it moves it: its old variable is not cleaned up and cannot be read again until it is set again (OS2059,
+"`a` was moved on line 7"), also when the move happened on only one path of an `if`; a move inside a loop of a
+variable from before the loop is refused unless it is set again before the round ends (OS2059). Moving out of a value
+that is only lent (a parameter without `own`, a `foreach` item, a `match` name) is OS2057; out of a field, an element
+or a `ref` result, OS2058. A module variable cannot hold a value that needs cleanup (OS2060). An array of such values
+without a starting value must allow zeros (OS2054). How it is built: a variable that can move, or starts empty, has a
+drop flag (one stack word) that its cleanup tests; the others are cleaned up without a test. Cleanup code ("drop glue")
+is emitted inline per type: the Cleanup method, then the fields; for an enum, the fields of the case it holds; for an
+array, each element (a loop above 4).
+
+**`ref` results** (3.1 rule 4): `ref T At(ref this, u64 i)` returns a place inside a parameter; the call can be read,
+assigned (`list.At(i) = x`, `box.At().hp -= 5`), passed as `ref` and used as a method receiver, inside the statement.
+The checker proves the place is inside a `ref` parameter, a read aggregate parameter (then the place is read-only:
+OS2006 when written), behind a raw pointer in `unsafe`, or another `ref` result of those (OS2061 otherwise).
+
+**The heap** (`okayscript/std/mem.okay`, 3.3): `Alloc(size)`, `Free(p, size)`, `Realloc(p, old, new)`,
+`CopyBytes`, `MoveBytes`, `LiveBlocks()`. Nine size classes (16 to 4096 bytes) with free lists, refilled from 1 MiB
+chunks; larger blocks are their own mappings and go back to the OS when freed; out of memory is a panic. The only OS
+calls are `sys.MMAP` and `sys.MUNMAP`, two new rows in the one OS-call table (`okayscript/native/src/Target.cpp`):
+x86-64 `mmap`/`munmap`, arm64 222/215, windows-x64 `VirtualAlloc`/`VirtualFree` (new functions in `WindowsOs.cpp`,
+with Linux stand-ins in OkayCodegen's `windows_pe.cpp` for the tests). `Box<T>`: one T on the heap; `Get()`, `At()`,
+`Take()`; recursive types go through it (`enum Tree { Leaf, Node(i64 v, Box<Tree> l, Box<Tree> r) }`).
+
+**Collections** (`okayscript/std/collections.okay`): `List<T>` (Push, Pop, At, Get, Insert, RemoveAt, Swap, Clear,
+Reserve, Length, Sort: introsort with median-of-three, insertion sort below 17 items and heapsort past 2 log n levels;
+indexes checked with "index out of bounds (index 3, length 3)"). `Map<K, V>` (open addressing with linear probing,
+removed-slot markers, grows at three quarters; Set, Has, Get, At, Remove, Length, and Slots/Filled/KeyAt/ValueAt to go
+through it). Keys are whole numbers, bools, chars, plain enums, strs, or structs with `u64 Hash()` and
+`bool Equals(T other)` methods (String has both): the intrinsics `Hash(x)` and `Equal(a, b)` pick one. `HashU64`
+(shifts and xors around two multiplications by 2^64 divided by the golden ratio, made odd: every step is a bijection)
+and `HashStr` use `math.WrappingMul` (section 21).
+
+**String** (`okayscript/std/text.okay`; `string` names it too): `String("text")`, Append, Push (a char as UTF-8),
+PushByte, AppendI64, AppendU64, AppendF64 (the shortest text that reads back, the same digits `print` shows, through
+std.core's new `FormatF64`, which `PrintF64` now uses too), AsStr, Slice, Equals, Hash, Clear, Reserve.
+`ParseI64(s, ref out)` and `ParseF64(s, ref out)` return false for text that is not a number (or an i64 that does not
+fit).
+
+**Other intrinsics:** `panic("message")` (a function may end with it), `CheckIndex(i, n)`, `CleanupAt(p)` (unsafe: run
+the cleanup of what p points at; how the collections clean up their items).
+
+### 22.2 Example (from `tests/run/tokenizer.okay`, which uses all of the above together)
+
+```
+enum Token { Number(i64 value), Name(String text), Op(char symbol), Open, Close, End }
+enum Expr { Num(i64 value), Var(String name), Bin(char op, Box<Expr> left, Box<Expr> right) }
+
+Expr Parse(List<Token> toks, ref u64 at, i32 minPrec) {
+    Expr left = Primary(toks, ref at)
+    while (true) {
+        char op = ' '
+        match (toks.Get(at)) {
+            Op(s) => op = s
+            _ => {}
+        }
+        ...
+        left = Expr.Bin(op, Box<Expr>(left), Box<Expr>(right))   // left moves into the Box, then is set again
+    }
+    return left
+}
+```
+
+### 22.3 New error codes
+
+OS2045 Cleanup called by hand; OS2046 Init or Cleanup of the wrong shape; OS2048 `ref`/`own` written or missing
+wrongly; OS2049 a value lent to be changed used again in the same call; OS2050 `match` does not cover every value;
+OS2051 an arm that is never reached; OS2052 a pattern that does not fit; OS2053 type arguments that cannot be worked
+out; OS2054 a type that cannot start as zeros; OS2055 `this` misused; OS2056 wrong number of type arguments; OS2057
+move out of a lent value; OS2058 move out of a field, an element or a `ref` result; OS2059 use after move, move inside
+a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. (OS2040 to
+OS2042 are C interop's, section 21; the stage 4 codes that collided were renumbered to OS2055 and OS2056 at the merge.)
+
+### 22.4 Tests (as run, linux-x64 machine, 4 cores)
+
+- `JOBS=2 bash okayscript/native/build.sh --test`: for each of linux-x64, linux-arm64 (our simulator) and windows-x64
+  (kernel32 stand-ins): native programs 119 passed, panic programs 30 passed, bad programs 146 passed, 0 failed;
+  interop programs 4 passed. New in stages 4 and 5: run/ `methods_basic`, `methods_ref_params`, `enum_match`,
+  `enum_layout`, `generics_basic`, `generics_nested`, `own_cleanup_order`, `own_moves`, `heap_box_tree`, `list_basic`,
+  `map_basic`, `string_basic`, `tokenizer`; panic/ `list_index`, `list_pop_empty`, `map_missing_key`, `panic_call`;
+  52 bad/ programs (one or more per rule above; `export_generic` for C interop). The heap and collection programs end with `LiveBlocks()` = 0.
+- `bash tools/okaycodegen/build.sh --test`: every suite 0 failed (encode 40, objfile 20, abi 12, ir 4, coff 1,
+  win64_abi 32, arm64 encode 153, arm64 abi 20, arm64 elf 42, arm64 programs 11, arm64 link 23, win64_pe 45,
+  win64_programs 15, win64_exec 23).
+- Hash values and the Map test's sums were checked against values worked out independently with Python integers.
+
+### 22.5 Comparative test (`okayscript/native/tests/compare/run_compare.sh`)
+
+The same work in OkayScript (`okayscript build --release`) and in C++ (`g++ -std=c++17 -O2`, std::unordered_map,
+std::vector, std::sort); the outputs (checksums) must be equal, and they are. Best of 3 runs, wall clock, the machine
+shared with other builds (load about 2.5):
+
+| Work | OkayScript | C++ -O2 | Checksums |
+|---|---|---|---|
+| Map: 1,000,000 keys set, all found, 1,000,000 misses, half removed, all looked up again | 0.474 s | 0.433 s | equal |
+| List: 1,000,000 pushes, sum, sort, weighted sum | 0.167 s | 0.067 s | equal |
+
+Without `--release` (overflow checks on): 0.51 s and 0.18 s. Why the List is 2.5 times slower: no inlining yet (every
+`Get` and every `<` in the sort is a call or a check), floats and many values on the stack (section 23.2 row 25). The
+Map test looks each key up twice (`Has`, then `Get`); the C++ uses one `find`.
+
+### 22.6 Not done
+
+- **Borrows of strs from a String are not checked:** `AsStr()` and `Slice()` return a str that points into the
+  String; keeping it after the String changes or ends is a use after free. The design's answer (a str borrowed from a
+  String is second-class, like `ref` results) is not built.
+- Partial moves (moving one field out of a struct) are refused, not tracked; `Box.Take` and `List.Pop` cover the
+  common cases. Moves out of `match` bindings are refused (they borrow).
+- Raw pointer code is trusted: `unsafe` code that copies a value that needs cleanup out of memory (`T v = *p`) owns a
+  second copy; the collections take care, user code must.
+- A value that needs cleanup must be valid as all zeros (Cleanup of a zero value does nothing); the std types are.
+- Field starting values (23.2 row 5), interfaces, constraints, closures, `const` generic parameters, `TryAdd`/
+  allocators as values (3.3), the debug allocator (poisoning, 3.3), the leak report at exit (LiveBlocks is the count).
+- `ParseF64` is correctly rounded only when the digits make a whole number below 2^53 and the power of ten is at most
+  22; other inputs may be off in the last bit.
+- `Map` has no single-probe lookup that returns the value (Has then Get); `List.Sort` needs `<` on T (numbers,
+  chars).
+- Two allocators in the repository (this one and okay-cc's `lib/alloc.c`), see 3.3.
+- `export "C"` refuses generic functions (OS2040) and `ref` results; methods cannot be exported.
+- The arm64 and windows-x64 runs are in our simulator and through stand-ins (section 20); not on real hardware here.
+
+### 22.7 Written from, and IP
+
+Written from this design note (sections 1 to 3), general compiler knowledge (monomorphization, pattern-matrix
+usefulness for `match`, drop flags), and general algorithms: size-class free-list allocation, open addressing with
+linear probing and tombstones, introsort (Musser's idea: quicksort, heapsort past a depth limit, insertion sort for
+short runs), LCG test sequences with Knuth's MMIX constants (in the tests only), the golden-ratio multiplier (worked out
+here with integer arithmetic), UTF-8 from RFC 3629, mmap/munmap from the Linux man pages, VirtualAlloc/VirtualFree from
+Microsoft's public documentation. No code from Rust, Swift, Zig, the C++ standard library or any other project; g++
+built only the C++ side of the comparison. **Possible IP conflicts:** none found.
+
 ## 23. Engine migration audit (2026-12-02)
 
 The owner asked (2026-12-02) for a review of the whole engine against compiled OkayScript, to move the engine from
@@ -1719,14 +1895,14 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 2 | Windows x64 and ARM64 targets in `okayscript build`, with the OS layer per target; mixed int/float arguments on Win64 | 8 part B, 13 part B | all shipped code (rule 14) | done (section 20); 15 programs checked on real Windows and ARM64 (20.2); OPEN/CLOSE on Windows and args/env on Windows not done |
 | 3 | `std.math`: sqrt, abs, floor, ceil, min, max, sin, cos, tan, asin, acos, atan2, pow, exp, log, fmod; inf, pi (written by us from the IEEE 754 definitions and series, rule 19a) | 4 | 9 of 10 runtime systems | done (section 24): Sqrt and Floor intrinsics (section 21), the rest in OkayScript, compared with <cmath> on 1,000,000 inputs per function; speed waits on row 25 |
 | 4 | Wrapping and checked integer operations per operation (hashes, RNGs, checksums), not only whole-program `--release` | 4 | Math (noise), Core (Rng, FNV), Net, file readers | with section 21 |
-| 5 | Methods on structs, and field starting values | 4 | all | being built (section 22) |
-| 6 | Enums, enums with data, `match` with coverage check | 4 | all | being built (section 22) |
-| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | being built (section 22) |
-| 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | being built (section 22) |
-| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | being built (section 22) |
+| 5 | Methods on structs, and field starting values | 4 | all | methods done (section 22); field starting values next |
+| 6 | Enums, enums with data, `match` with coverage check | 4 | all | done (section 22) |
+| 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done without constraints (section 22; constraints need row 10) |
+| 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
+| 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 not correctly rounded for every input |
 | 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | next |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | next |
-| 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | after 8 |
+| 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
 | 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | after 13 |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |

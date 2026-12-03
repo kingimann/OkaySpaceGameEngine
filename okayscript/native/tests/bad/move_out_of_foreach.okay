@@ -1,0 +1,14 @@
+module move_out_of_foreach
+
+// A `foreach` item is lent from the array: it cannot move out.
+
+void Take(own Box<i32> b) {
+    print(b.Get())
+}
+
+void main() {
+    Box<i32>[2] boxes = [Box<i32>(1), Box<i32>(2)]
+    foreach (b in boxes) {
+        Take(own b)
+    }
+}

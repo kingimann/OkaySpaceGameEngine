@@ -1,0 +1,270 @@
+module std.text
+import std.math
+
+// String: text that owns its bytes on the heap and can grow (design note 8, section 22). UTF-8, like str. Our own
+// code, written from the design note; numbers are formatted by std.core (the same text `print` shows) and parsed here.
+//
+// A str taken from a String (AsStr, Slice) points into the String's bytes: it is good while the String is there and
+// unchanged. The compiler does not check that yet (section 22, "not done").
+public struct String {
+    ptr<u8> bytes
+    u64 count
+    u64 room
+
+    // A String holding a copy of `s`.
+    public void Init(ref this, str s) {
+        Append(s)
+    }
+    public u64 Length(this) {
+        return count
+    }
+    public void Reserve(ref this, u64 need) {
+        if (need <= room) {
+            return
+        }
+        u64 next = room * 2
+        if (next < 16) {
+            next = 16
+        }
+        if (next < need) {
+            next = need
+        }
+        unsafe {
+            bytes = Realloc(bytes, room, next)
+        }
+        room = next
+    }
+    public void Append(ref this, str s) {
+        Reserve(count + s.length)
+        unsafe {
+            CopyBytes(bytes + count, s.Data(), s.length)
+        }
+        count = count + s.length
+    }
+    // One char, as its UTF-8 bytes.
+    public void Push(ref this, char c) {
+        Reserve(count + 4)
+        unsafe {
+            count = count + Utf8Encode(c as u32, bytes + count)
+        }
+    }
+    public void PushByte(ref this, u8 b) {
+        Reserve(count + 1)
+        unsafe {
+            bytes[count] = b
+        }
+        count++
+    }
+    public void AppendU64(ref this, u64 v) {
+        u8[20] digits
+        u64 n = 0
+        u64 x = v
+        while (true) {
+            digits[n] = (48 + x % 10) as u8
+            n++
+            x = x / 10
+            if (x == 0) {
+                break
+            }
+        }
+        while (n > 0) {
+            n--
+            PushByte(digits[n])
+        }
+    }
+    public void AppendI64(ref this, i64 v) {
+        if (v < 0) {
+            PushByte(45)
+            // the magnitude of the most negative i64 does not fit an i64, but it does fit a u64
+            AppendU64(math.WrappingSub(0 as u64, v as u64))
+            return
+        }
+        AppendU64(v as u64)
+    }
+    // The shortest text that reads back as v (what `print` shows for an f64).
+    public void AppendF64(ref this, f64 v) {
+        u8[64] text
+        unsafe {
+            u64 n = FormatF64(v, &text[0])
+            Reserve(count + n)
+            CopyBytes(bytes + count, &text[0], n)
+            count = count + n
+        }
+    }
+    // The text, as a str (see the note at the top: it points into this String).
+    public str AsStr(this) {
+        str s = ""
+        unsafe {
+            ptr<u64> w = &s as ptr<u64>
+            w[0] = bytes as u64
+            w[1] = count
+        }
+        return s
+    }
+    // Bytes from..to of the text (a panic when the range is outside it), as a str that points into this String.
+    public str Slice(this, u64 from, u64 to) {
+        return AsStr()[from..to]
+    }
+    public void Clear(ref this) {
+        count = 0
+    }
+    public bool Equals(this, String other) {
+        return AsStr() == other.AsStr()
+    }
+    public u64 Hash(this) {
+        return HashStr(AsStr())
+    }
+    void Cleanup(ref this) {
+        unsafe {
+            Free(bytes, room)
+            bytes = 0 as ptr<u8>
+        }
+        room = 0
+        count = 0
+    }
+}
+
+// The whole number written in s (an optional - or +, then the digits 0-9), into `out`; false (and out unchanged) when
+// s is not one or it does not fit an i64.
+public bool ParseI64(str s, ref i64 out) {
+    u64 i = 0
+    bool negative = false
+    if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
+        negative = s[0] == 45
+        i = 1
+    }
+    if (i == s.length) {
+        return false
+    }
+    u64 limit = 9223372036854775807
+    if (negative) {
+        limit = limit + 1
+    }
+    u64 v = 0
+    while (i < s.length) {
+        u8 c = s[i]
+        if (c < 48 || c > 57) {
+            return false
+        }
+        u64 d = (c - 48) as u64
+        if (v > (limit - d) / 10) {
+            return false
+        }
+        v = v * 10 + d
+        i++
+    }
+    if (negative) {
+        out = math.WrappingSub(0 as u64, v) as i64
+    } else {
+        out = v as i64
+    }
+    return true
+}
+
+// A decimal number written in s (an optional sign, digits with an optional `.` and more digits, an optional exponent
+// `e` or `E` with an optional sign and digits) into `out`; false when s is not one. Exact (one rounding, so the nearest
+// f64) when the digits make a whole number below 2^53 and the power of ten is at most 22 either way, as both are then
+// exact f64 values; otherwise the power of ten is applied by repeated multiplication or division, which can be off in
+// the last bit (section 22, "not done": a correctly rounded parse for every input).
+public bool ParseF64(str s, ref f64 out) {
+    u64 i = 0
+    bool negative = false
+    if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
+        negative = s[0] == 45
+        i = 1
+    }
+    u64 mant = 0
+    i64 exp10 = 0
+    u64 digits = 0
+    bool dropped = false
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        if (mant < 1000000000000000000) {
+            mant = mant * 10 + (s[i] - 48) as u64
+        } else {
+            exp10++
+            dropped = true
+        }
+        digits++
+        i++
+    }
+    if (i < s.length && s[i] == 46) {
+        i++
+        while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+            if (mant < 1000000000000000000) {
+                mant = mant * 10 + (s[i] - 48) as u64
+                exp10--
+            } else {
+                dropped = true
+            }
+            digits++
+            i++
+        }
+    }
+    if (digits == 0) {
+        return false
+    }
+    if (i < s.length && (s[i] == 101 || s[i] == 69)) {
+        i++
+        bool eneg = false
+        if (i < s.length && (s[i] == 45 || s[i] == 43)) {
+            eneg = s[i] == 45
+            i++
+        }
+        if (i == s.length) {
+            return false
+        }
+        i64 e = 0
+        while (i < s.length) {
+            if (s[i] < 48 || s[i] > 57) {
+                return false
+            }
+            if (e < 100000) {
+                e = e * 10 + (s[i] - 48) as i64
+            }
+            i++
+        }
+        if (eneg) {
+            e = -e
+        }
+        exp10 = exp10 + e
+    }
+    if (i != s.length) {
+        return false
+    }
+    f64 v = mant as f64
+    if (exp10 < 0) {
+        i64 k = -exp10
+        if (k <= 22 && !dropped && mant < 9007199254740992) {
+            v = v / Pow10(k)
+        } else {
+            while (k > 0 && v != 0.0) {
+                v = v / 10.0
+                k--
+            }
+        }
+    } else {
+        i64 k = exp10
+        if (k <= 22 && !dropped && mant < 9007199254740992) {
+            v = v * Pow10(k)
+        } else {
+            while (k > 0) {
+                v = v * 10.0
+                k--
+            }
+        }
+    }
+    if (negative) {
+        v = -v
+    }
+    out = v
+    return true
+}
+
+// 10^k for k from 0 to 22: every one is exactly an f64 (10^22 = 2^22 * 5^22, and 5^22 < 2^53).
+f64 Pow10(i64 k) {
+    f64 p = 1.0
+    for (i64 i = 0; i < k; i++) {
+        p = p * 10.0
+    }
+    return p
+}

@@ -1,0 +1,1 @@
+bad/use_after_maybe_move.okay:14:11: error OS2059: `s` was moved on line 12: it cannot be used until it is set again

@@ -1,0 +1,59 @@
+module enumlayout
+
+// Enums with data are a tag and the largest case's data; plain enums are numbers of their tag type.
+enum Small : u8 { A, B, C = 200 }
+
+struct Pt { i32 x; i32 y }
+
+enum Value {
+    Int(i64 n),
+    Pair(Pt p, bool flag),
+    Text(str s),
+    Nothing
+}
+
+// A struct holding an enum, passed and returned by value.
+struct Slot {
+    Value v
+    i32 id
+}
+
+Slot Make(i32 id) {
+    if (id == 0) return Slot { v = Value.Int(-7), id = id }
+    if (id == 1) return Slot { v = Value.Pair(Pt { x = 3, y = 4 }, true), id = id }
+    if (id == 2) return Slot { v = Value.Text("hello"), id = id }
+    return Slot { v = Value.Nothing, id = id }
+}
+
+void Show(Slot s) {
+    match (s.v) {
+        Int(n) => print(n)
+        Pair(p, true) => print(p.x * 10 + p.y)
+        Pair(p, false) => print(-1)
+        Text(t) => print(t)
+        Nothing => print("nothing")
+    }
+}
+
+void main() {
+    for (i32 i = 0; i < 4; i++) Show(Make(i))
+    print(Small.C as u8)        // 200
+    print(Small.B as i32)       // 1
+    var a = Make(1)
+    var b = a                   // a copy: every field is copyable
+    match (b.v) {
+        Value.Pair(p, f) => print(p.y)
+        _ => print("?")
+    }
+    bool t = true
+    match (t) {
+        true => print("yes")
+        false => print("no")
+    }
+    str word = "beta"
+    match (word) {
+        "alpha" => print(1)
+        "beta" => print(2)
+        _ => print(3)
+    }
+}

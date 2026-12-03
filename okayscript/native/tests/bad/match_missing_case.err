@@ -1,0 +1,1 @@
+bad/match_missing_case.okay:6:5: error OS2050: this `match` does not cover Shape.Rect

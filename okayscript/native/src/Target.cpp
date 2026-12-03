@@ -34,6 +34,9 @@ const std::vector<OsCall>& OsCalls() {
         {"GETPID", 39, 172, "__okay_os_getpid", 0, nullptr},
         {"EXIT", 60, 93, "__okay_os_exit", 1, nullptr},
         {"EXIT_GROUP", 231, 94, "__okay_os_exit", 1, nullptr},
+        // the heap's pages (std.mem): mmap(addr, length, prot, flags, fd, offset) and munmap(addr, length)
+        {"MMAP", 9, 222, "__okay_os_mmap", 6, nullptr},
+        {"MUNMAP", 11, 215, "__okay_os_munmap", 2, nullptr},
     };
     return calls;
 }

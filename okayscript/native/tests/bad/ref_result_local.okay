@@ -1,0 +1,12 @@
+module ref_result_local
+
+// A `ref` result must point into a parameter: a local is gone when the function returns.
+
+ref i32 Bad() {
+    i32 x = 5
+    return x
+}
+
+void main() {
+    print(Bad())
+}

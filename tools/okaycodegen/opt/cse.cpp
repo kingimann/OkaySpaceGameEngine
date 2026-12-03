@@ -49,7 +49,10 @@ struct Key {
 
 struct Entry {
     Key key;
-    int dst = -1;
+    int dst = -1;  // the register that holds the value; -1: the constant imm (a forwarded store of a constant)
+    std::int64_t imm = 0;
+    int width = 8;     // a forwarded store read by a narrower integer load: the low `width` bytes of dst, extended
+    bool uns = false;
     bool lasting = false;
     bool memory = false;
 };
@@ -89,6 +92,16 @@ bool eligible(const Inst& in, bool plainLoads) {
     }
 }
 
+// The low w bytes of v, sign- or zero-extended (what a load of w bytes gives).
+std::int64_t narrowed(std::int64_t v, int w, bool uns) {
+    if (w >= 8) return v;
+    const int bits = 8 * w;
+    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+    std::uint64_t u = static_cast<std::uint64_t>(v) & mask;
+    if (!uns && (u >> (bits - 1)) != 0) u |= ~mask;
+    return static_cast<std::int64_t>(u);
+}
+
 bool writesMemory(const Inst& in) {
     return in.op == Inst::Op::Store || in.op == Inst::Op::GStore || in.op == Inst::Op::Call;
 }
@@ -109,6 +122,7 @@ public:
                 });
         passed_.assign(static_cast<std::size_t>(regs), 0);
         rep_.assign(static_cast<std::size_t>(regs), -1);
+        findAddresses();
         kids_.assign(static_cast<std::size_t>(g_.n), {});
         for (int b = 1; b < g_.n; ++b) {
             const int d = idom_[static_cast<std::size_t>(b)];
@@ -275,6 +289,15 @@ private:
         c.pos = in.pos;
         in = c;
     }
+    void toValue(Inst& in, std::int64_t v) const {
+        Inst c;
+        c.op = Inst::Op::Mov;
+        c.dst = in.dst;
+        c.a = Operand::number(v);
+        c.extra = 8;
+        c.pos = in.pos;
+        in = c;
+    }
     void toConst(Inst& in, bool v) const {
         Inst c;
         c.op = Inst::Op::Mov;
@@ -309,9 +332,16 @@ private:
                 }
                 if (!done) {
                     for (const Entry& e : s.entries) {
-                        if (!(e.key == k) || e.dst == in.dst) continue;
-                        const int from = e.dst;
-                        toCopy(in, from);
+                        if (!(e.key == k) || (e.dst == in.dst && e.dst >= 0)) continue;
+                        if (e.dst < 0) {
+                            toValue(in, e.imm);
+                        } else {
+                            toCopy(in, e.dst);
+                            if (e.width < 8) {  // a narrowing move: the bytes a narrow load reads, extended as it does
+                                in.extra = e.width;
+                                in.uns = e.uns;
+                            }
+                        }
                         done = true;
                         break;
                     }
@@ -337,12 +367,84 @@ private:
                 }
                 continue;
             }
-            if (writesMemory(in))
+            if (in.op == Inst::Op::Store) {
+                // a load stays known when its bytes cannot be the stored ones (same base register, other offsets)
+                s.entries.erase(std::remove_if(s.entries.begin(), s.entries.end(),
+                                               [&](const Entry& e) {
+                                                   return e.memory && !disjoint(e.key, in.a, in.extra == 0 ? 8 : in.extra);
+                                               }),
+                                s.entries.end());
+            } else if (writesMemory(in)) {
                 s.entries.erase(std::remove_if(s.entries.begin(), s.entries.end(), [](const Entry& e) { return e.memory; }),
                                 s.entries.end());
+            }
             defined(s, in, marked);
+            if (in.op == Inst::Op::Store && f_.plainLoads) forward(s, in);
             if (isTerminator(in.op)) break;
         }
+    }
+
+    // Where an address register points: a base register (set at most once, address not taken) and a byte offset,
+    // through "r = b + constant" chains of registers set once.
+    struct Addr {
+        int base = -1;
+        std::int64_t off = 0;
+    };
+    void findAddresses() {
+        addr_.assign(defs_.size(), Addr{});
+        for (std::size_t r = 0; r < defs_.size(); ++r)
+            if (defs_[r] <= 1 && !takenReg(static_cast<int>(r))) addr_[r] = Addr{static_cast<int>(r), 0};
+        for (int round = 0; round < 4; ++round)
+            for (const Block& b : f_.blocks)
+                for (const Inst& in : b.code) {
+                    if (in.op != Inst::Op::Add || in.fp || in.dst < 0 || in.a.kind != Operand::Kind::Reg || in.a.reg == in.dst ||
+                        in.b.kind != Operand::Kind::Imm || in.a.reg < 0 || in.a.reg >= static_cast<int>(addr_.size()))
+                        continue;
+                    const auto d = static_cast<std::size_t>(in.dst);
+                    const Addr from = addr_[static_cast<std::size_t>(in.a.reg)];
+                    if (addr_[d].base < 0 || from.base < 0 || in.b.imm > (1 << 30) || in.b.imm < -(1 << 30)) continue;
+                    addr_[d] = Addr{from.base, from.off + in.b.imm};
+                }
+    }
+    // True when a load of the entry's address and width cannot overlap a store of `width` bytes at `at`.
+    bool disjoint(const Key& load, const Operand& at, int width) const {
+        if (load.aKind != static_cast<int>(Operand::Kind::Reg) || at.kind != Operand::Kind::Reg) return false;
+        if (load.aReg < 0 || at.reg < 0 || load.aReg >= static_cast<int>(addr_.size()) ||
+            at.reg >= static_cast<int>(addr_.size()))
+            return false;
+        const Addr x = addr_[static_cast<std::size_t>(load.aReg)];
+        const Addr y = addr_[static_cast<std::size_t>(find(at.reg))];
+        if (x.base < 0 || x.base != y.base) return false;
+        return x.off + load.extra <= y.off || y.off + width <= x.off;
+    }
+    // After "store at, v, w": a load of w bytes at `at` reads v's low w bytes (store-to-load forwarding): an integer
+    // load becomes a narrowing move of v (or the constant, narrowed), a float load of 4 or 8 bytes a copy of v (a float's
+    // upper bytes are unspecified).
+    void forward(State& s, const Inst& st) const {
+        if (st.a.kind != Operand::Kind::Reg || takenReg(st.a.reg)) return;
+        const int w = st.extra == 0 ? 8 : st.extra;
+        const bool reg = st.b.kind == Operand::Kind::Reg && !takenReg(st.b.reg);
+        if (!reg && st.b.kind != Operand::Kind::Imm) return;
+        Inst ld;
+        ld.op = Inst::Op::Load;
+        ld.a = st.a;
+        ld.extra = w;
+        if (w != 1 && w != 2 && w != 4 && w != 8) return;
+        auto add = [&](bool fp, bool uns) {
+            ld.fp = fp;
+            ld.uns = uns;
+            Entry e;
+            e.key = keyOf(ld);
+            e.memory = true;
+            e.dst = reg ? st.b.reg : -1;
+            e.imm = reg ? 0 : narrowed(st.b.imm, w, uns);
+            e.width = fp ? 8 : w;
+            e.uns = uns;
+            s.entries.push_back(e);
+        };
+        add(false, false);
+        add(false, true);
+        if (reg && (w == 4 || w == 8)) add(true, false);
     }
 
     void defined(State& s, const Inst& in, std::vector<int>& marked) {
@@ -362,6 +464,7 @@ private:
     std::vector<int> defs_;
     std::vector<char> passed_;
     std::vector<int> rep_;
+    std::vector<Addr> addr_;
     std::vector<std::vector<int>> kids_;
 };
 

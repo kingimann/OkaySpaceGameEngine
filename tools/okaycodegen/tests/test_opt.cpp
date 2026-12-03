@@ -297,12 +297,13 @@ struct Gen {
         static const int widths[] = {1, 2, 4, 8};
         for (int i = 0; i < 2 + rng.below(3); ++i) {
             int r = rng.below(5);
+            const int at = 23 + rng.below(3);  // the slot, 4 and 8 bytes into it
             if (r == 0) {
-                emit(store(v(23), pick(), widths[rng.below(4)]));
+                emit(store(v(at), pick(), widths[rng.below(4)]));
             } else if (r == 1 && useCalls) {
-                emit(call("touch", -1, {v(23), pick()}));
+                emit(call("touch", -1, {v(at), pick()}));
             } else {
-                Inst ld = op(Op::Load, rng.below(6), v(23));
+                Inst ld = op(Op::Load, rng.below(6), v(at));
                 ld.extra = widths[rng.below(4)];
                 ld.uns = rng.below(2) == 0;
                 emit(ld);
@@ -407,7 +408,10 @@ Module randomModule(std::uint64_t seed) {
         g.emit(op(Op::Add, 21, v(20), n(8)));
         g.emit(op(Op::Add, 22, v(20), n(16)));
         g.emit(op(Op::Local, 23, n(16)));
+        g.emit(op(Op::Add, 24, v(23), n(4)));
+        g.emit(op(Op::Add, 25, v(23), n(8)));
         g.emit(store(v(23), n(static_cast<long long>(g.rng.below(1000))), 8));
+        g.emit(store(v(25), n(static_cast<long long>(g.rng.below(1000))), 8));
         static const int widths[] = {1, 2, 4, 8};
         for (int k = 0; k < 3; ++k) {
             g.slotWidth[k] = widths[g.rng.below(4)];
@@ -426,8 +430,8 @@ Module randomModule(std::uint64_t seed) {
         g.emit(ld);
         g.emit(op(Op::Xor, 6, acc, v(7)));
     }
-    {
-        Inst ld = op(Op::Load, 7, v(23));
+    for (int at : {23, 25}) {
+        Inst ld = op(Op::Load, 7, v(at));
         g.emit(ld);
         g.emit(op(Op::Xor, 6, acc, v(7)));
     }
@@ -1099,7 +1103,7 @@ void redundancyTests() {
         check("cse: loads stay without the promise", countOp(*find(m, "f"), Op::Load) == 2, text(m));
         check("cse: runs without the promise", runFunction(m, "f", {3}).value == 1, text(m));
     }
-    {  // a store between two loads of one address: both loads stay
+    {  // a store between two loads of one address: the second load reads the stored value (forwarded)
         Module m;
         m.funcs.push_back(keepFn());
         Function f = func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), n(5), 8), call("keep", -1, {v(1)}),
@@ -1109,7 +1113,7 @@ void redundancyTests() {
         f.plainLoads = true;
         m.funcs.push_back(f);
         optimizeModule(m, 1);
-        check("cse: a store keeps the second load", countOp(*find(m, "f"), Op::Load) == 2, text(m));
+        check("cse: the stored value is forwarded", countOp(*find(m, "f"), Op::Load) == 1, text(m));
         check("cse: store between runs", runFunction(m, "f", {10}).value == 15, text(m));
     }
     {  // the same computation twice from registers set once: one stays

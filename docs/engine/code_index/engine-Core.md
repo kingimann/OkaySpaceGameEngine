@@ -320,12 +320,12 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/ImageWrite.hpp`
 
-- `Crc32` function, line 14: CRC-32 (IEEE, as used by PNG). Pass a previous result as 'crc' to continue a running checksum.
-- `Adler32` function, line 16: Adler-32 (zlib). Pass a previous result as 'adler' to continue.
-- `Deflate` function, line 18: Raw DEFLATE stream (RFC 1951).
-- `ZlibCompress` function, line 20: zlib stream (RFC 1950): header + DEFLATE + Adler-32.
-- `EncodePNG` function, line 24: Encode a PNG. 'channels' is 1 (grey), 2 (grey+alpha), 3 (RGB) or 4 (RGBA), 8 bits each,
-- `WritePNG` function, line 26: Encode and write a PNG file. Returns false on invalid arguments or I/O failure.
+- `Crc32` function, line 31: CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as 'crc' to continue a running checksum.
+- `Adler32` function, line 41: Adler-32 (zlib). Pass a previous result as 'adler' to continue.
+- `Deflate` function, line 43: Raw DEFLATE stream (RFC 1951).
+- `ZlibCompress` function, line 45: zlib stream (RFC 1950): header + DEFLATE + Adler-32.
+- `EncodePNG` function, line 49: Encode a PNG. 'channels' is 1 (grey), 2 (grey+alpha), 3 (RGB) or 4 (RGBA), 8 bits each,
+- `WritePNG` function, line 51: Encode and write a PNG file. Returns false on invalid arguments or I/O failure.
 
 ## `engine/include/okay/Core/ImportSettings.hpp`
 
@@ -363,12 +363,12 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/Inflate.hpp`
 
-- `Options` struct, line 261: ---- decoding options ------------------------------------------------------------------------------
-- `RawInto` function, line 569: Raw deflate stream (RFC 1951). 'consumed' is the number of input bytes used (not meaningful with stopAtMax).
-- `Raw` function, line 602
-- `ZlibInto` function, line 608: zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
-- `Zlib` function, line 624
-- `Gzip` function, line 629: One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
+- `Options` struct, line 263: ---- decoding options ------------------------------------------------------------------------------
+- `RawInto` function, line 556: Raw deflate stream (RFC 1951). 'consumed' is the number of input bytes used (not meaningful with stopAtMax).
+- `Raw` function, line 589
+- `ZlibInto` function, line 595: zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
+- `Zlib` function, line 611
+- `Gzip` function, line 616: One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
 
 ## `engine/include/okay/Core/Jobs.hpp`
 
@@ -813,8 +813,8 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 - `TruncateBytes` function, line 163: The longest prefix of 's' that is at most 'maxBytes' long and does not cut a character in
 - `CellWidth` function, line 180: How many cells of a fixed-width grid 'cp' takes: 0 for a combining mark or an invisible format character (it sits on
 - `ToUtf16` function, line 195: The text as UTF-16. A malformed sequence becomes U+FFFD.
-- `FromUtf16` function, line 214: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
-- `ToUtf32` function, line 230: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
-- `FromUtf32` function, line 240: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
-- `ToWide` function, line 249: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
-- `FromWide` function, line 258
+- `FromUtf16` function, line 215: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
+- `ToUtf32` function, line 231: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
+- `FromUtf32` function, line 241: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
+- `ToWide` function, line 250: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
+- `FromWide` function, line 259

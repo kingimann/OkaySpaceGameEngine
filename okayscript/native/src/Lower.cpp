@@ -522,6 +522,35 @@ private:
     // The entry of an `export "C"` function: its parameters where the System V convention puts them, each into a
     // vreg (`preg`) the way the rest of the lowering expects: a scalar's value (narrow integers extended again: the
     // ABI leaves the upper bits of a register undefined), an aggregate's address.
+    // The scalar result of a C call (System V or Microsoft x64, section 33): a float in xmm0 with its own width, a whole
+    // number in rax, widened from a narrow type because C leaves the bits above it undefined.
+    Operand CScalarResult(Inst& in, const Type* rt) {
+        in.dst = NewReg();
+        if (rt->IsFloat()) {
+            in.fp = true;
+            in.extra = rt->size;
+            return R(Emit(in).dst);
+        }
+        int got = Emit(in).dst;
+        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));
+        return R(got);
+    }
+    // The start of a C entry (System V or Microsoft x64): `count` float parameter registers, each read with its own
+    // width (movss for an f32) unless it carries a struct's eightbyte (movsd), then the entry block.
+    std::vector<int> CEntryStart(int count) {
+        std::vector<int> fpRegs(static_cast<std::size_t>(count), -1);
+        for (int& r : fpRegs) {
+            r = NewReg();
+            f_.fpParams.push_back(r);
+            f_.fpParamWidths.push_back(8);
+        }
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
+                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        return fpRegs;
+    }
     void CEntry(std::vector<int>& preg) {
         if (MsAbi(F)) {
             MsEntry(preg);
@@ -530,18 +559,7 @@ private:
         cplan_ = PlanCCall(P, F.params, F.result);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
-        std::vector<int> fpRegs(static_cast<std::size_t>(cplan_.fps), -1);
-        for (int& r : fpRegs) {
-            r = NewReg();
-            f_.fpParams.push_back(r);
-            f_.fpParamWidths.push_back(8);
-        }
-        // A float parameter is read with its own width (movss), the eightbyte of a struct with 8 (movsd).
-        for (std::size_t i = 0; i < F.params.size(); ++i)
-            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
-                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
-        StartBlock("entry");
-        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        std::vector<int> fpRegs = CEntryStart(cplan_.fps);
         const int argBase = okaycodegen::x64::sysv().memArgBase();
         auto frameAddr = [&](int off) {
             Inst in;
@@ -586,17 +604,7 @@ private:
         cplan_ = PlanMsCall(F.params, F.result);
         f_.params = okaycodegen::x64::kSysvIntArgRegs;
         next_ = f_.params;
-        std::vector<int> fpRegs(static_cast<std::size_t>(okaycodegen::x64::kWin64FpArgRegs), -1);
-        for (int& r : fpRegs) {
-            r = NewReg();
-            f_.fpParams.push_back(r);
-            f_.fpParamWidths.push_back(8);
-        }
-        for (std::size_t i = 0; i < F.params.size(); ++i)
-            if (!cplan_.params[i].aggregate && cplan_.params[i].pieces[0].kind == CPiece::FpReg)
-                f_.fpParamWidths[static_cast<std::size_t>(cplan_.params[i].pieces[0].index)] = F.params[i]->size;
-        StartBlock("entry");
-        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        std::vector<int> fpRegs = CEntryStart(okaycodegen::x64::kWin64FpArgRegs);
         const int argBase = okaycodegen::x64::win64().memArgBase();
         // The 8-byte value of a place: a register's vreg, or a load of the stack slot.
         auto word = [&](const CPiece& pc) {
@@ -736,15 +744,7 @@ private:
             }
             return R(result);
         }
-        in.dst = NewReg();
-        if (rt->IsFloat()) {
-            in.fp = true;
-            in.extra = rt->size;
-            return R(Emit(in).dst);
-        }
-        int got = Emit(in).dst;
-        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // C leaves the upper bits undefined
-        return R(got);
+        return CScalarResult(in, rt);
     }
     // A call with the Microsoft x64 convention from System V code (section 33): a System V call (OkayCodegen's selection
     // for SysVOnWindows) whose integer arguments rdx, rcx, r8, r9 (System V positions 2-5) hold Microsoft x64 positions
@@ -818,15 +818,7 @@ private:
             }
             return R(result);
         }
-        in.dst = NewReg();
-        if (rt->IsFloat()) {
-            in.fp = true;
-            in.extra = rt->size;
-            return R(Emit(in).dst);
-        }
-        int got = Emit(in).dst;
-        if (Width(rt) < 8) return R(Mov(R(got), Width(rt), Unsigned(rt)));  // the bits above a narrow result are undefined
-        return R(got);
+        return CScalarResult(in, rt);
     }
     // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
     // magnitude is 2^23 (f32) or 2^52 (f64) or more is already whole, and NaN stays NaN: both are returned as they

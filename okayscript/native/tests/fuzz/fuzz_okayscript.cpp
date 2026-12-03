@@ -9,7 +9,7 @@
 // compile: each round takes a seed program (every .okay file in the --seeds folders), damages it with one to four
 //          mutations (bytes flipped, inserted, cut, repeated; a word swapped for a keyword, type, operator or edge
 //          number; lines cut, repeated, swapped or taken from another seed; a region wrapped in very deep nesting;
-//          the file cut short) and runs `okayscript check` on it (one round in four: `okayscript build`, so the
+//          the file cut short; half the rounds make one gentle edit only) and runs `okayscript check` on it (one round in four: `okayscript build`, so the
 //          lowering and code generation see programs that check cleanly too). Exit code 0 (accepted) and 2 (refused
 //          with a message) are fine. Anything else is a finding: a signal (crash, abort from an uncaught exception),
 //          a sanitizer report (the run script sets their exit code to 99), another exit code (70 is an internal
@@ -124,7 +124,7 @@ const char* const kWords[] = {
 
 const char* RandomWord(Rng& r) { return kWords[r.Below(sizeof kWords / sizeof kWords[0])]; }
 
-std::vector<std::string> SplitLines(const std::string& s) {
+std::vector<std::string> SplitLines(const std::string& s) {   // dup-allow: standalone tool built with one g++ line, links no engine code
     std::vector<std::string> lines;
     std::size_t start = 0;
     for (std::size_t i = 0; i <= s.size(); ++i)
@@ -146,12 +146,15 @@ std::string JoinLines(const std::vector<std::string>& lines) {
 
 bool IsWordChar(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
-std::string Mutate(const std::string& seed, const std::vector<std::string>& all, Rng& r) {
+// gentle: one small edit (a word swapped, a line cut, repeated or swapped), so more of the damaged programs still
+// pass the checker and reach the lowering and the code generator.
+std::string Mutate(const std::string& seed, const std::vector<std::string>& all, Rng& r, bool gentle = false) {
     std::string b = seed;
-    const int times = 1 + (int)r.Below(4);
+    const int times = gentle ? 1 : 1 + (int)r.Below(4);
+    static const int kGentle[] = {4, 5, 7};
     for (int t = 0; t < times; ++t) {
         auto at = [&]() { return b.empty() ? (std::size_t)0 : r.Below(b.size()); };
-        switch ((int)r.Below(13)) {
+        switch (gentle ? kGentle[r.Below(3)] : (int)r.Below(13)) {
             case 0:   // flip a bit
                 if (!b.empty()) { std::size_t i = at(); b[i] = (char)(b[i] ^ (1 << r.Below(8))); }
                 break;
@@ -391,7 +394,7 @@ int FuzzCompile(const Options& o, const std::vector<std::string>& seeds) {
     Findings f{o.out, "compile"};
     long accepted = 0, refused = 0;
     for (long round = 1; round <= o.rounds; ++round) {
-        const std::string input = Mutate(seeds[r.Below(seeds.size())], seeds, r);
+        const std::string input = Mutate(seeds[r.Below(seeds.size())], seeds, r, r.OneIn(2));
         WriteFile(src, input);
         const bool build = r.OneIn(4);
         std::vector<std::string> argv = {o.okayscript, build ? "build" : "check", src};
@@ -414,7 +417,7 @@ int FuzzCompile(const Options& o, const std::vector<std::string>& seeds) {
 
 // ---- lsp mode -----------------------------------------------------------------------------------------------------
 
-std::string JsonString(const std::string& s) {
+std::string JsonString(const std::string& s) {   // dup-allow: standalone tool, links no engine code (okay::json is in the engine)
     std::string j = "\"";
     for (unsigned char c : s) {
         switch (c) {

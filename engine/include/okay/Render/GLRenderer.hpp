@@ -71,6 +71,23 @@ public:
                                         float clearR, float clearG, float clearB, float clearA,
                                         const GameObject* ignore = nullptr);
 
+    /// Render like RenderToPixels, but into `dstTex` (a w*h RGBA8 GL texture of a context that shares objects with this
+    /// one: the GL painter's view texture, Painter::GLTextureName) with no read-back: one GPU blit, rows flipped so the
+    /// texture holds the same picture an upload of RenderToPixels' buffer would. `waitFirst` (a GLsync from the painter's
+    /// context, Painter::GLFence, or null) is waited on by the GPU first and deleted. When `doneFence` is given and this
+    /// context has fences, it receives a GLsync after the frame for the painter to wait on (Painter::GLTextureWritten);
+    /// otherwise the frame is finished here with glFinish. A GL context must be current. False on failure (nothing usable
+    /// was written: fall back to RenderToPixels or software). See docs/rendering/rhi.md, "Presentation".
+    bool RenderToGLTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                           int w, int h, int samples,
+                           float clearR, float clearG, float clearB, float clearA,
+                           unsigned int dstTex, void* waitFirst = nullptr, void** doneFence = nullptr,
+                           const GameObject* ignore = nullptr);
+    /// How many frames were read back to the CPU (RenderToPixels' glReadPixels) and how many went straight into a shared
+    /// texture (RenderToGLTexture), since the renderer was made. Tests and the frame report use them to show the normal
+    /// frame makes no read-back.
+    std::uint64_t PixelReadbacks() const { return m_pixelReadbacks; }
+    std::uint64_t SharedTextureFrames() const { return m_sharedFrames; }
     /// Free all GL objects (call with the context current).
     void Destroy();
 
@@ -96,6 +113,12 @@ public:
     static gputex::Caps QueryTextureCaps();
 
 private:
+    // The whole frame (shadows, meshes, sky, post) into the renderer's own targets; the framebuffer that holds the finished
+    // RGBA picture (bottom row first, as GL stores it), or 0 on failure. RenderToPixels reads it back; RenderToGLTexture blits it.
+    unsigned int RenderFrame(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, int samples,
+                             float clearR, float clearG, float clearB, float clearA, const GameObject* ignore);
+    unsigned int m_presentFbo = 0;          // RenderToGLTexture's draw framebuffer (the shared texture is attached per frame)
+    std::uint64_t m_pixelReadbacks = 0, m_sharedFrames = 0;
     bool EnsureProgram();
     bool EnsureDepthProgram();      // depth-only program for the shadow-map pass
     // (Re)create a depth-only FBO + compare-mode depth texture of w x h.

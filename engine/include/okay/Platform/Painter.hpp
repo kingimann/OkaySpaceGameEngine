@@ -105,6 +105,22 @@ public:
     virtual void GeometryRaw(ui2d::Tex t, const float* xy, int xyStride, const std::uint8_t* rgba, int rgbaStride, const float* uv, int uvStride,
                              int numVerts, const void* indices, int numIndices, int indexSize);
 
+    // ---- sharing textures with another OpenGL context (the 3D renderer's), so its frame is shown without a CPU copy ------
+    // The renderer's context is made with GLAttributes::shareWith = GLShareWindow(). Each frame: fence = GLFence(); the renderer
+    // waits for it, draws into GLTextureName(t) and makes its own fence; GLTextureWritten(t, itsFence). Textures and fences are
+    // shared objects (OpenGL 3.3 core specification, appendix D); the fences keep the two contexts in order on the GPU, so
+    // neither side waits on the CPU. Painters without OpenGL return null / 0 and the host reads the pixels back as before.
+    /// The window whose GL context another context may share with; null = this painter has no GL context.
+    virtual Window* GLShareWindow() { return nullptr; }
+    /// The GL texture name behind `t` (0 = none, or not a texture of this painter).
+    virtual unsigned GLTextureName(ui2d::Tex t) { (void)t; return 0; }
+    /// Send everything queued so far and return a GL fence after it (a GLsync the other context waits on with glWaitSync and
+    /// then deletes); null when the context has no fences (OpenGL 3.0 without ARB_sync): the commands were still flushed.
+    virtual void* GLFence() { return nullptr; }
+    /// Another context drew into `t`; `fence` (its GLsync, or null when that context finished with glFinish) is waited on by
+    /// the GPU before this painter's next draw that reads `t`, then deleted. Counts as a texture change (PainterTextureChanges).
+    virtual void GLTextureWritten(ui2d::Tex t, void* fence) { (void)t; (void)fence; }
+
     // ---- the frame --------------------------------------------------------------------------
     /// Show what was drawn. Software: copies the frame buffer to the window, then (with SetVSync(true))
     /// waits for the next refresh period, because a software present has no display sync to lean on.

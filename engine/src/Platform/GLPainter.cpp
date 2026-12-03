@@ -45,7 +45,9 @@ enum : unsigned {
     kVertexShader = 0x8B31, kFragmentShader = 0x8B30, kCompileStatus = 0x8B81, kLinkStatus = 0x8B82,
     kFramebuffer = 0x8D40, kColorAttachment0 = 0x8CE0, kFramebufferComplete = 0x8CD5,
     kVersion = 0x1F02, kRenderer = 0x1F01, kFramebufferSrgb = 0x8DB9,
+    kSyncGpuCommandsComplete = 0x9117,
 };
+constexpr unsigned long long kTimeoutIgnored = 0xFFFFFFFFFFFFFFFFull;
 
 struct Gl {
 #define OKAY_GL_FUNCS(F) \
@@ -238,6 +240,14 @@ public:
             m_gl.TexParameteri(kTexture2D, kMagFilter, (GLint_)kNearest);
             m_gl.TexImage2D(kTexture2D, 0, (GLint_)kRgba8, 1, 1, 0, kRgba, kUnsignedByte, kWhite);
         }
+        // Fences (OpenGL 3.2 / ARB_sync, OpenGL ES 3.0): optional, for sharing textures with the 3D renderer's context (GLFence).
+        m_fenceSync = reinterpret_cast<void* (OKAY_GLAPI *)(GLenum_, GLbitfield_)>(b.GLProcAddress("glFenceSync"));
+        m_waitSync = reinterpret_cast<void (OKAY_GLAPI *)(void*, GLbitfield_, unsigned long long)>(b.GLProcAddress("glWaitSync"));
+        m_deleteSync = reinterpret_cast<void (OKAY_GLAPI *)(void*)>(b.GLProcAddress("glDeleteSync"));
+        int minor = 0;
+        if (const char* dot = ver ? std::strchr(ver, '.') : nullptr) minor = std::atoi(dot + 1);
+        const bool fences = m_es || major > 3 || (major == 3 && minor >= 2);   // a name returned for an older context is not callable
+        if (!fences || !m_fenceSync || !m_waitSync || !m_deleteSync) m_fenceSync = nullptr;
         if (const char* r = (const char*)m_gl.GetString(kRenderer)) m_rendererName = r;
         m_swapSynced = m_win.SetSwapInterval(m_vsync ? 1 : 0) && m_vsync;
         SyncSize();
@@ -444,6 +454,23 @@ public:
     }
     ui2d::Tex GetRenderTarget() override { return m_target; }
     void Flush() override { Use(); FlushBatch(); m_gl.Flush(); }
+
+    // ---- sharing textures with the 3D renderer's context (Painter.hpp) ----------------------------
+    Window* GLShareWindow() override { return m_es ? nullptr : &m_win; }   // WebGL has one context per canvas: nothing to share with
+    unsigned GLTextureName(ui2d::Tex tex) override { const GTex* t = T(tex); return t ? t->id : 0; }
+    void* GLFence() override {
+        Use(); FlushBatch();
+        void* f = m_fenceSync ? m_fenceSync(kSyncGpuCommandsComplete, 0) : nullptr;
+        m_gl.Flush();   // the fence (or, without one, the draws) must reach the GPU before the other context waits
+        return f;
+    }
+    void GLTextureWritten(ui2d::Tex tex, void* fence) override {
+        if (!T(tex)) return;
+        NotePainterTextureChange();
+        Use(); FlushBatch();
+        if (fence && m_fenceSync) { m_waitSync(fence, 0, kTimeoutIgnored); m_deleteSync(fence); }   // a GPU-side wait: the CPU goes on
+        // FlushBatch binds the texture again before the next draw that reads it, which the sharing rules ask for.
+    }
 
     // ---- the frame --------------------------------------------------------------------------
     void Present() override {
@@ -673,6 +700,9 @@ private:
     bool m_swapSynced = false;
     std::uint64_t m_lastPresent = 0;
     std::string m_rendererName;
+    void* (OKAY_GLAPI *m_fenceSync)(GLenum_, GLbitfield_) = nullptr;   // null: no fences (then m_waitSync / m_deleteSync are unused)
+    void (OKAY_GLAPI *m_waitSync)(void*, GLbitfield_, unsigned long long) = nullptr;
+    void (OKAY_GLAPI *m_deleteSync)(void*) = nullptr;
     GLuint_ m_prog = 0, m_vao = 0, m_vbo = 0, m_white = 0;
     GLint_ m_uView = -1, m_uFlip = -1, m_uTex = -1, m_uUseTex = -1;
     int m_w = 1, m_h = 1;

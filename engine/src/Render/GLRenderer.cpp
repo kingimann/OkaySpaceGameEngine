@@ -112,6 +112,19 @@ bool GLRenderer::LoadGL(GLGetProc gp) {
     load(g.BlendFuncSeparate, gp, "glBlendFuncSeparate");
     load(g.BufferSubData, gp, "glBufferSubData");
     load(g.ClearDepth, gp, "glClearDepth");
+    // Optional: RenderToGLTexture (the frame straight into a texture shared with the GL painter).
+    load(g.FenceSync, gp, "glFenceSync");
+    load(g.WaitSync, gp, "glWaitSync");
+    load(g.DeleteSync, gp, "glDeleteSync");
+    load(g.Finish, gp, "glFinish");
+    load(g.Flush, gp, "glFlush");
+    if (g.FenceSync && g.GetString) {   // fences are callable from OpenGL 3.2 (ARB_sync); a name alone does not say the context has them
+        const char* v = (const char*)g.GetString(0x1F02 /*GL_VERSION*/);
+        const char* dot = v ? std::strchr(v, '.') : nullptr;
+        const int major = v ? std::atoi(v) : 0, minor = dot ? std::atoi(dot + 1) : 0;
+        if (major < 3 || (major == 3 && minor < 2)) g.FenceSync = nullptr;
+    }
+    if (!g.WaitSync || !g.DeleteSync) g.FenceSync = nullptr;
     g.ok = r;
     if (!r) Log::Error("[gl] required OpenGL entry points missing — using software renderer");
     return r;
@@ -274,18 +287,18 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
     }
 }
 
-const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& vp, const Vec3& eye,
-                                                int w, int h, int samples,
-                                                float clearR, float clearG, float clearB, float clearA,
-                                                const GameObject* ignore) {
-    if (!g.ok || w < 1 || h < 1) return nullptr;
+unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                     int w, int h, int samples,
+                                     float clearR, float clearG, float clearB, float clearA,
+                                     const GameObject* ignore) {
+    if (!g.ok || w < 1 || h < 1) return 0;
     // The scene's post chain (bloom, grading, exposure, ...) wants a float target
     // and linear colour out of the mesh shader; with everything off the frame
     // takes the plain RGBA8 path exactly as before.
     const auto& rsTop = scene.renderSettings;
     const bool chain = PostActive(rsTop) && EnsurePostChain();
     const bool wantHdr = chain && rsTop.tonemap;
-    if (!EnsureProgram() || !EnsureTargets(w, h, samples, wantHdr)) return nullptr;
+    if (!EnsureProgram() || !EnsureTargets(w, h, samples, wantHdr)) return 0;
     const bool hdrOut = chain && m_hdr;   // the mesh shader leaves its colour linear
     while (g.GetError() != 0) {}   // drain any stale GL error state before we render
 
@@ -1030,9 +1043,19 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         }
     }
 
+    return readFbo;
+}
+
+const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                                int w, int h, int samples,
+                                                float clearR, float clearG, float clearB, float clearA,
+                                                const GameObject* ignore) {
+    const unsigned int readFbo = RenderFrame(scene, vp, eye, w, h, samples, clearR, clearG, clearB, clearA, ignore);
+    if (!readFbo) return nullptr;
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
     m_pixels.assign((std::size_t)w * h, 0u);
     g.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, m_pixels.data());
+    ++m_pixelReadbacks;
     g.BindFramebuffer(GL_FRAMEBUFFER, 0);
 
     // If anything in the pipeline errored (unsupported feature, bad state), bail to
@@ -1046,6 +1069,49 @@ const std::uint32_t* GLRenderer::RenderToPixels(const Scene& scene, const Mat4& 
         for (int x = 0; x < w; ++x) std::swap(a[x], b[x]);
     }
     return m_pixels.data();
+}
+
+// The frame into `dstTex`, a w x h RGBA8 texture of a context that shares with this one (the GL painter's), with no read-back:
+// one blit on the GPU from the finished frame, turned upside down on the way so the texture's first row is the top one, as a
+// texture filled by an upload is (the painter draws both the same way). Written from the OpenGL 3.3 core specification:
+// section 4.3.2 (BlitFramebuffer: a destination rectangle with y0 > y1 mirrors the copy) and appendix D (shared objects:
+// a change made in one context is seen by another once it is complete, ordered with a fence and glWaitSync).
+bool GLRenderer::RenderToGLTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
+                                   int w, int h, int samples,
+                                   float clearR, float clearG, float clearB, float clearA,
+                                   unsigned int dstTex, void* waitFirst, void** doneFence,
+                                   const GameObject* ignore) {
+    if (doneFence) *doneFence = nullptr;
+    if (!g.ok || !dstTex || w < 1 || h < 1) {
+        if (waitFirst && g.DeleteSync) g.DeleteSync(waitFirst);
+        return false;
+    }
+    if (waitFirst) {   // the painter's earlier draws (last frame's read of dstTex) come first, on the GPU
+        if (g.FenceSync) g.WaitSync(waitFirst, 0, 0xFFFFFFFFFFFFFFFFull /*GL_TIMEOUT_IGNORED*/);
+        if (g.DeleteSync) g.DeleteSync(waitFirst);
+    }
+    const unsigned int readFbo = RenderFrame(scene, vp, eye, w, h, samples, clearR, clearG, clearB, clearA, ignore);
+    if (!readFbo) return false;
+    if (!m_presentFbo) g.GenFramebuffers(1, &m_presentFbo);
+    g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_presentFbo);
+    g.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
+    bool ok = g.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok) {
+        g.BindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        g.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_presentFbo);
+    g.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);   // hold no reference to the painter's texture
+    g.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (g.GetError() != 0) { Log::Error("[gl] render into the shared texture produced a GL error; falling back"); ok = false; }
+    if (!ok) return false;
+    if (doneFence && g.FenceSync) {
+        *doneFence = g.FenceSync(0x9117 /*GL_SYNC_GPU_COMMANDS_COMPLETE*/, 0);
+        if (g.Flush) g.Flush();   // the fence must reach the GPU before the painter's context waits on it
+    }
+    if (!(doneFence && *doneFence) && g.Finish) g.Finish();   // no fence to hand over: finish here (still no read-back)
+    ++m_sharedFrames;
+    return true;
 }
 
 // Free only the size-dependent render targets (rebuilt on viewport/sample change).
@@ -1068,6 +1134,7 @@ void GLRenderer::Destroy() {
     for (SizeSet& ps : m_parkedSets) DeleteSizeSet(ps);
     m_parkedSets.clear();
     DestroyTargets();
+    if (m_presentFbo) { g.DeleteFramebuffers(1, &m_presentFbo); m_presentFbo = 0; }
     DestroyShadow();
     DestroyBloom();
     DestroySsao();

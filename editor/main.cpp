@@ -1103,6 +1103,7 @@ bool          g_glCtx     = false;       // the hidden window's GL context exist
 std::unique_ptr<okay::platform::Window> g_glWin;   // owns the hidden window g_glWindow (an okay::platform::Window* view of it) and the GL context
 okay::GLRenderer* g_glRenderer = nullptr;
 bool          g_glReady   = false;       // GL context + entry points loaded OK
+bool          g_glShared  = false;       // that context shares textures with the painter's: the views get the frame with no read-back
 bool          g_d3dReady  = false;       // D3D11 device created OK (Windows)
 #if defined(_WIN32)
 okay::D3D11Renderer* g_d3dRenderer = nullptr;
@@ -1185,6 +1186,15 @@ static void DestroyViewTexture(int slot) {
 #endif
     okay::pb::DestroyTexture(g_sdlRenderer, t);
     g_view3DTex[slot] = nullptr; g_view3DW[slot] = g_view3DH[slot] = 0; g_view3DIsTarget[slot] = false;
+}
+// The slot's plain (uploaded or shared-GL) texture at w x h, linear so a smaller render scale upscales smoothly.
+static okay::ui2d::Tex EnsureViewStreamTexture(int slot, int w, int h) {
+    if (!g_view3DTex[slot] || g_view3DW[slot] != w || g_view3DH[slot] != h || g_view3DIsTarget[slot]) {
+        if (g_view3DTex[slot]) DestroyViewTexture(slot);
+        g_view3DTex[slot] = okay::pb::CreateTexture(g_sdlRenderer, w, h, okay::pb::Access::Streaming, true, true);
+        g_view3DW[slot] = w; g_view3DH[slot] = h; g_view3DIsTarget[slot] = false;
+    }
+    return g_view3DTex[slot];
 }
 #if defined(_WIN32)
 static okay::ui2d::Tex EnsureViewTarget(int slot, int w, int h) {
@@ -1327,6 +1337,39 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
             if (px) okay::FrameOverlay::RendererName() = "Direct3D 11 (GPU, read back)";
         }
 #endif
+        // OpenGL, no read-back: the renderer's context shares textures with the painter's (g_glShared), so the frame is drawn
+        // straight into the view's painter texture (docs/rendering/rhi.md, "Presentation"); GL fences keep the two in order.
+        if (!px && g_glReady && g_glShared && g_glRenderer && g_glWindow && g_glCtx) {
+            OKAY_BREADCRUMB("Render3D:gl-direct");
+            okay::platform::Painter* painter = okay::pb::For(g_sdlRenderer);
+            okay::ui2d::Tex t = EnsureViewStreamTexture(slot, rw, rh);
+            const unsigned name = t ? painter->GLTextureName(t) : 0u;
+            bool drew = false;
+            if (name) {
+                void* painterDone = painter->GLFence();   // the painter's queued draws (last frame's read of this texture) go first
+                okay::platform::Backend* glb = okay::platform::Default();
+                const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+                void* frameDone = nullptr;
+                if (g_glWin->MakeCurrent())
+                    drew = g_glRenderer->RenderToGLTexture(scene, vp, eye, rw, rh, 4, 0.0f, 0.0f, 0.0f, 0.0f, name,
+                                                          painterDone, painterDone ? &frameDone : nullptr, ignore);
+                else frameDone = painterDone;   // not drawn: the painter waits on (and deletes) its own fence
+                glb->RestoreGL(prevGL);
+                painter->GLTextureWritten(t, frameDone);
+            }
+            if (drew) {
+                okay::SceneOcclusionDepth().valid = false;
+                okay::FrameOverlay::RendererName() = "OpenGL (GPU, direct to the view)";
+                std::uint64_t r1 = okay::platform::PerfCounter();
+                okay::Prof().Gpu((double)(r1 - g_renderT0) / (double)okay::platform::PerfFrequency() * 1000.0);
+                return t;
+            }
+            static int s_glDirectFails = 0;
+            if (++s_glDirectFails >= 5) {   // keeps failing: the read-back path below for good
+                g_glShared = false;
+                ConsoleLog("OpenGL: drawing straight into the view failed; using the read-back path.", 1);
+            }
+        }
         if (!px && g_glReady && g_glRenderer && g_glWindow && g_glCtx) {
             OKAY_BREADCRUMB("Render3D:gl");
             okay::platform::Backend* glb = okay::platform::Default();
@@ -1371,11 +1414,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
         std::uint64_t r1 = okay::platform::PerfCounter();
         okay::Prof().Gpu((double)(r1 - g_renderT0) / (double)okay::platform::PerfFrequency() * 1000.0);
     }
-    if (!g_view3DTex[slot] || g_view3DW[slot] != rw || g_view3DH[slot] != rh || g_view3DIsTarget[slot]) {
-        if (g_view3DTex[slot]) DestroyViewTexture(slot);
-        g_view3DTex[slot] = okay::pb::CreateTexture(g_sdlRenderer, rw, rh, okay::pb::Access::Streaming, true, true);   // linear: smooth upscale
-        g_view3DW[slot] = rw; g_view3DH[slot] = rh; g_view3DIsTarget[slot] = false;
-    }
+    EnsureViewStreamTexture(slot, rw, rh);
     { OKAY_PROFILE("Render3D.Upload"); okay::pb::UpdateTexture(g_sdlRenderer, g_view3DTex[slot], nullptr, px, rw * 4); }
     return g_view3DTex[slot];
 }
@@ -1433,11 +1472,7 @@ okay::ui2d::Tex RenderCameraStackView(const Scene& scene, int w, int h, int slot
     std::vector<std::uint32_t> composited;
     if (!okay::CompositeCameraStack(plan, [&](const okay::CameraPass& p) { return Render3DPassPixels(scene, p); }, composited))
         return nullptr;
-    if (!g_view3DTex[slot] || g_view3DW[slot] != w || g_view3DH[slot] != h || g_view3DIsTarget[slot]) {
-        if (g_view3DTex[slot]) DestroyViewTexture(slot);
-        g_view3DTex[slot] = okay::pb::CreateTexture(g_sdlRenderer, w, h, okay::pb::Access::Streaming, true, true);
-        g_view3DW[slot] = w; g_view3DH[slot] = h; g_view3DIsTarget[slot] = false;
-    }
+    EnsureViewStreamTexture(slot, w, h);
     okay::pb::UpdateTexture(g_sdlRenderer, g_view3DTex[slot], nullptr, composited.data(), w * 4);
     return g_view3DTex[slot];
 }
@@ -44663,13 +44698,19 @@ int main(int argc, char** argv) {
         g_glWindow = g_glWin ? (okay::platform::Window*)g_glWin->NativeHandle() : nullptr;
         if (g_glWindow) {
             okay::platform::GLAttributes gla;   // 3.2 compatibility, 24-bit depth: the seam's defaults
-            g_glCtx = g_glWin->CreateGLContext(gla);   // also makes it current
+            // Share textures with the GL painter's context when there is one, so the views need no read-back; a driver that
+            // will not share gets the isolated context as before (the read-back path).
+            gla.shareWith = renderer ? okay::pb::For(renderer)->GLShareWindow() : nullptr;
+            g_glShared = gla.shareWith && g_glWin->CreateGLContext(gla);   // also makes it current
+            if (!g_glShared) { gla.shareWith = nullptr; g_glCtx = g_glWin->CreateGLContext(gla); }
+            else g_glCtx = true;
             if (g_glCtx) {
                 if (okay::GLRenderer::LoadGL([](const char* n) -> void* { return okay::platform::Default()->GLProcAddress(n); })) {
                     g_glRenderer = new okay::GLRenderer();
                     g_glReady = true;
                     g_glCaps = okay::rhi::QueryOpenGLCaps();   // GL_RENDERER / GL_VERSION / limits, for okay::hw (the context is current here)
-                    ConsoleLog("GPU renderer available (View > GPU Renderer).");
+                    ConsoleLog(g_glShared ? "GPU renderer available (View > GPU Renderer); the views get its frames with no read-back."
+                                          : "GPU renderer available (View > GPU Renderer).");
                     {   // the GPU, the vendor and the OpenGL version go into every crash report (the UI crash shows on some drivers only)
                         using GetStringFn = const unsigned char* (*)(unsigned int);   // (64-bit: one calling convention) GL_VENDOR 0x1F00, GL_RENDERER 0x1F01, GL_VERSION 0x1F02
                         std::string gpu;

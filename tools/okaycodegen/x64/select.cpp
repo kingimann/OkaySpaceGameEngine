@@ -46,10 +46,12 @@ int homeOf(int v) {
 }
 
 // Float homes (RegHomes::fhome) as xmm registers. System V AMD64 psABI 3.2.1: every xmm register is caller-saved, and
-// xmm0-xmm7 carry arguments, so the homes are xmm8-xmm15. Microsoft x64: xmm6-xmm15 are callee-saved (all 128 bits),
+// xmm0-xmm7 carry arguments; the homes are xmm8-xmm15 first, then xmm2-xmm7 (a value there that a call reads is read
+// from its slot, where the call's spill put it, and the parameters that arrive in a register another parameter's home
+// takes go through their slots; see emitInst's Call and selectFunction). Microsoft x64: xmm6-xmm15 are callee-saved (all 128 bits),
 // xmm0-xmm3 carry arguments and xmm4, xmm5 are free scratch: homes 0-9 are xmm6-xmm15, 10 and 11 are xmm4, xmm5.
 // xmm0 and xmm1 stay the scratch of one instruction on both.
-const int kFpSysV[] = {8, 9, 10, 11, 12, 13, 14, 15};
+const int kFpSysV[] = {8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7};
 const int kFpWin[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5};
 
 FloatPool floatPool(Target t) {
@@ -58,7 +60,7 @@ FloatPool floatPool(Target t) {
         p.callee = 10;
         p.caller = 2;
     } else {
-        p.caller = 8;
+        p.caller = 14;
     }
     return p;
 }
@@ -172,6 +174,36 @@ std::string atomicText(const std::string& f) {
 
 int slotDisp(int reg) { return -8 * (reg + 1); }
 
+// The constant pool of the function being selected: the 8-byte float constants its instructions read, placed after its
+// return instruction (8-aligned, in .text, which is readable) and read rip-relative (sseRip). Each value once. The
+// scalar SSE forms that read them (movss, movsd, addsd, ucomisd, ...) need no alignment; XORPS and the other 16-byte
+// forms are never given a pool operand (they load it into a register first).
+std::vector<std::uint64_t> curPool;
+std::string curPoolOwner;
+
+std::string poolName(std::size_t i) { return curPoolOwner + "#fc" + std::to_string(i); }
+
+std::string poolLabel(std::int64_t bits) {
+    const auto v = static_cast<std::uint64_t>(bits);
+    for (std::size_t i = 0; i < curPool.size(); ++i)
+        if (curPool[i] == v) return poolName(i);
+    curPool.push_back(v);
+    return poolName(curPool.size() - 1);
+}
+
+// The pool after the function's code: int3 padding to 8, then each constant (little-endian), labelled for the fixes.
+void emitPool(Image& im) {
+    if (curPool.empty()) return;
+    while (im.bytes.size() % 8) u8(im, 0xCC);
+    for (std::size_t i = 0; i < curPool.size(); ++i) {
+        im.labels[poolName(i)] = im.bytes.size();
+        const std::uint64_t v = curPool[i];
+        note(im, [&] { return ".quad " + std::to_string(static_cast<std::int64_t>(v)); });
+        for (int k = 0; k < 8; ++k) u8(im, static_cast<unsigned>((v >> (8 * k)) & 0xff));
+    }
+    curPool.clear();
+}
+
 void movRaxSlot(Image& im, int slot) { movDisp(im, slotDisp(slot), Rax, false); }
 
 void movRcxSlot(Image& im, int slot) { movDisp(im, slotDisp(slot), Rcx, false); }
@@ -250,8 +282,8 @@ void loadXmm(Image& im, const Operand& o, int xmm, int width) {
             sse(im, "xorps", 0, 0x57, xmm, xmm);
             return;
         }
-        movImm(im, Rax, o.imm);
-        movqXmmRax(im, xmm, true);
+        // movss / movsd from the function's constant pool: one instruction instead of mov rax, imm64 and movq
+        sseRip(im, width <= 4 ? "movss" : "movsd", width <= 4 ? 0xF3 : 0xF2, 0x10, xmm, poolLabel(o.imm));
         return;
     }
     int h = fpHome(o.reg);
@@ -286,6 +318,8 @@ void fpWith(Image& im, const char* name, int prefix, int opcode, int reg, const 
         sse(im, name, prefix, opcode, reg, fpHome(o.reg));
     } else if (o.kind == Operand::Kind::Reg && homeOf(o.reg) < 0) {
         sseFrame(im, name, prefix, opcode, reg, slotDisp(o.reg));
+    } else if (o.kind == Operand::Kind::Imm) {
+        sseRip(im, name, prefix, opcode, reg, poolLabel(o.imm));  // the constant as a memory operand
     } else {
         loadXmm(im, o, 1, width);
         sse(im, name, prefix, opcode, reg, 1);
@@ -497,6 +531,14 @@ void branchOn(Image& im, const Function& f, const Inst& in, Pending c) {
 void loadRegCall(Image& im, int r, const Operand& o, const std::vector<int>& spilled) {
     if (o.kind == Operand::Kind::Reg && listed(o.reg, spilled)) movDisp(im, slotDisp(o.reg), r, false);
     else loadReg(im, r, o);
+}
+
+// A float argument into xmm register `xmm`: a value whose home is an argument register (xmm2-xmm7) may already have been
+// overwritten by an earlier argument, so it is read from its slot (the call's spill wrote it there).
+void loadXmmCall(Image& im, const Operand& o, int xmm, int width, const std::vector<int>& spilled) {
+    const int h = fpHome(o);
+    if (h >= 0 && h < 8 && listed(o.reg, spilled)) xmmMem(im, xmm, slotDisp(o.reg), width, false);
+    else loadXmm(im, o, xmm, width);
 }
 
 // The index register of a folded address (foldAddresses), in rdx when it has no register of its own; -1 for none.
@@ -1043,7 +1085,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             // a call through a pointer: the float and double arguments in xmm0-7 as well (System V
             // AMD64 ABI 3.2.3), al their count for a variadic one
             for (std::size_t i = 0; i < in.fpArgs.size() && i < 8; ++i)
-                loadXmm(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8);
+                loadXmmCall(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8, spilled);
             loadRaxCall(im, in.a, spilled);
             if (in.variadic && !w) {
                 note(im, [&] {
@@ -1138,7 +1180,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             u8(im, 0x05);
         } else {
             for (std::size_t i = 0; i < in.fpArgs.size() && i < 8; ++i)
-                loadXmm(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8);
+                loadXmmCall(im, in.fpArgs[i], static_cast<int>(i), i < in.fpWidths.size() ? in.fpWidths[i] : 8, spilled);
             if (in.variadic && !w) {
                 int n = static_cast<int>(in.fpArgs.size() < 8 ? in.fpArgs.size() : 8);
                 note(im, [&] { return "mov eax, " + std::to_string(n); });
@@ -1205,10 +1247,12 @@ void emitMem(Image& im, const Inst& in, int localOff) {
         storeReg(im, in.dst, d);
         break;
     }
-    case Inst::Op::LeaSym:
-        leaRaxRip(im, in.func);
-        storeReg(im, in.dst, Rax);
+    case Inst::Op::LeaSym: {
+        const int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        leaRip(im, d, in.func);
+        storeReg(im, in.dst, d);
         break;
+    }
     case Inst::Op::Load: {
         int base = intReg(in.a);
         if (base < 0) {
@@ -1286,6 +1330,8 @@ void selectFunction(Image& im, const Function& original, Target target) {
     curHomes = &homes;
     curPlan = planBranches(f);
     pending = Pending();
+    curPool.clear();
+    curPoolOwner = f.name;
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
     int slots = slotCount(f);
@@ -1350,6 +1396,25 @@ void selectFunction(Image& im, const Function& original, Target target) {
     frame.frameReg = Rbp;  // rbp = the stack pointer after the push: the frame address is rbp + 16 (obj/eh_frame.hpp)
     frame.frameRegAt = frameSet;
     im.frames.push_back(frame);
+    // The float parameters arrive in xmm0, xmm1, ...; one whose home is another parameter's incoming register goes
+    // through its slot (stored first, loaded last), so no parameter is overwritten before it is read.
+    // They are moved before an integer parameter is put into a float home (which may be one of those registers).
+    auto moveFpParams = [&] {
+        const std::size_t nfp = f.fpParams.size();
+        auto clashes = [&](std::size_t i) {
+            const int h = fpHome(f.fpParams[i]);
+            return h >= 0 && h != static_cast<int>(i) && h < static_cast<int>(nfp);
+        };
+        for (std::size_t i = 0; i < nfp; ++i)
+            if (clashes(i)) xmmMem(im, static_cast<int>(i), slotDisp(f.fpParams[i]), 8, true);
+        for (std::size_t i = 0; i < nfp; ++i) {
+            if (clashes(i)) continue;
+            int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
+            storeXmm(im, static_cast<int>(i), f.fpParams[i], w);
+        }
+        for (std::size_t i = 0; i < nfp; ++i)
+            if (clashes(i)) xmmMem(im, fpHome(f.fpParams[i]), slotDisp(f.fpParams[i]), 8, false);
+    };
     const int regLimit = intArgRegCount();
     int nreg = f.params < regLimit ? f.params : regLimit;
     if (f.varIntNamed >= 0) {
@@ -1370,6 +1435,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
             }
             for (int i = 0; i < 6; ++i) movDisp(im, base + 8 * i, kSysvIntArgs[i], true);
         }
+        moveFpParams();
         for (int i = 0; i < nreg; ++i) {
             int h = homeOf(i);
             if (fpHome(i) >= 0) xmmMem(im, fpHome(i), slotDisp(i), 8, false);  // an integer parameter used as a float
@@ -1378,6 +1444,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
             movReg(im, kPhys[h], Rax);
         }
     } else {
+        moveFpParams();
         // Each parameter register straight to its home (or its slot). A home that is itself an argument register
         // (rsi, rdi, r8, r9) could still hold a parameter not yet moved: those go through their slots, read back last.
         auto isArgReg = [&](int r) {
@@ -1389,7 +1456,9 @@ void selectFunction(Image& im, const Function& original, Target target) {
         for (int i = 0; i < nreg; ++i) {
             const int from = intArgReg(i);
             const int h = intRegOf(i);
-            if (h < 0 || fpHome(i) >= 0) {
+            if (fpHome(i) >= 0) {
+                movqXmmGp(im, fpHome(i), from, true);  // an integer parameter used as a float: its bits, no slot
+            } else if (h < 0) {
                 movDisp(im, slotDisp(i), from, true);
             } else if (h == from) {
                 // already there
@@ -1401,18 +1470,12 @@ void selectFunction(Image& im, const Function& original, Target target) {
             }
         }
         for (int i : later) movDisp(im, slotDisp(i), intRegOf(i), false);
-        for (int i = 0; i < nreg; ++i)
-            if (fpHome(i) >= 0) xmmMem(im, fpHome(i), slotDisp(i), 8, false);  // an integer parameter used as a float
     }
     for (int i = regLimit; i < f.params; ++i) {
         // above the saved rbp and the return address (and, on Windows, the caller's 32-byte shadow space)
         int disp = (win ? 16 + kWin64ShadowBytes : 16) + 8 * (i - regLimit);
         movDisp(im, disp, Rax, false);
         movSlotRax(im, i);
-    }
-    for (std::size_t i = 0; i < f.fpParams.size(); ++i) {
-        int w = i < f.fpParamWidths.size() ? f.fpParamWidths[i] : 8;
-        storeXmm(im, static_cast<int>(i), f.fpParams[i], w);
     }
     // the code, block by block; then the return sequence at "<function>_epilogue"
     selectBlocks(im, f, start, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
@@ -1428,11 +1491,13 @@ void selectFunction(Image& im, const Function& original, Target target) {
     u8(im, 0xC3);
     im.frames.back().end = im.bytes.size();
     curHomes = nullptr;
+    const std::size_t codeEnd = im.bytes.size();
+    emitPool(im);
     Image::Pub p;
     p.name = f.name;
     p.off = start;
     p.sec = 1;
-    p.size = static_cast<int>(im.bytes.size() - start);
+    p.size = static_cast<int>(codeEnd - start);
     p.func = true;
     p.global = !f.localSym;
     p.weak = f.weakSym;

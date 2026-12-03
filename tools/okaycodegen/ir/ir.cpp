@@ -382,29 +382,33 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
         if (end[static_cast<std::size_t>(r)] == -2 || where > end[static_cast<std::size_t>(r)])
             end[static_cast<std::size_t>(r)] = where;
     };
-    for (int bi = 0; bi < nb; ++bi) {
-        const Block& b = f.blocks[static_cast<std::size_t>(bi)];
-        int last = static_cast<int>(b.code.size()) - 1;
-        for (int ii = 0; ii <= last; ++ii) {
-            const Inst& in = b.code[static_cast<std::size_t>(ii)];
-            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
-                last = ii;
-                break;
+    // Each block's instructions up to its first jump, branch or return, last first, with the set of registers live
+    // after the one visited (from the block's live-out set); the visitor updates it.
+    auto walkBackward = [&](auto visit) {
+        for (int bi = 0; bi < nb; ++bi) {
+            const Block& b = f.blocks[static_cast<std::size_t>(bi)];
+            int last = static_cast<int>(b.code.size()) - 1;
+            for (int ii = 0; ii <= last; ++ii) {
+                const Inst& in = b.code[static_cast<std::size_t>(ii)];
+                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                    last = ii;
+                    break;
+                }
             }
+            std::vector<char> cur = liveOut[static_cast<std::size_t>(bi)];
+            for (int ii = last; ii >= 0; --ii) visit(bi, b.code[static_cast<std::size_t>(ii)], ii, cur);
         }
-        std::vector<char> cur = liveOut[static_cast<std::size_t>(bi)];
-        for (int ii = last; ii >= 0; --ii) {
-            const Inst& in = b.code[static_cast<std::size_t>(ii)];
-            int where = blockAt[static_cast<std::size_t>(bi)] + ii;
-            for (int v = 0; v < nregs; ++v)
-                if (cur[static_cast<std::size_t>(v)]) extend(v, where);
-            if (in.dst >= 0) extend(in.dst, where);
-            if (in.dst >= 0 && in.dst < nregs) cur[static_cast<std::size_t>(in.dst)] = 0;
-            applyUses(cur, in);
-            for (int v = 0; v < nregs; ++v)
-                if (cur[static_cast<std::size_t>(v)]) extend(v, where);
-        }
-    }
+    };
+    walkBackward([&](int bi, const Inst& in, int ii, std::vector<char>& cur) {
+        int where = blockAt[static_cast<std::size_t>(bi)] + ii;
+        for (int v = 0; v < nregs; ++v)
+            if (cur[static_cast<std::size_t>(v)]) extend(v, where);
+        if (in.dst >= 0) extend(in.dst, where);
+        if (in.dst >= 0 && in.dst < nregs) cur[static_cast<std::size_t>(in.dst)] = 0;
+        applyUses(cur, in);
+        for (int v = 0; v < nregs; ++v)
+            if (cur[static_cast<std::size_t>(v)]) extend(v, where);
+    });
     // Spill weights: each read and write of a value counts 8 to the power of the loop depth of its block (at most 4),
     // so a value used in an inner loop keeps its register before one used a few times outside (the usual spill-cost
     // estimate; Chaitin 1982, Poletto and Sarkar 1999 section 5). A loop here is a jump back in the layout: every
@@ -597,9 +601,23 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
     for (int i = 0; i < pool.callee; ++i)
         if (usedFloat[static_cast<std::size_t>(i)]) h.fsaved.push_back(i);
 
+    // What is live just after each call (from the blocks' live-out sets, backwards): a caller-saved value that is dead
+    // after the call and that the call does not read needs no copy in its slot, even when its interval (one range from
+    // its first to its last mention in the layout) covers the call, as on the other side of a branch.
+    std::map<int, std::vector<char>> liveAfterCall;
+    walkBackward([&](int bi, const Inst& in, int ii, std::vector<char>& cur) {
+        if (in.op == Inst::Op::Call) liveAfterCall[blockAt[static_cast<std::size_t>(bi)] + ii] = cur;
+        if (in.dst >= 0 && in.dst < nregs) cur[static_cast<std::size_t>(in.dst)] = 0;
+        if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg && in.b.reg >= 0 && in.b.reg < nregs)
+            cur[static_cast<std::size_t>(in.b.reg)] = 0;
+        applyUses(cur, in);
+    });
     for (const Site& site : sites) {
         if (std::find(calls.begin(), calls.end(), site.index) == calls.end()) continue;
         const Inst& in = f.blocks[static_cast<std::size_t>(site.block)].code[static_cast<std::size_t>(site.inst)];
+        const auto la = liveAfterCall.find(site.index);
+        std::vector<char> read(static_cast<std::size_t>(nregs), 0);
+        applyUses(read, in);
         for (int v = 0; v < nregs; ++v) {
             int home = h.home[static_cast<std::size_t>(v)];
             int fhome = h.fhome[static_cast<std::size_t>(v)];
@@ -610,8 +628,11 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             bool redefined = v == in.dst || (in.b.kind == Operand::Kind::Reg && v == in.b.reg);
             if (!(b0 <= site.index && site.index <= e0)) continue;
             if (redefined && b0 == site.index) continue;
+            if (la != liveAfterCall.end() && !la->second[static_cast<std::size_t>(v)] && !read[static_cast<std::size_t>(v)])
+                continue;  // dead after the call and not an argument of it
             h.spill[static_cast<std::size_t>(site.block)][static_cast<std::size_t>(site.inst)].push_back(v);
-            if (!redefined && e0 > site.index)
+            const bool liveAfter = la == liveAfterCall.end() || la->second[static_cast<std::size_t>(v)];
+            if (!redefined && e0 > site.index && liveAfter)
                 h.reload[static_cast<std::size_t>(site.block)][static_cast<std::size_t>(site.inst)].push_back(v);
         }
     }

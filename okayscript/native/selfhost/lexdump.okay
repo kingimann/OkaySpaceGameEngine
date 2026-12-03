@@ -156,7 +156,9 @@ i32 main() {
     for (u64 i = first; i < args.Length(); i++) {
         str a = args.Get(i).AsStr()
         if (a.length > 1 && a[0] == 64) {
-            if (fs.ReadAll(a[1..a.length], ref listText) != 0) {
+            try {
+                listText = try fs.ReadAll(a[1..a.length])
+            } catch (os.IoError e) {
                 os.Write(2, "lexdump: can't read the list ")
                 os.Write(2, a)
                 os.Write(2, "\n")
@@ -180,14 +182,15 @@ i32 main() {
     // read them all first (the bench times the lexer, not the disk)
     List<String> texts = List<String>()
     for (u64 i = 0; i < files.Length(); i++) {
-        String text = String("")
-        if (fs.ReadAll(files.Get(i).AsStr(), ref text) != 0) {
+        try {
+            String text = try fs.ReadAll(files.Get(i).AsStr())
+            texts.Push(text)
+        } catch (os.IoError e) {
             os.Write(2, "lexdump: can't read ")
             os.Write(2, files.Get(i).AsStr())
             os.Write(2, "\n")
             return 66
         }
-        texts.Push(text)
     }
     String out = String("")
     if (rounds > 0) {

@@ -340,7 +340,9 @@ public:
         }
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
-        bool hidden = F.result->IsAggregate() && !F.refResult;  // a `ref` result is an address, in rax
+        // a `ref` result is an address, in rax; a float result of a function that throws comes back through memory too
+        // (design note 35: the error is in the second integer register, which a float result in xmm0 / d0 has no pair for)
+        bool hidden = (F.result->IsAggregate() || HiddenFloat(F.result, F.error)) && !F.refResult;
         std::vector<int> preg(F.params.size(), -1);
         const bool keepArgs = KeepsArgs();
         if (F.cAbi) {
@@ -412,7 +414,8 @@ public:
         if (!Terminated()) CleanTo(0, false);
         if (!Terminated()) {
             if (F.symbol == "main" && F.result->kind == Type::Kind::Void) Ret(I(0), 8, false);
-            else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void) Ret(Operand::none(), 8, false);
+            else if (F.result->IsAggregate() || F.result->kind == Type::Kind::Void || HiddenFloat(F.result, F.error))
+                Ret(Operand::none(), 8, false);
             else Ret(I(0), 8, false);  // not reached: the checker refused a function that can end without `return`
         }
         return std::move(f_);
@@ -865,6 +868,26 @@ private:
     int next_ = 0;
     int labels_ = 0;
     int hidden_ = -1;
+    // Typed errors (design note 35): the `try { } catch` blocks around the code being lowered, innermost last: where
+    // their catch starts, the register that carries the error word there, and the cleanups that end on the way.
+    struct TryLabels {
+        std::string catchTo;
+        int errReg = -1;
+        std::size_t mark = 0;
+    };
+    std::vector<TryLabels> tries_;
+    // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
+    // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
+    // out, so an error sent from there (a `try` in a later argument) cleans them up (SendError). At base + offset.
+    struct Inflight {
+        Operand base;
+        int offset;
+        const Type* type;
+    };
+    std::vector<Inflight> inflight_;
+    void InFlight(Operand base, int offset, const Type* t) {
+        if (TypeNeedsCleanup(P, t)) inflight_.push_back(Inflight{base, offset, t});
+    }
     SrcPos pos_;
     std::vector<int> varReg_;
     std::vector<char> varMem_;
@@ -915,6 +938,41 @@ private:
         in.a = a;
         in.extra = width;
         in.uns = uns;
+        if (F.error) in.b = I(0);  // design note 35: no error (the second result register is 0)
+        Emit(in);
+    }
+
+    // ---- typed errors (design note 35)
+    // A call of a function that throws gives the error word in its second result register (rdx, x1): 0 when it
+    // worked, else the error's bytes plus one. The error type is an enum of 1, 2, 4 or 8 bytes (Check.cpp ErrorType).
+    static bool HiddenFloat(const Type* result, const Type* error) { return error && result->IsFloat(); }
+    Operand ErrorWord(Operand v, const Type* et) {
+        Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
+        return R(Bin(Op::Add, raw, I(1)));
+    }
+    // The error value of `word` (not 0): a new place for an enum with data, else the number as its type holds it.
+    Operand ErrorValue(Operand word, const Type* et) {
+        int raw = Bin(Op::Sub, word, I(1));
+        if (!et->IsAggregate()) return R(Mov(R(raw), Width(et), Unsigned(et)));
+        int m = Local(et->size);
+        Store(R(m), R(raw), et->size);
+        return R(m);
+    }
+    // The error `word` leaves here: to the innermost `try` block's catch, or to the caller (after the cleanups that a
+    // return runs).
+    void SendError(Operand word) {
+        for (std::size_t i = inflight_.size(); i-- > 0;) DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
+        if (!tries_.empty()) {
+            const TryLabels& t = tries_.back();
+            MovTo(t.errReg, word);
+            CleanTo(t.mark, false);
+            Jump(t.catchTo);
+            return;
+        }
+        CleanTo(0, false);
+        Inst in;
+        in.op = Op::Ret;
+        in.b = word;
         Emit(in);
     }
     void MovTo(int dst, Operand a, int width = 8, bool uns = false) {
@@ -1434,6 +1492,23 @@ private:
 
     // A statement; the new values it only lent are cleaned up when it ends (a variable's own value stays: it belongs
     // to the block).
+    // The start of a `for x in` loop: index 0, the loop variables, and the test `idx < len` that enters the body or
+    // leaves to `end` (the body block is started here; `step` is for `continue`).
+    void ForEachHead(const Stmt& s, int idx, Operand len, std::string& cond, std::string& step, std::string& end) {
+        MovTo(idx, I(0));
+        AllocVar(static_cast<std::size_t>(s.var));
+        if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
+        cond = NewLabel();
+        std::string body = NewLabel();
+        step = NewLabel();
+        end = NewLabel();
+        Jump(cond);
+        StartBlock(cond);
+        pos_ = SrcPos{F.file, s.line, s.col};
+        Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
+        StartBlock(body);
+    }
+
     void Statement(const Stmt& s) {
         std::size_t mark = owned_.size();
         StatementInner(s, mark);
@@ -1587,19 +1662,12 @@ private:
             }
             if (ct->kind == Type::Kind::Str) {
                 // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
-                int idx = NewReg();
-                MovTo(idx, I(0));
                 int adv = NewReg();
                 int slot = Local(8);
+                int idx = NewReg();
+                std::string cond, step, end;
+                ForEachHead(s, idx, len, cond, step, end);
                 std::size_t item = static_cast<std::size_t>(s.var);
-                AllocVar(item);
-                if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
-                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
-                Jump(cond);
-                StartBlock(cond);
-                pos_ = SrcPos{F.file, s.line, s.col};
-                Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
-                StartBlock(body);
                 Inst call;
                 call.op = Op::Call;
                 call.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("Utf8Decode"))].symbol;
@@ -1617,16 +1685,9 @@ private:
                 return;
             }
             int idx = NewReg();
-            MovTo(idx, I(0));
+            std::string cond, step, end;
+            ForEachHead(s, idx, len, cond, step, end);
             std::size_t item = static_cast<std::size_t>(s.var);
-            AllocVar(item);
-            if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
-            std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), end = NewLabel();
-            Jump(cond);
-            StartBlock(cond);
-            pos_ = SrcPos{F.file, s.line, s.col};
-            Branch(R(Bin(Op::Clt, R(idx), len, true)), body, end);
-            StartBlock(body);
             Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
             SetVar(item, LoadOrAddress(at, ct->elem));
             if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
@@ -1713,6 +1774,37 @@ private:
             StartBlock(end);
             return;
         }
+        case StmtKind::Throw: {  // design note 35
+            const Type* et = s.expr->ty;
+            Operand word = ErrorWord(Value(*s.expr), et);
+            SendError(word);
+            StartBlock(NewLabel());  // anything after the throw is never run
+            return;
+        }
+        case StmtKind::TryCatch: {
+            const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
+            std::string handler = NewLabel(), end = NewLabel();
+            int errReg = NewReg();
+            tries_.push_back(TryLabels{handler, errReg, owned_.size()});
+            Statement(*s.thenS);
+            tries_.pop_back();
+            Jump(end);
+            StartBlock(handler);
+            pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
+            std::size_t v = static_cast<std::size_t>(s.var);
+            Operand ev = ErrorValue(R(errReg), et);
+            varReg_[v] = ev.reg;
+            varMem_[v] = et->IsAggregate() ? 1 : 0;
+            if (!et->IsAggregate() && F.vars[v].addrTaken) {
+                varReg_[v] = Local(8);
+                varMem_[v] = 1;
+                Store(R(varReg_[v]), ev, Width(et));
+            }
+            Statement(*s.elseS);
+            Jump(end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::Return: {
             // The value is worked out first; then everything the function owns is cleaned up (what moved into the
             // result is not: its variable's flag is off).
@@ -1728,6 +1820,10 @@ private:
                 Copy(R(hidden_), Value(*s.expr), t->size);
                 CleanTo(0, false);
                 RetAggregate();
+            } else if (HiddenFloat(t, F.error)) {
+                Store(R(hidden_), Value(*s.expr), t->size);
+                CleanTo(0, false);
+                Ret(Operand::none(), 8, false);
             } else if (t->IsFloat()) {
                 Inst in;
                 in.op = Op::Ret;
@@ -1804,10 +1900,13 @@ private:
         int tmp = Local(t->size);
         ZeroFill(R(tmp), t->size);
         Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+        const std::size_t flying = inflight_.size();
         for (std::size_t i = 0; i < vi.fields.size(); ++i) {
             Operand a = Value(*e.kids[firstArg + i]);
             StoreValue(Plus(R(tmp), vi.fields[i].offset), a, vi.fields[i].type);
+            InFlight(R(tmp), vi.fields[i].offset, vi.fields[i].type);
         }
+        inflight_.resize(flying);
         return R(tmp);
     }
 
@@ -1994,10 +2093,13 @@ private:
         case ExprKind::ArrayLit: {
             int tmp = Local(e.ty->size);
             const Type* et = e.ty->elem;
+            const std::size_t flying = inflight_.size();
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
                 Operand v = Value(*e.kids[i]);
                 StoreValue(Plus(R(tmp), static_cast<int>(i) * et->size), v, et);
+                InFlight(R(tmp), static_cast<int>(i) * et->size, et);
             }
+            inflight_.resize(flying);
             return R(tmp);
         }
         case ExprKind::Cast: {
@@ -2045,13 +2147,16 @@ private:
         case ExprKind::StructLit: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(e.ty->structId)];
             int tmp = Local(e.ty->size);
+            const std::size_t flying = inflight_.size();
             for (std::size_t i = 0; i < e.kids.size(); ++i) {
                 for (const FieldInfo& fi : si.fields) {
                     if (fi.name != e.fieldNames[i]) continue;
                     Operand v = Value(*e.kids[i]);
                     StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
+                    InFlight(R(tmp), fi.offset, fi.type);
                 }
             }
+            inflight_.resize(flying);
             return R(tmp);
         }
         default: return I(0);
@@ -2331,14 +2436,14 @@ private:
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
-        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr);
+        return CallWith(e, in, g.params, g.modes, g.result, g.refResult, made, g.methodOf >= 0, nullptr, nullptr, g.error);
     }
     // The arguments and result of a call in this program's own convention (in: the call, its target set). `made`: the
     // new value `T(args)` makes (its Init's `this`); `method`: kids[0] is `recv.Method`; `env`: a closure's env, the
     // last integer argument.
     Operand CallWith(const Expr& e, Inst& in, const std::vector<const Type*>& params, const std::vector<ParamMode>& modes,
                      const Type* res, bool refResult, int made, bool method, const Operand* env,
-                     const Operand* self = nullptr) {
+                     const Operand* self = nullptr, const Type* err = nullptr) {
         struct Sig {
             const std::vector<const Type*>& params;
             const std::vector<ParamMode>& modes;
@@ -2346,8 +2451,10 @@ private:
             bool refResult;
             bool isMethod;
         } g{params, modes, res, refResult, method};
+        const std::size_t flying = inflight_.size();
         int result = -1;
-        bool aggregate = g.result->IsAggregate() && !g.refResult;  // a `ref` result comes back as an address
+        const bool hiddenFloat = HiddenFloat(g.result, err) && !g.refResult;  // design note 35
+        bool aggregate = (g.result->IsAggregate() || hiddenFloat) && !g.refResult;  // a `ref` result comes back as an address
         if (aggregate) {
             result = Local(g.result->size);
             in.args.push_back(R(result));
@@ -2368,6 +2475,7 @@ private:
                 Copy(R(copy), v, g.params[0]->size);
                 v = R(copy);
             }
+            if (g.modes[0] == ParamMode::Own) InFlight(v, 0, g.params[0]);
             in.args.push_back(v);
             first = 1;
         }
@@ -2379,6 +2487,7 @@ private:
                 continue;
             }
             Operand v = Value(arg);
+            if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
@@ -2394,18 +2503,39 @@ private:
             }
         }
         if (env) in.args.push_back(*env);
-        bool scalar = g.refResult || (!g.result->IsAggregate() && g.result->kind != Type::Kind::Void);
+        bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
         if (scalar && g.result->IsFloat() && !g.refResult) {
             in.fp = true;
             in.extra = g.result->size;
         }
+        if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
+        inflight_.resize(flying);  // the callee owns them now
+        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1);
         if (made >= 0) return R(made);
+        if (hiddenFloat) return R(Load(R(result), g.result->size, true));
         if (aggregate) return R(result);
         if (!scalar) return I(0);
         return R(dst);
+    }
+    // After a call that can fail (design note 35): one test of the error word and a branch. On an error, `try F(..)`
+    // sends it on (SendError); `F(..) catch v` puts v where the result goes (the register dst, or the place at result).
+    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result) {
+        std::string bad = NewLabel(), ok = NewLabel();
+        Branch(word, bad, ok);
+        StartBlock(bad);
+        if (e.tryKind == 1) {
+            SendError(word);
+        } else {
+            Operand v = Value(*e.orElse);
+            if (result >= 0) StoreValue(R(result), v, res);
+            else if (dst >= 0) MovTo(dst, v);
+            Jump(ok);
+        }
+        StartBlock(ok);
+        pos_ = SrcPos{F.file, e.line, e.col};
     }
 };
 

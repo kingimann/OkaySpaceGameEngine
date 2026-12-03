@@ -241,6 +241,30 @@ def main():
     d = s.diagnostics(gu)
     check("didChange: fixed again", d == [], d)
 
+    # Typed errors (design note 35): `throws` in hover, the catch name, and an ignored error as a diagnostic.
+    errs = text_of("errors.okay")
+    eu = uri_of("errors.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": eu, "languageId": "okayscript", "version": 1, "text": errs}})
+    d = s.diagnostics(eu)
+    check("errors file: no diagnostics", d == [], d)
+    def ehover(needle, nth=0):
+        return hover_text(s.request("textDocument/hover", {"textDocument": {"uri": eu}, "position": pos(errs, needle, nth)}))
+    h = ehover("Twice(\"7\")")
+    check("hover: a function that throws", "i32 Twice(str s) throws ReadError" in h, h)
+    h = ehover("problem)", 1)
+    check("hover: the catch name", "ReadError problem" in h, h)
+    loc = s.request("textDocument/definition", {"textDocument": {"uri": eu}, "position": pos(errs, "problem)", 1)})
+    loc = (loc or {}).get("result")
+    check("definition of the catch name", loc and loc["range"]["start"] == pos(errs, "problem)"), loc)
+    c = labels(s.request("textDocument/completion", {"textDocument": {"uri": eu}, "position": pos(errs, "print(Parse", 0, 6)}))
+    check("completion: the error words", {"try", "catch", "throw", "throws"} <= c, sorted(c)[:60])
+    ignored = errs.replace("print(Parse(\"\") catch 0)", "print(Parse(\"\"))")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": eu, "version": 2}, "contentChanges": [{"text": ignored}]})
+    d = s.diagnostics(eu)
+    check("ignored error: OS2090 at the call", d and len(d) == 1 and d[0]["code"] == "OS2090"
+          and d[0]["range"]["start"] == pos(ignored, "Parse(\"\")"), d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": eu}})
+
     # A mistake in an imported file: shown in that file and at the import.
     lib_dir = os.path.join(HERE, "imports")
     main_text = text_of("imports/main.okay")

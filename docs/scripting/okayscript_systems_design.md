@@ -558,6 +558,9 @@ Three kinds, each with one job:
    **How it lowers:** no tables and no unwinding. A throwing function returns its result plus an error flag in a
    second register; the caller tests the flag after the call. Cost: one compare and branch per call that can fail.
    `Cleanup` of locals runs on the normal exit path, so error paths free memory like any return.
+   **As built (section 35):** `throws E` names an enum of at most 8 bytes that owns nothing (the whole error travels
+   in the second register); there is no plain `throws` and no `Error` interface. The caller must pass up exactly the
+   same type; a change of type is written in a `catch` block.
 2. **Bugs: panics.** Bounds, overflow in debug, `none` forced, `panic("...")`, `assert`. A panic prints a message and
    a stack trace and ends the process with exit code 70 (the "software error" code of the same family as the CLI's 64,
    66 and 73). A panic is not caught in stage 1 to 10; later a thread's panic may end only that thread and be reported
@@ -1933,8 +1936,8 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend` and generic structs that implement an interface not yet |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
-| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | after 9 |
-| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are values until row 13 |
+| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register (no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
+| 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | after 13 |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
@@ -2444,15 +2447,20 @@ IsSeparator). Pure text rules that Windows needs but every target can test live 
   negative, so `fs.File` holds one i64 (`handle`, -1 when closed) and only `std.os.layer` knows which it is; no handle
   table was needed. The compiler's IR layer (`WindowsOs.cpp`, READ/WRITE for descriptors 0 to 2 through GetStdHandle) is
   unchanged: std.core's printing still uses it.
-- **Errors** stay values (section 4; `throws` is 23.2 row 13): 0 or a negative Linux error number on every target, as
-  `fs.ReadAll` already did; `os.ErrorText(e)` names them in words.
+- **Errors** are typed errors since section 35: every std.fs and std.os function that can fail says
+  `throws os.IoError`. Inside the standard library `std.os.layer` still reports a failure as a negative Linux error
+  number on every target (Windows' GetLastError codes are turned into those, `Errno`); `os.ErrorFromNumber` picks the
+  IoError case (NotFound, NotAllowed, AlreadyExists, NotAFolder, IsAFolder, FolderNotEmpty, InUse, InvalidArgument,
+  NameTooLong, NotOpen, NotAProgram, OtherDrive, NoSpace, OutOfMemory, TooManyOpen, PipeClosed, DeviceFailed, and
+  `Other(number)` for the rest) and `os.ErrorText(e)` says it in words. (Until section 35 the public functions returned
+  the numbers themselves.)
 
 ### 28.2 What a program can call
 
 | Module | Functions |
 |---|---|
-| `std.os` | `Args()`, `Write(fd, text)`, `Env(name, ref out) -> bool` (case-insensitive names on Windows), `EnvList()` (Windows' hidden `=C:` entries left out), `MonotonicNs()`, `UnixTimeNs()`, `SleepMs(ms)`, `Exit(code)`, `Run(program, args) -> exit code or -error`, `RunCapture(program, args, ref output)`, `CurrentDir(ref out)`, `CpuCount()`, `CommandLine(program, args)`, `ErrorText(e)` |
-| `std.fs` | `ReadAll(path, ref out)`, `WriteAll(path, data)` (create/truncate), `Append(path, data)`; `File` (owned, closed by its Cleanup): `NewFile()`, `Open`, `Create`, `OpenAppend`, `f.Read(ref out, max)`, `f.Write(data)`, `f.Close()`, `f.IsOpen()`; `Info` and `Stat(path, ref info)` (size, isDir, modifiedNs), `Exists`, `IsDir`; `MakeDir`, `MakeDirs` (recursive), `Remove` (a file or an empty folder), `RemoveAll`, `Rename` (replaces); `ListDir(dir, ref names)` (sorted by bytes, no `.`/`..`); path text: `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator` ('\' too on Windows) |
+| `std.os` | `Args()`, `Write(fd, text)`, `Env(name, ref out) -> bool` (case-insensitive names on Windows), `EnvList()` (Windows' hidden `=C:` entries left out), `MonotonicNs()`, `UnixTimeNs()`, `SleepMs(ms)`, `Exit(code)`, `Run(program, args) -> exit code`, `RunCapture(program, args, ref output) -> exit code`, `CurrentDir() -> String`, `CpuCount()`, `CommandLine(program, args)`; errors (section 35): `IoError`, `ErrorText(e)`, `ErrorFromNumber(n)`, `Checked(n)`. Run, RunCapture and CurrentDir `throws IoError` |
+| `std.fs` | every function that can fail `throws os.IoError` (section 35): `ReadAll(path) -> String`, `WriteAll(path, data)` (create/truncate), `Append(path, data)`; `File` (owned, closed by its Cleanup): `Open(path)`, `Create(path)`, `OpenAppend(path)` give one, `f.Read(ref out, max) -> u64` (0 at the end), `f.Write(data)`, `f.Close()`, `f.IsOpen()`; `Info` and `Stat(path) -> Info` (size, isDir, modifiedNs), `Exists`, `IsDir` (bool, no error); `MakeDir`, `MakeDirs` (recursive), `Remove` (a file or an empty folder), `RemoveAll`, `Rename` (replaces); `ListDir(dir) -> List<String>` (sorted by bytes, no `.`/`..`); path text: `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator` ('\' too on Windows) |
 | `std.os.cmdline` | `Split(line)`, `AppendArgument(ref line, arg)`, `Join(program, args)`: Microsoft's command-line rules |
 
 Run: Linux finds a name without '/' through PATH, starts it with clone(SIGCHLD) and execve, reports an execve failure
@@ -3130,3 +3138,163 @@ the existing ShortestDigits, unchanged apart from its size bound and the whole-n
 D. Musser, "Introspective sorting and selection algorithms" (1997, introsort; the sort was already introsort); T. J.
 Dekker (1971) and D. Knuth, TAOCP vol. 2 (the exact sum and product, unchanged). Our own code; nothing taken from
 glibc, musl, fdlibm, libstdc++, Rust's std, Go or any other library. Possible IP conflicts: none found.
+
+## 35. Typed errors (2026-12-03)
+
+23.2 row 13 (stage 6), the design of section 4 item 1 as built. Built on the local branch `local/okayscript-errors`
+(from `local/next`). Nothing in the engine, CMake, CI or releases uses it (rule 24a).
+
+### 35.1 The language
+
+```
+enum ParseError {        // an error type: an enum that owns nothing, at most 8 bytes
+    Empty,
+    BadChar(i32 at),
+}
+
+i64 ParseDec(str s) throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty                      // fail: the error goes to the caller
+    }
+    ...
+}
+
+i64 Sum(str a, str b) throws ParseError {
+    return try ParseDec(a) + try ParseDec(b)        // `try`: pass the error on, unchanged
+}
+
+void Show(str s) {
+    print(ParseDec(s) catch -1)                     // `catch value`: the value instead, when it fails
+    try {
+        print(try Sum(s, "1"))
+    } catch (ParseError e) {                        // a `try` block: its `try` calls and `throw`s come here
+        match (e) {
+            Empty => print("empty")
+            BadChar(at) => print(at)
+        }
+    }
+}
+```
+
+- **`T F(params) throws E`**: F can fail with an error of type E. E is an enum (plain or with data) of 1, 2, 4 or 8
+  bytes that owns nothing (OS2093): the whole error travels in a register. There is no plain `throws` and no `Error`
+  interface (section 4 had planned one): an interface value is 16 bytes and may own a heap block, so it would need
+  memory or a register pair and a cleanup on every error path. A program that needs more detail keeps it beside the
+  error (a field of the object that failed, a log) and gives the error a case that says where to look.
+- **`throw value`**: the error goes to the innermost `try` block around it, or out of the function.
+- **`try F(args)`** (a call, also a method call `try f.Read(..)`): when F fails, the error goes on the same way as a
+  `throw`; when it works, the call's value. Written before every call that can fail, so every place an error can come
+  from is marked. `try` on a call that cannot fail is refused (OS2094).
+- **`F(args) catch value`**: the call's value, or `value` when it fails (worked out only then; a value that owns
+  something moves in). A function with no result needs a `try` block instead (OS2090).
+- **`try { ... } catch (E name) { ... }`**: a `try` call or a `throw` of type E inside the first block runs the second
+  with the error in `name` (a `match` takes it apart). Cleanups of the first block run before the catch. A block in
+  which nothing can fail is refused (OS2094). The catch block starts from what is true at every place an error can
+  come from (a value that moved before one of them is moved there, OS2059; a variable set only later is not set,
+  OS2007).
+- **An error is never ignored**: a call of a function that throws without `try` or `catch` is refused (OS2090).
+- **Conversion between error types is explicit**: `try` and `throw` must give exactly the type the enclosing `try`
+  block catches or the function throws (OS2092); a change is written in a catch block
+  (`catch (store.StoreError e) { match (e) { Missing => throw AppError.NotThere ... } }`). This is also how an error of
+  one module becomes another module's.
+- **Where an error cannot go** (OS2095): `main` (no caller), `export "C"` functions (C cannot see the error: catch it
+  inside and return a number or a value, as `tests/interop/typed_errors.okay` does), `extern "C"` declarations,
+  interface methods and the struct methods that implement them, function values (`Get` as a value) and therefore
+  lambdas (a `try` in a lambda needs its own `try` block, OS2091), the function `spawn` starts, `Init` and `Cleanup`
+  methods. A function with a `ref` result cannot throw yet.
+- Codes: OS2089 (`try`/`catch` not on a call, or both on one), OS2090 (an error ignored), OS2091 (`try` or `throw` where
+  nothing takes the error), OS2092 (another error type), OS2093 (not a usable error type), OS2094 (nothing can fail
+  there), OS2095 (a function that cannot throw).
+- Panics are unchanged (section 4 item 2): a bug still ends the program with its message and stack trace; a panic is not
+  an error value and no `catch` sees it.
+
+### 35.2 How it is compiled (the cost)
+
+No tables, no unwinding, no exceptions: an error is an ordinary second return value.
+
+- A function that throws returns its result as before (rax / x0, xmm0 / d0, or through the hidden result address) and
+  the **error word** in the second integer result register (rdx on x86-64, x1 on ARM64; both targets' System V and
+  AAPCS64 return a 16-byte pair there, and OkayCodegen's `Ret`/`Call` already carry a second result, `Inst::b`): 0 when
+  it worked, else the error's bytes plus one (a plain enum's number zero-extended from its width; an enum with data
+  read as its 1, 2, 4 or 8 bytes). Plus one never gives 0: the checker refuses an 8-byte plain enum and an enum whose
+  tag could be all ones (`ErrorType` in `Check.cpp`). On windows-x64 the program's own functions use System V inside
+  (section 33), so it is the same register.
+- **Success path:** the callee sets the error register to 0 at its return (`mov edx, 0`); the caller moves it to a
+  register, tests it and takes one branch (`test r, r; je`). Nothing else: no extra argument, no memory, no tables, no
+  thread-local state. Code that does not use `throws` is not changed at all (the same instructions as before).
+- **Error path:** `throw` computes the word and returns it (after the same cleanups as a `return`); `try` sends the
+  word on unchanged (no decoding) or jumps to the catch with it in a register; the catch decodes it (minus one, then the
+  width's sign or zero extension, or a store into the catch variable's place for an enum with data).
+- **Float results** of a function that throws come back through the hidden result address (one store, one load): the
+  error needs an integer register beside the float one, and OkayCodegen's ARM64 `Ret` of a float carries no second
+  result. Other results are as before.
+- **Cleanup on the error path** is the return's: every owned value of the function, newest first (drop flags decide at
+  run time for values that may have moved), and the statement's temporaries. Values already made for an unfinished
+  call, struct, enum or array literal when a later part fails (`F(own MakeString(), try G())`,
+  `Record { name = try A(), list = try B() }`) are cleaned up too (`Inflight` in `Lower.cpp`), so an error never leaks.
+- A function that throws is not inlined by OkayCodegen's optimizer (its inliner takes no second result); its callers
+  can still be.
+
+### 35.3 std.fs and std.os
+
+Every function that can fail throws `os.IoError` (section 28.1 lists the cases, 28.2 the functions):
+`fs.ReadAll(path) -> String`, `fs.Open/Create/OpenAppend(path) -> File`, `f.Read(ref out, max) -> u64`, `fs.Stat(path)
+-> Info`, `fs.ListDir(path) -> List<String>`, `os.CurrentDir() -> String`, `os.Run`, `os.RunCapture` and the rest. The
+old forms (numbers and `ref` out parameters, `fs.NewFile`, `os.ErrorText` of a number) are gone (rule 19d); every caller
+in the standard library, the tests, `fs_walk.okay` and the selfhost `lexdump.okay` was moved. `std.os.layer` keeps its
+negative Linux numbers inside the standard library; `os.Checked(n)` turns one into the IoError (`os.ErrorFromNumber`).
+Exists and IsDir stay plain bool. `fs.File` is made by Open, Create and OpenAppend (a closed one is `fs.File()` inside
+std.fs only).
+
+### 35.4 Tests (as run, linux-x64 machine, 4 cores, shared)
+
+- run/ (15 programs, every target): `err_basic`, `err_data` (cases with data, `match` with guards), `err_cleanup`
+  (cleanup order on the error path, printed by Cleanup methods), `err_catch_value` (every kind of result: i8, u16, bool,
+  char, plain enum, str, String, struct, array), `err_float` (f32 and f64 through memory), `err_results` (String, List,
+  struct, Box results; a struct literal whose second field fails), `err_methods` (`this`, `ref this`, a generic struct's
+  methods), `err_generic`, `err_nested` (try blocks inside try blocks, `throw` from a catch), `err_modules` (three
+  modules, a conversion written out), `err_loops` (`break`/`continue` in try blocks, an error leaving two loops, a move
+  inside the try block), `err_small_tags` (1, 2, 4 and 8 bytes, -1, -32768, -2147483648, 255, 65535), `err_recursion`
+  (an error passed up through 6,000 frames), `err_lambda`, `err_thread` (4 threads, each with its own errors); and
+  `fs_files`, `os_process`, `os_clock` moved to the new API. Six of them end with `LiveBlocks() = 0`.
+- panic/ (3): a panic in a catch block, below a `try` call (the trace shows every frame), and in a `catch` value.
+- bad/ (23): one per refusal above, among them a value moved inside the try block used in the catch, a variable set
+  after the failing call read in the catch, and a module's error passed up unconverted.
+- interop: `tests/interop/typed_errors` (an object for a C++ program: exports that catch and return a value or the
+  case's number; `LiveBlocks` 0 after the error paths), linux-x64 and the windows-x64 stand-ins.
+- lsp: `throws` in hover, the catch name (hover and definition), the error words in completion, OS2090 at the call.
+
+### 35.5 Speed (measured 2026-12-03, before = `local/next`, after = this change)
+
+`--release`, x86-64 best wall time (interleaved runs, shared machine) and exact ARM64-simulator instruction counts:
+
+| Program | x86-64 before | x86-64 after | ARM64 before | ARM64 after |
+|---|---|---|---|---|
+| tests/compare/list_bench | 0.0870 s | 0.0878 s | 972,305,751 | 972,305,751 (same) |
+| tests/compare/map_bench | 0.2465 s | 0.2251 s | 2,334,897,173 | 2,334,897,173 (same) |
+| tests/compare/fs/fs_walk (1,103 files) | 0.0055 s (median 0.0071) | 0.0063 s (median 0.0071) | 127,465,725 | 127,480,752 (+0.012%) |
+| selfhost lexdump (524 files, 2 passes) | 0.0235 s | 0.0215 s | 498,809,901 | 498,812,335 (+0.0005%) |
+
+Programs that do not throw run the same instructions. fs_walk and lexdump were rewritten to the new std.fs, and do a
+few more instructions per file call (the success check, and results now returned as values); their times are within
+the machine's noise.
+
+### 35.6 Security
+
+An error cannot be lost or mistaken for a value: the checker refuses an ignored error (OS2090) and a conversion that is
+not written out (OS2092), and the error word cannot be 0 for an error. Every owned value is cleaned up on the error
+path, including parts of an unfinished literal or call (the run tests check `LiveBlocks() = 0`), and no error path
+skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C never receives a half-made result. Panics
+(bugs) still stop the program; `catch` does not swallow them.
+
+### 35.7 Not done yet / unverified
+
+- Throwing interface methods, function values, lambdas and `main` (each needs the error word carried through an
+  indirect call or the program's exit); errors larger than 8 bytes; a `ref` result with an error.
+- OkayCodegen does not inline a function that throws.
+- Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
+  started function cannot throw).
+- Unverified: real Windows and real ARM64 hardware (windows-x64 runs on the Linux stand-ins, ARM64 on the simulator).
+
+Written from: section 4 of this note and the System V AMD64 and AAPCS64 return-register rules. Possible IP conflicts:
+none found.

@@ -1,0 +1,1 @@
+bad/err_catch_void.okay:13:18: error OS2090: `Save` gives no value, so `catch` has none to give instead: put the call in `try { } catch (E e) { }`

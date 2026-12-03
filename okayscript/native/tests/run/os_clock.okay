@@ -17,8 +17,7 @@ void main() {
     print(now > 1764547200000000000)  // after 2025-12-01
     print(now < 4102444800000000000)  // before 2100
     print(os.CpuCount() >= 1)
-    String cwd = String("")
-    print(os.CurrentDir(ref cwd))
+    String cwd = os.CurrentDir() catch String("")
     print(cwd.Length() > 0)
     print(fs.IsDir(cwd.AsStr()))
     String path = String("")

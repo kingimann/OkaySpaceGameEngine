@@ -1,0 +1,15 @@
+module err_ignored
+
+// A call of a function that throws, with nothing done about its error: refused (OS2090, design note 35).
+enum E {
+    Fail,
+}
+
+i32 Get() throws E {
+    return 1
+}
+
+void main() {
+    i32 v = Get()
+    print(v)
+}

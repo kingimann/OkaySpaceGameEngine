@@ -1,0 +1,1 @@
+bad/err_empty_try_block.okay:9:5: error OS2094: nothing in this `try` block can fail with E (no `try` call or `throw` in it)

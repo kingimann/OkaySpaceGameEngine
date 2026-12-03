@@ -1,0 +1,15 @@
+module err_export_c
+
+// C calls an `export "C"` function and cannot see an error of ours: it cannot throw (OS2095).
+enum E {
+    Fail,
+}
+
+export "C" i32 okay_get(i32 v) throws E {
+    if (v < 0) {
+        throw E.Fail
+    }
+    return v
+}
+
+void main() {}

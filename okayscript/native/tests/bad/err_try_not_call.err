@@ -1,0 +1,1 @@
+bad/err_try_not_call.okay:9:12: error OS2089: `try` goes before a call of a function that can fail: try F(x)

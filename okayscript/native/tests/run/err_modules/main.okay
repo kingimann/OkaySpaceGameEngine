@@ -1,0 +1,44 @@
+module main
+import store
+import store.codes as codes
+
+// Errors across modules (design note 35): store.Get throws store.StoreError (whose case data is a plain enum of
+// another module); main's own functions throw AppError, and the change from one to the other is written out.
+
+enum AppError {
+    NotThere,
+    Broken(i32 code),
+}
+
+i64 Price(str item) throws AppError {
+    try {
+        return try store.Get(item)
+    } catch (store.StoreError e) {
+        match (e) {
+            Missing => throw AppError.NotThere
+            Failed(c) => throw AppError.Broken(codes.Number(c))
+        }
+    }
+}
+
+i64 Basket(str a, str b) throws AppError {
+    return try Price(a) + try Price(b)
+}
+
+void Show(str a, str b) {
+    try {
+        print(try Basket(a, b))
+    } catch (AppError e) {
+        match (e) {
+            NotThere => print("not there")
+            Broken(c) => print(c)
+        }
+    }
+}
+
+void main() {
+    Show("apple", "pear")   // 3 + 5
+    Show("apple", "kiwi")   // not there
+    Show("melon", "pear")   // Failed(Busy) = 16
+    print(store.Get("plum") catch -1)  // the store's error handled where it is called
+}

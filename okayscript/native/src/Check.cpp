@@ -145,6 +145,8 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->refArg = e->refArg;
     c->ownArg = e->ownArg;
     c->spawn = e->spawn;
+    c->tryKind = e->tryKind;
+    c->orElse = CloneExpr(e->orElse.get());
     c->typeArgs = CloneTypes(e->typeArgs);
     c->qual = e->qual;
     if (e->lambda) c->lambda = std::make_shared<FuncDecl>(CloneFunc(*e->lambda));
@@ -212,6 +214,7 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.isPublic = f.isPublic;
     c.isUnsafe = f.isUnsafe;
     c.result = CloneType(f.result.get());
+    c.errorType = CloneType(f.errorType.get());
     c.refResult = f.refResult;
     c.cExport = f.cExport;
     c.cExtern = f.cExtern;
@@ -448,6 +451,13 @@ private:
         std::vector<Flow> continues;
     };
     std::vector<LoopCtx> loops;
+    // The `try { } catch (E e)` blocks around the statement being checked (design note 35), innermost last: the error
+    // type their `try` calls and `throw`s must give, and the flow at each of those (merged where the catch starts).
+    struct TryCtx {
+        const Type* error = nullptr;
+        std::vector<Flow> fails;
+    };
+    std::vector<TryCtx> tries;
     // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
@@ -758,6 +768,10 @@ private:
                 if (m == si.methods.end())
                     Fail("OS2063", r->line, r->col, si.name + " does not have `" + want.name + "`, which " + ii.name + " needs");
                 const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
+                if (have.error)
+                    Fail("OS2095", have.decl->line, have.decl->col,
+                         "`" + have.display + "` throws, so it cannot be " + ii.name + "." + want.name +
+                             ": a call through an interface value cannot pass an error");
                 bool same = have.result == want.result && !have.refResult && have.params.size() == want.params.size() &&
                             !have.isUnsafe;
                 for (std::size_t k = 0; same && k < want.params.size(); ++k)
@@ -1214,8 +1228,9 @@ private:
         std::vector<ConstInfo> localConsts;
         std::vector<LoopCtx> loops;
         const std::map<std::string, const Type*>* bind;
+        std::vector<TryCtx> tries;
     };
-    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind}; }
+    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind, tries}; }
     void RestoreContext(Context& c) {
         fn = c.fn;
         mod = c.mod;
@@ -1225,6 +1240,7 @@ private:
         localConsts = std::move(c.localConsts);
         loops = std::move(c.loops);
         bind = c.bind;
+        tries = std::move(c.tries);
     }
     void EnterModule(const std::string& module) {
         fn = nullptr;
@@ -1234,6 +1250,7 @@ private:
         unsafeDepth = 0;
         localConsts.clear();
         loops.clear();
+        tries.clear();
         bind = nullptr;
     }
     struct LambdaFrame {
@@ -1347,6 +1364,7 @@ private:
             unsafeDepth = 0;
             localConsts.clear();
             loops.clear();
+            tries.clear();  // a lambda cannot throw: a `try` in it needs its own `try` block
             BlockStmts(*d.body);
             if (!L.result) L.result = voidT;
             if (!flow.dead && L.result != voidT)
@@ -1493,6 +1511,9 @@ private:
         if (g.cAbi) refuse("it uses the C calling convention (export or extern \"C\"); wrap a call in a lambda");
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");
+        if (g.error)
+            FailAt("OS2095", e, "`" + e.text + "` cannot be used as a value: it throws " + g.error->name +
+                                    ", and a call through a function value cannot pass an error (wrap a call in a lambda that catches it)");
         for (ParamMode m : g.modes)
             if (m != ParamMode::Read) refuse("a function value's parameters are read only, and it has a `ref` or `own` parameter");
         e.builtin = kFuncName;
@@ -2038,6 +2059,25 @@ private:
                  "and a length; a char is a u32)");
     }
 
+    // An error type (design note 35): an enum that owns nothing and fits in 8 bytes, so the whole error travels in the
+    // second result register as its bytes plus one (0 means no error; plus one cannot overflow to 0, as checked here).
+    void ErrorType(const Type* t, int line, int col) {
+        if (t->kind != Type::Kind::Enum)
+            Fail("OS2093", line, col, "an error type is an enum whose cases say what went wrong, found " + t->name);
+        if (NeedsCleanup(t))
+            Fail("OS2093", line, col, "the error type " + t->name + " owns something that needs cleanup: an error is copied as plain bytes");
+        if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8)
+            Fail("OS2093", line, col, "the error type " + t->name + " takes " + std::to_string(t->size) +
+                                          " bytes: an error is 1, 2, 4 or 8 bytes (an error travels in a register)");
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        if (!t->payload && t->size == 8)
+            Fail("OS2093", line, col, "the error type " + t->name + " has a 64-bit number: give it 32 bits or fewer (`enum " +
+                                          en.name + " : i32`)");
+        if (t->payload && en.tagType->size < 4 &&
+            en.variants.size() + 1 >= (std::size_t{1} << (8 * en.tagType->size)))
+            Fail("OS2093", line, col, "the error type " + t->name + " has too many cases for its tag");
+    }
+
     void Signature(FuncInfo& f) {
         const ModScope& ms = ScopeOf(f.module);
         const auto* savedBind = bind;
@@ -2075,6 +2115,24 @@ private:
         if (ContainsSlice(f.result))
             Fail("OS2011", f.decl->result->line, f.decl->result->col,
                  "returning a slice is not in the language yet (stage 5: borrows)");
+        f.error = nullptr;
+        if (f.decl->errorType) {  // `throws E` (design note 35)
+            const TypeRef& er = *f.decl->errorType;
+            f.error = Resolve(er, ms);
+            ErrorType(f.error, er.line, er.col);
+            auto refuse = [&](const std::string& why) {
+                Fail("OS2095", er.line, er.col, "`" + f.decl->name + "` cannot throw: " + why);
+            };
+            if (f.cAbi)
+                refuse("an `export \"C\"` function is called by C, which cannot see an error of ours (return an error "
+                       "code instead: catch the error inside and return a number)");
+            if (f.refResult) refuse("a `ref` result and an error together are not in the language yet");
+            if (f.methodOf >= 0 && (f.decl->name == "Init" || f.decl->name == "Cleanup"))
+                refuse(f.decl->name == "Init" ? "`T(args)` cannot pass an error (write a function that makes the value and throws)"
+                                              : "a cleanup runs on every way out, where no one could handle the error");
+            if (f.module == P.files[0]->name && f.decl->name == "main" && f.methodOf < 0 && !P.objectMode)
+                refuse("no one calls `main` to handle its error (catch it in `main` and print it)");
+        }
         std::set<std::string> names;
         for (const Param& p : f.decl->params) {
             if (!names.insert(p.name).second)
@@ -2122,6 +2180,7 @@ private:
         unsafeDepth = f.isUnsafe ? 1 : 0;
         localConsts.clear();
         loops.clear();
+        tries.clear();
         // each default value is checked here once, so a mistake in one is found even if no call uses it
         const std::size_t off = f.methodOf >= 0 ? 1 : 0;
         for (std::size_t i = 0; i < f.decl->params.size(); ++i) {
@@ -2499,6 +2558,37 @@ private:
         }
         case StmtKind::Match: {
             MatchStmt(s);
+            return;
+        }
+        case StmtKind::Throw: {  // design note 35
+            const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
+            const Type* et = Check(*s.expr, want);
+            if (want) Require(*s.expr, et, want);
+            Consume(*s.expr, true);
+            PassError(et, s.line, s.col, "`throw`");
+            flow.dead = true;
+            return;
+        }
+        case StmtKind::TryCatch: {
+            const Type* et = Resolve(*s.declType, *mod);
+            ErrorType(et, s.declType->line, s.declType->col);
+            tries.push_back(TryCtx{et, {}});
+            Scoped(*s.thenS);
+            TryCtx ctx = std::move(tries.back());
+            tries.pop_back();
+            if (ctx.fails.empty())
+                Fail("OS2094", s.line, s.col, "nothing in this `try` block can fail with " + et->name +
+                                                  " (no `try` call or `throw` in it)");
+            Flow afterTry = flow;
+            flow = ctx.fails[0];
+            for (std::size_t i = 1; i < ctx.fails.size(); ++i) flow = Merge(flow, ctx.fails[i]);
+            scopes.emplace_back();
+            CheckNewName(s.name, s.nameLine, s.nameCol);
+            s.var = NewVar(s.name, et, s.nameLine, false);
+            MarkSet(s.var);
+            Scoped(*s.elseS);
+            scopes.pop_back();
+            flow = Merge(afterTry, flow);
             return;
         }
         case StmtKind::Return: {
@@ -3146,6 +3236,7 @@ private:
         if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         const Type* t = CheckInner(e, want);
         e.ty = t;
+        if (e.kind == ExprKind::Call) CallError(e, t);
         if (e.kind == ExprKind::Call && e.callee >= 0) {
             FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
             if (g.lazy && !g.used) g.usedAt = Where(e);  // its mistakes say where it was first called
@@ -3288,6 +3379,53 @@ private:
             Fail("OS2012", e.line, e.col,
                  "`" + e.op + "` mixes " + a->name + " and " + b->name + ": convert one side with `as`");
         return a->size >= b->size ? a : b;
+    }
+
+    // ---- typed errors (design note 35)
+    // A call of a function that throws must say what happens to its error: `try F(..)` passes it on, `F(..) catch v`
+    // gives v instead. An error is never ignored (OS2090), and a call that cannot fail takes neither (OS2094).
+    void CallError(Expr& e, const Type* t) {
+        const Type* err = e.builtin == kNoBuiltin && e.callee >= 0 ? P.funcs[static_cast<std::size_t>(e.callee)].error : nullptr;
+        if (!err) {
+            if (e.tryKind)
+                FailAt("OS2094", e, "this call cannot fail (its function does not throw): remove `" +
+                                        std::string(e.tryKind == 1 ? "try" : "catch") + "`");
+            return;
+        }
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (e.tryKind == 0)
+            FailAt("OS2090", e, "`" + g.display + "` can fail with " + err->name + ", and the error cannot be ignored: "
+                                "write `try " + g.name + "(..)` to pass it on, or `" + g.name +
+                                "(..) catch value` to use a value instead");
+        if (e.tryKind == 1) {
+            PassError(err, e.line, e.col, "`" + g.display + "`");
+            return;
+        }
+        if (t == voidT)
+            FailAt("OS2090", *e.orElse, "`" + g.display + "` gives no value, so `catch` has none to give instead: put the "
+                                        "call in `try { } catch (" + err->name + " e) { }`");
+        Expr& d = *e.orElse;
+        Require(d, Check(d, t), t);
+        Consume(d, true);
+    }
+    // An error of type `err` from `what` (at line:col) goes to the innermost `try` block, or up to the caller.
+    void PassError(const Type* err, int line, int col, const std::string& what) {
+        const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
+        if (!want) {
+            std::string fix = !fn ? std::string("handle it with `catch`")
+                            : fn->isLambda ? std::string("a lambda cannot throw: handle it here with `catch` or a `try` block")
+                                           : "write `throws " + err->name + "` after the parameters of `" + fn->display +
+                                                 "`, or handle it with `catch`";
+            Fail("OS2091", line, col, what + " gives an error " + err->name + ", but nothing here takes it: " + fix);
+        }
+        if (want != err)
+            Fail("OS2092", line, col,
+                 what + " gives an error " + err->name + ", but " +
+                     (!tries.empty() ? "this `try` block catches " + want->name
+                                     : "`" + fn->display + "` throws " + want->name) +
+                     ": an error changes type only where the code says how (`try { .. } catch (" + err->name +
+                     " e) { throw .. }`)");
+        if (!tries.empty()) tries.back().fails.push_back(flow);
     }
 
     const Type* CheckInner(Expr& e, const Type* want) {
@@ -4388,6 +4526,10 @@ private:
         if (e.callee < 0 || e.builtin != kNoBuiltin)
             Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.error)
+            Fail("OS2095", callee.line, callee.col,
+                 "`" + g.display + "` throws " + g.error->name + ", and a thread has no caller to pass it to: spawn a "
+                 "function that catches it");
         if (g.methodOf >= 0)
             Fail("OS2080", callee.line, callee.col,
                  "`spawn` of a method is not done yet: write a function that takes the value with `own`");
@@ -4503,6 +4645,7 @@ private:
         const bool path = e.kind == ExprKind::Field || e.kind == ExprKind::Index;
         for (std::size_t i = 0; i < e.kids.size(); ++i)
             if (e.kids[i]) RaceExpr(*e.kids[i], f, unsafe, s, callees, written && path && i == 0);
+        if (e.orElse) RaceExpr(*e.orElse, f, unsafe, s, callees, false);  // `F(..) catch value` (design note 35)
     }
     void RaceWalk(const Stmt& st, const FuncInfo& f, int unsafe, const SpawnAt& s, std::vector<int>& callees) {
         int u = unsafe + (st.kind == StmtKind::Unsafe ? 1 : 0);

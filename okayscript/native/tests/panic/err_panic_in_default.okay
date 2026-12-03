@@ -1,0 +1,23 @@
+module err_panic_in_default
+
+// The value after `catch` is only worked out when the call fails (design note 35): a panic in it shows where.
+
+enum E {
+    Fail,
+}
+
+u8 Small(i32 v) throws E {
+    if (v > 255) {
+        throw E.Fail
+    }
+    return v as u8
+}
+
+u8 Fallback(u8 x) {
+    return x + 200
+}
+
+void main() {
+    print(Small(7) catch Fallback(100))
+    print(Small(700) catch Fallback(100))
+}

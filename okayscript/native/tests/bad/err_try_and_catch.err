@@ -1,0 +1,1 @@
+bad/err_try_and_catch.okay:13:12: error OS2089: a call has `try` or `catch`, not both

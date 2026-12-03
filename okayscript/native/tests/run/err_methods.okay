@@ -1,0 +1,91 @@
+module err_methods
+
+// Methods that throw (design note 35), with `this` read, `ref this` and in a generic struct's instance.
+
+enum StackError {
+    Empty,
+    Full(i32 size),
+}
+
+struct Stack<T> {
+    List<T> items
+    i32 limit
+    public void Init(ref this, i32 most) {
+        items = List<T>()
+        limit = most
+    }
+    public void Push(ref this, own T v) throws StackError {
+        if (items.Length() >= limit as u64) {
+            throw StackError.Full(limit)
+        }
+        items.Push(v)
+    }
+    public T Pop(ref this) throws StackError {
+        if (items.Length() == 0) {
+            throw StackError.Empty
+        }
+        return items.Pop()
+    }
+    public u64 Size(this) {
+        return items.Length()
+    }
+}
+
+struct Account {
+    i64 balance
+    public void Take(ref this, i64 amount) throws StackError {
+        if (amount > balance) {
+            throw StackError.Empty
+        }
+        balance = balance - amount
+    }
+    public i64 After(this, i64 amount) throws StackError {
+        if (amount > balance) {
+            throw StackError.Empty
+        }
+        return balance - amount
+    }
+}
+
+i64 SumAll(ref Stack<i64> s) throws StackError {
+    i64 sum = 0
+    while (s.Size() > 0) {
+        sum = sum + try s.Pop()
+    }
+    return sum
+}
+
+void main() {
+    Stack<i64> s = Stack<i64>(3)
+    for (i64 i = 1; i <= 5; i++) {
+        try {
+            try s.Push(i * 10)
+        } catch (StackError e) {
+            match (e) {
+                Full(n) => print(n)
+                Empty => print("empty")
+            }
+        }
+    }
+    print(SumAll(ref s) catch -1)    // 60
+    print(s.Pop() catch -1)          // -1
+    Stack<String> names = Stack<String>(1)
+    try {
+        try names.Push(String("first"))
+        try names.Push(String("second"))
+    } catch (StackError e) {
+        print("full")
+    }
+    String got = names.Pop() catch String("none")
+    print(got.AsStr())
+    var a = Account { balance = 100 }
+    try {
+        try a.Take(30)
+        print(a.balance)       // 70
+        print(try a.After(20)) // 50
+        try a.Take(500)
+        print("not reached")
+    } catch (StackError e) {
+        print(a.balance)       // 70: the failed Take changed nothing
+    }
+}

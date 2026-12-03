@@ -1,0 +1,1 @@
+bad/class_spawn_plain.okay:10:24: error OS2082: a Node cannot go to another thread (`n` of Read): Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

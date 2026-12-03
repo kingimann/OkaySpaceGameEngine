@@ -80,9 +80,9 @@ struct Image {
     // executable (without it they assume the object needs an executable stack). Off by default, so okay-cc's objects
     // keep their bytes; OkayScript's `--emit obj` turns it on.
     bool noteGnuStack = false;
-    // How each x86-64 function changes the stack, for the Windows x64 unwind tables (.pdata/.xdata, written by
-    // x64/windows_pe.cpp; Microsoft Learn "x64 exception handling"). The selector records it for every function; it
-    // does not change the bytes, and only the Windows object writer reads it.
+    // How each function changes the stack, for the Windows x64 unwind tables (.pdata/.xdata, written by
+    // x64/windows_pe.cpp; Microsoft Learn "x64 exception handling") and the DWARF .eh_frame of ELF objects
+    // (obj/eh_frame.hpp, both machines). The selectors record it for every function; it does not change the bytes.
     //  - prolog: what the prolog did, in order, each step with the offset just past its instruction: a push of a
     //    register, an allocation of `bytes`, or a store of a general or xmm register at `bytes` above the stack pointer
     //    the prolog ends with.
@@ -98,12 +98,26 @@ struct Image {
         std::size_t from = 0, to = 0;
         int bytes = 0;
     };
+    //  - frameReg, frameRegAt: from frameRegAt on (up to epilog) the frame pointer `frameReg` holds the stack pointer as it
+    //    was at frameRegAt, so the canonical frame address is that register plus a fixed amount (DWARF .eh_frame,
+    //    obj/eh_frame.hpp; the Windows tables do not use it). -1: no frame register.
+    //  - epilog: where the return instruction starts: the frame is gone there (the stack pointer is back where it was at
+    //    the entry and every saved register holds its caller's value). 0: not recorded.
+    // AArch64 (arm64/select.cpp, arm64/c_edge.cpp) records the same kinds: `stp x29, x30, [sp, #-16]!` is an Alloc of 16
+    // and two SaveGp steps; SaveXmm there is the low 64 bits of a V register (AAPCS64 keeps only those).
     struct Frame {
         std::size_t start = 0, prologEnd = 0, end = 0;
         std::vector<FrameStep> prolog;
         std::vector<FrameAdjust> adjusts;
+        int frameReg = -1;
+        std::size_t frameRegAt = 0;
+        std::size_t epilog = 0;
     };
     std::vector<Frame> frames;
+    // writeElfObject adds .eh_frame (a CIE and one FDE per entry of `frames`, obj/eh_frame.hpp) and its relocations:
+    // C++ exceptions, debuggers and profilers then walk through this code. Off by default (okay-cc's objects keep their
+    // bytes); OkayScript's `--emit obj` turns it on.
+    bool unwindTables = false;
 };
 
 // Bytes, little-endian.

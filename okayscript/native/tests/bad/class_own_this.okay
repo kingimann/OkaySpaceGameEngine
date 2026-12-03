@@ -1,0 +1,9 @@
+module class_own_this
+class Node {
+    i64 v
+    i64 Take(own this) {
+        return v
+    }
+}
+void main() {
+}

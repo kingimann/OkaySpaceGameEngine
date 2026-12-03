@@ -1,0 +1,18 @@
+module class_busy_foreach
+
+// An array of Strings inside an object is walked (design note 38), and the loop replaces one of them through the
+// object: the program stops.
+class Names {
+    String[2] list
+    void Init(ref this) {
+        list = [String("a"), String("b")]
+    }
+}
+
+void main() {
+    Names n = Names()
+    foreach (s in n.list) {
+        print(s.Length())
+        n.list[1] = String("c")
+    }
+}

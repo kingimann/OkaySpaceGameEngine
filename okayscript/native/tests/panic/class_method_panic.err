@@ -1,0 +1,3 @@
+panic: division by zero
+  at class_method_panic.Ratio.Div (panic/class_method_panic.okay:10:18)
+  at main (panic/class_method_panic.okay:18:13)

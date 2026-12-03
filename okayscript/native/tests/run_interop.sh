@@ -13,50 +13,112 @@
 # object is built with `--target windows-x64 --windows-stand-ins` (the same code as the COFF object, written as an ELF
 # object whose kernel32 functions are Linux stand-ins that check the Microsoft x64 convention), and the C++ side calls it
 # and is called back with __attribute__((ms_abi)) (interop/c_abi.hpp, OKAY_C). interop/NAME.only lists the runs a
-# program is for (linux-x64, windows-stand-ins, windows-x64); without it, all.
+# program is for (linux-x64, windows-stand-ins, windows-x64, linux-arm64, linux-arm64-okaycc); without it, all.
+# linux-arm64 objects (design note 37, AAPCS64 at their edge):
+#   OKAY_INTEROP_TARGET=linux-arm64         each object built with `--target linux-arm64`, the C++ side compiled and
+#                                           linked by an AArch64 g++ (OKAY_ARM64_CXX, default g++; only on an ARM64
+#                                           machine, where the program then runs: okaycodegen-run's ARM64 job).
+#                                           Elsewhere, with OKAY_INTEROP_KEEP, it only builds and keeps the objects.
+#   OKAY_INTEROP_TARGET=linux-arm64-okaycc  the C++ side compiled by okay-cc --target arm64 (OKAY_CC, default
+#                                           tools/okaycc/build/okay-cc), linked with okay-cc's C library by OkayCodegen's
+#                                           linker (okay-ld) and run in our ARM64 simulator (ARM64_RUN, default
+#                                           ../build/arm64_run). Only for programs whose C++ side okay-cc compiles with
+#                                           AAPCS64's own layout: okay-cc passes structs its own way on AArch64 (design
+#                                           note 18.1), so the programs that pass structs leave this run out (.only).
+#   OKAY_INTEROP_OBJECTS=<dir>              use the objects in <dir> (NAME_<source>.o, written by an earlier run with
+#                                           OKAY_INTEROP_KEEP=<dir>) instead of building them: the ARM64 machine has no
+#                                           okayscript compiler.
 set -u
 cd "$(dirname "$0")"
 ROOT="$(cd ../../.. && pwd)"
 source ./interop_sources.sh
 OK="${1:-../build/okayscript}"
 CXX="${CXX:-g++}"
-if [[ ! -x "$OK" ]]; then
+OBJDIR="${OKAY_INTEROP_OBJECTS:-}"
+KEEP="${OKAY_INTEROP_KEEP:-}"
+if [[ -z "$OBJDIR" && ! -x "$OK" ]]; then
   echo "FAIL: no compiler at $OK"
   exit 1
 fi
 read -r -a EXTRA <<< "${OKAYSCRIPT_BUILD_FLAGS:-}"
 RUN="${OKAY_INTEROP_TARGET:-linux-x64}"
 CXXDEFS=()
+RUNNER=()
+BUILD_ONLY=0
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+[[ -n "$KEEP" ]] && mkdir -p "$KEEP"
 if [[ "$RUN" == windows-stand-ins ]]; then
   EXTRA+=(--target windows-x64 --windows-stand-ins)
   CXXDEFS=("-DOKAY_C=__attribute__((ms_abi))")
+elif [[ "$RUN" == linux-arm64 ]]; then
+  EXTRA+=(--target linux-arm64)
+  CXX="${OKAY_ARM64_CXX:-g++}"
+  if [[ "$(uname -m)" != aarch64 && -n "$KEEP" ]]; then
+    BUILD_ONLY=1
+  elif [[ "$(uname -m)" != aarch64 ]]; then
+    echo "interop programs ($RUN): not run (this machine is $(uname -m); okaycodegen-run's ARM64 job runs them)"
+    exit 0
+  fi
+elif [[ "$RUN" == linux-arm64-okaycc ]]; then
+  EXTRA+=(--target linux-arm64)
+  OKCC="${OKAY_CC:-$ROOT/tools/okaycc/build/okay-cc}"
+  OKLD="${OKAY_LD:-$(dirname "$OKCC")/okay-ld}"
+  ARM64_RUN="${ARM64_RUN:-../build/arm64_run}"
+  if [[ ! -x "$OKCC" || ! -x "$OKLD" || ! -x "$ARM64_RUN" ]]; then
+    echo "interop programs ($RUN): not run (no okay-cc build at $OKCC, or no $ARM64_RUN)"
+    exit 0
+  fi
+  RUNNER=("$ARM64_RUN")
+  # okay-cc's C library for AArch64 (the files its own C++ programs link, tools/okaycc/tests/test_arm64.cpp).
+  LIBC=()
+  for c in write exit mem str printf extra alloc eh m stdio time signal net sys; do
+    if ! "$OKCC" --target arm64 -I "$ROOT/tools/okaycc/include" --obj "$OUT/libc_$c.o" "$ROOT/tools/okaycc/lib/$c.c" \
+         2> "$OUT/libc.err"; then
+      echo "FAIL: okay-cc could not compile lib/$c.c for arm64: $(head -n 1 "$OUT/libc.err")"
+      exit 1
+    fi
+    LIBC+=("$OUT/libc_$c.o")
+  done
 fi
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
 pass=0
 fail=0
 for cpp in interop/*.cpp; do
   name="$(basename "$cpp" .cpp)"
   base="interop/$name"
-  if [[ -f "$base.only" ]] && ! grep -qw -- "$RUN" "$base.only"; then continue; fi
+  if [[ -f "$base.only" ]] && ! grep -qE -- "(^|[[:space:]])$RUN([[:space:]]|\$)" "$base.only"; then continue; fi
   problem=""
   interop_sources "$name" "$ROOT"
   objs=()
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).o"
-    if ! "$OK" build "$src" --emit obj "${EXTRA[@]}" "${flags[@]}" -o "$obj" 2> "$OUT/$name.cerr"; then
+    if [[ -n "$OBJDIR" ]]; then
+      cp "$OBJDIR/$(basename "$obj")" "$obj" 2> /dev/null || { problem="no object $OBJDIR/$(basename "$obj")"; break; }
+    elif ! "$OK" build "$src" --emit obj "${EXTRA[@]}" "${flags[@]}" -o "$obj" 2> "$OUT/$name.cerr"; then
       problem="$src did not compile: $(head -n 1 "$OUT/$name.cerr")"
       break
     fi
+    [[ -n "$KEEP" ]] && cp "$obj" "$KEEP/"
     objs+=("$obj")
   done
   exe="$OUT/$name"
-  if [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+  if [[ -z "$problem" && "$BUILD_ONLY" == 1 ]]; then
+    pass=$((pass + 1))
+    continue
+  fi
+  if [[ -z "$problem" && "$RUN" == linux-arm64-okaycc ]]; then
+    if ! "$OKCC" --target arm64 -I "$ROOT/tools/okaycc/include" -I "$ROOT/engine/include" --obj "$OUT/$name.cc.o" "$cpp" \
+         2> "$OUT/$name.lerr"; then
+      problem="okay-cc did not compile it: $(head -n 1 "$OUT/$name.lerr")"
+    elif ! "$OKLD" -o "$exe" "$OUT/$name.cc.o" "${objs[@]}" "${LIBC[@]}" 2> "$OUT/$name.lerr"; then
+      problem="did not link: $(head -n 1 "$OUT/$name.lerr")"
+    fi
+  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
          "${objs[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
   fi
   if [[ -z "$problem" ]]; then
-    "$exe" > "$exe.got" 2> "$exe.goterr"
+    "${RUNNER[@]}" "$exe" > "$exe.got" 2> "$exe.goterr"
     code=$?
     want_code=0
     [[ -f "$base.code" ]] && want_code="$(tr -d '[:space:]' < "$base.code")"
@@ -75,5 +137,9 @@ for cpp in interop/*.cpp; do
     pass=$((pass + 1))
   fi
 done
-echo "interop programs ($RUN): $pass passed, $fail failed"
+if [[ "$BUILD_ONLY" == 1 ]]; then
+  echo "interop programs ($RUN): objects of $pass programs written to $KEEP, $fail failed"
+else
+  echo "interop programs ($RUN): $pass passed, $fail failed"
+fi
 (( fail == 0 ))

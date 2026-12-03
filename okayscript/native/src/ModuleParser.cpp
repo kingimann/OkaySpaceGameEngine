@@ -28,7 +28,6 @@ using StmtP = std::unique_ptr<Stmt>;
 const char* LaterStage(const std::string& word) {
     if (word == "do") return "stage 3";
     if (word == "extend") return "stage 4, its interface part";
-    if (word == "class") return "stage 7";
     if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
@@ -39,9 +38,10 @@ public:
         // Struct names, so `Name {` can be read as a struct literal; struct and enum names, so `Name<` can be read as
         // the start of a type.
         for (std::size_t i = 0; i + 1 < t_.size(); ++i)
-            if (t_[i].type == Tok::Ident && (t_[i].text == "struct" || t_[i].text == "enum" || t_[i].text == "interface") &&
+            if (t_[i].type == Tok::Ident &&
+                (t_[i].text == "struct" || t_[i].text == "class" || t_[i].text == "enum" || t_[i].text == "interface") &&
                 t_[i + 1].type == Tok::Ident) {
-                if (t_[i].text == "struct") structs_.insert(t_[i + 1].text);
+                if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
         for (const char* w : {"List", "Map", "Box", "String", "Optional"}) types_.insert(w);  // the standard library's (std.core)
@@ -408,7 +408,7 @@ private:
                 return;
             }
         }
-        if (c != 0 && (IsWord("struct") || IsWord("const") || Is(Tok::Var)))
+        if (c != 0 && (IsWord("struct") || IsWord("class") || IsWord("const") || Is(Tok::Var)))
             Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
         if (IsWord("public")) {
@@ -417,6 +417,13 @@ private:
         }
         if (IsWord("struct")) {
             Struct(m, isPublic);
+            return;
+        }
+        // `class Name { .. }` and `shareable class Name { .. }` (design note 38): reference-counted objects
+        if (IsWord("class") || (IsWord("shareable") && IsWord("class", 1))) {
+            bool shareable = IsWord("shareable");
+            if (shareable) Next();
+            Struct(m, isPublic, true, shareable);
             return;
         }
         if (IsWord("enum")) {
@@ -555,13 +562,15 @@ private:
         m.interfaces.push_back(std::move(d));
     }
 
-    void Struct(ModuleFile& m, bool isPublic) {
-        Next();  // struct
+    void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
+        Next();  // struct or class
         StructDecl s;
         s.isPublic = isPublic;
+        s.isClass = isClass;
+        s.isShareable = isShareable;
         s.line = Peek().line;
         s.col = Peek().column;
-        s.name = ExpectPlainIdent("a struct name");
+        s.name = ExpectPlainIdent(isClass ? "a class name" : "a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
         if (Is(Tok::Colon)) {  // the interfaces it implements
             Next();
@@ -579,21 +588,26 @@ private:
                 Next();
                 memberPublic = true;
             }
-            if (IsWord("weak")) Fail("OS2011", Peek().line, Peek().column, "`weak` fields are for classes (stage 7)");
+            bool weak = false;
+            if (IsWord("weak") && Peek(1).type == Tok::Ident) {  // `weak Node parent` (design note 38)
+                Next();
+                weak = true;
+            }
             if (IsWord("unsafe")) {
                 Next();
                 memberUnsafe = true;
             }
-            if (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident)) {
+            if (!weak && (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
                 continue;
             }
             FieldDecl fd;
+            fd.isWeak = weak;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
             fd.name = ExpectPlainIdent("a field name");
-            if ((Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
+            if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
                 FuncDecl f;
                 f.isMethod = true;
                 f.isPublic = memberPublic;

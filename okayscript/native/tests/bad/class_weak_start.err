@@ -1,0 +1,1 @@
+bad/class_weak_start.okay:4:24: error OS2096: a `weak` field has no starting value: it starts empty (reading it gives none)

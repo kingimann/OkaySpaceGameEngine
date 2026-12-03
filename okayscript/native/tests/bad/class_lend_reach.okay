@@ -1,0 +1,18 @@
+module class_lend_reach
+class Inner {
+    i64 v
+}
+class Outer {
+    Inner inner
+    void Init(ref this) {
+        inner = Inner()
+    }
+}
+void Replace(ref Outer o, ref i64 v) {
+    o = Outer()
+    v = 1
+}
+void main() {
+    Outer o = Outer()
+    Replace(ref o, ref o.inner.v)
+}

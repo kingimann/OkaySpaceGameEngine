@@ -1,0 +1,1 @@
+bad/class_weak_not_class.okay:3:14: error OS2096: `weak` goes with a reference to a class, not a i64 (a weak reference reads as `i64?` once the object is gone)

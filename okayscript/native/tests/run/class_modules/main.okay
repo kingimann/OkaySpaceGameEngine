@@ -1,0 +1,22 @@
+module main
+import std.mem
+import shapes
+
+void Run() {
+    shapes.Box a = shapes.Box(2, 3)
+    shapes.Box b = shapes.Square(4)
+    print(a.Area() + b.Area())       // 6 + 16 = 22
+    a.twin = b
+    match (a.twin) {
+        Has(t) => print(t.w)         // 4
+        None => print("none")
+    }
+    shapes.Named n = b
+    print(n.Code())                  // 44
+}
+
+void main() {
+    Run()                            // n and b let go of 44 (it ends), then a: 23
+    print(mem.LiveObjects())
+    print(mem.LiveBlocks())
+}

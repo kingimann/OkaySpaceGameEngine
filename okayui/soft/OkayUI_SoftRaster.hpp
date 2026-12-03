@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace OkayUI {
 namespace soft {
@@ -235,6 +236,44 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
             if (ok && std::fabs(ru) < 1e7 && std::fabs(rv) < 1e7) { direct = true; offX = (std::int64_t)ru; offY = (std::int64_t)rv; }
         }
     }
+    // A picture drawn straight but scaled (the game picture in the app's touch editor, a photo fitted to a box): the texture's x
+    // depends only on the pixel's column and its y only on the row. Each column's texel pair and weight is worked out once for the
+    // triangle and each row's once, with Sample's own formula, instead of three divisions and a full Sample per pixel.
+    bool axis = false;
+    double colU0 = 0, colDu = 0, rowV0 = 0, rowDv = 0;   // u at column x's centre = colU0 + colDu * x; v at row y's = rowV0 + rowDv * y
+    if (textured && !uni.on && flat && tex->rgba && !direct) {
+        const double dudx = (e0.a * a->u + e1.a * b->u + e2.a * c->u) * invAr, dudy = (e0.b * a->u + e1.b * b->u + e2.b * c->u) * invAr;
+        const double dvdx = (e0.a * a->v + e1.a * b->v + e2.a * c->v) * invAr, dvdy = (e0.b * a->v + e1.b * b->v + e2.b * c->v) * invAr;
+        const double ex = (double)(x1 - x0), ey = (double)(y1 - y0);
+        // the cross terms move a sample by under 1e-6 of a texel over the whole box
+        if (std::fabs(dudy) * ey * tex->w < 1e-6 && std::fabs(dvdx) * ex * tex->h < 1e-6 && std::isfinite(dudx) && std::isfinite(dvdy)) {
+            const double px = (double)x0 + 0.5, py = (double)y0 + 0.5;
+            const double w0 = e0.a * px + e0.b * py + e0.c, w1 = e1.a * px + e1.b * py + e1.c, w2 = e2.a * px + e2.b * py + e2.c;
+            const double u0 = (w0 * a->u + w1 * b->u + w2 * c->u) * invAr, v0 = (w0 * a->v + w1 * b->v + w2 * c->v) * invAr;
+            colDu = dudx; colU0 = u0 - dudx * (double)x0;
+            rowDv = dvdy; rowV0 = v0 - dvdy * (double)y0;
+            axis = std::isfinite(colU0) && std::isfinite(rowV0);
+        }
+    }
+    struct ColTap { int x0, x1; std::uint32_t wx; };   // wx: the right texel's weight in 1/65536
+    static thread_local std::vector<ColTap> cols;   // reused: no allocation per triangle once grown
+    if (axis) {
+        cols.resize((std::size_t)(x1 - x0));
+        for (std::int64_t x = x0; x < x1; ++x) {
+            double u = colU0 + colDu * (double)x;
+            if (!(u == u)) u = 0;
+            u = std::max(-1e4, std::min(1e4, u));
+            ColTap& t = cols[(std::size_t)(x - x0)];
+            if (!tex->linear) {
+                t.x0 = t.x1 = std::max(0, std::min(tex->w - 1, (int)std::floor(u * tex->w))); t.wx = 0;
+            } else {
+                const double fx = u * tex->w - 0.5, flx = std::floor(fx);
+                const int xi = (int)flx;
+                t.x0 = std::max(0, std::min(tex->w - 1, xi)); t.x1 = std::max(0, std::min(tex->w - 1, xi + 1));
+                t.wx = (std::uint32_t)std::lround((fx - flx) * 65536.0);
+            }
+        }
+    }
     const bool little = LittleEndian();
     for (std::int64_t y = y0; y < y1; ++y) {
         const double py = (double)y + 0.5;
@@ -291,6 +330,52 @@ inline void Triangle(Surface& bm, const Clip& clip, const Tex* tex, bool blend,
                 if (t[3] == 0 && blend) continue;               // (an alpha of 0 stays 0 through the products below)
                 int r = Div255(vr * t[0]), g = Div255(vg * t[1]), bl = Div255(vb * t[2]), al = Div255(va * t[3]);
                 if (modded) { r = Div255(r * tex->modR); g = Div255(g * tex->modG); bl = Div255(bl * tex->modB); al = Div255(al * tex->modA); }
+                if (al == 0 && blend) continue;
+                Put(rowPx + x * 4, r, g, bl, al, blend);
+            }
+            continue;
+        }
+        if (axis) {
+            // the row's texel rows and weight (Sample's formula), each column's from the table; then the vertex colour times the
+            // texel and the texture's modulation, as below
+            double v = rowV0 + rowDv * (double)y;
+            if (!(v == v)) v = 0;
+            v = std::max(-1e4, std::min(1e4, v));
+            int ty0, ty1; std::uint64_t wy;   // the lower row's weight in 1/65536
+            if (!tex->linear) { ty0 = ty1 = std::max(0, std::min(tex->h - 1, (int)std::floor(v * tex->h))); wy = 0; }
+            else {
+                const double fy = v * tex->h - 0.5, fly = std::floor(fy);
+                const int yi = (int)fly;
+                ty0 = std::max(0, std::min(tex->h - 1, yi)); ty1 = std::max(0, std::min(tex->h - 1, yi + 1));
+                wy = (std::uint64_t)std::llround((fy - fly) * 65536.0);
+            }
+            const std::uint8_t* tr0 = tex->rgba + (std::size_t)ty0 * (std::size_t)tex->w * 4;
+            const std::uint8_t* tr1 = tex->rgba + (std::size_t)ty1 * (std::size_t)tex->w * 4;
+            const int vr = a->r, vg = a->g, vb = a->b, va = a->a;
+            const bool plain = vr == 255 && vg == 255 && vb == 255 && va == 255 && !modded;   // Div255(255 * t) == t
+            for (std::int64_t x = xa; x <= xb; ++x) {
+                const ColTap& ct = cols[(std::size_t)(x - x0)];
+                int t[4];
+                if (!tex->linear) {
+                    const std::uint8_t* p = tr0 + (std::size_t)ct.x0 * 4;
+                    t[0] = p[0]; t[1] = p[1]; t[2] = p[2]; t[3] = p[3];
+                } else {
+                    const std::uint8_t* p00 = tr0 + (std::size_t)ct.x0 * 4; const std::uint8_t* p10 = tr0 + (std::size_t)ct.x1 * 4;
+                    const std::uint8_t* p01 = tr1 + (std::size_t)ct.x0 * 4; const std::uint8_t* p11 = tr1 + (std::size_t)ct.x1 * 4;
+                    // Sample's blend in whole numbers: weights in 1/65536, rounded once at the end
+                    const std::uint32_t wl = 65536u - ct.wx;
+                    for (int k = 0; k < 4; ++k) {
+                        const std::uint64_t top = (std::uint64_t)(p00[k] * wl + p10[k] * ct.wx), bot = (std::uint64_t)(p01[k] * wl + p11[k] * ct.wx);
+                        t[k] = (int)((top * (65536u - wy) + bot * wy + (1ull << 31)) >> 32);
+                    }
+                }
+                int r, g, bl, al;
+                if (plain) { r = t[0]; g = t[1]; bl = t[2]; al = t[3]; }
+                else {
+                    r = Div255(vr * t[0]); g = Div255(vg * t[1]); bl = Div255(vb * t[2]); al = Div255(va * t[3]);
+                    if (modded) { r = Div255(r * tex->modR); g = Div255(g * tex->modG); bl = Div255(bl * tex->modB); al = Div255(al * tex->modA); }
+                    r = Clamp255(r); g = Clamp255(g); bl = Clamp255(bl); al = Clamp255(al);
+                }
                 if (al == 0 && blend) continue;
                 Put(rowPx + x * 4, r, g, bl, al, blend);
             }

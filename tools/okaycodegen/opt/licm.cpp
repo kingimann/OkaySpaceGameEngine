@@ -27,7 +27,7 @@ namespace {
 
 std::size_t effectiveSize(const Block& b) {
     for (std::size_t i = 0; i < b.code.size(); ++i)
-        if (isTerminator(b.code[i].op)) return i + 1;
+        if (isBlockEnd(b.code[i].op)) return i + 1;
     return b.code.size();
 }
 
@@ -154,7 +154,7 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
         const Block& pb = f.blocks[static_cast<std::size_t>(p)];
         bool single = g.succ[static_cast<std::size_t>(p)].size() == 1;
         bool endsInJmp = !pb.code.empty() && pb.code.back().op == Inst::Op::Jmp;
-        bool noTerm = effectiveSize(pb) == pb.code.size() && (pb.code.empty() || !isTerminator(pb.code.back().op));
+        bool noTerm = effectiveSize(pb) == pb.code.size() && (pb.code.empty() || !isBlockEnd(pb.code.back().op));
         if (single && (endsInJmp || noTerm)) host = p;
     }
     // Take the moved instructions out of the loop first (the block indexes change when a block is inserted).
@@ -179,18 +179,15 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
     for (const Block& b : f.blocks) names.insert(b.name);
     while (names.count(name)) name += "'";
     for (int p : outside) {
-        for (Inst& in : f.blocks[static_cast<std::size_t>(p)].code) {
-            if (in.op == Inst::Op::Jmp && in.label == header) in.label = name;
-            if (in.op == Inst::Op::Br) {
-                if (in.label == header) in.label = name;
-                if (in.label2 == header) in.label2 = name;
-            }
-        }
+        for (Inst& in : f.blocks[static_cast<std::size_t>(p)].code)
+            forEachTarget(in, [&](std::string& l) {
+                if (l == header) l = name;
+            });
     }
     // A block of the loop that fell into h must keep going to h, now that a block sits between them.
     if (h > 0 && body[static_cast<std::size_t>(h - 1)]) {
         Block& prev = f.blocks[static_cast<std::size_t>(h - 1)];
-        if (effectiveSize(prev) == prev.code.size() && (prev.code.empty() || !isTerminator(prev.code.back().op))) {
+        if (effectiveSize(prev) == prev.code.size() && (prev.code.empty() || !isBlockEnd(prev.code.back().op))) {
             Inst j;
             j.op = Inst::Op::Jmp;
             j.label = header;
@@ -309,7 +306,7 @@ void copyInvariantsIntoLoops(Function& f) {
         Block& hb = f.blocks[static_cast<std::size_t>(host)];
         const std::size_t hostSize = effectiveSize(hb);
         if (hostSize != hb.code.size()) continue;  // dead code after a terminator: leave it alone
-        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && isTerminator(hb.code.back().op)) continue;
+        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && isBlockEnd(hb.code.back().op)) continue;
         std::map<int, int> reads;
         std::set<int> setInLoop;
         bool calls = false;

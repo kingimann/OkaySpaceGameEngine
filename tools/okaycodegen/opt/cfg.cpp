@@ -3,6 +3,7 @@
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 
 namespace okaycodegen {
@@ -25,18 +26,8 @@ Cfg buildCfg(const Function& f) {
             g.pred[static_cast<std::size_t>(it->second)].push_back(i);
         };
         for (const Inst& in : f.blocks[static_cast<std::size_t>(i)].code) {
-            if (in.op == Inst::Op::Jmp) {
-                edge(in.label);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Br) {
-                edge(in.label);
-                edge(in.label2);
-                term = true;
-                break;
-            }
-            if (in.op == Inst::Op::Ret) {
+            if (isBlockEnd(in.op)) {
+                forEachTarget(in, edge);
                 term = true;
                 break;
             }
@@ -136,7 +127,7 @@ namespace {
 
 int firstTerminator(const Block& b) {
     for (std::size_t i = 0; i < b.code.size(); ++i)
-        if (isTerminator(b.code[i].op)) return static_cast<int>(i);
+        if (isBlockEnd(b.code[i].op)) return static_cast<int>(i);
     return -1;
 }
 
@@ -145,7 +136,7 @@ int firstTerminator(const Block& b) {
 void dropDeadTail(Function& f) {
     for (Block& b : f.blocks) {
         for (std::size_t i = 0; i < b.code.size(); ++i) {
-            if (isTerminator(b.code[i].op)) break;
+            if (isBlockEnd(b.code[i].op)) break;
             if (b.code[i].op != Inst::Op::Call || !b.code[i].noReturn) continue;
             if (i + 2 == b.code.size() && b.code[i + 1].op == Inst::Op::Ret) break;
             b.code.resize(i + 1);
@@ -160,11 +151,32 @@ void dropDeadTail(Function& f) {
     }
 }
 
+}  // namespace
+
+void foldSwitch(Inst& in) {
+    std::string to;
+    if (in.a.kind == Operand::Kind::Imm) {
+        const auto i = static_cast<std::uint64_t>(in.a.imm);
+        to = i < in.labels.size() ? in.labels[static_cast<std::size_t>(i)] : in.label;
+    } else {
+        for (const std::string& l : in.labels)
+            if (l != in.label) return;
+        to = in.label;
+    }
+    in.op = Inst::Op::Jmp;
+    in.label = to;
+    in.labels.clear();
+    in.a = Operand::none();
+}
+
+namespace {
+
 // A branch on a constant, or with the same block on both sides, is a jump.
 void foldBranches(Function& f) {
     for (Block& b : f.blocks) {
         if (b.code.empty()) continue;
         Inst& in = b.code.back();
+        if (in.op == Inst::Op::Switch) foldSwitch(in);
         if (in.op != Inst::Op::Br) continue;
         bool same = in.label == in.label2;
         if (!same && in.a.kind != Operand::Kind::Imm) continue;
@@ -196,13 +208,7 @@ void threadJumps(Function& f) {
         return name;  // a cycle of empty jumps: leave it
     };
     for (Block& b : f.blocks) {
-        for (Inst& in : b.code) {
-            if (in.op == Inst::Op::Jmp) in.label = resolve(in.label);
-            else if (in.op == Inst::Op::Br) {
-                in.label = resolve(in.label);
-                in.label2 = resolve(in.label2);
-            }
-        }
+        for (Inst& in : b.code) forEachTarget(in, [&](std::string& l) { l = resolve(l); });
     }
 }
 

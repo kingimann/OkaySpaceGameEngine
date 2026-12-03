@@ -106,6 +106,7 @@ void ldrIndexed(Image& im, int rt, int rn, int imm9, int size, bool pre);  // po
 void strIndexed(Image& im, int rt, int rn, int imm9, int size, bool pre);
 void ldrR(Image& im, int rt, int rn, int rm, int size);  // [rn, rm]
 void strR(Image& im, int rt, int rn, int rm, int size);
+void ldrswIndex(Image& im, int rt, int rn, int rm);  // LDRSW rt, [rn, rm, LSL #2]: a 32-bit entry, sign-extended
 // Pairs of 64-bit (or 32-bit) registers; mode 0 signed offset, 1 pre-index, 2 post-index.
 void ldp(Image& im, int rt, int rt2, int rn, int offset, int mode = 0, bool is64 = true);
 void stp(Image& im, int rt, int rt2, int rn, int offset, int mode = 0, bool is64 = true);

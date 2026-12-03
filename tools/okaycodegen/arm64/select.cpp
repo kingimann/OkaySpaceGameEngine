@@ -26,6 +26,7 @@ namespace {
 // The homes assignRegs hands out: indexes 0-4 survive calls (x19-x23), 5-10 do not (x9-x14).
 const int kPhys[] = {X19, X20, X21, X22, X23, X9, X10, X11, X12, X13, X14};
 const RegHomes* curHomes = nullptr;
+std::vector<JumpTable> curTables;  // the jump tables of the function being selected (obj/image.hpp)
 
 int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
@@ -547,6 +548,27 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         b(im, blockLabel(f.name, in.label));
         b(im, blockLabel(f.name, in.label2));
         break;
+    case Inst::Op::Switch: {
+        // cmp idx, n; b.lo over; b default; adr x16, table; ldrsw x17, [x16, idx, lsl #2]; add x16, x16, x17; br x16;
+        // table: the blocks' offsets from the table (no relocation, as on x86-64).
+        loadTo(im, X0, in.a);
+        movImm(im, X1, static_cast<std::int64_t>(in.labels.size()));
+        cmpReg(im, X0, X1);
+        bCondRel(im, CC, 2);  // unsigned lower: in range (a negative index is a large unsigned one)
+        b(im, blockLabel(f.name, in.label));
+        adrRel(im, X16, 16);  // the table is four instructions on
+        ldrswIndex(im, X17, X16, X0);
+        addReg(im, X16, X16, X17);
+        br(im, X16);
+        JumpTable t;
+        t.at = im.bytes.size();
+        for (const std::string& l : in.labels) {
+            t.blocks.push_back(blockLabel(f.name, l));
+            emit32(im, 0);
+        }
+        curTables.push_back(std::move(t));
+        break;
+    }
     case Inst::Op::LeaFrame:
         frameAddress(im, X0, static_cast<int>(in.a.imm));
         storeValue(im, in.dst, X0);
@@ -717,6 +739,7 @@ void selectFunction(Image& im, const Function& f) {
     // the code, block by block; then the return sequence at "<function>_epilogue"
     selectBlocks(im, f, start, localOff, homes, [&](const Inst& in, int off) { emitMemory(im, in, off); },
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
+    fillJumpTables(im, curTables);
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         frameMem(im, false, kPhys[homes.saved[i]], saveDisp[i], 8);
     for (std::size_t i = 0; i < homes.fsaved.size(); ++i)

@@ -50,6 +50,8 @@ void setcc(Image& im, int cc);
 void movzxAl(Image& im);
 void rel32(Image& im, const std::string& target, FixKind kind = FixKind::Rel32);
 void jmpRel(Image& im, const std::string& target);
+void jmpReg(Image& im, int reg);  // jmp reg
+std::size_t leaRipHere(Image& im, int dst);  // lea dst, [rip+disp]; returns where disp is (0 until filled in)
 void jneRel(Image& im, const std::string& target);
 void callRel(Image& im, const std::string& target);
 void pushReg(Image& im, int reg);

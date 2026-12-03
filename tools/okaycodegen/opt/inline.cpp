@@ -49,14 +49,12 @@ std::set<std::string> loopBlocks(const Function& f) {
     for (std::size_t i = 0; i < f.blocks.size(); ++i) at[f.blocks[i].name] = i;
     std::vector<char> in(f.blocks.size(), 0);
     for (std::size_t t = 0; t < f.blocks.size(); ++t)
-        for (const Inst& x : f.blocks[t].code) {
-            if (x.op != Inst::Op::Jmp && x.op != Inst::Op::Br) continue;
-            for (const std::string* l : {&x.label, &x.label2}) {
-                auto it = at.find(*l);
+        for (const Inst& x : f.blocks[t].code)
+            forEachTarget(x, [&](const std::string& l) {
+                auto it = at.find(l);
                 if (it != at.end() && it->second <= t)
                     for (std::size_t h = it->second; h <= t; ++h) in[h] = 1;
-            }
-        }
+            });
     std::set<std::string> names;
     for (std::size_t i = 0; i < f.blocks.size(); ++i)
         if (in[i]) names.insert(f.blocks[i].name);
@@ -103,8 +101,9 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
         const bool cold = coldBlock(b);
         for (const Inst& in : b.code) {
             if (!cold) ++size;
-            if (in.op == Inst::Op::Jmp && !blockNames.count(in.label)) return false;
-            if (in.op == Inst::Op::Br && (!blockNames.count(in.label) || !blockNames.count(in.label2))) return false;
+            bool known = true;
+            forEachTarget(in, [&](const std::string& l) { known = known && blockNames.count(l) != 0; });
+            if (!known) return false;
             switch (in.op) {
             case Inst::Op::Lea:
             case Inst::Op::LeaFrame:
@@ -194,11 +193,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
             for (Operand& o : in.args) shiftOperand(o, base);
             for (Operand& o : in.memArgs) shiftOperand(o, base);
             for (Operand& o : in.fpArgs) shiftOperand(o, base);
-            if (in.op == Inst::Op::Jmp) in.label = rename.at(in.label);
-            if (in.op == Inst::Op::Br) {
-                in.label = rename.at(in.label);
-                in.label2 = rename.at(in.label2);
-            }
+            forEachTarget(in, [&](std::string& l) { l = rename.at(l); });
             if (in.op == Inst::Op::Ret) {
                 if (call.dst >= 0 && in.a.kind != Operand::Kind::None) {
                     Inst mv;

@@ -5,6 +5,23 @@
 
 namespace okaycodegen {
 
+void fillJumpTables(Image& im, std::vector<JumpTable>& tables) {
+    for (const JumpTable& t : tables) {
+        for (std::size_t k = 0; k < t.blocks.size(); ++k) {
+            auto it = im.labels.find(t.blocks[k]);
+            if (it == im.labels.end()) {
+                im.bad = true;
+                im.why = "missing label " + t.blocks[k];
+                continue;
+            }
+            const auto off = static_cast<std::uint32_t>(static_cast<std::int64_t>(it->second) - static_cast<std::int64_t>(t.at));
+            for (int b = 0; b < 4; ++b)
+                im.bytes[t.at + 4 * k + static_cast<std::size_t>(b)] = static_cast<unsigned char>(off >> (8 * b));
+        }
+    }
+    tables.clear();
+}
+
 void layoutData(Image& im, const Module& m) {
     // Read-only items first, then the writable ones: each section is one run of bytes
     // [roStart, roEnd) and [dataStart, dataEnd). Interleaved, a vtable in .rodata between two .data

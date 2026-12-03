@@ -1,0 +1,263 @@
+module switchtable
+
+// A switch whose case values are close together is a jump table (Lower.cpp SwitchTable): the value minus the run's
+// first value, read as unsigned, picks the case, and every value outside the run goes to the default with one compare.
+// The runs below cross zero, sit at the top and the bottom of their types, wrap around the end of u64, name one case
+// twice, have holes that go to the default, have no default at all, and sit inside a loop with break and continue.
+// Each function is checked against the same choice written as a chain of ifs.
+
+i64 Cross(i64 x) {
+    switch (x) {
+    case -3: return 1
+    case -2, 2: return 2
+    case 0: return 3
+    case 1: return 4
+    case 3: return 5
+    case 4: return 6
+    default: return 0
+    }
+}
+
+i64 CrossIfs(i64 x) {
+    if (x == -3) { return 1 }
+    if (x == -2 || x == 2) { return 2 }
+    if (x == 0) { return 3 }
+    if (x == 1) { return 4 }
+    if (x == 3) { return 5 }
+    if (x == 4) { return 6 }
+    return 0
+}
+
+// 2^64 - 4 to 2^64 - 1, then 0 and 1: a run of 6 only when the subtraction wraps.
+i64 Wrap(u64 x) {
+    switch (x) {
+    case 18446744073709551612: return 1
+    case 18446744073709551613: return 2
+    case 18446744073709551614: return 3
+    case 18446744073709551615: return 4
+    case 0: return 5
+    case 1: return 6
+    }
+    return 0
+}
+
+i64 WrapIfs(u64 x) {
+    if (x == 18446744073709551612) { return 1 }
+    if (x == 18446744073709551613) { return 2 }
+    if (x == 18446744073709551614) { return 3 }
+    if (x == 18446744073709551615) { return 4 }
+    if (x == 0) { return 5 }
+    if (x == 1) { return 6 }
+    return 0
+}
+
+i64 Top(u8 x) {
+    switch (x) {
+    case 250: return 1
+    case 251: return 2
+    case 253: return 3
+    case 254: return 4
+    case 255: return 5
+    default: return 0
+    }
+}
+
+i64 TopIfs(u8 x) {
+    if (x == 250) { return 1 }
+    if (x == 251) { return 2 }
+    if (x == 253) { return 3 }
+    if (x == 254) { return 4 }
+    if (x == 255) { return 5 }
+    return 0
+}
+
+i64 Bottom(i8 x) {
+    switch (x) {
+    case -128: return 1
+    case -127: return 2
+    case -126: return 3
+    case -124: return 4
+    case -123: return 5
+    default: return 0
+    }
+}
+
+i64 BottomIfs(i8 x) {
+    if (x == -128) { return 1 }
+    if (x == -127) { return 2 }
+    if (x == -126) { return 3 }
+    if (x == -124) { return 4 }
+    if (x == -123) { return 5 }
+    return 0
+}
+
+// 57 of the values 0 to 63 (every ninth one from 4 is missing and goes to the default).
+i64 Wide(i64 x) {
+    switch (x) {
+    case 0: return 11
+    case 1: return 48
+    case 2: return 85
+    case 3: return 21
+    case 5: return 95
+    case 6: return 31
+    case 7: return 68
+    case 8: return 4
+    case 9: return 41
+    case 10: return 78
+    case 11: return 14
+    case 12: return 51
+    case 14: return 24
+    case 15: return 61
+    case 16: return 98
+    case 17: return 34
+    case 18: return 71
+    case 19: return 7
+    case 20: return 44
+    case 21: return 81
+    case 23: return 54
+    case 24: return 91
+    case 25: return 27
+    case 26: return 64
+    case 27: return 0
+    case 28: return 37
+    case 29: return 74
+    case 30: return 10
+    case 32: return 84
+    case 33: return 20
+    case 34: return 57
+    case 35: return 94
+    case 36: return 30
+    case 37: return 67
+    case 38: return 3
+    case 39: return 40
+    case 41: return 13
+    case 42: return 50
+    case 43: return 87
+    case 44: return 23
+    case 45: return 60
+    case 46: return 97
+    case 47: return 33
+    case 48: return 70
+    case 50: return 43
+    case 51: return 80
+    case 52: return 16
+    case 53: return 53
+    case 54: return 90
+    case 55: return 26
+    case 56: return 63
+    case 57: return 100
+    case 59: return 73
+    case 60: return 9
+    case 61: return 46
+    case 62: return 83
+    case 63: return 19
+    default: return -1
+    }
+}
+
+i64 WideIfs(i64 x) {
+    if (x < 0 || x > 63 || x % 9 == 4) { return -1 }
+    return (x * 37 + 11) % 101
+}
+
+// A little machine: the state picks what happens to the counter; break leaves the switch, continue the loop.
+i64 Machine(i64 steps) {
+    i64 state = 0
+    i64 acc = 0
+    i64 i = 0
+    while (i < steps) {
+        i++
+        switch (state) {
+        case 0:
+            acc = acc + 1
+            state = 1
+        case 1:
+            acc = acc * 2
+            state = 2
+        case 2:
+            if (acc > 1000) {
+                state = 4
+                continue
+            }
+            state = 3
+        case 3:
+            acc = acc - 3
+            state = 0
+        case 4:
+            acc = acc % 97
+            state = 5
+            break
+        case 5:
+            state = 0
+        }
+    }
+    return acc * 10 + state
+}
+
+i64 MachineIfs(i64 steps) {
+    i64 state = 0
+    i64 acc = 0
+    i64 i = 0
+    while (i < steps) {
+        i++
+        if (state == 0) {
+            acc = acc + 1
+            state = 1
+        } else if (state == 1) {
+            acc = acc * 2
+            state = 2
+        } else if (state == 2) {
+            if (acc > 1000) {
+                state = 4
+                continue
+            }
+            state = 3
+        } else if (state == 3) {
+            acc = acc - 3
+            state = 0
+        } else if (state == 4) {
+            acc = acc % 97
+            state = 5
+        } else if (state == 5) {
+            state = 0
+        }
+    }
+    return acc * 10 + state
+}
+
+void main() {
+    i64 wrong = 0
+    i64 sum = 0
+    i64 x = -70
+    while (x < 70) {
+        if (Cross(x) != CrossIfs(x)) { wrong++ }
+        if (Wide(x) != WideIfs(x)) { wrong++ }
+        if (Wrap(x as u64) != WrapIfs(x as u64)) { wrong++ }
+        if (Machine(x + 70) != MachineIfs(x + 70)) { wrong++ }
+        sum = (sum * 31 + Cross(x) + 7 * Wide(x) + 13 * Wrap(x as u64) + Machine(x + 70)) % 1000000007
+        x++
+    }
+    i64[6] edges = [-9223372036854775807 - 1, 9223372036854775807, -9223372036854775807, 9223372036854775806, 1000, -1000]
+    i64 e = 0
+    while (e < 6) {
+        i64 p = edges[e]
+        if (Cross(p) != CrossIfs(p)) { wrong++ }
+        if (Wide(p) != WideIfs(p)) { wrong++ }
+        if (Wrap(p as u64) != WrapIfs(p as u64)) { wrong++ }
+        e++
+    }
+    i64 k = -128
+    while (k < 128) {
+        if (Bottom(k as i8) != BottomIfs(k as i8)) { wrong++ }
+        sum = sum + Bottom(k as i8)
+        k++
+    }
+    i64 u = 0
+    while (u < 256) {
+        if (Top(u as u8) != TopIfs(u as u8)) { wrong++ }
+        sum = sum + Top(u as u8)
+        u++
+    }
+    print(wrong)
+    print(sum)
+}

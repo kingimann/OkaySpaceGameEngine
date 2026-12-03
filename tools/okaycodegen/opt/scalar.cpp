@@ -116,6 +116,7 @@ void makeConst(Inst& in, std::int64_t v) {
     in.func.clear();
     in.label.clear();
     in.label2.clear();
+    in.labels.clear();
 }
 
 void makeCopy(Inst& in, const Operand& from) {
@@ -138,6 +139,10 @@ bool sameReg(const Operand& a, const Operand& b) { return isReg(a) && isReg(b) &
 // Folds an integer instruction whose operands are known, or rewrites it by an algebraic identity into a copy, a
 // constant or a cheaper operation. A branch on a constant becomes a jump.
 void simplify(Inst& in) {
+    if (in.op == Inst::Op::Switch) {
+        foldSwitch(in);
+        return;
+    }
     if (in.op == Inst::Op::Br) {
         if (in.a.kind == Operand::Kind::Imm) {
             in.label = in.a.imm != 0 ? in.label : in.label2;
@@ -373,14 +378,8 @@ void walk(Block& b, std::vector<Cell>& st, const std::vector<char>& taken, bool 
             auto it = g.id.find(label);
             if (it != g.id.end()) feasible->push_back(it->second);
         };
-        if (p->op == Inst::Op::Jmp) {
-            go(p->label);
-            ended = true;
-        } else if (p->op == Inst::Op::Br) {
-            go(p->label);
-            go(p->label2);
-            ended = true;
-        } else if (p->op == Inst::Op::Ret) {
+        if (isBlockEnd(p->op)) {
+            forEachTarget(*p, go);
             ended = true;
         }
         if (ended) break;
@@ -587,7 +586,7 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
             Inst& e = b.code[k];
             const Inst& mv = b.code[k + 1];
             if (e.dst < 0 || e.op == Inst::Op::Call || e.op == Inst::Op::Local || e.op == Inst::Op::Lea ||
-                isTerminator(e.op))
+                isBlockEnd(e.op))
                 continue;
             if (mv.op != Inst::Op::Mov || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.extra < 8 ||
                 mv.fp != e.fp || mv.dst < 0 || mv.dst == e.dst)
@@ -604,7 +603,7 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
                 });
                 bool setsX = false;
                 forDefs(in, [&](int d) { setsX = setsX || d == x; });
-                if (setsX || isTerminator(in.op)) {
+                if (setsX || isBlockEnd(in.op)) {
                     ++end;
                     break;
                 }

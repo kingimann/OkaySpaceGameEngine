@@ -38,6 +38,13 @@ int main() {
     // Memory through a base register (ModRM and SIB, Intel SDM vol. 2 tables 2-2, 2-3): r12 needs SIB 24, r13 a disp8.
     enc("mov rax, [r12]", [](Image& im) { loadMem(im, Rax, R12, 0, 8, false); }, {0x49, 0x8B, 0x04, 0x24});
     enc("movsxd rbx, dword [r13]", [](Image& im) { loadMem(im, Rbx, R13, 0, 4, false); }, {0x49, 0x63, 0x5D, 0x00});
+    // A jump table (x64/select.cpp, Switch): movsxd with a scaled index (REX.X for r13, SIB 10 101 001), lea of the
+    // next instruction plus a displacement filled in later (mod 00 rm 101), and JMP r64 (FF /4; REX.B for r11).
+    enc("movsxd rdx, dword [rcx+r13*4]", [](Image& im) { loadMem(im, Rdx, Rcx, 0, 4, false, R13, 4); },
+        {0x4A, 0x63, 0x14, 0xA9});
+    enc("lea rcx, [rip+0]", [](Image& im) { leaRipHere(im, Rcx); }, {0x48, 0x8D, 0x0D, 0, 0, 0, 0});
+    enc("jmp rcx", [](Image& im) { jmpReg(im, Rcx); }, {0xFF, 0xE1});
+    enc("jmp r11", [](Image& im) { jmpReg(im, R11); }, {0x41, 0xFF, 0xE3});
     enc("mov r8d, dword [rsi]", [](Image& im) { loadMem(im, R8, Rsi, 0, 4, true); }, {0x44, 0x8B, 0x06});
     enc("mov byte [rbx], sil", [](Image& im) { storeMem(im, Rbx, 0, Rsi, 1); }, {0x40, 0x88, 0x33});
     enc("mov dword [rdi], 7", [](Image& im) { storeMemImm(im, Rdi, 0, 7, 4); }, {0xC7, 0x07, 7, 0, 0, 0});

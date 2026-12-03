@@ -97,9 +97,10 @@ void lsUnscaled(Image& im, int sizeField, int v, int opc, int rt, int rn, int im
     emit32(im, u(sizeField) << 30 | 7u << 27 | u(v) << 26 | u(opc) << 22 | (u(imm9) & 0x1FFu) << 12 | u(mode) << 10 |
                    u(rn) << 5 | u(rt));
 }
-void lsRegister(Image& im, int sizeField, int v, int opc, int rt, int rn, int rm) {
+// The register-offset form, option 011 (LSL); scaled: the index shifted left by the access size's log (S, bit 12).
+void lsRegister(Image& im, int sizeField, int v, int opc, int rt, int rn, int rm, bool scaled = false) {
     emit32(im, u(sizeField) << 30 | 7u << 27 | u(v) << 26 | u(opc) << 22 | 1u << 21 | u(rm) << 16 | 3u << 13 |
-                   2u << 10 | u(rn) << 5 | u(rt));
+                   (scaled ? 1u : 0u) << 12 | 2u << 10 | u(rn) << 5 | u(rt));
 }
 // The offset forms: scaled when it fits, else unscaled.
 void lsOffset(Image& im, int sizeField, int v, int opc, int rt, int rn, int offset, int bytes) {
@@ -292,6 +293,7 @@ void ldrR(Image& im, int rt, int rn, int rm, int size) {
     if (sz < 0) return bad(im, "bad access size");
     lsRegister(im, sz, 0, 1, rt, rn, rm);
 }
+void ldrswIndex(Image& im, int rt, int rn, int rm) { lsRegister(im, 2, 0, 2, rt, rn, rm, true); }
 void strR(Image& im, int rt, int rn, int rm, int size) {
     int sz = sizeLog(size);
     if (sz < 0) return bad(im, "bad access size");

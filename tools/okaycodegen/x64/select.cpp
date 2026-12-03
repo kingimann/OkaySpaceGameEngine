@@ -451,6 +451,7 @@ struct BranchPlan {
     const Inst* last = nullptr;                // the function's last instruction (a Ret there falls into the epilogue)
 };
 BranchPlan curPlan;
+std::vector<JumpTable> curTables;  // the jump tables of the function being selected (obj/image.hpp)
 // The condition a fused compare left in the flags: kind 1 a condition nibble, 2 float equal (ZF and not PF),
 // 3 float not equal (not ZF, or PF).
 struct Pending {
@@ -594,11 +595,11 @@ void foldAddresses(Function& f) {
         const Block& b = f.blocks[bi];
         bool falls = true;
         for (const Inst& in : b.code) {
-            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) {
-                preds[in.label] += 1;
-                if (in.op == Inst::Op::Br && in.label2 != in.label) preds[in.label2] += 1;
-            }
-            if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+            if (isBlockEnd(in.op)) {
+                std::set<std::string> to;  // each block once, however many entries of a branch or switch name it
+                forEachTarget(in, [&](const std::string& l) {
+                    if (to.insert(l).second) preds[l] += 1;
+                });
                 falls = false;
                 break;
             }
@@ -614,9 +615,8 @@ void foldAddresses(Function& f) {
             const Block& prev = f.blocks[bi - 1];
             bool falls = true;
             for (const Inst& in : prev.code) {
-                if ((in.op == Inst::Op::Jmp || in.op == Inst::Op::Br) && (in.label == b.name || in.label2 == b.name))
-                    joins = true;
-                if (in.op == Inst::Op::Jmp || in.op == Inst::Op::Br || in.op == Inst::Op::Ret) {
+                if (isBlockEnd(in.op)) {
+                    forEachTarget(in, [&](const std::string& l) { joins = joins || l == b.name; });
                     falls = false;
                     break;
                 }
@@ -1030,6 +1030,34 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         }
         aluReg(im, 0x85, r, r);
         branchOn(im, f, in, Pending{1, 0x5});  // jne: not zero
+        break;
+    }
+    case Inst::Op::Switch: {
+        // cmp idx, n; jae default; lea rcx, [rip+table]; movsxd rdx, [rcx+idx*4]; add rcx, rdx; jmp rcx; table: the
+        // blocks' offsets from the table, so the code needs no relocation (a shared library, a Windows image at any
+        // base). rcx and rdx hold no value across instructions (they are not in kPhys).
+        int r = intReg(in.a);
+        if (r < 0) {
+            loadReg(im, Rax, in.a);
+            r = Rax;
+        }
+        aluImm(im, r, static_cast<std::int32_t>(in.labels.size()), 7);
+        jccRel(im, 0x3, blockLabel(f.name, in.label));  // jae: unsigned, so a negative index is out of range too
+        const std::size_t disp = leaRipHere(im, Rcx);
+        loadMem(im, Rdx, Rcx, 0, 4, false, r, 4);
+        aluReg(im, 0x01, Rcx, Rdx);
+        jmpReg(im, Rcx);
+        const std::size_t table = im.bytes.size();
+        const auto rel = static_cast<std::uint32_t>(table - (disp + 4));
+        for (int k = 0; k < 4; ++k) im.bytes[disp + static_cast<std::size_t>(k)] = static_cast<unsigned char>(rel >> (8 * k));
+        note(im, [&] { return "jump table, " + std::to_string(in.labels.size()) + " entries"; });
+        JumpTable t;
+        t.at = table;
+        for (const std::string& l : in.labels) {
+            t.blocks.push_back(blockLabel(f.name, l));
+            i32(im, 0);
+        }
+        curTables.push_back(std::move(t));
         break;
     }
     case Inst::Op::LeaFrame: {
@@ -1480,6 +1508,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     // the code, block by block; then the return sequence at "<function>_epilogue"
     selectBlocks(im, f, start, localOff, homes, [&](const Inst& in, int off) { emitMem(im, in, off); },
                  [&](const Inst& in, const auto& spill, const auto& reload) { emitInst(im, f, in, spill, reload); });
+    fillJumpTables(im, curTables);
     for (std::size_t i = 0; i < homes.saved.size(); ++i)
         movDisp(im, saveDisp[i], kPhys[homes.saved[i]], false);
     for (std::size_t i = 0; i < homes.fsaved.size(); ++i)

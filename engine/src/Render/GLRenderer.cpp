@@ -30,118 +30,14 @@ using namespace gl_render;
 bool GLRenderer::LoadGL(GLGetProc gp) {
     if (g.ok) return true;
     if (!gp) return false;
-    bool r = true;
-    r &= load(g.CreateShader, gp, "glCreateShader");
-    r &= load(g.ShaderSource, gp, "glShaderSource");
-    r &= load(g.CompileShader, gp, "glCompileShader");
-    r &= load(g.GetShaderiv, gp, "glGetShaderiv");
-    r &= load(g.GetShaderInfoLog, gp, "glGetShaderInfoLog");
-    r &= load(g.CreateProgram, gp, "glCreateProgram");
-    r &= load(g.AttachShader, gp, "glAttachShader");
-    r &= load(g.BindAttribLocation, gp, "glBindAttribLocation");
-    r &= load(g.LinkProgram, gp, "glLinkProgram");
-    r &= load(g.GetProgramiv, gp, "glGetProgramiv");
-    r &= load(g.GetProgramInfoLog, gp, "glGetProgramInfoLog");
-    r &= load(g.DeleteShader, gp, "glDeleteShader");
-    r &= load(g.DeleteProgram, gp, "glDeleteProgram");
-    r &= load(g.UseProgram, gp, "glUseProgram");
-    r &= load(g.GetUniformLocation, gp, "glGetUniformLocation");
-    r &= load(g.UniformMatrix4fv, gp, "glUniformMatrix4fv");
-    r &= load(g.Uniform3f, gp, "glUniform3f");
-    r &= load(g.Uniform1f, gp, "glUniform1f");
-    r &= load(g.Uniform3fv, gp, "glUniform3fv");
-    r &= load(g.Uniform1fv, gp, "glUniform1fv");
-    r &= load(g.GenBuffers, gp, "glGenBuffers");
-    r &= load(g.BindBuffer, gp, "glBindBuffer");
-    r &= load(g.BufferData, gp, "glBufferData");
-    r &= load(g.DeleteBuffers, gp, "glDeleteBuffers");
-    r &= load(g.VertexAttribPointer, gp, "glVertexAttribPointer");
-    r &= load(g.EnableVertexAttribArray, gp, "glEnableVertexAttribArray");
-    r &= load(g.DisableVertexAttribArray, gp, "glDisableVertexAttribArray");
-    r &= load(g.GenFramebuffers, gp, "glGenFramebuffers");
-    r &= load(g.BindFramebuffer, gp, "glBindFramebuffer");
-    r &= load(g.DeleteFramebuffers, gp, "glDeleteFramebuffers");
-    r &= load(g.GenRenderbuffers, gp, "glGenRenderbuffers");
-    r &= load(g.BindRenderbuffer, gp, "glBindRenderbuffer");
-    r &= load(g.DeleteRenderbuffers, gp, "glDeleteRenderbuffers");
-    r &= load(g.RenderbufferStorage, gp, "glRenderbufferStorage");
-    r &= load(g.RenderbufferStorageMultisample, gp, "glRenderbufferStorageMultisample");
-    r &= load(g.FramebufferRenderbuffer, gp, "glFramebufferRenderbuffer");
-    r &= load(g.FramebufferTexture2D, gp, "glFramebufferTexture2D");
-    r &= load(g.CheckFramebufferStatus, gp, "glCheckFramebufferStatus");
-    r &= load(g.BlitFramebuffer, gp, "glBlitFramebuffer");
-    r &= load(g.GenTextures, gp, "glGenTextures");
-    r &= load(g.BindTexture, gp, "glBindTexture");
-    r &= load(g.TexImage2D, gp, "glTexImage2D");
-    r &= load(g.TexParameteri, gp, "glTexParameteri");
-    r &= load(g.DeleteTextures, gp, "glDeleteTextures");
-    r &= load(g.Viewport, gp, "glViewport");
-    r &= load(g.ClearColor, gp, "glClearColor");
-    r &= load(g.Clear, gp, "glClear");
-    r &= load(g.Enable, gp, "glEnable");
-    r &= load(g.Disable, gp, "glDisable");
-    r &= load(g.BlendFunc, gp, "glBlendFunc");
-    r &= load(g.DepthMask, gp, "glDepthMask");
-    r &= load(g.DepthFunc, gp, "glDepthFunc");
-    r &= load(g.DrawArrays, gp, "glDrawArrays");
-    r &= load(g.ReadPixels, gp, "glReadPixels");
-    r &= load(g.GetError, gp, "glGetError");
-    r &= load(g.Uniform1i, gp, "glUniform1i");
-    r &= load(g.Uniform2f, gp, "glUniform2f");
-    r &= load(g.ActiveTexture, gp, "glActiveTexture");
-    load(g.GenerateMipmap, gp, "glGenerateMipmap");   // optional (GL 3.0+); mips skipped if absent
-    // Optional (present on core 3.0+; absent on 2.1 compatibility where VAO 0 works):
-    load(g.GenVertexArrays, gp, "glGenVertexArrays");
-    load(g.BindVertexArray, gp, "glBindVertexArray");
-    load(g.DeleteVertexArrays, gp, "glDeleteVertexArrays");
-    // Optional: depth-only shadow-map FBO needs these to declare "no colour buffer".
-    // If absent, shadow mapping is skipped (renderer still works without cast shadows).
-    load(g.DrawBuffer, gp, "glDrawBuffer");
-    load(g.ReadBuffer, gp, "glReadBuffer");
-    // Optional: GPU skinning (bone matrices as a vec4 uniform array).
-    load(g.Uniform4fv, gp, "glUniform4fv");
-    load(g.GetIntegerv, gp, "glGetIntegerv");
-    // Optional: Custom (.okayshader) programs copy the frame's uniforms with these.
-    load(g.GetActiveUniform, gp, "glGetActiveUniform");
-    load(g.GetUniformfv, gp, "glGetUniformfv");
-    load(g.GetUniformiv, gp, "glGetUniformiv");
-    // Optional: compressed (.dds) uploads. Without them every .dds is decoded on the CPU and uploaded as RGBA8.
-    load(g.CompressedTexImage2D, gp, "glCompressedTexImage2D");
-    load(g.GetString, gp, "glGetString");
-    load(g.GetStringi, gp, "glGetStringi");
-    // Optional: the RHI OpenGL backend (rhi::CreateOpenGLDevice) needs these too.
-    load(g.ColorMask, gp, "glColorMask");
-    load(g.CullFace, gp, "glCullFace");
-    load(g.DrawElements, gp, "glDrawElements");
-    load(g.BlendFuncSeparate, gp, "glBlendFuncSeparate");
-    load(g.BufferSubData, gp, "glBufferSubData");
-    load(g.ClearDepth, gp, "glClearDepth");
-    // Optional: GPU timestamps (HardwareTimer checks the version / extension before using them).
-    load(g.GenQueries, gp, "glGenQueries");
-    load(g.DeleteQueries, gp, "glDeleteQueries");
-    load(g.QueryCounter, gp, "glQueryCounter");
-    load(g.GetQueryObjectiv, gp, "glGetQueryObjectiv");
-    load(g.GetQueryObjectui64v, gp, "glGetQueryObjectui64v");
-    // Optional: RenderToGLTexture (the frame straight into a texture shared with the GL painter).
-    load(g.FenceSync, gp, "glFenceSync");
-    load(g.WaitSync, gp, "glWaitSync");
-    load(g.DeleteSync, gp, "glDeleteSync");
-    load(g.Finish, gp, "glFinish");
-    load(g.Flush, gp, "glFlush");
-    if (g.FenceSync && g.GetString) {   // fences are callable from OpenGL 3.2 (ARB_sync); a name alone does not say the context has them
-        const char* v = (const char*)g.GetString(0x1F02 /*GL_VERSION*/);
-        const char* dot = v ? std::strchr(v, '.') : nullptr;
-        const int major = v ? std::atoi(v) : 0, minor = dot ? std::atoi(dot + 1) : 0;
-        if (major < 3 || (major == 3 && minor < 2)) g.FenceSync = nullptr;
-    }
-    if (!g.WaitSync || !g.DeleteSync) g.FenceSync = nullptr;
-    // Optional: instanced draws for the RHI (core names from GL 3.1 / 3.3, else the ARB extensions' names).
-    if (!load(g.VertexAttribDivisor, gp, "glVertexAttribDivisor")) load(g.VertexAttribDivisor, gp, "glVertexAttribDivisorARB");
-    if (!load(g.DrawArraysInstanced, gp, "glDrawArraysInstanced")) load(g.DrawArraysInstanced, gp, "glDrawArraysInstancedARB");
-    if (!load(g.DrawElementsInstanced, gp, "glDrawElementsInstanced")) load(g.DrawElementsInstanced, gp, "glDrawElementsInstancedARB");
-    load(g.VertexAttrib4fv, gp, "glVertexAttrib4fv");
+    // The one OpenGL loader (okay/Render/GLFunctions.hpp): everything the renderer and the RHI's OpenGL device call, with the
+    // optional parts (vertex arrays, mipmaps, shadow-map draw buffers, skinning, .dds, timer queries, fences, instancing with its
+    // ARB names) loaded too and left null where the host has none.
+    std::string missing;
+    const bool r = glfn::LoadFunctions(g, [](void* user, const char* name) -> void* { return (*static_cast<GLGetProc*>(user))(name); },
+                                       &gp, glfn::kRenderer, &missing);
     g.ok = r;
-    if (!r) Log::Error("[gl] required OpenGL entry points missing — using software renderer");
+    if (!r) Log::Error("[gl] required OpenGL entry points missing (" + missing + ") — using software renderer");
     return r;
 }
 

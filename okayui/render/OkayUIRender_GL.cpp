@@ -1,9 +1,10 @@
 // OkayUI render backend: OpenGL 3.3 core / OpenGL ES 3.0. See OkayUIRenderBackends.hpp.
 //
-// No GL header and no link-time GL dependency: every entry point comes from the host's get-proc function (the way
-// okay::GLRenderer::LoadGL does it), so the same object file serves SDL, EGL, GLX and WGL hosts, and a headless build
+// No GL header and no link-time GL dependency: every entry point comes from the host's get-proc function through the engine's one
+// OpenGL loader (okay/Render/GLFunctions.hpp, as okay::GLRenderer::LoadGL), so the same object file serves SDL, EGL, GLX and WGL hosts, and a headless build
 // that never creates a context never touches GL. The enums are written out below.
 #include "okay/UI/OkayUIRenderBackends.hpp"
+#include "okay/Render/GLFunctions.hpp"   // the one OpenGL loader
 
 #include <cstddef>
 #include <cstring>
@@ -36,77 +37,13 @@ enum : unsigned {
     GL_FRAMEBUFFER_SRGB_ = 0x8DB9,
 };
 
-struct Api {
-    GLuint_ (*CreateShader)(GLenum_) = nullptr;
-    void (*ShaderSource)(GLuint_, GLsizei_, const GLchar_* const*, const GLint_*) = nullptr;
-    void (*CompileShader)(GLuint_) = nullptr;
-    void (*GetShaderiv)(GLuint_, GLenum_, GLint_*) = nullptr;
-    void (*GetShaderInfoLog)(GLuint_, GLsizei_, GLsizei_*, GLchar_*) = nullptr;
-    GLuint_ (*CreateProgram)() = nullptr;
-    void (*AttachShader)(GLuint_, GLuint_) = nullptr;
-    void (*LinkProgram)(GLuint_) = nullptr;
-    void (*GetProgramiv)(GLuint_, GLenum_, GLint_*) = nullptr;
-    void (*GetProgramInfoLog)(GLuint_, GLsizei_, GLsizei_*, GLchar_*) = nullptr;
-    void (*DeleteShader)(GLuint_) = nullptr;
-    void (*DeleteProgram)(GLuint_) = nullptr;
-    void (*UseProgram)(GLuint_) = nullptr;
-    GLint_ (*GetUniformLocation)(GLuint_, const GLchar_*) = nullptr;
-    void (*Uniform2f)(GLint_, GLfloat_, GLfloat_) = nullptr;
-    void (*Uniform1i)(GLint_, GLint_) = nullptr;
-    void (*GenVertexArrays)(GLsizei_, GLuint_*) = nullptr;
-    void (*BindVertexArray)(GLuint_) = nullptr;
-    void (*DeleteVertexArrays)(GLsizei_, const GLuint_*) = nullptr;
-    void (*GenBuffers)(GLsizei_, GLuint_*) = nullptr;
-    void (*BindBuffer)(GLenum_, GLuint_) = nullptr;
-    void (*BufferData)(GLenum_, GLsizeiptr_, const void*, GLenum_) = nullptr;
-    void (*DeleteBuffers)(GLsizei_, const GLuint_*) = nullptr;
-    void (*VertexAttribPointer)(GLuint_, GLint_, GLenum_, GLboolean_, GLsizei_, const void*) = nullptr;
-    void (*EnableVertexAttribArray)(GLuint_) = nullptr;
-    void (*GenTextures)(GLsizei_, GLuint_*) = nullptr;
-    void (*BindTexture)(GLenum_, GLuint_) = nullptr;
-    void (*TexImage2D)(GLenum_, GLint_, GLint_, GLsizei_, GLsizei_, GLint_, GLenum_, GLenum_, const void*) = nullptr;
-    void (*TexParameteri)(GLenum_, GLenum_, GLint_) = nullptr;
-    void (*DeleteTextures)(GLsizei_, const GLuint_*) = nullptr;
-    void (*PixelStorei)(GLenum_, GLint_) = nullptr;
-    void (*ActiveTexture)(GLenum_) = nullptr;
-    void (*Viewport)(GLint_, GLint_, GLsizei_, GLsizei_) = nullptr;
-    void (*Scissor)(GLint_, GLint_, GLsizei_, GLsizei_) = nullptr;
-    void (*Enable)(GLenum_) = nullptr;
-    void (*Disable)(GLenum_) = nullptr;
-    GLboolean_ (*IsEnabled)(GLenum_) = nullptr;
-    void (*BlendFuncSeparate)(GLenum_, GLenum_, GLenum_, GLenum_) = nullptr;
-    void (*BlendEquationSeparate)(GLenum_, GLenum_) = nullptr;
-    void (*ColorMask)(GLboolean_, GLboolean_, GLboolean_, GLboolean_) = nullptr;
-    void (*DrawElements)(GLenum_, GLsizei_, GLenum_, const void*) = nullptr;
-    void (*GetIntegerv)(GLenum_, GLint_*) = nullptr;
-    void (*GetBooleanv)(GLenum_, GLboolean_*) = nullptr;
-    void (*ReadPixels)(GLint_, GLint_, GLsizei_, GLsizei_, GLenum_, GLenum_, void*) = nullptr;
-};
-
-template <class F> bool Load(F& f, GLGetProc gp, const char* name, std::string* missing) {
-    f = (F)gp(name);
-    if (!f) { if (missing) { *missing += name; *missing += ' '; } return false; }
-    return true;
-}
+// The entry points come from the engine's one OpenGL loader (okay/Render/GLFunctions.hpp), shared with okay::GLRenderer and the
+// OpenGL painter; this backend needs the ones marked kUI there.
+using Api = okay::glfn::Functions;
 
 bool LoadApi(Api& a, GLGetProc gp, std::string* missing) {
-    bool ok = true;
-#define L(member, name) ok &= Load(a.member, gp, name, missing)
-    L(CreateShader, "glCreateShader"); L(ShaderSource, "glShaderSource"); L(CompileShader, "glCompileShader");
-    L(GetShaderiv, "glGetShaderiv"); L(GetShaderInfoLog, "glGetShaderInfoLog"); L(CreateProgram, "glCreateProgram");
-    L(AttachShader, "glAttachShader"); L(LinkProgram, "glLinkProgram"); L(GetProgramiv, "glGetProgramiv");
-    L(GetProgramInfoLog, "glGetProgramInfoLog"); L(DeleteShader, "glDeleteShader"); L(DeleteProgram, "glDeleteProgram");
-    L(UseProgram, "glUseProgram"); L(GetUniformLocation, "glGetUniformLocation"); L(Uniform2f, "glUniform2f"); L(Uniform1i, "glUniform1i");
-    L(GenVertexArrays, "glGenVertexArrays"); L(BindVertexArray, "glBindVertexArray"); L(DeleteVertexArrays, "glDeleteVertexArrays");
-    L(GenBuffers, "glGenBuffers"); L(BindBuffer, "glBindBuffer"); L(BufferData, "glBufferData"); L(DeleteBuffers, "glDeleteBuffers");
-    L(VertexAttribPointer, "glVertexAttribPointer"); L(EnableVertexAttribArray, "glEnableVertexAttribArray");
-    L(GenTextures, "glGenTextures"); L(BindTexture, "glBindTexture"); L(TexImage2D, "glTexImage2D"); L(TexParameteri, "glTexParameteri");
-    L(DeleteTextures, "glDeleteTextures"); L(PixelStorei, "glPixelStorei"); L(ActiveTexture, "glActiveTexture");
-    L(Viewport, "glViewport"); L(Scissor, "glScissor"); L(Enable, "glEnable"); L(Disable, "glDisable"); L(IsEnabled, "glIsEnabled");
-    L(BlendFuncSeparate, "glBlendFuncSeparate"); L(BlendEquationSeparate, "glBlendEquationSeparate"); L(ColorMask, "glColorMask");
-    L(DrawElements, "glDrawElements"); L(GetIntegerv, "glGetIntegerv"); L(GetBooleanv, "glGetBooleanv"); L(ReadPixels, "glReadPixels");
-#undef L
-    return ok;
+    return okay::glfn::LoadFunctions(a, [](void* user, const char* name) -> void* { return (*static_cast<GLGetProc*>(user))(name); },
+                                     &gp, okay::glfn::kUI, missing);
 }
 
 const char* const kVertCore =

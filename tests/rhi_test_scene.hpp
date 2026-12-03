@@ -1,6 +1,7 @@
 #pragma once
-// The RHI test scene and picture helpers, shared by tests/test_rhi.cpp (Software, headless) and
-// tests/test_rhi_gl.cpp (OpenGL vs Software under Xvfb). The scene uses every round 1 feature:
+// The RHI test scene and picture helpers, shared by tests/test_rhi.cpp (Software, headless),
+// tests/test_rhi_gl.cpp (OpenGL vs Software under Xvfb) and tests/test_rhi_d3d11.cpp (Direct3D 11 on WARP vs Software, Windows).
+// Each shader has GLSL, HLSL and C++ twins. The scene uses every round 1 feature:
 // a clear, a non-indexed triangle with vertex colours, an indexed cube with perspective, depth
 // test and back-face culling, a textured quad (nearest and linear samplers, repeat wrap), and an
 // alpha-blended quad over everything.
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -41,6 +43,13 @@ inline rhi::ShaderDesc ColorShader() {
         "attribute vec3 aPos; attribute vec4 aColor; uniform mat4 uMVP; varying vec4 vCol;\n"
         "void main(){ vCol = aColor; gl_Position = uMVP * vec4(aPos, 1.0); }\n";
     d.glslFragment = "#version 120\nvarying vec4 vCol;\nvoid main(){ gl_FragColor = vCol; }\n";
+    d.hlslVertex =
+        "cbuffer U : register(b0) { float4x4 uMVP; };\n"   // dup-allow: an RHI test shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
+        "struct VOut { float4 pos : SV_Position; float4 col : TEXCOORD0; };\n"
+        "VOut VSMain(float3 aPos : TEXCOORD0, float4 aColor : TEXCOORD1) {\n"
+        "  VOut o; o.col = aColor; o.pos = rhiClip(mul(uMVP, float4(aPos, 1.0))); return o;\n"
+        "}\n";
+    d.hlslFragment = "float4 PSMain(float4 pos : SV_Position, float4 col : TEXCOORD0) : SV_Target { return col; }\n";
     d.cpuVertex = &ColorVert; d.cpuFragment = &ColorFrag; d.cpuVaryings = 4;
     return d;
 }
@@ -71,6 +80,16 @@ inline rhi::ShaderDesc TexturedShader() {
     d.glslFragment =
         "#version 120\nuniform sampler2D uTex; uniform vec4 uTint; varying vec2 vUV;\n"
         "void main(){ gl_FragColor = texture2D(uTex, vUV) * uTint; }\n";
+    d.hlslVertex =
+        "cbuffer U : register(b0) { float4x4 uMVP; float4 uTint; };\n"   // dup-allow: an RHI test shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
+        "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "VOut VSMain(float3 aPos : TEXCOORD0, float2 aUV : TEXCOORD1) {\n"
+        "  VOut o; o.uv = aUV; o.pos = rhiClip(mul(uMVP, float4(aPos, 1.0))); return o;\n"
+        "}\n";
+    d.hlslFragment =
+        "cbuffer U : register(b0) { float4x4 uMVP; float4 uTint; };\n"   // dup-allow: an RHI test shader; its HLSL lives with its GLSL and C++ twins (docs/rendering/rhi.md)
+        "Texture2D uTex : register(t0); SamplerState uTexS : register(s0);\n"
+        "float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return uTex.Sample(uTexS, uv) * uTint; }\n";
     d.cpuVertex = &TexVert; d.cpuFragment = &TexFrag; d.cpuVaryings = 2;
     return d;
 }
@@ -221,6 +240,12 @@ inline rhi::ShaderDesc InstancedShader() {
         "attribute vec3 aPos; attribute vec4 aInst; attribute vec4 aColor; varying vec4 vCol;\n"
         "void main(){ vCol = aColor; gl_Position = vec4(aPos.xy * aInst.w + aInst.xy, aInst.z, 1.0); }\n";
     d.glslFragment = "#version 120\nvarying vec4 vCol;\nvoid main(){ gl_FragColor = vCol; }\n";
+    d.hlslVertex =
+        "struct VOut { float4 pos : SV_Position; float4 col : TEXCOORD0; };\n"
+        "VOut VSMain(float3 aPos : TEXCOORD0, float4 aInst : TEXCOORD1, float4 aColor : TEXCOORD2) {\n"
+        "  VOut o; o.col = aColor; o.pos = rhiClip(float4(aPos.xy * aInst.w + aInst.xy, aInst.z, 1.0)); return o;\n"
+        "}\n";
+    d.hlslFragment = "float4 PSMain(float4 pos : SV_Position, float4 col : TEXCOORD0) : SV_Target { return col; }\n";
     d.cpuVertex = &InstVert; d.cpuFragment = &ColorFrag; d.cpuVaryings = 4;
     return d;
 }
@@ -377,6 +402,18 @@ inline bool DrawParticleScene(rhi::Device& dev, const ParticleScene& sc, bool in
     pass.Shutdown();
     dev.Destroy(wallPipe); dev.Destroy(cs); dev.Destroy(wallVb); dev.Destroy(pic); dev.Destroy(color); dev.Destroy(depth);
     return ok ? true : failWith("particle scene");
+}
+
+/// A 5 x 3 render-target texture made with data reads back byte for byte (and leaves no resource behind).
+inline bool UploadReadsBack(rhi::Device& dev) {
+    std::uint8_t px[5 * 3 * 4];
+    for (int i = 0; i < 60; ++i) px[i] = (std::uint8_t)(i * 4 + 1);
+    rhi::TextureDesc td; td.width = 5; td.height = 3; td.renderTarget = true; td.initialData = px;
+    rhi::TextureHandle t = dev.CreateTexture(td);
+    std::vector<std::uint8_t> back;
+    const bool ok = t && dev.ReadTexture(t, back) && back.size() == 60 && std::memcmp(back.data(), px, 60) == 0;
+    dev.Destroy(t);
+    return ok && dev.LiveResources() == 0;
 }
 
 // ---- Picture helpers ----

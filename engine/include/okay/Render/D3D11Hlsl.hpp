@@ -491,4 +491,25 @@ inline const char* D3D11HlslSource() {
   return kText;
 }
 
+/// The 2D shader of D3D11Draw2D (the Direct3D 11 painter and OkayUI's Direct3D 11 render backend): positions in pixels of the
+/// target, top-left origin, y down (uScale = 2 / target size, times a DPI scale for OkayUI); colour = vertex colour times the
+/// texel (a 1x1 white texture when untextured). Entry points VSMain and PSMain. Moved here from okayui/render/OkayUIRender_D3D11.cpp
+/// unchanged so the two Direct3D 11 2D drawers share one text.
+inline const char* D3D11Hlsl2DSource() {
+  static const char* const kText =
+    "cbuffer CB : register(b0) { float2 uScale; float2 uPad; };\n"
+    "Texture2D    tex0 : register(t0);\n"
+    "SamplerState smp0 : register(s0);\n"
+    "struct VSIn { float2 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD; };\n"
+    "struct PSIn { float4 pos : SV_POSITION; float4 col : COLOR; float2 uv : TEXCOORD; };\n"
+    "PSIn VSMain(VSIn i) {\n"
+    "  PSIn o;\n"
+    "  o.pos = float4(i.pos.x * uScale.x - 1.0, 1.0 - i.pos.y * uScale.y, 0.0, 1.0);\n"
+    "  o.col = i.col; o.uv = i.uv;\n"
+    "  return o;\n"
+    "}\n"
+    "float4 PSMain(PSIn i) : SV_TARGET { return i.col * tex0.Sample(smp0, i.uv); }\n";
+  return kText;
+}
+
 } // namespace okay

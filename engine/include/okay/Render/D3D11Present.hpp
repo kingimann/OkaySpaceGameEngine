@@ -10,9 +10,10 @@
 // and resolved into the back buffer), R8G8B8A8_UNORM (a flip-model format RenderToTexture accepts), buffers resized with
 // ResizeBuffers only while nothing holds a reference to them (Present never keeps one).
 //
-// Status: compiled with MinGW's DXGI headers only; NEVER RUN on Windows (no Windows machine here, and no test runs a D3D11
-// device in CI). The desktop hosts do not use it yet: their 2D painter is OpenGL or software, neither of which can draw into
-// a Direct3D 11 back buffer, so the UI could not go on top (docs/rendering/rhi.md, "Presentation").
+// Users: the Direct3D 11 painter (okay::platform::CreateD3D11Painter, engine/src/Platform/D3D11Painter.cpp) presents the Windows
+// player's and editor's windows through it, and the Xbox presenter. Status: compiled with MinGW's DXGI headers only; not run on
+// Windows yet: the test d3d11_painter (windows-tests workflow) makes one on a window when the machine gives one
+// (docs/rendering/rhi.md, "Presentation").
 #if defined(_WIN32)
 #include <d3d11.h>
 #include <dxgi1_2.h>

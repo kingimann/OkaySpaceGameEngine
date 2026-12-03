@@ -95,7 +95,6 @@
   },
   "hlsl-in-cpp": {
    "engine/src/Render/D3D12Renderer.cpp": 1,
-   "okayui/render/OkayUIRender_D3D11.cpp": 1,
    "okayui/src/OkayUI_D3D11.cpp": 1
   },
   "json-escape": {

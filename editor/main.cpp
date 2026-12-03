@@ -1120,7 +1120,7 @@ bool          g_okayUIBack = false;      // Backspace pressed this frame (for Ok
 static const int kView3DSlots = 7;   // 0=Scene view, 1=Game view, 2=Camera preview, 3=Animation preview, 4-6=more emulated devices in the Game view
 okay::ui2d::Tex g_view3DTex[kView3DSlots] = {};
 bool g_view3DIsTarget[kView3DSlots] = {};   // created as a render target (direct GPU path)
-bool g_d3dDirect = false;                   // D3D11 renderer draws into the view textures (needs a shared device; the painters have none, so off)
+bool g_d3dDirect = false;                   // D3D11 renderer draws into the view textures (on when it shares the Direct3D 11 painter's device)
 int g_view3DW[kView3DSlots] = {}, g_view3DH[kView3DSlots] = {};
 Raster g_view3DRaster[kView3DSlots];
 std::vector<std::uint32_t> g_view3DDown[kView3DSlots];   // AA downsample buffers
@@ -1174,16 +1174,10 @@ static void SavePrefabInto(GameObject* go, const std::filesystem::path& destDir)
 bool g_showVisualScript = false;   // the node graph editor window (okay::editor::vsed)
 
 // ---- Direct (zero-copy) viewport textures (Windows / D3D11) ------------------
-// The D3D11 texture behind each SDL render-target texture, found once by letting
-// SDL draw into it and reading the bound render target back off the device.
-static std::unordered_map<okay::ui2d::Tex, void*> g_viewD3DTex;
+// With the Direct3D 11 painter the renderer draws each view straight into the view's painter texture (ViewTargetD3D below).
 static void DestroyViewTexture(int slot) {
     okay::ui2d::Tex t = g_view3DTex[slot];
     if (!t) return;
-#if defined(_WIN32)
-    auto it = g_viewD3DTex.find(t);
-    if (it != g_viewD3DTex.end()) { okay::D3D11Renderer::ReleaseCom(it->second); g_viewD3DTex.erase(it); }
-#endif
     okay::pb::DestroyTexture(g_sdlRenderer, t);
     g_view3DTex[slot] = nullptr; g_view3DW[slot] = g_view3DH[slot] = 0; g_view3DIsTarget[slot] = false;
 }
@@ -1205,20 +1199,11 @@ static okay::ui2d::Tex EnsureViewTarget(int slot, int w, int h) {
     g_view3DTex[slot] = t; g_view3DW[slot] = w; g_view3DH[slot] = h; g_view3DIsTarget[slot] = true;
     return t;
 }
+// The ID3D11Texture2D behind a view texture of the Direct3D 11 painter (Painter::D3D11Texture: it draws what it queued first, so
+// last frame's draw of this texture comes before the renderer overwrites it). No reference is kept: the painter owns the texture.
 static void* ViewTargetD3D(okay::ui2d::Tex t) {
-    auto it = g_viewD3DTex.find(t);
-    if (it != g_viewD3DTex.end()) return it->second;
-    okay::ui2d::Tex prev = okay::pb::GetRenderTarget(g_sdlRenderer);
-    if (!okay::pb::SetRenderTarget(g_sdlRenderer, t)) return nullptr;
-    std::uint8_t r, g, b, a; okay::pb::GetDrawColor(g_sdlRenderer, &r, &g, &b, &a);
-    okay::pb::SetDrawColor(g_sdlRenderer, 0, 0, 0, 0);
-    okay::pb::DrawPoint(g_sdlRenderer, -64, -64);   // off-target: binds the RTV, draws nothing
-    okay::pb::Flush(g_sdlRenderer);
-    void* tex = g_d3dRenderer ? g_d3dRenderer->BoundRenderTargetTexture() : nullptr;
-    okay::pb::SetDrawColor(g_sdlRenderer, r, g, b, a);
-    okay::pb::SetRenderTarget(g_sdlRenderer, prev);
-    if (tex) g_viewD3DTex[t] = tex;
-    return tex;
+    okay::platform::Painter* painter = okay::pb::For(g_sdlRenderer);
+    return painter ? painter->D3D11Texture(t) : nullptr;
 }
 #endif
 // SDL dropped its render targets (device lost / reset): forget every view texture.
@@ -1231,10 +1216,17 @@ static void ResetViewTextures(bool deviceLost) {
 #endif
 }
 
+// True when the last Render3DTexture frame came from the OpenGL renderer, which then drew the scene's particles inside the 3D
+// frame itself (rhi::ParticlePass: one instanced draw per system, depth tested on the GPU; docs/rendering/rhi.md). The Scene
+// and Game views then skip their CPU billboards and count only lines and trails for the software depth pass. Direct3D 11,
+// Direct3D 12, the software renderer and camera stacks (Render3DPassPixels) keep the CPU billboards.
+static bool g_view3DGpuParticles = false;
+
 // Render the scene's solid meshes (z-buffered) at w*h into the slot's texture;
 // transparent where nothing is drawn (so a grid/background shows through).
 okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
                              int w, int h, int slot = 0, const GameObject* ignore = nullptr) {
+    g_view3DGpuParticles = false;
     if (!g_sdlRenderer) return nullptr;
     OKAY_PROFILE("Render3D");
     if (slot < 0 || slot >= kView3DSlots) slot = 0;
@@ -1311,6 +1303,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
                 if (void* dst = ViewTargetD3D(t)) {
                     okay::pb::Flush(g_sdlRenderer);   // the painter's queued draws go first
                     if (g_d3dRenderer->RenderToTexture(scene, vp, eye, rw, rh, 4, 0.0f, 0.0f, 0.0f, 0.0f, dst, ignore)) {
+                        okay::pb::For(g_sdlRenderer)->D3D11TextureWritten(t);
                         okay::SceneOcclusionDepth().valid = false;
                         okay::FrameOverlay::RendererName() = "Direct3D 11 (GPU, direct to the view)";
                         std::uint64_t r1 = okay::platform::PerfCounter();
@@ -1339,6 +1332,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
 #endif
         // OpenGL, no read-back: the renderer's context shares textures with the painter's (g_glShared), so the frame is drawn
         // straight into the view's painter texture (docs/rendering/rhi.md, "Presentation"); GL fences keep the two in order.
+        if (g_glRenderer) g_glRenderer->SetDrawParticles(true);   // particles inside the frame (g_view3DGpuParticles)
         if (!px && g_glReady && g_glShared && g_glRenderer && g_glWindow && g_glCtx) {
             OKAY_BREADCRUMB("Render3D:gl-direct");
             okay::platform::Painter* painter = okay::pb::For(g_sdlRenderer);
@@ -1360,6 +1354,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
             if (drew) {
                 okay::SceneOcclusionDepth().valid = false;
                 okay::FrameOverlay::RendererName() = "OpenGL (GPU, direct to the view)";
+                g_view3DGpuParticles = true;
                 std::uint64_t r1 = okay::platform::PerfCounter();
                 okay::Prof().Gpu((double)(r1 - g_renderT0) / (double)okay::platform::PerfFrequency() * 1000.0);
                 return t;
@@ -1378,7 +1373,7 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
                 px = g_glRenderer->RenderToPixels(scene, vp, eye, rw, rh, 4,
                                                   0.0f, 0.0f, 0.0f, 0.0f, ignore);
             glb->RestoreGL(prevGL);
-            if (px) okay::FrameOverlay::RendererName() = "OpenGL (GPU)";
+            if (px) { okay::FrameOverlay::RendererName() = "OpenGL (GPU)"; g_view3DGpuParticles = true; }
         }
         static int s_gpuFails = 0;
         if (!px) {
@@ -1439,6 +1434,7 @@ const std::uint32_t* Render3DPassPixels(const Scene& scene, const okay::CameraPa
     }
 #endif
     if (tryGpu && !px && g_glReady && g_glRenderer && g_glWindow && g_glCtx) {
+        g_glRenderer->SetDrawParticles(false);   // a camera stack is composited on the CPU: the views draw its particles over it
         okay::platform::Backend* glb = okay::platform::Default();
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         if (g_glWin->MakeCurrent())
@@ -39175,6 +39171,8 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                                            devRes ? devW : (int)(v3w * dpi), devRes ? devH : (int)(v3h * dpi),
                                            gameSlot, viewIgnore))
         dl->AddImage((ImTextureID)tex, view3dMin, view3dMax);
+    // The OpenGL renderer drew this view's particles inside the frame (read now: the camera previews below render again).
+    const bool gpuParticles = !stackTex && g_view3DGpuParticles;
     for (GameObject* g : isoHidden) g->active = true;
     // Reference images (blueprint planes): each one a flat picture in the world (front, side or top), drawn over the view
     // at its opacity so a model can be traced. Corners are projected through the camera like everything else.
@@ -39693,7 +39691,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     // picture (particles, lines, trails), fill a half-resolution depth buffer the
     // same way the player does so those ribbons hide behind solid meshes.
     if (!okay::SceneOcclusionDepth().valid) {
-        const bool overlay = okay::SceneHasOverlayNeedingDepth(ed.scene());   // live particles, lines or trails only
+        const bool overlay = okay::SceneHasOverlayNeedingDepth(ed.scene(), gpuParticles);   // live particles (unless on the GPU), lines or trails
         if (overlay && v3w > 2.0f && v3h > 2.0f) {
             static Raster occWork; static std::vector<std::uint32_t> occDown;
             const int hw = std::max(1, std::min((int)(v3w * dpi) / 2, 427)), hh = std::max(1, hw * (int)(v3h * dpi) / std::max(1, (int)(v3w * dpi)));   // half resolution, never above 427 wide
@@ -39705,7 +39703,8 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     // halo + bright core) so the now-3D particle motion reads as real depth. This
     // runs BEFORE the gameView early-return below, so particles show in the Game
     // view + during Play (they're a visual, not an interactive, element).
-    {
+    // Not when the OpenGL renderer drew them inside the frame (gpuParticles).
+    if (!gpuParticles) {
         // ax/ay are the half-extent screen axes of the billboard (length, width).
         struct PP { float depth; ImVec2 sp, ax, ay; float rad; ImU32 col; ImTextureID tex; bool stretch; };
         static std::vector<PP> pp; pp.clear();
@@ -44447,16 +44446,36 @@ int main(int argc, char** argv) {
     okay::platform::WindowDesc mainDesc;
     mainDesc.title = "OkayEngine"; mainDesc.width = 1280; mainDesc.height = 800;
     mainDesc.resizable = true; mainDesc.highDpi = true; mainDesc.hidden = true;
-    mainDesc.opengl = okay::pb::OwnWindowsWantGL(plat);   // a GL pixel format for the OpenGL painter
+#if defined(_WIN32)
+    // Direct3D 11 draws the views' 3D on Windows: the Direct3D 11 painter first, on one device with the renderer, so the views get
+    // their frames with no read-back (docs/rendering/rhi.md, "Presentation"). Its window carries no GL pixel format; when it cannot
+    // start, the window is made again for the OpenGL painter, as before. OKAY_OWN_PAINTER=opengl or software skips it.
+    const bool tryD3D11Painter = okay::pb::WindowsWantD3D11Painter(plat);
+#else
+    const bool tryD3D11Painter = false;
+#endif
+    mainDesc.opengl = !tryD3D11Painter && okay::pb::OwnWindowsWantGL(plat);   // a GL pixel format for the OpenGL painter
     std::unique_ptr<okay::platform::Window> winSeam = plat->MakeWindow(mainDesc);   // owns the window and destroys it
     if (!winSeam && mainDesc.opengl) { mainDesc.opengl = false; winSeam = plat->MakeWindow(mainDesc); }   // no GL here: the software painter
     if (!winSeam) { std::cerr << "CreateWindow failed: " << plat->LastError() << "\n"; return 1; }
+    okay::pb::Renderer* renderer = nullptr;
+    if (tryD3D11Painter) {
+        okay::pb::SetOwnPainterFactory(okay::pb::MakeD3D11Painter);
+        renderer = okay::pb::CreateRenderer(*winSeam);
+        if (!renderer) {   // the window again, with the GL pixel format the OpenGL painter needs
+            mainDesc.opengl = okay::pb::OwnWindowsWantGL(plat);
+            winSeam = plat->MakeWindow(mainDesc);
+            if (!winSeam && mainDesc.opengl) { mainDesc.opengl = false; winSeam = plat->MakeWindow(mainDesc); }
+            if (!winSeam) { std::cerr << "CreateWindow failed: " << plat->LastError() << "\n"; return 1; }
+        }
+    }
     okay::platform::Window* window = winSeam.get();
     okay::SetAppIcon(*winSeam);   // placeholder OkaySpace logo
 
     // The 2D painter: OpenGL on the window, else the software painter (shared/OwnPainter.hpp; OKAY_OWN_PAINTER=software picks it).
+    // Other windows the editor opens later use this factory too.
     okay::pb::SetOwnPainterFactory(okay::pb::MakeOwnPainter);
-    okay::pb::Renderer* renderer = okay::pb::CreateRenderer(*winSeam);
+    if (!renderer) renderer = okay::pb::CreateRenderer(*winSeam);
     okay::StartupMark("[startup] editor", "window and painter made");
     if (!renderer) { std::cerr << "CreateRenderer failed: " << plat->LastError() << "\n"; return 1; }
     g_sdlRenderer = renderer; // used by the z-buffered 3D view to make textures
@@ -44772,8 +44791,11 @@ int main(int argc, char** argv) {
         // start (the owner's log, 2026-11-25: the first 3D frame took 7-9 s). UNVERIFIED on Windows.
         if (!EditorConfigDirPath().empty()) okay::D3D11Renderer::SetShaderCacheDir((EditorConfigDirPath() + "/d3d11_shaders").c_str());
         g_d3dRenderer = new okay::D3D11Renderer();
-        // Its own isolated device (the window's painter is OpenGL or software, so there is no shared device to draw into).
-        bool ok = false;
+        // On the Direct3D 11 painter's device when the window has that painter: the views are drawn straight into their painter
+        // textures (g_d3dDirect). Otherwise its own isolated device and the read-back path, as before.
+        void* painterDevice = renderer ? okay::pb::For(renderer)->D3D11Device() : nullptr;
+        const bool ok = painterDevice && g_d3dRenderer->InitShared(painterDevice);
+        g_d3dDirect = ok;
         if (ok || g_d3dRenderer->Init()) {
             g_d3dReady = true;
             ConsoleLog(g_d3dDirect ? "Direct3D 11 renderer: viewports draw straight to the screen (no read-back)."

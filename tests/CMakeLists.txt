@@ -864,6 +864,25 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME rhi_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_rhi_gl>)
     set_tests_properties(rhi_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# Direct3D 11 on WARP (Microsoft's software rasteriser, part of Windows): the RHI's Direct3D 11 device, the Direct3D 11 scene
+# renderer and the Direct3D 11 painter on a real device, against the software references. Windows builds only: the windows-tests
+# workflow (.github/workflows/windows-tests.yml) cross-compiles them with MinGW and runs them on its runner, which has no
+# graphics card. docs/rendering/rhi.md, "Presentation".
+if(WIN32)
+    add_executable(test_rhi_d3d11 test_rhi_d3d11.cpp)
+    target_link_libraries(test_rhi_d3d11 PRIVATE okay::engine)
+    add_test(NAME rhi_d3d11 COMMAND test_rhi_d3d11)
+    add_executable(test_d3d11_renderer test_d3d11_renderer.cpp)
+    target_link_libraries(test_d3d11_renderer PRIVATE okay::engine)
+    add_test(NAME d3d11_renderer COMMAND test_d3d11_renderer)
+    set_tests_properties(rhi_d3d11 d3d11_renderer PROPERTIES TIMEOUT 300)
+    if(TARGET okay_ui_soft)
+        add_executable(test_d3d11_painter test_d3d11_painter.cpp)
+        target_link_libraries(test_d3d11_painter PRIVATE okay_ui_soft)
+        add_test(NAME d3d11_painter COMMAND test_d3d11_painter)
+        set_tests_properties(d3d11_painter PROPERTIES TIMEOUT 300)
+    endif()
+endif()
 
 add_executable(test_uishape test_uishape.cpp)
 target_link_libraries(test_uishape PRIVATE okay::engine)

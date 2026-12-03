@@ -6,10 +6,11 @@
 // as a w*h RGBA8 buffer, a DROP-IN for RenderMeshesSS / GLRenderer so the editor
 // feeds it through the exact same texture-upload path.
 //
-// It owns its OWN isolated D3D11 device and renders to an OFFSCREEN target (no
-// swapchain), so it never touches the device of the editor's 2D painter (okay::pb) — mirroring how
-// GLRenderer uses an isolated GL context. The whole translation unit is guarded by
-// _WIN32, so the Linux build / headless tests never reference Direct3D.
+// Init() makes its OWN isolated D3D11 device and renders to an OFFSCREEN target (no
+// swapchain). InitShared() builds it on the Direct3D 11 painter's device instead (the
+// Windows player and editor), so RenderToTexture draws the frame straight into a painter
+// texture with no read-back (docs/rendering/rhi.md, "Presentation"). The whole translation
+// unit is guarded by _WIN32, so the Linux build / headless tests never reference Direct3D.
 // ---------------------------------------------------------------------------
 #if defined(_WIN32)
 
@@ -50,8 +51,8 @@ public:
     /// -1 (the default) = synchronous, for one-off renders.
     void SetReadbackStream(int id);
 
-    /// Build on an EXISTING device + immediate context (e.g. the one a Direct3D 11
-    /// 2D painter presents with). Then RenderToTexture can draw straight
+    /// Build on an EXISTING device + immediate context (the Direct3D 11 painter's:
+    /// okay::platform::Painter::D3D11Device). Then RenderToTexture can draw straight
     /// into textures that device presents, with no CPU read-back. Takes its own
     /// references; `device` is an ID3D11Device*.
     bool InitShared(void* device);

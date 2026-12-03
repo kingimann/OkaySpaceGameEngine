@@ -1,5 +1,5 @@
-// RHI OpenGL backend. It uses the OpenGL renderer's loaded entry points (gl_render::g,
-// filled by GLRenderer::LoadGL), so there is one GL loader in the engine.
+// RHI OpenGL backend. It uses the OpenGL renderer's loaded entry points (gl_render::g, filled by GLRenderer::LoadGL
+// through the one OpenGL loader, okay/Render/GLFunctions.hpp), so there is one GL loader in the engine.
 //
 // Mapping (OpenGL 2.1 with framebuffer objects; the hosts make a 3.2 compatibility context):
 //   Buffer -> buffer object; Texture -> 2D texture (sampler state is applied to the texture

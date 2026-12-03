@@ -18,7 +18,7 @@ launcher off SDL2: `docs/platform/sdl_removal_plan.md`.
 ## Choosing a backend
 
 Since 2026-11-27 there is nothing to choose: our own backend is the only one, on Windows, Linux and the web.
-`BackendKind` has one value (`Own`) and `PainterKind` has `Software` and `OpenGL`; `sdl2` is no longer a backend name
+`BackendKind` has one value (`Own`) and `PainterKind` has `Software`, `OpenGL` and `Direct3D11` (Windows, `CreateD3D11Painter`, 2026-12-03: docs/rendering/rhi.md, "Presentation"); `sdl2` is no longer a backend name
 (`ParseBackendName("sdl2")` is false). `OKAY_PLATFORM_BACKEND` (CMake and environment) is kept as a name only: always `own`.
 The desktop left SDL2 on `claude/no-sdl2-2`, the web player on `claude/web-backend-1` (`SdlBackend.cpp`, `SdlPainter.cpp` and
 `-sUSE_SDL=2` deleted). `scripts/sdl_inventory.py --ratchet` (ctest `sdl_ratchet`) fails if an SDL header include, a CMake

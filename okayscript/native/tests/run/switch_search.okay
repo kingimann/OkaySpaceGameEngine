@@ -1,0 +1,107 @@
+module switchsearch
+
+// A switch with more than 4 case values is a binary search on the value's bits (Lower.cpp SwitchSearch): every value
+// must still reach its own case, values between and around the cases the default, for signed, unsigned and narrow
+// types, the extremes included. Each function is checked against the same choice written as a chain of ifs.
+
+i64 Signed(i64 x) {
+    switch (x) {
+    case -9223372036854775807 - 1: return 1
+    case -1000: return 2
+    case -1: return 3
+    case 0: return 4
+    case 1, 2: return 5
+    case 3: return 6
+    case 17: return 7
+    case 1000000: return 8
+    case 9223372036854775807: return 9
+    default: return 0
+    }
+}
+
+i64 SignedIfs(i64 x) {
+    if (x == -9223372036854775807 - 1) { return 1 }
+    if (x == -1000) { return 2 }
+    if (x == -1) { return 3 }
+    if (x == 0) { return 4 }
+    if (x == 1 || x == 2) { return 5 }
+    if (x == 3) { return 6 }
+    if (x == 17) { return 7 }
+    if (x == 1000000) { return 8 }
+    if (x == 9223372036854775807) { return 9 }
+    return 0
+}
+
+i64 Unsigned(u64 x) {
+    switch (x) {
+    case 0: return 1
+    case 5: return 2
+    case 6: return 3
+    case 9223372036854775807: return 4
+    case 9223372036854775808: return 5
+    case 18446744073709551615: return 6
+    }
+    return 0
+}
+
+i64 UnsignedIfs(u64 x) {
+    if (x == 0) { return 1 }
+    if (x == 5) { return 2 }
+    if (x == 6) { return 3 }
+    if (x == 9223372036854775807) { return 4 }
+    if (x == 9223372036854775808) { return 5 }
+    if (x == 18446744073709551615) { return 6 }
+    return 0
+}
+
+i64 Small(i8 x) {
+    switch (x) {
+    case -128: return 1
+    case -2: return 2
+    case 0: return 3
+    case 2: return 4
+    case 64: return 5
+    case 127: return 6
+    default: return 0
+    }
+}
+
+i64 SmallIfs(i8 x) {
+    if (x == -128) { return 1 }
+    if (x == -2) { return 2 }
+    if (x == 0) { return 3 }
+    if (x == 2) { return 4 }
+    if (x == 64) { return 5 }
+    if (x == 127) { return 6 }
+    return 0
+}
+
+void main() {
+    i64[22] probes = [-9223372036854775807 - 1, -9223372036854775807, -1001, -1000, -999, -2, -1, 0, 1, 2, 3, 4,
+                      16, 17, 18, 999999, 1000000, 1000001, 9223372036854775806, 9223372036854775807, 100, -100]
+    i64 wrong = 0
+    i64 sum = 0
+    i64 i = 0
+    while (i < 22) {
+        i64 p = probes[i]
+        if (Signed(p) != SignedIfs(p)) { wrong++ }
+        if (Unsigned(p as u64) != UnsignedIfs(p as u64)) { wrong++ }
+        sum = (sum * 7 + Signed(p) + 10 * Unsigned(p as u64)) % 1000000007
+        i++
+    }
+    i64 k = -128
+    while (k < 128) {
+        if (Small(k as i8) != SmallIfs(k as i8)) { wrong++ }
+        sum = sum + Small(k as i8)
+        k++
+    }
+    i64 u = 0
+    while (u < 8) {
+        if (Unsigned(u as u64) != UnsignedIfs(u as u64)) { wrong++ }
+        if (Unsigned((u as u64) + 9223372036854775804) != UnsignedIfs((u as u64) + 9223372036854775804)) { wrong++ }
+        if (Unsigned(18446744073709551615 - (u as u64)) != UnsignedIfs(18446744073709551615 - (u as u64))) { wrong++ }
+        u++
+    }
+    print(wrong)
+    print(sum)
+}

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -1151,6 +1152,58 @@ void redundancyTests() {
     }
 }
 
+// Ranges in opt/cse.cpp: a compare that the known bounds decide becomes a constant; one they do not decide stays.
+void rangeTests() {
+    {  // k & 63 is in [0, 63]: the check "k & 63 < 64" (unsigned) is always true
+        Inst lt = op(Op::Clt, 2, v(1), n(64));
+        lt.uns = true;
+        Module m = one(func("f", 1, {block("entry", {op(Op::And, 1, v(0), n(63)), lt, br(v(2), "ok", "bad")}),
+                                     block("ok", {ret(v(1))}), block("bad", {ret(n(-1))})}));
+        optimizeModule(m, 1);
+        check("range: k & 63 < 64 decided", countOp(m.funcs[0], Op::Clt) + countOp(m.funcs[0], Op::Cgt) == 0, text(m));
+        check("range: k & 63 runs", runFunction(m, "f", {1000}).value == (1000 & 63), text(m));
+    }
+    {  // k & 127 may be 64 or more: the check stays
+        Inst lt = op(Op::Clt, 2, v(1), n(64));
+        lt.uns = true;
+        Module m = one(func("f", 1, {block("entry", {op(Op::And, 1, v(0), n(127)), lt, br(v(2), "ok", "bad")}),
+                                     block("ok", {ret(v(1))}), block("bad", {ret(n(-1))})}));
+        optimizeModule(m, 1);
+        check("range: k & 127 < 64 kept", countOp(m.funcs[0], Op::Clt) + countOp(m.funcs[0], Op::Cgt) == 1, text(m));
+        check("range: k & 127 runs", runFunction(m, "f", {100}).value == -1 && runFunction(m, "f", {7}).value == 7,
+              text(m));
+    }
+    {  // floats: below "x < 10" x is not a NaN and "x < 20" is true; on the other side x may be a NaN, so "x < 5" is
+       // false (false for a NaN too) but "x >= 5" is not known
+        auto fbits = [](double d) {
+            std::int64_t b = 0;
+            std::memcpy(&b, &d, sizeof b);
+            return n(b);
+        };
+        auto fcmp = [&](Op o, int dst, int reg, double k) {
+            Inst c = op(o, dst, v(reg), fbits(k));
+            c.fp = true;
+            c.extra = 8;
+            return c;
+        };
+        Inst cvt = op(Op::Cvt, 1, v(0), n(8));
+        cvt.fp = true;
+        cvt.extra = 0;  // from an integer
+        Module m = one(func("f", 1, {block("entry", {cvt, fcmp(Op::Clt, 2, 1, 10.0), br(v(2), "in", "out")}),
+                                     block("in", {fcmp(Op::Clt, 3, 1, 20.0), ret(v(3))}),
+                                     block("out", {fcmp(Op::Clt, 4, 1, 5.0), fcmp(Op::Cge, 5, 1, 5.0),
+                                                   op(Op::Add, 6, v(4), v(5)), ret(v(6))})}));
+        optimizeModule(m, 1);
+        int fpCompares = 0;
+        for (const Block& b : m.funcs[0].blocks)
+            for (const Inst& in : b.code)
+                if (in.fp && (in.op == Op::Clt || in.op == Op::Cle || in.op == Op::Cgt || in.op == Op::Cge ||
+                              in.op == Op::Ceq || in.op == Op::Cne))
+                    fpCompares += 1;
+        check("range: float compares decided where the bounds and NaN allow", fpCompares == 2, text(m));
+    }
+}
+
 // opt/scalar.cpp coalesceCopies: "t = i + 1; i = t; test t" is "i = i + 1; test i".
 void coalesceTests() {
     Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(0)), op(Op::Mov, 2, n(0)), jmp("loop")}),
@@ -1163,6 +1216,7 @@ void coalesceTests() {
 }
 
 int main() {
+    rangeTests();
     coalesceTests();
     redundancyTests();
     promoteTests();

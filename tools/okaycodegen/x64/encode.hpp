@@ -56,6 +56,7 @@ void pushReg(Image& im, int reg);
 void popReg(Image& im, int reg);
 void leaRaxRbp(Image& im, std::int32_t disp);
 void leaRaxRip(Image& im, const std::string& target);
+void leaRip(Image& im, int dst, const std::string& target);
 void movRaxRip(Image& im, const std::string& target);
 void movRipRax(Image& im, const std::string& target);
 void movRaxMemRax(Image& im);
@@ -93,6 +94,9 @@ void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (th
 void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, bool gpReg = false, bool gpRm = false,
          bool w = false);
 void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp);
+// sseRip: reg and the memory operand [rip + label] (ModRM mod 00, r/m 101: RIP + disp32, Intel SDM vol. 2, 2.2.1.6), the
+// disp32 a Rel32 fix to `label` inside the image (the constant pool after a function, x64/select.cpp).
+void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label);
 // movaps dst, src (0F 28): the whole register, no dependency on dst's old value.
 void movaps(Image& im, int dst, int src);
 // movq xmm, r64 (66 REX.W 0F 6E) when toXmm, else movq r64, xmm (66 REX.W 0F 7E).

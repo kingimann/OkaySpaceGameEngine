@@ -1269,6 +1269,28 @@ private:
         MovTo(d, a, width, uns);
         return d;
     }
+    // The binary search of a switch (StmtKind::Switch): cases [lo, hi) sorted by their bits; the current block is the
+    // search's entry. A range of up to 3 is tested value by value, then goes to the default.
+    void SwitchSearch(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& cases, std::size_t lo,
+                      std::size_t hi, const std::string& deflt) {
+        if (hi - lo <= 3) {
+            for (std::size_t i = lo; i < hi; ++i) {
+                std::string next = NewLabel();
+                Branch(R(Bin(Op::Ceq, R(sv), I(static_cast<std::int64_t>(cases[i].first)))), cases[i].second, next);
+                StartBlock(next);
+            }
+            Jump(deflt);
+            return;
+        }
+        const std::size_t mid = lo + (hi - lo) / 2;
+        std::string left = NewLabel(), right = NewLabel();
+        Branch(R(Bin(Op::Clt, R(sv), I(static_cast<std::int64_t>(cases[mid].first)), true)), left, right);
+        StartBlock(left);
+        SwitchSearch(sv, cases, lo, mid, deflt);
+        StartBlock(right);
+        SwitchSearch(sv, cases, mid, hi, deflt);
+    }
+
     int Bin(Op op, Operand a, Operand b, bool uns = false, bool arith = false) {
         Inst in;
         in.op = op;
@@ -1381,6 +1403,29 @@ private:
         std::int64_t hiValue = sgn ? (bits == 64 ? INT64_MAX : (std::int64_t{1} << (bits - 1)) - 1)
                                    : (bits == 64 ? -1 : (std::int64_t{1} << bits) - 1);
         int res = NewReg();
+        if (sgn && bits == 64) {
+            // i64: convert first. The conversion instruction gives the exact answer for every value in range (CVTTSD2SI,
+            // Intel SDM vol. 2; FCVTZS, Arm ARM) and the bits of i64's lowest value for a NaN or a value out of range
+            // on x86-64 ("integer indefinite"); AArch64 saturates and gives 0 for a NaN, the answers wanted. So only
+            // that one value needs the tests (a NaN, too high, too low, or exactly -2^63), and the common path is one
+            // conversion, a compare and a branch. When the value is known to be a small whole number the optimizer's
+            // ranges drop the compare too (opt/cse.cpp).
+            std::string fix = NewLabel(), isNan = NewLabel(), notNan = NewLabel(), isHi = NewLabel(), done = NewLabel();
+            MovTo(res, FCvt(v, 8, -8));
+            Branch(R(Bin(Op::Ceq, R(res), I(INT64_MIN))), fix, done);
+            StartBlock(fix);
+            Branch(FBin(Op::Cne, v, v, 8), isNan, notNan);
+            StartBlock(isNan);
+            MovTo(res, I(0));
+            Jump(done);
+            StartBlock(notNan);
+            Branch(FBin(Op::Cgt, v, I(DoubleBits(0.0)), 8), isHi, done);  // below zero: the lowest value, as it is
+            StartBlock(isHi);
+            MovTo(res, I(INT64_MAX));
+            Jump(done);
+            StartBlock(done);
+            return R(res);
+        }
         std::string notNan = NewLabel(), isNan = NewLabel(), end = NewLabel(), aboveLo = NewLabel(), isLo = NewLabel(),
                     belowHi = NewLabel(), isHi = NewLabel();
         Branch(FBin(Op::Cne, v, v, 8), isNan, notNan);
@@ -2399,14 +2444,35 @@ private:
                 labels.push_back(NewLabel());
                 if (s.caseValues[i].empty()) deflt = labels[i];
             }
-            for (std::size_t i = 0; i < s.body.size(); ++i) {
+            // The case values, each with its body's label (a value given twice goes to its first case, as a chain of
+            // tests in order would). Up to 4 are tested one after the other; more are found by a binary search on the
+            // value's 64 bits taken as unsigned (any total order of the bit patterns works: the values are equal or
+            // not by their bits), so a dense switch of n cases costs about log2(n) compares instead of up to n.
+            std::vector<std::pair<std::uint64_t, std::string>> cases;
+            for (std::size_t i = 0; i < s.body.size(); ++i)
                 for (const auto& val : s.caseValues[i]) {
-                    std::string next = NewLabel();
-                    Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
-                    StartBlock(next);
+                    const auto bits = static_cast<std::uint64_t>(Norm(val->value, s.expr->ty));
+                    bool seen = false;
+                    for (const auto& c : cases) seen = seen || c.first == bits;
+                    if (!seen) cases.emplace_back(bits, labels[i]);
                 }
+            std::sort(cases.begin(), cases.end(),
+                      [](const std::pair<std::uint64_t, std::string>& x, const std::pair<std::uint64_t, std::string>& y) {
+                          return x.first < y.first;
+                      });
+            if (cases.size() <= 4) {
+                // in the order written (the same tests as before for a short switch)
+                for (std::size_t i = 0; i < s.body.size(); ++i) {
+                    for (const auto& val : s.caseValues[i]) {
+                        std::string next = NewLabel();
+                        Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
+                        StartBlock(next);
+                    }
+                }
+                Jump(deflt);
+            } else {
+                SwitchSearch(sv, cases, 0, cases.size(), deflt);
             }
-            Jump(deflt);
             for (std::size_t i = 0; i < s.body.size(); ++i) {
                 StartBlock(labels[i]);
                 PushLoop(end, "");

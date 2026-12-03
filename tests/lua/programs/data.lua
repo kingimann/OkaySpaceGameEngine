@@ -53,4 +53,4 @@ for _, v in ipairs({1, 2, 3, 4}) do
 end
 print(type(os.time()), type(os.clock()), os.clock() >= 0, os.time({year = 2000, month = 1, day = 1, hour = 0}) > 0)
 print(os.date("!%Y-%m-%d %H:%M:%S", 86400 + 3661), os.difftime(10, 4), os.date("!*t", 0).year)
-print(io, os.execute, os.exit, os.getenv, os.remove, os.rename, require, dofile, loadfile, package, debug)
+print(io, os.execute, os.exit, os.getenv, os.remove, os.rename, require, dofile, loadfile, package, debug and debug.getinfo)

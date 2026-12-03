@@ -1,0 +1,13 @@
+module pf2
+
+u64 down(u64 n) {
+    u64 zero = n - n
+    if (n == 0) {
+        return 1 / zero
+    }
+    return down(n - 1) + 1
+}
+
+void main() {
+    print(down(3))
+}

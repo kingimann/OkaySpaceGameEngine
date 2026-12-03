@@ -1,0 +1,9 @@
+module p3
+
+void main() {
+    i32[6] a
+    i32[] s = a[1..4]
+    u64 n = 3
+    print(s.length)
+    print(s[n])
+}

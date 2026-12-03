@@ -75,8 +75,8 @@ int main() {
         Time::Step(2.0f);                       // the process has run for two seconds before this Play
         Game::BeginSession();                   // what the editor's Play, the player's scene start and GameLoop::BeginSession call
         Okay o("float st; float sut; float sfc; float tm; float udt; float ut; float fd; float dl;\n"
-               "void Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount; tm = Time.time;\n"
-               "                udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fd = Time.fixedDeltaTime; dl = Time.deltaTime; }");
+               "void on_update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount; tm = Okay.Time.since_start();\n"
+               "                udt = Okay.Time.real_delta(); ut = Time.unscaledTime; fd = Okay.Time.step_delta(); dl = Okay.Time.delta(); }");
         CHECK(o.ok);
         Time::SetTimeScale(0.5f);
         o.Frame(0.25f);
@@ -111,7 +111,7 @@ int main() {
         Fresh();
         Game::BeginSession();
         Okay o("float r1; float r2; float r3; float r4; float r5; bool r6; float r7;\n"
-               "void Update() { r1 = session_time(); r2 = session_unscaled_time(); r3 = session_frame_count(); r4 = unscaled_dt(); r5 = fps(); r6 = is_paused(); r7 = hitch_count(); }");
+               "void on_update() { r1 = session_time(); r2 = session_unscaled_time(); r3 = session_frame_count(); r4 = unscaled_dt(); r5 = fps(); r6 = is_paused(); r7 = hitch_count(); }");
         CHECK(o.ok);
         Time::SetTimeScale(0.25f);
         o.Frame(0.1f);
@@ -136,7 +136,7 @@ int main() {
         GameLoop loop(opt);
         loop.BeginSession();
         CHECK(GameLoop::Current() != &loop);        // nothing has run on this one yet
-        Okay o("float fp; float hc;\nvoid Update() { fp = Time.fps; hc = Time.hitchCount; }");
+        Okay o("float fp; float hc;\nvoid on_update() { fp = Time.fps; hc = Time.hitchCount; }");
         CHECK(o.ok);
         loop.OnUpdate = [&](float) { o.scene.Update(Time::DeltaTime()); };
         for (int i = 0; i < 40; ++i) loop.BeginFrame(0.02);
@@ -160,9 +160,9 @@ int main() {
         Game::BeginSession();
         Okay o("bool a; bool b; bool c;\n"
                "void Dialogue() { push_pause(\"dialogue\"); }\n"
-               "void Shop() { Time.PushPause(\"shop\"); }\n"
-               "void CloseDialogue() { a = pop_pause(\"dialogue\"); b = is_paused_by(\"shop\"); c = Time.PopPause(\"nothing\"); }\n"
-               "void CloseShop() { Time.PopPause(\"shop\"); }");
+               "void Shop() { push_pause(\"shop\"); }\n"
+               "void CloseDialogue() { a = pop_pause(\"dialogue\"); b = is_paused_by(\"shop\"); c = pop_pause(\"nothing\"); }\n"
+               "void CloseShop() { pop_pause(\"shop\"); }");
         CHECK(o.ok);
         o.sc->VM()->CallEvent("Dialogue");
         o.sc->VM()->CallEvent("Shop");
@@ -194,12 +194,12 @@ int main() {
     {
         Fresh();
         Game::BeginSession();
-        Okay o("void Start() { hit_stop(0.2); }\n"
-               "void Update() { }\n"
+        Okay o("void on_start() { hit_stop(0.2); }\n"
+               "void on_update() { }\n"
                "void Slow() { slow_motion(0.25, 3); }\n"
                "void Ramp() { ramp_timescale(0.5, 2); }\n"
                "void Hit2() { hit_stop(0.1, 0.5); }\n"
-               "void Dotted() { Time.HitStop(0.3, 0.1); Time.SlowMotion(0.5, 4); Time.RampTimeScale(2, 1); }");
+               "void Dotted() { Okay.Time.hit_stop(0.3, 0.1); slow_motion(0.5, 4); ramp_timescale(2, 1); }");
         CHECK(o.ok);
         CHECK(Time::HitStopActive());                      // hit_stop(0.2): a freeze frame
         CHECK_NEAR(Time::HitStopRemaining(), 0.2, 1e-6);
@@ -288,6 +288,7 @@ int main() {
         Time::CancelRamp();
     }
 
+    // (The typed language keeps the typed table's Time members; the OkayEngine API's names are OkayScript's, Lua's, JS's and C#'s.)
     // ---- the binding table lists them (this is what the visual-script nodes and docs/engine_api.md are generated from) --------
     {
         for (const char* n : {"Time.sessionTime", "Time.sessionUnscaledTime", "Time.sessionFrameCount", "Time.unscaledDeltaTime", "Time.unscaledTime",

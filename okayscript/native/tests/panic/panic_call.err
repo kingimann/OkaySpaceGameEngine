@@ -1,0 +1,3 @@
+panic: n is too big
+  at panic_call.Pick (panic/panic_call.okay:10:5)
+  at main (panic/panic_call.okay:15:11)

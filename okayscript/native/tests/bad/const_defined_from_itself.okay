@@ -1,0 +1,7 @@
+module b18
+
+const A = B + 1
+const B = A + 1
+
+void main() {
+}

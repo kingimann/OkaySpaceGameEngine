@@ -74,6 +74,7 @@ const char* TokenName(T t) {
         case T::InterpHoleEnd: return "'}'";
         case T::InterpEnd: return "the end of the $\"...\" text";
         case T::InterpFormat: return "a format";
+        case T::CharLit: return "a char";
         default: return "a keyword";
     }
 }
@@ -111,13 +112,41 @@ std::vector<Token> LexAt(const std::string& src, std::vector<ScriptDiagnostic>& 
             while (i < src.size() && peek() != '\n') adv();
             continue;
         }
-        // C#: 'c' is a char, which scripts don't have yet.
+        // C#: 'c' is a char (ECMA-334 6.4.5.5): one letter, or an escape (\n \t \r \0 \\ \' \").
         if (csharp && c == '\'') {
-            SrcLoc at{line, col};
+            Token t;
+            t.loc = {line, col};
             adv();
-            while (i < src.size() && peek() != '\'' && peek() != '\n') { if (peek() == '\\') adv(); if (i < src.size()) adv(); }
-            if (peek() == '\'') adv();
-            err(at, "C# feature 'char' isn't supported yet: use text in double quotes, \"a\"");
+            std::string ch;
+            bool closed = false, bad = false;
+            while (i < src.size() && peek() != '\n') {
+                const char d = adv();
+                if (d == '\'') { closed = true; break; }
+                if (d == '\\' && i < src.size() && peek() != '\n') {
+                    const char e = adv();
+                    switch (e) {
+                        case 'n': ch += '\n'; break; case 't': ch += '\t'; break; case 'r': ch += '\r'; break;
+                        case '0': ch += std::string(1, '\0'); break; case '\\': ch += '\\'; break;
+                        case '\'': ch += '\''; break; case '"': ch += '"'; break;
+                        default: bad = true; break;
+                    }
+                    continue;
+                }
+                ch += d;
+            }
+            // one character: one byte, or one UTF-8 sequence (a lead byte and its continuation bytes)
+            std::size_t len = 0;
+            if (!ch.empty()) {
+                const unsigned char b0 = (unsigned char)ch[0];
+                len = b0 < 0x80 ? 1 : b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+            }
+            if (!closed) err(t.loc, "This char is never closed: add a closing '");
+            else if (bad) err(t.loc, "This char has an escape C# scripts don't know (use \\n, \\t, \\r, \\0, \\\\, \\' or \\\")");
+            else if (ch.empty()) err(t.loc, "A char holds one letter: '' is empty");
+            else if (ch.size() != len) err(t.loc, "A char holds one letter, like 'a': for text use double quotes, \"" + ch + "\"");
+            t.type = T::CharLit;
+            t.text = ch;
+            out.push_back(std::move(t));
             continue;
         }
         // C#: @"verbatim text": no escapes, "" is one quote, may span lines.

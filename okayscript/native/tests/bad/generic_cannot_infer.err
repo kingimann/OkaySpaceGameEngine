@@ -1,0 +1,1 @@
+bad/generic_cannot_infer.okay:6:11: error OS2053: cannot tell what `T` is for `Zero`: write Zero<T>(..)

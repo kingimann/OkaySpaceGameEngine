@@ -1,0 +1,26 @@
+module str_structs_globals
+
+str greeting = "hello"
+
+struct Named {
+    str name
+    u64 id
+}
+
+str pick(Named n) {
+    return n.name
+}
+
+void main() {
+    Named n = Named { name = "bob", id = 7 }
+    print(n.name)
+    print(n.name.length)
+    print(greeting[1..3])
+    greeting = "bye"
+    print(greeting)
+    print(pick(n))
+    print(pick(n)[1..])
+    str[2] pair = ["left", "right"]
+    print(pair[1])
+    print(pair[0].length)
+}

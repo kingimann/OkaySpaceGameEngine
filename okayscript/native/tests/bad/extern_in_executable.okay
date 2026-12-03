@@ -1,0 +1,7 @@
+module extern_in_executable
+
+extern "C" {
+    i32 puts(ptr<u8> s)
+}
+
+void main() {}

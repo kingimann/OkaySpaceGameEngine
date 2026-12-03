@@ -22,11 +22,11 @@ int main() {
     sc->LoadSource(
         "var started = 0; var a = 0; var halt = 0;\n"
         "var hasw = -1; var hasn = -1; var dur = 0; var nt = 0;\n"
-        "function start() {\n"
+        "function on_start() {\n"
         "  started = play_clip(\"wave\"); set_anim(3); a = get_anim();\n"
         "  hasw = has_clip(\"wave\"); hasn = has_clip(\"nope\"); dur = clip_duration(\"wave\");\n"
         "}\n"
-        "function update(d) { nt = clip_normalized(); if (halt == 1) { stop_clip(); } }\n");
+        "function on_update(d) { nt = clip_normalized(); if (halt == 1) { stop_clip(); } }\n");
 
     scene.Start();
     // play_clip returned 1, the clip is playing, and set_anim took effect.

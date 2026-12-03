@@ -1,0 +1,14 @@
+module interface_call_panic
+// A check fails inside a method called through an interface value: the trace names the struct's method.
+interface Meter {
+    i32 Per(this, i32 units)
+}
+struct Fixed : Meter {
+    i32 total
+    i32 Per(this, i32 units) { return total / units }
+}
+void main() {
+    Meter m = Fixed { total = 12 }
+    print(m.Per(4))
+    print(m.Per(0))
+}

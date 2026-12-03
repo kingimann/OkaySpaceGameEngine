@@ -1,0 +1,89 @@
+// The C++ side of the std.fs and std.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
+// removes; <fstream> reads and copies; the hash is the engine's okay::StringId::HashOf. Our own code.
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "okay/Core/StringId.hpp"  // the engine's FNV-1a (HashOf), the hash both sides print
+
+namespace fsys = std::filesystem;
+
+struct Totals {
+    std::uint64_t files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0;
+};
+
+static std::string ReadAll(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+static void Walk(const std::string& dir, const std::string& shown, Totals& t, std::string& largest) {
+    std::vector<std::string> names;
+    for (const auto& e : fsys::directory_iterator(dir)) names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+    ++t.folders;
+    for (const std::string& name : names) {
+        std::string path = dir + (dir.empty() || dir.back() == '/' ? "" : "/") + name;
+        std::string rel = shown.empty() ? name : shown + "/" + name;
+        if (fsys::is_directory(path)) {
+            if (name != "build" && name != "build-san") Walk(path, rel, t, largest);
+            continue;
+        }
+        std::uintmax_t size = fsys::file_size(path);
+        std::string d = ReadAll(path);
+        std::uint64_t lines = 0, words = 0;
+        bool inWord = false;
+        for (unsigned char c : d) {
+            if (c == '\n') ++lines;
+            bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+            if (space) inWord = false;
+            else if (!inWord) {
+                inWord = true;
+                ++words;
+            }
+        }
+        const std::uint64_t hash = okay::StringId::HashOf(d);
+        std::printf("%s %ju %ju %ju %016jx\n", rel.c_str(), static_cast<std::uintmax_t>(size), static_cast<std::uintmax_t>(lines),
+                    static_cast<std::uintmax_t>(words), static_cast<std::uintmax_t>(hash));
+        ++t.files;
+        t.bytes += d.size();
+        t.lines += lines;
+        t.words += words;
+        if (d.size() > t.largest) {
+            t.largest = d.size();
+            largest = path;
+        }
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: fs_walk ROOT SCRATCH\n");
+        return 64;
+    }
+    Totals t;
+    std::string largest;
+    Walk(argv[1], "", t, largest);
+    std::printf("files %ju folders %ju bytes %ju lines %ju words %ju\n", static_cast<std::uintmax_t>(t.files),
+                static_cast<std::uintmax_t>(t.folders), static_cast<std::uintmax_t>(t.bytes),
+                static_cast<std::uintmax_t>(t.lines), static_cast<std::uintmax_t>(t.words));
+    std::string copy = std::string(argv[2]) + "/fs_walk_copy.tmp";
+    std::uint64_t copied = 0;
+    {
+        std::ifstream from(largest, std::ios::binary);
+        std::ofstream to(copy, std::ios::binary | std::ios::trunc);
+        std::vector<char> piece(65536);
+        while (from.read(piece.data(), static_cast<std::streamsize>(piece.size())) || from.gcount() > 0) {
+            to.write(piece.data(), from.gcount());
+            copied += static_cast<std::uint64_t>(from.gcount());
+        }
+    }
+    std::printf("copy %ju bytes, %s\n", static_cast<std::uintmax_t>(copied), ReadAll(largest) == ReadAll(copy) ? "same" : "DIFFERENT");
+    if (fsys::remove(copy) && !fsys::exists(copy)) std::printf("removed\n");
+    return 0;
+}

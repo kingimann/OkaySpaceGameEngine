@@ -1,0 +1,9 @@
+module lib
+
+struct Secret {
+    i32 v
+}
+
+public i32 make() {
+    return 1
+}

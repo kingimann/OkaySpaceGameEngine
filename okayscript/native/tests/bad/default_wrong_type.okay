@@ -1,0 +1,6 @@
+module default_wrong_type
+i32 Twice(i32 a = "two") {
+    return a * 2
+}
+void main() {
+}

@@ -148,7 +148,7 @@ const char* kExampleScript =
     "// P powered on / off (always physical, following the animation with its muscles).\n"
     "var shots = 0\n"
     "var powered = 0\n"
-    "function update(dt) {\n"
+    "function on_update(dt) {\n"
     "  if (key_down(\"j\")) { active_ragdoll_push(-30, 0, 0) }\n"
     "  if (key_down(\"l\")) { active_ragdoll_push(30, 0, 0) }\n"
     "  if (key_down(\"u\")) { active_ragdoll_push(-110, 0, 0) }\n"

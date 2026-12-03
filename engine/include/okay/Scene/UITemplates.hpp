@@ -496,7 +496,7 @@ inline GameObject* AddSaveSlots(Scene& scene) {
         "  if (game_slot_exists(s)) { return game_slot_label(s) + \"   \" + game_slot_text(s); }\n"
         "  return \"Empty\";\n"
         "}\n"
-        "function update(dt) {\n"
+        "function on_update(dt) {\n"
         "  ui_set_text(\"Slot1Info\", slot_line(1));\n"
         "  ui_set_text(\"Slot2Info\", slot_line(2));\n"
         "  ui_set_text(\"Slot3Info\", slot_line(3));\n"

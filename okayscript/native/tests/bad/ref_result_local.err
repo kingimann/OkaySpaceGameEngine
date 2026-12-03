@@ -1,0 +1,1 @@
+bad/ref_result_local.okay:7:12: error OS2061: `x` is a local: it ends when the function returns, so a `ref` result cannot point into it

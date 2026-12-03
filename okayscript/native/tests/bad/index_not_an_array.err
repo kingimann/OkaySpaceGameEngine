@@ -1,0 +1,1 @@
+bad/index_not_an_array.okay:5:12: error OS2012: `[ ]` needs an array, a slice, a str or a pointer, found i32

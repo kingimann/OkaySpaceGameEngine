@@ -1,0 +1,11 @@
+module m
+
+struct P {
+    i32 x
+    i32 Add(i32 k) { return x + k }
+}
+
+void main() {
+    var p = P { x = 1 }
+    print(p.Add())
+}

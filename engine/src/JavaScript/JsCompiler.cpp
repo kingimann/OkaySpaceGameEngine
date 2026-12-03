@@ -34,6 +34,7 @@ struct Var {
     bool captured;
     VarKind kind;
     bool initKnown;   ///< reads after this point in the same function can skip the not-initialized check
+    int dbg = -1;     ///< index into Proto::locals (debug information), -1 for none
 };
 
 struct Scope {
@@ -181,7 +182,7 @@ struct Compiler {
             case OP_Gt: case OP_Ge: case OP_JumpF: case OP_JumpT: case OP_ArrPush: case OP_ArrSpread:
             case OP_DefFieldK: case OP_CopyProps: case OP_DelElem: case OP_RunFields: case OP_StoreThis:
             case OP_IterClose: case OP_IterStep: case OP_Throw: case OP_LtJumpF: case OP_Return:
-            case OP_Class: case OP_IterSend: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
+            case OP_Class: case OP_IterSend: case OP_IterThrow: case OP_SetFieldInit: case OP_NewRegExp: case OP_SetProtoLit:
                 return op == OP_LtJumpF ? -2 : op == OP_Class ? 1 : -1;
             case OP_SetElem: case OP_DefField: case OP_DefGetter: case OP_DefSetter: case OP_DefMethod:
             case OP_SuperGet:
@@ -239,7 +240,11 @@ struct Compiler {
         fs->scopes.push_back(std::make_unique<Scope>());
         fs->scopes.back()->fnScope = fnScope;
     }
-    void PopScope() { fs->scopes.pop_back(); }
+    void PopScope() {
+        for (const Var& v : fs->scopes.back()->vars)   // their debug scope ends here
+            if (v.dbg >= 0) fs->p->locals[(std::size_t)v.dbg].endPc = (std::uint32_t)fs->p->code.size();
+        fs->scopes.pop_back();
+    }
     int NewSlot() { return fs->nslots++; }
 
     bool IsCaptured(const std::u16string& name) const { return fs->fi && fs->fi->innerRefs.count(name) > 0; }
@@ -271,6 +276,12 @@ struct Compiler {
         v.captured = IsCaptured(name) || (moduleFi && fs->fi == moduleFi && moduleCells.count(name) > 0);
         v.kind = kind;
         v.initKnown = !(kind == VK_Let || kind == VK_Const || kind == VK_Class);
+        // debug information: names a script wrote (not the compiler's hidden "%this", "#x:m", " key0", "*default*")
+        if (kind != VK_Hidden && !name.empty() && name[0] != u'%' && name[0] != u'#' && name[0] != u' ' && name[0] != u'*') {
+            v.dbg = (int)fs->p->locals.size();
+            fs->p->locals.push_back(Proto::LocalInfo{name, (std::uint32_t)v.slot, (std::uint32_t)fs->p->code.size(),
+                                                     0xffffffffu, v.captured});
+        }
         s->vars.push_back(v);
         return &s->vars.back();
     }
@@ -485,6 +496,8 @@ struct Compiler {
                 v.captured = IsCaptured(v.name);
                 v.kind = VK_Param;
                 v.initKnown = true;
+                v.dbg = (int)p->locals.size();
+                p->locals.push_back(Proto::LocalInfo{v.name, (std::uint32_t)v.slot, 0, 0xffffffffu, v.captured});
                 CurScope()->vars.push_back(v);
             }
         }
@@ -599,6 +612,16 @@ struct Compiler {
                     continue;
                 }
                 Emit(OP_LoadThis);
+                if (field->flags & NF_Computed) {   // [this key value] -> CreateDataPropertyOrThrow with the kept key
+                    EmitLoad(field->c->str, field->c);
+                    if (field->a) {
+                        Expr(field->a);
+                        if (field->a->k == NK::Func || field->a->k == NK::Class) Emit(OP_SetName);
+                    } else Emit(OP_Undef);
+                    Emit(OP_DefField);
+                    Emit(OP_Pop);
+                    continue;
+                }
                 if (field->a) Expr(field->a);
                 else Emit(OP_Undef);
                 Emit(OP_DefFieldK, AtomConst(field->str));
@@ -1071,6 +1094,14 @@ struct Compiler {
             Patch(Emit(OP_ResumeCheck, -1));
             Patch(jskip);
         } else jdone = Emit(of ? OP_IterNext : OP_ForInNext, -1);
+        // 14.7.5.7 step 6.k / 7.4.11: a throw out of the body closes a sync iterator (its return() runs; an error from
+        // return() is dropped and the first throw goes on). break, continue and return close it through EmitJumpOut.
+        const bool closeOnThrow = of && !isAwait;
+        int bodyHandler = -1;
+        if (closeOnThrow) {
+            bodyHandler = Emit(OP_TryBegin, -1);
+            PushCtl(CK_Try);
+        }
         PushScope();
         Node* head = n->a;
         if (head->k == NK::VarDecl) {
@@ -1087,7 +1118,25 @@ struct Compiler {
         } else BindPattern(head, 0);
         Stmt(n->d);
         PopScope();
+        if (closeOnThrow) {
+            Emit(OP_TryEnd);
+            fs->ctl.pop_back();
+        }
         Emit(OP_Jump, top);
+        if (closeOnThrow) {
+            Patch(bodyHandler);   // [exception]
+            fs->depth = 1;
+            const int quiet = Emit(OP_TryBegin, -1);
+            Emit(OP_GetLoc, it);
+            Emit(OP_IterClose);
+            Emit(OP_TryEnd);
+            const int closed = EmitJump(OP_Jump);
+            Patch(quiet);         // [exception, error from return()]
+            fs->depth = 2;
+            Emit(OP_Pop);
+            Patch(closed);
+            Emit(OP_Throw);
+        }
         Patch(jdone);
         PopCtl(top, Here());
     }
@@ -1886,7 +1935,7 @@ struct Compiler {
         struct Leave { int& d; ~Leave() { --d; } } leave{classDepth};
         ClassInfo* ci = n->ci;
         bool named = !n->str.empty();
-        const bool scoped = named || !ci->privNames.empty();
+        const bool scoped = named || !ci->privNames.empty() || !ci->fieldKeys.empty();
         if (scoped) PushScope();
         auto declareEmpty = [&](const std::u16string& name) {
             Var* v = Declare(name, VK_Const, n);
@@ -1904,11 +1953,20 @@ struct Compiler {
             MarkInit(pn);
         }
         for (const std::u16string& h : ci->privHidden) declareEmpty(h);
+        for (const std::u16string& h : ci->fieldKeys) declareEmpty(h);
         Proto* ctor = CompileFunction(ci->ctor, false);
         fs->p->protos.push_back(ctor);
         Emit(OP_Class, (int)fs->p->protos.size() - 1, ci->heritage ? 1 : 0);   // [heritage] -> [ctor proto]
+        std::size_t fieldKey = 0;
         for (Node* m : n->list) {
             line = m->line;
+            if (m->op == 3) {   // a computed field key: evaluated now, kept for the field initializer
+                PushKey(m);
+                const std::u16string& h = ci->fieldKeys[fieldKey++];
+                EmitStore(h, false, m, true);
+                MarkInit(h);
+                continue;
+            }
             bool isStatic = (m->flags & NF_Static) != 0;
             if (isStatic) { Emit(OP_Dup2); Emit(OP_Pop); }
             else Emit(OP_Dup);
@@ -1975,17 +2033,30 @@ struct Compiler {
             Emit(OP_GetLoc, it);
             Emit(OP_GetLoc, recv);
             Emit(OP_IterSend);   // [result object]
+            const int afterSend = Here();
             Emit(OP_Dup);
             Emit(OP_GetProp, AtomConst("done"));
             int jdone = EmitJump(OP_JumpT);
             Emit(OP_GetProp, AtomConst("value"));
             Emit(OP_Yield);
-            int jnext = Emit(OP_ResumeCheck, -1);
+            // next(v) -> jnext; throw(v) -> the next instruction; return(v) -> the one after it
+            int jnext = Emit(OP_ResumeDelegate, -1);
+            const int resumedDepth = fs->depth;
+            const int jthrow = EmitJump(OP_Jump);
             // return(v) on the outer generator: close the inner one, then return
             Emit(OP_GetLoc, it);
             Emit(OP_IterClose);
             EmitReturn();
+            // throw(v) on the outer generator goes to the inner one's throw (27.5.3.? yield* step 7.b); one without a
+            // throw method is closed and the yield* throws a TypeError
+            Patch(jthrow);
+            fs->depth = resumedDepth;
+            Emit(OP_GetLoc, it);
+            Emit(OP_Swap);
+            Emit(OP_IterThrow);   // [result object]
+            Emit(OP_Jump, afterSend);
             Patch(jnext);
+            fs->depth = resumedDepth;
             Emit(OP_PutLoc, recv);
             Emit(OP_Jump, top);
             Patch(jdone);

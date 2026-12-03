@@ -1,0 +1,28 @@
+module globalinit
+
+const SIZE = 4
+
+struct Item { str name; i32 price; u8[2] tag }
+
+str greeting = "hello"
+i32[SIZE] primes = [2, 3, 5, 7]
+Item shop = Item { name = "sword", price = 150, tag = [7, 9] }
+i64 limit = SIZE * 1000 - 1
+u16 mask = 65535
+i8 low = -128
+
+void main() {
+    print(greeting)
+    print(greeting.Length())     // 5
+    i32 sum = 0
+    foreach (p in primes) sum += p
+    print(sum)                   // 17
+    print(shop.name)
+    print(shop.price)
+    print(shop.tag[1])
+    print(limit)                 // 3999
+    print(mask)
+    print(low)
+    primes[0] = 11
+    print(primes[0] + primes[3]) // 18
+}

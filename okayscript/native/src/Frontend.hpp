@@ -1,0 +1,53 @@
+#pragma once
+// The front of the compiler, shared by `okayscript build/check/run` (Driver.cpp) and `okayscript lsp` (Lsp.cpp): read
+// the program file, the prelude std.core and every module they import, parse them and check them. Moved out of
+// Driver.cpp unchanged in behaviour so the language server checks exactly what the compiler checks (design note 31).
+// Our own code.
+#include "Check.hpp"
+#include "Diag.hpp"
+#include "Target.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace okayscript {
+namespace native {
+
+// One source file of the program being checked, in the order of Program::files: [0] the program, [1] std.core, then
+// the imported modules. A standard library file has the path "std/<name>.okay" (its text is inside the compiler).
+struct SourceFile {
+    std::string path;
+    std::string source;
+    std::unique_ptr<ModuleFile> tree;  // moved into the Program once everything is parsed
+};
+
+// Reads a file (the editor's unsaved text for an open file, or the disk). False: it can't be read.
+using ReadSource = std::function<bool(const std::string& path, std::string& text)>;
+bool ReadFileFromDisk(const std::string& path, std::string& out);
+
+struct FrontendResult {
+    std::vector<SourceFile> files;     // the files read, in Program order (trees moved into `program`)
+    std::unique_ptr<Program> program;  // the checked program; null when there was a mistake
+    // The first mistake (the checker stops at it): its code, place and message, and the index into `files` of the file
+    // it is in. errorFile is -1 when there was no mistake.
+    int errorFile = -1;
+    std::string code;
+    int line = 0;
+    int col = 0;
+    std::string message;
+    int status = 0;  // 0 checked, 2 a mistake (above), 70 the compiler itself is incomplete (message says why)
+};
+
+// Parse and check `source` (the text of the program file `path`) with everything it imports, as `okayscript check`
+// does. `read` reads imported files (beside the importing file, then beside the program, then the standard library
+// inside the compiler).
+FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
+                           const ReadSource& read = ReadFileFromDisk);
+
+// The folder part of a path, with its last '/' or '\' ("" when none).
+std::string DirectoryOf(const std::string& path);
+
+}  // namespace native
+}  // namespace okayscript

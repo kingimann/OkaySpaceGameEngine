@@ -54,6 +54,11 @@ struct Inst {
     bool uns = false;  // zero-extend, or unsigned compare
     bool fp = false;   // floating-point op; extra is 4 (float) or 8 (double)
     bool arith = false;  // Shr of a signed value: an arithmetic shift (SAR)
+    // Call and Ret with a second result in `b` (a struct of two eightbytes, System V AMD64 ABI 3.2.3): b is a float
+    // class (SSE) eightbyte. The registers follow the ABI's order: the first integer eightbyte of a and b goes in rax,
+    // the second in rdx; the first SSE one in xmm0, the second in xmm1. So with fp (a in xmm0) and fpB, b is xmm1;
+    // with fp and not fpB, b is rax; without fp and with fpB, b is xmm0; with neither, b is rdx.
+    bool fpB = false;
     Operand a;
     Operand b;
     std::string label;
@@ -107,26 +112,53 @@ struct Module {
 // with "  @file:line:col".
 std::string printModule(const Module& m, bool positions = false);
 
-// Constant folding, cross-block constant and copy propagation, and dead-code
-// elimination. A value that is changed in a loop is not treated as a constant.
-// From the integer rules in ISO/IEC 9899 and two's-complement wrapping.
+// The optimizer (tools/okaycodegen/opt/): constant folding, constant and copy propagation across blocks (a branch
+// that a known constant decides is not followed), simple algebra, dead code and unreachable block removal, jump
+// threading, inlining of small functions and loop-invariant code motion. A value that is changed in a loop is not
+// treated as a constant. From the integer rules in ISO/IEC 9899, two's-complement wrapping, and the textbook
+// dataflow methods named in opt/opt.hpp. Every pass keeps the program's results (a division by a constant zero stays a
+// run-time division).
 void optimizeModule(Module& m);
+// The same at an optimization level: 0 changes nothing, 1 the scalar passes, 2 adds inlining and loop-invariant code
+// motion (opt/opt.hpp; the one-argument form is level 2).
+void optimizeModule(Module& m, int level);
 
 // Linear scan over rbx, r12–r15, rsi, rdi, and r8–r11. rax, rcx, and rdx stay
 // scratch. home[v] is -1 when v stays in its stack slot, otherwise an index into
 // that list (0..4 are callee-saved). saved lists the callee-saved indices the
 // prologue must preserve. spill and reload name the caller-saved homes to write
-// to the stack before a call and to read back after it. Address-taken values and
-// floating-point values stay on the stack.
+// to the stack before a call and to read back after it (integer and float homes
+// alike: a selector looks at fhome to tell them apart). Address-taken values stay
+// on the stack.
+//
+// Float registers: a value that any instruction uses as a float (an `fp` operation's
+// operand or result, a float argument, parameter or result) is a float value. With a
+// FloatPool that is not empty, float values get homes of their own in fhome, from a
+// second linear scan over the target's float registers: indexes 0..callee-1 survive a
+// call (the ABI's callee-saved float registers; fsaved lists the ones used, for the
+// prologue), the next `caller` do not (spilled and reloaded around calls). Each target
+// maps the indexes to its registers (x64/select.cpp, arm64/select.cpp). An integer
+// instruction that reads or writes a float value moves its bits between the float
+// register and an integer one. A function that calls __okay_setjmp keeps its floats on
+// the stack (setjmp saves only the integer registers). Linear scan after Poletto and
+// Sarkar, "Linear Scan Register Allocation" (1999); the register classes from the
+// System V AMD64 psABI 3.2.1, the Microsoft x64 conventions and AAPCS64 5.1.2.
+struct FloatPool {
+    int callee = 0;  // float homes that survive a call
+    int caller = 0;  // float homes that a call destroys
+};
 struct RegHomes {
     std::vector<int> home;
     std::vector<int> saved;
     std::vector<std::vector<std::vector<int>>> spill;
     std::vector<std::vector<std::vector<int>>> reload;
+    std::vector<int> fhome;   // -1, or an index into the target's float registers
+    std::vector<int> fsaved;  // callee-saved float indexes the prologue must preserve
+    FloatPool pool;
+    bool calleeSavedFloat(int index) const { return index >= 0 && index < pool.callee; }
 };
-RegHomes assignRegs(const Function& f);
-
-// Tests turn this off to count stack traffic with every value in its slot.
+RegHomes assignRegs(const Function& f, FloatPool pool = FloatPool());
+// Tests turn this off to count stack traffic with every value in its slot (integer and float).
 void setAllocateRegisters(bool on);
 
 }  // namespace okaycodegen

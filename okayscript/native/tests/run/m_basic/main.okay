@@ -1,0 +1,20 @@
+module m_basic
+import mathx
+
+void main() {
+    print(mathx.add(2, 3))
+    print(mathx.square(7))
+    mathx.Point p = mathx.Point { x = 3, y = 4 }
+    print(mathx.dist2(p))
+    print(mathx.LIMIT)
+    print(mathx.counter)
+    mathx.bump()
+    mathx.bump()
+    print(mathx.counter)
+    mathx.counter = 40
+    mathx.bump()
+    print(mathx.counter)
+    print(mathx.scale(1.5))
+    var q = mathx.make(5, 6)
+    print(q.x + q.y)
+}

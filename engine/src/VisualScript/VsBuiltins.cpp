@@ -373,3 +373,53 @@ std::string CoverageTableMarkdown() {
 }
 
 } // namespace okay::vs
+
+#include "okay/VisualScript/NodeAliases.hpp"
+#include "okay/Scripting/OkayApi.hpp"
+#include <unordered_map>
+
+namespace okay::vs {
+
+std::string CanonicalNodeType(const std::string& type) {
+    static const std::unordered_map<std::string, std::string> kNodeAliases = {
+        // { "OldToken", "TokenThatStillExists" },
+        // Maths with a second, other-engine name: OkayScript's own builtin.
+        {"Fn.Mathf.Abs", "Fn.abs"}, {"Fn.Mathf.Sin", "Fn.sin"}, {"Fn.Mathf.Cos", "Fn.cos"}, {"Fn.Mathf.Tan", "Fn.tan"},
+        {"Fn.Mathf.Asin", "Fn.asin"}, {"Fn.Mathf.Acos", "Fn.acos"}, {"Fn.Mathf.Atan", "Fn.atan"}, {"Fn.Mathf.Atan2", "Fn.atan2"},
+        {"Fn.Mathf.Sqrt", "Fn.sqrt"}, {"Fn.Mathf.Pow", "Fn.pow"}, {"Fn.Mathf.Exp", "Fn.exp"}, {"Fn.Mathf.Log", "Fn.log"},
+        {"Fn.Mathf.Floor", "Fn.floor"}, {"Fn.Mathf.Ceil", "Fn.ceil"}, {"Fn.Mathf.Round", "Fn.round"},
+        {"Fn.Mathf.FloorToInt", "Fn.floor"}, {"Fn.Mathf.CeilToInt", "Fn.ceil"}, {"Fn.Mathf.RoundToInt", "Fn.round"},
+        {"Fn.Mathf.Min", "Fn.min"}, {"Fn.Mathf.Max", "Fn.max"}, {"Fn.Mathf.Sign", "Fn.sign"}, {"Fn.Mathf.Clamp", "Fn.clamp"},
+        {"Fn.Mathf.Clamp01", "Fn.clamp01"}, {"Fn.Mathf.Lerp", "Fn.lerp"}, {"Fn.Mathf.InverseLerp", "Fn.inverse_lerp"},
+        {"Fn.Mathf.Repeat", "Fn.math_repeat"}, {"Fn.Mathf.DeltaAngle", "Fn.delta_angle"}, {"Fn.Mathf.LerpAngle", "Fn.lerp_angle"},
+        {"Fn.Mathf.Approximately", "Fn.approximately"}, {"Fn.Mathf.PerlinNoise", "Fn.noise"},
+        {"Fn.Mathf.MoveTowards", "Fn.move_toward"}, {"Fn.Mathf.PingPong", "Fn.ping_pong"}, {"Fn.Mathf.SmoothStep", "Fn.smoothstep"},
+        {"Fn.Mathf.Log10", "Fn.log10"},
+        {"Fn.Vector3.Lerp", "Fn.vec_lerp"}, {"Fn.Vector3.LerpUnclamped", "Fn.vec_lerp"}, {"Fn.Vector2.Lerp", "Fn.vec_lerp"},
+        {"Fn.Vector3.Dot", "Fn.vec_dot"}, {"Fn.Vector3.Cross", "Fn.vec_cross"}, {"Fn.Vector3.Distance", "Fn.vec_distance"},
+        {"Fn.Vector2.Distance", "Fn.vec_distance"}, {"Fn.Vector3.Angle", "Fn.vec_angle"}, {"Fn.Vector2.Angle", "Fn.vec_angle"},
+        {"Fn.Vector3.Normalize", "Fn.vec_normalize"}, {"Fn.Vector3.MoveTowards", "Fn.vec_move_towards"},
+        {"Fn.Vector3.ClampMagnitude", "Fn.vec_clamp_len"}, {"Fn.Vector3.Reflect", "Fn.vec_reflect"}, {"Fn.Color.Lerp", "Fn.lerp_color"},
+        {"Fn.Random.Range", "Fn.Okay.Math.random"},
+        {"Fn.WaitForSeconds", "Fn.wait_seconds"}, {"Fn.WaitForSecondsRealtime", "Fn.wait_real_seconds"},
+        {"Fn.WaitUntil", "Fn.wait_until"}, {"Fn.WaitWhile", "Fn.wait_while"}, {"Fn.WaitForEndOfFrame", "Fn.wait_frame"},
+        {"Fn.WaitForFixedUpdate", "Fn.wait_frame"}, {"Fn.StartCoroutine", "Fn.start_routine"},
+        {"Fn.StopCoroutine", "Fn.stop_routine"}, {"Fn.StopAllCoroutines", "Fn.stop_all_routines"},
+    };
+    auto it = kNodeAliases.find(type);
+    if (it != kNodeAliases.end()) return it->second;
+    // A builtin that was one of the other engine's names: the API function that replaced it, when the table names one.
+    if (type.rfind("Fn.", 0) == 0) {
+        const std::string name = type.substr(3);
+        if (const OkayApiRemoved* r = FindRemovedApiName(name, "name", "okayscript")) {
+            const std::string use = r->use;
+            if (use.rfind("Okay.", 0) == 0) {
+                const std::size_t end = use.find(' ');
+                return "Fn." + use.substr(0, end);
+            }
+        }
+    }
+    return type;
+}
+
+} // namespace okay::vs

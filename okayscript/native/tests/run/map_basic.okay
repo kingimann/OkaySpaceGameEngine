@@ -1,0 +1,98 @@
+module map_basic
+import std.math
+
+// std.collections' Map<K, V> (section 22): whole-number, str and String keys; Set (new and replacing), Has, Get, At
+// (change in place), Remove (and setting a removed key again), growing past many sizes, going through every slot,
+// values that need cleanup (Strings, Lists, Boxes); then LiveBlocks() is 0.
+
+void Work() {
+    Map<i64, i64> m = Map<i64, i64>()
+    for (i64 i = 0; i < 20000; i++) {
+        m.Set(i * 7, i)
+    }
+    print(m.Length())
+    print(m.Get(700))
+    print(m.Has(701))
+    m.At(700) += 1000
+    print(m.Get(700))
+    i64 removed = 0
+    for (i64 i = 0; i < 20000; i += 2) {
+        if (m.Remove(i * 7)) {
+            removed++
+        }
+    }
+    print(removed)
+    print(m.Remove(0))
+    print(m.Length())
+    for (i64 i = 0; i < 100; i++) {
+        m.Set(i * 7, -i)  // back again, into slots that held removed keys
+    }
+    print(m.Length())
+    print(m.Get(14))
+    print(m.Get(7))
+    // every slot: the sum of the keys and of the values
+    i64 keys = 0
+    i64 vals = 0
+    for (u64 s = 0; s < m.Slots(); s++) {
+        if (m.Filled(s)) {
+            keys += m.KeyAt(s)
+            vals += m.ValueAt(s)
+        }
+    }
+    print(keys)
+    print(vals)
+
+    Map<str, i32> words = Map<str, i32>()
+    str text = "the cat and the dog and the bird"
+    u64 start = 0
+    for (u64 i = 0; i <= text.length; i++) {
+        if (i == text.length || text[i] == 32) {
+            str w = text[start..i]
+            if (words.Has(w)) {
+                words.At(w) += 1
+            } else {
+                words.Set(w, 1)
+            }
+            start = i + 1
+        }
+    }
+    print(words.Length())
+    print(words.Get("the"))
+    print(words.Get("and"))
+    print(words.Get("bird"))
+
+    Map<String, List<i32>> lists = Map<String, List<i32>>()
+    for (i32 i = 0; i < 30; i++) {
+        String key = String("k")
+        key.AppendI64((i % 5) as i64)
+        if (!lists.Has(key)) {
+            lists.Set(key, List<i32>())
+        } else {
+            lists.At(key).Push(i)
+        }
+    }
+    print(lists.Length())
+    print(lists.Get(String("k3")).Length())
+    print(lists.Get(String("k3")).Get(4))
+    lists.Set(String("k3"), List<i32>())  // the old List is cleaned up
+    print(lists.Get(String("k3")).Length())
+
+    Map<u8, Box<i64>> boxes = Map<u8, Box<i64>>()
+    for (u8 b = 0; b < 200; b++) {
+        boxes.Set(b, Box<i64>(b as i64))
+    }
+    boxes.Remove(5)
+    boxes.At(6).At() = 600
+    print(boxes.Get(6).Get())
+    print(boxes.Length())
+
+    print(HashU64(0))
+    print(HashU64(1))
+    print(HashStr("okay"))
+    print(Hash(-1) == HashU64(18446744073709551615))
+}
+
+void main() {
+    Work()
+    print(LiveBlocks())
+}

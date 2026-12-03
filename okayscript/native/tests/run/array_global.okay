@@ -1,0 +1,31 @@
+module arrglobal
+
+i32[5] scores
+u8[3] grid = [1, 2, 3]
+i32[2][2] cells
+
+void add(i32 slot, i32 amount) { scores[slot] += amount }
+
+i32 best() {
+    i32 m = scores[0]
+    foreach (s in scores) {
+        if (s > m) { m = s }
+    }
+    return m
+}
+
+void main() {
+    add(0, 5); add(3, 40); add(3, 2); add(4, -7)
+    print(best())          // 42
+    print(scores[3])       // 42
+    print(scores[4])       // -7
+    grid[1] = grid[0] + grid[2]
+    print(grid[1])         // 4
+    cells[1][0] = 8
+    cells[0][1] = cells[1][0] * 2
+    print(cells[0][1])     // 16
+    i32[5] saved = scores
+    scores[3] = 0
+    print(saved[3])        // 42
+    print(best())          // 5
+}

@@ -243,8 +243,16 @@ add_library(okay_engine
     src/Scripting/OkayScriptVM_Gameplay.cpp
     src/Scripting/OkayScriptVM_Input.cpp
     src/Scripting/ScriptVM.cpp
+    src/Scripting/ScriptDebug.cpp
+    src/Scripting/ScriptHotReload.cpp
     src/Scripting/ScriptApiRegistry.cpp
     src/Scripting/ScriptApiCore.cpp
+    src/Scripting/OkayApi.cpp
+    src/Scripting/OkayApiGenerated.cpp
+    src/Scripting/OkayApi_World.cpp
+    src/Scripting/OkayApi_Physics.cpp
+    src/Scripting/OkayApi_Media.cpp
+    src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp
     src/Script/Lexer.cpp
@@ -256,6 +264,8 @@ add_library(okay_engine
     src/Script/CheckerTypes.cpp
     src/Script/CheckerExpressions.cpp
     src/Script/CheckerCSharp.cpp
+    src/Script/CheckerCSharpClasses.cpp
+    src/Script/CheckerCSharpLang.cpp
     src/Script/Interpreter.cpp
     src/Script/EngineApi.cpp
     src/Script/EngineApi_Math.cpp
@@ -268,6 +278,7 @@ add_library(okay_engine
     src/Script/EngineApi_Ui.cpp
     src/Script/EngineApi_Core.cpp
     src/Script/EngineApi_CSharp.cpp
+    src/Script/EngineApi_CSharpText.cpp
     src/Script/NextScriptVM.cpp
     src/Script/CSharpScriptVM.cpp
     src/Lua/LuaCompiler.cpp

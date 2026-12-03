@@ -1,0 +1,7 @@
+module b1
+
+void main() {
+    f64 x = 1.5
+    i32 n = 2
+    print(x + n)
+}

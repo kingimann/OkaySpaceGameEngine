@@ -1,0 +1,2 @@
+panic: index out of bounds (index -1, length 3)
+  at main (panic/index_negative.okay:6:12)

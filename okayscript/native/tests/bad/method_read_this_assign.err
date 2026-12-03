@@ -1,0 +1,1 @@
+bad/method_read_this_assign.okay:5:23: error OS2006: this method borrows `this` to read: write `ref this` to change it

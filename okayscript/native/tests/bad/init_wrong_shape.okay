@@ -1,0 +1,9 @@
+module m
+
+struct P {
+    i32 x
+    void Init(i32 v) { }
+}
+
+void main() {
+}

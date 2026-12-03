@@ -1,0 +1,338 @@
+module std.fs
+import std.os.layer as layer
+
+// Files and folders (design note 8, std.fs; design note 28). The same on linux-x64, linux-arm64 and windows-x64: the
+// work is done by std.os.layer, one file per operating system. A failure is returned as a value until `throws` comes
+// (design note 4, 23.2 row 13): 0 when it worked, else a negative number, the Linux error number made negative on every
+// target (-2 no such file or folder, -13 permission denied, -17 already there, -20 not a folder, -21 a folder, -22 a
+// path with a 0 byte in it or not valid text, -39 folder not empty); std.os.ErrorText says it in words.
+// Paths are UTF-8 text. '/' separates folders on every target; Windows also takes '\' (the path helpers below treat it
+// as a separator there only). A relative path is from the current folder.
+// Our own code.
+
+// ---- a whole file at once
+
+// The whole file at `path` appended to `out`; 0, or the error (`out` then holds what was read before it).
+public i64 ReadAll(str path, ref String out) {
+    File f = File()
+    i64 r = Open(path, ref f)
+    if (r < 0) {
+        return r
+    }
+    while (true) {
+        i64 n = f.Read(ref out, 65536)
+        if (n <= 0) {
+            if (n < 0) {
+                return n
+            }
+            return f.Close()
+        }
+    }
+    return 0
+}
+
+i64 Put(str path, str data, i64 mode) {
+    File f = File()
+    i64 r = OpenMode(path, mode, ref f)
+    if (r < 0) {
+        return r
+    }
+    r = f.Write(data)
+    i64 c = f.Close()
+    if (r < 0) {
+        return r
+    }
+    return c
+}
+
+// Write `data` as the whole file at `path` (made if missing, emptied first if there); 0 or the error.
+public i64 WriteAll(str path, str data) {
+    return Put(path, data, 1)
+}
+
+// Add `data` to the end of the file at `path` (made if missing); 0 or the error.
+public i64 Append(str path, str data) {
+    return Put(path, data, 2)
+}
+
+// ---- an open file
+
+// An open file: the operating system's descriptor (Linux) or handle (Windows), closed when the File ends (Cleanup)
+// or by Close. `handle` is -1 when nothing is open. Linux descriptors and Windows handles are both whole numbers that
+// are never negative, so one i64 holds either; only std.os.layer knows which it is.
+public struct File {
+    i64 handle
+
+    public void Init(ref this) {
+        handle = -1
+    }
+    public bool IsOpen(this) {
+        return handle >= 0
+    }
+    // Up to `max` bytes appended to `out`: how many (0 at the end of the file), or the error.
+    public i64 Read(ref this, ref String out, u64 max) {
+        if (handle < 0) {
+            return -9
+        }
+        out.Reserve(out.Length() + max)
+        i64 n = 0
+        unsafe {
+            ptr<u8> end = out.AsStr().Data() + out.Length()
+            n = layer.Read(handle, end, max)
+            if (n > 0) {
+                out.AppendBytes(end, n as u64)  // the bytes are already in place: this only counts them
+            }
+        }
+        return n
+    }
+    // All of `data`; 0 or the error.
+    public i64 Write(ref this, str data) {
+        if (handle < 0) {
+            return -9
+        }
+        u64 done = 0
+        while (done < data.length) {
+            i64 n = 0
+            unsafe {
+                n = layer.Write(handle, data.Data() + done, data.length - done)
+            }
+            if (n < 0) {
+                return n
+            }
+            if (n == 0) {
+                return -5
+            }
+            done = done + n as u64
+        }
+        return 0
+    }
+    // Close it now; 0 or the error. Closing a File that is not open does nothing.
+    public i64 Close(ref this) {
+        if (handle < 0) {
+            return 0
+        }
+        i64 r = layer.Close(handle)
+        handle = -1
+        return r
+    }
+    void Cleanup(ref this) {
+        if (handle >= 0) {
+            layer.Close(handle)
+            handle = -1
+        }
+    }
+}
+
+// A File with nothing open yet, for Open, Create and OpenAppend to fill (`fs.File f = fs.NewFile()`).
+public File NewFile() {
+    return File()
+}
+
+i64 OpenMode(str path, i64 mode, ref File f) {
+    f.Close()
+    i64 h = layer.Open(path, mode)
+    if (h < 0) {
+        return h
+    }
+    f.handle = h
+    return 0
+}
+
+// Open `path` to read; 0 or the error.
+public i64 Open(str path, ref File f) {
+    return OpenMode(path, 0, ref f)
+}
+
+// Open `path` to write, made if missing and emptied if there; 0 or the error.
+public i64 Create(str path, ref File f) {
+    return OpenMode(path, 1, ref f)
+}
+
+// Open `path` to add to its end, made if missing; 0 or the error.
+public i64 OpenAppend(str path, ref File f) {
+    return OpenMode(path, 2, ref f)
+}
+
+// ---- what is there
+
+// What a path is: its size in bytes (of a file), whether it is a folder, and when it was last changed (nanoseconds
+// since 1970-01-01 UTC).
+public struct Info {
+    i64 size
+    bool isDir
+    i64 modifiedNs
+}
+
+// 0 and `out` filled, or the error (-2 when there is nothing at `path`).
+public i64 Stat(str path, ref Info out) {
+    return layer.Stat(path, ref out.size, ref out.isDir, ref out.modifiedNs)
+}
+
+// Is there a file or folder at `path`?
+public bool Exists(str path) {
+    var info = Info { size = 0, isDir = false, modifiedNs = 0 }
+    return Stat(path, ref info) == 0
+}
+
+// Is there a folder at `path`?
+public bool IsDir(str path) {
+    var info = Info { size = 0, isDir = false, modifiedNs = 0 }
+    return Stat(path, ref info) == 0 && info.isDir
+}
+
+// ---- folders
+
+// Make the folder `path`; its parent must be there (-2 otherwise), and it must not be (-17).
+public i64 MakeDir(str path) {
+    return layer.MakeDir(path)
+}
+
+// Make the folder `path` and every missing folder above it; a folder that is already there is fine. 0 or the error.
+public i64 MakeDirs(str path) {
+    if (IsDir(path)) {
+        return 0
+    }
+    str parent = Parent(path)
+    if (parent.length > 0 && parent.length < path.length && !IsDir(parent)) {
+        i64 r = MakeDirs(parent)
+        if (r < 0) {
+            return r
+        }
+    }
+    i64 r = layer.MakeDir(path)
+    if (r == -17 && IsDir(path)) {
+        return 0
+    }
+    return r
+}
+
+// Remove the file `path`, or the folder `path` when it is empty (-39 when it is not).
+public i64 Remove(str path) {
+    return layer.Remove(path)
+}
+
+// Remove `path` and, when it is a folder, everything in it. 0 or the first error.
+public i64 RemoveAll(str path) {
+    var info = Info { size = 0, isDir = false, modifiedNs = 0 }
+    i64 r = Stat(path, ref info)
+    if (r < 0) {
+        return r
+    }
+    if (info.isDir) {
+        List<String> names = List<String>()
+        r = ListDir(path, ref names)
+        if (r < 0) {
+            return r
+        }
+        for (u64 i = 0; i < names.Length(); i++) {
+            String child = Join(path, names.Get(i).AsStr())
+            r = RemoveAll(child.AsStr())
+            if (r < 0) {
+                return r
+            }
+        }
+    }
+    return layer.Remove(path)
+}
+
+// Give the file or folder `from` the name `to` (a file already called `to` is replaced).
+public i64 Rename(str from, str to) {
+    return layer.Rename(from, to)
+}
+
+// Is a before b, comparing bytes (so names sort the same on every target)?
+bool Before(str a, str b) {
+    u64 n = a.length
+    if (b.length < n) {
+        n = b.length
+    }
+    for (u64 i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return a[i] < b[i]
+        }
+    }
+    return a.length < b.length
+}
+
+// The names in folder `path` (files and folders, not "." and ".."), sorted by their bytes, appended to `names`;
+// 0 or the error (-20 when `path` is not a folder).
+public i64 ListDir(str path, ref List<String> names) {
+    u64 from = names.Length()
+    i64 r = layer.ListDir(path, ref names)
+    if (r < 0) {
+        return r
+    }
+    // insertion sort of the new names (folders are short; it keeps the moves to whole Strings, no copies)
+    for (u64 i = from + 1; i < names.Length(); i++) {
+        u64 j = i
+        while (j > from && Before(names.Get(j).AsStr(), names.Get(j - 1).AsStr())) {
+            names.Swap(j, j - 1)
+            j--
+        }
+    }
+    return 0
+}
+
+// ---- paths (text only: nothing is asked of the operating system)
+
+// Does `c` separate folders? '/' on every target, '\' on Windows too.
+public bool IsSeparator(u8 c) {
+    return layer.IsSeparator(c)
+}
+
+// `a` and `b` with one '/' between them; `b` alone when `a` is empty.
+public String Join(str a, str b) {
+    String out = String(a)
+    if (a.length > 0 && !IsSeparator(a[a.length - 1])) {
+        out.PushByte(47)
+    }
+    out.Append(b)
+    return out
+}
+
+// Where the last name of `path` starts (after the last separator; separators at the end are not counted).
+u64 LastNameAt(str path, ref u64 end) {
+    end = path.length
+    while (end > 1 && IsSeparator(path[end - 1])) {
+        end--
+    }
+    u64 at = end
+    while (at > 0 && !IsSeparator(path[at - 1])) {
+        at--
+    }
+    return at
+}
+
+// The last name of `path`: "c.txt" of "a/b/c.txt", "b" of "a/b/".
+public str FileName(str path) {
+    u64 end = 0
+    u64 at = LastNameAt(path, ref end)
+    return path[at..end]
+}
+
+// The folder `path` is in: "a/b" of "a/b/c.txt", "" of "c.txt", "/" of "/c".
+public str Parent(str path) {
+    u64 end = 0
+    u64 at = LastNameAt(path, ref end)
+    u64 k = at
+    while (k > 0 && IsSeparator(path[k - 1])) {
+        k--
+    }
+    if (k == 0 && at > 0) {
+        return path[0..1]  // the root
+    }
+    return path[0..k]
+}
+
+// The extension of the last name, with its dot: ".txt" of "a/c.txt", "" of "a/.profile" or "a/b".
+public str Extension(str path) {
+    str name = FileName(path)
+    u64 i = name.length
+    while (i > 1) {
+        i--
+        if (name[i] == 46) {
+            return name[i..name.length]
+        }
+    }
+    return name[0..0]
+}

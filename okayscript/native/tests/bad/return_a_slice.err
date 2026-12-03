@@ -1,0 +1,1 @@
+bad/return_a_slice.okay:3:1: error OS2011: returning a slice is not in the language yet (stage 5: borrows)

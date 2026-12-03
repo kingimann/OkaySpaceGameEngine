@@ -1,6 +1,8 @@
 // Lowering the checked tree to the IR (class Lowerer), and lowerSource.
 // Moved out of parser.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "ast.hpp"
+#include "arm64/abi_aapcs64.hpp"
+#include "target.hpp"
 #include "x64/abi_sysv.hpp"
 
 namespace okaycc {
@@ -105,7 +107,13 @@ private:
     Diagnostics& diags_;
     std::string file_;
     // The target's calling convention: where arguments and parameters go (OkayCodegen ir/abi.hpp).
-    const okaycodegen::CallConv& cc_ = okaycodegen::x64::sysv();
+    const okaycodegen::CallConv& cc_ =
+        target() == Target::Arm64 ? static_cast<const okaycodegen::CallConv&>(okaycodegen::arm64::aapcs64())
+                                  : static_cast<const okaycodegen::CallConv&>(okaycodegen::x64::sysv());
+    // Integer registers a struct result in memory takes: its address is the first integer argument.
+    // AAPCS64 puts it in x8 instead (CallConv::hiddenResultReg), which the IR cannot carry yet, so on ARM64
+    // it is x0 too; only a call into code not made by okay-cc would notice (there is none).
+    int hiddenRegs() const { return cc_.hiddenResultRegs() > 1 ? cc_.hiddenResultRegs() : 1; }
     // The source position the next instruction gets (Inst::pos): the innermost expression or
     // statement being lowered. lastFile_/lastFileId_ cache the file's index in mod_.files.
     SrcPos pos_;
@@ -2448,10 +2456,110 @@ private:
         return result;
     }
 
+    // A signed 32-bit load.
+    Operand loadSigned32(Operand addr) {
+        int dst = fresh();
+        Inst ld;
+        ld.op = Inst::Op::Load;
+        ld.dst = dst;
+        ld.a = addr;
+        ld.extra = bitWidth(4);
+        ld.uns = false;
+        emit(ld);
+        return Operand::vreg(dst);
+    }
+
+    // va_arg, both va_list layouts: which class the argument is in (a float when `__va_argp` is on a pointer to a float
+    // type), the field holding that class's offset, how far the offset and the stack pointer move (an integer-class
+    // argument over 8 bytes takes whole 8-byte slots), and the three block labels.
+    struct VaPlan {
+        bool fp = false;
+        int offAt = 0, bump = 0, stackBump = 0;
+        std::string regL, stkL, endL;
+    };
+    VaPlan vaPlan(Expr& e, const std::string& fname, const okaycodegen::CallConv::VarArgs& va) {
+        VaPlan v;
+        int step = va.intSlot;
+        if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
+            e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
+            isFp(*e.kids[2]->checked->inner)) {
+            v.fp = true;
+        } else if (e.kids.size() >= 3 && e.kids[2]) {
+            Operand sz = lowerExpr(*e.kids[2]).op;
+            if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
+        }
+        v.offAt = v.fp ? va.fpOffsetField : va.gpOffsetField;
+        v.bump = v.fp ? va.fpSlot : step;
+        v.stackBump = v.fp ? va.memSlot : step;
+        std::string id = std::to_string(tmpN_++);
+        v.regL = "va" + id + "_reg";
+        v.stkL = "va" + id + "_stk";
+        v.endL = "va" + id + "_end";
+        return v;
+    }
+
+    // va_arg, both layouts: the argument is on the stack at the overflow pointer, which moves on by `bump`; then the
+    // join block, whose value is `result`.
+    Val vaFromStack(Operand ap, const okaycodegen::CallConv::VarArgs& va, int result, int bump, const std::string& endL) {
+        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
+        emitMov(result, ov);
+        int ov2 = fresh();
+        emitBin(Inst::Op::Add, ov2, ov, Operand::number(bump));
+        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
+        emitJmp(endL);
+        startBlock(endL);
+        Val out;
+        out.op = Operand::vreg(result);
+        out.step = 1;
+        return out;
+    }
+
+    // va_start and va_arg for AAPCS64's va_list (CallConv::VarArgs::negativeOffsets; AAPCS64 8.1.1 and B.4):
+    // { stack, gr_top, vr_top, gr_offs, vr_offs }. gr_offs and vr_offs are 32-bit and count up from minus the
+    // bytes of their save area that no named argument used, to 0 when the registers are used up; a register
+    // argument is at gr_top (or vr_top) plus the offset.
+    Val lowerVaNegative(Expr& e, const std::string& fname, Operand ap) {
+        const okaycodegen::CallConv::VarArgs& va = cc_.varArgs();
+        const int gpTotal = 8 * va.intSlot;
+        const int fpTotal = 8 * va.fpSlot;
+        if (fname == "__va_start") {
+            int named = fn_.varIntNamed < 0 ? 0 : fn_.varIntNamed;
+            storeBits(addAddr(ap, va.gpOffsetField), Operand::number((named - 8) * va.intSlot), 4);
+            storeBits(addAddr(ap, va.fpOffsetField), Operand::number((fn_.varFpNamed - 8) * va.fpSlot), 4);
+            storeBits(addAddr(ap, va.overflowField), frameAddr(cc_.memArgBase()), 8);
+            storeBits(addAddr(ap, va.saveAreaField), addAddr(Operand::vreg(vaSave_), gpTotal), 8);
+            storeBits(addAddr(ap, va.vrTopField), addAddr(Operand::vreg(vaSave_), gpTotal + fpTotal), 8);
+            return {};
+        }
+        const VaPlan v = vaPlan(e, fname, va);
+        const bool fpArg = v.fp;
+        const int offAt = v.offAt, bump = v.bump, stackBump = v.stackBump;
+        const std::string &regL = v.regL, &stkL = v.stkL, &endL = v.endL;
+        int topAt = fpArg ? va.vrTopField : va.saveAreaField;
+        Operand offs = loadSigned32(addAddr(ap, offAt));
+        int next = fresh();
+        emitBin(Inst::Op::Add, next, offs, Operand::number(bump));
+        int past = fresh();  // the argument does not fit in what is left of the save area
+        emitBin(Inst::Op::Cgt, past, Operand::vreg(next), Operand::number(0));
+        emitBr(past, stkL, regL);
+        int result = fresh();
+        startBlock(regL);
+        Operand top = loadBits(addAddr(ap, topAt), 8);
+        int ptr = fresh();
+        emitBin(Inst::Op::Add, ptr, top, offs);
+        storeBits(addAddr(ap, offAt), Operand::vreg(next), 4);
+        emitMov(result, Operand::vreg(ptr));
+        emitJmp(endL);
+        startBlock(stkL);
+        storeBits(addAddr(ap, offAt), Operand::number(0), 4);  // later arguments of this class come from the stack too
+        return vaFromStack(ap, va, result, stackBump, endL);
+    }
+
     Val lowerVa(Expr& e, const std::string& fname) {
         if (e.kids.size() < 2 || !e.kids[1]) return {};
         const okaycodegen::CallConv::VarArgs& va = cc_.varArgs();
         Operand ap = lowerExpr(*e.kids[1]).op;
+        if (va.negativeOffsets) return lowerVaNegative(e, fname, ap);
         if (fname == "__va_start") {
             int named = fn_.varIntNamed < 0 ? 0 : fn_.varIntNamed;
             storeBits(addAddr(ap, va.gpOffsetField), Operand::number(named * va.intSlot), 4);
@@ -2460,24 +2568,11 @@ private:
             storeBits(addAddr(ap, va.saveAreaField), Operand::vreg(vaSave_), 8);
             return {};
         }
-        int step = va.intSlot;
-        bool fpArg = false;
-        if (fname == "__va_argp" && e.kids.size() >= 3 && e.kids[2] && e.kids[2]->checked &&
-            e.kids[2]->checked->kind == Type::Kind::Pointer && e.kids[2]->checked->inner &&
-            isFp(*e.kids[2]->checked->inner))
-            fpArg = true;
-        if (!fpArg && e.kids.size() >= 3 && e.kids[2]) {
-            Operand sz = lowerExpr(*e.kids[2]).op;
-            if (sz.kind == Operand::Kind::Imm && sz.imm > 8) step = (static_cast<int>(sz.imm) + 7) & ~7;
-        }
-        int offAt = fpArg ? va.fpOffsetField : va.gpOffsetField;
+        const VaPlan v = vaPlan(e, fname, va);
+        const bool fpArg = v.fp;
+        const int offAt = v.offAt, bump = v.bump, stackBump = v.stackBump;
+        const std::string &regL = v.regL, &stkL = v.stkL, &endL = v.endL;
         int limit = fpArg ? va.fpLimit : va.gpLimit;
-        int bump = fpArg ? va.fpSlot : step;
-        int stackBump = fpArg ? va.memSlot : step;
-        std::string id = std::to_string(tmpN_++);
-        std::string regL = "va" + id + "_reg";
-        std::string stkL = "va" + id + "_stk";
-        std::string endL = "va" + id + "_end";
         Operand gp = loadBits(addAddr(ap, offAt), 4);
         int cmp = fresh();
         emitBin(Inst::Op::Cge, cmp, gp, Operand::number(limit), true);
@@ -2493,17 +2588,7 @@ private:
         emitMov(result, Operand::vreg(ptr));
         emitJmp(endL);
         startBlock(stkL);
-        Operand ov = loadBits(addAddr(ap, va.overflowField), 8);
-        emitMov(result, ov);
-        int ov2 = fresh();
-        emitBin(Inst::Op::Add, ov2, ov, Operand::number(stackBump));
-        storeBits(addAddr(ap, va.overflowField), Operand::vreg(ov2), 8);
-        emitJmp(endL);
-        startBlock(endL);
-        Val out;
-        out.op = Operand::vreg(result);
-        out.step = 1;
-        return out;
+        return vaFromStack(ap, va, result, stackBump, endL);
     }
 
     Val lowerCall(Expr& e, const Operand* retSlotIn = nullptr) {
@@ -2570,7 +2655,7 @@ private:
                 retSlot = Operand::vreg(slot);
             }
             regs.push_back(retSlot);
-            placed.ints = cc_.hiddenResultRegs();
+            placed.ints = hiddenRegs();
         }
         const Type* fnty = nullptr;
         if (e.kids[0]->checked) {
@@ -3215,7 +3300,7 @@ private:
         okaycodegen::CallConv::Count placed;  // the parameters placed so far (cc_)
         if (retStruct_ && cc_.aggregateInMemory(retWidth_)) {
             hiddenReg_ = 0;
-            placed.ints = cc_.hiddenResultRegs();
+            placed.ints = hiddenRegs();
         }
         if (d.type) {
             for (const Param& p : d.type->params) {

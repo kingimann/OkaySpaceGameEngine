@@ -3,8 +3,8 @@ local Spinner = {
     speed = 90,   -- degrees per second
 }
 
-function Spinner:Update(dt)
-    self.transform:Rotate(0, self.speed * dt, 0)
+function Spinner:on_update(dt)
+    Okay.Transform.turn_by(Vector3(0, self.speed * dt, 0))
 end
 
 return Spinner

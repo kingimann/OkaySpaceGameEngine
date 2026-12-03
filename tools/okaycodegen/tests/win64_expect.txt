@@ -1,0 +1,11 @@
+# What each program written by test_win64_programs must do when run on Windows x64 (UNVERIFIED: no Windows here).
+# file        exit code   stdout (bytes, \n is the byte 0x0A only)
+exit42.exe    42          (nothing)
+sum100.exe    0           5050\n
+fib20.exe     0           6765\n
+sysv_mixed.exe 42         (nothing)   (System V inside, PeOptions::systemVInside: f(40, 2.0))
+# OkayScript programs (okayscript/native/tests/target_programs.sh, --target windows-x64): the workflow's windows job
+# runs every NAME.exe listed in out/okayscript/windows-x64/expect.txt ("NAME exit-code") and compares standard output
+# and standard error byte for byte with NAME.out and NAME.err, the exit test's own files (run/ and panic/): hello,
+# float printing, exit codes 42, 3 and 7, imports, long output, deep recursion, and panics (exit 70, with the stack
+# trace and its source lines).

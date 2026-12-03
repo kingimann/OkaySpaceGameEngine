@@ -1,0 +1,74 @@
+module string_basic
+
+// std.text's String (section 22): made from a str, Append, Push (a char as UTF-8), numbers written into it
+// (AppendI64/U64/F64: the same text `print` shows), AsStr and Slice back to str, Equals; ParseI64 and ParseF64, with
+// the inputs they refuse. `string` is the same type. Then LiveBlocks() is 0.
+
+void Show(str s) {
+    print(s)
+}
+
+void Work() {
+    String s = String("x=")
+    s.AppendI64(-9223372036854775807 - 1)
+    s.Append(", y=")
+    s.AppendU64(18446744073709551615)
+    s.Append(", z=")
+    s.AppendF64(1.0 / 3.0)
+    s.Append(", w=")
+    s.AppendF64(1e300 * 10.0)
+    s.Push(' ')
+    s.Push('ü')
+    s.Push('€')
+    s.Push('😀')
+    Show(s.AsStr())
+    print(s.Length())
+    print(s.Slice(0, 2))
+    string t = String("x=")
+    print(t.Equals(s))
+    t.Clear()
+    t.Append(s.Slice(0, 2))
+    print(t.Equals(String("x=")))
+    print(t.AsStr() == "x=")
+
+    String big = String("")
+    for (i32 i = 0; i < 1000; i++) {
+        big.AppendI64(i as i64)
+    }
+    print(big.Length())
+    print(big.Slice(2885, 2890))
+
+    i64 n = 7
+    print(ParseI64("123", ref n))
+    print(n)
+    print(ParseI64("-9223372036854775808", ref n))
+    print(n)
+    print(ParseI64("9223372036854775808", ref n))
+    print(ParseI64("12a", ref n))
+    print(ParseI64("", ref n))
+    print(ParseI64("-", ref n))
+    print(n)
+
+    f64 f = 0.0
+    print(ParseF64("0.1", ref f))
+    print(f)
+    print(ParseF64("-2.5e-3", ref f))
+    print(f)
+    print(ParseF64("123456789", ref f))
+    print(f)
+    print(ParseF64("1e22", ref f))
+    print(f)
+    print(ParseF64(".5", ref f))
+    print(f)
+    print(ParseF64("1.", ref f))
+    print(f)
+    print(ParseF64("1e", ref f))
+    print(ParseF64("abc", ref f))
+    print(ParseF64("", ref f))
+    print(f)
+}
+
+void main() {
+    Work()
+    print(LiveBlocks())
+}

@@ -20,7 +20,7 @@ int main() {
     GameObject* go = s.CreateGameObject("Logic");
     auto* sc = go->AddComponent<ScriptComponent>("okayscript");
     sc->LoadSource(
-        "function start() {\n"
+        "function on_start() {\n"
         "  steam_set_stat(\"kills\", 3);\n"
         "  steam_inc_stat(\"kills\", 2);\n"   // 5
         "  if (steam_get_stat(\"kills\") >= 5) { steam_unlock(\"WIN\"); }\n"

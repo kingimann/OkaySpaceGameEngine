@@ -1,0 +1,1 @@
+bad/export_generic.okay:3:14: error OS2040: a generic function has no one C signature: `export "C"` a function with fixed types that calls it

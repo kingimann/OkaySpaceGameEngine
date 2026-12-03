@@ -4,12 +4,21 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Core/Time.hpp"
+#include "okay/Scripting/ScriptDebug.hpp"
 #include <cmath>
 #include <set>
 
 namespace okay {
 
 using namespace script;
+
+namespace {
+// The script's file (when the Script component named it) for an error line: " (Assets/Player.cs)".
+std::string FileNote() {
+    const std::string& f = scriptdbg::ScriptDebugger::CurrentFile();
+    return f.empty() ? std::string() : " (" + f + ")";
+}
+} // namespace
 
 struct NextScriptVM::Impl {
     std::shared_ptr<Program> prog;
@@ -26,21 +35,20 @@ NextScriptVM::~NextScriptVM() = default;
 std::vector<std::string> NextScriptVM::BuiltinNames() const {
     std::set<std::string> names;
     for (const ApiType& t : (m_csharp ? EngineApi::CSharp() : EngineApi::Get()).types) {
+        if (!t.name.empty() && t.name[0] == '#') continue;   // C#: a type its scripts can't reach (EngineApi_CSharp.cpp)
         names.insert(t.name);
         for (auto& p : t.props) names.insert(p.name);
         for (auto& p : t.staticProps) names.insert(p.name);
         for (auto& m : t.methods) names.insert(m.name);
         for (auto& m : t.staticMethods) names.insert(m.name);
     }
+    if (m_csharp) {   // C#: the OkayEngine API's hooks and the script base
+        for (const CSharpHook& h : CSharpHooks()) names.insert(h.hook);
+        names.insert("Script");
+        return {names.begin(), names.end()};
+    }
     for (const auto& l : LifecycleMethods()) names.insert(l.name);
     for (const char* n : {"gameObject", "transform", "enabled", "GetComponent", "Destroy", "Behaviour"}) names.insert(n);
-    if (m_csharp) {
-        for (const auto& l : CSharpEventMethods()) names.insert(l.name);
-        for (const char* n : {"MonoBehaviour", "StartCoroutine", "StopCoroutine", "StopAllCoroutines", "IEnumerator", "Coroutine",
-                              "WaitForSeconds", "WaitForSecondsRealtime", "WaitUntil", "WaitWhile", "WaitForEndOfFrame",
-                              "WaitForFixedUpdate", "KeyCode", "print", "Collider", "Collision", "Collider2D", "Collision2D"})
-            names.insert(n);
-    }
     return {names.begin(), names.end()};
 }
 
@@ -103,6 +111,10 @@ void NextScriptVM::Bind(ScriptHost* host) {
 
 bool NextScriptVM::RunMethod(const std::string& name) {
     if (!m_impl->inst) return false;
+    if (m_csharp) {   // C#: an engine event runs its hook (OkayEngine API: Update -> OnUpdate(float dt), Awake -> OnCreate ...)
+        const CSharpHook* h = CSharpHookForEvent(name);
+        return h ? RunHook(h->hook, h->arg == 1) : false;
+    }
     int idx = m_impl->prog->MethodIndex(name);
     if (idx < 0) return false;
     CallContext& c = m_impl->inst->Context();
@@ -112,54 +124,61 @@ bool NextScriptVM::RunMethod(const std::string& name) {
         c.deltaTime = m_host->deltaTime;
     }
     try {
-        Value r = m_impl->inst->Call(idx, {});
-        // C#: IEnumerator Start() (or another handler written as a coroutine) runs as a coroutine
-        if (m_csharp && m_impl->prog->Component()->methods[(std::size_t)idx].isCoroutine) m_impl->inst->StartCoroutine(r, {});
+        m_impl->inst->Call(idx, {});
     } catch (const RuntimeError& e) {
         ++m_errorCount;
         const std::string obj = c.self ? c.self->name : std::string("?");
         m_lastError = "line " + std::to_string(e.loc.line) + ": " + e.what();
-        Log::Error("Script on '", obj, "', ", name, "() line ", e.loc.line, ": ", e.what());
+        Log::Error("Script on '", obj, "'", FileNote(), ", ", name, "() line ", e.loc.line, ": ", e.Describe());
     }
     return true;
 }
 
-int NextScriptVM::RunningCoroutines() const { return m_impl->inst ? m_impl->inst->RunningCoroutines() : 0; }
+script::Instance* NextScriptVM::RunningInstance() const { return m_impl->inst.get(); }
 
-// C#: resume the coroutines whose wait is over (0 after Update, 1 after FixedUpdate, 2 after LateUpdate).
-void NextScriptVM::TickCoroutines(int when, float dt) {
-    if (!m_csharp || !m_impl->inst || m_impl->inst->RunningCoroutines() == 0) return;
+// C#: run hook `hook` (a method of the script class) with the frame's seconds when it takes them (OnUpdate(float dt)).
+bool NextScriptVM::RunHook(const std::string& hook, bool givesDt) {
+    const int idx = m_impl->prog->MethodIndex(hook);
+    if (idx < 0) return false;
+    const MethodDecl& m = m_impl->prog->Component()->methods[(std::size_t)idx];
     CallContext& c = m_impl->inst->Context();
-    if (m_host) { c.self = m_host->gameObject; c.component = m_host->component; c.deltaTime = m_host->deltaTime; }
-    const float real = Time::UnscaledDeltaTime() > 0.0f ? Time::UnscaledDeltaTime() : dt;
-    m_impl->inst->TickCoroutines((Instance::Tick)when, dt, real, [&](const std::string& method, const RuntimeError& e) {
+    if (m_host) {
+        c.self = m_host->gameObject;
+        c.component = m_host->component;
+        c.deltaTime = m_host->deltaTime;
+    }
+    std::vector<Value> args;
+    if (givesDt && m.params.size() == 1) args.push_back(Value{m_host ? m_host->deltaTime : 0.0f});
+    try {
+        m_impl->inst->Call(idx, std::move(args));
+    } catch (const RuntimeError& e) {
         ++m_errorCount;
         const std::string obj = c.self ? c.self->name : std::string("?");
         m_lastError = "line " + std::to_string(e.loc.line) + ": " + e.what();
-        Log::Error("Script on '", obj, "', coroutine ", method, "() line ", e.loc.line, ": ", e.what());
-    });
+        Log::Error("Script on '", obj, "'", FileNote(), ", ", hook, "() line ", e.loc.line, ": ", e.Describe());
+    }
+    return true;
 }
 
 void NextScriptVM::CallStart() {
     RunMethod("Awake");
-    RunMethod("OnEnable");
+    RunMethod(m_csharp ? "on_enable" : "OnEnable");
     RunMethod("Start");
 }
 
 void NextScriptVM::CallUpdate(float deltaTime) {
     if (m_host) m_host->deltaTime = deltaTime;
     RunMethod("Update");
-    TickCoroutines(0, deltaTime);
 }
 
 void NextScriptVM::CallEvent(const std::string& function) {
+    if (m_csharp && CSharpHookForEvent(function)) { RunMethod(function); return; }   // C#: OnStep(dt), OnSwitchOff, OnClick ...
     // Engine lifecycle events arrive under their engine names.
-    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); TickCoroutines(1, m_host ? m_host->deltaTime : 0.0f); return; }
-    if (function == "on_late_update") { RunMethod("LateUpdate"); TickCoroutines(2, m_host ? m_host->deltaTime : 0.0f); return; }
+    if (function == "on_fixed_update") { RunMethod("FixedUpdate"); return; }
+    if (function == "on_late_update") { RunMethod("LateUpdate"); return; }
     if (function == "on_enable") { RunMethod("OnEnable"); return; }
     if (function == "on_disable") {
         RunMethod("OnDisable");
-        if (m_csharp && m_impl->inst) m_impl->inst->StopAllCoroutines();   // C#: switching an object off stops its coroutines
         return;
     }
     if (function == "on_destroy") { RunMethod("OnDestroy"); return; }
@@ -255,24 +274,51 @@ void NextScriptVM::CallEventWith(const std::string& function, const vs::VsValue&
 }
 
 bool NextScriptVM::HasEvent(const std::string& function) const {
-    return m_impl->prog && m_impl->prog->MethodIndex(function) >= 0;
+    if (!m_impl->prog) return false;
+    if (m_impl->prog->MethodIndex(function) >= 0) return true;
+    if (!m_csharp) return false;
+    if (const CSharpHook* h = CSharpHookForEvent(function)) return m_impl->prog->MethodIndex(h->hook) >= 0;
+    std::string name;   // "take_hit" -> TakeHit (how other scripts reach a C# method)
+    bool up = true;
+    for (char ch : function) {
+        if (ch == '_') { up = true; continue; }
+        name += up ? (char)std::toupper((unsigned char)ch) : ch;
+        up = false;
+    }
+    return m_impl->prog->MethodIndex(name) >= 0;
 }
 
 vs::VsValue NextScriptVM::CallEventArgs(const std::string& function, const std::vector<vs::VsValue>& given,
                                         std::string* error) {
     if (!m_impl->inst) return {};
     int idx = m_impl->prog->MethodIndex(function);
-    if (idx < 0 && m_csharp && function.rfind("on_", 0) == 0) {   // C#: on_trigger_enter -> OnTriggerEnter(Collider other) or OnTriggerEnter2D
-        std::string name;
-        bool up = true;
-        for (char ch : function) {
-            if (ch == '_') { up = true; continue; }
-            name += up ? (char)std::toupper((unsigned char)ch) : ch;
-            up = false;
+    if (m_csharp) {
+        // C#: an engine event with the other object runs its hook (on_trigger_enter -> OnOverlapBegin(GameObject other));
+        // a message from another script (Okay.Events.send, Okay.Scripts.call, in any language) runs the public method of
+        // that name, written the C# way: "take_hit" or "takeHit" reaches TakeHit.
+        if (const CSharpHook* h = CSharpHookForEvent(function)) {
+            if (h->arg != 2) { CallEvent(function); return {}; }
+            idx = m_impl->prog->MethodIndex(h->hook);
+            if (idx < 0) return {};
+        } else {
+            if (idx < 0) {
+                std::string name;
+                bool up = true;
+                for (char ch : function) {
+                    if (ch == '_') { up = true; continue; }
+                    name += up ? (char)std::toupper((unsigned char)ch) : ch;
+                    up = false;
+                }
+                idx = m_impl->prog->MethodIndex(name);
+            }
+            if (idx < 0) return {};
+            const MethodDecl& target = m_impl->prog->Component()->methods[(std::size_t)idx];
+            if (!target.isPublic || target.isStatic) {
+                const std::string why = function + "(): " + target.name + " isn't public, so other scripts can't call it (make it public)";
+                if (error) *error = why; else { ++m_errorCount; m_lastError = why; Log::Warning("Script on '", m_impl->inst->Context().self ? m_impl->inst->Context().self->name : std::string("?"), "', ", why); }
+                return {};
+            }
         }
-        idx = m_impl->prog->MethodIndex(name);
-        if (idx < 0) idx = m_impl->prog->MethodIndex(name + "2D");
-        if (idx >= 0 && m_impl->prog->Component()->methods[(std::size_t)idx].eventArg < 0) idx = -1;
     }
     if (idx < 0) { CallEvent(function); return {}; }   // engine lifecycle names, or no such method
     const MethodDecl& m = m_impl->prog->Component()->methods[(std::size_t)idx];
@@ -301,7 +347,7 @@ vs::VsValue NextScriptVM::CallEventArgs(const std::string& function, const std::
     try {
         return ToVs(m_impl->inst->Call(idx, std::move(args)));
     } catch (const RuntimeError& e) {
-        fail(function + "() line " + std::to_string(e.loc.line) + ": " + e.what());
+        fail(function + "() line " + std::to_string(e.loc.line) + FileNote() + ": " + e.Describe());
     }
     return {};
 }

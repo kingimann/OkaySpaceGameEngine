@@ -1,0 +1,1 @@
+bad/enum_value_does_not_fit.okay:3:22: error OS2003: 300 does not fit in u8

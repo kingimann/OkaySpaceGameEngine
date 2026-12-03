@@ -1,24 +1,21 @@
-// okay.js game scripts: the same script text the engine's JavaScript scripts run (docs/scripting/javascript.md),
-// run by the browser's own JavaScript engine.
+// okay.js game scripts: the same script text the engine's JavaScript scripts run (docs/scripting/javascript.md), on the
+// OkayEngine script API (docs/scripting/okay_api.md), run by the browser's own JavaScript engine.
 //
 // A script exports its behaviour: `export default class` (its instance fields are the settings), `export default
-// { ... }`, or no export at all (its top-level functions are the handlers: `function Update(dt) {}`, also the old
-// lower-case `update`). The lifecycle methods are called by name: Awake, OnEnable, Start, FixedUpdate(dt),
-// Update(dt), LateUpdate(dt), OnDisable, OnDestroy. `this.gameObject` and `this.transform` are set before the first
-// callback, and the globals a script sees are the engine's: GameObject, Vector3, Input, Time, Debug, Mathf,
-// GetComponent, Destroy, gameObject, transform, console. Code runs in strict mode, as in the engine.
+// { ... }`, or no export at all (its top-level functions are the hooks: `function onUpdate(dt) {}`). The hooks are the
+// API's, in camelCase: onCreate, onSwitchOn, onStart, onStep(dt), onUpdate(dt), onAfterUpdate(dt), onSwitchOff, onRemove.
+// The globals a script sees are `Okay` (the API, one table per area) and `Vector3`. The other engine's names (Debug.Log,
+// GetComponent, Update, ...) are refused when the script loads, with the line, the column and what to use instead, as
+// the engine does. Code runs in strict mode, as in the engine.
 
 import { Component } from './scene.js';
 import { Vector3 } from './math.js';
+import { HOOKS, makeOkay, findRemovedNames } from './okay_api.js';
 
-/** The handlers, in the engine's names, each with its old lower-case spelling (ScriptLanguageGlue HandlerNamesFor). */
-export const LIFECYCLE = {
-    Awake: 'awake', OnEnable: 'on_enable', Start: 'start', FixedUpdate: 'fixed_update', Update: 'update',
-    LateUpdate: 'late_update', OnDisable: 'on_disable', OnDestroy: 'on_destroy',
-};
-const HANDLERS = Object.entries(LIFECYCLE).flat();
-const ENGINE_GLOBALS = ['GameObject', 'Vector3', 'Input', 'Time', 'Debug', 'Mathf', 'GetComponent', 'Destroy',
-                        'gameObject', 'transform', 'okay'];
+/** The hooks a script may define, by the engine's event name ("Update" -> "onUpdate"); generated from okay_api.json. */
+export const LIFECYCLE = HOOKS;
+const HANDLERS = [...new Set(Object.values(HOOKS))];
+const ENGINE_GLOBALS = ['Okay', 'Vector3'];
 
 let scriptCount = 0;
 
@@ -106,10 +103,16 @@ export class ScriptComponent extends Component {
         if (this.instance) return true;
         this.game = game;
         const go = this.gameObject;
-        const api = game.ScriptGlobals(go);
+        const api = { Okay: makeOkay(game, go), Vector3 };
         let def = this.source, mod = null;
         try {
             if (typeof def === 'string') {
+                const old = findRemovedNames(def);
+                if (old.length) {
+                    const e = new SyntaxError(old.map(u => `line ${u.line}, column ${u.column}: ${u.message}`).join('; '));
+                    e.okayLine = old[0].line;
+                    throw e;
+                }
                 const fn = new Function(...ENGINE_GLOBALS, translateScript(def) + '\n//# sourceURL=okay-script-' + this._id + '.js');
                 mod = fn(...ENGINE_GLOBALS.map(k => api[k]));
                 def = mod.def;
@@ -125,8 +128,6 @@ export class ScriptComponent extends Component {
                 for (const [k, f] of Object.entries(mod ? mod.handlers : {})) if (f) inst[k] = f;
             }
             this._module = mod;
-            inst.gameObject = go;
-            inst.transform = go.transform;
             for (const [k, v] of Object.entries(this.fields)) this.Set(k, coerce(v), inst);
             this.instance = inst;
             return true;
@@ -148,12 +149,10 @@ export class ScriptComponent extends Component {
         try { done = !!(this._module && this._module.set(name, value)); } catch (_) { /* a const or a class name */ }
         if (!done && inst) inst[name] = value;
     }
-    /** The handler a lifecycle name finds (Update, then update). */
+    /** The hook of that name (onUpdate ...), or null. */
     Handler(name) {
         const inst = this.instance;
-        if (!inst) return null;
-        for (const n of [name, LIFECYCLE[name]]) if (n && typeof inst[n] === 'function') return inst[n];
-        return null;
+        return inst && typeof inst[name] === 'function' ? inst[name] : null;
     }
     /** Call a handler by name if the script has it. Errors go to the Console with the line and do not stop the game. */
     Call(name, ...args) {
@@ -168,16 +167,16 @@ export class ScriptComponent extends Component {
     }
     #report(e) {
         this.errorCount++;
-        const text = where(e, this._id) + ': ' + (e && e.name ? e.name + ': ' + e.message : String(e));
-        if (this.game) this.game.Debug.LogError(text); else console.error(text);
+        const text = (e && e.okayLine ? 'script:' + e.okayLine : where(e, this._id)) + ': ' + (e && e.name ? e.name + ': ' + e.message : String(e));
+        if (this.game) this.game._say('error', text); else console.error(text);
     }
-    /** The engine's ScriptComponent::OnDestroy: nothing for a script that never started; OnDisable only when it is
-     *  still enabled (not a second time after it was switched off); OnDestroy once. */
+    /** The engine's ScriptComponent::OnDestroy: nothing for a script that never started; onSwitchOff only when it is
+     *  still on (not a second time after it was switched off); onRemove once. */
     OnDestroyComponent() {
         if (!this.instance || !this._started || this._destroyCalled) return;
         this._destroyCalled = true;
-        if (this._enabledSeen) { this._enabledSeen = false; this.Call('OnDisable'); }
-        this.Call('OnDestroy');
+        if (this._enabledSeen) { this._enabledSeen = false; this.Call('onSwitchOff'); }
+        this.Call('onRemove');
     }
 }
 

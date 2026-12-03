@@ -1,0 +1,7 @@
+module b23
+
+void main() {
+    i32 x
+    for (i32 i = 0; i < 3; i++) { x = i }
+    print(x)
+}

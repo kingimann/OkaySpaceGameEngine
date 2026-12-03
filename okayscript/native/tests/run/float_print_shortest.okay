@@ -1,0 +1,42 @@
+module float_print_shortest
+
+// print(f64) writes the fewest digits that read back as the same number (design note 17).
+// Plain notation for 1e-5 up to below 1e16, else `d.ddde[-]N`.
+void main() {
+    f64 a = 0.1
+    f64 b = 0.2
+    print(a)
+    print(a + b)
+    f64 one = 1.0
+    f64 three = 3.0
+    print(one / three)
+    print((one + one) / three)
+    f64 p = 1.1
+    print(p * p)
+    print(100.0 * p)
+    print(123456.789)
+    print(100.0)
+    print(1000000000000000.0)
+    print(1e16)
+    print(0.0001)
+    print(0.00001)
+    print(0.000001)
+    print(1.7976931348623157e308)
+    print(5e-324)
+    print(2.2250738585072014e-308)
+    print(3.141592653589793)
+    print(2.718281828459045)
+    print(-123.456)
+    print(12345678.9)
+    print(1.5e300)
+    print(5.0e-5)
+    print(1234.5e-2)
+    print(1e22)
+    print(1e23)
+    print(9007199254740993.0)
+    f64 sum = 0.0
+    for (i32 i = 0; i < 10; i++) {
+        sum += 0.1
+    }
+    print(sum)
+}

@@ -1,0 +1,9 @@
+module b6
+
+void main() {
+    i32 x = 1
+    switch (x) {
+        case 1:
+        case 2: print(2)
+    }
+}

@@ -1,0 +1,1 @@
+bad/move_in_loop.okay:12:18: error OS2059: `s` moves out here inside a loop, so the next round would use it moved (set it again before the round ends, or `break` after the move)

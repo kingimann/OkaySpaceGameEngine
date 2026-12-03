@@ -41,7 +41,7 @@ const text = await (await fetch('scripts/key_mover.js')).text();
 const script = game.AddScript(player, text, { name: 'key_mover.js' });
 const state = document.getElementById('state');
 game.AddScript(scene.CreateGameObject('Status'), class Status {
-    LateUpdate() { state.textContent = 'Hold D: moved ' + script.Get('moved') + ' frames, x = ' + player.transform.position.x.toFixed(2); }
+    onAfterUpdate() { state.textContent = 'Hold D: moved ' + script.Get('moved') + ' frames, x = ' + player.transform.position.x.toFixed(2); }
 });
 game.start();
 canvas.focus();

@@ -1,0 +1,241 @@
+module tokenizer
+
+// One program with every stage 4 and 5 feature together (section 22): a tokenizer that turns text into a List of
+// Token enums (cases with data: numbers, names as owned Strings, operators), a generic Stack<T> with methods, `match`
+// over the tokens, a Map counting names, a Box-based expression tree built by a small precedence parser and
+// evaluated, `ref` parameters and `ref` results, moves into and out of collections. Ends with LiveBlocks() = 0.
+
+enum Token {
+    Number(i64 value),
+    Name(String text),
+    Op(char symbol),
+    Open,
+    Close,
+    End,
+}
+
+enum Expr {
+    Num(i64 value),
+    Var(String name),
+    Bin(char op, Box<Expr> left, Box<Expr> right),
+}
+
+struct Stack<T> {
+    List<T> items
+    public void Init(ref this) {
+        items = List<T>()
+    }
+    public void Push(ref this, own T value) {
+        items.Push(value)
+    }
+    public T Pop(ref this) {
+        return items.Pop()
+    }
+    public ref T Top(ref this) {
+        return items.At(items.Length() - 1)
+    }
+    public bool Empty(this) {
+        return items.Length() == 0
+    }
+}
+
+bool IsDigit(u8 c) {
+    return c >= 48 && c <= 57
+}
+bool IsLetter(u8 c) {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+}
+
+List<Token> Tokenize(str text) {
+    List<Token> out = List<Token>()
+    u64 i = 0
+    while (i < text.length) {
+        u8 c = text[i]
+        if (c == 32 || c == 10) {
+            i++
+        } else if (IsDigit(c)) {
+            u64 start = i
+            while (i < text.length && IsDigit(text[i])) {
+                i++
+            }
+            i64 v = 0
+            ParseI64(text[start..i], ref v)
+            out.Push(Token.Number(v))
+        } else if (IsLetter(c)) {
+            String name = String("")
+            while (i < text.length && (IsLetter(text[i]) || IsDigit(text[i]))) {
+                name.PushByte(text[i])
+                i++
+            }
+            out.Push(Token.Name(name))
+        } else if (c == 40) {
+            out.Push(Token.Open)
+            i++
+        } else if (c == 41) {
+            out.Push(Token.Close)
+            i++
+        } else {
+            out.Push(Token.Op(c as char))
+            i++
+        }
+    }
+    out.Push(Token.End)
+    return out
+}
+
+void Describe(List<Token> toks) {
+    String line = String("")
+    for (u64 k = 0; k < toks.Length(); k++) {
+        match (toks.Get(k)) {
+            Number(v) => line.AppendI64(v)
+            Name(t) => {
+                line.Push('<')
+                line.Append(t.AsStr())
+                line.Push('>')
+            }
+            Op(s) => line.Push(s)
+            Open => line.Push('(')
+            Close => line.Push(')')
+            End => line.Append(" .")
+        }
+        line.Push(' ')
+    }
+    print(line.AsStr())
+}
+
+i32 Precedence(char op) {
+    match (op) {
+        '+' => return 1
+        '-' => return 1
+        '*' => return 2
+        '/' => return 2
+        _ => return 0
+    }
+}
+
+// A precedence-climbing parser over the tokens; `at` moves on as it reads.
+Expr Primary(List<Token> toks, ref u64 at) {
+    u64 here = at
+    at = at + 1
+    match (toks.Get(here)) {
+        Number(v) => return Expr.Num(v)
+        Name(t) => return Expr.Var(String(t.AsStr()))
+        Open => {
+            Expr inner = Parse(toks, ref at, 1)
+            at = at + 1  // the `)`
+            return inner
+        }
+        _ => panic("unexpected token")
+    }
+}
+
+Expr Parse(List<Token> toks, ref u64 at, i32 minPrec) {
+    Expr left = Primary(toks, ref at)
+    while (true) {
+        char op = ' '
+        match (toks.Get(at)) {
+            Op(s) => op = s
+            _ => {}
+        }
+        i32 p = Precedence(op)
+        if (p == 0 || p < minPrec) {
+            break
+        }
+        at = at + 1
+        Expr right = Parse(toks, ref at, p + 1)
+        left = Expr.Bin(op, Box<Expr>(left), Box<Expr>(right))
+    }
+    return left
+}
+
+i64 Eval(Expr e, Map<String, i64> vars) {
+    match (e) {
+        Num(v) => return v
+        Var(n) => return vars.Get(n)
+        Bin(op, l, r) => {
+            i64 a = Eval(l.Get(), vars)
+            i64 b = Eval(r.Get(), vars)
+            match (op) {
+                '+' => return a + b
+                '-' => return a - b
+                '*' => return a * b
+                _ => return a / b
+            }
+        }
+    }
+}
+
+void Show(Expr e, ref String out) {
+    match (e) {
+        Num(v) => out.AppendI64(v)
+        Var(n) => out.Append(n.AsStr())
+        Bin(op, l, r) => {
+            out.Push('(')
+            Show(l.Get(), ref out)
+            out.Push(' ')
+            out.Push(op)
+            out.Push(' ')
+            Show(r.Get(), ref out)
+            out.Push(')')
+        }
+    }
+}
+
+void Work() {
+    str src = "width * (height + 2) - depth / 4 + width * width"
+    List<Token> toks = Tokenize(src)
+    print(toks.Length())
+    Describe(toks)
+
+    // how often each name is used
+    Map<String, i32> uses = Map<String, i32>()
+    for (u64 k = 0; k < toks.Length(); k++) {
+        match (toks.Get(k)) {
+            Name(t) => {
+                String key = String(t.AsStr())
+                if (uses.Has(key)) {
+                    uses.At(key) += 1
+                } else {
+                    uses.Set(key, 1)
+                }
+            }
+            _ => {}
+        }
+    }
+    print(uses.Get(String("width")))
+    print(uses.Get(String("depth")))
+
+    u64 at = 0
+    Expr tree = Parse(toks, ref at, 1)
+    String shown = String("")
+    Show(tree, ref shown)
+    print(shown.AsStr())
+
+    Map<String, i64> vars = Map<String, i64>()
+    vars.Set(String("width"), 7)
+    vars.Set(String("height"), 5)
+    vars.Set(String("depth"), 40)
+    print(Eval(tree, vars))
+
+    // a generic Stack of Strings: the names, reversed
+    Stack<String> names = Stack<String>()
+    for (u64 k = 0; k < toks.Length(); k++) {
+        match (toks.Get(k)) {
+            Name(t) => names.Push(String(t.AsStr()))
+            _ => {}
+        }
+    }
+    names.Top().Append("!")
+    String all = String("")
+    while (!names.Empty()) {
+        String n = names.Pop()
+        all.Append(n.AsStr())
+        all.Push(' ')
+    }
+    print(all.AsStr())
+}
+
+void main() {
+    Work()
+    print(LiveBlocks())
+}

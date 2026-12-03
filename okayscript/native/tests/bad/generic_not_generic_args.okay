@@ -1,0 +1,7 @@
+module m
+
+i32 Twice(i32 x) { return x * 2 }
+
+void main() {
+    print(Twice<i32>(2))
+}

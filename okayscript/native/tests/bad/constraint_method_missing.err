@@ -1,0 +1,1 @@
+bad/constraint_method_missing.okay:14:14: error OS2010: `T` has no method `Perimeter`: a type parameter has only the methods of the interfaces it is constrained by

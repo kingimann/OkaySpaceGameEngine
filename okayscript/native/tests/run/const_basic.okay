@@ -1,0 +1,27 @@
+module consts
+
+const WIDTH = 8
+const HEIGHT = WIDTH / 2
+const i64 BIG = 5000000000
+const u8 TOP = 255
+const FLAG = true
+const AREA = WIDTH * HEIGHT + 1
+
+void main() {
+    const LOCAL = 3
+    const i32 DOUBLE = LOCAL * 2
+    print(WIDTH)
+    print(HEIGHT)
+    print(BIG)
+    print(TOP)
+    print(FLAG)
+    print(AREA)
+    print(LOCAL)
+    print(DOUBLE)
+    u8 small = WIDTH                    // a constant without a type takes the type it is used as
+    i64 wide = WIDTH * 1000000000
+    print(small)
+    print(wide)
+    if (FLAG && DOUBLE > 5) { print(1) } else { print(0) }
+    print(BIG / 1000)
+}

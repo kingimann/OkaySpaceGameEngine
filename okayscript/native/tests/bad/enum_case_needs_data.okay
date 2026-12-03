@@ -1,0 +1,7 @@
+module m
+
+enum Shape { Rect(i32 w, i32 h), Dot }
+
+void main() {
+    var s = Shape.Rect
+}

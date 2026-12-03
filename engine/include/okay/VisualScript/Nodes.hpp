@@ -634,7 +634,7 @@ struct SpawnPrefabNode : VsNode {
     int Exec(NodeGraph& gr, VsContext& ctx) override {
         spawned = 0;
         if (ctx.gameObject && ctx.gameObject->scene()) {
-            const std::string file = VsBareAsset(path);
+            const std::string file = SceneSerializer::GameFile(VsBareAsset(path));
             if (!ScriptAssetPathOk(file, "visual script Spawn Prefab")) return 0;
             GameObject* g = SceneSerializer::InstantiateFromFile(*ctx.gameObject->scene(), file);
             if (!g) {

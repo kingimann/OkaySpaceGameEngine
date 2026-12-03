@@ -11,7 +11,11 @@
 #include "Diag.hpp"
 #include "okayscript/Lexer.hpp"
 
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace okayscript {
@@ -22,13 +26,10 @@ using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
 const char* LaterStage(const std::string& word) {
-    if (word == "for" || word == "foreach" || word == "break" || word == "continue" || word == "switch" ||
-        word == "do" || word == "const")
-        return "stage 3";
-    if (word == "match" || word == "enum" || word == "interface" || word == "extend") return "stage 4";
+    if (word == "do") return "stage 3";
+    if (word == "extend") return "stage 4, its interface part";
     if (word == "try" || word == "throw" || word == "catch") return "stage 6";
     if (word == "class") return "stage 7";
-    if (word == "extern" || word == "export") return "stage 9";
     if (word == "spawn" || word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
@@ -36,10 +37,15 @@ const char* LaterStage(const std::string& word) {
 class Parser {
 public:
     explicit Parser(const std::vector<Token>& toks) : t_(toks) {
-        // Struct names, so `Name {` can be read as a struct literal.
+        // Struct names, so `Name {` can be read as a struct literal; struct and enum names, so `Name<` can be read as
+        // the start of a type.
         for (std::size_t i = 0; i + 1 < t_.size(); ++i)
-            if (t_[i].type == Tok::Ident && t_[i].text == "struct" && t_[i + 1].type == Tok::Ident)
-                structs_.insert(t_[i + 1].text);
+            if (t_[i].type == Tok::Ident && (t_[i].text == "struct" || t_[i].text == "enum" || t_[i].text == "interface") &&
+                t_[i + 1].type == Tok::Ident) {
+                if (t_[i].text == "struct") structs_.insert(t_[i + 1].text);
+                types_.insert(t_[i + 1].text);
+            }
+        for (const char* w : {"List", "Map", "Box", "String", "Optional"}) types_.insert(w);  // the standard library's (std.core)
     }
 
     ModuleFile File(const std::string& path) {
@@ -60,7 +66,7 @@ public:
             im.col = Peek().column;
             Next();
             if (Peek().type == Tok::String)
-                Fail("OS2011", Peek().line, Peek().column, "importing a file is not in the language yet (stage 3)");
+                Fail("OS2011", Peek().line, Peek().column, "import a module by its name (`import util.text`), not by a file path");
             im.path = ExpectIdent("a module name");
             if (IsWord("as") && !AtLineStart()) {
                 Next();
@@ -78,6 +84,9 @@ private:
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
     std::set<std::string> structs_;
+    std::set<std::string> types_;
+    bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
+    bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
 
     const Token& Peek(int o = 0) const {
         std::size_t i = pos_ + static_cast<std::size_t>(o);
@@ -121,14 +130,12 @@ private:
             return;
         }
         if (Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Else) || AtLineStart()) return;  // `if (c) a() else b()`
+        if (inArm_ && Is(Tok::Comma)) return;
         Expected("the end of the statement");
     }
     void CheckLaterStage(const Token& tk) {
         std::string word = tk.text;
-        if (tk.type == Tok::For) word = "for";
-        else if (tk.type == Tok::Break) word = "break";
-        else if (tk.type == Tok::Continue) word = "continue";
-        else if (tk.type == Tok::Function) word = "function";
+        if (tk.type == Tok::Function) word = "function";
         else if (tk.type != Tok::Ident) return;
         if (word == "function")
             Fail("OS2011", tk.line, tk.column, "`function` is for script files; a module file writes the result type");
@@ -137,27 +144,262 @@ private:
     }
 
     // ---- types
-    std::unique_ptr<TypeRef> Type() {
+    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `i32[3][2]` is
+    // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
+    std::unique_ptr<TypeRef> Type(bool dims = true) {
         auto ty = std::make_unique<TypeRef>();
         ty->line = Peek().line;
         ty->col = Peek().column;
+        if (Is(Tok::LParen)) {
+            // a function type (design note 2.1): `(T, U) => R`, `() => void`
+            ty->kind = TypeRef::Kind::Func;
+            Next();
+            ++depth_;
+            while (!Is(Tok::RParen)) {
+                ty->args.push_back(Type());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RParen);
+            if (!Is(Tok::Arrow)) Expected("'=>' (a function type is written `(T, U) => R`)");
+            Next();
+            if (IsWord("void")) Next();
+            else ty->elem = Type(dims);
+            return ty;
+        }
         if (!Is(Tok::Ident)) Expected("a type");
         std::string word = Next().text;
         if (word == "ptr" && Is(Tok::Lt)) {
             Next();
             ty->kind = TypeRef::Kind::Ptr;
-            ty->elem = Type();
+            ty->elem = Type(false);
             Expect(Tok::Gt);
-            return ty;
+        } else {
+            ty->name = word;
+            if (Is(Tok::Lt) && Peek().line == ty->line) TypeArgs(ty->args);
         }
-        ty->name = word;
+        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: std.core's Optional<T> (design note 2.1)
+            Next();
+            auto opt = std::make_unique<TypeRef>();
+            opt->line = ty->line;
+            opt->col = ty->col;
+            opt->name = "Optional";
+            opt->args.push_back(std::move(ty));
+            ty = std::move(opt);
+        }
+        if (!dims || !Is(Tok::LBracket)) return ty;
+        const int startLine = ty->line, startCol = ty->col;  // errors about the whole type point at its first word
+        struct Dim {
+            std::unique_ptr<Expr> size;
+            int line, col;
+        };
+        std::vector<Dim> ds;
+        while (Is(Tok::LBracket)) {
+            Dim d;
+            d.line = Peek().line;
+            d.col = Peek().column;
+            Next();
+            if (!Is(Tok::RBracket)) {
+                ++depth_;
+                d.size = Expression();
+                --depth_;
+            }
+            Expect(Tok::RBracket);
+            ds.push_back(std::move(d));
+        }
+        for (std::size_t i = ds.size(); i-- > 0;) {
+            auto wrap = std::make_unique<TypeRef>();
+            wrap->line = startLine;
+            wrap->col = startCol;
+            wrap->kind = ds[i].size ? TypeRef::Kind::Array : TypeRef::Kind::Slice;
+            wrap->size = std::move(ds[i].size);
+            wrap->elem = std::move(ty);
+            ty = std::move(wrap);
+        }
         return ty;
     }
 
+    // `<T, U>` after a generic's name, where a type is expected.
+    void TypeArgs(std::vector<std::unique_ptr<TypeRef>>& out) {
+        Expect(Tok::Lt);
+        for (;;) {
+            out.push_back(Type());
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        Expect(Tok::Gt);
+    }
+    // `<T, U>` after the name of a generic function, struct or enum: the type parameters.
+    std::vector<TypeParam> TypeParams() {
+        std::vector<TypeParam> out;
+        Expect(Tok::Lt);
+        for (;;) {
+            TypeParam tp;
+            tp.line = Peek().line;
+            tp.col = Peek().column;
+            tp.name = ExpectPlainIdent("a type parameter name");
+            for (const TypeParam& o : out)
+                if (o.name == tp.name) Fail("OS2004", tp.line, tp.col, "type parameter `" + tp.name + "` is already defined");
+            if (Is(Tok::Colon)) {  // `T: Shape`, `T: Shape + Named`
+                Next();
+                for (;;) {
+                    tp.constraints.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+                    if (!Is(Tok::Plus)) break;
+                    Next();
+                }
+            }
+            if (IsWord("const"))
+                Fail("OS2011", Peek().line, Peek().column, "`const` type parameters are not in the language yet");
+            out.push_back(tp);
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        Expect(Tok::Gt);
+        return out;
+    }
+
+    // `(params) { body }` of a function or a method; a method may start with `this`, `ref this` or `own this`.
+    void FuncRest(FuncDecl& f, bool bodyless = false) {
+        Expect(Tok::LParen);
+        if (!Is(Tok::RParen)) {
+            for (bool first = true;; first = false) {
+                Param p;
+                p.line = Peek().line;
+                p.col = Peek().column;
+                if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+                    Next();
+                    p.mode = ParamMode::Ref;
+                } else if (IsWord("own") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen)) {  // `own (T) => R f`
+                    Next();
+                    p.mode = ParamMode::Own;
+                }
+                if (IsWord("this") && (Peek(1).type == Tok::Comma || Peek(1).type == Tok::RParen)) {
+                    if (!f.isMethod)
+                        Fail("OS2055", Peek().line, Peek().column,
+                             "`this` is a parameter of methods only (functions written inside a struct)");
+                    if (!first) Fail("OS2055", Peek().line, Peek().column, "`this` must be the first parameter");
+                    f.thisMode = p.mode;
+                    Next();
+                } else {
+                    p.type = Type();
+                    p.line = Peek().line;
+                    p.col = Peek().column;
+                    p.name = ExpectPlainIdent("a parameter name");
+                    if (p.name == "this") Fail("OS2055", p.line, p.col, "`this` has no type: write `this`, `ref this` or `own this`");
+                    if (Is(Tok::Assign)) {  // a default value
+                        Next();
+                        ++depth_;
+                        p.def = Expression();
+                        --depth_;
+                    }
+                    f.params.push_back(std::move(p));
+                }
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+        }
+        Expect(Tok::RParen);
+        if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
+        if (bodyless) {  // an interface method: what implements it has the body
+            if (Is(Tok::LBrace)) Fail("OS2063", Peek().line, Peek().column, "an interface method has no body: the structs that implement it have one");
+            EndOfStatement();
+            return;
+        }
+        if (f.cExtern) {
+            // A C function defined elsewhere: calling it is unsafe (design note 6.7), it has no body.
+            if (Is(Tok::LBrace)) Fail("OS2040", Peek().line, Peek().column, "an `extern \"C\"` function has no body here");
+            f.isUnsafe = true;
+            EndOfStatement();
+            return;
+        }
+        if (!Is(Tok::LBrace)) Expected("'{'");
+        f.body = Block();
+    }
+
+    // enum Name [<T>] [: base] { Case, Case(T a, U b), Case = 5 }
+    void Enum(ModuleFile& m, bool isPublic) {
+        Next();  // enum
+        EnumDecl en;
+        en.isPublic = isPublic;
+        en.line = Peek().line;
+        en.col = Peek().column;
+        en.name = ExpectPlainIdent("an enum name");
+        if (Is(Tok::Lt)) en.typeParams = TypeParams();
+        if (Is(Tok::Colon)) {
+            Next();
+            en.base = Type(false);
+        }
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        depth_ = 1;  // the cases may be written over several lines
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            VariantDecl v;
+            v.line = Peek().line;
+            v.col = Peek().column;
+            v.name = ExpectPlainIdent("a case name");
+            if (Is(Tok::LParen)) {
+                Next();
+                while (!Is(Tok::RParen)) {
+                    FieldDecl fd;
+                    fd.type = Type();
+                    fd.line = Peek().line;
+                    fd.col = Peek().column;
+                    fd.name = ExpectPlainIdent("a name for the case's value");
+                    v.fields.push_back(std::move(fd));
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+                Expect(Tok::RParen);
+                if (v.fields.empty()) Fail("OS1002", v.line, v.col, "a case with ( ) needs at least one value; leave the ( ) out");
+            }
+            if (Is(Tok::Assign)) {
+                Next();
+                v.value = Expression();
+            }
+            en.variants.push_back(std::move(v));
+            if (Is(Tok::Comma)) Next();
+            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',' or '}'");
+        }
+        depth_ = saved;
+        Next();
+        if (en.variants.empty()) Fail("OS1002", en.line, en.col, "an enum needs at least one case");
+        m.enums.push_back(std::move(en));
+    }
+
     // ---- items
-    void Item(ModuleFile& m) {
+    // `export "C"` / `extern "C"` (design note 6.7, section 21): `c` is 1 for export, 2 for extern, 0 for neither.
+    // `extern "C" { decl... }` declares several C functions; each is a function head with no body.
+    int CLinkage() {
+        if (!IsWord("extern") && !IsWord("export")) return 0;
+        const int c = IsWord("export") ? 1 : 2;
+        const std::string word = Next().text;
+        if (!Is(Tok::String)) Expected("\"C\" after `" + word + "`");
+        if (Peek().text != "C")
+            Fail("OS2040", Peek().line, Peek().column,
+                 "`" + word + " \"" + Peek().text + "\"` is not supported: only \"C\" (the platform's C calling convention)");
+        Next();
+        return c;
+    }
+
+    void Item(ModuleFile& m, int c = -1) {
         bool isPublic = false;
         bool isUnsafe = false;
+        if (c < 0) {
+            c = CLinkage();
+            if (c == 2 && Is(Tok::LBrace)) {
+                Next();
+                while (!Is(Tok::RBrace)) {
+                    if (Is(Tok::End)) Expected("'}'");
+                    Item(m, 2);
+                }
+                Next();
+                return;
+            }
+        }
+        if (c != 0 && (IsWord("struct") || IsWord("const") || Is(Tok::Var)))
+            Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
         if (IsWord("public")) {
             Next();
@@ -167,45 +409,130 @@ private:
             Struct(m, isPublic);
             return;
         }
+        if (IsWord("enum")) {
+            Enum(m, isPublic);
+            return;
+        }
+        if (IsWord("interface")) {
+            Interface(m, isPublic);
+            return;
+        }
         if (IsWord("unsafe")) {
             Next();
             isUnsafe = true;
         }
         CheckLaterStage(Peek());
+        if (IsWord("const")) {
+            if (isUnsafe) Fail("OS1002", Peek().line, Peek().column, "`unsafe` goes with a function, not a constant");
+            Next();
+            GlobalDecl g;
+            g.isConst = true;
+            g.isPublic = isPublic;
+            if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) g.type = Type();
+            g.line = Peek().line;
+            g.col = Peek().column;
+            g.name = ExpectPlainIdent("a constant name");
+            if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+            Next();
+            g.init = Expression();
+            EndOfStatement();
+            m.globals.push_back(std::move(g));
+            return;
+        }
         FuncDecl f;
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
-        if (IsWord("void")) Next();
-        else f.result = Type();
+        f.cExport = c == 1;
+        f.cExtern = c == 2;
+        std::unique_ptr<TypeRef> declType;
+        bool isVar = false;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+            // `ref T Name(..)`: a function whose result is a place in one of its parameters
+            Next();
+            f.refResult = true;
+            f.result = Type();
+        } else if (IsWord("void")) {
+            Next();
+        } else if (Is(Tok::Var)) {
+            Next();
+            isVar = true;
+        } else {
+            declType = Type();
+            f.result = std::move(declType);
+        }
         f.line = Peek().line;
         f.col = Peek().column;
         f.name = ExpectPlainIdent("a function name");
+        if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
+        if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
         if (!Is(Tok::LParen)) {
-            if (Is(Tok::Assign) || Is(Tok::Semicolon) || AtLineStart())
-                Fail("OS2011", f.line, f.col, "module-level variables are not in the language yet (stage 3)");
-            Expected("'('");
+            // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
+            if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
+            if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
+            if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
+            GlobalDecl g;
+            g.isPublic = isPublic;
+            g.type = std::move(f.result);
+            g.line = f.line;
+            g.col = f.col;
+            g.name = f.name;
+            if (Is(Tok::Assign)) {
+                Next();
+                g.init = Expression();
+            } else if (isVar) {
+                Expected("'=' (`var` takes its type from a value)");
+            }
+            EndOfStatement();
+            m.globals.push_back(std::move(g));
+            return;
+        }
+        if (isVar) Expected("a type before the function name");
+        FuncRest(f);
+        if (f.cExtern) {
+            m.funcs.push_back(std::move(f));
+            return;
+        }
+        m.funcs.push_back(std::move(f));
+    }
+
+    // `[ref] R Name(params) { body }` inside a struct, or without the body inside an interface.
+    FuncDecl Method(bool isPublic, bool isUnsafe, bool bodyless) {
+        FuncDecl f;
+        f.isMethod = true;
+        f.isPublic = isPublic;
+        f.isUnsafe = isUnsafe;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
+            Next();
+            f.refResult = true;
+        }
+        if (IsWord("void") && !f.refResult) Next();
+        else f.result = Type();
+        f.line = Peek().line;
+        f.col = Peek().column;
+        f.name = ExpectPlainIdent("a method name");
+        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
+        FuncRest(f, bodyless);
+        return f;
+    }
+    // interface Name { R Method(this, T a) ... } (section 29): method declarations without bodies.
+    void Interface(ModuleFile& m, bool isPublic) {
+        Next();  // interface
+        InterfaceDecl d;
+        d.isPublic = isPublic;
+        d.line = Peek().line;
+        d.col = Peek().column;
+        d.name = ExpectPlainIdent("an interface name");
+        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a generic interface is not in the language yet");
+        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "an interface that extends another is not in the language yet");
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            FuncDecl f = Method(true, false, true);
+            if (f.refResult) Fail("OS2063", f.line, f.col, "an interface method cannot return a `ref` place");
+            d.methods.push_back(std::move(f));
         }
         Next();
-        if (!Is(Tok::RParen)) {
-            for (;;) {
-                Param p;
-                if (IsWord("ref") || IsWord("own") || IsWord("this"))
-                    Fail("OS2011", Peek().line, Peek().column,
-                         "`" + Peek().text + "` parameters are not in the language yet (stage 5)");
-                p.type = Type();
-                p.line = Peek().line;
-                p.col = Peek().column;
-                p.name = ExpectPlainIdent("a parameter name");
-                f.params.push_back(std::move(p));
-                if (!Is(Tok::Comma)) break;
-                Next();
-            }
-        }
-        Expect(Tok::RParen);
-        if (IsWord("throws")) Fail("OS2011", Peek().line, Peek().column, "`throws` is not in the language yet (stage 6)");
-        if (!Is(Tok::LBrace)) Expected("'{'");
-        f.body = Block();
-        m.funcs.push_back(std::move(f));
+        m.interfaces.push_back(std::move(d));
     }
 
     void Struct(ModuleFile& m, bool isPublic) {
@@ -215,21 +542,55 @@ private:
         s.line = Peek().line;
         s.col = Peek().column;
         s.name = ExpectPlainIdent("a struct name");
-        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "generic structs are not in the language yet (stage 4)");
-        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "interfaces are not in the language yet (stage 4)");
+        if (Is(Tok::Lt)) s.typeParams = TypeParams();
+        if (Is(Tok::Colon)) {  // the interfaces it implements
+            Next();
+            for (;;) {
+                s.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+        }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
-            if (IsWord("public") || IsWord("weak")) Next();
+            bool memberPublic = false, memberUnsafe = false;
+            if (IsWord("public")) {
+                Next();
+                memberPublic = true;
+            }
+            if (IsWord("weak")) Fail("OS2011", Peek().line, Peek().column, "`weak` fields are for classes (stage 7)");
+            if (IsWord("unsafe")) {
+                Next();
+                memberUnsafe = true;
+            }
+            if (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident)) {
+                s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
+                continue;
+            }
             FieldDecl fd;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
             fd.name = ExpectPlainIdent("a field name");
-            if (Is(Tok::LParen))
-                Fail("OS2011", fd.line, fd.col, "struct methods are not in the language yet (stage 4)");
-            if (Is(Tok::Assign))
-                Fail("OS2011", Peek().line, Peek().column, "field starting values are not in the language yet (stage 3)");
+            if ((Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
+                FuncDecl f;
+                f.isMethod = true;
+                f.isPublic = memberPublic;
+                f.result = std::move(fd.type);
+                f.line = fd.line;
+                f.col = fd.col;
+                f.name = fd.name;
+                if (Is(Tok::Lt))
+                    Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
+                FuncRest(f);
+                s.methods.push_back(std::move(f));
+                continue;
+            }
+            if (Is(Tok::Assign)) {  // a starting value
+                Next();
+                fd.init = Expression();
+            }
             EndOfStatement();
             s.fields.push_back(std::move(fd));
         }
@@ -260,12 +621,118 @@ private:
         return b;
     }
 
+    // `Name name`, `ptr<T> name`, and with array types `T[3] name`, `T[] name`, `T[2][3] name`.
+    // `(` at offset `o` closes with a `)` (any brackets between) that `=>` follows: a lambda or a function type.
+    bool ArrowAfterParens(int o = 0) const {
+        if (Peek(o).type != Tok::LParen) return false;
+        int depth = 0;
+        for (int k = o;; ++k) {
+            Tok t = Peek(k).type;
+            if (t == Tok::End) return false;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::LBrace) ++depth;
+            if (t == Tok::RParen || t == Tok::RBracket || t == Tok::RBrace) {
+                if (--depth == 0) return Peek(k + 1).type == Tok::Arrow;
+            }
+        }
+    }
     bool StartsDeclaration() const {
-        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) return false;
+        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
+        if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
-        const Token& n = Peek(1);
+        int o = 1;
+        if (Peek(1).type == Tok::Lt && Peek(1).line == Peek().line) {
+            // a generic type `Name<...>`: its `<` closes with a `>` on the same line, with only type words between
+            int depth = 0;
+            for (;; ++o) {
+                Tok k = Peek(o).type;
+                if (k == Tok::End || Peek(o).line != Peek().line) return false;
+                if (k == Tok::Lt) ++depth;
+                else if (k == Tok::Gt) {
+                    if (--depth == 0) break;
+                } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
+                             k == Tok::Number)) {
+                    return false;
+                }
+            }
+            ++o;
+        }
+        if (Peek(o).type == Tok::Question && Peek(o).line == Peek().line) ++o;  // `Circle? c`
+        while (Peek(o).type == Tok::LBracket && Peek(o).line == Peek().line) {
+            int depth = 0;
+            for (;; ++o) {
+                Tok k = Peek(o).type;
+                if (k == Tok::End || Peek(o).line != Peek().line) return false;
+                if (k == Tok::LBracket) ++depth;
+                if (k == Tok::RBracket && --depth == 0) break;
+            }
+            ++o;
+        }
+        const Token& n = Peek(o);
         return n.type == Tok::Ident && n.line == Peek().line && n.text.find('.') == std::string::npos &&
                n.text != "as";
+    }
+
+    // `var x = e`, `T x = e`, `T x`; with `terminated` the statement's end is consumed.
+    StmtP DeclStatement(const Token& at, bool terminated) {
+        StmtP s = NewStmt(StmtKind::VarDecl, at);
+        if (Is(Tok::Var)) Next();
+        else s->declType = Type();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a variable name");
+        if (Is(Tok::Assign)) {
+            Next();
+            s->expr = Expression();
+        } else if (!s->declType) {
+            Expected("'=' (`var` takes its type from a value)");
+        }
+        if (terminated) EndOfStatement();
+        return s;
+    }
+
+    // An assignment, `++`/`--`, or a call; with `terminated` the statement's end is consumed.
+    StmtP SimpleStatement(const Token& at, bool terminated) {
+        ExprP e = Expression();
+        if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
+            Is(Tok::PercentEq)) {
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Tok k = Next().type;
+            s->op = k == Tok::Assign ? "=" : k == Tok::PlusEq ? "+=" : k == Tok::MinusEq ? "-=" : k == Tok::StarEq ? "*="
+                  : k == Tok::SlashEq ? "/=" : "%=";
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
+        if ((Is(Tok::Inc) || Is(Tok::Dec)) && !AtLineStart()) {
+            StmtP s = NewStmt(StmtKind::IncDec, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            s->op = Next().type == Tok::Inc ? "++" : "--";
+            s->target = std::move(e);
+            if (terminated) EndOfStatement();
+            return s;
+        }
+        StmtP s = NewStmt(StmtKind::ExprStmt, at);
+        s->expr = std::move(e);
+        if (terminated) EndOfStatement();
+        return s;
+    }
+
+    StmtP ConstStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::Const, at);
+        Next();  // const
+        if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a constant name");
+        if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+        Next();
+        s->expr = Expression();
+        EndOfStatement();
+        return s;
     }
 
     StmtP Statement() {
@@ -306,6 +773,17 @@ private:
             s->loop = Statement();
             return s;
         }
+        if (Is(Tok::For)) return ForStatement(at);
+        if (IsWord("foreach")) return ForEachStatement(at);
+        if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
+        if (IsWord("const") && Peek(1).type == Tok::Ident) return ConstStatement(at);
+        if (IsWord("match") && Peek(1).type == Tok::LParen) return MatchStatement(at);
+        if (Is(Tok::Break) || Is(Tok::Continue)) {
+            StmtP s = NewStmt(Is(Tok::Break) ? StmtKind::Break : StmtKind::Continue, at);
+            Next();
+            EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Return)) {
             StmtP s = NewStmt(StmtKind::Return, at);
             Next();
@@ -313,45 +791,176 @@ private:
             EndOfStatement();
             return s;
         }
-        if (Is(Tok::Var) || StartsDeclaration()) {
-            StmtP s = NewStmt(StmtKind::VarDecl, at);
+        if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
+        return SimpleStatement(at, true);
+    }
+
+    // for (init; condition; step) body: each of the three may be left out; `init` may declare a variable (it lives
+    // inside the loop only).
+    StmtP ForStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::For, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        if (Is(Tok::Semicolon)) {
+            Next();
+        } else {
+            const Token& first = Peek();
+            s->init = (Is(Tok::Var) || StartsDeclaration()) ? DeclStatement(first, true) : SimpleStatement(first, true);
+        }
+        if (!Is(Tok::Semicolon)) s->expr = Expression();
+        Expect(Tok::Semicolon);
+        if (!Is(Tok::RParen)) s->step = SimpleStatement(Peek(), false);
+        --depth_;
+        Expect(Tok::RParen);
+        s->loop = Statement();
+        return s;
+    }
+
+    // foreach (item in collection) body, or foreach (index, item in collection) body; `var` may stand before a name.
+    StmtP ForEachStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::ForEach, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        if (Is(Tok::Var)) Next();
+        s->nameLine = Peek().line;
+        s->nameCol = Peek().column;
+        s->name = ExpectPlainIdent("a name for the item");
+        if (Is(Tok::Comma)) {
+            Next();
+            s->idxName = s->name;
+            s->idxLine = s->nameLine;
+            s->idxCol = s->nameCol;
             if (Is(Tok::Var)) Next();
-            else s->declType = Type();
             s->nameLine = Peek().line;
             s->nameCol = Peek().column;
-            s->name = ExpectPlainIdent("a variable name");
-            if (Is(Tok::Assign)) {
-                Next();
-                s->expr = Expression();
-            } else if (!s->declType) {
-                Expected("'=' (`var` takes its type from a value)");
-            }
-            EndOfStatement();
-            return s;
+            s->name = ExpectPlainIdent("a name for the item");
         }
-        ExprP e = Expression();
-        if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
-            Is(Tok::PercentEq)) {
-            StmtP s = NewStmt(StmtKind::Assign, at);
-            Tok k = Next().type;
-            s->op = k == Tok::Assign ? "=" : k == Tok::PlusEq ? "+=" : k == Tok::MinusEq ? "-=" : k == Tok::StarEq ? "*="
-                  : k == Tok::SlashEq ? "/=" : "%=";
-            s->target = std::move(e);
-            s->expr = Expression();
-            EndOfStatement();
-            return s;
-        }
-        if ((Is(Tok::Inc) || Is(Tok::Dec)) && !AtLineStart()) {
-            StmtP s = NewStmt(StmtKind::IncDec, at);
-            s->op = Next().type == Tok::Inc ? "++" : "--";
-            s->target = std::move(e);
-            EndOfStatement();
-            return s;
-        }
-        StmtP s = NewStmt(StmtKind::ExprStmt, at);
-        s->expr = std::move(e);
-        EndOfStatement();
+        Expect(Tok::In);
+        s->expr = Expression();
+        --depth_;
+        Expect(Tok::RParen);
+        s->loop = Statement();
         return s;
+    }
+
+    // switch (value) { case 1, 2: statements  case 3: statements  default: statements }. A case ends where the next
+    // `case`, `default` or the closing brace starts: there is no fall-through.
+    StmtP SwitchStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::Switch, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        s->expr = Expression();
+        --depth_;
+        Expect(Tok::RParen);
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        depth_ = 0;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            if (!IsWord("case") && !IsWord("default")) Expected("`case`, `default` or '}'");
+            s->caseLines.push_back(Peek().line);
+            s->caseCols.push_back(Peek().column);
+            std::vector<ExprP> values;
+            if (IsWord("case")) {
+                Next();
+                for (;;) {
+                    values.push_back(Expression());
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+            } else {
+                Next();
+            }
+            Expect(Tok::Colon);
+            StmtP body = NewStmt(StmtKind::Block, Peek());
+            while (!Is(Tok::RBrace) && !IsWord("case") && !IsWord("default")) {
+                if (Is(Tok::End)) Expected("'}'");
+                body->body.push_back(Statement());
+            }
+            s->caseValues.push_back(std::move(values));
+            s->body.push_back(std::move(body));
+        }
+        depth_ = saved;
+        Next();
+        return s;
+    }
+
+    // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
+    StmtP MatchStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::Match, at);
+        Next();
+        Expect(Tok::LParen);
+        ++depth_;
+        s->expr = Expression();
+        --depth_;
+        Expect(Tok::RParen);
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        bool savedArm = inArm_;
+        depth_ = 0;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            MatchArm arm;
+            arm.line = Peek().line;
+            arm.col = Peek().column;
+            arm.pattern = PatternAt();
+            if (Is(Tok::If)) {
+                Next();
+                ++depth_;
+                bool saved = noLambda_;
+                noLambda_ = true;
+                arm.guard = Expression();
+                noLambda_ = saved;
+                --depth_;
+            }
+            if (!Is(Tok::Arrow)) Expected("'=>'");
+            Next();
+            inArm_ = true;
+            arm.body = Statement();
+            inArm_ = savedArm;
+            if (Is(Tok::Comma)) Next();
+            s->arms.push_back(std::move(arm));
+        }
+        depth_ = saved;
+        Next();
+        if (s->arms.empty()) Fail("OS1002", s->line, s->col, "a `match` needs at least one arm");
+        return s;
+    }
+
+    Pattern PatternAt() {
+        Pattern p;
+        p.line = Peek().line;
+        p.col = Peek().column;
+        if (Is(Tok::Number) || Is(Tok::String) || Is(Tok::True) || Is(Tok::False) || Is(Tok::Minus)) {
+            p.kind = Pattern::Kind::Literal;
+            ++depth_;
+            p.literal = Unary();
+            --depth_;
+            return p;
+        }
+        p.name = ExpectIdent("a pattern: `_`, a name, a literal or a case");
+        if (p.name == "_") {
+            p.kind = Pattern::Kind::Wild;
+            return p;
+        }
+        p.kind = p.name.find('.') == std::string::npos ? Pattern::Kind::Bind : Pattern::Kind::Variant;
+        if (Is(Tok::LParen)) {
+            p.kind = Pattern::Kind::Variant;
+            p.hasParens = true;
+            Next();
+            ++depth_;
+            while (!Is(Tok::RParen)) {
+                p.subs.push_back(PatternAt());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RParen);
+        }
+        return p;
     }
 
     // ---- expressions
@@ -471,11 +1080,18 @@ private:
     }
     ExprP AsCast() {
         ExprP l = Unary();
-        while (IsWord("as") && Continues()) {
+        while ((IsWord("as") || IsWord("is") || Is(Tok::Is)) && Continues()) {
             Token op = Next();
-            ExprP e = NewExpr(ExprKind::Cast, op.line, op.column);
+            const bool isIs = op.type == Tok::Is || op.text == "is";
+            ExprP e = NewExpr(isIs ? ExprKind::IsType : ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
-            e->type = Type();
+            e->type = Type(false);
+            if (isIs && Is(Tok::Ident) && !IsWord("as") && Continues()) {  // `x is Circle c`
+                e->text = Peek().text;
+                e->fieldLines.push_back(Peek().line);
+                e->fieldCols.push_back(Peek().column);
+                Next();
+            }
             l = std::move(e);
         }
         return l;
@@ -483,8 +1099,8 @@ private:
 
     static bool IsPrimitiveWord(const std::string& w) {
         static const std::set<std::string> words = {
-            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool",
-            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort"};
+            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool", "f32", "f64", "char",
+            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort", "float", "double"};
         return words.count(w) != 0;
     }
 
@@ -510,18 +1126,32 @@ private:
         return Postfix(Primary());
     }
 
+    // `..` is two '.' tokens side by side (the lexer has no token for it).
+    bool IsRange() const {
+        return Peek().type == Tok::Dot && Peek(1).type == Tok::Dot && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
+    }
+
     ExprP Postfix(ExprP e) {
         for (;;) {
             if (Is(Tok::LParen) && Continues()) {
                 Token open = Next();
                 ExprP call = NewExpr(ExprKind::Call, e->line, e->col);
-                if (e->kind != ExprKind::Name && e->kind != ExprKind::Field)
+                if (e->kind != ExprKind::Name && e->kind != ExprKind::Field && e->kind != ExprKind::Call &&
+                    e->kind != ExprKind::Index && !e->parens)  // the others: a function value (section 29)
                     Fail("OS1002", open.line, open.column, "only a function can be called");
                 call->kids.push_back(std::move(e));
                 ++depth_;
                 if (!Is(Tok::RParen)) {
                     for (;;) {
-                        call->kids.push_back(Expression());
+                        // `ref x` lends x to be changed; `own x` gives it away (design note 3.1 rule 3)
+                        bool isRef = IsWord("ref") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
+                        bool isOwn = IsWord("own") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
+                        if (isRef || isOwn) Next();
+                        ExprP arg = Expression();
+                        arg->refArg = isRef;
+                        arg->ownArg = isOwn;
+                        call->kids.push_back(std::move(arg));
                         if (!Is(Tok::Comma)) break;
                         Next();
                     }
@@ -531,14 +1161,30 @@ private:
                 e = std::move(call);
             } else if (Is(Tok::LBracket) && Continues()) {
                 Token open = Next();
-                ExprP ix = NewExpr(ExprKind::Index, open.line, open.column);
-                ix->kids.push_back(std::move(e));
                 ++depth_;
-                ix->kids.push_back(Expression());
+                ExprP lo, hi;
+                if (!IsRange()) lo = Expression();
+                if (IsRange()) {
+                    // a[lo..hi], a[..hi], a[lo..], a[..]: a slice of an array or a slice
+                    Next();
+                    Next();
+                    if (!Is(Tok::RBracket)) hi = Expression();
+                    --depth_;
+                    Expect(Tok::RBracket);
+                    ExprP sl = NewExpr(ExprKind::Slice, open.line, open.column);
+                    sl->kids.push_back(std::move(e));
+                    sl->kids.push_back(std::move(lo));
+                    sl->kids.push_back(std::move(hi));
+                    e = std::move(sl);
+                    continue;
+                }
                 --depth_;
                 Expect(Tok::RBracket);
+                ExprP ix = NewExpr(ExprKind::Index, open.line, open.column);
+                ix->kids.push_back(std::move(e));
+                ix->kids.push_back(std::move(lo));
                 e = std::move(ix);
-            } else if (Is(Tok::Dot)) {
+            } else if (Is(Tok::Dot) && Peek(1).type != Tok::Dot) {
                 Next();
                 if (!Is(Tok::Ident)) Expected("a field name after '.'");
                 const Token& name = Next();
@@ -570,14 +1216,22 @@ private:
         switch (at.type) {
         case Tok::Number: {
             Next();
-            if (at.suffix || at.isLong || at.text.find('.') != std::string::npos)
-                Fail("OS2011", at.line, at.column, "only whole numbers without a suffix are in the language yet (stage 3)");
-            ExprP e = NewExpr(ExprKind::Int, at.line, at.column);
+            if (at.suffix || at.isLong)
+                Fail("OS2011", at.line, at.column,
+                     "a number suffix is not in the language: the type comes from where the number is used, or write `as`");
+            bool isFloat = at.text.find_first_of(".eE") != std::string::npos;
+            ExprP e = NewExpr(isFloat ? ExprKind::Float : ExprKind::Int, at.line, at.column);
             e->text = at.text;
             return e;
         }
         case Tok::String: {
             Next();
+            if (at.isLong) {  // a character literal (see FixLiterals)
+                ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
+                e->text = at.text;
+                e->value = static_cast<__int128>(at.number);
+                return e;
+            }
             ExprP e = NewExpr(ExprKind::Str, at.line, at.column);
             e->text = at.text;
             return e;
@@ -589,7 +1243,21 @@ private:
             e->boolValue = at.type == Tok::True;
             return e;
         }
+        case Tok::LBracket: {
+            ExprP e = NewExpr(ExprKind::ArrayLit, at.line, at.column);
+            Next();
+            ++depth_;
+            while (!Is(Tok::RBracket)) {
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RBracket);
+            return e;
+        }
         case Tok::LParen: {
+            if (!noLambda_ && ArrowAfterParens()) return Lambda(at, false);
             Next();
             ++depth_;
             ExprP e = Expression();
@@ -600,15 +1268,51 @@ private:
         }
         case Tok::Ident: {
             CheckLaterStage(at);
+            if (at.text == "own" && !noLambda_ && ArrowAfterParens(1)) {  // own (..) => ..: a lambda that keeps copies
+                Next();
+                return Lambda(Peek(), true);
+            }
             Next();
             std::size_t dot = at.text.find('.');
             std::string head = at.text.substr(0, dot);
             if (dot == std::string::npos && structs_.count(head) && Is(Tok::LBrace) && Peek().line == at.line)
                 return StructLiteral(at);
+            // `lib.Point { x = 1 }`: a struct of another module (its name starts with a capital letter)
+            if (dot != std::string::npos && Is(Tok::LBrace) && Peek().line == at.line &&
+                std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])))
+                return StructLiteral(at);
+            // `Max<i64>(..)`, `List<i32>()`, `Pair<i32, str> { .. }`: a generic's type arguments, if what follows the
+            // `>` is a call or a struct literal (otherwise `<` was a comparison)
+            std::vector<std::unique_ptr<TypeRef>> targs;
+            if (Is(Tok::Lt) && Peek().line == at.line) {
+                std::size_t savePos = pos_;
+                int saveDepth = depth_;
+                bool ok = true;
+                try {
+                    TypeArgs(targs);
+                } catch (const CompileError&) {
+                    ok = false;
+                }
+                bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head);
+                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<i64>.Nothing`
+                if (!ok || !(Is(Tok::LParen) || lit || member)) {
+                    pos_ = savePos;
+                    depth_ = saveDepth;
+                    targs.clear();
+                } else if (lit) {
+                    ExprP e = StructLiteral(at);
+                    e->typeArgs = std::move(targs);
+                    return e;
+                }
+            }
             ExprP e = NewExpr(ExprKind::Name, at.line, at.column);
             e->text = head;
-            if (dot != std::string::npos)
-                return FieldChain(std::move(e), at.text.substr(dot + 1), at.line, at.column + static_cast<int>(dot) + 1);
+            if (dot != std::string::npos) {
+                ExprP f = FieldChain(std::move(e), at.text.substr(dot + 1), at.line, at.column + static_cast<int>(dot) + 1);
+                f->typeArgs = std::move(targs);
+                return f;
+            }
+            e->typeArgs = std::move(targs);
             return e;
         }
         case Tok::InterpString:
@@ -616,6 +1320,52 @@ private:
         default:
             Expected("an expression");
         }
+    }
+
+    // (T a, U b) => expr, (a, b) => { statements }, () => expr: a lambda (design note 2.1, section 29). A parameter's
+    // type may be left out where the lambda goes to a known function type. An expression body is a `return` of it
+    // (marked with op "=>": the checker makes it a plain statement when the result is void).
+    ExprP Lambda(const Token& at, bool owning) {
+        ExprP e = NewExpr(ExprKind::Lambda, at.line, at.column);
+        auto d = std::make_shared<FuncDecl>();
+        d->name = "lambda";
+        d->line = at.line;
+        d->col = at.column;
+        Expect(Tok::LParen);
+        ++depth_;
+        while (!Is(Tok::RParen)) {
+            Param p;
+            p.line = Peek().line;
+            p.col = Peek().column;
+            if (IsWord("ref") || IsWord("own"))
+                Fail("OS2048", p.line, p.col, "a lambda's parameters are read only (no `ref` or `own`)");
+            if (!(Is(Tok::Ident) && (Peek(1).type == Tok::Comma || Peek(1).type == Tok::RParen))) p.type = Type();
+            p.line = Peek().line;
+            p.col = Peek().column;
+            p.name = ExpectPlainIdent("a parameter name");
+            d->params.push_back(std::move(p));
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        if (!Is(Tok::Arrow)) Expected("'=>'");
+        Next();
+        bool savedArm = inArm_;
+        inArm_ = false;
+        if (Is(Tok::LBrace)) {
+            d->body = Block();
+        } else {
+            d->body = NewStmt(StmtKind::Block, Peek());
+            StmtP r = NewStmt(StmtKind::Return, Peek());
+            r->op = "=>";
+            r->expr = Expression();
+            d->body->body.push_back(std::move(r));
+        }
+        inArm_ = savedArm;
+        e->lambda = std::move(d);
+        e->owning = owning;
+        return e;
     }
 
     ExprP StructLiteral(const Token& name) {
@@ -638,16 +1388,241 @@ private:
     }
 };
 
+// The lexer reads `0..3` as the one number "0..3", and `i..3` as `i`, '.', then the number ".3". Put the range's two
+// dots back as two '.' tokens and the numbers beside them as numbers.
+std::vector<Token> SplitRanges(std::vector<Token> in) {
+    std::vector<Token> out;
+    auto number = [](const std::string& text, const Token& at, int col) {
+        Token t{Tok::Number, text, 0.0, at.line};
+        try {
+            t.number = std::stod(text);
+        } catch (const std::out_of_range&) {  // the end of a range too large for a double (the lexer's own message)
+            Fail("OS1001", at.line, col, "number out of range");
+        }
+        t.column = col;
+        return t;
+    };
+    auto dot = [](const Token& at, int col) {
+        Token t{Tok::Dot, "", 0.0, at.line};
+        t.column = col;
+        return t;
+    };
+    auto digits = [](const std::string& x) {
+        for (char c : x)
+            if (c < '0' || c > '9') return false;
+        return true;
+    };
+    for (const Token& tk : in) {
+        std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
+        if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
+            digits(tk.text.substr(two + 2))) {
+            std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);
+            int col = tk.column;
+            if (!left.empty()) out.push_back(number(left, tk, col));
+            out.push_back(dot(tk, col + static_cast<int>(left.size())));
+            out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
+            if (!right.empty()) out.push_back(number(right, tk, col + static_cast<int>(left.size()) + 2));
+            continue;
+        }
+        if (tk.type == Tok::Number && tk.text.size() > 1 && tk.text[0] == '.' && !tk.suffix && !out.empty() &&
+            out.back().type == Tok::Dot && out.back().line == tk.line && out.back().column + 1 == tk.column &&
+            digits(tk.text.substr(1))) {
+            out.push_back(dot(tk, tk.column));
+            out.push_back(number(tk.text.substr(1), tk, tk.column + 1));
+            continue;
+        }
+        out.push_back(tk);
+    }
+    return out;
+}
+
+// ---- literals the lexer reads too simply
+// The lexer (okayscript/src/Lexer.cpp, not changed here) reads `1e5` as the number 1 and the name e5, `1.5e-7` as four
+// tokens, a character literal as a one-character string, and turns `\r`, `\0` and `\u{..}` in a string into other
+// characters. This pass joins and re-reads those from the source text, where each token says it starts (line, column).
+// A character literal becomes a String token with isLong set and the code point in `number` (the Token type has no
+// character kind); its text is the UTF-8 bytes.
+
+std::string EncodeUtf8(std::uint32_t cp) {
+    std::string o;
+    if (cp < 0x80) {
+        o += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        o += static_cast<char>(0xC0 | (cp >> 6));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        o += static_cast<char>(0xE0 | (cp >> 12));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        o += static_cast<char>(0xF0 | (cp >> 18));
+        o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        o += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return o;
+}
+
+bool ValidScalar(std::uint32_t cp) { return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF); }
+
+// The UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF); advances i.
+bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (n == 0 || i + static_cast<std::size_t>(n) > s.size()) return false;
+    std::uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+    for (int k = 1; k < n; ++k) {
+        unsigned char d = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
+        if ((d >> 6) != 2) return false;
+        v = (v << 6) | (d & 0x3F);
+    }
+    static const std::uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
+    if (v < least[n] || !ValidScalar(v)) return false;
+    cp = v;
+    i += static_cast<std::size_t>(n);
+    return true;
+}
+
+// The escape that starts at s[i] (a backslash): its code point, with i moved past it. Returns "" or the message.
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what) {
+    std::size_t start = i;
+    ++i;
+    if (i >= s.size()) return std::string("unterminated ") + what;
+    char c = s[i++];
+    switch (c) {
+    case 'n': cp = 10; return "";
+    case 't': cp = 9; return "";
+    case 'r': cp = 13; return "";
+    case '0': cp = 0; return "";
+    case '\\': cp = '\\'; return "";
+    case '"': cp = '"'; return "";
+    case '\'': cp = '\''; return "";
+    case 'u': break;
+    default: return std::string("unknown escape `\\") + c + "` in a " + what;
+    }
+    if (i >= s.size() || s[i] != '{') return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
+    ++i;
+    std::uint64_t v = 0;
+    int digits = 0;
+    while (i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i]))) {
+        char d = s[i++];
+        v = v * 16 + static_cast<std::uint64_t>(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
+        if (++digits > 8) break;
+    }
+    if (i >= s.size() || s[i] != '}' || digits == 0) return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
+    ++i;
+    if (v > 0x10FFFF || !ValidScalar(static_cast<std::uint32_t>(v))) return "`" + s.substr(start, i - start) + "` is not a valid character";
+    cp = static_cast<std::uint32_t>(v);
+    return "";
+}
+
+std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
+    std::vector<std::size_t> lineStart(1, 0);
+    for (std::size_t i = 0; i < src.size(); ++i)
+        if (src[i] == '\n') lineStart.push_back(i + 1);
+    auto offset = [&](const Token& t) -> std::size_t {
+        if (t.line < 1 || static_cast<std::size_t>(t.line) > lineStart.size()) return src.size();
+        return lineStart[static_cast<std::size_t>(t.line) - 1] + static_cast<std::size_t>(t.column - 1);
+    };
+    auto digitsOnly = [](const std::string& x) {
+        if (x.empty()) return false;
+        for (char c : x)
+            if (c < '0' || c > '9') return false;
+        return true;
+    };
+    auto adjacent = [](const Token& a, std::size_t len, const Token& b) {
+        return a.line == b.line && b.column == a.column + static_cast<int>(len);
+    };
+    std::vector<Token> out;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        Token tk = in[i];
+        if (tk.type == Tok::Number && !tk.suffix && !tk.isLong && i + 1 < in.size() && in[i + 1].type == Tok::Ident &&
+            adjacent(tk, tk.text.size(), in[i + 1])) {
+            const std::string& id = in[i + 1].text;
+            if (tk.text == "0" && id.size() > 1 && (id[0] == 'x' || id[0] == 'X' || id[0] == 'b' || id[0] == 'B')) {
+                // 0x9E3779B1, 0b1010 (section 21): the shared lexer reads `0` and a name; the literal's value becomes its
+                // decimal text, which is what the checker reads.
+                const unsigned base = (id[0] == 'x' || id[0] == 'X') ? 16 : 2;
+                unsigned __int128 v = 0;
+                for (std::size_t k = 1; k < id.size(); ++k) {
+                    const char c = id[k];
+                    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+                    if (d >= static_cast<int>(base))
+                        Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
+                                                               std::to_string(base) + " digit");
+                    v = v * base + static_cast<unsigned>(d);
+                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in u64");
+                }
+                std::string dec;
+                std::uint64_t u = static_cast<std::uint64_t>(v);
+                do {
+                    dec.insert(dec.begin(), static_cast<char>('0' + u % 10));
+                    u /= 10;
+                } while (u);
+                tk.text = dec;
+                ++i;
+            } else if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
+                tk.text += id;  // 1e16
+                ++i;
+            } else if ((id == "e" || id == "E") && i + 3 < in.size() &&
+                       (in[i + 2].type == Tok::Minus || in[i + 2].type == Tok::Plus) &&
+                       adjacent(in[i + 1], 1, in[i + 2]) && in[i + 3].type == Tok::Number && !in[i + 3].suffix &&
+                       adjacent(in[i + 2], 1, in[i + 3]) && digitsOnly(in[i + 3].text)) {
+                tk.text += id + (in[i + 2].type == Tok::Minus ? "-" : "+") + in[i + 3].text;  // 1.5e-7
+                i += 3;
+            }
+            tk.number = std::strtod(tk.text.c_str(), nullptr);
+        }
+        if (tk.type == Tok::String) {
+            std::size_t o = offset(tk);
+            if (o < src.size() && src[o] == '\'') {
+                std::size_t j = o + 1;
+                std::uint32_t cp = 0;
+                if (j >= src.size() || src[j] == '\'') Fail("OS1001", tk.line, tk.column, "an empty character literal");
+                if (src[j] == '\\') {
+                    std::string err = ReadEscape(src, j, cp, "character literal");
+                    if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
+                } else if (!DecodeUtf8At(src, j, cp)) {
+                    Fail("OS1001", tk.line, tk.column, "this character is not valid UTF-8");
+                }
+                if (j >= src.size() || src[j] != '\'')
+                    Fail("OS1001", tk.line, tk.column, "a character literal holds exactly one character");
+                tk.text = EncodeUtf8(cp);
+                tk.number = static_cast<double>(cp);
+                tk.isLong = true;
+            } else if (o < src.size() && src[o] == '"' && !(o + 2 < src.size() && src[o + 1] == '"' && src[o + 2] == '"')) {
+                std::string bytes;
+                std::size_t j = o + 1;
+                while (j < src.size() && src[j] != '"') {
+                    if (src[j] == '\\') {
+                        std::uint32_t cp = 0;
+                        std::string err = ReadEscape(src, j, cp, "string");
+                        if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
+                        bytes += EncodeUtf8(cp);
+                    } else {
+                        bytes += src[j++];
+                    }
+                }
+                tk.text = bytes;
+            }
+        }
+        out.push_back(std::move(tk));
+    }
+    return out;
+}
+
 std::vector<Token> Lex(const std::string& source) {
     try {
         Lexer lx(source);
-        return lx.Scan();
+        return FixLiterals(SplitRanges(lx.Scan()), source);
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());
     }
 }
 
 }  // namespace
+
+std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 
 ModuleFile ParseModule(const std::string& source, const std::string& path) {
     std::vector<Token> toks = Lex(source);

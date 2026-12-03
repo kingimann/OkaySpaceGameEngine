@@ -1,0 +1,7 @@
+module p8
+
+void main() {
+    i32 m = -2147483648
+    i32 d = -1
+    print(m / d)
+}

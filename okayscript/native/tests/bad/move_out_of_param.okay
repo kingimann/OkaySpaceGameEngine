@@ -1,0 +1,12 @@
+module move_out_of_param
+
+// A parameter without `own` is only lent: its value cannot move out of it.
+
+List<i32> Keep(List<i32> l) {
+    return l
+}
+
+void main() {
+    List<i32> l = List<i32>()
+    print(Keep(l).Length())
+}

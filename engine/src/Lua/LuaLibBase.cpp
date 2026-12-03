@@ -29,6 +29,32 @@ int B_print(State& L, int n) {
     return 0;
 }
 
+// warn(msg1, ...) (manual 6.1): the pieces joined; a single piece starting with '@' is a control message
+int B_warn(State& L, int n) {
+    if (n < 1) L.CheckStr(0, "warn");
+    std::string out;
+    for (int i = 0; i < n; ++i) out += L.CheckStr(i, "warn")->s;
+    if (n == 1 && !out.empty() && out[0] == '@') {
+        if (out == "@on") L.warnings = true;
+        else if (out == "@off") L.warnings = false;
+        return 0;
+    }
+    if (!L.warnings) return 0;
+    if (L.warnSink) L.warnSink(out);
+    else if (L.printSink) L.printSink("Lua warning: " + out);
+    return 0;
+}
+
+// debug.traceback([message]): the message (when it is a string or nil) followed by the running functions. The rest of the
+// debug library is left out: it can reach other functions' locals and metatables, which the sandbox does not allow.
+int D_traceback(State& L, int n) {
+    Value m = n > 0 ? L.Arg(0) : Value();
+    if (!m.IsNil() && !m.IsString() && !m.IsNumber()) { L.Push(m); return 1; }
+    std::string s = m.IsNil() ? std::string() : L.ToStringMeta(m) + "\n";
+    L.Push(Str(L, s + L.Traceback()));
+    return 1;
+}
+
 int B_type(State& L, int n) {
     (void)n;
     L.CheckAny(0, "type");
@@ -732,8 +758,10 @@ void OpenBase(State& L) {
         {"setmetatable", B_setmetatable}, {"getmetatable", B_getmetatable}, {"assert", B_assert},
         {"error", B_error}, {"pcall", PCallNative}, {"xpcall", XPCallNative}, {"select", B_select}, {"next", B_next},
         {"pairs", B_pairs}, {"ipairs", B_ipairs}, {"load", B_load}, {"collectgarbage", B_collectgarbage},
+        {"warn", B_warn},
     };
     for (const auto& f : fns) L.Register(g, f.n, f.f);
+    L.Register(NewLib(L, "debug"), "traceback", D_traceback);
 }
 
 void OpenCoroutine(State& L) {

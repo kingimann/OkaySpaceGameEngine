@@ -1,0 +1,1 @@
+bad/generic_bad_instance.okay:4:11: error OS2012: `>` does not order bool values (in Max<bool>, used at bad/generic_bad_instance.okay:9:11)

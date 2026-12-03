@@ -1,0 +1,11 @@
+module p15
+
+i32 at(i32[4] a, i32 i) {
+    return a[i]
+}
+
+void main() {
+    i32[4] a = [1, 2, 3, 4]
+    print(at(a, 3))
+    print(at(a, 4))
+}

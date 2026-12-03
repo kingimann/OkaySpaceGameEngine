@@ -1,0 +1,10 @@
+module move_out_of_element
+
+// Nor out of a place a call lends (`ref` result): the List keeps it.
+
+void main() {
+    List<String> l = List<String>()
+    l.Push(String("a"))
+    String s = l.Get(0)
+    print(s.Length())
+}

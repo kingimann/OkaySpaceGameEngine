@@ -1,0 +1,1 @@
+bad/operator_missing.okay:7:13: error OS2012: `*` on P needs a method `Times` (operators on structs are methods with fixed names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At)

@@ -1,0 +1,7 @@
+module b25
+
+const LIMIT = 10
+
+void main() {
+    i32 LIMIT = 3
+}

@@ -1,0 +1,1 @@
+bad/match_wrong_value_count.okay:8:9: error OS2052: `Shape.Rect` carries 2 values, the pattern has 1

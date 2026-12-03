@@ -38,7 +38,7 @@ int main() {
         std::string err;
         CHECK(sc->LoadSource(
             "var left = -1; var ok = -1; var four = -1; var n = -1;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  left = inv_add(\"key\", 3);\n"
             "  ok = inv_has(\"key\", 3);\n"
             "  four = inv_has(\"Gold Key\", 4);\n"              // display names work too
@@ -69,7 +69,7 @@ int main() {
             "var cap = 0; var moved = 0; var given = 0; var chest_wood = 0; var chest_add = 0; var d_name = 0; var d_w = 0; var d_cat = 0;\n"
             "var d_val = 0; var d_eq = 0; var eq_ok = 0; var worn = 0; var uneq = 0; var worn_after = 0; var can = 0; var crafted = 0;\n"
             "var planks = 0; var sel = 0; var dropped = 0; var pk = 0; var rolled = 0; var g_add = 0; var g_fits = 0; var g_w = 0;\n"
-            "function start() {\n"
+            "function on_start() {\n"
             "  a = inv_add(\"wood\", 5);\n"
             "  rem_no = inv_remove(\"wood\", 9);\n"
             "  rem_yes = inv_remove(\"wood\", 1);\n"
@@ -144,7 +144,7 @@ int main() {
             "var log = \"\";\n"
             "function on_item_added(item, n) { log = log + \"+\" + item + n; }\n"
             "function on_item_removed(item, n) { log = log + \"-\" + item + n; }\n"
-            "function OnInventoryFull(item, n) { log = log + \"!\" + item + n; }\n"   // C#-style name works too
+            "function on_inventory_full(item, n) { log = log + \"!\" + item + n; }\n"   // C#-style name works too
             "function on_item_used(item) { log = log + \"u\" + item; }\n"
             "function on_item_picked_up(item, n) { log = log + \"p\" + item + n; }\n"
             "function on_equip(slot, item) { log = log + \"e\" + slot; }\n"

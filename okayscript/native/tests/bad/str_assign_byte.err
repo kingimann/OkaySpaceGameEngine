@@ -1,0 +1,1 @@
+bad/str_assign_byte.okay:5:5: error OS2019: a str cannot be changed: it is read-only

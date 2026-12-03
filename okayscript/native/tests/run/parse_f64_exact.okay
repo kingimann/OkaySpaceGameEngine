@@ -1,0 +1,37 @@
+module parse_f64_exact
+
+// std.text's ParseF64Status (design note 27): the nearest f64 (ties to even) and C's ERANGE rule, through the exact
+// big-integer path and the fast one. Each line is the status (0 in range, 2 out of range) and the bits; the expected
+// values are what C's strtod gives (glibc), checked by hand for the halfway and boundary cases.
+
+void Show(str s) {
+    f64 v = 0.0
+    i32 status = ParseF64Status(s, ref v)
+    u64 bits = 0
+    unsafe {
+        bits = (&v as ptr<u64>)[0]
+    }
+    print(status)
+    print(bits)
+}
+
+void main() {
+    Show("0.1")
+    Show("9007199254740993")
+    Show("1e23")
+    Show("18446744073709551615")
+    Show("123456789012345678901234567890")
+    Show("1.7976931348623157e308")
+    Show("1.7976931348623159e308")
+    Show("2.2250738585072011e-308")
+    Show("2.2250738585072014e-308")
+    Show("4.9406564584124654e-324")
+    Show("2.4703282292062328e-324")
+    Show("1e-400")
+    Show("-2.5e-3")
+    Show("0.000000000000000000000000000001")
+    f64 keep = 7.0
+    print(ParseF64Status("1e", ref keep))
+    print(keep)
+    print(LiveBlocks())
+}

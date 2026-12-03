@@ -1,0 +1,63 @@
+MakeDirs: 0
+MakeDirs again: 0
+MakeDir existing: -17 (already there)
+WriteAll: 0
+Append: 0
+ReadAll: 0
+first line
+second line é
+Stat file: 0
+26
+false
+true
+Stat folder: 0
+true
+Stat missing: -2 (no such file or folder)
+true
+false
+Create: 0
+true
+Open: 0
+last Read: 0
+4
+Close: 0
+Close again: 0
+Read closed: -9 (not an open file)
+3890
+0,1,2,3,4,5,6,7,8,9,
+997,998,999,
+WriteAll shorter: 0
+short
+ListDir: 0
+Zeta.txt
+_under
+a
+alpha.txt
+big.bin
+ListDir of a file: -20 (not a folder)
+ListDir missing: -2 (no such file or folder)
+ListDir empty: 0
+0
+Rename: 0
+false
+Rename over: 0
+a
+Remove full folder: -39 (folder not empty)
+Remove empty folder: 0
+Remove file: 0
+Remove missing: -2 (no such file or folder)
+ReadAll missing: -2 (no such file or folder)
+ReadAll folder: -21 (a folder)
+ReadAll 0 byte: -22 (invalid argument)
+WriteAll into missing folder: -2 (no such file or folder)
+RemoveAll: 0
+false
+c.txt
+b
+a/b
+
+/
+.gz
+
+x
+a/x

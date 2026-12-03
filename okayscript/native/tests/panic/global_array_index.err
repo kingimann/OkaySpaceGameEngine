@@ -1,0 +1,2 @@
+panic: index out of bounds (index 4, length 4)
+  at main (panic/global_array_index.okay:7:10)

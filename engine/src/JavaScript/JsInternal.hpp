@@ -131,6 +131,7 @@ struct ClassInfo {
     std::vector<std::u16string> privNames;    ///< the #names this class declares (15.7.6 PrivateBoundIdentifiers), "#x"
     std::vector<std::u16string> privHidden;   ///< bindings for its private methods: "#x:m", "#x:g", "#x:s"
     int privInstMethods = 0;                  ///< instance private methods at the front of instFields' body
+    std::vector<std::u16string> fieldKeys;    ///< hidden bindings holding computed field keys (" key0", ...), 15.7.14 step 27
     Node* heritage = nullptr;
     FuncInfo* ctor = nullptr;
     FuncInfo* instFields = nullptr;
@@ -214,6 +215,7 @@ enum Op : std::uint16_t {
     OP_Arguments, OP_RestArgs, OP_CheckCoercible, OP_Debugger, OP_SetName, OP_NewRegExp,
     OP_SetProtoLit, OP_TemplateObj, OP_GetAsyncIter, OP_AsyncIterNext, OP_AsyncIterValue, OP_SetHome, OP_ImportCall,
     OP_NewPrivate, OP_GetPrivate, OP_SetPrivate, OP_DefPrivate, OP_HasPrivate, OP_UpToLocal,
+    OP_ResumeDelegate, OP_IterThrow,
     OP_Count
 };
 
@@ -245,6 +247,10 @@ struct Proto : GcObj {
     std::string chunk;
     int line = 0;
     int length = 0;
+    /// Debug information for the debugger: each named variable, its slot and the code range where it is in scope
+    /// (startPc inclusive, endPc exclusive); `cell` when the slot holds a captured variable's cell.
+    struct LocalInfo { std::u16string name; std::uint32_t slot = 0, startPc = 0, endPc = 0xffffffffu; bool cell = false; };
+    std::vector<LocalInfo> locals;
     Proto() : GcObj(Kind::Proto) {}
     void Trace(Runtime& rt) override;
     std::size_t Bytes() const override {
@@ -556,6 +562,8 @@ struct Frame {
     Object* newTarget;
     GenObj* gen;            ///< the generator / async activation this frame belongs to
     Value extra;            ///< arguments past the declared parameters (an array) when the function needs them
+    int hookLine;           ///< the debugger line hook: the line it last reported for this frame (-1: none yet)
+    const Instr* hookPc;    ///< and the instruction it last saw (a jump back to the same line is a new line event)
 };
 
 struct Job {

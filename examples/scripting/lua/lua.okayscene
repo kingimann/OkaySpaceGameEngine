@@ -1,0 +1,134 @@
+okayscene 3
+name "Scripting example (lua)"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "d6eb7e96a53fe98faa4f3569a66d15ab"
+  active 1
+  parent -1
+  transform 0 0 0 0.40821794 -0.23456973 0.10938166 0.8754261 1 1 1
+  light 1 1 1 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "8df746c203310e90a3fc21029e0ee565"
+  active 1
+  tag "MainCamera"
+  parent -1
+  transform 0 4 12 -0.1305262 0 0 0.9914449 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "df70e4fdeec7d06abed894fa70b2e8e5"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 30 1 30
+  mesh "Cube" 0.45 0.5 0.45 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+end
+gameobject 3 "Player"
+  guid "c0ea30a94251cebc656cf6361c275a38"
+  active 1
+  parent -1
+  transform 0 2 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.3 0.6 0.9 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  animsm "" 0
+  animsmpos 0
+  animsmx 0
+  rigidbody3d 0 1 1 0 0 0 0 0 0 0.5 0.05 1 1 0 0.03 0
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+  script "lua" "-- Player (Lua, the OkayEngine script API). Every part of the engine a game script usually touches, once:
+-- it falls onto the ground and counts the hits, moves with the Right arrow key, spins, plays its sound, drives its
+-- animation's \"speed\", writes the score on screen, has the camera follow it, uses a timer, sends \"ping\" to Target,
+-- crafts a torch, saves and loads, adds a crate from a prefab and loads a part of the level over a few frames.
+local Player = {
+    -- setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"How fast the Right arrow key moves the player\"
+    speed = 3,
+    hits = 0,
+    score = 0,
+    ticks = 0,
+    timer_fired = false,
+    part_loaded = false,
+    saved = false,
+    loaded = false,
+}
+
+function Player:on_start()
+    Okay.log(\"Player (Lua) starts\")
+    Okay.Camera.follow(Okay.Objects.self())
+    Okay.Audio.play(\"beep.wav\")
+    Okay.Inventory.add(\"wood\", 2)
+    Okay.Inventory.add(\"cloth\", 1)
+    Okay.Inventory.craft(\"torch\")
+    Okay.Timer.after(0.5, \"on_timer\")
+    self.saved = Okay.Save.save(\"example_lua\", \"Lua example\")
+    self.loaded = Okay.Save.label(\"example_lua\") == \"Lua example\"   -- read back (Okay.Save.load would put the whole game back)
+    Okay.Objects.from_prefab(\"crate.okayprefab\", Vector3.new(3, 4, 0))
+    Okay.Scenes.add(\"part.okayscene\", Vector3.new(0, 0, 8), \"on_part_loaded\")
+end
+
+function Player:on_update(dt)
+    self.ticks = self.ticks + 1
+    Okay.Transform.turn_by(Vector3.new(0, 45 * dt, 0))
+    if Okay.Input.key_held(\"right\") then
+        Okay.Transform.move_by(Vector3.new(self.speed * dt, 0, 0))
+    end
+    Okay.Animation.set_number(\"speed\", self.speed)
+    Okay.UI.set_text(\"Score: \" .. self.score, \"Score\")
+    if self.ticks % 10 == 0 then
+        Okay.Events.send(\"ping\", self.ticks, \"Target\")
+    end
+end
+
+function Player:on_hit_begin(other)
+    self.hits = self.hits + 1
+    self.score = self.score + 10
+    Okay.Audio.play(\"beep.wav\")
+end
+
+function Player:on_timer()
+    self.timer_fired = true
+    self.score = self.score + 1
+end
+
+function Player:on_part_loaded()
+    self.part_loaded = true
+end
+
+return Player
+" "player.lua" 0
+  crafting 1 "torch" 1 2 "wood" 1 "cloth" 1 "" 0 "" "" 0
+  inventory 20 0 0 0 0 0 0.5 0 0
+  audio "beep.wav" 1 0 0 0 1 25 1 0 0 0 22000 0
+  comporder "MeshRenderer" "Rigidbody3D" "BoxCollider3D" "AudioSource" "AnimStateMachine" "Inventory" "Crafting" "ScriptComponent"
+end
+gameobject 4 "Target"
+  guid "96b2ccc5ca8e0f9b5a4a2664674853b8"
+  active 1
+  parent -1
+  transform 5 0.5 -2 0 0 0 1 1 1 1
+  mesh "Cube" 0.9 0.4 0.3 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "lua" "-- Target (Lua): counts the \"ping\" messages the Player sends and turns a little at each one.
+local Target = { pings = 0, last = 0 }
+
+function Target:ping(n)
+    self.pings = self.pings + 1
+    self.last = n
+    Okay.Transform.turn_by(Vector3.new(0, 15, 0))
+end
+
+return Target
+" "target.lua" 0
+end
+gameobject 5 "Score"
+  guid "66fd357052cb9cf65c51eb459cd9c199"
+  active 1
+  parent -1
+  transform -4 4 0 0 0 0 1 1 1 1
+  text "Score: 0" 1 1 1 1 0.1 0 12 12 0 0 0 0 0 0.78431374 1 1 0 0 0 0 0 0.9019608 0 220 48 1 0 0 0 0 0.54901963 0 0 0 0 0 0 0.47058824 0.627451 1 1 -1 0 0 "" 0 0.02 4
+end

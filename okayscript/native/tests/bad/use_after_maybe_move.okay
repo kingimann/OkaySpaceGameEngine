@@ -1,0 +1,15 @@
+module use_after_maybe_move
+
+// A move on one path of an `if` is enough: afterwards the variable may have no value.
+
+void Take(own String s) {
+    print(s.Length())
+}
+
+void main() {
+    String s = String("a")
+    if (s.Length() > 0) {
+        Take(own s)
+    }
+    print(s.Length())
+}

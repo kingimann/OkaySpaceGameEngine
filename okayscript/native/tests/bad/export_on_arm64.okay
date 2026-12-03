@@ -1,0 +1,7 @@
+module export_on_arm64
+
+// C interop is linux-x64 only so far (section 21): the System V convention. This file is built for linux-arm64
+// (export_on_arm64.flags) on every test pass.
+export "C" i32 okay_one() { return 1 }
+
+void main() {}

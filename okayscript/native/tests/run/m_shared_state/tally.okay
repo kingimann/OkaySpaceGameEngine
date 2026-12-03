@@ -1,0 +1,7 @@
+module tally
+
+public i32 count = 0
+
+public void bump() {
+    count += 1
+}

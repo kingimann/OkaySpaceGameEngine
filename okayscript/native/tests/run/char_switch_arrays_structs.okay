@@ -1,0 +1,44 @@
+module char_switch_arrays_structs
+
+struct Pair {
+    char first
+    char second
+}
+
+const char SEP = ','
+char letter = 'k'
+
+char shout(char c) {
+    switch (c) {
+    case 'a', 'e':
+        return 'A'
+    case 'z':
+        return 'Z'
+    default:
+        return c
+    }
+}
+
+char second_of(Pair p) {
+    return p.second
+}
+
+void main() {
+    print(shout('a'))
+    print(shout('e'))
+    print(shout('z'))
+    print(shout('q'))
+    char[3] arr = ['x', 'y', 'z']
+    arr[1] = 'Q'
+    foreach (c in arr) {
+        print(c)
+    }
+    Pair p = Pair { first = 'h', second = 'i' }
+    print(p.first)
+    print(second_of(p))
+    print(SEP)
+    print(letter)
+    letter = 'm'
+    print(letter)
+    print(SEP as u32)
+}

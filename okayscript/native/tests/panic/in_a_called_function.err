@@ -1,0 +1,3 @@
+panic: index out of bounds (index 4, length 4)
+  at p15.at (panic/in_a_called_function.okay:4:13)
+  at main (panic/in_a_called_function.okay:10:11)

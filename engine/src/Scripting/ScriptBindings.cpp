@@ -3,6 +3,7 @@
 // ScriptBindingsGenerated.cpp by scripts/gen_script_bindings.py; properties come from the PropertyRegistry.
 // Written for this engine from its own headers; no code from another project.
 #include "okay/Scripting/ScriptBindings.hpp"
+#include "FirstPersonHandsScript.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
@@ -280,6 +281,10 @@ Result GetMember(const V& handle, const std::string& name, V& out, std::string& 
         out = PropertyToScript(d->Get(*c));
         return Result::Ok;
     }
+    if (auto* hands = dynamic_cast<FirstPersonHands*>(c)) {   // not in the property registry: its own accessors
+        const V got = FpHandsGet(hands, name);
+        if (got.IsBool() || got.IsNumber() || got.IsVec3()) { out = got; return Result::Ok; }
+    }
     return Result::NotFound;   // the host may answer the object's own members (transform, name, tag)
 }
 
@@ -291,6 +296,7 @@ Result SetMember(const V& handle, const std::string& name, const V& v, std::stri
     const PropertyDesc* d = FindProperty(*c, name, info);
     if (!d) {
         if (name == "enabled") { c->enabled = v.AsBool(); return Result::Ok; }
+        if (auto* hands = dynamic_cast<FirstPersonHands*>(c); hands && FpHandsSet(hands, name, v)) return Result::Ok;
         return Result::NotFound;
     }
     PropertyValue pv;
@@ -327,7 +333,10 @@ Result CallOn(Component& c, const ClassBinding& cls, const std::string& method, 
         }
         if (firstNamed) break;
     }
-    if (!firstNamed) return Result::NotFound;
+    if (!firstNamed) {
+        if (auto* hands = dynamic_cast<FirstPersonHands*>(&c); hands && argc == 0 && FpHandsCall(hands, method)) { out = V(); return Result::Ok; }
+        return Result::NotFound;
+    }
     // Say why the nearest overload did not fit.
     const MethodBinding& m = *firstNamed;
     const std::string sig = cls.name + "." + m.name + "()";

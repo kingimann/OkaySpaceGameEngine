@@ -1,0 +1,7 @@
+module p7
+
+void main() {
+    u64 a = 10
+    u64 b = 0
+    print(a % b)
+}

@@ -1,0 +1,1 @@
+bad/import_private_global/main.okay:5:9: error OS2030: `counter` is private to module `lib`: add `public` to use it from another module

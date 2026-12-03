@@ -1,0 +1,1 @@
+bad/enum_compare_with_data.okay:8:11: error OS2012: `==` cannot compare Shape values (they carry data): use `match`

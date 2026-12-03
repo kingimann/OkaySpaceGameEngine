@@ -158,7 +158,7 @@ inline GameObject* BuildSlice2(Scene& scene) {
     // The no-code glue: a script on one object runs the quest buttons and fills the list.
     GameObject* demo = Child(scene, root, "Demo");
     demo->AddComponent<ScriptComponent>()->LoadSource(
-        "function start() {\n"
+        "function on_start() {\n"
         "  start_quest(\"wolves\");\n"
         "  run_action(\"array_push scores 120 ; array_push scores 85 ; array_push scores 40\");\n"
         "}\n"

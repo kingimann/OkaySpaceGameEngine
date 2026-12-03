@@ -1,11 +1,11 @@
 export default class P {
     moved = 0;
     dtSeen = 0;
-    Update(dt) {
-        this.dtSeen = Time.deltaTime;
-        if (Input.GetKey("d")) {
+    onUpdate(dt) {
+        this.dtSeen = Okay.Time.delta();
+        if (Okay.Input.keyHeld("d")) {
             this.moved++;
-            this.transform.Translate(Vector3.right.scale(dt));
+            Okay.Transform.moveBy(new Vector3(dt, 0, 0));
         }
     }
 }

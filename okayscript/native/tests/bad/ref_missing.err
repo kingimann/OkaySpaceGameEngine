@@ -1,0 +1,1 @@
+bad/ref_missing.okay:7:9: error OS2048: `Inc` changes this argument: write `ref` before it

@@ -17,7 +17,7 @@ gameobject 1 "Setup"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function start() {
+  script "okayscript" "function on_start() {
   define_action(\"undo\", \"chord:ctrl+z\");
   define_action(\"nextweapon\", \"wheel:up\", \"pad:rb\");
   define_action(\"prevweapon\", \"wheel:down\", \"pad:lb\");
@@ -36,7 +36,7 @@ gameobject 2 "Title"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   set_text(\"INPUT PLAYGROUND   keys, mouse, controller or touch: each station shows what the engine sees\");
 }" "" 0
   text "" 1 1 1 1 1.5 1 24 18.75 0 0 0 0 0 0.78431374 1 1 0 0 0 0 0 0.9019608 0 220 48 1 0 0 0 0 0.54901963 0 0 0 0 0 0 0.47058824 0.627451 1 1 -1 0 0 "" 0 0.02 4
@@ -47,7 +47,7 @@ gameobject 3 "A Devices"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   var s = \"A. DEVICES   last used: \" + input_device() + \"\\n\";
   s = s + \"mouse \" + round(mouse_x()) + \",\" + round(mouse_y()) + \"   wheel \" + mouse_wheel() + \"   controllers \" + gamepad_count() + \"\\n\";
   s = s + \"stick \" + to_fixed(gamepad_x(), 2) + \",\" + to_fixed(gamepad_y(), 2) + \"   Move \" + to_fixed(action_x(\"move\"), 2) + \",\" + to_fixed(action_y(\"move\"), 2) + \"\\n\";
@@ -62,7 +62,7 @@ gameobject 4 "B Timing"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   if (key_down(\"c\")) { action_consume(\"jump\"); }
   if (action_double_tap(\"interact\", 0.3)) { set(\"dbl\", 1.5); }
   set(\"dbl\", max(0, get(\"dbl\") - dt));
@@ -84,7 +84,7 @@ gameobject 5 "C Chords"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   var s = \"C. CHORDS and WHEEL   hold Ctrl, then press Z\\n\";
   s = s + \"Undo (Ctrl+Z): \" + action(\"undo\") + \"   Crouch (Ctrl alone): \" + action(\"crouch\") + \"   (a chord keeps its keys to itself)\\n\";
   s = s + \"Mouse wheel up: \" + action(\"nextweapon\") + \"   down: \" + action(\"prevweapon\");
@@ -98,7 +98,7 @@ gameobject 6 "D Curve"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   if (key_down(\"4\")) {
     var c = get(\"curve\") + 1;
     if (c > 3 || c < 2) { c = 2; }
@@ -127,7 +127,7 @@ gameobject 7 "E Rebind"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   if (key_down(\"5\")) { rebind(\"interact\", \"key:f\"); }
   if (key_down(\"6\")) { set(\"conf\", action_conflicts(\"jump\", \"key:e\")); rebind_swap(\"jump\", \"key:e\"); }
   if (key_down(\"7\")) { reset_bindings(); set(\"conf\", \"\"); }
@@ -148,7 +148,7 @@ gameobject 8 "F Players"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   if (key_down(\"h\")) { haptic(\"heartbeat\", 0); }
   if (key_down(\"j\")) { haptic(\"pulse\", 1); }
   if (key_down(\"0\")) { if (haptic_strength() > 0) { haptic_strength(0); } else { haptic_strength(1); } }
@@ -166,7 +166,7 @@ gameobject 9 "G Record"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function update(dt) {
+  script "okayscript" "function on_update(dt) {
   if (key_down(\"1\")) { input_record(\"start\"); }
   if (key_down(\"2\")) { input_record(\"stop\"); }
   if (key_down(\"3\")) { input_record(\"play\"); }
@@ -183,11 +183,11 @@ gameobject 10 "H Controller"
   active 1
   parent -1
   transform 0 0 0 0 0 0 1 1 1 1
-  script "okayscript" "function start() {
+  script "okayscript" "function on_start() {
   set(\"hslot\", 0);
   set(\"hevt\", \"\");
 }
-function update(dt) {
+function on_update(dt) {
   var slot = get(\"hslot\");
   var ev = pad_event();
   if (ev != \"\") { set(\"hevt\", ev); }

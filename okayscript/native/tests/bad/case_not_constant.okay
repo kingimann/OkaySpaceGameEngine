@@ -1,0 +1,9 @@
+module b3
+
+void main() {
+    i32 x = 1
+    i32 y = 2
+    switch (x) {
+        case y: print(1)
+    }
+}

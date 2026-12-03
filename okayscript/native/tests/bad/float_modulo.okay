@@ -1,0 +1,6 @@
+module b5
+
+void main() {
+    f64 x = 5.5
+    print(x % 2.0)
+}

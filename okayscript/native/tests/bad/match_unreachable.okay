@@ -1,0 +1,12 @@
+module m
+
+enum Color { Red, Green }
+
+void main() {
+    var c = Color.Red
+    match (c) {
+        Red => print(1)
+        _ => print(2)
+        Green => print(3)
+    }
+}

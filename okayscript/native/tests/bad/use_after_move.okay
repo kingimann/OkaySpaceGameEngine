@@ -1,0 +1,9 @@
+module use_after_move
+
+// Design note 3.1 rule 2: after a move the old variable cannot be read until it is set again.
+
+void main() {
+    List<i32> a = List<i32>()
+    List<i32> b = a
+    print(a.Length())
+}

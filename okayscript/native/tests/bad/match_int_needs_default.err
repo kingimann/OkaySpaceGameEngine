@@ -1,0 +1,1 @@
+bad/match_int_needs_default.okay:5:5: error OS2050: this `match` does not cover every other value (add `_ =>`)

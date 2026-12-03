@@ -46,7 +46,7 @@ int main() {
         auto* sc = s.CreateGameObject("Reader")->AddComponent<ScriptComponent>("okayscript");
         sc->LoadSource(
             std::string("var hp = 0; var nm = \"\";\n") +
-            "function start() {\n"
+            "function on_start() {\n"
             "  hp = data_num(\"" + path + "\", \"hp\");\n"
             "  nm = data_str(\"" + path + "\", \"name\");\n"
             "}\n");
@@ -62,7 +62,7 @@ int main() {
         const std::string abs = (dir / "abs_item.okaydata").string();
         sc->LoadSource(
             std::string("var hp = 0;\n") +
-            "function start() { hp = data_num(\"" + abs + "\", \"hp\", -1); }\n");
+            "function on_start() { hp = data_num(\"" + abs + "\", \"hp\", -1); }\n");
         s.Start();
         CHECK_NEAR(sc->VM()->GetGlobal("hp").AsFloat(), -1.0f, 1e-4f);   // refused -> the default
     }

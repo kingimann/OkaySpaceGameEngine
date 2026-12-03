@@ -1,0 +1,63 @@
+module own_cleanup_order
+
+// Design note 3.1 rule 1 and section 22: when values are cleaned up (scope end, newest first; overwrite; a new
+// value only lent, after its statement; `break`), and `ref` results as places (`h.At(2) = 30`).
+
+struct Res {
+    i32 id
+    void Cleanup(ref this) {
+        print("cleanup")
+        print(id)
+    }
+}
+
+struct Pair {
+    Res a
+    Res b
+}
+
+Res Make(i32 id) {
+    return Res{id = id}
+}
+
+void Take(own Res r) {
+    print("take")
+    print(r.id)
+}
+
+void Look(Res r) {
+    print(r.id)
+}
+
+struct Holder {
+    i32[4] vals
+    ref i32 At(ref this, u64 i) {
+        return vals[i]
+    }
+    ref i32 Get(this, u64 i) {
+        return vals[i]
+    }
+}
+
+void main() {
+    Res a = Make(1)
+    Res b = Make(2)
+    Take(own b)
+    Look(Make(3))
+    print("after look")
+    a = Make(4)
+    print("after assign")
+    Pair p = Pair{a = Make(5), b = Make(6)}
+    for (i32 i = 0; i < 2; i++) {
+        Res t = Make(10 + i)
+        if (i == 1) {
+            break
+        }
+    }
+    Holder h = Holder{vals = [1, 2, 3, 4]}
+    h.At(2) = 30
+    h.At(1) += 5
+    print(h.Get(2))
+    print(h.Get(1))
+    print("end")
+}

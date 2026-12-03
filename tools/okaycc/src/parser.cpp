@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 
@@ -9397,7 +9398,8 @@ private:
         d->file = p.file;
         auto arr = ty(Type::Kind::Array);
         arr->inner = ty(Type::Kind::Long);
-        arr->bound = eInt(14, p);
+        // 6 longs of header, then the saved registers of __okay_setjmp: 8 longs on x86-64, 14 on AArch64 (x19-x28, x29, sp, pc)
+        arr->bound = eInt(target() == Target::Arm64 ? 20 : 14, p);
         d->type = std::move(arr);
         return declStmt(std::move(d));
     }

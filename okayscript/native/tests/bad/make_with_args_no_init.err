@@ -1,0 +1,1 @@
+bad/make_with_args_no_init.okay:6:13: error OS2005: `P()` makes a value that starts as zeros and takes no arguments (P has no Init method)

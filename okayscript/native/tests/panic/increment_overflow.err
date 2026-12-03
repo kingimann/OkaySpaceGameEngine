@@ -1,0 +1,2 @@
+panic: integer overflow in i8 addition
+  at main (panic/increment_overflow.okay:7:6)

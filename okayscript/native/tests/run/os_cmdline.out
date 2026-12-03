@@ -1,0 +1,23 @@
+[prog][a][b][c]
+[C:\Program Files\x.exe][-v][two words]
+[p][a\"b]
+[p][a\\b c][d]
+[p][a\b\c]
+[p][a"b]
+[p][][x]
+[p][spaced][tabs]
+[p][unterminated arg]
+[p][a"b]
+[p][ab cd]
+[]
+"C:\a b\p.exe" plain "two words" "" "q\"uote" back\slash\ "tab	here" end\\ "\\\"x" "new
+line"
+true
+p plain "two words" "" "q\"uote" back\slash\ "tab	here" end\\ "\\\"x" "new
+line"
+true
+true
+104 233 8364 55348 56606 33 
+true
+true
+false

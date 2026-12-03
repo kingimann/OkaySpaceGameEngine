@@ -1,6 +1,7 @@
 // The type checker (ISO/IEC 9899 and 14882 constraints): class Checker and typecheckTu.
 // Moved out of parser.cpp unchanged (docs/engine/modularization_plan.md, batch T1).
 #include "ast.hpp"
+#include <algorithm>
 
 namespace okaycc {
 namespace compiler {

@@ -835,8 +835,8 @@ int main() {
         host.transform = player->transform;
         vm.Bind(&host);
         CHECK(vm.Load(
-            "AddComponent(\"FirstPersonHands\")\n"
-            "let h = GetComponent(\"FirstPersonHands\")\n"
+            "Okay.Objects.add_component(\"FirstPersonHands\")\n"
+            "let h = Okay.Objects.component(\"FirstPersonHands\")\n"
             "h.showWhenEmpty = true\n"
             "h.bobAmount = 0.25\n"
             "h.holdMode = 1\n"
@@ -850,7 +850,7 @@ int main() {
             CHECK_NEAR(got->bobAmount, 1.0f, 1e-4f);
         }
         CHECK(vm.Load(
-            "let h = GetComponent(\"FirstPersonHands\")\n"
+            "let h = Okay.Objects.component(\"FirstPersonHands\")\n"
             "h.othersArmLift = 0.2\n"
             "h.leftSleeve = true\n"));
         if (got) {

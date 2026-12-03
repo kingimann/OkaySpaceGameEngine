@@ -1,0 +1,1 @@
+bad/func_value_used_after_move.okay:6:11: error OS2059: `f` was moved on line 5: it cannot be used until it is set again

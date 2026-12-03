@@ -1,0 +1,129 @@
+okayscene 3
+name "Scripting example (javascript)"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "83eb87cecdac88c0f5d5e863c567134f"
+  active 1
+  parent -1
+  transform 0 0 0 0.40821794 -0.23456973 0.10938166 0.8754261 1 1 1
+  light 1 1 1 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "cf1c4cb07495b3c04ae75d35b284ca59"
+  active 1
+  tag "MainCamera"
+  parent -1
+  transform 0 4 12 -0.1305262 0 0 0.9914449 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "762cfd078d6f5b498658218d1aa24d79"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 30 1 30
+  mesh "Cube" 0.45 0.5 0.45 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+end
+gameobject 3 "Player"
+  guid "83416a67d1c33f152469dbacb111aad6"
+  active 1
+  parent -1
+  transform 0 2 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.3 0.6 0.9 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  animsm "" 0
+  animsmpos 0
+  animsmx 0
+  rigidbody3d 0 1 1 0 0 0 0 0 0 0.5 0.05 1 1 0 0.03 0
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+  script "javascript" "// Player (JavaScript, the OkayEngine script API). Every part of the engine a game script usually touches, once:
+// it falls onto the ground and counts the hits, moves with the Right arrow key, spins, plays its sound, drives its
+// animation's \"speed\", writes the score on screen, has the camera follow it, uses a timer, sends \"ping\" to Target,
+// crafts a torch, saves and loads, adds a crate from a prefab and loads a part of the level over a few frames.
+// setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"How fast the Right arrow key moves the player\"
+var speed = 3;
+var hits = 0;
+var score = 0;
+var ticks = 0;
+var timer_fired = false;
+var part_loaded = false;
+var saved = false;
+var loaded = false;
+
+function onStart() {
+    Okay.log(\"Player (JavaScript) starts\");
+    Okay.Camera.follow(Okay.Objects.self());
+    Okay.Audio.play(\"beep.wav\");
+    Okay.Inventory.add(\"wood\", 2);
+    Okay.Inventory.add(\"cloth\", 1);
+    Okay.Inventory.craft(\"torch\");
+    Okay.Timer.after(0.5, \"onTimer\");
+    saved = Okay.Save.save(\"example_javascript\", \"JavaScript example\");
+    loaded = Okay.Save.label(\"example_javascript\") === \"JavaScript example\";   // read back (Okay.Save.load would put the whole game back)
+    Okay.Objects.fromPrefab(\"crate.okayprefab\", new Vector3(3, 4, 0));
+    Okay.Scenes.add(\"part.okayscene\", new Vector3(0, 0, 8), \"onPartLoaded\");
+}
+
+function onUpdate(dt) {
+    ticks = ticks + 1;
+    Okay.Transform.turnBy(new Vector3(0, 45 * dt, 0));
+    if (Okay.Input.keyHeld(\"right\")) {
+        Okay.Transform.moveBy(new Vector3(speed * dt, 0, 0));
+    }
+    Okay.Animation.setNumber(\"speed\", speed);
+    Okay.UI.setText(\"Score: \" + score, \"Score\");
+    if (ticks % 10 === 0) {
+        Okay.Events.send(\"ping\", ticks, \"Target\");
+    }
+}
+
+function onHitBegin(other) {
+    hits = hits + 1;
+    score = score + 10;
+    Okay.Audio.play(\"beep.wav\");
+}
+
+function onTimer() {
+    timer_fired = true;
+    score = score + 1;
+}
+
+function onPartLoaded() {
+    part_loaded = true;
+}
+" "player.js" 0
+  crafting 1 "torch" 1 2 "wood" 1 "cloth" 1 "" 0 "" "" 0
+  inventory 20 0 0 0 0 0 0.5 0 0
+  audio "beep.wav" 1 0 0 0 1 25 1 0 0 0 22000 0
+  comporder "MeshRenderer" "Rigidbody3D" "BoxCollider3D" "AudioSource" "AnimStateMachine" "Inventory" "Crafting" "ScriptComponent"
+end
+gameobject 4 "Target"
+  guid "0f13a5b847900e0dea9dd35ed19903f0"
+  active 1
+  parent -1
+  transform 5 0.5 -2 0 0 0 1 1 1 1
+  mesh "Cube" 0.9 0.4 0.3 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "javascript" "// Target (JavaScript): counts the \"ping\" messages the Player sends and turns a little at each one.
+var pings = 0;
+var last = 0;
+
+function ping(n) {
+    pings = pings + 1;
+    last = n;
+    Okay.Transform.turnBy(new Vector3(0, 15, 0));
+}
+" "target.js" 0
+end
+gameobject 5 "Score"
+  guid "910883420b2aad6f1ab7883a891b7ba6"
+  active 1
+  parent -1
+  transform -4 4 0 0 0 0 1 1 1 1
+  text "Score: 0" 1 1 1 1 0.1 0 12 12 0 0 0 0 0 0.78431374 1 1 0 0 0 0 0 0.9019608 0 220 48 1 0 0 0 0 0.54901963 0 0 0 0 0 0 0.47058824 0.627451 1 1 -1 0 0 "" 0 0.02 4
+end

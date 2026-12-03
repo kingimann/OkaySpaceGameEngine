@@ -301,6 +301,9 @@ const char* ApiTypeName(ScriptApiType t) {
     case ScriptApiType::Float: return "float";
     case ScriptApiType::String: return "string";
     case ScriptApiType::Vector3: return "Vector3";
+    case ScriptApiType::Object: return "object";
+    case ScriptApiType::List: return "list";
+    case ScriptApiType::Any: return "any";
     }
     return "any";
 }

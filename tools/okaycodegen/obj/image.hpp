@@ -14,7 +14,20 @@ namespace okaycodegen {
 // globals) and the places still to fill in (fixes). The target's instruction selection fills
 // the code (x64/select.hpp), layoutData the data; an object writer (obj/elf.hpp) turns it into a
 // file. Moved here from okay-cc's elf.cpp (OkayCodegen stage 1).
-enum class FixKind { Rel32, Plt32, Pc32, Abs64 };
+// x86-64: a 32-bit relative jump or call (Rel32 inside the image, Plt32 to a symbol), a 32-bit
+// rip-relative operand (Pc32), a 64-bit address (Abs64). AArch64 (arm64/encode.hpp; `at` is the
+// instruction's offset): A64Jump26 a B to a label of the image (filled in locally), A64Call26 a BL to
+// a symbol, A64Branch19 a B.cond or CBZ/CBNZ to a label of the image, A64AdrpHi21 an ADRP of a
+// symbol's page, A64AddLo12 an ADD of the symbol's offset in its page, A64Ldst8/16/32/64 a load or
+// store through that offset (scaled by the access size). Abs64 is shared.
+enum class FixKind {
+    Rel32, Plt32, Pc32, Abs64,
+    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64
+};
+
+// The machine an Image holds code for; the ELF writers (obj/elf.hpp) set e_machine and the
+// relocation types from it.
+enum class Arch { X64, Arm64 };
 
 struct Fix {
     FixKind kind;
@@ -23,6 +36,8 @@ struct Fix {
 };
 
 struct Image {
+    Arch arch = Arch::X64;
+    std::size_t dataAlign = 1;  // layoutData starts the read-only and the writable data at a multiple of this
     std::vector<unsigned char> bytes;
     std::map<std::string, std::size_t> labels;
     std::vector<Fix> fixes;
@@ -48,6 +63,20 @@ struct Image {
     // recorded and the bytes are the same either way.
     bool listing = false;
     std::vector<std::pair<std::size_t, std::string>> notes;
+    // The source position of the code from `addr` on (where `addr` is an offset into `bytes`), one row each time the
+    // position of the IR instruction being selected changes. The selector fills it from Inst::pos (line 0 = unknown, no
+    // row). It does not change the bytes. A front end that wants a trace table or a line table reads it (obj/elf.hpp).
+    struct LineRow {
+        std::size_t addr = 0;
+        int file = -1;
+        int line = 0;
+        int col = 0;
+    };
+    std::vector<LineRow> lines;
+    // writeElfObject adds an empty ".note.GNU-stack" section: the GNU linkers then mark the program's stack as not
+    // executable (without it they assume the object needs an executable stack). Off by default, so okay-cc's objects
+    // keep their bytes; OkayScript's `--emit obj` turns it on.
+    bool noteGnuStack = false;
 };
 
 // Bytes, little-endian.
@@ -63,7 +92,82 @@ inline void u64(Image& im, std::uint64_t v) {
 
 inline void i32(Image& im, std::int32_t v) { u32(im, static_cast<std::uint32_t>(v)); }
 
+// The symbol of a function whose code was just appended to im.bytes, starting at `start`. (The
+// x86-64 selector writes the same fields out by hand at the end of selectFunction; it can call this.)
+inline void addFunctionSymbol(Image& im, const Function& f, std::size_t start) {
+    im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym});
+}
+
+// The label of block `block` of function `func`: every target names its blocks the same way.
+inline std::string blockLabel(const std::string& func, const std::string& block) { return func + "_" + block; }
+
+// Local, Lea, LeaSym, Load, Store, GLoad and GStore: the instructions a selector turns into memory accesses.
+inline bool isMemoryOp(Inst::Op op) {
+    return op == Inst::Op::Local || op == Inst::Op::Lea || op == Inst::Op::LeaSym || op == Inst::Op::Load ||
+           op == Inst::Op::Store || op == Inst::Op::GLoad || op == Inst::Op::GStore;
+}
+
+// The walk every target's instruction selection makes over a function's code: each block's label is set at its first
+// byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
+// `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists. Ends by
+// setting the label "<function>_epilogue" where the target then writes its return sequence.
+// Each instruction with a source position that differs from the last row (or the first one of this function, which
+// starts at byte `start`) adds a row to im.lines: the address-to-line table of panic traces and DWARF .debug_line.
+template <class Homes, class Mem, class Other>
+void selectBlocks(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const Homes& homes,
+                  Mem mem, Other other) {
+    std::size_t localIndex = 0;
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
+        for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
+            const Inst& in = b.code[ii];
+            if (in.pos.line > 0 && (im.lines.empty() || im.lines.back().addr < start || im.lines.back().file != in.pos.file ||
+                                    im.lines.back().line != in.pos.line || im.lines.back().col != in.pos.col)) {
+                Image::LineRow row;
+                row.addr = im.bytes.size();
+                row.file = in.pos.file;
+                row.line = in.pos.line;
+                row.col = in.pos.col;
+                im.lines.push_back(row);
+            }
+            if (isMemoryOp(in.op)) {
+                int off = 0;
+                if (in.op == Inst::Op::Local) off = localOff[localIndex++];
+                mem(in, off);
+            } else {
+                other(in, homes.spill[bi][ii], homes.reload[bi][ii]);
+            }
+        }
+    }
+    im.labels[f.name + "_epilogue"] = im.bytes.size();
+}
+
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
+
+// The first step of every executable's start code: false, with "missing main" in `error`, when the code has no main;
+// else the label "_start" at the end of the code so far (its offset in `entry`), the __okay_init_* functions to call
+// before main (in name order) and the __okay_fini_* functions to call after it (in the reverse order).
+bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
+                std::vector<std::string>& finis);
+
+// ---- The trace table (a stack trace with function names and source lines while a program runs; every target)
+// A module global named kTraceGlobal ("__okay_trace": read-only data, 8-byte aligned, with an 8-byte relocation at
+// offset 0 to the symbol "_start") is filled in with the trace table once the code is laid out: the function ranges, the
+// source rows (Image::lines) and the file names, as offsets into the code image, so a program can find the function and
+// the line of a return address. Layout (docs/scripting/okayscript_systems_design.md section 17), all numbers
+// little-endian u32 unless said, all offsets from the start of the table:
+//   0  u64  address of `_start` (the loader's relocation fills it in)
+//   8  "OKTR", 12 u32 version 1, 16 u32 offset of `_start` in the image, 20 u32 function count, 24 u32 row count,
+//   28 u32 file count, 32 u32 functions offset, 36 u32 rows offset, 40 u32 files offset, 44 u32 end of the code
+//   functions: { start, end, name offset, name length } in the order of Image::pubs
+//   rows:      { address, file, line, column } sorted by address
+//   files:     { name offset, name length }, then the bytes of the names
+extern const char* const kTraceGlobal;
+
+// The module's globals with the trace table global (if the module has one) filled in from the code already in `im`:
+// `startOff` is where `_start` is, `codeEnd` where the code ends. Call it after the code and before layoutData.
+Module withTraceTable(const Image& im, const Module& m, std::size_t startOff, std::size_t codeEnd);
 
 }  // namespace okaycodegen

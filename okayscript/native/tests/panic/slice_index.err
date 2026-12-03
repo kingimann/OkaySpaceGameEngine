@@ -1,0 +1,2 @@
+panic: index out of bounds (index 3, length 3)
+  at main (panic/slice_index.okay:8:12)

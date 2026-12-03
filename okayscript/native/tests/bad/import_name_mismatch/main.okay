@@ -1,0 +1,5 @@
+module bm1
+import lib
+
+void main() {
+}

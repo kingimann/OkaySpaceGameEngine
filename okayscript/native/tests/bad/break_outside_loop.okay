@@ -1,0 +1,6 @@
+module b1
+
+void main() {
+    i32 x = 1
+    break
+}

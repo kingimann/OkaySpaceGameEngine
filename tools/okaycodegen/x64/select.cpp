@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -202,23 +203,6 @@ int ccByte(Inst::Op op, bool uns) {
     }
 }
 
-void emitBin(Image& im, const Inst& in) {
-    loadRax(im, in.a);
-    if (in.b.kind == Operand::Kind::Imm && (in.op == Inst::Op::Add || in.op == Inst::Op::Sub) &&
-        in.b.imm >= -2147483648LL && in.b.imm <= 2147483647LL) {
-        aluImm(im, Rax, static_cast<std::int32_t>(in.b.imm), in.op == Inst::Op::Add ? 0 : 5);
-    } else {
-        loadRcx(im, in.b);
-        int opcode = 0x01;
-        if (in.op == Inst::Op::Sub) opcode = 0x29;
-        else if (in.op == Inst::Op::And) opcode = 0x21;
-        else if (in.op == Inst::Op::Or) opcode = 0x09;
-        else if (in.op == Inst::Op::Xor) opcode = 0x31;
-        aluReg(im, opcode, Rax, Rcx);
-    }
-    movSlotRax(im, in.dst);
-}
-
 // xmm = the operand: a constant (through rax), the value's xmm home, or its stack slot (width bytes).
 void loadXmm(Image& im, const Operand& o, int xmm, int width) {
     if (o.kind == Operand::Kind::Imm) {
@@ -294,6 +278,187 @@ void loadRaxCall(Image& im, const Operand& o, const std::vector<int>& spilled) {
     else loadRax(im, o);
 }
 
+
+// ---- Integer operands where they live (homes, slots, constants), so an instruction works on its registers directly
+// instead of going through rax and rcx each time.
+
+// The integer register that holds o, or -1 (a constant, a slot, a float home).
+int intReg(const Operand& o) { return o.kind == Operand::Kind::Reg && homeOf(o.reg) >= 0 ? kPhys[homeOf(o.reg)] : -1; }
+int intRegOf(int v) { return homeOf(v) >= 0 ? kPhys[homeOf(v)] : -1; }
+// o lives only in its stack slot.
+bool slotOnly(const Operand& o) { return o.kind == Operand::Kind::Reg && homeOf(o.reg) < 0 && fpHome(o.reg) < 0; }
+bool isImm32(const Operand& o) {
+    return o.kind == Operand::Kind::Imm && o.imm >= -2147483648LL && o.imm <= 2147483647LL;
+}
+
+// r = o.
+void loadReg(Image& im, int r, const Operand& o) {
+    if (o.kind == Operand::Kind::Imm) movImm(im, r, o.imm);
+    else if (intReg(o) >= 0) {
+        if (intReg(o) != r) movReg(im, r, intReg(o));
+    } else if (fpHome(o.reg) >= 0) movqXmmGp(im, fpHome(o.reg), r, false);
+    else movDisp(im, slotDisp(o.reg), r, false);
+}
+
+// dst = r.
+void storeReg(Image& im, int dst, int r) {
+    int h = intRegOf(dst);
+    if (h >= 0) {
+        if (h != r) movReg(im, h, r);
+    } else if (fpHome(dst) >= 0) {
+        movqXmmGp(im, fpHome(dst), r, true);
+    } else {
+        movDisp(im, slotDisp(dst), r, true);
+    }
+}
+
+// The register an integer result is computed in: the result's home, or rax when it has none or when the home is also
+// operand b's register (dst = a - dst), which loading a would overwrite.
+int intAcc(const Inst& in) {
+    int d = intRegOf(in.dst);
+    if (d < 0) return Rax;
+    if (intReg(in.b) == d && !(in.a.kind == Operand::Kind::Reg && in.a.reg == in.b.reg)) return Rax;
+    return d;
+}
+
+// acc = acc <op> b for Add, Sub, And, Or, Xor and Mul: b as a 32-bit constant, a register, the slot (memory operand),
+// or through rcx.
+void aluWith(Image& im, Inst::Op op, int acc, const Operand& b) {
+    int rmOp = 0x01, regOp = 0x03, ext = 0;  // add r/m, r; add r, r/m; 81 /0
+    if (op == Inst::Op::Sub) rmOp = 0x29, regOp = 0x2B, ext = 5;
+    else if (op == Inst::Op::And) rmOp = 0x21, regOp = 0x23, ext = 4;
+    else if (op == Inst::Op::Or) rmOp = 0x09, regOp = 0x0B, ext = 1;
+    else if (op == Inst::Op::Xor) rmOp = 0x31, regOp = 0x33, ext = 6;
+    const bool mul = op == Inst::Op::Mul;
+    if (isImm32(b)) {
+        if (mul) imulImm(im, acc, acc, static_cast<std::int32_t>(b.imm));
+        else aluImm(im, acc, static_cast<std::int32_t>(b.imm), ext);
+        return;
+    }
+    if (slotOnly(b)) {
+        aluFrame(im, mul ? 0xAF : regOp, acc, slotDisp(b.reg));
+        return;
+    }
+    int r = intReg(b);
+    if (r < 0) {
+        loadReg(im, Rcx, b);
+        r = Rcx;
+    }
+    if (mul) imulReg(im, acc, r);
+    else aluReg(im, rmOp, acc, r);
+}
+
+// cmp a, b with a in a register (its home or rax).
+void cmpWith(Image& im, const Operand& a, const Operand& b) {
+    int ra = intReg(a);
+    if (ra < 0) {
+        loadReg(im, Rax, a);
+        ra = Rax;
+    }
+    if (isImm32(b)) {
+        aluImm(im, ra, static_cast<std::int32_t>(b.imm), 7);
+    } else if (slotOnly(b)) {
+        aluFrame(im, 0x3B, ra, slotDisp(b.reg));
+    } else {
+        int rb = intReg(b);
+        if (rb < 0) {
+            loadReg(im, Rcx, b);
+            rb = Rcx;
+        }
+        aluReg(im, 0x39, ra, rb);
+    }
+}
+
+// ---- Branches. A compare whose only use is the branch right after it sets the flags for that branch (no 0/1 value),
+// and a jump to the block placed next is left out.
+struct BranchPlan {
+    std::set<const Inst*> fused;               // compares fused with the next instruction (a Br on their result)
+    std::map<const Inst*, std::string> next;   // each block's last instruction: the name of the block after it
+    const Inst* last = nullptr;                // the function's last instruction (a Ret there falls into the epilogue)
+};
+BranchPlan curPlan;
+// The condition a fused compare left in the flags: kind 1 a condition nibble, 2 float equal (ZF and not PF),
+// 3 float not equal (not ZF, or PF).
+struct Pending {
+    int kind = 0;
+    int cc = 0;
+};
+Pending pending;
+
+BranchPlan planBranches(const Function& f) {
+    BranchPlan p;
+    std::map<int, int> uses;
+    auto use = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) ++uses[o.reg];
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            use(in.a);
+            use(in.b);
+            for (const Operand& x : in.args) use(x);
+            for (const Operand& x : in.memArgs) use(x);
+            for (const Operand& x : in.fpArgs) use(x);
+        }
+    for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
+        const Block& b = f.blocks[bi];
+        if (b.code.empty()) continue;
+        p.next[&b.code.back()] = bi + 1 < f.blocks.size() ? f.blocks[bi + 1].name : std::string();
+        for (std::size_t i = 0; i + 1 < b.code.size(); ++i) {
+            const Inst& c = b.code[i];
+            const Inst& br = b.code[i + 1];
+            bool cmp = c.op == Inst::Op::Ceq || c.op == Inst::Op::Cne || c.op == Inst::Op::Clt || c.op == Inst::Op::Cle ||
+                       c.op == Inst::Op::Cgt || c.op == Inst::Op::Cge;
+            if (cmp && c.dst >= 0 && br.op == Inst::Op::Br && br.a.kind == Operand::Kind::Reg && br.a.reg == c.dst &&
+                uses[c.dst] == 1)
+                p.fused.insert(&c);
+        }
+    }
+    for (auto it = f.blocks.rbegin(); it != f.blocks.rend(); ++it)
+        if (!it->code.empty()) {
+            p.last = &it->code.back();
+            break;
+        }
+    return p;
+}
+
+std::string nextBlock(const Inst& in) {
+    auto it = curPlan.next.find(&in);
+    return it == curPlan.next.end() ? std::string("\x01") : it->second;  // "\x01": not a block's last instruction
+}
+
+// Branch to `yes` when the pending condition holds, else to `no`, leaving out a jump to the next block.
+void branchOn(Image& im, const Function& f, const Inst& in, Pending c) {
+    const std::string yes = blockLabel(f.name, in.label), no = blockLabel(f.name, in.label2);
+    const std::string nb = nextBlock(in);
+    const bool yesNext = nb == in.label, noNext = nb == in.label2;
+    const int P = 0xA, E = 0x4, NE = 0x5;
+    if (c.kind == 2) {  // equal: ZF = 1 and PF = 0
+        jccRel(im, P, no);
+        if (yesNext) jccRel(im, NE, no);
+        else {
+            jccRel(im, E, yes);
+            if (!noNext) jmpRel(im, no);
+        }
+    } else if (c.kind == 3) {  // not equal: ZF = 0 or PF = 1
+        jccRel(im, P, yes);
+        if (yesNext) jccRel(im, E, no);
+        else {
+            jccRel(im, NE, yes);
+            if (!noNext) jmpRel(im, no);
+        }
+    } else if (yesNext) {
+        jccRel(im, c.cc ^ 1, no);
+    } else {
+        jccRel(im, c.cc, yes);
+        if (!noNext) jmpRel(im, no);
+    }
+}
+
+void loadRegCall(Image& im, int r, const Operand& o, const std::vector<int>& spilled) {
+    if (o.kind == Operand::Kind::Reg && listed(o.reg, spilled)) movDisp(im, slotDisp(o.reg), r, false);
+    else loadReg(im, r, o);
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
     if (in.fp && in.op == Inst::Op::Cvt) {
@@ -367,6 +532,22 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     if (in.fp && (in.op == Inst::Op::Ceq || in.op == Inst::Op::Cne || in.op == Inst::Op::Clt || in.op == Inst::Op::Cle ||
                   in.op == Inst::Op::Cgt || in.op == Inst::Op::Cge)) {
         // UCOMISS (0F 2E) or UCOMISD (66 0F 2E): a in a register, b a register or the slot.
+        if (curPlan.fused.count(&in)) {
+            // Flags for the branch after it. a < b is b > a (and a <= b is b >= a): "above" is false when unordered.
+            const bool swap = in.op == Inst::Op::Clt || in.op == Inst::Op::Cle;
+            const Operand& first = swap ? in.b : in.a;
+            const Operand& second = swap ? in.a : in.b;
+            int r = fpHome(first);
+            if (r < 0) {
+                loadXmm(im, first, 0, in.extra);
+                r = 0;
+            }
+            fpWith(im, single ? "ucomiss" : "ucomisd", single ? 0 : 0x66, 0x2E, r, second, in.extra);
+            if (in.op == Inst::Op::Ceq) pending = Pending{2, 0};
+            else if (in.op == Inst::Op::Cne) pending = Pending{3, 0};
+            else pending = Pending{1, (in.op == Inst::Op::Cgt || in.op == Inst::Op::Clt) ? 0x7 : 0x3};  // ja, jae
+            return;
+        }
         int aReg = fpHome(in.a);
         if (aReg < 0) {
             loadXmm(im, in.a, 0, in.extra);
@@ -400,7 +581,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         return;
     }
     switch (in.op) {
-    case Inst::Op::Mov:
+    case Inst::Op::Mov: {
         if (in.extra == 8 && (fpHome(in.dst) >= 0 || fpHome(in.a) >= 0)) {
             // a copy of a float value (all 8 bytes): register to register when it can
             int acc = fpHome(in.dst) >= 0 ? fpHome(in.dst) : fpHome(in.a);
@@ -408,30 +589,44 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             storeXmm(im, acc, in.dst, 8);
             break;
         }
-        loadRax(im, in.a);
-        sext(im, in.extra, in.uns);
-        movSlotRax(im, in.dst);
+        int d = intRegOf(in.dst);
+        const bool narrows = in.extra == 1 || in.extra == 2 || in.extra == 4;
+        if (!narrows && d < 0 && isImm32(in.a) && fpHome(in.dst) < 0) {
+            storeMemImm(im, Rbp, slotDisp(in.dst), static_cast<std::int32_t>(in.a.imm), 8);
+            break;
+        }
+        int acc = d >= 0 ? d : Rax;
+        loadReg(im, acc, in.a);
+        if (narrows) sextReg(im, acc, in.extra, in.uns);
+        storeReg(im, in.dst, acc);
         break;
+    }
     case Inst::Op::Add:
     case Inst::Op::Sub:
     case Inst::Op::And:
     case Inst::Op::Or:
     case Inst::Op::Xor:
-        emitBin(im, in);
+    case Inst::Op::Mul: {
+        int acc = intAcc(in);
+        loadReg(im, acc, in.a);
+        aluWith(im, in.op, acc, in.b);
+        storeReg(im, in.dst, acc);
         break;
-    case Inst::Op::Mul:
-        loadRax(im, in.a);
-        loadRcx(im, in.b);
-        imulReg(im, Rax, Rcx);
-        movSlotRax(im, in.dst);
-        break;
+    }
     case Inst::Op::Shl:
-    case Inst::Op::Shr:
-        loadRax(im, in.a);
-        loadRcx(im, in.b);
-        shiftCl(im, Rax, in.op == Inst::Op::Shl ? 4 : (in.arith ? 7 : 5));  // SHL /4, SHR /5, SAR /7
-        movSlotRax(im, in.dst);
+    case Inst::Op::Shr: {
+        const int ext = in.op == Inst::Op::Shl ? 4 : (in.arith ? 7 : 5);  // SHL /4, SHR /5, SAR /7
+        int acc = intAcc(in);
+        loadReg(im, acc, in.a);
+        if (in.b.kind == Operand::Kind::Imm) {
+            shiftImm(im, acc, ext, static_cast<int>(in.b.imm & 63));  // the count is taken mod 64, as by cl
+        } else {
+            loadReg(im, Rcx, in.b);
+            shiftCl(im, acc, ext);
+        }
+        storeReg(im, in.dst, acc);
         break;
+    }
     case Inst::Op::Div:
     case Inst::Op::Mod:
         loadRax(im, in.a);
@@ -445,48 +640,58 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         }
         loadRcx(im, in.b);
         unaryF7(im, Rcx, in.uns ? 6 : 7);  // DIV /6, IDIV /7
-        if (in.op == Inst::Op::Div) movSlotRax(im, in.dst);
-        else {
-            movReg(im, Rax, Rdx);
-            movSlotRax(im, in.dst);
-        }
+        storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
     case Inst::Op::Neg:
-        loadRax(im, in.a);
-        unaryF7(im, Rax, 3);
-        movSlotRax(im, in.dst);
+    case Inst::Op::Not: {
+        int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        loadReg(im, acc, in.a);
+        unaryF7(im, acc, in.op == Inst::Op::Neg ? 3 : 2);
+        storeReg(im, in.dst, acc);
         break;
-    case Inst::Op::Not:
-        loadRax(im, in.a);
-        unaryF7(im, Rax, 2);
-        movSlotRax(im, in.dst);
-        break;
+    }
     case Inst::Op::Ceq:
     case Inst::Op::Cne:
     case Inst::Op::Clt:
     case Inst::Op::Cle:
     case Inst::Op::Cgt:
-    case Inst::Op::Cge:
-        loadRax(im, in.a);
-        loadRcx(im, in.b);
-        aluReg(im, 0x39, Rax, Rcx);
-        setcc(im, ccByte(in.op, in.uns));
-        movzxAl(im);
-        movSlotRax(im, in.dst);
+    case Inst::Op::Cge: {
+        cmpWith(im, in.a, in.b);
+        const int cc = ccByte(in.op, in.uns) & 15;
+        if (curPlan.fused.count(&in)) {
+            pending = Pending{1, cc};
+            break;
+        }
+        int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        setccReg(im, cc, d);
+        storeReg(im, in.dst, d);
         break;
+    }
     case Inst::Op::Jmp:
-        jmpRel(im, blockLabel(f.name, in.label));
+        if (nextBlock(in) != in.label) jmpRel(im, blockLabel(f.name, in.label));
         break;
-    case Inst::Op::Br:
-        loadRax(im, in.a);
-        aluReg(im, 0x85, Rax, Rax);
-        jneRel(im, blockLabel(f.name, in.label));
-        jmpRel(im, blockLabel(f.name, in.label2));
+    case Inst::Op::Br: {
+        if (pending.kind != 0) {
+            Pending c = pending;
+            pending = Pending();
+            branchOn(im, f, in, c);
+            break;
+        }
+        int r = intReg(in.a);
+        if (r < 0) {
+            loadReg(im, Rax, in.a);
+            r = Rax;
+        }
+        aluReg(im, 0x85, r, r);
+        branchOn(im, f, in, Pending{1, 0x5});  // jne: not zero
         break;
-    case Inst::Op::LeaFrame:
-        leaRaxRbp(im, static_cast<std::int32_t>(in.a.imm));
-        movSlotRax(im, in.dst);
+    }
+    case Inst::Op::LeaFrame: {
+        int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        leaRbp(im, d, static_cast<std::int32_t>(in.a.imm));
+        storeReg(im, in.dst, d);
         break;
+    }
     case Inst::Op::Call: {
         for (int v : spilled) spillSlot(im, v, true);
         const bool w = onWin();
@@ -520,10 +725,10 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         }
         int nreg = static_cast<int>(in.args.size()) < regLimit ? static_cast<int>(in.args.size()) : regLimit;
         if (!in.memArgs.empty()) nreg = static_cast<int>(in.args.size());
-        for (int i = 0; i < nreg && i < regLimit; ++i) {
-            loadRaxCall(im, in.args[static_cast<std::size_t>(i)], spilled);
-            movReg(im, intArgReg(i), Rax);
-        }
+        // Straight into the argument registers: a value in a caller-saved home (rsi, rdi, r8, r9 among them) was written
+        // to its slot above and is read from there, so no argument register is overwritten before it is read.
+        for (int i = 0; i < nreg && i < regLimit; ++i)
+            loadRegCall(im, intArgReg(i), in.args[static_cast<std::size_t>(i)], spilled);
         // Windows x64: the 32 bytes of shadow space sit between the return address and the stack arguments.
         if (w) aluImm(im, Rsp, kWin64ShadowBytes, 5);
         if (in.func.empty()) {
@@ -642,7 +847,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             aluImm(im, Rsp, bytes, 0);
         }
         if (in.fp && in.dst >= 0) storeXmm(im, 0, in.dst, in.extra);
-        else if (in.dst >= 0) movSlotRax(im, in.dst);
+        else if (in.dst >= 0) storeReg(im, in.dst, Rax);
         if (in.b.kind == Operand::Kind::Reg && in.fpB) {
             storeXmm(im, in.fp ? 1 : 0, in.b.reg, 8);  // the second eightbyte, SSE class (ir.hpp, fpB)
         } else if (in.b.kind == Operand::Kind::Reg) {
@@ -660,7 +865,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             loadXmm(im, in.a, 0, in.extra);
             if (in.b.kind != Operand::Kind::None && in.fpB) loadXmm(im, in.b, 1, 8);
             else if (in.b.kind != Operand::Kind::None) loadRax(im, in.b);  // after the xmm loads: they may use rax
-            jmpRel(im, f.name + "_epilogue");
+            if (&in != curPlan.last) jmpRel(im, f.name + "_epilogue");
             break;
         }
         if (in.b.kind != Operand::Kind::None && in.fpB) {
@@ -675,7 +880,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             loadRax(im, in.a);
             sext(im, in.extra, in.uns);
         }
-        jmpRel(im, f.name + "_epilogue");
+        if (&in != curPlan.last) jmpRel(im, f.name + "_epilogue");
         break;
     default:
         break;
@@ -685,40 +890,57 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
 void emitMem(Image& im, const Inst& in, int localOff) {
     switch (in.op) {
     case Inst::Op::Local:
-        leaRaxRbp(im, localOff);
-        movSlotRax(im, in.dst);
+    case Inst::Op::Lea: {
+        int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        leaRbp(im, d, in.op == Inst::Op::Local ? localOff : slotDisp(in.a.reg));
+        storeReg(im, in.dst, d);
         break;
-    case Inst::Op::Lea:
-        leaRaxRbp(im, slotDisp(in.a.reg));
-        movSlotRax(im, in.dst);
-        break;
+    }
     case Inst::Op::LeaSym:
         leaRaxRip(im, in.func);
-        movSlotRax(im, in.dst);
+        storeReg(im, in.dst, Rax);
         break;
-    case Inst::Op::Load:
-        loadRax(im, in.a);
+    case Inst::Op::Load: {
+        int base = intReg(in.a);
+        if (base < 0) {
+            loadReg(im, Rax, in.a);
+            base = Rax;
+        }
         if (fpHome(in.dst) >= 0 && (in.extra == 4 || in.extra == 8)) {
             // a float value straight into its xmm home (for 4 bytes the upper half is unspecified, as it is for every
             // 4-byte float value: float operations leave it so)
-            xmmBase(im, fpHome(in.dst), Rax, 0, in.extra, false);
+            xmmBase(im, fpHome(in.dst), base, 0, in.extra, false);
             break;
         }
-        loadMemRax(im, in.extra, in.uns);
-        movSlotRax(im, in.dst);
+        int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+        loadMem(im, d, base, 0, in.extra, in.uns);
+        storeReg(im, in.dst, d);
         break;
-    case Inst::Op::Store:
-        loadRax(im, in.a);
-        if (fpHome(in.b) >= 0 && (in.extra == 4 || in.extra == 8)) {
-            xmmBase(im, fpHome(in.b), Rax, 0, in.extra, true);
-            break;
+    }
+    case Inst::Op::Store: {
+        int base = intReg(in.a);
+        if (base < 0) {
+            loadReg(im, Rax, in.a);
+            base = Rax;
         }
-        loadRcx(im, in.b);
-        storeMemRcx(im, in.extra);
+        const int width = in.extra == 0 ? 8 : in.extra;
+        if (fpHome(in.b) >= 0 && (width == 4 || width == 8)) {
+            xmmBase(im, fpHome(in.b), base, 0, width, true);
+        } else if (in.b.kind == Operand::Kind::Imm && (width < 8 || isImm32(in.b))) {
+            storeMemImm(im, base, 0, static_cast<std::int32_t>(in.b.imm), width);  // the low bytes of the constant
+        } else {
+            int r = intReg(in.b);
+            if (r < 0) {
+                loadReg(im, Rcx, in.b);
+                r = Rcx;
+            }
+            storeMem(im, base, 0, r, width);
+        }
         break;
+    }
     case Inst::Op::GLoad:
         loadRipRax(im, in.func, in.extra, in.uns);
-        movSlotRax(im, in.dst);
+        storeReg(im, in.dst, Rax);
         break;
     case Inst::Op::GStore:
         loadRax(im, in.a);
@@ -748,6 +970,8 @@ void selectFunction(Image& im, const Function& f, Target target) {
             refuse(im, "Windows x64: integer and float parameters together (positions) are not done yet");
     }
     curHomes = &homes;
+    curPlan = planBranches(f);
+    pending = Pending();
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
     int slots = slotCount(f);

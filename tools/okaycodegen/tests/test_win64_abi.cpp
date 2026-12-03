@@ -103,14 +103,12 @@ int main() {
         check("sub rsp, 32 before the call", sh != kNone && cl != kNone && sh < cl);
         std::vector<unsigned char> addShadow = {0x48, 0x81, 0xC4, 0x20, 0x00, 0x00, 0x00};  // add rsp, 32
         check("add rsp, 32 after the call", cl != kNone && find(b, addShadow, cl) != kNone);
-        // Each argument goes rax <- value, then reg <- rax.
+        // Each argument is loaded straight into its register.
         Image e4;
-        x64::movImm(e4, x64::Rax, 4);
-        x64::movReg(e4, x64::R9, x64::Rax);
+        x64::movImm(e4, x64::R9, 4);
         check("argument 4 goes to r9", find(b, e4.bytes) != kNone);
         Image e1;
-        x64::movImm(e1, x64::Rax, 1);
-        x64::movReg(e1, x64::Rcx, x64::Rax);
+        x64::movImm(e1, x64::Rcx, 1);
         check("argument 1 goes to rcx", find(b, e1.bytes) != kNone);
         std::vector<unsigned char> sysv = code(f, x64::Target::SysV);
         check("System V does not open a shadow space", find(sysv, subShadow) == kNone);

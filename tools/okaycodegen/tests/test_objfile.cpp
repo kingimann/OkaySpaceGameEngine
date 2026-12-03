@@ -86,8 +86,8 @@ int main() {
             check("section 3 is .data", cstr(obj, shstr + sh(3, 0, 4)) == ".data");
             // .data holds the global's eight bytes.
             check(".data bytes", sh(3, 32, 8) == 8 && obj[sh(3, 24, 8)] == 1 && obj[sh(3, 24, 8) + 7] == 8);
-            // .text: the function (24 bytes, test_encode's "ret 42").
-            check(".text size", sh(1, 32, 8) == 24 && obj[sh(1, 24, 8)] == 0x55);
+            // .text: the function (14 bytes, test_encode's "ret 42", whose Ret falls into the epilogue).
+            check(".text size", sh(1, 32, 8) == 14 && obj[sh(1, 24, 8)] == 0x55);
             // .symtab (type SHT_SYMTAB 2, entries of 24 bytes): main and table are global symbols.
             bool sawMain = false, sawTable = false;
             std::uint64_t symOff = sh(7, 24, 8), symSize = sh(7, 32, 8), strOff = sh(8, 24, 8);

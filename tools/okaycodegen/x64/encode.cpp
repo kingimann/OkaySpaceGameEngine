@@ -261,32 +261,45 @@ void loadMemRax(Image& im, int width, bool uns) {
     loadMem(im, Rax, Rax, 0, width, uns);
 }
 
-std::string memAt(int base, int disp) {
-    if (disp == 0) return "[" + r64(base) + "]";
-    return "[" + r64(base) + (disp < 0 ? "-" : "+") + std::to_string(disp < 0 ? -static_cast<long long>(disp) : disp) + "]";
+std::string memAt(int base, int disp, int index, int scale) {
+    std::string s = "[" + r64(base);
+    if (index >= 0) s += "+" + r64(index) + (scale > 1 ? "*" + std::to_string(scale) : "");
+    if (disp != 0) s += (disp < 0 ? "-" : "+") + std::to_string(disp < 0 ? -static_cast<long long>(disp) : disp);
+    return s + "]";
 }
 
-void memOperand(Image& im, int reg, int base, int disp) {
+static int rexX(int index) { return index >= 0 && (index & 8) ? 2 : 0; }
+
+void memOperand(Image& im, int reg, int base, int disp, int index, int scale) {
     // mod 00 with rm 101 is rip-relative and rm 100 needs a SIB byte (Intel SDM vol. 2, tables 2-2 and 2-3): rbp and r13
-    // take a displacement, rsp and r12 the SIB byte 24 (no index, the base itself).
+    // take a displacement, rsp and r12 the SIB byte 24 (no index, the base itself). With an index, rm is 100 and the
+    // SIB byte holds scale (00 1, 01 2, 10 4, 11 8), index and base (table 2-3; index 100 would mean none, so rsp is
+    // never an index).
     int mod = disp == 0 && (base & 7) != Rbp ? 0 : (disp >= -128 && disp <= 127 ? 1 : 2);
-    u8(im, modrm(mod, reg, base));
-    if ((base & 7) == Rsp) u8(im, 0x24);
+    if (index >= 0) {
+        const int ss = scale == 8 ? 3 : scale == 4 ? 2 : scale == 2 ? 1 : 0;
+        u8(im, modrm(mod, reg, Rsp));
+        u8(im, (ss << 6) | ((index & 7) << 3) | (base & 7));
+    } else {
+        u8(im, modrm(mod, reg, base));
+        if ((base & 7) == Rsp) u8(im, 0x24);
+    }
     if (mod == 1) u8(im, static_cast<unsigned>(disp) & 0xffu);
     else if (mod == 2) i32(im, disp);
 }
 
-void loadMem(Image& im, int dst, int base, int disp, int width, bool uns) {
+void loadMem(Image& im, int dst, int base, int disp, int width, bool uns, int index, int scale) {
     note(im, [&] {
-        if (width == 8 || width == 0) return "mov " + r64(dst) + ", " + memAt(base, disp);
-        if (width == 4) return (uns ? "mov " + r32(dst) : "movsxd " + r64(dst)) + ", dword " + memAt(base, disp);
-        return std::string(uns ? "movzx " : "movsx ") + r64(dst) + ", " + sizeName(width) + " " + memAt(base, disp);
+        const std::string m = memAt(base, disp, index, scale);
+        if (width == 8 || width == 0) return "mov " + r64(dst) + ", " + m;
+        if (width == 4) return (uns ? "mov " + r32(dst) : "movsxd " + r64(dst)) + ", dword " + m;
+        return std::string(uns ? "movzx " : "movsx ") + r64(dst) + ", " + sizeName(width) + " " + m;
     });
     if (width == 4 && uns) {
-        if ((dst & 8) || (base & 8)) u8(im, 0x40 | ((dst & 8) ? 4 : 0) | ((base & 8) ? 1 : 0));
+        if ((dst & 8) || (base & 8) || rexX(index)) u8(im, 0x40 | ((dst & 8) ? 4 : 0) | rexX(index) | ((base & 8) ? 1 : 0));
         u8(im, 0x8B);
     } else {
-        rexW(im, dst, base);
+        u8(im, 0x48 | ((dst & 8) ? 4 : 0) | rexX(index) | ((base & 8) ? 1 : 0));
         if (width == 8 || width == 0) {
             u8(im, 0x8B);
         } else if (width == 4) {
@@ -296,29 +309,32 @@ void loadMem(Image& im, int dst, int base, int disp, int width, bool uns) {
             u8(im, uns ? (width == 1 ? 0xB6 : 0xB7) : (width == 1 ? 0xBE : 0xBF));
         }
     }
-    memOperand(im, dst, base, disp);
+    memOperand(im, dst, base, disp, index, scale);
 }
 
-void storeMem(Image& im, int base, int disp, int src, int width) {
+void storeMem(Image& im, int base, int disp, int src, int width, int index, int scale) {
     note(im, [&] {
         std::string v = width == 1 ? r8(src) : width == 2 ? r16(src) : width == 4 ? r32(src) : r64(src);
-        return "mov " + (width == 8 || width == 0 ? std::string() : sizeName(width) + " ") + memAt(base, disp) + ", " + v;
+        return "mov " + (width == 8 || width == 0 ? std::string() : sizeName(width) + " ") + memAt(base, disp, index, scale) +
+               ", " + v;
     });
     if (width == 2) u8(im, 0x66);
-    int rex = 0x40 | ((width == 8 || width == 0) ? 8 : 0) | ((src & 8) ? 4 : 0) | ((base & 8) ? 1 : 0);
+    int rex = 0x40 | ((width == 8 || width == 0) ? 8 : 0) | ((src & 8) ? 4 : 0) | rexX(index) | ((base & 8) ? 1 : 0);
     // a byte of sil or dil (rather than dh, bh) needs a REX prefix even when it has no other bits
     if (rex != 0x40 || (width == 1 && src >= 4)) u8(im, rex);
     u8(im, width == 1 ? 0x88 : 0x89);
-    memOperand(im, src, base, disp);
+    memOperand(im, src, base, disp, index, scale);
 }
 
-void storeMemImm(Image& im, int base, int disp, std::int32_t imm, int width) {
-    note(im, [&] { return "mov " + sizeName(width == 0 ? 8 : width) + " " + memAt(base, disp) + ", " + std::to_string(imm); });
+void storeMemImm(Image& im, int base, int disp, std::int32_t imm, int width, int index, int scale) {
+    note(im, [&] {
+        return "mov " + sizeName(width == 0 ? 8 : width) + " " + memAt(base, disp, index, scale) + ", " + std::to_string(imm);
+    });
     if (width == 2) u8(im, 0x66);
-    int rex = 0x40 | ((width == 8 || width == 0) ? 8 : 0) | ((base & 8) ? 1 : 0);
+    int rex = 0x40 | ((width == 8 || width == 0) ? 8 : 0) | rexX(index) | ((base & 8) ? 1 : 0);
     if (rex != 0x40) u8(im, rex);
     u8(im, width == 1 ? 0xC6 : 0xC7);
-    memOperand(im, 0, base, disp);
+    memOperand(im, 0, base, disp, index, scale);
     if (width == 1) u8(im, static_cast<unsigned>(imm) & 0xffu);
     else if (width == 2) {
         u8(im, static_cast<unsigned>(imm) & 0xffu);
@@ -449,9 +465,9 @@ namespace {
 std::string xmmName(int x) { return "xmm" + std::to_string(x); }
 
 // The mandatory prefix, then REX (W, R from reg, B from rm) when needed, then 0F and the opcode.
-void sseHead(Image& im, int prefix, int opcode, int reg, int rm, bool w) {
+void sseHead(Image& im, int prefix, int opcode, int reg, int rm, bool w, int index = -1) {
     if (prefix) u8(im, prefix);
-    int rex = 0x40 | (w ? 8 : 0) | ((reg & 8) ? 4 : 0) | ((rm & 8) ? 1 : 0);
+    int rex = 0x40 | (w ? 8 : 0) | ((reg & 8) ? 4 : 0) | rexX(index) | ((rm & 8) ? 1 : 0);
     if (rex != 0x40) u8(im, rex);
     u8(im, 0x0F);
     u8(im, opcode);
@@ -493,13 +509,13 @@ void movqXmmGp(Image& im, int xmm, int gp, bool toXmm) {
     u8(im, modrm(3, xmm & 7, gp & 7));
 }
 
-void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store) {
+void xmmBase(Image& im, int xmm, int base, int disp, int width, bool store, int index, int scale) {
     note(im, [&] {
-        std::string m = "[" + r64(base) + (disp ? "+" + std::to_string(disp) : "") + "]";
+        std::string m = memAt(base, disp, index, scale);
         return std::string(width <= 4 ? "movss " : "movsd ") + (store ? m + ", " + xmmName(xmm) : xmmName(xmm) + ", " + m);
     });
-    sseHead(im, width <= 4 ? 0xF3 : 0xF2, store ? 0x11 : 0x10, xmm, base, false);
-    memOperand(im, xmm & 7, base, disp);
+    sseHead(im, width <= 4 ? 0xF3 : 0xF2, store ? 0x11 : 0x10, xmm, base, false, index);
+    memOperand(im, xmm & 7, base, disp, index, scale);
 }
 
 void fpBin(Image& im, int width, int opcode) {

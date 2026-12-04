@@ -103,12 +103,7 @@ CodeLanguage CLikeLanguage() {
 
 CodeLanguage OkayScriptLanguage() {
     CodeLanguage l;
-    for (const char* k : {"if", "else", "for", "while", "do", "return", "break", "continue", "switch", "case", "default", "var", "let", "const", "function",
-                          "func", "def", "class", "struct", "enum", "interface", "new", "public", "private", "protected", "internal", "static", "readonly",
-                          "override", "virtual", "abstract", "sealed", "ref", "out", "is", "as", "typeof", "base", "get", "set", "yield", "using", "namespace",
-                          "void", "int", "float", "double", "bool", "string", "string_view", "char", "long", "short", "signed", "unsigned", "object", "true",
-                          "false", "null", "this", "foreach", "in", "and", "or", "not", "try", "catch", "finally", "throw", "async",
-                          "await", "params", "delegate", "event", "operator", "nameof", "when", "where", "partial"})
+    for (const char* k : kOkayScriptKeywords)
         l.keywords.insert(k);
     for (const char* t : {"GameObject", "Transform", "Vector3", "Vector2", "Quaternion", "Color", "Mathf", "Time", "Input", "KeyCode", "Debug", "Random",
                           "Space", "Screen", "List", "Dictionary", "KeyValuePair", "HashSet", "Queue", "Stack", "IEnumerator", "Coroutine", "WaitForSeconds",

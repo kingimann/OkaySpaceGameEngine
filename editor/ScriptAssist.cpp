@@ -1913,17 +1913,7 @@ const scripteditor::LanguageWords& OkayScriptLanguageWords() {
     static bool inited = false;
     static scripteditor::LanguageWords d;
     if (!inited) {
-        static const char* kw[] = {
-            "if","else","for","while","do","return","break","continue","switch","case","default",
-            "var","let","const","function","func","def","class","struct","enum","interface","new",
-            "public","private","protected","internal","static","readonly","override","virtual","abstract",
-            "sealed","ref","out","is","as","typeof","base","get","set","yield","using","namespace",
-            "void","int","float","double","bool","string","string_view","char","long","short","signed","unsigned","object",
-            "true","false","null","this","foreach","in","and","or","not","try","catch","finally","throw",
-            "async","await","params","delegate","event",
-            "operator","nameof","when","where","partial",
-        };
-        for (auto* k : kw) d.keywords.push_back(k);
+        for (auto* k : OkayUI::kOkayScriptKeywords) d.keywords.push_back(k);   // the one list (okay/UI/OkayUICodeEdit.hpp)
         // Type names OkayScript understands: teal, with a hover tooltip. Classes /
         // enums declared in the script are added per editor (SetUserTypes).
         static const char* kTypes[] = {

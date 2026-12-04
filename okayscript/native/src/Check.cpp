@@ -4,6 +4,7 @@
 #include "Check.hpp"
 
 #include "Diag.hpp"
+#include "okayscript/TypeNames.hpp"   // the removed type names (shared with the script VM)
 
 #include <algorithm>
 #include <cctype>
@@ -810,21 +811,15 @@ private:
     // A type name OkayScript no longer has (owner, 2026-12-04: the C++-style names): OS2100, naming what to write.
     // `string` is refused only where no type of that name is found (a program may have its own struct String), at the
     // end of Resolve.
-    static std::string NewTypeName(const std::string& n) {
-        static const std::map<std::string, std::string> old = {
-            {"i8", "signed char"}, {"i16", "short"}, {"i32", "int"}, {"i64", "long"},
-            {"u8", "unsigned char"}, {"u16", "unsigned short"}, {"u32", "unsigned int"}, {"u64", "unsigned long"},
-            {"f32", "float"}, {"f64", "double"}, {"str", "string_view"}, {"String", "string"},
-            {"isize", "long"}, {"usize", "unsigned long"}, {"sbyte", "signed char"}, {"byte", "unsigned char"},
-            {"ushort", "unsigned short"}, {"uint", "unsigned int"}, {"ulong", "unsigned long"}};
-        auto it = old.find(n);
-        return it == old.end() ? std::string() : it->second;
+    static std::string NewTypeName(const std::string& n) {   // the one table, shared with the script VM
+        const char* now = okayscript::RemovedTypeWord(n);
+        return now ? std::string(now) : std::string();
     }
     static void RefuseOldTypeName(const std::string& n, int line, int col) {
         if (n != "String") {
             std::string now = NewTypeName(n);
             if (!now.empty())
-                Fail("OS2100", line, col, "`" + n + "` is not a type in OkayScript any more: write `" + now + "`");
+                Fail("OS2100", line, col, okayscript::RemovedTypeMessage(n));
         }
         if (n == "signed")
             Fail("OS2100", line, col,

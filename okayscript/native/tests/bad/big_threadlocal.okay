@@ -1,7 +1,7 @@
 module big_threadlocal
 
 // Each thread has its own copy of a threadlocal variable, so it stays at most 1 MiB (design note 55): OS2021.
-threadlocal u8[2097152] scratch
+threadlocal unsigned char[2097152] scratch
 
 void main() {
     print(scratch[0])

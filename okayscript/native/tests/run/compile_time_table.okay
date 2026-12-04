@@ -3,11 +3,11 @@ module compile_time_table
 // Module variables whose starting value is a call (design note 56): the compiler runs the call while compiling and
 // puts the result in the program's data, so nothing runs when the program starts.
 
-u32[256] MakeCrcTable() {
-    u32[256] t
-    for (u32 n = 0; n < 256; n++) {
-        u32 c = n
-        for (i32 k = 0; k < 8; k++) {
+unsigned int[256] MakeCrcTable() {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
             if ((c & 1) != 0) {
                 c = 0xEDB88320 ^ (c >> 1)
             } else {
@@ -20,26 +20,26 @@ u32[256] MakeCrcTable() {
 }
 
 struct Limits {
-    i32 low
-    i32 high
-    i64 squares
+    int low
+    int high
+    long squares
 }
 
-Limits MakeLimits(i32 count) {
-    i64 total = 0
-    for (i32 i = 0; i < count; i++) {
-        total += (i * i) as i64
+Limits MakeLimits(int count) {
+    long total = 0
+    for (int i = 0; i < count; i++) {
+        total += (i * i) as long
     }
     return Limits { low = -count, high = count, squares = total }
 }
 
-u32[256] crcTable = MakeCrcTable()
+unsigned int[256] crcTable = MakeCrcTable()
 Limits limits = MakeLimits(10)
 
-u32 Crc32(ref u8[5] bytes) {
-    u32 c = 0xFFFFFFFF
-    for (i64 i = 0; i < 5; i++) {
-        c = crcTable[((c ^ bytes[i] as u32) & 0xFF) as i64] ^ (c >> 8)
+unsigned int Crc32(ref unsigned char[5] bytes) {
+    unsigned int c = 0xFFFFFFFF
+    for (long i = 0; i < 5; i++) {
+        c = crcTable[((c ^ bytes[i] as unsigned int) & 0xFF) as long] ^ (c >> 8)
     }
     return c ^ 0xFFFFFFFF
 }
@@ -48,7 +48,7 @@ void main() {
     print(crcTable[1])            // 1996959894
     print(crcTable[128])          // 3988292384
     print(crcTable[255])          // 755167117
-    u8[5] hello = [104, 101, 108, 108, 111]
+    unsigned char[5] hello = [104, 101, 108, 108, 111]
     print(Crc32(ref hello))       // 907060870
     print(limits.low)             // -10
     print(limits.high)            // 10

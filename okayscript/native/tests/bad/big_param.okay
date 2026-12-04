@@ -1,7 +1,7 @@
 module big_param
 
 // A parameter over 1 MiB would be copied onto the stack (design note 55): lend it with `ref` instead. OS2021.
-i64 First(i64[200000] t) {
+long First(long[200000] t) {
     return t[0]
 }
 

@@ -2,8 +2,8 @@ module big_global_init
 
 // A module variable over 1 MiB starts as zeros (design note 55): it takes no starting value. OS2021.
 struct Grid {
-    i32 width = 4
-    f32[1048576] cells
+    int width = 4
+    float[1048576] cells
 }
 
 Grid grid = Grid()

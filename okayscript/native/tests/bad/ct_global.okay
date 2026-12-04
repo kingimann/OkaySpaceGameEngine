@@ -1,13 +1,13 @@
 module ct_global
 
 // A call run while compiling may not read other module variables. OS2020.
-i32 base = 3
+int base = 3
 
-i32 Twice() {
+int Twice() {
     return base * 2
 }
 
-i32 value = Twice()
+int value = Twice()
 
 void main() {
     print(value)

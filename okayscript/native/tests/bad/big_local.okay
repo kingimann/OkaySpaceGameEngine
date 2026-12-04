@@ -2,6 +2,6 @@ module big_local
 
 // A local over 1 MiB does not fit the stack (design note 55): OS2021.
 void main() {
-    u8[2097152] scratch
+    unsigned char[2097152] scratch
     print(scratch[0])
 }

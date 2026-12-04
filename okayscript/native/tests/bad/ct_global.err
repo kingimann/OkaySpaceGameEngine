@@ -1,0 +1,1 @@
+bad/ct_global.okay:7:12: error OS2020: while running this at compile time: it reads the module variable `base` (only constants are known then)

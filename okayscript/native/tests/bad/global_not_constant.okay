@@ -1,7 +1,7 @@
 module b17
 
 i32 five() { return 5 }
-i32 g = five()
+i32 g = five() + 1
 
 void main() {
 }

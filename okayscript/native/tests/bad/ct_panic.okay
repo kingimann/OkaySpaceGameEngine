@@ -1,0 +1,16 @@
+module ct_panic
+
+// A call run while compiling (design note 56) that goes past the end of an array stops the build. OS2020.
+i32[4] Fill() {
+    i32[4] t
+    for (i64 i = 0; i <= 4; i++) {
+        t[i] = i as i32
+    }
+    return t
+}
+
+i32[4] table = Fill()
+
+void main() {
+    print(table[0])
+}

@@ -621,3 +621,11 @@ ERROR syntax 4: parse error: expected ')', got '{'
 #### cli:debug_prog.okay
 total 3
 
+#### cli:type_names.okay
+300 -5 30000 9000000000 0.5 0.25 OkayScript A true
+7 65 é true true
+
+[c=A]
+[s=30000]
+#### cli:old_type_name.okay
+ERROR syntax 5: `decimal` is not a type in OkayScript any more: write `double`

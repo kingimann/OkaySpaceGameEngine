@@ -206,6 +206,23 @@ int main() {
         CHECK(HasItem(CompleteAt("var s = \"abc\nvar t = 1\nt", 3, 2), "t"));   // half-typed text still completes
     }
 
+    TEST("the C++-style type names: one or two words, in declarations, parameters, results, casts, generics and `is`");
+    CHECK_EQ(Run("unsigned int n = 7\nsigned char s = -3\nunsigned char b = 200\nshort h = 5\nlong l = 9\n"
+                 "unsigned short us = 6\nunsigned long ul = 8\nprint(n, s, b, h, l, us, ul)"),
+             std::string("7 -3 200 5 9 6 8\n"));
+    CHECK_EQ(Run("float f = 1.5\ndouble d = 2.25\nbool ok = true\nchar c = 'x'\nstring s = \"hi\"\nstring_view v = s\n"
+                 "print(f, d, ok, c, s, v)"),
+             std::string("1.5 2.25 true x hi hi\n"));
+    CHECK_EQ(Run("unsigned int Twice(unsigned char x, signed char y) { return x * 2 + y }\nprint(Twice(20, -1))"), std::string("39\n"));
+    CHECK_EQ(Run("print((unsigned int)7.9, (signed char)-2.5, (unsigned long)\"42\", (double)3, (string_view)5)"),
+             std::string("7 -2 42 3 5\n"));
+    CHECK_EQ(Run("List<unsigned char> xs = new List<unsigned char>()\nxs.Add(3)\nprint(xs.Count, 3 is unsigned int, 2.5 is long, \"a\" is string_view)"),
+             std::string("1 true false true\n"));
+    CHECK_EQ(Run("unsigned int n = \"three\""), std::string("ERROR runtime 1: 'n' is an int, so it can't hold text (use int.Parse(text))"));
+    CHECK_EQ(Run("string_view s = 5"), std::string("ERROR runtime 1: 's' is a string, so it can't hold a number (turn it into text with $\"{value}\" or .ToString())"));
+    TEST("char is one Unicode character (UTF-8 text); (int) of one gives its code point");
+    CHECK_EQ(Run("print((char)65, (char)233, (char)8364, (int)'A', (int)(char)8364)"), std::string("A \xC3\xA9 \xE2\x82\xAC 65 8364\n"));
+
     std::cout << oktest::g_checks << " checks, " << oktest::g_failures << " failures\n";
     return oktest::g_failures ? 1 : 0;
 }

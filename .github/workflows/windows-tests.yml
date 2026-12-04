@@ -28,9 +28,16 @@ permissions:
   contents: read
 
 jobs:
+  # Split in three shards, as ci.yml's Ubuntu tests are: run 47237646537 freed enough disk but the one job building all
+  # ~2,300 test programs ran past GitHub's 3-hour limit. -DOKAY_TEST_SHARD=K/3 (cmake/OkayTestShard.cmake) builds only the
+  # third of the test programs that shard K runs; every test is in exactly one shard.
   build:
-    name: Build Windows tests (MinGW cross-compile)
+    name: Build Windows tests ${{ matrix.shard }}/3 (MinGW cross-compile)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # 180, not 120: a cold build (no compiler cache) plus the upload of the bundle ran past 120 minutes and was cancelled
     # before any test ran (runs 44910237711 and 44937036735).
     timeout-minutes: 180
@@ -90,8 +97,9 @@ jobs:
           path: |
             .ccache
             build-wt/_deps/*-src
-          key: wintests-${{ github.sha }}
+          key: wintests-s${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
+            wintests-s${{ matrix.shard }}-
             wintests-
             ccache-mingw-ci-
 
@@ -105,7 +113,7 @@ jobs:
             -DOKAY_BUILD_PLAYER=OFF -DOKAY_BUILD_EDITOR=OFF -DOKAY_BUILD_PLATFORM_SELFTEST=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
-            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX"
+            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3
           set +e
           cmake --build build-wt -j "$(nproc)" -- -k 0 2>&1 | tee build.log
           set -e
@@ -137,7 +145,7 @@ jobs:
       - name: Upload Windows tests
         uses: actions/upload-artifact@v6
         with:
-          name: windows-tests-bin
+          name: windows-tests-bin-${{ matrix.shard }}
           path: wt/
           retention-days: 3
 
@@ -148,11 +156,15 @@ jobs:
           path: |
             .ccache
             build-wt/_deps/*-src
-          key: wintests-${{ github.sha }}
+          key: wintests-s${{ matrix.shard }}-${{ github.sha }}
 
   test:
-    name: Run tests on Windows
+    name: Run tests on Windows ${{ matrix.shard }}/3
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -168,7 +180,7 @@ jobs:
       - name: Download Windows tests
         uses: actions/download-artifact@v6
         with:
-          name: windows-tests-bin
+          name: windows-tests-bin-${{ matrix.shard }}
           path: wt
 
       - name: Run the tests
@@ -189,7 +201,7 @@ jobs:
       # newer than Windows' built-in 1.1, a sound device) is NOT TESTED with the reason; a window, the event pump,
       # the clipboard or the timers not working is a FAIL and turns this job red. Runs even when unit tests failed.
       - name: Own Win32 platform backend self-test
-        if: always()
+        if: always() && matrix.shard == 1
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -208,7 +220,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: windows-tests-log
+          name: windows-tests-log-${{ matrix.shard }}
           path: |
             Testing/Temporary/LastTest.log
             wt/build-failures.txt

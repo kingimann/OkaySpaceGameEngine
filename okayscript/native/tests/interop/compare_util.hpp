@@ -22,6 +22,19 @@ inline bool SameBits(float a, float b, const char* name, int i) {
     return false;
 }
 
+// The same bits, or with `nanSame` both a NaN (which operand's NaN an instruction keeps is not the source's choice).
+inline bool SameFloat(float a, float b, const char* name, int i, bool nanSame = false) {
+    if (nanSame && a != a && b != b) return true;
+    return SameBits(a, b, name, i);
+}
+// Three floats x, y, z (okay::Vec3, or a struct laid out like it): all three are checked, so each difference prints.
+template <class V>
+bool SameVec3(const V& a, const V& b, const char* name, int i, bool nanSame = false) {
+    bool ok = SameFloat(a.x, b.x, name, i, nanSame);
+    ok = SameFloat(a.y, b.y, name, i, nanSame) && ok;
+    return SameFloat(a.z, b.z, name, i, nanSame) && ok;
+}
+
 // Inputs: xorshift64* (Marsaglia's xorshift with a multiply at the end), a fixed sequence, so every run checks the same
 // inputs. Each test makes its own with its own start.
 struct InputRandom {

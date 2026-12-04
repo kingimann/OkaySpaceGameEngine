@@ -87,18 +87,9 @@ Mat4 Matrix() {
     }
 }
 
-bool SameF(float a, float b, const char* name, int i) {
-    if (std::isnan(a) && std::isnan(b)) return true;
-    return SameBits(a, b, name, i);
-}
-bool SameV(const Vec3& a, const Vec3& b, const char* name, int i) {
-    bool ok = SameF(a.x, b.x, name, i);
-    ok = SameF(a.y, b.y, name, i) && ok;
-    return SameF(a.z, b.z, name, i) && ok;
-}
 bool SameB(const Bounds& a, const Bounds& b, const char* name, int i) {
-    bool ok = SameV(a.center, b.center, name, i);
-    return SameV(a.extents, b.extents, name, i) && ok;
+    bool ok = SameVec3(a.center, b.center, name, i, true);
+    return SameVec3(a.extents, b.extents, name, i, true) && ok;
 }
 
 constexpr int kCount = 100000;
@@ -136,7 +127,7 @@ int main() {
         cases.push_back(c);
     }
     Check("is_empty", [](const Case& c, int) { return c.a.IsEmpty() == okay_bounds_is_empty(c.a); });
-    Check("size", [](const Case& c, int i) { return SameV(c.a.Size(), okay_bounds_size(c.a), "size", i); });
+    Check("size", [](const Case& c, int i) { return SameVec3(c.a.Size(), okay_bounds_size(c.a), "size", i, true); });
     Check("from_center_size", [](const Case& c, int i) {
         return SameB(Bounds(c.p, c.q), okay_bounds_from_center_size(c.p, c.q), "from_center_size", i);
     });
@@ -172,10 +163,10 @@ int main() {
         return SameB(a, b, "expand_by", i);
     });
     Check("closest_point", [](const Case& c, int i) {
-        return SameV(c.a.ClosestPoint(c.p), okay_bounds_closest_point(c.a, c.p), "closest_point", i);
+        return SameVec3(c.a.ClosestPoint(c.p), okay_bounds_closest_point(c.a, c.p), "closest_point", i, true);
     });
     Check("sqr_distance", [](const Case& c, int i) {
-        return SameF(c.a.SqrDistance(c.p), okay_bounds_sqr_distance(c.a, c.p), "sqr_distance", i);
+        return SameFloat(c.a.SqrDistance(c.p), okay_bounds_sqr_distance(c.a, c.p), "sqr_distance", i, true);
     });
     int hits = 0;
     Check("raycast", [&hits](const Case& c, int i) {
@@ -183,7 +174,7 @@ int main() {
         bool ha = c.a.Raycast(c.ray, da, c.maxDistance);
         bool hb = okay_bounds_raycast(c.a, c.ray, &db, c.maxDistance);
         hits += ha;
-        return ha == hb && SameF(da, db, "raycast", i);
+        return ha == hb && SameFloat(da, db, "raycast", i, true);
     });
     std::printf("  (raycast: %s)\n", hits > 1000 && hits < kCount - 1000 ? "hits and misses both seen" : "too few hits or misses");
     Check("transform", [](const Case& c, int i) {

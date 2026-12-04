@@ -854,7 +854,7 @@ int main() {
         // Nothing to wrap onto, NaN, or an empty mesh does nothing.
         Mesh e = Mesh::Sphere(1, 6, 6); const Mesh e0 = e;
         CHECK(Shrinkwrap(e, {}, Mesh{}, WrapMode::Nearest).moved == 0 && Shrinkwrap(e, {}, cube, WrapMode::Nearest, std::nanf("")).moved == 0 && e.vertices == e0.vertices);
-        CHECK(Shrinkwrap(*new Mesh(), {}, cube, WrapMode::Nearest).moved == 0);
+        Mesh none; CHECK(Shrinkwrap(none, {}, cube, WrapMode::Nearest).moved == 0);   // (was `*new Mesh()`: a leak LeakSanitizer reports)
         // A big mesh stays fast (the grid keeps it from comparing every vertex with every triangle).
         Mesh big = Mesh::Sphere(1.3f, 100, 140); const Mesh target = Mesh::Sphere(1.0f, 100, 140);
         const auto t0 = std::chrono::steady_clock::now();

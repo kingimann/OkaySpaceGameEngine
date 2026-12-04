@@ -559,7 +559,7 @@ Three kinds, each with one job:
    **How it lowers:** no tables and no unwinding. A throwing function returns its result plus an error flag in a
    second register; the caller tests the flag after the call. Cost: one compare and branch per call that can fail.
    `Cleanup` of locals runs on the normal exit path, so error paths free memory like any return.
-   **As built (section 35):** `throws E` names an enum of at most 8 bytes that owns nothing (the whole error travels
+   **As built (section 35):** `throws E` names an enum of at most 8 bytes that owns nothing (since section 52 any size; the whole error travels
    in the second register); there is no plain `throws` and no `Error` interface. The caller must pass up exactly the
    same type; a change of type is written in a `catch` block.
 2. **Bugs: panics.** Bounds, overflow in debug, `none` forced, `panic("...")`, `assert`. A panic prints a message and
@@ -1939,7 +1939,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend`, bases, generic interfaces and generic implementers done (section 47) |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
-| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register (no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
+| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register, a larger one in a slot the caller gives (section 52; no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
@@ -3343,7 +3343,7 @@ glibc, musl, fdlibm, libstdc++, Rust's std, Go or any other library. Possible IP
 ### 35.1 The language
 
 ```
-enum ParseError {        // an error type: an enum that owns nothing, at most 8 bytes
+enum ParseError {        // an error type: an enum that owns nothing (any size since section 52)
     Empty,
     BadChar(i32 at),
 }
@@ -3485,8 +3485,9 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- Errors larger than 8 bytes; a `ref` result with an error. Throwing interface methods: section 49. Throwing function
-  values and lambdas: section 50. A `main` that throws: section 51.
+- A `ref` result with an error; an error type that owns something (a String inside it). Throwing interface methods:
+  section 49. Throwing function values and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8
+  bytes: section 52.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4331,7 +4332,34 @@ program (`--emit obj`) the host owns `main`, so nothing changes there.
 Tests: `run/main_throws` (a value cleaned up first, then the message and exit code 1), `run/main_throws_ok`, on all
 three targets. The old `bad/err_main_throws` is gone: that is allowed now.
 
-Still not done (35.7): errors larger than 8 bytes; a `ref` result with an error.
+Still not done (35.7): a `ref` result with an error. Errors larger than 8 bytes: section 52.
 
 **Written from** design note 35 and the panic records of design note 3.2; our own code. Possible IP conflicts: none
 found.
+
+## 52. Errors larger than 8 bytes (2026-12-04)
+
+The last size limit of 35.7. An error type may be any enum that owns nothing, of any size:
+`enum ParseError { Empty, At(i64 line, i64 col), Range(i64 low, i64 high, i64 got) }` (32 bytes) is allowed. One of up
+to 8 bytes still travels in the second result register as its bytes plus one. A larger one does not fit there, so:
+
+- The caller passes the address of an **error slot** as a hidden integer argument after the others and before a
+  closure's env. A named function called through a function value gets an env it does not read after that, so the slot
+  is in the same place for both. The callee writes the error into the slot and returns the error word 1 (0 is still
+  "no error"), so the test after each call is the same one compare and branch as before.
+- The slot a call gets: for `try F(..)`, the slot the error is going on to: the innermost `try` block's (a local of the
+  block) or the function's own (the caller's slot, passed on, so an error passed up through many calls is written once
+  and never copied); for `F(..) catch value`, a local that is not read. A `throw` copies the value into that same slot.
+  `catch (E e)` reads `e` from its block's slot.
+- `main` has no caller to give it a slot: it keeps a local one, and `MainError` (section 51) reads the case from there.
+
+No heap, no tables and no unwinding: the cost is one extra argument on calls of functions that throw a large error.
+Errors that own something (cleanup on every path that drops them) are still refused (OS2093).
+
+Tests: `run/err_big.okay` (a 32-byte error passed on through calls and recursion, caught with a value, in a `try`
+block and a nested one with a rethrow, through an interface method, a named function as a value, a capturing lambda,
+with a float result and a struct result), `run/main_throws_big.okay`, on all three targets and with `--release`. The
+old `bad/err_too_big` is gone: that is allowed now.
+
+**Written from** design note 35 and the hidden-result convention of design note 26; our own code. Possible IP
+conflicts: none found.

@@ -1,0 +1,612 @@
+# Native Library Interoperability
+
+OkayScript code can be linked into C and C++ programs, and can call C functions they provide. `export "C"` makes an
+OkayScript function callable from C under its own name; `extern "C"` declares a C function that OkayScript calls.
+`okayscript build file.okay --emit obj` writes a relocatable object file (`.o`) that the system's C++ compiler links
+into a program or a shared library. Only plain data crosses the boundary (numbers, bools, pointers and structs of
+them, and C function pointers), with the target's C calling convention. This page shows how, per target, and lists
+what is refused.
+
+This is how the project moves engine code from C++ to OkayScript one piece at a time: each port is linked into a C++
+test program next to the C++ original and compared on the same inputs (see the end of this page).
+
+## Contents
+
+- [Status per target](#status-per-target)
+- [export "C": C calls OkayScript](#export-c-c-calls-okayscript)
+- [Building an object and linking it](#building-an-object-and-linking-it)
+- [extern "C": OkayScript calls C](#extern-c-okayscript-calls-c)
+- [Types that can cross](#types-that-can-cross)
+- [Strings, arrays and memory across the boundary](#strings-arrays-and-memory-across-the-boundary)
+- [C function pointers and callbacks](#c-function-pointers-and-callbacks)
+- [C functions with ...](#c-functions-with-)
+- [Errors across the boundary](#errors-across-the-boundary)
+- [The OkayScript runtime inside a C++ program](#the-okayscript-runtime-inside-a-c-program)
+- [Calling conventions](#calling-conventions)
+- [C++ exceptions, debuggers and unwind tables](#c-exceptions-debuggers-and-unwind-tables)
+- [Shared libraries](#shared-libraries)
+- [What is refused](#what-is-refused)
+- [Repository tests that run C++ pairs](#repository-tests-that-run-c-pairs)
+- [Not done yet](#not-done-yet)
+- [Sources](#sources)
+
+## Status per target
+
+| | linux-x64 | linux-arm64 | windows-x64 |
+|---|---|---|---|
+| `--emit obj` (an object for C/C++) | **Implemented**: ELF object, System V AMD64 convention | **Implemented**: ELF object, AAPCS64 convention | **Implemented**: COFF object for MinGW, Microsoft x64 convention |
+| `export "C"` in an executable | **Implemented** (OkayScript calls it with the C convention) | refused (OS2040) | refused (OS2040) |
+| `extern "C"` in an executable | refused (OS2040): there is no C library in OkayScript executables | refused | refused |
+| linked and run by the tests | g++ and the system linker, natively | our ARM64 simulator, with okay-cc compiling the C++ side; real ARM64 in the `okaycodegen-run` workflow | linked with MinGW's g++ here; run on Linux through stand-ins of kernel32; real Windows in the `okaycodegen-run` workflow (**unverified** here) |
+| shared library (`.so`) | **Implemented** (`g++ -shared`) | objects are position-independent; an AArch64 shared library was **not linked** here | DLL: not tried |
+
+## export "C": C calls OkayScript
+
+**Status: Implemented** (linux-x64 objects and executables; linux-arm64 and windows-x64 objects).
+
+`export "C"` before a function gives it a C symbol: its own name (not `module.name`), and the target's C calling
+convention, also when OkayScript code calls it. In an object only `export "C"` functions are global symbols; everything
+else (the program's other functions, the standard library, strings, module variables) is local, so two OkayScript
+objects can be linked into one program without clashing.
+
+On linux-x64 an `export "C"` function can also be part of an ordinary executable, so this file runs here as a
+program, and is the same file that is built as an object in the next section:
+
+```okayscript run
+module geometry
+
+struct Vec2 {
+    f64 x
+    f64 y
+}
+
+struct Box2 {
+    Vec2 min
+    Vec2 max
+}
+
+export "C" f64 okay_box_area(Box2 b) {
+    return (b.max.x - b.min.x) * (b.max.y - b.min.y)
+}
+
+export "C" Vec2 okay_box_center(Box2 b) {
+    return Vec2 { x = (b.min.x + b.max.x) / 2.0, y = (b.min.y + b.max.y) / 2.0 }
+}
+
+// sums n numbers at `values`; C passes a pointer and a count (an OkayScript slice cannot cross)
+export "C" i64 okay_sum(ptr<i64> values, u64 n) {
+    i64 total = 0
+    unsafe {
+        for (u64 i = 0; i < n; i++) {
+            total += values[i]
+        }
+    }
+    return total
+}
+
+// calls a function C gives it, once per number
+export "C" i64 okay_map_sum(ptr<i64> values, u64 n, extern "C" (i64) => i64 f) {
+    i64 total = 0
+    unsafe {
+        for (u64 i = 0; i < n; i++) {
+            total += f(values[i])
+        }
+    }
+    return total
+}
+
+void main() {
+    Box2 b = Box2 { min = Vec2 { x = 1.0, y = 1.0 }, max = Vec2 { x = 4.0, y = 3.0 } }
+    print(okay_box_area(b))
+    print(okay_box_center(b).x)
+    i64[4] v = [1, 2, 3, 4]
+    unsafe {
+        print(okay_sum(&v[0], 4))
+    }
+}
+```
+
+```output
+6.0
+2.5
+10
+```
+
+In an object, `main` is an ordinary local function (the C++ program owns `main`); it may be left out.
+
+## Building an object and linking it
+
+**Status: Implemented.**
+
+```text
+okayscript build geometry.okay --emit obj -o geometry.o                          linux-x64 (default on Linux)
+okayscript build geometry.okay --emit obj --target linux-arm64 -o geometry.o     AArch64 ELF object
+okayscript build geometry.okay --emit obj --target windows-x64 -o geometry.o     COFF object for MinGW
+```
+
+The C++ side declares the same functions and structs. Struct layouts match C's (fields in order, each aligned to its
+size), so `struct Vec2 { double x, y; }` is the OkayScript `Vec2`:
+
+```cpp
+// host.cpp
+#include <cstdint>
+#include <cstdio>
+
+struct Vec2 { double x, y; };
+struct Box2 { Vec2 min, max; };
+
+extern "C" double okay_box_area(Box2 b);
+extern "C" Vec2 okay_box_center(Box2 b);
+extern "C" int64_t okay_sum(const int64_t* values, uint64_t n);
+extern "C" int64_t okay_map_sum(const int64_t* values, uint64_t n, int64_t (*f)(int64_t));
+
+static int64_t square(int64_t x) { return x * x; }
+
+int main() {
+    Box2 b{{0.0, 0.0}, {2.0, 5.0}};
+    Vec2 c = okay_box_center(b);
+    std::printf("area %g, center %g %g\n", okay_box_area(b), c.x, c.y);
+    int64_t v[5] = {1, 2, 3, 4, 5};
+    std::printf("sum %lld, squares %lld\n", (long long)okay_sum(v, 5), (long long)okay_map_sum(v, 5, square));
+    return 0;
+}
+```
+
+```text
+$ okayscript build geometry.okay --emit obj -o geometry.o
+$ g++ -std=c++17 -O2 host.cpp geometry.o -o host
+$ ./host
+area 10, center 1 2.5
+sum 15, squares 55
+```
+
+That run was done by hand for this page (linux-x64, g++ and the system linker, 2026-12-04); the wiki checker builds
+and runs only the OkayScript side. The same pair also linked as a shared library (below). For Windows, the object
+built with `--target windows-x64` links with `x86_64-w64-mingw32-g++ -static host.cpp geometry.o`; that program was
+linked here but not run (there is no Windows machine here).
+
+## extern "C": OkayScript calls C
+
+**Status: Implemented** in objects (all three targets). Refused in executables (OS2040).
+
+`extern "C"` declares C functions that the C or C++ program defines; they have no body. Several go in one block
+(`extern "C" { ... }`), or one per line (`extern "C" i32 f(i32 x)`). Only `"C"` is accepted (OS2040 for anything
+else). **Calling one needs `unsafe`** (OS2009): C's code is not checked.
+
+Because an executable made by `okayscript build` links no C library, an `extern "C"` declaration is refused there:
+
+```okayscript error=OS2040
+module main
+
+extern "C" {
+    i64 host_random(i64 below)
+}
+
+void main() {
+    unsafe {
+        print(host_random(6))
+    }
+}
+```
+
+```text
+main.okay:4:9: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
+        i64 host_random(i64 below)
+            ^
+```
+
+So the OkayScript side of a program that calls C cannot be run by the wiki checker. Here is a complete pair, built and
+linked by hand for this page (linux-x64, 2026-12-04). The OkayScript side calls three C functions (one of them the C
+library's `printf`), parses text with a [typed error](Functions-and-Control-Flow) and turns the error into a number
+for C:
+
+```text
+module plugin
+
+extern "C" {
+    void host_log(ptr<u8> text, u64 length)
+    i64 host_random(i64 below)
+    i32 printf(ptr<u8> format, ...)
+}
+
+enum ParseError { Empty, NotANumber }
+
+i64 ParseCount(str s) throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    i64 n = 0
+    if (!ParseI64(s, ref n)) {
+        throw ParseError.NotANumber
+    }
+    return n
+}
+
+void Log(str s) {
+    unsafe {
+        host_log(s.Data(), s.Length())
+    }
+}
+
+// C cannot see an OkayScript error: catch it here and give C a number.
+// 0 when it worked (the result in *out), 1 for Empty, 2 for NotANumber.
+export "C" i32 okay_roll(ptr<u8> text, u64 length, ptr<i64> out) {
+    String s = String("")
+    unsafe {
+        s.AppendBytes(text, length)
+    }
+    try {
+        i64 count = try ParseCount(s.AsStr())
+        i64 total = 0
+        for (i64 i = 0; i < count; i++) {
+            unsafe {
+                total += host_random(6) + 1
+            }
+        }
+        unsafe {
+            *out = total
+        }
+        Log("rolled")
+        return 0
+    } catch (ParseError e) {
+        match (e) {
+            Empty => return 1
+            NotANumber => return 2
+        }
+    }
+}
+
+export "C" void okay_report(i32 code, f64 ratio) {
+    String format = String("code %d, ratio %.2f\n")
+    format.PushByte(0)
+    unsafe {
+        printf(format.AsStr().Data(), code, ratio)
+    }
+}
+```
+
+```cpp
+// game.cpp
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern "C" int32_t okay_roll(const char* text, uint64_t length, int64_t* out);
+extern "C" void okay_report(int32_t code, double ratio);
+
+extern "C" void host_log(const char* text, uint64_t length) {
+    std::printf("[log] %.*s\n", (int)length, text);
+}
+
+static uint64_t state = 7;
+extern "C" int64_t host_random(int64_t below) {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (int64_t)((state >> 33) % (uint64_t)below);
+}
+
+int main() {
+    const char* inputs[] = {"3", "", "x"};
+    for (const char* in : inputs) {
+        int64_t total = -1;
+        int32_t code = okay_roll(in, std::strlen(in), &total);
+        std::printf("'%s' -> code %d, total %lld\n", in, code, (long long)total);
+    }
+    std::fflush(stdout);
+    okay_report(2, 0.25);
+    return 0;
+}
+```
+
+```text
+$ okayscript build plugin.okay --emit obj -o plugin.o
+$ g++ -std=c++17 -O2 game.cpp plugin.o -o game
+$ ./game
+[log] rolled
+'3' -> code 0, total 13
+'' -> code 1, total -1
+'x' -> code 2, total -1
+code 2, ratio 0.25
+```
+
+The repository test that runs the same kind of pair on every run of the test suite is
+`okayscript/native/tests/interop/typed_errors.okay` with `typed_errors.cpp` (errors turned into values for C), and
+`varargs.okay` with `varargs.cpp` (calls of a C function with `...`); see the list at the end.
+
+## Types that can cross
+
+**Status: Implemented.**
+
+| OkayScript | C | Notes |
+|---|---|---|
+| `i8` `i16` `i32` `i64`, `u8` ... `u64` | `int8_t` ... `uint64_t` | narrow values are extended again on entry and after a call (the conventions leave upper bits undefined) |
+| `f32`, `f64` | `float`, `double` | |
+| `bool` | `bool` | one byte |
+| `ptr<T>` | `T*` | no checking at all |
+| a struct of the above (arrays allowed **inside** a struct) | the same struct | C layout; passed and returned by value as the convention says (registers, or memory for large ones) |
+| `extern "C" (T, U) => R` | `R (*)(T, U)` | a C function pointer; [below](#c-function-pointers-and-callbacks) |
+
+Refused (OS2041): `str`, slices, `char` (pass a `u32`), arrays as parameters, enums, `String`, `List` and other
+values that need cleanup, class references ("C does not keep the object's count"), function values and lambdas
+("a closure carries its captures"), and structs that hold any of these.
+
+```okayscript error=OS2041
+module main
+
+export "C" i64 okay_length(str s) {
+    return s.Length() as i64
+}
+
+void main() {
+}
+```
+
+```text
+main.okay:3:28: error OS2041: str cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> and a length; a char is a u32)
+    export "C" i64 okay_length(str s) {
+                               ^
+```
+
+## Strings, arrays and memory across the boundary
+
+- **Text** crosses as a pointer and a byte count: `okay_f(ptr<u8> text, u64 length)`. On the OkayScript side, make a
+  `String` from it with `s.AppendBytes(text, length)` (unsafe), or give C a `str`'s bytes with `s.Data()` and
+  `s.Length()`. OkayScript text is **not** followed by a 0 byte; for C functions that need one (`printf`), build a
+  `String` and `PushByte(0)` as in the example above.
+- **Arrays** cross as a pointer to the first element and a count (`&items[0]`, `items.length`).
+- **Who frees what.** Memory from OkayScript's heap (`std.mem`) must be freed by OkayScript, and memory from C's
+  `malloc` by C. Each OkayScript object linked into a program carries its own copy of the standard library, including
+  its own heap; two objects must not free each other's blocks either.
+- A pointer C keeps after the call must point at memory that outlives it: never at an OkayScript local, a temporary
+  `String`, or the inside of a `List` that may grow.
+
+## C function pointers and callbacks
+
+**Status: Implemented** on all three targets (design note section 41).
+
+The type `extern "C" (T, U) => R` is the address of a function with the C calling convention (8 bytes).
+
+- It is made **only** from the name of an `export "C"` or `extern "C"` function. A plain OkayScript function or a
+  lambda cannot be one (OS2002: they use OkayScript's own convention and may carry captures).
+- It can be a parameter or result of `export "C"`/`extern "C"` functions, a local, a struct field or a module variable
+  (`extern "C" (f64, i32) => f64 saved = okay_scale_twice`).
+- **Calling one needs `unsafe`** (OS2009). There is no null check: a null pointer from C crashes, as in C.
+- Its parameters and result are numbers, bools, pointers or other C function pointers; structs are not done yet
+  (OS2041). It has no zero value and no `==`.
+- OkayScript closures cannot be given to C. The usual C pattern of a function plus a `void* user` pointer can be
+  written by hand with an `export "C"` function and a `ptr<u8>`.
+
+```okayscript run
+module main
+
+export "C" i64 okay_twice(i64 x) {
+    return x * 2
+}
+
+export "C" i64 okay_square(i64 x) {
+    return x * x
+}
+
+struct Step {
+    i64 bias
+    extern "C" (i64) => i64 f
+}
+
+extern "C" (i64) => i64 chosen = okay_square
+
+i64 Apply(extern "C" (i64) => i64 f, i64 x) {
+    unsafe {
+        return f(x)
+    }
+}
+
+void main() {
+    print(Apply(okay_twice, 21))
+    var s = Step { bias = 100, f = okay_square }
+    unsafe {
+        print(s.f(5) + s.bias)
+        print(chosen(9))
+    }
+}
+```
+
+```output
+42
+125
+81
+```
+
+```okayscript error=OS2002
+module main
+
+i64 Plain(i64 x) {
+    return x + 1
+}
+
+void main() {
+    extern "C" (i64) => i64 f = Plain
+}
+```
+
+```text
+main.okay:8:33: error OS2002: expected extern "C" (i64) => i64, found (i64) => i64: only an `export "C"` or `extern "C"` function has a C address (design note 41)
+        extern "C" (i64) => i64 f = Plain
+                                    ^
+```
+
+## C functions with ...
+
+**Status: Implemented** (calls only; design note section 40).
+
+An `extern "C"` declaration may end with `...` (`i32 printf(ptr<u8> format, ...)`). A call passes any number of
+further arguments, with C's default argument promotions: an `f32` goes as a `double`; a whole number, `bool` or
+`char` narrower than 32 bits goes as an `int`; a whole-number literal as an `i32` if it fits, else an `i64`. Further
+arguments may be numbers, bools, chars, plain enums and pointers; a struct, `str`, slice, class or closure is refused
+(OS2040). Fewer arguments than the named parameters is OS2005. `...` on a function that is not `extern "C"` is OS2040.
+
+Per target: linux-x64 puts further arguments where named ones of their type would go and sets `al` to the number of
+vector registers used (System V); windows-x64 objects pass a `double` among the first four in both its xmm register
+and the matching integer register (Microsoft x64); linux-arm64 passes them like named ones (the Linux AAPCS64 rule).
+An OkayScript function cannot itself take `...` (there is no `va_list` in the language).
+
+## Errors across the boundary
+
+**Status: Implemented.**
+
+An `export "C"` function **cannot throw** (OS2095): C cannot see an OkayScript error. Catch it inside and return a
+number or a fallback value (`Div(a, b) catch -1`), as `okay_roll` does above. `extern "C"` declarations cannot throw
+either.
+
+```okayscript error=OS2095
+module main
+
+enum E { Bad }
+
+export "C" i64 okay_get(i64 x) throws E {
+    if (x < 0) {
+        throw E.Bad
+    }
+    return x
+}
+
+void main() {
+}
+```
+
+```text
+main.okay:5:39: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)
+    export "C" i64 okay_get(i64 x) throws E {
+                                          ^
+```
+
+**Panics** inside an object end the whole process (next section). There is no way for the host to catch one.
+
+## The OkayScript runtime inside a C++ program
+
+**Status: Implemented** on all three targets.
+
+The standard library needs no C library and no start code, so it works inside the host's process:
+
+- `print` writes straight to standard output with `write` (Linux) or `WriteFile` (Windows). C's `stdout` buffer is
+  separate: call `fflush(stdout)` before calling OkayScript code that prints, or the lines come out in the wrong order.
+- Module variables keep their values between calls.
+- The heap is OkayScript's own (pages from `mmap` or `VirtualAlloc`).
+- **A panic** writes `panic: <message>` and `  at <file>:<line>:<col>` (the failed check's own position; an object
+  has no stack-trace table, so there is only one `at` line) to standard error and ends the **whole process** with exit
+  code 70 (`exit_group` on Linux, `ExitProcess` on Windows). C++ destructors and `atexit` handlers do not run, and C's
+  buffered output may be lost: flush before calling OkayScript. A hook for the host to catch a panic is not done.
+- `os.Args()` is empty in an object on Linux (the host owns `main`).
+- **Threads** and `threadlocal` are refused in objects (OS2087: the host's C library owns the thread pointer).
+- The leak report of class objects runs only at the end of an OkayScript `main`, so never in an object.
+
+The repository test `okayscript/native/tests/interop/panic_in_host` checks the message and the exit code. Its
+OkayScript side indexes past the end of an array; the expected standard error is:
+
+```text
+panic: index out of bounds (index 7, length 4)
+  at interop/panic_in_host.okay:8:18
+```
+
+## Calling conventions
+
+OkayScript functions use the project's own convention among themselves (System V-like inside every target). Only the
+edge of an object uses the platform's C convention:
+
+| Target | At the edge | Notes |
+|---|---|---|
+| linux-x64 | System V AMD64 ABI (3.2.3) | structs cut into eightbytes; float-only eightbytes in xmm registers, others in integer registers; structs over 16 bytes in memory; large results through a hidden pointer in rdi |
+| windows-x64 objects | Microsoft x64 | arguments 1-4 in rcx, rdx, r8, r9 or xmm0-xmm3, the rest on the stack above 32 bytes of shadow space; structs of 1, 2, 4 or 8 bytes as integers, others by pointer to a copy; xmm6-xmm15 and rsi, rdi kept. An `export "C"` gets a small Microsoft x64 entry that calls the System V body. Kernel32 is called through MinGW's `__imp_` import pointers. |
+| linux-arm64 objects | AAPCS64 | integers in x0-x7, floats in v0-v7; homogeneous float aggregates (1 to 4 floats of one type) in v registers; other structs over 16 bytes by reference; large results through x8 (a small stub per function); x18 never used |
+
+These are the conventions g++, clang and MinGW use, so no attributes are needed on the C++ side.
+
+## C++ exceptions, debuggers and unwind tables
+
+**Status: Implemented** (objects on all three targets carry unwind tables).
+
+Every object has unwind tables (`.eh_frame` on Linux, `.pdata`/`.xdata` on Windows), so a C++ exception thrown by a C++
+function that OkayScript called can pass through OkayScript frames to a `catch` in C++, and debuggers and profilers can
+walk the stack. OkayScript frames have no handler: an exception that passes through **does not run OkayScript
+cleanups**, so heap blocks owned by those frames are not freed (as in C). Do not let exceptions cross OkayScript code
+unless the program ends soon after. The repository test `interop/throw_through` throws through 4 to 9 OkayScript
+frames and catches in `main`.
+
+## Shared libraries
+
+**Status: Implemented** on linux-x64; linux-arm64 objects are position-independent but an AArch64 shared library was
+not linked here; Windows DLLs were not tried.
+
+OkayScript's ELF objects can be linked into a shared library with no extra option (no text relocations; references to
+its own exported functions are local; the address of an outside C function is read from the GOT):
+
+```text
+$ g++ -shared -o libgeometry.so geometry.o
+$ g++ -std=c++17 host.cpp -L. -lgeometry -Wl,-rpath,. -o host_shared
+$ ./host_shared
+area 10, center 1 2.5
+sum 15, squares 55
+```
+
+(Run by hand for this page, linux-x64, with the `geometry` pair above.)
+
+## What is refused
+
+| Code | Refusal |
+|---|---|
+| OS2040 | `extern "C"` in an executable; `export "C"`/`extern "C"` in a linux-arm64 or windows-x64 executable; a language other than `"C"`; `extern`/`export` on a struct, constant or variable; a body on an `extern` function; a generic `export "C"` function; `...` outside `extern "C"`, or a struct, `str` or class as a `...` argument |
+| OS2041 | a type that cannot cross (`str`, slice, `char`, array parameter, enum, class, function value, a struct holding them); a struct in a C function pointer's signature |
+| OS2042 | one C name defined twice (in two modules of one program) |
+| OS2002 | a plain function or lambda where a C function pointer is wanted |
+| OS2009 | calling an `extern "C"` function or a C function pointer outside `unsafe` |
+| OS2095 | an `export "C"` or `extern "C"` function that throws |
+| OS2087 | threads or `threadlocal` in an object |
+
+Not possible today: exporting a method (write a function that takes the struct), exporting a function with a `ref`
+result, an `extern "C"` function in a script run by the VM.
+
+## Repository tests that run C++ pairs
+
+`bash okayscript/native/tests/run_interop.sh build/okayscript` builds each `interop/NAME.okay` (and
+`NAME_*.okay`) as an object, links it with `interop/NAME.cpp` (`g++ -std=c++17 -O2`, linker warnings fatal) and
+compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP_TARGET` picks the run:
+`linux-x64` (default), `linux-x64-shared`, `windows-stand-ins`, `linux-arm64-okaycc` (our simulator), `linux-arm64`
+(a real ARM64 machine). `NAME.only` limits a program to some runs. On 2026-12-04 the linux-x64 run passed 11 of 11.
+
+| Test | What it shows |
+|---|---|
+| `abi` | every System V class both ways: scalars of every width, struct pairs, structs in memory, many arguments |
+| `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
+| `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
+| `classes` | an export that builds, reads and drops a tree of class objects inside the object |
+| `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original |
+| `panic_in_host` | a panic inside an object: message, position, exit code 70 |
+| `throw_through` | a C++ exception through OkayScript frames |
+| `two_modules` | two OkayScript objects in one program, each with its own state |
+| `typed_errors` | errors caught inside exports and returned as values |
+| `varargs` | calls of a C function with `...` and the promotions |
+| `vec3_compare` | the port of the engine's `Vec3`, 23 functions compared on 100,000 inputs |
+
+`bash okayscript/native/tests/interop_windows.sh` links the Windows objects with MinGW and checks the resulting
+programs' structure; running them on Windows is the `okaycodegen-run` workflow's job.
+
+## Not done yet
+
+- An OkayScript function that takes `...` itself (a `va_list` in the language).
+- Structs through C function pointers; a null test for C function pointers.
+- Exporting methods, generic functions (write a non-generic wrapper) and `ref` results.
+- A hook to turn a panic into a host error; a stack trace for a panic inside an object.
+- Threads inside objects.
+- Dynamic library loading (`dlopen`/`LoadLibrary`) and COM-style calls through function tables (design note 23.2 row
+  17).
+- `@c_layout` (structs already use the C layout) and static archives built by `okayscript` (link the `.o` files).
+- MSVC's `link.exe` (only MinGW's linker was tried); `export "C"` in a windows-x64 executable.
+
+## Sources
+
+- Design: `docs/scripting/okayscript_systems_design.md` sections 6.7, 21 (C interop, linux-x64), 33 (Windows objects),
+  37 (ARM64 objects, unwind tables), 40 (`...`), 41 (C function pointers), 42 (shared libraries), 35 (errors at the
+  boundary).
+- Compiler: `okayscript/native/src/Check.cpp` (OS2040 to OS2042, what crosses), `okayscript/native/src/Lower.cpp`
+  (`PlanCCall`, `PlanMsCall`, `PlanA64Call`), `okayscript/native/src/Driver.cpp` (`--emit obj`).
+- Tests: `okayscript/native/tests/interop/` and `run_interop.sh`, `interop_windows.sh`; refusals in
+  `okayscript/native/tests/bad/` (`export_*`, `extern_*`, `cfunc_*`, `varargs_*`, `class_c_boundary`,
+  `err_export_c`).

@@ -32,7 +32,7 @@ only an order.
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
 - **Planned:** async and networking, a debugger, profiler, formatter, test runner, documentation tool and package
-  manager, compile-time tables, SIMD, macOS and Windows on ARM, engine scripts compiled natively.
+  manager, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
 - **Asked for by the owner on 2026-12-04:**
@@ -136,9 +136,9 @@ in priority order. State on 2026-12-04:
 | 18 | Operator overloading | **Done** |
 | 19 | Default argument values | **Done** |
 | 20 | Compile-time choices per OS and build option | **Done**: `when` on `os`, `arch`, `release`, `debug` (section 48) |
-| 21 | Tables computed at compile time | **Planned** (after the optimizer) |
-| 22 | SIMD vector types | **Planned** |
-| 23 | Arrays over 1 MiB, growable byte buffers | **Incomplete**: `List<unsigned char>` grows; a fixed array over 1 MiB is still refused (OS2021) |
+| 21 | Tables computed at compile time | **Done**: a module variable's starting value may be a function call, run while compiling (section 57); methods, `match` and the heap inside it not yet |
+| 22 | SIMD vector types | **Experimental**: ten 16-byte vector types, SSE2 on x86-64 and NEON on ARM64 (section 61; not yet run on real ARM64 or Windows) |
+| 23 | Arrays over 1 MiB, growable byte buffers | **Done**: array types up to 1 GiB; module variables over 1 MiB (section 56); locals and parameters stay under 1 MiB (OS2021); `List<unsigned char>` grows |
 | 24 | `dynamic` values inside module code | **Planned** (the word is refused: OS2011, "a later stage") |
 | 25 | Floats in registers, inlining | **Done** |
 

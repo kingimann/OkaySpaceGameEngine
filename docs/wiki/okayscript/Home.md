@@ -83,7 +83,7 @@ scripts in the engine use today; the engine does not run compiled module files y
 
 Status: **Planned** unless said otherwise. The compiler refuses these with error OS2011 ("not in the language yet")
 or a syntax error, so nothing silently half-works: interpolated strings (`$"..."`), `async`/`await`, `dynamic`
-values, attributes such as `@packed`, SIMD vector types, `const` type parameters, methods with their own type
+values, attributes such as `@packed`, `const` type parameters, methods with their own type
 parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned
 from functions, `??`/`?.`, and the `~` operator. Targets other than the three above (macOS, Windows on ARM) are not
 started. [Language Development Roadmap](Language-Development-Roadmap) has the full list and where each plan is

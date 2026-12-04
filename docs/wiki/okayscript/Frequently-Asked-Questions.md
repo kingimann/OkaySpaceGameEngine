@@ -159,7 +159,7 @@ Not yet: `$"..."` is **Planned** (OS2011), and `+` on `string_view` is refused (
 `threadlocal`, `ParallelFor`. See [Multithreading and Async](Multithreading-and-Async).
 
 **What else is not there yet?**
-`dynamic` values, attributes (`@packed`), SIMD vector types, `const` type parameters, methods with their own type
+`dynamic` values, attributes (`@packed`), `const` type parameters, methods with their own type
 parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned,
 `~`, `??`, `?.`, number suffixes. (`do`-`while`, `when`, `extend`, interface default bodies and generic interfaces
 arrived on 2026-12-03.) Each is refused with an error rather than half

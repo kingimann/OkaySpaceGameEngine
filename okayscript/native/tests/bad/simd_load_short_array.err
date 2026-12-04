@@ -1,1 +1,1 @@
-bad/simd_load_short_array.okay:5:26: error OS2023: f32[3] has fewer than the 4 lanes of f32x4
+bad/simd_load_short_array.okay:5:26: error OS2023: float[3] has fewer than the 4 lanes of f32x4

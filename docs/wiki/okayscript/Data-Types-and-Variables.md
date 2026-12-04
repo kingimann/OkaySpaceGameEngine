@@ -461,6 +461,70 @@ not found
 `T?` is also what `x as SomeStruct` gives on an interface value and what reading a `weak` field gives
 ([Structures and Objects](Structures-and-Objects)).
 
+## Vectors (SIMD)
+
+Status: **Experimental** (checked on Linux x86-64, in our ARM64 simulator and through the Windows stand-ins; not yet
+run on real ARM64 or Windows machines; design note section 61).
+
+Ten built-in 16-byte vector types do one operation on every lane at once: `f32x4` (four `float` lanes), `f64x2`,
+`i8x16`, `u8x16`, `i16x8`, `u16x8`, `i32x4`, `u32x4`, `i64x2` and `u64x2` (the lane type, then how many). The `i` and `u`
+lanes are `signed char`, `short`, `int`, `long` and their `unsigned` kinds. On x86-64 they are SSE2 registers (every
+x86-64 processor has SSE2); on ARM64, NEON.
+
+- **Making one:** `f32x4()` (all zero), `f32x4(x)` (every lane `x`), `f32x4(a, b, c, d)` (one value per lane),
+  `f32x4.Load(arrayOrSlice, i)` (lanes from elements `i` to `i + 3`), `i32x4.FromBits(v)` (the same 16 bytes read as
+  another vector type). A vector made only of constants can be a module variable.
+- **Storing:** `v.Store(arrayOrSlice, i)`. `Load` and `Store` check the bounds and panic outside them.
+- **Operators:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes, `<<` and `>>` by a whole number
+  (checked: at most the lane size minus one), unary `-`. `==` and `!=` compare whole vectors and give a `bool`.
+- **Lanes:** `v[i]` reads or writes one lane.
+- **Masks:** `a.Equal(b)`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a vector of integer
+  lanes of the same size, all ones where it holds; `mask.Select(x, y)` takes `x`'s lane where the mask is set and `y`'s
+  elsewhere; `mask.Any()`, `mask.All()`, `mask.Not()`, `mask.AndNot(other)`.
+- **Maths:** `Min`, `Max`, `Abs`, `Sqrt` (float lanes), `Sum` (all lanes added).
+- **Lane order:** `v.Shuffle(3, 2, 1, 0)` (constant lane numbers), `a.ShuffleWith(b, 0, 1, 4, 5)` (lanes 4 and up come
+  from `b`).
+- **Conversions:** `ToF32x4`, `ToI32x4`, `ToF64x2`, `ToI64x2`; float to integer truncates toward zero and saturates,
+  as `as` does.
+
+```okayscript run
+module vectors
+
+void main() {
+    f32x4 a = f32x4(1.0, 2.0, 3.0, 4.0)
+    f32x4 b = f32x4(4.0, 3.0, 2.0, 1.0)
+    f32x4 c = a * b + f32x4(0.5)
+    print(c[0])
+    print(c[1])
+    print(c.Sum())
+    f32x4 low = a.Less(b).Select(a, b)
+    print(low[2])
+    print(a.Less(b).Any())
+    print(a.Less(b).All())
+    float[8] data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    f32x4 total = f32x4.Load(data, 0) + f32x4.Load(data, 4)
+    print(total.Sum())
+    i32x4 n = (a * f32x4(2.5)).ToI32x4()
+    print(n[3])
+}
+```
+
+```output
+4.5
+6.5
+22.0
+2.0
+true
+false
+36.0
+10
+```
+
+Not done yet: conversions between `u64` lanes and floats, from floats to `u32`/`u64` lanes and between `f32x4` and
+`f64x2`; `~` on a vector (`Not()` does it); array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
+code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
+min and max) go one lane at a time on x86-64 and are slower there.
+
 ## Sizes
 
 Status: **Implemented**. These sizes are the same on every target (linux-x64, linux-arm64, windows-x64).

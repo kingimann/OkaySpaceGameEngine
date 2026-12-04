@@ -1952,7 +1952,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 57): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
-| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
+| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | done (section 61): ten 16-byte vector types with operators, lanes, masks, select, min/max, sqrt, sums, shuffles, loads and stores; SSE2 on x64 and NEON on ARM64 through OkayCodegen's IR; `raster_bench` 1.35 to 1.47x of g++ -O2 |
 | 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 56): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<unsigned char>` is the growable buffer (section 22) |
 | 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
 | 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
@@ -1990,7 +1990,7 @@ Features no stage had planned. Picked by rule 1 (safe default, said, carried on)
   (`==`, `!=`), `Compare` (one method for `<`, `<=`, `>`, `>=`), `Get` and `At` (`x[i]`, to read and to change).
 - **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
 - **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
-  threads. No copies of C intrinsic names.
+  threads. No copies of C intrinsic names. Built (section 56).
 - **Compile-time tables:** functions the compiler can run at compile time, after the optimizer; until then a table is
   filled once at start.
 
@@ -4686,3 +4686,81 @@ the System V gABI's ELF identification bytes; the COM binary layout (an object w
 function pointers that take the object first) as Microsoft's COM documentation describes it. Our own code. Possible
 IP conflicts: none found ("COM", "Direct3D", "WASAPI" and "ALSA" are named only to say what can be called).
 
+## 61. SIMD vector types (2026-12-04)
+
+Row 22 of 23.2. OkayScript has ten built-in vector types, each 16 bytes: `f32x4`, `f64x2`, `i8x16`, `u8x16`, `i16x8`,
+`u16x8`, `i32x4`, `u32x4`, `i64x2`, `u64x2` (lane type, then lane count). They keep these names after the C++-style type names (section 55): C++ has no
+built-in vector types to follow, and a name such as `float4` would hide the lane type's size; the lanes themselves are
+`float`, `double`, `signed char` and so on (`v[0]` of an `f32x4` is a `float`).
+
+### 61.1 What the language has
+
+- **Making a vector:** `f32x4()` (zeros), `f32x4(x)` (every lane `x`), `f32x4(a, b, c, d)` (one value per lane),
+  `f32x4.Load(arrayOrSlice, i)` (lanes `i` to `i + 3`), `f32x4.FromBits(v)` (the same 16 bytes seen as another vector
+  type). Vectors made only of constants may be module variables.
+- **Storing:** `v.Store(arrayOrSlice, i)`. Load and Store check the bounds and panic with "vector lanes out of bounds"
+  at the call.
+- **Operators, lane by lane:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes (refused on float
+  lanes, with a pointer to `FromBits`), `<< >>` by one scalar count (a constant past the lane width is refused; a
+  variable count is checked at run time: "shift count past the width of the X lanes of T"), unary `-`. `==` and `!=`
+  compare whole vectors and give a `bool`.
+- **Lanes:** `v[i]` reads a lane (a constant index is one instruction; a variable index is checked); `v[i] = x` writes
+  one. Vectors copy, pass, return and sit in structs and arrays like any other 16-byte value.
+- **Masks and choice:** `Equal`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a mask (the
+  integer vector of the same lane width, all ones where true); `mask.Select(a, b)` takes `a` where the mask is set;
+  `Any`, `All`, `Not`, `AndNot`.
+- **Maths:** `Min`, `Max`, `Abs`, `Sqrt` (float lanes), `Sum` (the horizontal add, giving one lane value).
+- **Lane order:** `Shuffle(p0, p1, ...)` picks lanes of one vector, `ShuffleWith(other, ...)` from two; every pick
+  is a constant checked against the lane count.
+- **Conversions:** `ToF32x4`, `ToI32x4`, `ToF64x2`, `ToI64x2` (float to integer truncates toward zero).
+
+Errors have their own codes and say what to use instead; 16 `bad/simd_*` tests cover them.
+
+### 61.2 IR and code
+
+The front end (Check.cpp, Lower.cpp; the SIMD functions are grouped in their own sections) turns every vector
+operation into one IR instruction `Vec` with a sub-operation, the lane width and whether the lanes are floats or
+unsigned. Vector values are 16-byte vregs in the float register class; the optimizer passes treat them like other
+values (copy propagation, coalescing, dead code, keeping them in registers instead of stack slots).
+
+- **x64 (SSE2 only, `tools/okaycodegen/x64/vector.cpp`):** each operation is the SSE2 instruction for it where one
+  exists (packed add, sub, mul, compare, min/max for the lane types SSE2 has, sqrt, shuffles, unpacks, conversions).
+  Where SSE2 has none, a lane path does the work one lane at a time through 64 bytes of scratch memory in the frame:
+  8- and 64-bit multiplies, 8-bit shifts, 64-bit arithmetic right shifts, 64-bit compares and min/max, unsigned
+  compares are done by flipping the sign bit, and i64 to f64 conversions. A function with vector code uses the
+  System V float registers xmm4 to xmm15 for values and keeps xmm0 to xmm3 for scratch; spills use 16-byte slots.
+- **ARM64 (NEON, `tools/okaycodegen/arm64/vector.cpp`):** every operation has a NEON instruction or a short sequence
+  (the three-same, two-register-misc, across-lanes, copy, shift-by-immediate and TBL groups; 64-bit multiplies take
+  the lane path). v0 to v7 are scratch; vector values are not kept across calls (AAPCS64 keeps only the low 64 bits
+  of v8 to v15), so they live in 16-byte slots there.
+- **Windows x64** uses the same x64 code with the Microsoft register split: xmm6 to xmm15 hold values across calls,
+  and the prologue saves all 16 bytes of each one it uses.
+
+Every encoding was written from the Intel SDM volume 2 and the Arm ARM A64 Advanced SIMD tables, and the bytes were
+checked against hand-worked values. The ARM64 simulator in `tools/okaycodegen/tests/arm64_sim.hpp` gained those NEON
+groups so the ARM64 code is run here.
+
+### 61.3 Tests and speed
+
+- `run/simd_int`, `run/simd_float`, `run/simd_memory`: every operation on every type, with expected output worked
+  out by hand and by small generators (bits of float results from IEEE 754 rounding); all pass on linux-x64,
+  linux-arm64 (simulated) and windows-x64 (Linux stand-ins), each in debug, `--release` and `--no-opt`.
+- `panic/simd_load_bounds`, `panic/simd_store_bounds`, `panic/simd_shift_count`.
+- `compare/raster_bench`: 60 rounds of 20,000 triangles into a 256x256 buffer, 4 pixels at a time with `f32x4`
+  edge functions, against the engine's own C++ `TriangleSpan.hpp` with g++ -O2: same checksums, 1.35 to 1.47 times
+  the C++ time (within the 2x target, rule 2b). The geometric mean of all 13 benchmarks stays 1.05. `bench_check`
+  has it in its baseline; no other benchmark changed.
+
+### 61.4 Not done yet
+
+- Conversions u64 to and from float, float to u32 and u64, and f32x4 to and from f64x2 (width changes).
+- No `~` operator on vectors (`Not()` does it); array literals `[...]` are not vector values.
+- A lane write with a constant index goes through memory; a Store inside a loop makes LICM reload slice pointers.
+- On x64 the lane path is slow for the operations listed in 61.2; SSE4.1 and AVX are not used (SSE2 runs on every
+  x64 CPU).
+- Speed on real ARM64 and real Windows is unmeasured (simulated and stand-ins only).
+
+**Written from** the Intel 64 and IA-32 Architectures Software Developer's Manual volume 2 (SSE2 instruction
+encodings), the Arm Architecture Reference Manual A64 Advanced SIMD encoding tables, IEEE 754 for the float results,
+and the engine's own `TriangleSpan.hpp` for the benchmark's C++ side; our own code, no C intrinsic names. Possible IP
+conflicts: none found.

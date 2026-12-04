@@ -869,6 +869,8 @@ endforeach()
 # versions, which stay as the fallback (-DOKAY_OKAYSCRIPT_<NAME>=OFF) until docs/status/okayscript_migration.md marks
 # them verified.
 okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/checksum.okay)
+# Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
+okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
 
 add_library(okay::engine ALIAS okay_engine)
 

@@ -4625,6 +4625,41 @@ in the engine test over 16 MiB 0.97x. It now runs in the engine like CRC-32 (`Ad
 not changed by this (its Adler-32 speed is not measured: no real ARM64 machine here). bench_check compares ARM64 instruction counts only on this machine (no x64
 counter), so it shows no change; the x64 gain is the timing above.
 
+### 59.7 Inflate: the engine's DEFLATE decoder in OkayScript (2026-12-04)
+
+`okayscript/engine/core/inflate.okay` is a full port of `okay::inflate` (`engine/include/okay/Core/Inflate.hpp`): raw
+DEFLATE, zlib and one gzip member, the five options, and every error message. The engine calls it under
+`OKAY_OKAYSCRIPT_INFLATE` (`okay_okayscript_system(... NEEDS CHECKSUMS)`: it calls `okay_crc32` and `okay_adler32`, so
+it is used only with the OkayScript checksums); `RawInto`, `ZlibInto` and `Gzip` dispatch, and the C++ stays as
+`RawIntoCpp`, `ZlibIntoCpp` and `GzipCpp`. The design is the C++'s: a 10-bit direct table per code (entry = symbol,
+base, extra bits and code length), a search by length for longer codes, and the same fast path (the bit buffer topped
+up to 56 bits a symbol, up to three literals a turn, matches copied 8 bytes at a time while the output has 266 bytes
+of room). Decisions:
+
+- **The output is the caller's memory.** `okay_inflate` takes a context and a C function `grow(ctx, want)`; the
+  engine passes its `std::vector` and a template that resizes it. Not `std.mem`: its heap lock covers only threads
+  OkayScript started, and the engine decodes on several of its own threads at once. It also saves a copy.
+- **The fixed codes are built once per stream** that has a fixed block, not at compile time: the compile-time
+  evaluator runs no pointer code (OS2020), and a module variable filled on first use would be shared by threads
+  unguarded.
+- **The table tests are written without wrapping** (`e != 0 && e < (256 << 23)`, not the C++'s `e - 1 < ...`), so
+  the code is right in a debug build (overflow panics) as well as with `--release`.
+- **Errors are codes** with their text in `Message`; `okay_inflate_message` copies the text, so the engine's `why`
+  strings are the same as before.
+
+Checked: `okayscript/native/tests/interop/inflate_compare.cpp` (through the engine header itself, with
+`OKAY_OKAYSCRIPT_INFLATE` defined) on 4,500 whole streams (the engine's encoder, fixed-Huffman streams written by the
+test, gzip members with the optional header fields), 18,000 damaged copies (bits flipped, cut short, a byte added) and
+6,000 random inputs, each with one of six option sets: 0 differences in success, message, bytes and input used, on
+linux-x64, linux-x64-shared and the windows-x64 stand-ins; no panic on any of them. `tests/test_okayscript_systems.cpp`
+does the same in the engine build on 1,200 streams. Time on 16 MiB of zlib: 0.8-1.1x the C++ (release build, five runs
+while an engine build was running; the debug build about the same). Unverified: a real Windows run, the ARM64 run
+(objects built here, run in `okaycodegen-run`), and timings on a quiet machine.
+
+**Written from**: RFC 1950, 1951 and 1952, and our own C++ (`Inflate.hpp`, itself written from the RFCs). Our own
+code. Possible IP conflicts: none found (the length and distance tables are derived from RFC 1951's rule while
+compiling, as in the C++).
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

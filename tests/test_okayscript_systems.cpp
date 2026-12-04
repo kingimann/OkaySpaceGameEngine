@@ -1,10 +1,12 @@
 #include "test_framework.hpp"
 #include "okay/Core/ImageWrite.hpp"
+#include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 // Engine systems compiled from OkayScript (cmake/OkayScriptSystems.cmake, docs/status/okayscript_migration.md),
@@ -66,6 +68,64 @@ std::uint32_t Adler(const std::uint8_t* p, std::size_t n, std::uint32_t a) { ret
 std::uint32_t AdlerCpp(const std::uint8_t* p, std::size_t n, std::uint32_t a) {
     return okay::ImageWrite::Adler32Cpp(p, n, a);
 }
+
+// DEFLATE: the engine's okay::inflate::Zlib and Raw (OkayScript when built with it) against ZlibCpp and RawCpp on 600
+// streams from the engine's encoder, each also damaged once (a flipped bit or a cut), with strict and lenient options:
+// the same success, message, bytes and input count.
+struct Decoded { bool ok; std::string why; std::vector<std::uint8_t> out; std::size_t used; };
+Decoded Decode(bool engine, bool zlib, const std::vector<std::uint8_t>& in, const okay::inflate::Options& o) {
+    namespace inf = okay::inflate;
+    Decoded d{false, {}, {}, 0};
+    if (zlib) d.ok = engine ? inf::Zlib(in.data(), in.size(), d.out, o, d.why) : inf::ZlibCpp(in.data(), in.size(), d.out, o, d.why);
+    else d.ok = engine ? inf::Raw(in.data(), in.size(), d.out, o, d.used, d.why) : inf::RawCpp(in.data(), in.size(), d.out, o, d.used, d.why);
+    if (d.ok) d.why.clear();
+    else d.used = 0;
+    return d;
+}
+void CompareInflate() {
+    int same = 0, cases = 0, decoded = 0;
+    for (int c = 0; c < 600; ++c) {
+        std::vector<std::uint8_t> data(c % 20 == 0 ? 50000 + Next() % 100000 : Next() % 4000);
+        const unsigned period = 1 + static_cast<unsigned>(Next() % 64);
+        for (std::size_t i = 0; i < data.size(); ++i)   // half repetitive (matches), half random (literals, stored)
+            data[i] = c % 2 ? static_cast<std::uint8_t>((i % period) * 7) : static_cast<std::uint8_t>(Next());
+        const bool zlib = c % 3 != 0;
+        std::vector<std::uint8_t> s = zlib ? okay::ImageWrite::ZlibCompress(data.data(), data.size())
+                                           : okay::ImageWrite::Deflate(data.data(), data.size());
+        okay::inflate::Options o = c % 4 == 1 ? okay::inflate::Options::Lenient(data.size() / 2 + 1) : okay::inflate::Options{};
+        if (c % 4 == 1) o.stopAtMax = c % 8 == 1;
+        for (int damaged = 0; damaged < 2; ++damaged) {
+            if (damaged && !s.empty()) {
+                if (Next() % 2) s[Next() % s.size()] ^= static_cast<std::uint8_t>(1u << (Next() % 8));
+                else s.resize(Next() % s.size());
+            }
+            const Decoded a = Decode(true, zlib, s, o), b = Decode(false, zlib, s, o);
+            ++cases;
+            if (a.ok) ++decoded;
+            if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.used == b.used) ++same;
+            if (!damaged && c % 4 != 1) CHECK(b.ok && b.out == data);
+        }
+    }
+    std::printf("  %d of %d streams decode the same (%d decoded, the rest refused with the same message)\n", same, cases, decoded);
+    CHECK(same == cases);
+}
+void TimeInflate() {
+    std::vector<std::uint8_t> big(16u << 20);
+    for (std::size_t i = 0; i < big.size(); ++i) big[i] = i % 3 ? static_cast<std::uint8_t>(Next() % 16) : static_cast<std::uint8_t>(i >> 9);
+    const std::vector<std::uint8_t> z = okay::ImageWrite::ZlibCompress(big.data(), big.size());
+    double best[2] = {1e9, 1e9};
+    bool ok[2] = {false, false};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            const Decoded d = Decode(k == 0, true, z, okay::inflate::Options{});
+            best[k] = std::min(best[k], Seconds(t));
+            ok[k] = d.ok && d.out == big;
+        }
+    std::printf("  zlib %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", z.size(),
+                big.size(), best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
+    CHECK(ok[0] && ok[1]);
+}
 }  // namespace
 
 int main() {
@@ -90,5 +150,14 @@ int main() {
     CHECK(okay::ImageWrite::Adler32(nine, 9) == 0x091E01DEu);
     RUN_SUITE("Adler-32: time over 16 MiB");
     Time(Adler, AdlerCpp, 1u);
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+    std::printf("INFLATE: OkayScript (okayscript/engine/core/inflate.okay)\n");
+#else
+    std::printf("INFLATE: C++ fallback\n");
+#endif
+    RUN_SUITE("Inflate: OkayScript against C++");
+    CompareInflate();
+    RUN_SUITE("Inflate: time over 16 MiB");
+    TimeInflate();
     TEST_MAIN_RESULT();
 }

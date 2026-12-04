@@ -9,11 +9,11 @@
 # A build where OkayScript cannot be compiled (no bash or host g++, or a target OkayScript does not write yet: MSVC,
 # macOS, iOS, Android, the web) uses the C++ versions and says so once.
 #
-# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay>)
+# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [NEEDS <OTHER>...])
 #   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay; and
 #   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends) for the
 #   build's target and adds it to <target>; defines OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++
-#   header calls the OkayScript functions instead of its C++ fallback.
+#   header calls the OkayScript functions instead of its C++ fallback. NEEDS names systems whose C functions it calls.
 
 option(OKAY_OKAYSCRIPT_SYSTEMS "Build engine systems written in OkayScript (their C++ versions stay as the fallback)" ON)
 
@@ -82,7 +82,7 @@ else()
 endif()
 
 function(okay_okayscript_system target)
-    cmake_parse_arguments(OKS "" "NAME;SOURCE" "" ${ARGN})
+    cmake_parse_arguments(OKS "" "NAME;SOURCE" "NEEDS" ${ARGN})
     if(NOT OKS_NAME OR NOT OKS_SOURCE)
         message(FATAL_ERROR "okay_okayscript_system(${target}): NAME and SOURCE are required")
     endif()
@@ -90,6 +90,13 @@ function(okay_okayscript_system target)
     if(NOT OKAY_OKAYSCRIPT_TARGET OR NOT OKAY_OKAYSCRIPT_${OKS_NAME})
         return()
     endif()
+    # NEEDS: other OkayScript systems whose C functions this one calls; without them its C++ version is used.
+    foreach(need IN LISTS OKS_NEEDS)
+        if(NOT OKAY_OKAYSCRIPT_${need})
+            message(STATUS "OkayScript ${OKS_NAME}: needs ${need} (OKAY_OKAYSCRIPT_${need} is OFF), its C++ version is used")
+            return()
+        endif()
+    endforeach()
     get_filename_component(src "${OKS_SOURCE}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
     string(TOLOWER "${OKS_NAME}" lower)
     set(obj "${CMAKE_BINARY_DIR}/okayscript-objects/${lower}.o")

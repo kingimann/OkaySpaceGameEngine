@@ -1,0 +1,1 @@
+bad/extend_duplicate.okay:10:9: error OS2004: `Get` is already defined in P (line 5)

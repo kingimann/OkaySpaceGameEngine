@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 59 headers, 549 names.
+Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -87,7 +87,7 @@ Back to the [code index](../code_index.md). 59 headers, 549 names.
 
 ## `engine/include/okay/Render/D3D12Renderer.hpp`
 
-- `D3D12Renderer` class, line 35
+- `D3D12Renderer` class, line 43
 
 ## `engine/include/okay/Render/DofMath.hpp`
 
@@ -488,19 +488,22 @@ Back to the [code index](../code_index.md). 59 headers, 549 names.
 - `CommandList` class, line 267
 - `Caps` struct, line 325: ---- Capabilities -------------------------------------------------------------------
 - `Stats` struct, line 345
-- `Device` class, line 354: ---- Device ------------------------------------------------------------------------
-- `CreateSoftwareDevice` function, line 430: A CPU device: rasterizes the command lists itself. Always available; the reference
-- `GLDeviceOptions` struct, line 432
-- `CreateOpenGLDevice` function, line 442: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
-- `QueryOpenGLCaps` function, line 445: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
-- `WrapGLTexture` function, line 448: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
-- `AbandonGLDevice` function, line 458: OpenGL only: the context is gone (or not current) and the device is being thrown away;
-- `CreateD3D11Device` function, line 465: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
-- `QueryD3D11Caps` function, line 468: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
-- `WrapD3D11Texture` function, line 471: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
-- `WrapD3D11Targets` function, line 475: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
-- `WrapD3D11ShaderView` function, line 479: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
-- `ToHardwareInfo` function, line 484: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+- `Device` class, line 357: ---- Device ------------------------------------------------------------------------
+- `CreateSoftwareDevice` function, line 437: A CPU device: rasterizes the command lists itself. Always available; the reference
+- `GLDeviceOptions` struct, line 439
+- `CreateOpenGLDevice` function, line 449: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
+- `QueryOpenGLCaps` function, line 452: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+- `WrapGLTexture` function, line 455: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
+- `AbandonGLDevice` function, line 465: OpenGL only: the context is gone (or not current) and the device is being thrown away;
+- `CreateD3D11Device` function, line 472: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
+- `QueryD3D11Caps` function, line 475: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
+- `WrapD3D11Texture` function, line 478: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `WrapD3D11Targets` function, line 482: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
+- `WrapD3D11ShaderView` function, line 486: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
+- `CreateD3D12Device` function, line 494: A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). 'commandQueue'
+- `QueryD3D12Caps` function, line 497: The caps a Direct3D 12 device on 'd3d12Device' has (what CreateD3D12Device fills). A default (Software) Caps on
+- `D3D12PipelineStates` function, line 500: Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
+- `ToHardwareInfo` function, line 506: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 
 ## `engine/include/okay/Render/RHI/SurfaceShader.hpp`
 

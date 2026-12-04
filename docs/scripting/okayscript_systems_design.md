@@ -435,8 +435,8 @@ i32 main() {
 - **Dynamic dispatch:** the interface's name used as a type, behind `ref`, `Box<>` or a class. The value is then a
   data pointer plus a vtable pointer (a table of function addresses per type and interface).
 - As built in compiled OkayScript (section 29): the interface's name is a type of its own (no `Box<>` needed); its
-  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies and
-  `extend` are not built yet.
+  value owns the struct in a block of its own, like a `Box`, so the struct's Cleanup still runs. Default bodies,
+  `extend` and interfaces that extend another: built in section 47.
 - Built-in capability interfaces, worked out by the compiler from the fields: `Copyable`, `Transferable` (may move to
   another thread), `Shareable` (may be read from several threads). See section 5.
 
@@ -559,7 +559,7 @@ Three kinds, each with one job:
    **How it lowers:** no tables and no unwinding. A throwing function returns its result plus an error flag in a
    second register; the caller tests the flag after the call. Cost: one compare and branch per call that can fail.
    `Cleanup` of locals runs on the normal exit path, so error paths free memory like any return.
-   **As built (section 35):** `throws E` names an enum of at most 8 bytes that owns nothing (the whole error travels
+   **As built (section 35):** `throws E` names an enum of at most 8 bytes that owns nothing (since section 52 any size; the whole error travels
    in the second register); there is no plain `throws` and no `Error` interface. The caller must pass up exactly the
    same type; a change of type is written in a `catch` block.
 2. **Bugs: panics.** Bounds, overflow in debug, `none` forced, `panic("...")`, `assert`. A panic prints a message and
@@ -1936,17 +1936,17 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 7 | Generics (monomorphized functions, structs, enums) | 4 | all (containers, `GetComponent<T>`, pools) | done (section 22); constraints `T: I` done (section 29) |
 | 8 | Heap: allocator in `std` over the OS layer, `Box`, `Cleanup`, moves, use-after-move errors | 5 | all except Math | done (section 22); str borrows from a String not checked (22.6) |
 | 9 | `List<T>`, `Map<K, V>`, owned `String`, number formatting into a `String`, number parsing, generic sort | 5, 7 | all | done (section 22); ParseF64 correctly rounded for every input since section 27 |
-| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend` and generic structs that implement an interface not yet |
+| 10 | Interfaces with dynamic dispatch, and downcasts (`is`/`as` to a concrete type) | 4 | Scene (Component), render backends, decoders, platform | done (section 29); default bodies, `extend`, bases, generic interfaces and generic implementers done (section 47) |
 | 11 | Function values and closures | 4 | Scene, Core, Jobs, sort, callbacks | done (section 29); `List.SortBy` takes a comparator |
 | 12 | `ref` and out parameters | 5 | all (`float& distance` style results) | done (section 22: `ref` parameters and `ref` results) |
-| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register (no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
+| 13 | Typed errors (`throws`/`try`/`catch`) | 6 | Core, file readers, tools (350 exception sites) | done (section 35): `T F(..) throws E`, `throw`, `try F(..)`, `F(..) catch value`, `try { } catch (E e) { }`; the error an enum of up to 8 bytes in the second result register, a larger one in a slot the caller gives (section 52; no tables, no unwinding); ignored errors refused (OS2089 to OS2095); std.fs and std.os throw `os.IoError`; on all three targets and in `--emit obj` (`export "C"` functions cannot throw) |
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
 | 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
-| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | with 2 |
+| 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
 | 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
@@ -2611,8 +2611,8 @@ value; inlining a lambda that captures nothing (row 25) would win it back.
 
 ### 29.3 Not done, and limits
 
-- Interface default bodies, `extend`, generic interfaces, an interface that extends another, a generic struct that
-  implements an interface (OS2011 for each).
+- Default bodies, `extend`, an interface that extends another, a generic struct that implements an interface and
+  generic interfaces: built in section 47.
 - `as` only for structs without cleanup; use `if (x is T name)`.
 - Lambda parameters are read only; a function value cannot be compared or printed.
 - A panic inside a default argument taken from another module shows the caller's file with the callee's line.
@@ -3343,7 +3343,7 @@ glibc, musl, fdlibm, libstdc++, Rust's std, Go or any other library. Possible IP
 ### 35.1 The language
 
 ```
-enum ParseError {        // an error type: an enum that owns nothing, at most 8 bytes
+enum ParseError {        // an error type: an enum that owns nothing (any size since section 52)
     Empty,
     BadChar(i32 at),
 }
@@ -3485,8 +3485,9 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- Throwing interface methods, function values, lambdas and `main` (each needs the error word carried through an
-  indirect call or the program's exit); errors larger than 8 bytes; a `ref` result with an error.
+- Nothing left in the language for typed errors. Throwing interface methods: section 49. Throwing function values
+  and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8 bytes: section 52. A `ref` result
+  with an error: section 53. Errors that own something: section 54.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4147,3 +4148,254 @@ three targets in `build.sh --test`, also with `--no-opt` and `--release` by hand
 **Written from**, and IP: the Intel SDM vol. 2 (JMP r/m64, LEA, MOVSXD, CMP, Jcc) and the Arm Architecture Reference
 Manual (ADR, LDRSW register, BR, B.cond); the jump table itself is a general compiler technique (Aho, Lam, Sethi,
 Ullman, "Compilers", 8.5 on switch statements). Our own code. Possible IP conflicts: none found.
+
+## 46. One division in the arctangent core (2026-12-03)
+
+**What.** Atan, Atan2, Asin and Acos all end in `Angle` and `AtanCore` (`okayscript/std/math.okay`). `Angle` divided
+y by x as hi + lo (`DivDD`: two divisions and an exact product), then `AtanCore` divided again for
+t = (u - c) / (1 + u c): four dependent divisions per call. Since u = y / x, t = (y - c x) / (x + c y), so `AtanCore`
+now takes y and x and forms t directly: one plain division picks c = j/8, and one division (a reciprocal, then the
+exact remainder n - q d times the same reciprocal, as `DivDD` does) gives t as hi + lo. c has at most 3 significant
+bits, so c times the top 48 bits of a number (Veltkamp's split with 2^5 + 1) is exact and so is c times the rest: c x
+and c y as hi + lo cost two multiplications each instead of an exact product (`TwoProdLo`). The numerator, the
+denominator and t are each put back in order (hi the rounded value) before use; without that the polynomial was
+evaluated on a quotient up to 2^-44 off and the largest error rose from 0.502 to 0.574 ulp (caught by `run_math.sh`'s
+true-error column, fixed before this was committed).
+
+**Results.** The same results as before: on 1,000,000 inputs each the same number of differences from `<cmath>` (Asin
+547, Acos 285, Atan 53, Atan2 127) and the same largest true errors (0.502, 0.502, 0.500, 0.501 ulp). Wall clock on
+linux-x64, `--release`, inputs in [-1, 1], the fastest of 7 runs with the old and new programs taking turns, against
+the compiler with jump tables (note 45): Asin 52.8 to 41.3 ns (22 % less), Acos 52.0 to 45.3 (13 %), Atan 26.9 to 21.0
+(22 %), Atan2 35.5 to 29.6 (17 %). Executed instructions rise (about 60 per call in the AArch64 simulator): the splits
+and re-normalizations are cheap instructions, the two divisions they replace are each one instruction of about 15 to
+20 cycles, so the count is not the measure here (the benchmark check has no arctangent). `<cmath>` takes about 8 to 13
+ns for these, so Asin and Acos are still about 4 times it: the square root of `Cofactor` (with its own division) and the
+division that picks c remain.
+
+**Written from**, and IP: the identity atan u - atan c = atan((u - c) / (1 + u c)); Veltkamp's splitting and Dekker's
+exact sums and products (T. J. Dekker, "A floating-point technique for extending the available precision", 1971);
+Sterbenz's lemma. Our own code. Possible IP conflicts: none found.
+
+## 47. `do` loops and the rest of interfaces: default bodies, `extend`, bases, generics (2026-12-03)
+
+The language parts that 2.3 and 29.3 listed as not built: with this section all of them are.
+
+- **`do <body> while (condition)`.** The body runs once, then the condition decides whether it runs again; `continue`
+  goes to the condition, `break` leaves. A body without braces ends at `while` (`do m += 7 while (m < 20)`). What the
+  body sets is set after the loop (it always ran once); a value moved in the body and not set again is refused (OS2059)
+  as in the other loops. `do` without `while` after its body is OS1002. `do` is no longer reserved as "stage 3".
+- **Default bodies.** An interface method may have a body: a struct or class that implements the interface and does not
+  write that method gets the default. The default is copied into each struct that takes it and compiled as a method of
+  that struct (so its calls are direct and it fills the struct's vtable slot), but it sees only the interface's own
+  methods: a field of the struct, or a method that only the struct has, named on its own or after `this.`, is refused
+  (OS2063, "a default body of I sees only I's methods"). So a default means the same for every struct, which is what
+  checking it once at the interface would give. Names inside it resolve in the module of the interface that declares
+  it. A struct with a field of the method's name cannot take the default (OS2063).
+- **`extend S : I, J { methods }`.** Methods and interfaces added to a struct or class declared elsewhere, maybe in
+  another module, so a library type can get the program's interface. The methods are checked in the module that writes
+  the `extend` and are methods of S everywhere (`public` as usual for use from other modules); no fields. An `extend`
+  without `: I` only adds methods; several may extend the same struct. Refused: a type that is not a struct or class
+  (OS2062), a generic type (OS2011), a method S already has (OS2004), `Init` or `Cleanup` (OS2046: they belong to S's own
+  declaration), an interface whose methods S still lacks (OS2063, unless it has a default).
+- **`interface Solid : Shape`.** Solid has Shape's methods, then its own. Its vtable is [cleanup, size, struct id, Shape's
+  methods in Shape's order, Solid's own], so a Solid value is a Shape value as it is: `Shape s = solid` copies the two
+  words, and `is`/`as` still work (they read the struct id). A struct that implements Solid implements Shape too, and a
+  type parameter `T: Solid` has Shape's methods. One base per interface (more than one: OS2011, since the second base's
+  methods would not start the vtable); a chain is fine (`Labeled : Solid : Shape`). Refused: a cycle (OS2004), a method
+  of the base listed again (OS2004), a Shape value where a Solid is wanted (OS2002). A default body of Shape taken
+  through Solid still sees only Shape's methods.
+- **A generic struct that implements an interface** (`struct Stack<T> : Sized`). Each instance implements it: the
+  interface names are read with the instance's type arguments, its methods (made only when used) are marked used when a
+  vtable needs them, and a default body is copied into the instance like any method. An instance without a method
+  the interface needs is refused when it is first used (OS2063, naming `Box<i32>`). `extend` of a generic type is still
+  OS2011.
+- **Generic interfaces** (`interface Source<T>`, `interface Keyed<K, V>`, `interface Sink<T> : Source<T>`). Each list of
+  type arguments is an interface of its own (`Source<i64>`), made on first use from the template's declaration, like
+  a generic struct's instance; a struct implements `Source<i64>`, a generic struct `Sink<T>` (each instance its own),
+  and constraints name them (`M: Keyed<K, V>`: a constraint may now use the generic's other type parameters, for the
+  declaration check and at each instance). A default body reads T as the instance's argument. Without its type
+  arguments the name is refused (OS2056); a constraint on an interface's own type parameter is OS2011.
+
+**Tests.** `run/do_while.okay` (false at the start, counting, `continue` and `break`, the condition called once per
+round, a body without braces, a variable first set in the body, nested loops), `run/interface_default.okay` (defaults
+calling other interface methods, a struct that overrides some, a class, dynamic and static dispatch, a list of
+interface values), `run/extend_local.okay` and `run/extend_modules/` (a library's struct and class given the
+program's interface and new methods), `run/interface_extends.okay` (a three-level chain, Solid to Shape, `is` through
+the base, a constraint by Solid), `run/generic_implements.okay` (two generic structs, several instances in one list of
+interface values, a default through an instance, `is Stack<str>`), `run/generic_interface.okay` (one and two type
+arguments, a generic base, a default with T, a constraint using the other parameters); 16 bad programs. The old `bad/interface_method_body` (a body
+was refused) is gone: a body is now a default.
+
+**Written from**, and IP: design note 2.3 and the general ideas of interfaces with default methods and of vtables whose
+prefix serves a base interface (single inheritance laid out as a prefix is textbook, e.g. Appel, "Modern Compiler
+Implementation", 14.2). Names and rules are our own. Possible IP conflicts: none found.
+
+## 48. `when`: choices made while compiling (2026-12-03)
+
+23.2 row 20 and the decision in 23.4 ("`when` blocks on build constants, no text preprocessor"), as built.
+
+```
+when os == windows {                 // at the top of a file: functions, structs, constants... for one target
+    const i64 kSep = 92
+} else when os == linux {
+    const i64 kSep = 47
+}
+void main() {
+    when debug { print("debug build") } else { print("release build") }   // inside a function: a block
+}
+```
+
+- **The build constants:** `os` (`linux`, `windows`), `arch` (`x64`, `arm64`) from `--target`, and `release` / `debug`
+  from `--release`. A condition is made of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `!`,
+  `&&`, `||` and parentheses. Any other name, or a value that is not one of the constant's (a misspelling such as
+  `linxu`), is refused (OS2099), so a typo cannot quietly turn a branch off.
+- **Where:** among the items of a file (any item, also nested `when`; not `import`, which stays at the top) and as a
+  statement. `else when` and `else` chain; the first true branch is kept, none if no branch is true and there is no
+  `else`. Inside a function the kept branch is a block of its own: names declared in it end with it (OS2001 after it).
+- **Parsed, not checked:** every branch is parsed (a syntax error anywhere is an error on every target), but only the
+  kept one is checked and compiled, so a branch may call what only another target has. This is decided in the parser
+  (`ModuleParser.cpp`, `BuildConstants`), which the front end gives the target and `--release`; the checker and the
+  lowering never see a `when`. The language server parses as a Linux x86-64 debug build.
+- **`when` is not reserved:** it is the word only at the start of an item or statement and followed by a name, `!` or
+  `(`, so the standard library's variables named `when` stay as they are.
+- Tests: `run/when_build.okay` with one expected output per target (`when_build.out`, `.out.linux-arm64`,
+  `.out.windows-x64`; `expected_result.sh` now takes `<base>.out.<target>` when it is there), `run/when_release.okay`
+  (built with `--release`), and 5 bad programs (an unknown constant, an unknown value, a syntax error in a branch not
+  taken, a mistake in the taken branch, a name used after its `when` block).
+
+**Written from**, and IP: design note 23.4; the idea of compile-time conditions on target constants is general (C's
+`#if`, conditional compilation in many languages); the syntax and rules are our own. Possible IP conflicts: none found.
+
+## 49. Interface methods that throw (2026-12-03)
+
+The first gap of 35.7. An interface method may say `throws E` (also with a default body). Its error comes back from
+the call through the vtable exactly as from a direct call (design note 35: the error word in the second result
+register, 0 for none; a float result through the hidden slot), so `try`, `catch` and `try { } catch` work on it and
+an ignored error is refused as for a direct call (OS2090). The checker finds the method a call runs (`CalledFunc`: a
+function of the program, the interface's method behind a vtable call, or a constraint's method in a generic body) and
+takes its error from there; the lowering passes the interface method's error type to the indirect call.
+
+A struct's method that implements an interface method must say the same about errors: both throw the same type, or
+neither throws (OS2095, "`Count.Next` does not throw, but Source.Next throws E: they must say the same"); a caller
+through the interface reads the error word as the interface says, so a mismatch either way would read a register the
+callee never set or drop an error. Before this, any throwing interface method or implementation was refused.
+
+Tests: `run/err_interface.okay` (an error from a struct, a class and a default body that uses `try` on another
+interface method; `catch` values, a `try` block with `match` on the error) on all three targets;
+`bad/err_interface` (a throwing method for a non-throwing interface method), `bad/err_interface_not_throwing` (the
+other way round), `bad/err_interface_ignored`. The old `bad/err_interface_method_throws` is gone: that is allowed now.
+
+Still not done (35.7): `main`, errors larger than 8 bytes. Throwing function values and lambdas: section 50.
+
+**Written from** design note 35 (the same calling rule); our own code. Possible IP conflicts: none found.
+
+## 50. Function values and lambdas that throw (2026-12-04)
+
+The second gap of 35.7. A function type may say `throws E`: `(i64) => i64 throws E`. A value of that type is called
+like a throwing function: the error comes back in the second result register (design note 35), so `try f(x)`,
+`f(x) catch v` and `try { } catch` work on it, and an ignored error is refused (OS2090, "`f` can fail with E").
+The error type is part of the function type: `(i64) => i64 throws E` and `(i64) => i64` are different types, and one
+is never used as the other (OS2002), because the caller reads the error word as the type says; reading a register the
+callee never set, or dropping an error, would both be wrong.
+
+A named function that throws can now be used as a value of the matching type. A lambda throws only when the type it is
+made for says so: `(i64) => i64 throws E f = (x) => { if (x < 0) { throw E.Neg; } return x; };`. A lambda made for a
+plain function type that uses `throw` or `try` is refused (OS2091, "this lambda does not throw (it throws only where a
+function type `(..) => R throws E` is wanted)"). A C function pointer (`extern "C" (T) => R`) cannot throw (OS2095):
+C returns no error of ours. The checker finds the error type of a call through a value from the value's type
+(`CallError`), and the lowering passes it to the indirect call, as for interface methods (section 49).
+
+Tests: `run/err_func_value.okay` (a named throwing function and a throwing lambda as values, passed to a function that
+uses `try` and `catch` on them, a `try` block) on linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins);
+`bad/err_func_value_ignored`, `bad/err_func_value_mismatch`, `bad/err_lambda_plain_throws`, `bad/err_cfunc_throws`;
+`bad/err_func_value` now checks that a throwing function is not a value of a plain function type (it was refused
+outright before).
+
+Still not done (35.7): `main` (section 51), errors larger than 8 bytes.
+
+**Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.
+
+## 51. A `main` that throws (2026-12-04)
+
+The third gap of 35.7. `void main() throws E` and `i32 main() throws E` are allowed. An error that leaves `main` (a
+`throw` or `try` outside any `try` block) first runs the cleanups a return would run, then std.core's `MainError`
+writes on standard error
+
+    error: `main` ended with the error LoadError.TooBig
+      at run/main_throws.okay:28:17
+
+(the case's name, found from the error's tag, and the `throw` or failing call in `main` it left from) and ends the
+program with exit code 1; panics keep 70. A `main` that throws and does not fail ends as any `main` does. `MainError`
+is compiled into a program only when its `main` throws, so other programs are unchanged. In an object for a C or C++
+program (`--emit obj`) the host owns `main`, so nothing changes there.
+
+Tests: `run/main_throws` (a value cleaned up first, then the message and exit code 1), `run/main_throws_ok`, on all
+three targets. The old `bad/err_main_throws` is gone: that is allowed now.
+
+Still not done (35.7): an error type that owns something. Errors larger than 8 bytes: section 52; a `ref` result
+with an error: section 53.
+
+**Written from** design note 35 and the panic records of design note 3.2; our own code. Possible IP conflicts: none
+found.
+
+## 52. Errors larger than 8 bytes (2026-12-04)
+
+The last size limit of 35.7. An error type may be any enum that owns nothing, of any size:
+`enum ParseError { Empty, At(i64 line, i64 col), Range(i64 low, i64 high, i64 got) }` (32 bytes) is allowed. One of up
+to 8 bytes still travels in the second result register as its bytes plus one. A larger one does not fit there, so:
+
+- The caller passes the address of an **error slot** as a hidden integer argument after the others and before a
+  closure's env. A named function called through a function value gets an env it does not read after that, so the slot
+  is in the same place for both. The callee writes the error into the slot and returns the error word 1 (0 is still
+  "no error"), so the test after each call is the same one compare and branch as before.
+- The slot a call gets: for `try F(..)`, the slot the error is going on to: the innermost `try` block's (a local of the
+  block) or the function's own (the caller's slot, passed on, so an error passed up through many calls is written once
+  and never copied); for `F(..) catch value`, a local that is not read. A `throw` copies the value into that same slot.
+  `catch (E e)` reads `e` from its block's slot.
+- `main` has no caller to give it a slot: it keeps a local one, and `MainError` (section 51) reads the case from there.
+
+No heap, no tables and no unwinding: the cost is one extra argument on calls of functions that throw a large error.
+Errors that own something were still refused (OS2093) until section 54.
+
+Tests: `run/err_big.okay` (a 32-byte error passed on through calls and recursion, caught with a value, in a `try`
+block and a nested one with a rethrow, through an interface method, a named function as a value, a capturing lambda,
+with a float result and a struct result), `run/main_throws_big.okay`, on all three targets and with `--release`. The
+old `bad/err_too_big` is gone: that is allowed now.
+
+**Written from** design note 35 and the hidden-result convention of design note 26; our own code. Possible IP
+conflicts: none found.
+
+## 53. A `ref` result with an error (2026-12-04)
+
+`ref T F(..) throws E` is allowed. The place comes back in the first result register as for any `ref` result, the
+error word in the second (or the error in the caller's slot, section 52), so `try F(..)` passes the error on and the
+place can be read or changed through: `(try Find(ref units, id)).hp -= damage`, `try Slot(ref xs, i) += 10`. The rules
+of a `ref` result are unchanged (the place is inside a parameter, design note 29). `F(..) catch value` is refused
+(OS2090): `catch` gives a value, and a `ref` result is a place; the call goes in `try { } catch (E e) { }` instead.
+
+Tests: `run/err_ref_result.okay` (a place found in a List and changed through, an error caught in a `try` block, with a
+small and a 24-byte error) on all three targets and with `--release`; `bad/err_ref_result_catch`.
+
+Still not done (35.7): an error type that owns something (section 54).
+
+**Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.
+
+## 54. Errors that own something (2026-12-04)
+
+The last item of 35.7: an error type may own something, such as `enum LoadError { NotFound(String path), Short(i64
+got) }`. Such an error always travels in the caller's slot (section 52), even when it is 8 bytes or less (a `Box<T>`
+inside one), so it is moved, never copied as plain bytes. The rules are those of any owned value:
+
+- `throw e` moves the value into the slot; `try F(..)` passes the slot on, so the error is not copied on its way up.
+- `F(..) catch value` drops the error it does not use, before the value is worked out.
+- `catch (E e)`: `e` owns the error and is cleaned up at the end of its block, unless the block moves it out (`throw
+  e`, or `match` taking its data).
+- An error that leaves `main` ends the program (section 51) without its cleanup, as a panic does.
+
+Tests: `run/err_owning.okay` (a String inside an error: caught with a value, through two calls, in `try` blocks, a
+rethrow, a block that does not use it, a small error holding a `Box`; `LiveBlocks()` is 0 at the end) on all three
+targets and with `--release`. The old `bad/err_owns` is gone: that is allowed now.
+
+With this, typed errors have no gaps left from 35.7.
+
+**Written from** design notes 22 (ownership and cleanup), 35 and 52; our own code. Possible IP conflicts: none found.

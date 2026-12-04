@@ -1,0 +1,42 @@
+module extend_local
+
+// `extend` in the module that declares the struct: methods split over two places, and an interface added later.
+interface Printable {
+    void Show(this)
+}
+
+struct Point {
+    i64 x
+    i64 y
+}
+
+extend Point : Printable {
+    void Show(this) {
+        print(x)
+        print(y)
+    }
+    i64 Sum(this) {
+        return x + y
+    }
+    void Move(ref this, i64 dx) {
+        x += dx
+    }
+}
+
+extend Point {
+    i64 Twice(this) {
+        return Sum() * 2                   // a method from the other `extend`
+    }
+}
+
+void ShowAll(Printable p) {
+    p.Show()
+}
+
+void main() {
+    Point p = Point { x = 3, y = 4 }
+    p.Move(10)
+    print(p.Sum())
+    print(p.Twice())
+    ShowAll(p)
+}

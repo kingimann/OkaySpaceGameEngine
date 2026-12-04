@@ -1,0 +1,9 @@
+module interface_extends_same_name
+// An interface cannot list again a method of the interface it extends.
+interface Shape {
+    f64 Area(this)
+}
+interface Solid : Shape {
+    f64 Area(this)
+}
+void main() {}

@@ -1,0 +1,1 @@
+bad/interface_default_bare_field.okay:5:16: error OS2063: a default body of Sized sees only Sized's methods, not `count` of the struct

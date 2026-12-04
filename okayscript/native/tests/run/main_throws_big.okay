@@ -1,0 +1,20 @@
+module main_throws_big
+
+// A `main` that throws an error over 8 bytes (design notes 51 and 52): main has no caller to give it a slot, so it
+// keeps its own; the error's case is read from there.
+enum Failure {
+    Quiet,
+    Loud(i64 code, i64 detail),
+}
+
+i64 Step(i64 n) throws Failure {
+    if (n == 2) {
+        throw Failure.Loud(n, n * 100)
+    }
+    return n
+}
+
+void main() throws Failure {
+    print(try Step(1))
+    print(try Step(2))
+}

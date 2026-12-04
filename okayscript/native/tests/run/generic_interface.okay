@@ -1,0 +1,115 @@
+module generic_interface
+import std.mem
+
+// Generic interfaces (design note 47): `Source<T>` is one interface per type argument; structs, generic structs and
+// constraints use them, and a default body reads T as the instance's argument.
+interface Source<T> {
+    bool Next(ref this, ref T out)
+    T Blank(this)                        // a starting value (a T has no zero of its own)
+    u64 Drain(ref this) {
+        u64 n = 0
+        T v = Blank()
+        while (Next(ref v)) {
+            n = n + 1
+        }
+        return n
+    }
+}
+
+interface Keyed<K, V> {
+    V Lookup(this, K key)
+}
+
+interface Sink<T> : Source<T> {
+    void Put(ref this, T v)
+}
+
+struct Range : Source<i64> {
+    i64 at
+    i64 end
+    i64 Blank(this) {
+        return 0
+    }
+    bool Next(ref this, ref i64 out) {
+        if (at >= end) {
+            return false
+        }
+        out = at
+        at += 1
+        return true
+    }
+}
+
+struct Queue<T> : Sink<T> {
+    List<T> items
+    u64 head
+    T Blank(this) {
+        return items.Get(0)
+    }
+    void Put(ref this, T v) {
+        items.Push(v)
+    }
+    bool Next(ref this, ref T out) {
+        if (head >= items.Length()) {
+            return false
+        }
+        out = items.Get(head)
+        head += 1
+        return true
+    }
+}
+
+struct Squares : Keyed<i64, i64> {
+    i64 Lookup(this, i64 key) {
+        return key * key
+    }
+}
+
+struct Names : Keyed<i32, str> {
+    str Lookup(this, i32 key) {
+        if (key == 1) {
+            return "one"
+        }
+        return "many"
+    }
+}
+
+i64 Sum(ref Source<i64> s) {
+    i64 total = 0
+    i64 v = 0
+    while (s.Next(ref v)) {
+        total += v
+    }
+    return total
+}
+
+V Pick<K, V, M: Keyed<K, V>>(M m, K k) {
+    return m.Lookup(k)
+}
+
+void Run() {
+    Source<i64> r = Range { at = 1, end = 5 }
+    print(Sum(ref r))                        // 1 + 2 + 3 + 4
+    Queue<str> q = Queue<str> { items = List<str>(), head = 0 }
+    q.Put("a")
+    q.Put("b")
+    q.Put("c")
+    Sink<str> sk = q
+    sk.Put("d")
+    print(sk.Drain())                     // the default, with T = str
+    Queue<i64> qi = Queue<i64> { items = List<i64>(), head = 0 }
+    qi.Put(10)
+    qi.Put(20)
+    Source<i64> si = qi                   // a Queue<i64> as Source<i64> (through Sink<i64>)
+    print(Sum(ref si))
+    Keyed<i64, i64> k = Squares {}
+    print(k.Lookup(7))
+    print(Pick<i32, str, Names>(Names {}, 1))
+    print(Pick<i64, i64, Squares>(Squares {}, 9))
+    Range plain = Range { at = 0, end = 3 }
+    print(plain.Drain())                  // the default called on the struct
+}
+
+void main() {
+    Run()
+}

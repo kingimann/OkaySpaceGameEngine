@@ -1,0 +1,11 @@
+module extend_enum
+// Only a struct or a class can be extended.
+enum Color {
+    Red,
+}
+extend Color {
+    i64 Code(this) {
+        return 1
+    }
+}
+void main() {}

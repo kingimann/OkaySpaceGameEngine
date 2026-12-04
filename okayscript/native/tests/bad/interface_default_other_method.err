@@ -1,0 +1,1 @@
+bad/interface_default_other_method.okay:5:21: error OS2063: a default body of Counter sees only Counter's methods, not `Step` of the struct

@@ -2945,9 +2945,11 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                         const std::uint32_t* got = nullptr;
                         if (cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)
-                            if (!got && d3d12Ready && d3d12Renderer)
+                            if (!got && d3d12Ready && d3d12Renderer) {
+                                d3d12Renderer->SetReadbackStream(-1);   // stacked cameras are composited now: this frame's pixels
                                 got = d3d12Renderer->RenderToPixels(scene, p.vp, p.eye, p.w, p.h, 4,
                                                                     p.clearR, p.clearG, p.clearB, p.clearA, p.ignore);
+                            }
                             if (!got && d3dReady && d3dRenderer)
                                 got = d3dRenderer->RenderToPixels(scene, p.vp, p.eye, p.w, p.h, 4,
                                                                   p.clearR, p.clearG, p.clearB, p.clearA, p.ignore);
@@ -3038,6 +3040,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 if (!direct && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)
                     if (!px && d3d12Ready && d3d12Renderer) {
+                        // The single camera's frame streams: the newest frame the GPU has finished, no wait for this one.
+                        d3d12Renderer->SetReadbackStream(0);
                         px = d3d12Renderer->RenderToPixels(scene, vp, camPos, vw, vh, 4,
                                                            0.0f, 0.0f, 0.0f, 0.0f, ignore);
                         if (px) rendererUsed = "Direct3D 12 (GPU)";

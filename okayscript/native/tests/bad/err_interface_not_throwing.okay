@@ -1,0 +1,20 @@
+module err_interface_not_throwing
+
+// An interface method that throws needs implementations that throw the same error (design note 49).
+enum E {
+    Fail,
+}
+
+interface Source {
+    i64 Next(ref this) throws E
+}
+
+struct Count : Source {
+    i64 n
+    i64 Next(ref this) {
+        n += 1
+        return n
+    }
+}
+
+void main() {}

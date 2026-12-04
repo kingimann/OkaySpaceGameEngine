@@ -1,1 +1,0 @@
-bad/err_owns.okay:8:18: error OS2093: the error type WithText owns something that needs cleanup: an error is copied as plain bytes

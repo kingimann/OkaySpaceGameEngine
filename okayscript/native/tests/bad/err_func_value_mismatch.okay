@@ -1,0 +1,12 @@
+module err_func_value_mismatch
+// A function that does not throw is not a value of a throwing function type (its caller would read an error word
+// it never sets): the types differ.
+enum E {
+    Fail,
+}
+i64 Twice(i64 v) {
+    return v * 2
+}
+void main() {
+    (i64) => i64 throws E f = Twice
+}

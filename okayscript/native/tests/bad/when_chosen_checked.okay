@@ -1,0 +1,7 @@
+module when_chosen_checked
+// The chosen branch is checked as usual.
+void main() {
+    when os == linux || os == windows {
+        print(missing)
+    }
+}

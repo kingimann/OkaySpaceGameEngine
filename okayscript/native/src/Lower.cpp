@@ -508,6 +508,10 @@ public:
         // main of a program that asks for its arguments (ProcessArgs, design note 27): the start code passes argc and
         // argv as main's first two arguments; main keeps them in __okay_args at its entry.
         if (keepArgs && ints < 2) ints = 2;
+        // An error over 8 bytes (design note 52): where to write it, after the parameters and before a closure's env
+        // (a named function called through a function value gets an env it does not read, after this).
+        int errSlotParam = -1;
+        if (BigError(F.error) && !MainEntry()) errSlotParam = ints++;
         if (F.isLambda) envReg = ints++;  // the closure's env comes after the other integer arguments
         f_.params = ints;
         next_ = ints;
@@ -519,7 +523,9 @@ public:
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
+        if (errSlotParam >= 0) errSlot_ = errSlotParam;
         }
+        if (BigError(F.error) && MainEntry()) errSlot_ = Local(F.error->size);  // no caller gives `main` a slot
         if (keepArgs) {
             int args = SymAddr(kArgsGlobal);
             Store(R(args), R(0), 8);
@@ -1215,7 +1221,12 @@ private:
         std::string catchTo;
         int errReg = -1;
         std::size_t mark = 0;
+        int slot = -1;  // an error over 8 bytes is written here (design note 52)
     };
+    int errSlot_ = -1;  // where this function writes an error over 8 bytes: the caller's slot (or main's own)
+    bool MainEntry() const { return F.symbol == "main" && !opt_.objectFile; }
+    // The slot an error over 8 bytes that leaves here now is written to: the innermost `try` block's, or the caller's.
+    int TargetSlot() const { return tries_.empty() ? errSlot_ : tries_.back().slot; }
     std::vector<TryLabels> tries_;
     // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
     // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
@@ -1286,7 +1297,15 @@ private:
     // A call of a function that throws gives the error word in its second result register (rdx, x1): 0 when it
     // worked, else the error's bytes plus one. The error type is an enum of 1, 2, 4 or 8 bytes (Check.cpp ErrorType).
     static bool HiddenFloat(const Type* result, const Type* error) { return error && result->IsFloat(); }
+    // An error over 8 bytes (design note 52) does not fit the register: the caller passes the address of a slot as a
+    // hidden last integer argument, the error is written there, and the error word is 1.
+    // An error that owns something (design note 54) goes the same way, so it is never copied as plain bytes.
+    bool BigError(const Type* et) const { return et && (et->size > 8 || TypeNeedsCleanup(P, et)); }
     Operand ErrorWord(Operand v, const Type* et) {
+        if (BigError(et)) {
+            Copy(R(TargetSlot()), v, et);
+            return I(1);
+        }
         Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
         return R(Bin(Op::Add, raw, I(1)));
     }
@@ -1310,10 +1329,37 @@ private:
             return;
         }
         CleanTo(0, false);
+        if (F.symbol == "main" && !opt_.objectFile) return MainFailed(word);
         Inst in;
         in.op = Op::Ret;
         in.b = word;
         Emit(in);
+    }
+    // An error leaves `main` (design note 51): std.core's MainError says which case, and where, and ends the program
+    // with exit code 1. The case is found from the tag (the low bytes of the error); each case has its own record.
+    void MainFailed(Operand word) {
+        const Type* et = F.error;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(et->enumId)];
+        Operand tag = BigError(et) ? R(Load(R(errSlot_), Width(en.tagType), Unsigned(en.tagType)))
+                                   : R(Mov(R(Bin(Op::Sub, word, I(1))), Width(en.tagType), Unsigned(en.tagType)));
+        const std::string& file = P.files[static_cast<std::size_t>(F.file)]->path;
+        auto fail = [&](const std::string& text) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("MainError"))].symbol;
+            in.args.push_back(R(SymAddr(sites_.Get(0, text, file, pos_.line, pos_.col, F.module))));
+            in.noReturn = true;
+            Emit(in);
+            Ret(I(0), 8, false);  // MainError does not return
+        };
+        for (const VariantInfo& v : en.variants) {
+            std::string hit = NewLabel(), next = NewLabel();
+            Branch(R(Bin(Op::Ceq, tag, I(static_cast<std::int64_t>(v.value)))), hit, next);
+            StartBlock(hit);
+            fail(en.name + "." + v.name);
+            StartBlock(next);
+        }
+        fail(en.name);
     }
     void MovTo(int dst, Operand a, int width = 8, bool uns = false) {
         Inst in;
@@ -2668,6 +2714,22 @@ private:
             StartBlock(end);
             return;
         }
+        case StmtKind::DoWhile: {
+            std::string body = NewLabel(), cond = NewLabel(), end = NewLabel();
+            Jump(body);
+            StartBlock(body);
+            PushLoop(end, cond);
+            Statement(*s.loop);
+            loops_.pop_back();
+            Jump(cond);
+            StartBlock(cond);
+            pos_ = SrcPos{F.file, s.line, s.col};
+            Operand c = Value(*s.expr);
+            CleanTo(mark, true);
+            Branch(c, body, end);
+            StartBlock(end);
+            return;
+        }
         case StmtKind::For: {
             if (s.init) Statement(*s.init);
             std::size_t inner = owned_.size();
@@ -2850,14 +2912,15 @@ private:
             const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
             std::string handler = NewLabel(), end = NewLabel();
             int errReg = NewReg();
-            tries_.push_back(TryLabels{handler, errReg, owned_.size()});
+            const int slot = BigError(et) ? Local(et->size) : -1;
+            tries_.push_back(TryLabels{handler, errReg, owned_.size(), slot});
             Statement(*s.thenS);
             tries_.pop_back();
             Jump(end);
             StartBlock(handler);
             pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
             std::size_t v = static_cast<std::size_t>(s.var);
-            Operand ev = ErrorValue(R(errReg), et);
+            Operand ev = slot >= 0 ? R(slot) : ErrorValue(R(errReg), et);
             varReg_[v] = ev.reg;
             varMem_[v] = et->IsAggregate() ? 1 : 0;
             if (!et->IsAggregate() && F.vars[v].addrTaken) {
@@ -2865,7 +2928,10 @@ private:
                 varMem_[v] = 1;
                 Store(R(varReg_[v]), ev, Width(et));
             }
+            const std::size_t mark = owned_.size();
+            if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
             Statement(*s.elseS);
+            CleanTo(mark, true);
             Jump(end);
             StartBlock(end);
             return;
@@ -3573,7 +3639,7 @@ private:
             in.op = Op::Call;
             in.a = R(Load(Plus(R(vt), 24 + 8 * e.variant), 8, true));
             const FuncInfo& g = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)].methods[static_cast<std::size_t>(e.variant)];
-            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data);
+            return CallWith(e, in, g.params, g.modes, g.result, false, -1, false, nullptr, &data, g.error);
         }
         if (e.builtin == kCallCValue) {  // through a C function pointer (design note 41): the C convention
             Operand target = Value(*e.kids[0]);
@@ -3593,7 +3659,7 @@ private:
             Operand env = R(Load(Plus(fv, 8), 8, true));
             const Type* ft = e.kids[0]->ty;
             std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
-            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env);
+            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env, nullptr, ft->ferror);
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
         if (g.cAbi) return CallC(e, g);
@@ -3681,6 +3747,8 @@ private:
                 in.args.push_back(v);
             }
         }
+        int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
+        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : (scratch = Local(err->size))));  // note 52
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -3702,7 +3770,7 @@ private:
             for (const Lend& l : lends) BusyEnd(l.obj, l.write);
         }
         inflight_.resize(flying);  // the callee owns them now
-        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1);
+        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1, scratch, err);
         if (made >= 0) return R(made);
         if (hiddenFloat) return R(Load(R(result), g.result->size, true));
         if (aggregate) return R(result);
@@ -3711,13 +3779,14 @@ private:
     }
     // After a call that can fail (design note 35): one test of the error word and a branch. On an error, `try F(..)`
     // sends it on (SendError); `F(..) catch v` puts v where the result goes (the register dst, or the place at result).
-    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result) {
+    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result, int scratch, const Type* err) {
         std::string bad = NewLabel(), ok = NewLabel();
         Branch(word, bad, ok);
         StartBlock(bad);
         if (e.tryKind == 1) {
             SendError(word);
         } else {
+            if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Operand v = Value(*e.orElse);
             if (result >= 0) StoreValue(R(result), v, res);
             else if (dst >= 0) MovTo(dst, v);
@@ -3856,7 +3925,8 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (CheckOnly(fi)) continue;
-        if (!p.usesClasses && classRuntime(fi)) {
+        // std.core's MainError (design note 51) only for a `main` that throws.
+        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "std.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
             continue;
         }

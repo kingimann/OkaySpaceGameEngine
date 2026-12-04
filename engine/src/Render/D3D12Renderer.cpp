@@ -19,12 +19,16 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Debug/GpuTimer.hpp"      // HardwareTimer: timestamp queries
+#include "okay/Debug/RenderStats.hpp"   // RenderFrameMarks: the frame's statistics and timer scopes
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <d3dcompiler.h>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <memory>
 #include <cmath>
 #include <vector>
 #include <string>
@@ -235,23 +239,120 @@ struct CB {
 
 inline UINT Align(UINT v, UINT a) { return (v + a - 1) & ~(a - 1); }
 
+// One draw, counted into the frame's render statistics.
+void DrawCounted12(ID3D12GraphicsCommandList* list, UINT count, UINT first) {
+    list->DrawInstanced(count, 1, first, 0);
+    RenderStatsCollector::Global().DrawCall(count / 3, count);
+}
+
 template <typename T> void Release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 } // namespace
 
+// ---- GPU timer: Direct3D 12 timestamp queries ----------------------------------------------------------------------
+// Written from Microsoft's public Direct3D 12 documentation (query heaps of D3D12_QUERY_HEAP_TYPE_TIMESTAMP, EndQuery,
+// ResolveQueryData into a read-back buffer, ID3D12CommandQueue::GetTimestampFrequency). Each ring slot of TimestampGpuTimer
+// owns kMaxStamps queries and the same number of 8-byte places in one read-back buffer; a frame's stamps are resolved at its
+// end, on its own command list, and read only once the fence value of that frame is reached: the CPU never waits for them.
+// COMPILE-CHECKED ONLY (MinGW): never run on a Direct3D 12 device here.
+class D3D12GpuTimer final : public TimestampGpuTimer {
+public:
+    D3D12GpuTimer(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Fence* fence, ID3D12GraphicsCommandList* const* list,
+                  const bool* recording, const UINT64* frameFence)
+        : m_fence(fence), m_list(list), m_recording(recording), m_frameFence(frameFence) {
+        D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = (UINT)(kSlots * kMaxStamps);
+        if (FAILED(dev->CreateQueryHeap(&qd, IID_ID3D12QueryHeap, (void**)&m_heap))) m_heap = nullptr;
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = (UINT64)kSlots * kMaxStamps * 8;
+        bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_ID3D12Resource, (void**)&m_readback))) m_readback = nullptr;
+        UINT64 f = 0;
+        if (queue && SUCCEEDED(queue->GetTimestampFrequency(&f))) m_frequency = (double)f;
+    }
+    ~D3D12GpuTimer() override { if (m_heap) m_heap->Release(); if (m_readback) m_readback->Release(); }
+    const char* Name() const override { return "d3d12-timestamp"; }
+
+protected:
+    bool Stamp(int slot, int index) override {
+        if (!m_heap || !m_readback || !*m_recording || m_frequency <= 0.0) return false;
+        (*m_list)->EndQuery(m_heap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(slot * kMaxStamps + index));
+        if (index + 1 > m_used[slot]) m_used[slot] = index + 1;
+        return true;
+    }
+    void FrameBegun(int slot) override { m_used[slot] = 0; m_ready[slot] = 0; }
+    void FrameEnded(int slot) override {
+        if (!m_used[slot] || !*m_recording) return;
+        (*m_list)->ResolveQueryData(m_heap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(slot * kMaxStamps), (UINT)m_used[slot], m_readback,
+                                    (UINT64)slot * kMaxStamps * 8);
+        m_ready[slot] = *m_frameFence;   // the frame's fence value: its stamps are readable once the GPU reaches it
+    }
+    bool Read(int slot, int count, std::vector<std::uint64_t>& ticks, double& perSecond, bool& invalid) override {
+        if (!m_ready[slot] || count > m_used[slot]) { invalid = true; return true; }
+        if (m_fence->GetCompletedValue() < m_ready[slot]) return false;   // not finished yet: never waited for
+        D3D12_RANGE rr{(SIZE_T)slot * kMaxStamps * 8, (SIZE_T)(slot * kMaxStamps + count) * 8};
+        void* mapped = nullptr;
+        if (FAILED(m_readback->Map(0, &rr, &mapped)) || !mapped) { invalid = true; return true; }
+        ticks.assign((std::size_t)count, 0);
+        std::memcpy(ticks.data(), (const unsigned char*)mapped + rr.Begin, (std::size_t)count * 8);
+        D3D12_RANGE none{0, 0};
+        m_readback->Unmap(0, &none);
+        perSecond = m_frequency;
+        invalid = false;
+        return true;
+    }
+
+private:
+    ID3D12Fence* m_fence;
+    ID3D12GraphicsCommandList* const* m_list;
+    const bool* m_recording;
+    const UINT64* m_frameFence;
+    ID3D12QueryHeap* m_heap = nullptr;
+    ID3D12Resource* m_readback = nullptr;
+    double m_frequency = 0.0;
+    int m_used[kSlots] = {};
+    UINT64 m_ready[kSlots] = {};
+};
+
 struct D3D12Renderer::Impl {
+    static constexpr int kFrames = 3;                  // frames in flight (the frame ring)
     ID3D12Device*              dev   = nullptr;
     ID3D12CommandQueue*        queue = nullptr;
-    ID3D12CommandAllocator*    alloc = nullptr;
     ID3D12GraphicsCommandList* list  = nullptr;
     ID3D12Fence*               fence = nullptr;
     HANDLE                     fenceEvent = nullptr;
-    UINT64                     fenceValue = 0;
+    UINT64                     fenceValue = 0;        // the last value signalled
+    UINT64                     frameFence = 0;        // the value this frame signals when it is sent
+    bool                       recording = false;     // the list is open for this frame
     ID3D12RootSignature*       rootSig = nullptr;
     ID3D12PipelineState*       psoOpaque = nullptr;
     ID3D12PipelineState*       psoBlend  = nullptr;
     ID3D12PipelineState*       psoDepth  = nullptr;   // depth-only shadow pass (single-sample)
     UINT                       msaa = 1;              // MSAA sample count for the main targets
+
+    // The frame ring: per slot a command allocator, the per-frame upload buffers (vertices, constants; persistently
+    // mapped) and a range of the shader-visible descriptor heap, and the fence value signalled after the slot's frame.
+    // A slot is reused only once the GPU has reached its fence value (waited for only when it has not).
+    struct Slot {
+        ID3D12CommandAllocator* alloc = nullptr;
+        UINT64 fence = 0;
+        ID3D12Resource* vbUpload = nullptr; UINT vbCap = 0; UINT8* vbPtr = nullptr;
+        ID3D12Resource* cbUpload = nullptr; UINT cbCap = 0; UINT8* cbPtr = nullptr;
+    };
+    Slot slots[kFrames];
+    int slot = 0;
+    Slot& Cur() { return slots[slot]; }
+
+    // Objects the GPU may still use (an older frame's, or this frame's), released once the fence passes their value.
+    struct Grave { IUnknown* obj; UINT64 fence; };
+    std::vector<Grave> grave;
+    void Bury(IUnknown* obj) { if (obj) grave.push_back({obj, recording ? frameFence : fenceValue}); }
+    template <typename T> void BuryAndClear(T*& p) { Bury(p); p = nullptr; }
+    void CollectGrave();
+
+    // Waits, counted (CpuWaits / FullGpuWaits): every time the CPU stops for the GPU, and those for the frame just sent.
+    std::uint64_t cpuWaits = 0, fullWaits = 0;
 
     // Directional shadow map (single-sample depth texture, sampled in the main pass).
     ID3D12Resource*            shadowTex = nullptr;
@@ -262,10 +363,10 @@ struct D3D12Renderer::Impl {
     // Descriptor heaps.
     ID3D12DescriptorHeap* rtvHeap = nullptr;
     ID3D12DescriptorHeap* dsvHeap = nullptr;
-    ID3D12DescriptorHeap* srvHeap = nullptr;      // shader-visible ring (4 SRVs / draw)
+    ID3D12DescriptorHeap* srvHeap = nullptr;      // shader-visible: one ring range per frame slot (7 SRVs / draw)
     ID3D12DescriptorHeap* srvStage = nullptr;     // non-shader-visible: cached texture SRVs
     UINT srvInc = 0, rtvInc = 0, dsvInc = 0;
-    UINT srvRingCap = 0, srvRingNext = 0;         // ring cursor (reset per frame)
+    UINT srvRingCap = 0, srvRingNext = 0;         // per-slot ring size and cursor (reset per frame)
     UINT stageCap = 0, stageNext = 0;             // staging cursor (persistent)
 
     // Size-dependent targets.
@@ -273,13 +374,23 @@ struct D3D12Renderer::Impl {
     ID3D12Resource* colorTex = nullptr;           // RGBA8 render target (multisampled when msaa>1)
     ID3D12Resource* depthTex = nullptr;           // depth (multisampled when msaa>1)
     ID3D12Resource* resolveTex = nullptr;         // single-sample MSAA resolve target (msaa>1 only)
-    ID3D12Resource* readback = nullptr;           // CPU-readable copy buffer
     UINT readbackPitch = 0;
 
-    // Per-frame dynamic upload buffers (persistently mapped; single-buffered — we wait
-    // the GPU each frame so reuse is safe).
-    ID3D12Resource* vbUpload = nullptr; UINT vbCap = 0; UINT8* vbPtr = nullptr; UINT vbNext = 0;
-    ID3D12Resource* cbUpload = nullptr; UINT cbCap = 0; UINT8* cbPtr = nullptr; UINT cbNext = 0;
+    // Read-back. Each stream (SetReadbackStream; -1 = the synchronous one) has a ring of kFrames read-back buffers, one
+    // per frame in flight, each with the fence value of the frame copied into it. A stream returns the newest finished
+    // frame without waiting; the synchronous read-back waits for the frame it just sent.
+    struct Readback {
+        ID3D12Resource* buf[kFrames] = {};
+        UINT64 fence[kFrames] = {};
+        bool filled[kFrames] = {};
+        int w = 0, h = 0, next = 0;
+        std::chrono::steady_clock::time_point last{};
+    };
+    std::unordered_map<int, Readback> readbacks;
+    int stream = -1;
+    bool EnsureReadback(Readback& rb, int W, int H);
+
+    UINT vbNext = 0, cbNext = 0;                   // this frame's cursors in the slot's upload buffers
     UINT cbStride = 0;                             // aligned sizeof(CB)
 
     // From the shared TextureAsset (TextureAsset.hpp); `serial` is the asset version uploaded, `slot` the staging-heap
@@ -290,6 +401,8 @@ struct D3D12Renderer::Impl {
     unsigned texLibGen = 0;
     D3D12_CPU_DESCRIPTOR_HANDLE whiteSrv{};       // 1x1 white default for unused slots
 
+    std::unique_ptr<GpuTimer> hwTimer;            // HardwareTimer(); released before the device
+
     std::vector<float> verts;
     std::vector<std::uint32_t> pixels;
 
@@ -298,7 +411,13 @@ struct D3D12Renderer::Impl {
     D3D12_CPU_DESCRIPTOR_HANDLE TextureFor(const std::string& name);   // -> staging SRV handle
     void PrepareTextures(const Scene& scene);
     void Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to);
-    void WaitGPU();
+    bool MakeUpload(UINT bytes, ID3D12Resource*& res, UINT8*& ptr);   // a persistently mapped upload buffer
+    bool VertexSpace(UINT bytes);  // room in this slot's vertex upload buffer (grows it without waiting)
+    bool BeginFrame();             // take the next slot (waiting only if its frame is not done), open the list
+    void SendFrame();              // close, execute, signal this frame's fence
+    void AbortFrame();             // a frame that failed half way: close the list, send nothing
+    void WaitFence(UINT64 v, bool full);
+    void WaitIdle() { WaitFence(fenceValue, true); }
 };
 
 void D3D12Renderer::Impl::Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
@@ -311,13 +430,76 @@ void D3D12Renderer::Impl::Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from,
     list->ResourceBarrier(1, &b);
 }
 
-void D3D12Renderer::Impl::WaitGPU() {
-    const UINT64 v = ++fenceValue;
-    queue->Signal(fence, v);
-    if (fence->GetCompletedValue() < v) {
-        fence->SetEventOnCompletion(v, fenceEvent);
-        WaitForSingleObject(fenceEvent, INFINITE);
+void D3D12Renderer::Impl::WaitFence(UINT64 v, bool full) {
+    if (fence->GetCompletedValue() >= v) return;
+    ++cpuWaits;
+    if (full) ++fullWaits;
+    fence->SetEventOnCompletion(v, fenceEvent);
+    WaitForSingleObject(fenceEvent, INFINITE);
+}
+
+void D3D12Renderer::Impl::CollectGrave() {
+    const UINT64 done = fence->GetCompletedValue();
+    std::size_t keep = 0;
+    for (std::size_t i = 0; i < grave.size(); ++i) {
+        if (grave[i].fence <= done) grave[i].obj->Release();
+        else grave[keep++] = grave[i];
     }
+    grave.resize(keep);
+}
+
+bool D3D12Renderer::Impl::MakeUpload(UINT bytes, ID3D12Resource*& res, UINT8*& ptr) {
+    D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes; bd.Height = 1;
+    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    res = nullptr; ptr = nullptr;
+    if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                           IID_ID3D12Resource, (void**)&res)) || !res) { res = nullptr; return false; }
+    D3D12_RANGE nr{0, 0};
+    if (FAILED(res->Map(0, &nr, (void**)&ptr)) || !ptr) { Release(res); ptr = nullptr; return false; }
+    return true;
+}
+
+// Room for `bytes` more vertex bytes in this frame slot's upload buffer. A bigger buffer replaces it; the old one goes once
+// the GPU has finished this frame (draws already recorded still read it), so nothing waits.
+bool D3D12Renderer::Impl::VertexSpace(UINT bytes) {
+    Slot& s = Cur();
+    if (vbNext + bytes <= s.vbCap) return true;
+    const UINT need = vbNext + bytes + (1u << 20);
+    BuryAndClear(s.vbUpload); s.vbPtr = nullptr; s.vbCap = 0;
+    if (!MakeUpload(need, s.vbUpload, s.vbPtr)) return false;
+    s.vbCap = need; vbNext = 0;
+    return true;
+}
+
+// The next frame slot: the CPU waits only when the GPU has not finished the frame that used it kFrames frames ago.
+bool D3D12Renderer::Impl::BeginFrame() {
+    slot = (slot + 1) % kFrames;
+    Slot& s = Cur();
+    WaitFence(s.fence, false);
+    CollectGrave();
+    if (FAILED(s.alloc->Reset()) || FAILED(list->Reset(s.alloc, psoOpaque))) return false;
+    frameFence = fenceValue + 1;
+    recording = true;
+    vbNext = 0; cbNext = 0; srvRingNext = 0;
+    return true;
+}
+
+void D3D12Renderer::Impl::SendFrame() {
+    list->Close();
+    ID3D12CommandList* lists[] = {list};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence, frameFence);
+    fenceValue = frameFence;
+    Cur().fence = frameFence;
+    recording = false;
+}
+
+void D3D12Renderer::Impl::AbortFrame() {
+    if (!recording) return;
+    list->Close();   // nothing sent; the slot's allocator is reset when the slot comes round again
+    recording = false;
 }
 
 static int D3D12GpuTextureCategory() { static const int id = MemoryTracker::Global().Category("Textures (GPU)"); return id; }
@@ -325,8 +507,8 @@ static int D3D12GpuTextureCategory() { static const int id = MemoryTracker::Glob
 // Upload a texture and return its (staging-heap) SRV handle. The pixels come from the shared TextureAsset (one decode for
 // every renderer) with our own gamma-correct mip chain; a new asset serial (hot reload, reimport, painted splat)
 // uploads again into the same descriptor slot. Failures fall back to the 1x1 white default so a slot is always bound.
-// Uploads record and wait on the command list, so RenderToPixels calls this for every picture of the frame before it
-// starts recording (PrepareTextures); a call during recording is then always a cache hit.
+// Uploads are recorded on the frame's command list (no wait); RenderToPixels calls this for every picture of the frame
+// right after the list opens (PrepareTextures), so the copies come before the draws and a later call is a cache hit.
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Renderer::Impl::TextureFor(const std::string& name) {
     if (name.empty()) return whiteSrv;
     const TextureAsset* asset = textures::ForRender(name);
@@ -335,9 +517,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12Renderer::Impl::TextureFor(const std::string& n
     auto it = texCache.find(name);
     if (it != texCache.end()) {
         if (it->second.serial == serial) return it->second.srv;
-        // A new version: free the old resource (the previous frame was waited for), keep its descriptor slot.
+        // A new version: the old resource goes once the frames that drew with it are done; keep its descriptor slot.
         if (it->second.srv.ptr != whiteSrv.ptr) slot = it->second.srv;
-        Release(it->second.res);
+        Bury(it->second.res);
         if (it->second.gpuBytes) MemoryTracker::Global().Remove(D3D12GpuTextureCategory(), std::int64_t(it->second.gpuBytes), 1);
         texCache.erase(it);
     }
@@ -350,7 +532,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12Renderer::Impl::TextureFor(const std::string& n
     D3D12_CPU_DESCRIPTOR_HANDLE handle = whiteSrv;
     ID3D12Resource* res = nullptr;
     std::size_t gpuBytes = 0;
-    if (asset && asset->Valid() && slot.ptr) {
+    if (asset && asset->Valid() && slot.ptr && recording) {   // uploads are recorded on the frame's command list
         std::vector<Image> built;
         const std::vector<Image>* levels = &asset->UploadLevels(built);
         const UINT n = (UINT)levels->size();
@@ -389,8 +571,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12Renderer::Impl::TextureFor(const std::string& n
                     }
                     upRes->Unmap(0, nullptr);
                 }
-                // Record the copies on a one-shot command list.
-                alloc->Reset(); list->Reset(alloc, nullptr);
+                // The copies go on this frame's command list, ahead of its draws (the queue keeps them in order); the
+                // upload buffer is released once the GPU has finished the frame. No wait.
                 for (UINT l = 0; l < n; ++l) {
                     D3D12_TEXTURE_COPY_LOCATION d{}; d.pResource = res;
                     d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.SubresourceIndex = l;
@@ -399,11 +581,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12Renderer::Impl::TextureFor(const std::string& n
                     list->CopyTextureRegion(&d, 0, 0, 0, &sLoc, nullptr);
                 }
                 Barrier(res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                list->Close();
-                ID3D12CommandList* lists[] = {list};
-                queue->ExecuteCommandLists(1, lists);
-                WaitGPU();
-                upRes->Release();
+                RenderStatsCollector::Global().Upload(total);
+                Bury(upRes);
             }
             D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
             sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -429,7 +608,7 @@ void D3D12Renderer::Impl::PrepareTextures(const Scene& scene) {
     if (texLibGen != textures::Generation()) {
         for (auto it = texCache.begin(); it != texCache.end();) {
             if (it->first == "__white__" || textures::IsHeld(it->first)) { ++it; continue; }
-            Release(it->second.res);
+            Bury(it->second.res);
             if (it->second.srv.ptr && it->second.srv.ptr != whiteSrv.ptr) freeSlots.push_back(it->second.srv);
             if (it->second.gpuBytes) MemoryTracker::Global().Remove(D3D12GpuTextureCategory(), std::int64_t(it->second.gpuBytes), 1);
             it = texCache.erase(it);
@@ -448,18 +627,20 @@ void D3D12Renderer::Impl::PrepareTextures(const Scene& scene) {
 }
 
 // ===========================================================================
-bool D3D12Renderer::Init() {
+bool D3D12Renderer::Init(void* adapter) {
     if (m_impl) return true;
     m_impl = new Impl();
     Impl* p = m_impl;
 
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, (void**)&p->dev))) {
+    if (FAILED(D3D12CreateDevice(static_cast<IUnknown*>(adapter), D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, (void**)&p->dev))) {
         Log::Error("[d3d12] device creation failed"); Destroy(); return false;
     }
     D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(p->dev->CreateCommandQueue(&qd, IID_ID3D12CommandQueue, (void**)&p->queue)) ||
-        FAILED(p->dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_ID3D12CommandAllocator, (void**)&p->alloc)) ||
-        FAILED(p->dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, p->alloc, nullptr, IID_ID3D12GraphicsCommandList, (void**)&p->list)) ||
+        FAILED(p->dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_ID3D12CommandAllocator, (void**)&p->slots[0].alloc)) ||
+        FAILED(p->dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_ID3D12CommandAllocator, (void**)&p->slots[1].alloc)) ||
+        FAILED(p->dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_ID3D12CommandAllocator, (void**)&p->slots[2].alloc)) ||
+        FAILED(p->dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, p->slots[0].alloc, nullptr, IID_ID3D12GraphicsCommandList, (void**)&p->list)) ||
         FAILED(p->dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_ID3D12Fence, (void**)&p->fence))) {
         Log::Error("[d3d12] command objects failed"); Destroy(); return false;
     }
@@ -595,9 +776,9 @@ bool D3D12Renderer::Init() {
     D3D12_DESCRIPTOR_HEAP_DESC dh{}; dh.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; dh.NumDescriptors = 2;  // [0]=main depth [1]=shadow
     p->dev->CreateDescriptorHeap(&dh, IID_ID3D12DescriptorHeap, (void**)&p->dsvHeap);
     p->dsvInc = p->dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    p->srvRingCap = 4096;   // 4 SRVs/draw -> up to 1024 draws/frame
+    p->srvRingCap = 4096;   // per frame slot: 7 SRVs/draw -> about 585 draws/frame
     D3D12_DESCRIPTOR_HEAP_DESC sh{}; sh.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    sh.NumDescriptors = p->srvRingCap; sh.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    sh.NumDescriptors = p->srvRingCap * Impl::kFrames; sh.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     p->dev->CreateDescriptorHeap(&sh, IID_ID3D12DescriptorHeap, (void**)&p->srvHeap);
     p->stageCap = 1024;
     D3D12_DESCRIPTOR_HEAP_DESC st{}; st.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; st.NumDescriptors = p->stageCap;
@@ -624,13 +805,15 @@ bool D3D12Renderer::Init() {
                 UINT8* dst = nullptr; D3D12_RANGE nr{0, 0};
                 if (SUCCEEDED(upRes->Map(0, &nr, (void**)&dst)) && dst) { dst[0] = dst[1] = dst[2] = dst[3] = 255; upRes->Unmap(0, nullptr); }
                 D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; p->dev->GetCopyableFootprints(&rd, 0, 1, 0, &fp, nullptr, nullptr, nullptr);
-                p->alloc->Reset(); p->list->Reset(p->alloc, nullptr);
+                p->slots[0].alloc->Reset(); p->list->Reset(p->slots[0].alloc, nullptr);
                 D3D12_TEXTURE_COPY_LOCATION d{}; d.pResource = wt; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.SubresourceIndex = 0;
                 D3D12_TEXTURE_COPY_LOCATION sLoc{}; sLoc.pResource = upRes; sLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; sLoc.PlacedFootprint = fp;
                 p->list->CopyTextureRegion(&d, 0, 0, 0, &sLoc, nullptr);
                 p->Barrier(wt, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 p->list->Close();
-                ID3D12CommandList* lists[] = {p->list}; p->queue->ExecuteCommandLists(1, lists); p->WaitGPU();
+                ID3D12CommandList* lists[] = {p->list}; p->queue->ExecuteCommandLists(1, lists);
+                p->queue->Signal(p->fence, ++p->fenceValue); p->slots[0].fence = p->fenceValue;
+                p->WaitIdle();   // once, at start-up
                 upRes->Release();
             }
             D3D12_CPU_DESCRIPTOR_HANDLE cpu = p->srvStage->GetCPUDescriptorHandleForHeapStart();
@@ -644,31 +827,23 @@ bool D3D12Renderer::Init() {
         }
     }
 
-    // Constant-buffer ring (256-aligned stride, room for many draws/frame).
+    // Constant-buffer ring per frame slot (256-aligned stride, room for many draws/frame).
     p->cbStride = Align((UINT)sizeof(CB), 256);
-    p->cbCap = p->cbStride * 1024;
-    {
-        D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = p->cbCap; bd.Height = 1;
-        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
-        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (SUCCEEDED(p->dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_ID3D12Resource, (void**)&p->cbUpload)) && p->cbUpload) {
-            D3D12_RANGE nr{0, 0}; p->cbUpload->Map(0, &nr, (void**)&p->cbPtr);
-        }
-    }
-    return p->dev && p->rootSig && p->psoOpaque && p->cbPtr;
+    for (Impl::Slot& sl : p->slots)
+        if (p->MakeUpload(p->cbStride * 1024, sl.cbUpload, sl.cbPtr)) sl.cbCap = p->cbStride * 1024;
+    for (const Impl::Slot& sl : p->slots) if (!sl.cbPtr) { Destroy(); return false; }
+    return p->dev && p->rootSig && p->psoOpaque;
 }
 
 bool D3D12Renderer::Available() const { return m_impl && m_impl->dev && m_impl->psoOpaque; }
 
+// Old targets go once the frames that drew into them are done (no wait).
 void D3D12Renderer::Impl::DestroyTargets() {
-    Release(colorTex); Release(depthTex); Release(resolveTex); Release(readback);
+    BuryAndClear(colorTex); BuryAndClear(depthTex); BuryAndClear(resolveTex);
 }
 
 bool D3D12Renderer::Impl::EnsureTargets(int W, int H) {
     if (colorTex && W == w && H == h) return true;
-    WaitGPU();
     DestroyTargets();
     w = W; h = H;
     // When MSAA is on, colour rests in RESOLVE_SOURCE (resolved into a 1-sample target
@@ -704,14 +879,25 @@ bool D3D12Renderer::Impl::EnsureTargets(int W, int H) {
         if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rr,
                 D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, IID_ID3D12Resource, (void**)&resolveTex))) return false;
     }
-    // Readback buffer (256-aligned row pitch).
-    readbackPitch = Align((UINT)W * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    readbackPitch = Align((UINT)W * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);   // the read-back rows (Impl::Readback)
+    return true;
+}
+
+// A stream's ring of read-back buffers at W x H (256-aligned rows); made again, empty, when the size changed. The old
+// buffers go once the frames that copy into them are done.
+bool D3D12Renderer::Impl::EnsureReadback(Readback& rb, int W, int H) {
+    if (rb.buf[0] && rb.w == W && rb.h == H) return true;
+    for (int i = 0; i < kFrames; ++i) { BuryAndClear(rb.buf[i]); rb.fence[i] = 0; rb.filled[i] = false; }
+    rb.w = rb.h = 0; rb.next = 0;
     D3D12_HEAP_PROPERTIES rbp{}; rbp.Type = D3D12_HEAP_TYPE_READBACK;
-    D3D12_RESOURCE_DESC rbd{}; rbd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rbd.Width = (UINT64)readbackPitch * H;
+    D3D12_RESOURCE_DESC rbd{}; rbd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rbd.Width = (UINT64)Align((UINT)W * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) * (UINT64)H;
     rbd.Height = 1; rbd.DepthOrArraySize = 1; rbd.MipLevels = 1; rbd.Format = DXGI_FORMAT_UNKNOWN;
     rbd.SampleDesc.Count = 1; rbd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    if (FAILED(dev->CreateCommittedResource(&rbp, D3D12_HEAP_FLAG_NONE, &rbd,
-            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_ID3D12Resource, (void**)&readback))) return false;
+    for (int i = 0; i < kFrames; ++i)
+        if (FAILED(dev->CreateCommittedResource(&rbp, D3D12_HEAP_FLAG_NONE, &rbd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_ID3D12Resource, (void**)&rb.buf[i])) || !rb.buf[i]) { rb.buf[i] = nullptr; return false; }
+    rb.w = W; rb.h = H;
     return true;
 }
 
@@ -720,7 +906,7 @@ bool D3D12Renderer::Impl::EnsureTargets(int W, int H) {
 // staging heap). Returns false on failure (renderer still works, no shadows).
 bool D3D12Renderer::Impl::EnsureShadow(int size) {
     if (shadowTex && shadowSize == size) return true;
-    if (shadowTex) { WaitGPU(); Release(shadowTex); }
+    BuryAndClear(shadowTex);   // the old map goes once the frames that used it are done
     shadowSize = 0;
     if (!psoDepth) return false;
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -755,12 +941,16 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
                                                    const GameObject* ignore) {
     if (!Available() || w < 1 || h < 1) return nullptr;
     Impl* p = m_impl;
-    if (!p->EnsureTargets(w, h)) return nullptr;
+    // The next frame slot of the ring: the CPU waits here only when the GPU has not finished the frame sent kFrames
+    // frames ago (never for the frame before this one).
+    if (!p->BeginFrame()) { p->AbortFrame(); return nullptr; }
+    Impl::Slot& S = p->Cur();
+    // Statistics and GPU timer scopes of this frame (Debug/RenderStats.hpp). Ended before the list is sent, so the timer's
+    // last stamp and its resolve are recorded on this frame's list.
+    std::unique_ptr<RenderFrameMarks> marks(new RenderFrameMarks());
+    if (!p->EnsureTargets(w, h)) { marks.reset(); p->AbortFrame(); return nullptr; }
 
-    p->PrepareTextures(scene);   // uploads record on the command list: all of them before this frame's recording starts
-    p->srvRingNext = 0; p->cbNext = 0; p->vbNext = 0;
-    p->alloc->Reset();
-    p->list->Reset(p->alloc, p->psoOpaque);
+    p->PrepareTextures(scene);   // uploads are recorded on this frame's list, before its draws
 
     visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
 
@@ -768,6 +958,7 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
     // Render scene depth from the sun into the shadow texture, which the main pass
     // samples (PCF) for real cast shadows. Opt-in via ShadowsEnabled().
     Mat4 lightVP; float shadowTexel = 0.0f; bool shadowOn = false;
+    marks->Begin("Shadows");
     if (ShadowsEnabled() && p->psoDepth &&
         ComputeDirectionalShadowVP(scene, vp, eye, lightVP, shadowTexel)) {
         int ssize = ShadowMapResolution(); if (ssize < 256) ssize = 256; if (ssize > 4096) ssize = 4096;
@@ -783,7 +974,7 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
             p->list->SetGraphicsRootSignature(p->rootSig);
             p->list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             p->list->SetPipelineState(p->psoDepth);
-            const D3D12_GPU_VIRTUAL_ADDRESS cbBaseD = p->cbUpload->GetGPUVirtualAddress();
+            const D3D12_GPU_VIRTUAL_ADDRESS cbBaseD = S.cbUpload->GetGPUVirtualAddress();
             for (const auto& upo : scene.Objects()) {
                 GameObject* go = upo.get();
                 if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) continue;
@@ -808,38 +999,30 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
                 const int dvc = (int)(p->verts.size() / 3);
                 if (dvc == 0) continue;
                 const UINT bytes = (UINT)(p->verts.size() * sizeof(float));
-                if (p->vbNext + bytes > p->vbCap) {
-                    p->WaitGPU();
-                    UINT need = p->vbNext + bytes + (1u << 20);
-                    Release(p->vbUpload); p->vbPtr = nullptr;
-                    D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-                    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = need; bd.Height = 1;
-                    bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
-                    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-                    if (FAILED(p->dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd,
-                            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_ID3D12Resource, (void**)&p->vbUpload))) return nullptr;
-                    D3D12_RANGE nr{0, 0}; p->vbUpload->Map(0, &nr, (void**)&p->vbPtr); p->vbCap = need;
-                }
+                if (!p->VertexSpace(bytes)) { marks.reset(); p->AbortFrame(); return nullptr; }   // grows without waiting
                 UINT vbOff = p->vbNext;
-                std::memcpy(p->vbPtr + vbOff, p->verts.data(), bytes);
+                std::memcpy(S.vbPtr + vbOff, p->verts.data(), bytes);
+                RenderStatsCollector::Global().Upload(bytes);
                 p->vbNext = Align(vbOff + bytes, 16);
                 D3D12_VERTEX_BUFFER_VIEW vbv{};
-                vbv.BufferLocation = p->vbUpload->GetGPUVirtualAddress() + vbOff;
+                vbv.BufferLocation = S.vbUpload->GetGPUVirtualAddress() + vbOff;
                 vbv.SizeInBytes = bytes; vbv.StrideInBytes = 3 * sizeof(float);
                 p->list->IASetVertexBuffers(0, 1, &vbv);
-                if (p->cbNext + p->cbStride > p->cbCap) break;
+                if (p->cbNext + p->cbStride > S.cbCap) break;
                 CB dcb; std::memset(&dcb, 0, sizeof(dcb));
                 Mat4 dmvp = lightVP * go->transform->LocalToWorldMatrix();
                 std::memcpy(dcb.mvp, dmvp.m, sizeof(dcb.mvp));
                 UINT cbOff = p->cbNext;
-                std::memcpy(p->cbPtr + cbOff, &dcb, sizeof(dcb)); p->cbNext += p->cbStride;
-                p->list->SetGraphicsRootConstantBufferView(0, cbBaseD + cbOff);
-                p->list->DrawInstanced((UINT)dvc, 1, 0, 0);
+                std::memcpy(S.cbPtr + cbOff, &dcb, sizeof(dcb)); p->cbNext += p->cbStride;
+                p->list->SetGraphicsRootConstantBufferView(0, cbBaseD + cbOff); RenderStatsCollector::Global().UniformSets();
+                DrawCounted12(p->list, (UINT)dvc, 0);
             }
             p->Barrier(p->shadowTex, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             shadowOn = true;
         }
     }
+    marks->End();
+    marks->Begin("Meshes");
 
     p->Barrier(p->colorTex, (p->msaa > 1) ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE,
                D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -882,9 +1065,12 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
     }
     auto& sky = EnvSky();
 
-    D3D12_GPU_VIRTUAL_ADDRESS cbBase = p->cbUpload->GetGPUVirtualAddress();
+    D3D12_GPU_VIRTUAL_ADDRESS cbBase = S.cbUpload->GetGPUVirtualAddress();
+    // This frame slot's range of the shader-visible heap (the other slots' ranges may still be read by frames in flight).
     D3D12_GPU_DESCRIPTOR_HANDLE srvGpu0 = p->srvHeap->GetGPUDescriptorHandleForHeapStart();
     D3D12_CPU_DESCRIPTOR_HANDLE srvCpu0 = p->srvHeap->GetCPUDescriptorHandleForHeapStart();
+    srvGpu0.ptr += (UINT64)p->slot * p->srvRingCap * p->srvInc;
+    srvCpu0.ptr += (SIZE_T)p->slot * p->srvRingCap * p->srvInc;
 
     const visibility::Frame& vis = visibility::Current();
     int drawnN = 0;
@@ -954,29 +1140,18 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         const UINT bytes = (UINT)(p->verts.size() * sizeof(float));
 
         // Append the verts into the per-frame upload buffer (grow if needed).
-        if (p->vbNext + bytes > p->vbCap) {
-            // Grow: must wait the GPU (it may still reference the old buffer).
-            p->WaitGPU();
-            UINT need = p->vbNext + bytes + (1u << 20);
-            Release(p->vbUpload); p->vbPtr = nullptr;
-            D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-            D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = need; bd.Height = 1;
-            bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
-            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            if (FAILED(p->dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd,
-                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_ID3D12Resource, (void**)&p->vbUpload))) return nullptr;
-            D3D12_RANGE nr{0, 0}; p->vbUpload->Map(0, &nr, (void**)&p->vbPtr); p->vbCap = need;
-        }
+        if (!p->VertexSpace(bytes)) { marks.reset(); p->AbortFrame(); return nullptr; }   // grows without waiting
         UINT vbOff = p->vbNext;
-        std::memcpy(p->vbPtr + vbOff, p->verts.data(), bytes);
+        std::memcpy(S.vbPtr + vbOff, p->verts.data(), bytes);
+        RenderStatsCollector::Global().Upload(bytes);
         p->vbNext = Align(vbOff + bytes, 16);
         D3D12_VERTEX_BUFFER_VIEW vbv{};
-        vbv.BufferLocation = p->vbUpload->GetGPUVirtualAddress() + vbOff;
+        vbv.BufferLocation = S.vbUpload->GetGPUVirtualAddress() + vbOff;
         vbv.SizeInBytes = bytes; vbv.StrideInBytes = 14 * sizeof(float);
         p->list->IASetVertexBuffers(0, 1, &vbv);
 
         // Fill the constant buffer for this draw.
-        if (p->cbNext + p->cbStride > p->cbCap) continue;   // cap: skip extra draws
+        if (p->cbNext + p->cbStride > S.cbCap) continue;   // cap: skip extra draws
         CB cb; std::memset(&cb, 0, sizeof(cb));
         Mat4 model = it.model;
         Mat4 mvp = vp * model;
@@ -1001,7 +1176,9 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         cb.tiling[0]=baseTex.empty()?1.0f:mr->tiling.x; cb.tiling[1]=baseTex.empty()?1.0f:mr->tiling.y;
         cb.shadowAlpha = -1.0f; cb.alpha = mr->color.a;
         cb.rimColor[0]=mr->rimColor.r; cb.rimColor[1]=mr->rimColor.g; cb.rimColor[2]=mr->rimColor.b;
-        cb.shaderMode = mr->shader == MeshRenderer::Shader::Custom ? 0.0f : (float)(int)mr->shader;   // Custom (.okayshader): not on D3D12 yet, drawn as Standard cb.toonBands = (float)mr->toonBands; cb.rimStr = mr->rimStrength;
+        cb.shaderMode = mr->shader == MeshRenderer::Shader::Custom ? 0.0f : (float)(int)mr->shader;   // Custom (.okayshader): not on D3D12 yet, drawn as Standard
+        cb.toonBands = (float)mr->toonBands;   // was inside the comment above, so Toon and Rim never got their settings on D3D12
+        cb.rimStr = mr->rimStrength;
         cb.gradTop[0]=mr->gradientTop.r; cb.gradTop[1]=mr->gradientTop.g; cb.gradTop[2]=mr->gradientTop.b;
         cb.gradBot[0]=mr->gradientBottom.r; cb.gradBot[1]=mr->gradientBottom.g; cb.gradBot[2]=mr->gradientBottom.b;
         cb.pbr[0]= unlit?0.0f:mr->metallic; cb.pbr[1]= unlit?0.0f:mr->reflectivity;
@@ -1031,9 +1208,9 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         pcb.useTex = pic.empty() ? 0.0f : 1.0f;
         pcb.tiling[0] = pic.empty() ? 1.0f : mr->tiling.x; pcb.tiling[1] = pic.empty() ? 1.0f : mr->tiling.y;
         UINT cbOff = p->cbNext;
-        std::memcpy(p->cbPtr + cbOff, &pcb, sizeof(pcb));
+        std::memcpy(S.cbPtr + cbOff, &pcb, sizeof(pcb));
         p->cbNext += p->cbStride;
-        p->list->SetGraphicsRootConstantBufferView(0, cbBase + cbOff);
+        p->list->SetGraphicsRootConstantBufferView(0, cbBase + cbOff); RenderStatsCollector::Global().UniformSets();
 
         // Bind the 5 SRVs (base, normal, spec, ao, shadow map) into the SRV ring.
         if (p->srvRingNext + 7 > p->srvRingCap) p->srvRingNext = 0;   // wrap (frame-local)
@@ -1067,13 +1244,13 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
                 if (rg[2] <= 0) continue;
                 std::string want = baseTex;
                 if (rg[0] >= 0 && rg[0] < (int)mr->slotTextures.size() && !mr->slotTextures[rg[0]].empty() &&
-                    p->cbNext + p->cbStride <= p->cbCap) want = mr->slotTextures[rg[0]];
+                    p->cbNext + p->cbStride <= S.cbCap) want = mr->slotTextures[rg[0]];
                 if (want != bound) { bindPicture(want); bound = want; }
-                p->list->DrawInstanced((UINT)rg[2], 1, (UINT)rg[1], 0);
+                DrawCounted12(p->list, (UINT)rg[2], (UINT)rg[1]);
             }
-            if (bound != baseTex && p->cbNext + p->cbStride <= p->cbCap) bindPicture(baseTex);   // the shadow pass below expects it
+            if (bound != baseTex && p->cbNext + p->cbStride <= S.cbCap) bindPicture(baseTex);   // the shadow pass below expects it
         } else
-        p->list->DrawInstanced((UINT)vcount, 1, 0, 0);
+        DrawCounted12(p->list, (UINT)vcount, 0);
 
         // Ground contact shadow: re-draw the SAME geometry flattened onto the ground
         // plane as flat translucent black (the shader returns that when shadowAlpha>=0).
@@ -1081,22 +1258,24 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         const LightSample* sunL = SceneLights::Sun();
         const bool planar = !shadowOn && (!sunL || (sunL->castShadows && sunL->shadowStrength > 0.0f));
         if (planar && !go->firstPersonOnly && mr->groundShadow && mr->castShadows && mr->groundShadowStrength > 0.001f &&
-            p->cbNext + p->cbStride <= p->cbCap) {
+            p->cbNext + p->cbStride <= S.cbCap) {
             CB scb = cb;
             Mat4 sModel = Mat4::PlanarShadow(mr->groundShadowY + 0.01f, SceneLight::Direction()) * model;
             Mat4 sMvp = vp * sModel;
             std::memcpy(scb.mvp, sMvp.m, sizeof(scb.mvp));
             scb.shadowAlpha = mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength;
             UINT soff = p->cbNext;
-            std::memcpy(p->cbPtr + soff, &scb, sizeof(scb)); p->cbNext += p->cbStride;
-            p->list->SetGraphicsRootConstantBufferView(0, cbBase + soff);
+            std::memcpy(S.cbPtr + soff, &scb, sizeof(scb)); p->cbNext += p->cbStride;
+            p->list->SetGraphicsRootConstantBufferView(0, cbBase + soff); RenderStatsCollector::Global().UniformSets();
             p->list->SetPipelineState(p->psoBlend);
-            p->list->DrawInstanced((UINT)vcount, 1, 0, 0);
+            DrawCounted12(p->list, (UINT)vcount, 0);
         }
     }
 
-    // Resolve MSAA (if on) into the single-sample target, then copy to the readback
-    // buffer. Without MSAA the multisample-free colour target is copied directly.
+    marks->End();
+    marks->Begin("Readback");
+    // Resolve MSAA (if on) into the single-sample target, then copy to this frame's read-back buffer. Without MSAA the
+    // multisample-free colour target is copied directly.
     ID3D12Resource* copySrc = p->colorTex;
     if (p->msaa > 1 && p->resolveTex) {
         p->Barrier(p->colorTex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
@@ -1107,7 +1286,15 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
     } else {
         p->Barrier(p->colorTex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     }
-    D3D12_TEXTURE_COPY_LOCATION dst{}; dst.pResource = p->readback;
+    // The read-back ring of this stream (SetReadbackStream; -1 is the synchronous one).
+    Impl::Readback& rb = p->readbacks[p->stream];
+    const auto now = std::chrono::steady_clock::now();
+    const bool fresh = p->stream >= 0 && rb.w == w && rb.h == h && now - rb.last < std::chrono::milliseconds(250);
+    rb.last = now;
+    if (!p->EnsureReadback(rb, w, h)) { marks.reset(); p->AbortFrame(); return nullptr; }
+    const int cur = rb.next;
+    rb.next = (rb.next + 1) % Impl::kFrames;
+    D3D12_TEXTURE_COPY_LOCATION dst{}; dst.pResource = rb.buf[cur];
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     dst.PlacedFootprint.Footprint.Width = (UINT)w; dst.PlacedFootprint.Footprint.Height = (UINT)h;
@@ -1115,44 +1302,82 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
     D3D12_TEXTURE_COPY_LOCATION srcL{}; srcL.pResource = copySrc;
     srcL.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; srcL.SubresourceIndex = 0;
     p->list->CopyTextureRegion(&dst, 0, 0, 0, &srcL, nullptr);
+    RenderStatsCollector::Global().Readback((std::uint64_t)w * (std::uint64_t)h * 4u);
+    LastCullCounters().drawn = drawnN;
+    marks.reset();   // the frame's last timer stamp and its resolve, on this list
+    p->SendFrame();
+    rb.fence[cur] = p->fenceValue; rb.filled[cur] = true;
 
-    p->list->Close();
-    ID3D12CommandList* lists[] = {p->list};
-    p->queue->ExecuteCommandLists(1, lists);
-    p->WaitGPU();
+    // Which frame to hand back. A stream: the newest frame the GPU has finished, without waiting; if none is finished
+    // yet, the newest older frame (a wait for that frame, not for the one just sent). The synchronous read-back, the
+    // first frame of a stream, a resize or a stream idle for a moment: this frame, the one wait a read-back needs.
+    int pick = cur;
+    if (fresh) {
+        const UINT64 done = p->fence->GetCompletedValue();
+        int finished = -1, older = -1;
+        for (int i = 0; i < Impl::kFrames; ++i) {
+            if (i == cur || !rb.filled[i]) continue;
+            if (rb.fence[i] <= done && (finished < 0 || rb.fence[i] > rb.fence[finished])) finished = i;
+            if (older < 0 || rb.fence[i] > rb.fence[older]) older = i;
+        }
+        if (finished >= 0) pick = finished;
+        else if (older >= 0) { p->WaitFence(rb.fence[older], false); pick = older; }
+    }
+    if (pick == cur) p->WaitFence(rb.fence[cur], true);
 
-    // Map the readback buffer and unpack rows (stripping the 256-aligned padding).
+    // Map the read-back buffer and unpack rows (stripping the 256-aligned padding).
     p->pixels.assign((std::size_t)w * h, 0u);
     UINT8* mapped = nullptr; D3D12_RANGE rr{0, (SIZE_T)p->readbackPitch * h};
-    if (SUCCEEDED(p->readback->Map(0, &rr, (void**)&mapped)) && mapped) {
+    if (SUCCEEDED(rb.buf[pick]->Map(0, &rr, (void**)&mapped)) && mapped) {
         for (int y = 0; y < h; ++y)
             std::memcpy(&p->pixels[(std::size_t)y * w], mapped + (size_t)y * p->readbackPitch, (size_t)w * 4);
-        D3D12_RANGE wr{0, 0}; p->readback->Unmap(0, &wr);
+        D3D12_RANGE wr{0, 0}; rb.buf[pick]->Unmap(0, &wr);
     }
-    LastCullCounters().drawn = drawnN;
     return p->pixels.data();
 }
 
 void D3D12Renderer::Destroy() {
     if (!m_impl) return;
     Impl* p = m_impl;
-    if (p->queue && p->fence) p->WaitGPU();
+    p->AbortFrame();
+    if (p->queue && p->fence) p->WaitIdle();   // everything sent is finished: nothing below is in use
+    if (p->hwTimer && ActiveGpuTimer() == p->hwTimer.get()) SetActiveGpuTimer(nullptr);
+    p->hwTimer.reset();
     for (auto& kv : p->texCache) {
         Release(kv.second.res);
         if (kv.second.gpuBytes) MemoryTracker::Global().Remove(D3D12GpuTextureCategory(), std::int64_t(kv.second.gpuBytes), 1);
     }
     p->texCache.clear();
     p->freeSlots.clear();
-    if (p->cbUpload) { D3D12_RANGE wr{0, 0}; p->cbUpload->Unmap(0, &wr); }
-    Release(p->vbUpload); Release(p->cbUpload);
+    for (Impl::Slot& sl : p->slots) {
+        if (sl.cbUpload) { D3D12_RANGE wr{0, 0}; sl.cbUpload->Unmap(0, &wr); }
+        if (sl.vbUpload) { D3D12_RANGE wr{0, 0}; sl.vbUpload->Unmap(0, &wr); }
+        Release(sl.vbUpload); Release(sl.cbUpload); Release(sl.alloc);
+    }
     Release(p->shadowTex);
-    p->DestroyTargets();
+    Release(p->colorTex); Release(p->depthTex); Release(p->resolveTex);
+    for (auto& kv : p->readbacks) for (ID3D12Resource*& b : kv.second.buf) Release(b);
+    p->readbacks.clear();
+    for (Impl::Grave& g : p->grave) g.obj->Release();
+    p->grave.clear();
     Release(p->srvHeap); Release(p->srvStage); Release(p->rtvHeap); Release(p->dsvHeap);
     Release(p->psoOpaque); Release(p->psoBlend); Release(p->psoDepth); Release(p->rootSig);
-    Release(p->list); Release(p->alloc); Release(p->fence); Release(p->queue); Release(p->dev);
+    Release(p->list); Release(p->fence); Release(p->queue); Release(p->dev);
     if (p->fenceEvent) { CloseHandle(p->fenceEvent); p->fenceEvent = nullptr; }
     delete p; m_impl = nullptr;
 }
+
+void D3D12Renderer::SetReadbackStream(int id) { if (m_impl) m_impl->stream = id < 0 ? -1 : id; }
+
+GpuTimer* D3D12Renderer::HardwareTimer() {
+    if (!Available()) return nullptr;
+    Impl* p = m_impl;
+    if (!p->hwTimer) p->hwTimer.reset(new D3D12GpuTimer(p->dev, p->queue, p->fence, &p->list, &p->recording, &p->frameFence));
+    return p->hwTimer.get();
+}
+
+std::uint64_t D3D12Renderer::CpuWaits() const { return m_impl ? m_impl->cpuWaits : 0; }
+std::uint64_t D3D12Renderer::FullGpuWaits() const { return m_impl ? m_impl->fullWaits : 0; }
 
 D3D12Renderer::~D3D12Renderer() { Destroy(); }
 

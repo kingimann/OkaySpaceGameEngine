@@ -73,6 +73,110 @@ inline bool StreamFits(const VertexLayout& L, int stream, std::size_t bufferSize
     return (std::uint64_t)offset + (first + count - 1) * L.Stream(stream).stride + end <= bufferSize;
 }
 
+/// The vertex-stream checks a GPU backend makes before a draw: every stream the layout reads has a buffer, and the
+/// draw stays inside it (per-instance streams always; per-vertex streams of a non-indexed draw). bound[i] / sizes[i] /
+/// offsets[i]: stream i's buffer. `first` and `count`: the draw's first vertex and vertex count. Null when fine, else
+/// the reason. `perInstance` is set when the layout reads a per-instance stream.
+inline const char* CheckDrawStreams(const VertexLayout& L, const bool* bound, const std::size_t* sizes, const std::uint32_t* offsets,
+                                    bool indexed, std::uint32_t first, std::uint32_t count, std::uint32_t instances, bool& perInstance) {
+    perInstance = false;
+    for (int st = 0; st < L.StreamCount() && st < kMaxVertexStreams; ++st) {
+        if (StreamElementEnd(L, st) == 0) continue;
+        if (!bound[st]) return "the pipeline reads a vertex stream that has no buffer set";
+        const bool inst = L.Stream(st).rate == InputRate::PerInstance;
+        perInstance = perInstance || inst;
+        if (inst && !StreamFits(L, st, sizes[st], offsets[st], 0, instances)) return "instance read past the end of its vertex buffer";
+        if (!inst && !indexed && !StreamFits(L, st, sizes[st], offsets[st], first, count)) return "draw reads past the end of the vertex buffer";
+    }
+    return nullptr;
+}
+
+/// Whether indices [first, first + count) of type `type` lie inside an index buffer of `bufferSize` bytes bound at `offset`.
+inline bool IndexRangeFits(std::size_t bufferSize, std::uint32_t offset, IndexType type, std::uint32_t first, std::uint32_t count) {
+    return (std::size_t)offset + ((std::size_t)first + count) * (type == IndexType::U16 ? 2u : 4u) <= bufferSize;
+}
+
+/// What a Draw / DrawIndexed command asks for (CommandList: a = count, b = first, c = base vertex, d = instances).
+struct DrawArgs {
+    bool indexed = false;
+    std::uint32_t count = 0, first = 0, instances = 1;   ///< count rounded down to whole triangles; instances at least 1
+    std::int32_t baseVertex = 0;
+};
+inline DrawArgs DrawArgsOf(const CommandList::Command& cmd) {
+    DrawArgs a;
+    a.indexed = cmd.op == CommandList::Op::DrawIndexed;
+    a.count = cmd.a - cmd.a % 3; a.first = cmd.b; a.baseVertex = (std::int32_t)cmd.c; a.instances = cmd.d ? cmd.d : 1;
+    return a;
+}
+
+/// Every check a GPU backend makes before a draw: a pipeline (`layout` non-null), an index buffer for an indexed draw,
+/// a buffer for every stream the layout reads, and nothing read past a buffer's end. Buffer records have a `size`.
+/// Null when fine, else the reason; `perInstanceOut` (optional) says whether a per-instance stream is read.
+template <class Buf, class IndexBuf>
+const char* CheckDraw(const VertexLayout* layout, Buf* const* vb, const std::uint32_t* vbOffsets, const IndexBuf* ib, std::uint32_t ibOffset,
+                      IndexType ibType, const DrawArgs& a, bool* perInstanceOut = nullptr) {
+    bool perInstance = false;
+    if (perInstanceOut) *perInstanceOut = false;
+    if (!layout) return "draw without a pipeline";
+    if (a.indexed && !ib) return "DrawIndexed without an index buffer";
+    bool bound[kMaxVertexStreams] = {}; std::size_t sizes[kMaxVertexStreams] = {};
+    for (int k = 0; k < kMaxVertexStreams; ++k) if (vb[k]) { bound[k] = true; sizes[k] = vb[k]->size; }
+    if (const char* bad = CheckDrawStreams(*layout, bound, sizes, vbOffsets, a.indexed, a.first, a.count, a.instances, perInstance)) return bad;
+    if (perInstanceOut) *perInstanceOut = perInstance;
+    if (a.indexed && !IndexRangeFits(ib->size, ibOffset, ibType, a.first, a.count)) return "draw reads past the end of the index buffer";
+    return nullptr;
+}
+
+/// A Uniforms command's bytes in the list (null when it sets none) and their size.
+inline void UniformsOf(const CommandList& list, const CommandList::Command& cmd, const std::uint8_t*& data, std::uint32_t& bytes) {
+    data = cmd.b ? list.UniformData(cmd.a) : nullptr; bytes = cmd.b;
+}
+
+/// The buffer record an UpdateBuffer writes, or null when the id is unknown, the data is missing or the range does not fit.
+template <class Map> auto UpdateTarget(Map& buffers, std::uint32_t id, std::size_t offset, std::size_t bytes, const void* data)
+    -> decltype(&buffers.begin()->second) {
+    auto it = buffers.find(id);
+    if (it == buffers.end() || !data || offset + bytes > it->second.size) return nullptr;
+    return &it->second;
+}
+
+/// CreateTexture's checks every backend makes (size within `maxSize`, no initial data for depth). Null when fine.
+inline const char* CheckTextureDesc(const TextureDesc& d, int maxSize) {
+    if (d.width <= 0 || d.height <= 0 || d.width > maxSize || d.height > maxSize) return "CreateTexture: bad size";
+    if (IsDepth(d.format) && d.initialData) return "CreateTexture: a depth texture takes no initial data";
+    return nullptr;
+}
+
+/// The colour and depth attachment records of a render pass (null when the pass has none). False when one is unknown or
+/// cannot be an attachment (`canColor` / `canDepth` say whether a record has the view it needs).
+template <class Map, class Rec, class CanColor, class CanDepth>
+bool FindAttachments(Map& textures, const RenderPassDesc& p, Rec*& color, Rec*& depth, CanColor canColor, CanDepth canDepth) {
+    color = depth = nullptr;
+    if (p.color) { auto it = textures.find(p.color.id); if (it == textures.end() || !canColor(it->second)) return false; color = &it->second; }
+    if (p.depth) { auto it = textures.find(p.depth.id); if (it == textures.end() || !canDepth(it->second)) return false; depth = &it->second; }
+    return true;
+}
+
+/// An off-screen swap chain's back buffer made again at a new size, keeping its handle. `make(desc)` creates a texture
+/// (a handle in `textures`), `release(record)` frees the old one. False for an unknown swap chain or a bad size.
+template <class SwapMap, class TexMap, class Make, class Free>
+bool ResizeBackBuffer(SwapMap& swap, TexMap& textures, std::uint32_t id, int width, int height, Make make, Free release) {
+    auto it = swap.find(id);
+    if (it == swap.end() || width <= 0 || height <= 0) return false;
+    const auto& old = textures[it->second];
+    if (old.w == width && old.h == height) return true;
+    TextureDesc td; td.width = width; td.height = height; td.renderTarget = true; td.sampled = true;
+    const TextureHandle t = make(td);
+    if (!t) return false;
+    auto fresh = textures[t.id];
+    textures.erase(t.id);
+    auto& back = textures[it->second];
+    release(back);
+    fresh.swapChain = id;
+    back = fresh;
+    return true;
+}
+
 } // namespace table
 } // namespace rhi
 } // namespace okay

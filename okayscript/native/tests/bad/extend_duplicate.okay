@@ -1,0 +1,14 @@
+module extend_duplicate
+// `extend` cannot write a method the struct already has.
+struct P {
+    i64 x
+    i64 Get(this) {
+        return x
+    }
+}
+extend P {
+    i64 Get(this) {
+        return 0
+    }
+}
+void main() {}

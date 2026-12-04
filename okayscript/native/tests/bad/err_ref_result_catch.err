@@ -1,0 +1,1 @@
+bad/err_ref_result_catch.okay:18:31: error OS2090: `Inside` gives a `ref` place, and `catch` can give only a value instead: write `try Inside(..)` or put the call in `try { } catch (E e) { }`

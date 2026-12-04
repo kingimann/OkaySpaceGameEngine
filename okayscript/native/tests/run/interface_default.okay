@@ -1,0 +1,88 @@
+module interface_default
+import std.mem
+
+// Interface methods with default bodies (design note 2.3): a struct or class that does not write the method gets the
+// default, which sees only the interface's own methods. A struct that writes it keeps its own.
+interface Shape {
+    f64 Area(this)
+    str Name(this) {
+        return "shape"
+    }
+    f64 Double(this) {
+        return Area() * 2.0              // another interface method, called on its own
+    }
+    void Describe(this) {
+        print(this.Name())
+        print(this.Area())
+    }
+    void Grow(ref this, f64 by) {
+        // a default that changes nothing: a shape that cannot grow
+    }
+}
+
+struct Square : Shape {
+    f64 side
+    f64 Area(this) {
+        return side * side
+    }
+    str Name(this) {
+        return "square"
+    }
+    void Grow(ref this, f64 by) {
+        side = side + by
+    }
+}
+
+struct Dot : Shape {
+    f64 Area(this) {
+        return 0.0
+    }
+}
+
+class Circle : Shape {
+    f64 r
+    void Init(ref this, f64 r0) {
+        r = r0
+    }
+    f64 Area(this) {
+        return 3.0 * r * r
+    }
+}
+
+void Show(Shape s) {
+    s.Describe()
+    print(s.Double())
+}
+
+f64 TwiceOf<T: Shape>(T s) {
+    return s.Double()                    // static dispatch reaches the default too
+}
+
+void Run() {
+    Square sq = Square { side = 2.0 }
+    Show(sq)
+    sq.Grow(1.0)
+    print(sq.Area())                     // 9: Square's own Grow
+    Dot d = Dot {}
+    Show(d)
+    d.Grow(5.0)                          // the default: nothing changes
+    print(d.Name())
+    Circle c = Circle(1.0)
+    Show(c)
+    print(c.Double())                    // called on the class directly
+    print(TwiceOf<Square>(sq))
+    print(TwiceOf<Dot>(d))
+    List<Shape> all = List<Shape>()
+    all.Push(Square { side = 1.0 })
+    all.Push(Dot {})
+    all.Push(Circle(2.0))
+    f64 total = 0.0
+    for (u64 i = 0; i < all.Length(); i++) {
+        total = total + all.Get(i).Double()
+    }
+    print(total)                         // 2 + 0 + 24
+}
+
+void main() {
+    Run()
+}

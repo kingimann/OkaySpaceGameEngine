@@ -810,33 +810,52 @@ public f64 Tan(f64 x) {
 }
 
 // ---- inverse trigonometry
-// atan(uh + ul) for 0 <= u <= 1 (and a hair above) as hi + lo: c = j/8 nearest to u, atan u = atan c + atan t with
-// t = (u - c) / (1 + u c), |t| <= 1/16, computed as hi + lo; atan t = t + t^3 A(t^2) (our Remez fit).
-void AtanCore(f64 uh, f64 ul, ref DD out) {
-    f64 jf = (uh * 8.0 + MAGIC) - MAGIC
+// atan(y / x) for 0 <= y <= x (and a hair above), y and x given as hi + lo, as hi + lo: c = j/8 nearest to u = y/x,
+// atan u = atan c + atan t with t = (u - c) / (1 + u c) = (y - c x) / (x + c y), |t| <= 1/16, computed as hi + lo
+// straight from y and x (one division for t, one plain one to pick j); atan t = t + t^3 A(t^2) (our Remez fit).
+// c has at most 3 significant bits, so c times the top 48 bits of a number (Veltkamp's split with 2^5 + 1) is exact,
+// and c times the rest too: c x and c y as hi + lo cost two multiplications each instead of an exact product.
+void AtanCore(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
+    f64 jf = ((yh / xh) * 8.0 + MAGIC) - MAGIC
     i64 j = jf as i64
     f64 c = jf * 0.125
-    f64 nh = uh - c  // exact (Sterbenz; c = 0 when j = 0)
-    f64 uch = uh * c
-    f64 dh = 1.0 + uch
-    var t = DD { hi = 0.0, lo = 0.0 }
-    DivDD(nh, ul, dh, (TwoSumLo(1.0, uch, dh) + TwoProdLo(uh, c, uch)) + ul * c, ref t)
-    f64 z = t.hi * t.hi
-    f64 poly = t.hi * z * (ATAN_C0 + z * (ATAN_C1 + z * (ATAN_C2 + z * (ATAN_C3 + z * ATAN_C4))))
+    f64 sx = 33.0 * xh
+    f64 xa = sx - (sx - xh)
+    f64 sy = 33.0 * yh
+    f64 ya = sy - (sy - yh)
+    // n = y - c x and d = x + c y as hi + lo; the parts c times the low bits of x and y go into the low words, so each
+    // is put back in order (hi the rounded value) before it is used.
+    f64 cxa = c * xa
+    f64 n0 = yh - cxa  // exact when c x is within a factor 2 of y (Sterbenz); the error term keeps the rare edge case
+    f64 n1 = ((TwoSumLo(yh, -cxa, n0) + yl) - c * (xh - xa)) - c * xl
+    f64 nh = n0 + n1
+    f64 nl = TwoSumLo(n0, n1, nh)
+    f64 cya = c * ya
+    f64 d0 = xh + cya
+    f64 d1 = ((TwoSumLo(xh, cya, d0) + c * (yh - ya)) + xl) + c * yl
+    f64 dh = d0 + d1
+    f64 dl = QuickSumLo(d0, d1, dh)
+    // t = n / d: q from the reciprocal, then the exact remainder n - q d (as DivDD), divided by the same reciprocal
+    f64 r = 1.0 / dh
+    f64 q = nh * r
+    f64 ph = q * dh
+    f64 qe = ((((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl) * r
+    f64 th = q + qe  // t's rounded value: the polynomial is evaluated there
+    f64 tl = QuickSumLo(q, qe, th)
+    f64 z = th * th
+    f64 poly = th * z * (ATAN_C0 + z * (ATAN_C1 + z * (ATAN_C2 + z * (ATAN_C3 + z * ATAN_C4))))
     f64 ch = ATAN_C_HI[j]
-    f64 sh = ch + t.hi
-    QuickSum(sh, TwoSumLo(ch, t.hi, sh) + ((ATAN_C_LO[j] + t.lo) + poly), ref out)
+    f64 sh = ch + th
+    QuickSum(sh, TwoSumLo(ch, th, sh) + ((ATAN_C_LO[j] + tl) + poly), ref out)
 }
 
 // The angle of the point (x, y) with x, y >= 0 given as hi + lo, in [0, pi/2], as hi + lo.
 void Angle(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
     if (yh <= xh) {
-        DivDD(yh, yl, xh, xl, ref out)
-        AtanCore(out.hi, out.lo, ref out)
+        AtanCore(yh, yl, xh, xl, ref out)
         return
     }
-    DivDD(xh, xl, yh, yl, ref out)
-    AtanCore(out.hi, out.lo, ref out)
+    AtanCore(xh, xl, yh, yl, ref out)
     SubDD(PIO2_HI, PIO2_LO, out.hi, out.lo, ref out)
 }
 

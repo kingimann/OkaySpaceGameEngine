@@ -1,0 +1,14 @@
+module interface_base_needed
+// A struct that implements Solid needs Shape's methods too.
+interface Shape {
+    f64 Area(this)
+}
+interface Solid : Shape {
+    f64 Volume(this)
+}
+struct Box : Solid {
+    f64 Volume(this) {
+        return 1.0
+    }
+}
+void main() {}

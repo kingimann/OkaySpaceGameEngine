@@ -1,0 +1,1 @@
+bad/do_without_while.okay:8:5: error OS1002: expected `while (condition)` after the body of `do`, found 'print'

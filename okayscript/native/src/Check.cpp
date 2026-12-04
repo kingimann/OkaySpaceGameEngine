@@ -6,6 +6,7 @@
 #include "Diag.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -126,6 +127,8 @@ std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
     c->elem = CloneType(t->elem.get());
     c->size = CloneExpr(t->size.get());
     c->args = CloneTypes(t->args);
+    c->cFunc = t->cFunc;
+    c->error = CloneType(t->error.get());
     c->line = t->line;
     c->col = t->col;
     return c;
@@ -434,8 +437,8 @@ private:
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
-    std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> funcTypes;
-    std::map<std::pair<std::vector<const Type*>, const Type*>, const Type*> cFuncTypes;
+    std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> funcTypes;
+    std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> cFuncTypes;
     std::vector<ModScope> mods;
     std::map<std::string, int> printFn;
     bool signaturesDone = false;
@@ -562,14 +565,15 @@ private:
     // A function type (section 29): one Type per list of parameter types and result. With `c`, a C function pointer
     // type (design note 41): `extern "C" (T, U) => R`, 8 bytes, the address of code that follows the target's C calling
     // convention (an OkayScript function value is 16: code and captures).
-    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result, bool c = false) {
-        auto key = std::make_pair(params, result);
+    const Type* FuncOf(const std::vector<const Type*>& params, const Type* result, bool c = false, const Type* error = nullptr) {
+        auto key = std::make_tuple(params, result, error);
         auto& types = c ? cFuncTypes : funcTypes;
         auto it = types.find(key);
         if (it != types.end()) return it->second;
         std::string name = c ? "extern \"C\" (" : "(";
         for (std::size_t i = 0; i < params.size(); ++i) name += (i ? ", " : "") + params[i]->name;
         name += ") => " + result->name;
+        if (error) name += " throws " + error->name;
         auto t = std::make_unique<Type>();
         t->kind = c ? Type::Kind::CFunc : Type::Kind::Func;
         t->name = name;
@@ -577,6 +581,7 @@ private:
         t->align = 8;
         t->fparams = params;
         t->fresult = result;
+        t->ferror = error;
         const Type* r = t.get();
         P.typeStore.push_back(std::move(t));
         types[key] = r;
@@ -687,7 +692,12 @@ private:
             }
             const Type* res = r.elem ? Resolve(*r.elem, ms) : voidT;
             if (ContainsSlice(res)) Fail("OS2011", r.elem->line, r.elem->col, "returning a slice is not in the language yet (stage 5: borrows)");
-            return FuncOf(ps, res);
+            const Type* err = nullptr;
+            if (r.error) {
+                err = Resolve(*r.error, ms);
+                ErrorType(err, r.error->line, r.error->col);
+            }
+            return FuncOf(ps, res, false, err);
         }
         if (r.kind == TypeRef::Kind::Array || r.kind == TypeRef::Kind::Slice) {
             const Type* el = Resolve(*r.elem, ms);
@@ -1612,6 +1622,7 @@ private:
             L.vars.push_back(v);
         }
         L.result = wf ? wf->fresult : nullptr;  // null: from its `return`s
+        L.error = wf ? wf->ferror : nullptr;    // a lambda throws only where a throwing function type is wanted (note 50)
         e.owning = e.owning || e.ownArg;  // `own (..) => ..` as an argument: an owning lambda given away
         frames.push_back(LambdaFrame{SaveContext(), &L, {}, e.owning});
         try {
@@ -1623,7 +1634,7 @@ private:
             unsafeDepth = 0;
             localConsts.clear();
             loops.clear();
-            tries.clear();  // a lambda cannot throw: a `try` in it needs its own `try` block
+            tries.clear();  // a `try` in a lambda passes its error to the lambda's caller (if it throws) or its own block
             BlockStmts(*d.body);
             if (!L.result) L.result = voidT;
             if (!flow.dead && L.result != voidT)
@@ -1681,7 +1692,7 @@ private:
             }
         }
         const FuncInfo& Ld = P.funcs[static_cast<std::size_t>(li)];
-        return FuncOf(Ld.params, Ld.result);
+        return FuncOf(Ld.params, Ld.result, false, Ld.error);
     }
     // x.M(args) where x is an interface value (through its vtable), or a type parameter in a body checked against its
     // constraints (the method of the interface that has it).
@@ -1781,15 +1792,12 @@ private:
         }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
         if (g.refResult) refuse("it returns a `ref` place");
-        if (g.error)
-            FailAt("OS2095", e, "`" + e.text + "` cannot be used as a value: it throws " + g.error->name +
-                                    ", and a call through a function value cannot pass an error (wrap a call in a lambda that catches it)");
         for (ParamMode m : g.modes)
             if (m != ParamMode::Read) refuse("a function value's parameters are read only, and it has a `ref` or `own` parameter");
         e.builtin = kFuncName;
         e.callee = fi;
         P.funcs[static_cast<std::size_t>(fi)].used = true;
-        return FuncOf(g.params, g.result);
+        return FuncOf(g.params, g.result, false, g.error);  // a throwing function is a throwing value (note 50)
     }
     // f(args) where f is a value of a function type (a variable, a parameter, a field, or a call's result): an
     // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
@@ -3822,23 +3830,28 @@ private:
     void CallError(Expr& e, const Type* t) {
         const FuncInfo* called = CalledFunc(e);
         const Type* err = called ? called->error : nullptr;
+        std::string display = called ? called->display : std::string(), name = called ? called->name : std::string();
+        if (!called && e.builtin == kCallValue && e.kids[0]->ty) {  // through a function value (design note 50)
+            err = e.kids[0]->ty->ferror;
+            name = e.kids[0]->kind == ExprKind::Name || e.kids[0]->kind == ExprKind::Field ? e.kids[0]->text : std::string("f");
+            display = name;
+        }
         if (!err) {
             if (e.tryKind)
                 FailAt("OS2094", e, "this call cannot fail (its function does not throw): remove `" +
                                         std::string(e.tryKind == 1 ? "try" : "catch") + "`");
             return;
         }
-        const FuncInfo& g = *called;
         if (e.tryKind == 0)
-            FailAt("OS2090", e, "`" + g.display + "` can fail with " + err->name + ", and the error cannot be ignored: "
-                                "write `try " + g.name + "(..)` to pass it on, or `" + g.name +
+            FailAt("OS2090", e, "`" + display + "` can fail with " + err->name + ", and the error cannot be ignored: "
+                                "write `try " + name + "(..)` to pass it on, or `" + name +
                                 "(..) catch value` to use a value instead");
         if (e.tryKind == 1) {
-            PassError(err, e.line, e.col, "`" + g.display + "`");
+            PassError(err, e.line, e.col, "`" + display + "`");
             return;
         }
         if (t == voidT)
-            FailAt("OS2090", *e.orElse, "`" + g.display + "` gives no value, so `catch` has none to give instead: put the "
+            FailAt("OS2090", *e.orElse, "`" + display + "` gives no value, so `catch` has none to give instead: put the "
                                         "call in `try { } catch (" + err->name + " e) { }`");
         Expr& d = *e.orElse;
         Require(d, Check(d, t), t);
@@ -3849,7 +3862,8 @@ private:
         const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
         if (!want) {
             std::string fix = !fn ? std::string("handle it with `catch`")
-                            : fn->isLambda ? std::string("a lambda cannot throw: handle it here with `catch` or a `try` block")
+                            : fn->isLambda ? std::string("this lambda does not throw (it throws only where a function type "
+                                                         "`(..) => R throws ") + err->name + "` is wanted): handle it here with `catch` or a `try` block"
                                            : "write `throws " + err->name + "` after the parameters of `" + fn->display +
                                                  "`, or handle it with `catch`";
             Fail("OS2091", line, col, what + " gives an error " + err->name + ", but nothing here takes it: " + fix);

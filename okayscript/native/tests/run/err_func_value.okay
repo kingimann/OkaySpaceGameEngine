@@ -1,0 +1,76 @@
+module err_func_value
+import std.mem
+
+// Function values and lambdas that throw (design note 50): `(T) => R throws E` is a function type whose calls can
+// fail; a throwing function is such a value, and a lambda throws where such a type is wanted.
+enum ParseError {
+    Empty,
+    Bad(i32 at),
+}
+
+i64 Digit(str s) throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    i64 c = s[0] as i64
+    if (c < 48 || c > 57) {
+        throw ParseError.Bad(0)
+    }
+    return c - 48
+}
+
+i64 ApplyAll(List<str> items, (str) => i64 throws ParseError f) throws ParseError {
+    i64 total = 0
+    for (u64 i = 0; i < items.Length(); i++) {
+        total += try f(items.Get(i))
+    }
+    return total
+}
+
+f64 Half(i64 v, (i64) => f64 throws ParseError g) {
+    return g(v) catch -1.0                    // a float result through a throwing value
+}
+
+void main() {
+    (str) => i64 throws ParseError d = Digit  // a named function as a value
+    print(d("7") catch -1)                    // 7
+    print(d("x") catch -1)                    // -1
+    print(d("") catch -2)                     // -2
+    List<str> good = List<str>()
+    good.Push("1")
+    good.Push("2")
+    good.Push("3")
+    print(ApplyAll(good, Digit) catch -1)     // 6
+    i64 bias = 10
+    (str) => i64 throws ParseError plus = (str s) => {
+        i64 v = try Digit(s)                  // the lambda passes the error on
+        if (v == 9) {
+            throw ParseError.Bad(9)
+        }
+        return v + bias
+    }
+    print(ApplyAll(good, plus) catch -1)      // 36
+    List<str> bad = List<str>()
+    bad.Push("4")
+    bad.Push("9")
+    try {
+        print(try ApplyAll(bad, plus))
+    } catch (ParseError e) {
+        match (e) {
+            Empty => print("empty")
+            Bad(at) => print(at)              // 9
+        }
+    }
+    print(Half(5, (i64 v) => {
+        if (v < 0) {
+            throw ParseError.Empty
+        }
+        return v as f64 / 2.0
+    }))                                       // 2.5
+    print(Half(-1, (i64 v) => {
+        if (v < 0) {
+            throw ParseError.Empty
+        }
+        return v as f64 / 2.0
+    }))                                       // -1.0
+}

@@ -45,6 +45,7 @@ struct Type {
     // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
     std::vector<const Type*> fparams;
     const Type* fresult = nullptr;
+    const Type* ferror = nullptr;  // `(T) => R throws E`: its calls give an error word as a throwing function's do (note 50)
     // Iface (section 29): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
     // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
     int ifaceId = -1;

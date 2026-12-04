@@ -296,6 +296,11 @@ private:
             Next();
             if (IsWord("void")) Next();
             else ty->elem = Type(dims);
+            if (IsWord("throws") && !AtLineStart()) {  // `(T) => R throws E` (design note 50)
+                const Token& w = Next();
+                if (cFunc) Fail("OS2095", w.line, w.column, "a C function pointer cannot throw: C returns no error of ours");
+                ty->error = Type(false);
+            }
             return ty;
         }
         if (!Is(Tok::Ident)) Expected("a type");

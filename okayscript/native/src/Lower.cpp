@@ -3609,7 +3609,7 @@ private:
             Operand env = R(Load(Plus(fv, 8), 8, true));
             const Type* ft = e.kids[0]->ty;
             std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
-            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env);
+            return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env, nullptr, ft->ferror);
         }
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
         if (g.cAbi) return CallC(e, g);

@@ -1,0 +1,7 @@
+module err_cfunc_throws
+// A C function pointer cannot throw.
+enum E {
+    Fail,
+}
+void Use(extern "C" (i64) => i64 throws E f) {}
+void main() {}

@@ -3485,8 +3485,8 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- Throwing function values, lambdas and `main` (each needs the error word carried through an indirect call or the
-  program's exit); errors larger than 8 bytes; a `ref` result with an error. Throwing interface methods: section 49.
+- A throwing `main` (needs the error word carried to the program's exit); errors larger than 8 bytes; a `ref` result
+  with an error. Throwing interface methods: section 49. Throwing function values and lambdas: section 50.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4284,6 +4284,30 @@ interface method; `catch` values, a `try` block with `match` on the error) on al
 `bad/err_interface` (a throwing method for a non-throwing interface method), `bad/err_interface_not_throwing` (the
 other way round), `bad/err_interface_ignored`. The old `bad/err_interface_method_throws` is gone: that is allowed now.
 
-Still not done (35.7): throwing function values and lambdas, `main`, errors larger than 8 bytes.
+Still not done (35.7): `main`, errors larger than 8 bytes. Throwing function values and lambdas: section 50.
 
 **Written from** design note 35 (the same calling rule); our own code. Possible IP conflicts: none found.
+
+## 50. Function values and lambdas that throw (2026-12-04)
+
+The second gap of 35.7. A function type may say `throws E`: `(i64) => i64 throws E`. A value of that type is called
+like a throwing function: the error comes back in the second result register (design note 35), so `try f(x)`,
+`f(x) catch v` and `try { } catch` work on it, and an ignored error is refused (OS2090, "`f` can fail with E").
+The error type is part of the function type: `(i64) => i64 throws E` and `(i64) => i64` are different types, and one
+is never used as the other (OS2002), because the caller reads the error word as the type says; reading a register the
+callee never set, or dropping an error, would both be wrong.
+
+A named function that throws can now be used as a value of the matching type. A lambda throws only when the type it is
+made for says so: `(i64) => i64 throws E f = (x) => { if (x < 0) { throw E.Neg; } return x; };`. A lambda made for a
+plain function type that uses `throw` or `try` is refused (OS2091, "this lambda does not throw (it throws only where a
+function type `(..) => R throws E` is wanted)"). A C function pointer (`extern "C" (T) => R`) cannot throw (OS2095):
+C returns no error of ours. The checker finds the error type of a call through a value from the value's type
+(`CallError`), and the lowering passes it to the indirect call, as for interface methods (section 49).
+
+Tests: `run/err_func_value.okay` (a named throwing function and a throwing lambda as values, passed to a function that
+uses `try` and `catch` on them, a `try` block) on linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins);
+`bad/err_func_value_ignored`, `bad/err_func_value_mismatch`, `bad/err_lambda_plain_throws`, `bad/err_cfunc_throws`.
+
+Still not done (35.7): `main`, errors larger than 8 bytes.
+
+**Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.

@@ -303,6 +303,7 @@ void Device::CountReadback(std::size_t bytes) {
 }
 
 void Device::EndFrame() {
+    FrameEnding();
     ++m_frame;
     const int fif = GetCaps().framesInFlight;
     std::size_t keep = 0;

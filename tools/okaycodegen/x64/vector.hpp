@@ -6,6 +6,7 @@
 // SHUFPS, CVTDQ2PS and the rest); the instruction sequences for what SSE2 has no single instruction for (32-bit
 // multiplies, unsigned compares, horizontal sums, saturating conversions) are worked out from those pages. Our own code.
 #include "ir/ir.hpp"
+#include "ir/vec_env.hpp"
 #include "obj/image.hpp"
 
 #include <functional>
@@ -16,15 +17,11 @@ namespace x64 {
 // What emitVector needs to know about the function being selected. xmm0-xmm3 are free inside one vector instruction
 // (x64/select.cpp keeps them out of the float homes of a function that has vector instructions); rax, rcx and rdx are
 // the integer scratch, as for every instruction.
-struct VecEnv {
+// vecSlot is [rbp + vecSlot(v)]; loadFloat also takes a constant.
+struct VecEnv : VecEnvBase {
     std::function<int(int)> xmmHome;  // the xmm register that holds value v (a vector or a float), or -1
     std::function<int(int)> gpHome;   // the general register that holds integer value v, or -1
-    std::function<int(int)> vecSlot;  // [rbp + vecSlot(v)]: the 16 bytes of vector v when it has no register
     int scratch = 0;                  // [rbp + scratch] ... + 63: memory one instruction may use
-    std::function<void(const Operand&, int, int)> loadFloat;  // xmm = a float operand of width 4 or 8 (a constant too)
-    std::function<void(int, int, int)> storeFloat;            // float value dst (width 4 or 8) = xmm
-    std::function<void(int, const Operand&)> loadInt;         // general register = an integer operand
-    std::function<void(int, int)> storeInt;                   // integer value dst = general register
 };
 
 void emitVector(Image& im, const Inst& in, const VecEnv& env);

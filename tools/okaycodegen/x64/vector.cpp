@@ -34,7 +34,7 @@ public:
             zero(acc);
             return put(acc);
         }
-        case V::Splat: return splat();
+        case V::Splat: return splat();  // dup-allow: one dispatch per target over the same IR vector operations; each target's functions differ
         case V::Lanes: return lanesFromScalars();
         case V::Extract: return extract();
         case V::Insert: return insert();

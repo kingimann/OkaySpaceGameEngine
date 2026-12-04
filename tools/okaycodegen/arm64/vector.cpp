@@ -63,7 +63,7 @@ public:
         }
         case V::Mov: return put(get(in_.a, 0));
         case V::Zero: three(im_, 1, 0, 0x03, acc(), acc(), acc()); return put(acc());  // EOR
-        case V::Splat: return splat();
+        case V::Splat: return splat();  // dup-allow: one dispatch per target over the same IR vector operations; each target's functions differ
         case V::Lanes: return lanesFromScalars();
         case V::Extract: return extract();
         case V::Insert: return insert();

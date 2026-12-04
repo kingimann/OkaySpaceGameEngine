@@ -4,7 +4,7 @@ import cfg
 
 // The std.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
-// math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (an float's in the low 32 bits).
+// math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (a float's in the low 32 bits).
 
 public unsigned long Run(long f, unsigned long a, unsigned long b) {
     if (f >= 32) {
@@ -124,7 +124,7 @@ double[40] EDGES = [
 
 public long EdgeCount() { return 40 }
 
-// The i-th input value of the run (as an double; the float runs round it). The first inputs are the edge values (each
+// The i-th input value of the run (as a double; the float runs round it). The first inputs are the edge values (each
 // pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
 // 2^EMAX with either sign, and a function's hard places.
 public unsigned long Input(long f, long i, long slot) {

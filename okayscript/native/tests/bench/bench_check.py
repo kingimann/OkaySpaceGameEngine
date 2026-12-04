@@ -45,14 +45,14 @@ SCALE = {
     "dispatch_bench": [("round < 2000;", "round < 100;"), ("15000000))\n    print(Fold(Step, 15000000))",
                                                           "750000))\n    print(Fold(Step, 750000))")],
     "lexer_bench": [("src.Length() < 2000000", "src.Length() < 100000")],
-    "list_bench": [("u64 n = 1000000", "u64 n = 100000")],
-    "map_bench": [("u64 n = 1000000", "u64 n = 100000")],
+    "list_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],
+    "map_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],
     "matmul_bench": [("rep < 30;", "rep < 2;")],
     "noise_bench": [("j < 1024;", "j < 64;")],
     "particles_bench": [("step < 1500;", "step < 100;")],
-    "scene_bench": [("u64 n = 100000", "u64 n = 10000")],
+    "scene_bench": [("unsigned long n = 100000", "unsigned long n = 10000")],
     "string_bench": [("i < 200000;", "i < 20000;"), ("i < 300000;", "i < 30000;")],
-    "thread_sum": [("u64 n = 200000000", "u64 n = 4000000")],
+    "thread_sum": [("unsigned long n = 200000000", "unsigned long n = 4000000")],
     "vec3_bench": [("i < 2000000;", "i < 200000;")],
 }
 

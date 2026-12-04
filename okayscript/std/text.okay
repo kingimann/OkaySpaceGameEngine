@@ -111,13 +111,13 @@ public struct string {
     public void AppendI64(ref this, long v) {
         if (v < 0) {
             PushByte(45)
-            // the magnitude of the most negative long does not fit an long, but it does fit a unsigned long
+            // the magnitude of the most negative long does not fit a long, but it does fit an unsigned long
             AppendU64(math.WrappingSub(0 as unsigned long, v as unsigned long))
             return
         }
         AppendU64(v as unsigned long)
     }
-    // The shortest text that reads back as v (what `print` shows for an double).
+    // The shortest text that reads back as v (what `print` shows for a double).
     public void AppendF64(ref this, double v) {
         unsigned char[64] text
         unsafe {
@@ -161,7 +161,7 @@ public struct string {
 }
 
 // The whole number written in s (an optional - or +, then the digits 0-9), into `out`; false (and out unchanged) when
-// s is not one or it does not fit an long.
+// s is not one or it does not fit a long.
 public bool ParseI64(string_view s, ref long out) {
     unsigned long i = 0
     bool negative = false
@@ -306,7 +306,7 @@ public int ParseF64Status(string_view s, ref double out) {
             exp10--
         }
         long top = (count as long) + exp10  // the value is below 10^top and at least 10^(top - 1)
-        unsigned long exactLimit = 9007199254740992  // 2^53: every whole number up to it is an double
+        unsigned long exactLimit = 9007199254740992  // 2^53: every whole number up to it is a double
         if (top > 310) {
             bits = 9218868437227405312  // inf
             status = 2
@@ -500,7 +500,7 @@ unsigned long RoundedF64Bits(unsigned long q0, long shift, bool rest0, ref int s
     return sub  // 2^52 here is the smallest normal number, which these bits also mean
 }
 
-// 10^k for k from 0 to 22: every one is exactly an double (10^22 = 2^22 * 5^22, and 5^22 < 2^53).
+// 10^k for k from 0 to 22: every one is exactly a double (10^22 = 2^22 * 5^22, and 5^22 < 2^53).
 double[23] kPow10 = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
     10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0,
     10000000000000000.0, 100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,

@@ -9,6 +9,7 @@ extern "C" {
     long host_apply(extern "C" (long) => long f, long x)
     extern "C" (long) => long host_pick(int which)
     long host_double(long x)
+    unsigned int host_mask(unsigned char hi, unsigned char lo)
 }
 
 export "C" int okay_descending(ptr<long> a, ptr<long> b) {
@@ -65,3 +66,14 @@ export "C" long okay_name_c() {
         return host_apply(host_double, 21) * 1000 + d(4)
     }
 }
+
+// The C++-style two-word type names across the C boundary (owner, 2026-12-04): unsigned char, unsigned short,
+// unsigned int and unsigned long are uint8_t, uint16_t, uint32_t and uint64_t; signed char is int8_t.
+// host_mask(1, 2) through a C function pointer = 258; + 1000 = 1258.
+export "C" unsigned long okay_unsigned_words(unsigned short x) {
+    unsafe {
+        extern "C" (unsigned char, unsigned char) => unsigned int m = host_mask
+        return (m(1, 2) as unsigned long) + (x as unsigned long)
+    }
+}
+export "C" signed char okay_negate_byte(signed char v) { return -v }

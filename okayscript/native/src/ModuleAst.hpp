@@ -19,10 +19,10 @@ struct FuncDecl;
 
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
-    std::string name;               // Named: i32, bool, Vec2, ...
+    std::string name;               // Named: int, bool, Vec2, ...
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
-    std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<i32>`); Func: parameters
+    std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<int>`); Func: parameters
     bool cFunc = false;  // Func written `extern "C" (T, U) => R`: a C function pointer (design note 41)
     std::unique_ptr<TypeRef> error;  // Func written `(T) => R throws E`: a function value whose call can fail (note 50)
     int line = 0;
@@ -72,14 +72,14 @@ struct Expr {
     // `orElse` instead).
     int tryKind = 0;
     std::unique_ptr<Expr> orElse;
-    std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<i64>(..)`, `List<i32>()`
+    std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<long>(..)`, `List<int>()`
 
     // Filled by the checker.
     const Type* ty = nullptr;
     bool isConst = false;    // a number known at compile time (literal arithmetic)
     __int128 value = 0;      // its value when isConst (a float: its bits, 32 or 64)
     double fvalue = 0;       // a float constant's value
-    const Type* convTo = nullptr;  // a float that widens to this type where it is used (f32 to f64)
+    const Type* convTo = nullptr;  // a float that widens to this type where it is used (float to double)
     int var = -1;            // Name: the local variable's index in its function
     int callee = -1;         // Call: index into the program's functions
     int builtin = 0;         // Call: a Builtin (Check.hpp) instead of a function
@@ -230,7 +230,7 @@ struct FieldDecl {
     std::string name;
     int line = 0;
     int col = 0;
-    // `i32 hp = 100` (design note 1.4 `field`, 23.2 row 5): the field's starting value when a value is made with
+    // `int hp = 100` (design note 1.4 `field`, 23.2 row 5): the field's starting value when a value is made with
     // `T()`, `T(args)` (before Init) or a struct literal that leaves the field out. Worked out in the struct's module.
     std::unique_ptr<Expr> init;
     // `weak Node parent` (design note 38): a reference to a class object that does not keep it alive; reading it gives
@@ -253,7 +253,7 @@ struct StructDecl {
     bool isShareable = false;
 };
 
-// `interface Shape { f32 Area(this) void Grow(ref this, f32 by) }` (design note 2.3, section 29): methods without bodies
+// `interface Shape { float Area(this) void Grow(ref this, float by) }` (design note 2.3, section 29): methods without bodies
 // that a struct implementing it must have, with the same parameters, result, and `this` or `ref this`.
 struct InterfaceDecl {
     std::string name;
@@ -290,7 +290,7 @@ struct EnumDecl {
     int line = 0;
     int col = 0;
     bool isPublic = false;
-    std::unique_ptr<TypeRef> base;  // `enum E : u8`: the type of the number that tells the cases apart (i32 if none)
+    std::unique_ptr<TypeRef> base;  // `enum E : unsigned char`: the type of the number that tells the cases apart (int if none)
     std::vector<VariantDecl> variants;
     std::vector<TypeParam> typeParams;
 };

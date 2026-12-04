@@ -265,7 +265,7 @@ private:
     }
 
     // ---- types
-    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `i32[3][2]` is
+    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `int[3][2]` is
     // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
     std::unique_ptr<TypeRef> Type(bool dims = true) {
         Deeper deeper(*this);
@@ -648,7 +648,7 @@ private:
         if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
         if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
         if (!Is(Tok::LParen)) {
-            // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
+            // A module-level variable: `int count = 0`, `var total = 5`, or `int[8] cells` (zero until set).
             if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
@@ -867,8 +867,8 @@ private:
         }
     }
     bool StartsDeclaration() const {
-        if (StartsCFuncType()) return true;  // `extern "C" (i32) => i32 f = ...` (design note 41)
-        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
+        if (StartsCFuncType()) return true;  // `extern "C" (int) => int f = ...` (design note 41)
+        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(int) => int f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
@@ -1417,7 +1417,7 @@ private:
         return l;
     }
 
-    // The primitive type names (a multi-word one is one token, MergeTypeWords), and the old names, so `(i32)x` still
+    // The primitive type names (a multi-word one is one token, MergeTypeWords), and the old names, so `(int)x` still
     // reads as a cast and gets the message that names the new spelling (OS2100).
     static bool IsPrimitiveWord(const std::string& w) {
         static const std::set<std::string> words = {
@@ -1458,7 +1458,7 @@ private:
             e->kids.push_back(Unary());
             return e;
         }
-        // (i64)x: the C-style cast, for the primitive type words only (design note 1.3).
+        // (long)x: the C-style cast, for the primitive type words only (design note 1.3).
         if (Is(Tok::LParen) && Peek(1).type == Tok::Ident && IsPrimitiveWord(Peek(1).text) &&
             Peek(2).type == Tok::RParen) {
             Next();
@@ -1640,7 +1640,7 @@ private:
             if (dot != std::string::npos && Is(Tok::LBrace) && Peek().line == at.line &&
                 std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])))
                 return StructLiteral(at);
-            // `Max<i64>(..)`, `List<i32>()`, `Pair<i32, str> { .. }`: a generic's type arguments, if what follows the
+            // `Max<long>(..)`, `List<int>()`, `Pair<int, string_view> { .. }`: a generic's type arguments, if what follows the
             // `>` is a call or a struct literal (otherwise `<` was a comparison)
             std::vector<std::unique_ptr<TypeRef>> targs;
             if (Is(Tok::Lt) && Peek().line == at.line) {
@@ -1653,7 +1653,7 @@ private:
                     ok = false;
                 }
                 bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head);
-                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<i64>.Nothing`
+                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<long>.Nothing`
                 if (!ok || !(Is(Tok::LParen) || lit || member)) {
                     pos_ = savePos;
                     depth_ = saveDepth;

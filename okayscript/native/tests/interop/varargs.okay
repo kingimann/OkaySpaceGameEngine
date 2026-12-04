@@ -1,7 +1,7 @@
 module varargs
 
-// Calls of a C function that takes further arguments (`...`, design note 40): C's default promotions (an float goes
-// as a double, an signed char, unsigned char, short, bool or char as an int), more integers and doubles than registers, pointers, and the
+// Calls of a C function that takes further arguments (`...`, design note 40): C's default promotions (a float goes
+// as a double, a signed char, unsigned char, short, bool or char as an int), more integers and doubles than registers, pointers, and the
 // System V rule that al holds the count of vector registers. The C++ side (varargs.cpp) reads them with va_arg and
 // makes the same calls itself; both answers must agree.
 

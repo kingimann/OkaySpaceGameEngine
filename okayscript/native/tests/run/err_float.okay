@@ -1,6 +1,6 @@
 module err_float
 
-// Float results of functions that throw (design note 35): an float or double result comes back through memory (the error
+// Float results of functions that throw (design note 35): a float or double result comes back through memory (the error
 // takes the second integer register, which has no float partner), the same on every target.
 
 enum MathError {

@@ -533,7 +533,7 @@ private:
         return r;
     }
 
-    // "i32" with [3] gives "i32[3]"; with [2] on "i32[3]" gives "i32[2][3]": the new size goes next to the base type.
+    // "int" with [3] gives "int[3]"; with [2] on "int[3]" gives "int[2][3]": the new size goes next to the base type.
     static std::string WithDim(const std::string& elem, const std::string& dim) {
         int angle = 0;
         std::size_t at = elem.size();
@@ -621,7 +621,7 @@ private:
     void GuardStays(const Type* t, const std::string& where, int line, int col) {
         if (ContainsGuard(t))
             Fail("OS2088", line, col,
-                 where + " cannot hold a " + t->name + ": a Guard points into its Mutex, so it stays in the function " +
+                 where + " cannot hold " + A(t->name) + ": a Guard points into its Mutex, so it stays in the function " +
                      "that called Lock (keep it in a local variable there)");
     }
 
@@ -801,8 +801,14 @@ private:
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
     }
 
+    // "a " or "an " and the type's name, as messages say it: an int, an unsigned char, a string_view, an Item.
+    static std::string A(const std::string& name) {
+        const char c = name.empty() ? 'x' : static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
+        const bool vowel = c == 'a' || c == 'e' || c == 'i' || c == 'o' || name.compare(0, 8, "unsigned") == 0;
+        return (vowel ? "an " : "a ") + name;
+    }
     // A type name OkayScript no longer has (owner, 2026-12-04: the C++-style names): OS2100, naming what to write.
-    // `String` is refused only where no type of that name is found (a program may have its own struct String), at the
+    // `string` is refused only where no type of that name is found (a program may have its own struct String), at the
     // end of Resolve.
     static std::string NewTypeName(const std::string& n) {
         static const std::map<std::string, std::string> old = {
@@ -1125,7 +1131,7 @@ private:
     // ---- generics (design note 2.2): one instance per template and list of type arguments, made on first use
     std::map<std::pair<int, std::vector<const Type*>>, int> structInst, enumInst, funcInst;
 
-    // `Container<i64>`: an interface of its own, made from the template's declaration with T read as i64.
+    // `Container<long>`: an interface of its own, made from the template's declaration with T read as long.
     std::map<std::pair<int, std::vector<const Type*>>, int> ifaceInst;
     const Type* InstIface(int templ, const std::vector<const Type*>& args) {
         auto key = std::make_pair(templ, args);
@@ -1804,9 +1810,9 @@ private:
         const Type* it = Check(*e.kids[0], nullptr);
         Consume(*e.kids[0], false);
         const Type* st = Resolve(*e.type, *mod);
-        if (it->kind != Type::Kind::Iface) FailAt("OS2002", *e.kids[0], "`is` looks into an interface value, not a " + it->name);
+        if (it->kind != Type::Kind::Iface) FailAt("OS2002", *e.kids[0], "`is` looks into an interface value, not " + A(it->name));
         if (!HasIface(st, it->ifaceId) || st->kind != Type::Kind::Struct)
-            FailAt("OS2062", e, st->name + " does not implement " + it->name + ": a " + it->name + " never holds one");
+            FailAt("OS2062", e, st->name + " does not implement " + it->name + ": " + A(it->name) + " never holds one");
         e.made = st;
         if (!e.text.empty()) {
             if (!bindIs)
@@ -1827,7 +1833,7 @@ private:
         Expr& k = *e.kids[0];
         const Type* it = k.ty;
         if (to->kind != Type::Kind::Struct || !HasIface(to, it->ifaceId))
-            FailAt("OS2062", e, to->name + " does not implement " + it->name + ": `as` on a " + it->name + " gives one of the structs that implement it");
+            FailAt("OS2062", e, to->name + " does not implement " + it->name + ": `as` on " + A(it->name) + " gives one of the structs that implement it");
         if (NeedsCleanup(to) && !to->isClass)  // a class reference is copied with its count (design note 38)
             FailAt("OS2065", e, "`as " + to->name + "` would copy a value that needs cleanup: write `if (x is " + to->name + " name)` to look at it");
         Consume(k, false);
@@ -2080,7 +2086,7 @@ private:
                          "library owns the thread pointer there");
                 if (d.isThreadLocal && NeedsCleanup(t))
                     Fail("OS2085", g.decl->line, g.decl->col,
-                         "a threadlocal variable cannot hold a " + t->name + ": it needs cleanup, and nothing cleans up a "
+                         "a threadlocal variable cannot hold " + A(t->name) + ": it needs cleanup, and nothing cleans up a "
                          "thread's variables when the thread ends (keep it in the thread's function)");
                 if (NeedsCleanup(t)) {
                     // A reference to a class object, `T?`, may be a module variable (design note 38.7): it starts as
@@ -2094,7 +2100,7 @@ private:
                              "until the program sets it)");
                     if (!optClass || P.objectMode)
                         Fail("OS2060", g.decl->line, g.decl->col,
-                             "a module variable cannot hold a " + t->name + ": it needs cleanup, and only a reference to "
+                             "a module variable cannot hold " + A(t->name) + ": it needs cleanup, and only a reference to "
                              "a class object (`T?`) can be a module variable" +
                                  std::string(P.objectMode ? " in a program (an object for C or C++ has no main to end it)"
                                                           : " (keep this in a function and lend it with `ref`)"));
@@ -2291,7 +2297,7 @@ private:
             const Type* ft = Resolve(*fd.type, ms);
             if (fd.isWeak) {
                 if (!ft->isClass)
-                    Fail("OS2096", fd.line, fd.col, "`weak` goes with a reference to a class, not a " + ft->name +
+                    Fail("OS2096", fd.line, fd.col, "`weak` goes with a reference to a class, not " + A(ft->name) +
                                                         " (a weak reference reads as `" + ft->name + "?` once the object is gone)");
                 if (fd.init)
                     FailAt("OS2096", *fd.init, "a `weak` field has no starting value: it starts empty (reading it gives none)");
@@ -2329,7 +2335,7 @@ private:
         si.state = 2;
     }
 
-    // An enum: a plain one is a number of its tag type (i32 unless `enum E : u8`), its cases 0, 1, 2... or the values
+    // An enum: a plain one is a number of its tag type (int unless `enum E : unsigned char`), its cases 0, 1, 2... or the values
     // written; one with data is the tag, then (at the largest alignment of any case's data) the case's fields, sized
     // for the largest case.
     void LayoutEnum(int id) {
@@ -3090,7 +3096,7 @@ private:
                 if (s.expr)
                     FailAt("OS2017", *s.expr, "`" + fn->name + "` returns nothing: `return` takes no value here");
             } else {
-                if (!s.expr) Fail("OS2017", s.line, s.col, "`" + fn->name + "` must return a " + fn->result->name);
+                if (!s.expr) Fail("OS2017", s.line, s.col, "`" + fn->name + "` must return " + A(fn->result->name));
                 const Type* rt = Check(*s.expr, fn->result);
                 if (fn->refResult) {
                     if (rt != fn->result)
@@ -3274,16 +3280,16 @@ private:
         case Pattern::Kind::Literal: {
             Expr& lit = *p.literal;
             const Type* lt = Check(lit, t);
-            if (lt != t && !(t->IsInt() && lt->IsInt())) FailAt("OS2052", lit, "this pattern is a " + lt->name + ", the value is a " + t->name);
+            if (lt != t && !(t->IsInt() && lt->IsInt())) FailAt("OS2052", lit, "this pattern is " + A(lt->name) + ", the value is " + A(t->name));
             Require(lit, lt, t);
             if (!lit.isConst && lit.kind != ExprKind::Str) FailAt("OS2052", lit, "a pattern's value is known while compiling");
             if (t->kind == Type::Kind::Enum || (t->IsAggregate() && t != strT))
-                FailAt("OS2052", lit, "a " + t->name + " is matched with its cases, not a literal");
+                FailAt("OS2052", lit, "" + A(t->name) + " is matched with its cases, not a literal");
             return;
         }
         case Pattern::Kind::Variant: {
             if (t->kind != Type::Kind::Enum)
-                Fail("OS2052", p.line, p.col, "`" + p.name + "` is a case of an enum, but the value is a " + t->name);
+                Fail("OS2052", p.line, p.col, "`" + p.name + "` is a case of an enum, but the value is " + A(t->name));
             const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
             std::size_t dot = p.name.rfind('.');
             if (dot != std::string::npos) {
@@ -3449,7 +3455,7 @@ private:
             FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
                                     ": only an `export \"C\"` or `extern \"C\"` function has a C address (design note 41)");
         if (from->IsInt() && to->IsInt() && from->isSigned == to->isSigned && from->size <= to->size) return;
-        if (from == f32T && to == f64T) {  // f32 widens to f64 (exactly); an integer never turns into a float without `as`
+        if (from == f32T && to == f64T) {  // float widens to double (exactly); an integer never turns into a float without `as`
             if (e.isConst) {
                 e.ty = f64T;
                 e.value = static_cast<__int128>(BitsOf(e.fvalue, f64T));
@@ -3551,7 +3557,7 @@ private:
         }
     }
     // A float literal, an untyped float constant, or arithmetic on those and whole-number literals (`-1.0 / 0.0`): its
-    // type comes from where it is used, f64 when nothing says (design note 17).
+    // type comes from where it is used, double when nothing says (design note 17).
     bool IsFloatLiteralConst(const Expr& e) {
         switch (e.kind) {
         case ExprKind::Float: return true;
@@ -3572,7 +3578,7 @@ private:
     bool IsConstType(const Type* t) const { return t->IsInt() || t == boolT || t->IsFloat() || t->IsChar(); }
 
     // ---- float constants. A float is held as its IEEE 754 bits; arithmetic on constants is done at the type's own
-    // precision (f32 results are rounded to f32 after each step), and an overflow gives inf like the hardware does.
+    // precision (float results are rounded to float after each step), and an overflow gives inf like the hardware does.
     static std::uint64_t BitsOf(double v, const Type* t) {
         if (t->size == 4) {
             float f = ToF32(v);
@@ -3584,7 +3590,7 @@ private:
         std::memcpy(&b, &v, 8);
         return b;
     }
-    // Round a double to f32 the way the CPU does (values past the largest f32 and its half step become inf).
+    // Round a double to float the way the CPU does (values past the largest float and its half step become inf).
     static float ToF32(double d) {
         if (std::isnan(d)) return std::nanf("");
         double a = std::fabs(d);
@@ -4083,7 +4089,7 @@ private:
             }
             if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
                 Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice, a string_view or a pointer, found " + bt->name);
-            if (bt == strT) {  // the byte at an index: a u8 (the index is checked against the length while running)
+            if (bt == strT) {  // the byte at an index: an unsigned char (the index is checked against the length while running)
                 const Type* sit = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
                 if (!sit->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + sit->name);
                 if (ix.isConst && ix.value < 0) FailAt("OS2023", ix, "the index " + Dec(ix.value) + " is out of range");
@@ -4375,7 +4381,7 @@ private:
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
             const Type* ft = Check(callee, nullptr);
             if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
-                FailAt("OS2002", callee, "a " + ft->name + " cannot be called");
+                FailAt("OS2002", callee, "" + A(ft->name) + " cannot be called");
             return CallValue(e, ft);
         }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
@@ -4604,7 +4610,7 @@ private:
         if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
         if (e.kind == ExprKind::Name)
             FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
-        FailAt("OS2058", e, "a " + t->name + " cannot move out of a field, an element or a place a call lends: it stays "
+        FailAt("OS2058", e, "" + A(t->name) + " cannot move out of a field, an element or a place a call lends: it stays "
                             "with its owner (put another value in its place, or call a method that takes it out)");
     }
     static bool RawRoot(const Expr& e) { return BehindRawPointer(e); }
@@ -4653,7 +4659,7 @@ private:
         EnumInfo* enp = &tmpl;
         std::vector<const Type*> pre;
         if (tmpl.isGeneric) {
-            // `Option<i32>.Some(3)`, or the type arguments from where the value goes or from the case's values
+            // `Option<int>.Some(3)`, or the type arguments from where the value goes or from the case's values
             int templ = tmpl.type->enumId;
             const Expr& base = *field.kids[0];
             std::vector<const Type*> targs;
@@ -4766,12 +4772,12 @@ private:
     }
 
     // An argument a C function with `...` takes after its named ones (design note 40): C's default argument
-    // promotions are made by the call (an f32 goes as an f64; a whole number, bool or char narrower than 32 bits as an
-    // i32, which its register already holds extended). Aggregates have no C meaning there.
+    // promotions are made by the call (a float goes as a double; a whole number, bool or char narrower than 32 bits as an
+    // int, which its register already holds extended). Aggregates have no C meaning there.
     void VarArg(Expr& arg) {
         if (arg.refArg || arg.ownArg) FailAt("OS2048", arg, "an argument after a C function's named ones is passed as a value: "
                                                             "leave `ref` and `own` out");
-        // A whole-number literal is an i32 if it fits, else the first of i64 and u64 that holds it (as a C constant).
+        // A whole-number literal is an int if it fits, else the first of long and unsigned long that holds it (as a C constant).
         const Type* t = nullptr;
         if (IsLiteralConst(arg)) {
             i128 v = Eval(arg, i64);
@@ -4797,7 +4803,7 @@ private:
         case Type::Kind::Struct: {
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (t->isClass) {
-                why = "a " + si.name + " always refers to an object: give it one (" + si.name + "(..)), or write " + si.name +
+                why = "" + A(si.name) + " always refers to an object: give it one (" + si.name + "(..)), or write " + si.name +
                       "? for one that may be none";
                 return false;
             }
@@ -5013,7 +5019,7 @@ private:
             for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
                 for (const FieldInfo& f : v.fields)
                     if (!ThreadSafe(f.type, why, shared)) {
-                        why = "case " + v.name + " holds a " + f.type->name + ": " + why;
+                        why = "case " + v.name + " holds " + A(f.type->name) + ": " + why;
                         return false;
                     }
             return true;
@@ -5040,7 +5046,7 @@ private:
         Layout(t->structId);
         for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
             if (!ThreadSafe(f.type, why, shared)) {
-                why = "its field `" + f.name + "` is a " + f.type->name + ": " + why;
+                why = "its field `" + f.name + "` is " + A(f.type->name) + ": " + why;
                 return false;
             }
         return true;
@@ -5070,11 +5076,11 @@ private:
                  "or 8 bytes (use a Mutex for anything else)");
         if ((tn == "std.sync.Mutex" || tn == "std.sync.Channel") && !Transferable(a, why))
             Fail("OS2082", instLine_, instCol_,
-                 tn.substr(9) + "<" + a->name + ">: what it holds goes from one thread to another, and a " + a->name +
+                 tn.substr(9) + "<" + a->name + ">: what it holds goes from one thread to another, and " + A(a->name) +
                      " cannot: " + why);
         if (tn == "std.sync.Shared" && !Shareable(a, why))
             Fail("OS2083", instLine_, instCol_,
-                 "Shared<" + a->name + ">: several threads read what it holds at once, and a " + a->name + " cannot be "
+                 "Shared<" + a->name + ">: several threads read what it holds at once, and " + A(a->name) + " cannot be "
                  "shared: " + why);
     }
 
@@ -5185,19 +5191,19 @@ private:
                                           g.display + "): give the thread its own value with `own`, or share it through "
                                           "std.sync");
             if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
-                FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows a " + pt->name +
+                FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows " + A(pt->name) +
                                           ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
                                           pname + "`");
             if (pt == strT && arg.kind == ExprKind::Str) continue;  // a literal lives as long as the program
             std::string why;
             if (!Transferable(pt, why))
-                FailAt("OS2082", arg, "a " + pt->name + " cannot go to another thread (`" + pname + "` of " + g.display +
+                FailAt("OS2082", arg, "" + A(pt->name) + " cannot go to another thread (`" + pname + "` of " + g.display +
                                           "): " + why);
         }
         std::string why;
         if (r != voidT && !Transferable(r, why))
             Fail("OS2082", callee.line, callee.col,
-                 "the result of " + g.display + ", a " + r->name + ", cannot come back from another thread: " + why);
+                 "the result of " + g.display + ", " + A(r->name) + ", cannot come back from another thread: " + why);
         const Type* res = r;
         if (r == voidT) {
             int n = ts->structs.count("NoResult") ? ts->structs.at("NoResult") : -1;
@@ -5372,7 +5378,7 @@ private:
             return voidT;
         }
         if (name == "Hash" || name == "Equal") {
-            // Hash(x): a u64 from a whole number, bool, char, plain enum or str (std.collections' HashU64 and HashStr),
+            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (std.collections' HashU64 and HashStr),
             // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
             args(name == "Hash" ? 1 : 2);
             const Type* t = Check(*e.kids[1], nullptr);
@@ -5583,8 +5589,8 @@ private:
         return P.files[static_cast<std::size_t>(file)]->path + ":" + std::to_string(e.line) + ":" + std::to_string(e.col);
     }
 
-    // The type arguments of a call of a generic: written (`Max<i64>(..)`), or worked out from the arguments
-    // (design note 2.4: `Max(3, 7)` is `Max<i32>`; a literal takes its usual type when nothing else decides).
+    // The type arguments of a call of a generic: written (`Max<long>(..)`), or worked out from the arguments
+    // (design note 2.4: `Max(3, 7)` is `Max<int>`; a literal takes its usual type when nothing else decides).
     // `params` are the generic's parameter types as written, `first` the first one the arguments go to; the
     // arguments checked on the way are left in `pre`.
     std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,

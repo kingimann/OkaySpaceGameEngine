@@ -1,5 +1,5 @@
 module generic_interface_wrong_type
-// A struct implementing Source<long> must take an long, not another type.
+// A struct implementing Source<long> must take a long, not another type.
 interface Source<T> {
     bool Next(ref this, ref T out)
 }

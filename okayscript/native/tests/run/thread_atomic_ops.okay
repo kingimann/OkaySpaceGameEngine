@@ -3,7 +3,7 @@ import std.thread
 import std.sync
 
 // Compare-exchange, exchange, and/or/xor and narrow widths: a maximum kept with a CAS loop by 4 threads, a flag
-// handed over with Exchange, bit sets with Or, and an signed char and unsigned short that wrap.
+// handed over with Exchange, bit sets with Or, and a signed char and unsigned short that wrap.
 sync.Atomic<long> best
 sync.Atomic<unsigned int> bits
 sync.Atomic<signed char> small

@@ -2,7 +2,7 @@ module typenames
 
 // OkayScript's C++-style type names (owner, 2026-12-04), each one in every place a type can be written: variables,
 // parameters, results, fields, generics, arrays, slices, ptr<..>, casts (`as` and the C-style `(T)x`), function types,
-// `extern "C"` function pointers and `export "C"` functions, construction calls `T()`, and SizeOf<T>(). The sizes are
+// construction calls `T()`, and SizeOf<T>() (across the C boundary: interop/cfunc.okay). The sizes are
 // the same on every target: signed char and unsigned char 1 byte, short 2, int 4, long 8 (also on Windows), float 4,
 // double 8, char 4, bool 1. Expected output worked out by hand.
 
@@ -24,10 +24,6 @@ struct Mixed {
 long twice(int x) { return x * 2 }
 unsigned long widen(unsigned int x) { return x as unsigned long }
 unsigned char low(unsigned short x) { return (x & 255) as unsigned char }
-
-export "C" unsigned int okay_mask(unsigned char hi, unsigned char lo) {
-    return ((hi as unsigned int) << 8) | (lo as unsigned int)
-}
 
 T Pick<T>(bool first, T a, T b) {
     if (first) { return a }
@@ -110,11 +106,9 @@ void main() {
     print(unsigned int())
     print(signed char())
 
-    // function types and C function pointers
+    // function types
     (unsigned char, unsigned char) => unsigned int join = (unsigned char x, unsigned char y) => (x as unsigned int) * 256 + y
     print(join(1, 2))                          // 258
-    extern "C" (unsigned char, unsigned char) => unsigned int c = okay_mask
-    unsafe { print(c(1, 2)) }                  // 258
 
     // a struct with every type
     Mixed mx = Mixed { a = -1, b = 1, c = -2, d = 2, e = -3, f = 3, g = -4, h = 4, i = 0.5, j = 0.25, k = 'z', l = true }

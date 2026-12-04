@@ -1,7 +1,7 @@
 module err_small_tags
 
 // Error types of every size the register holds (design note 35): 1, 2, 4 and 8 bytes, plain enums with negative
-// numbers and with a unsigned char or short base, and an enum with data of each size. The error word is the bytes plus one, so a
+// numbers and with an unsigned char or short base, and an enum with data of each size. The error word is the bytes plus one, so a
 // number like -1 must come back exactly.
 
 enum Tiny : unsigned char {

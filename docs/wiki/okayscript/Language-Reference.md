@@ -1,0 +1,690 @@
+# Language Reference
+
+This page is the complete rule book of OkayScript module files, the files the native compiler builds. It lists every
+keyword, every operator with its precedence, every literal form, every statement and declaration, the module and import
+rules, visibility, comments, and what the compiler refuses. Each rule names the error code the compiler gives when it
+is broken (the codes are explained on [Common Errors and Solutions](Common-Errors-and-Solutions)). Other pages explain
+each area in more depth; this page is the place to look a rule up.
+
+Contents
+
+- [Files](#files)
+- [Comments](#comments)
+- [Statements and line breaks](#statements-and-line-breaks)
+- [Names](#names)
+- [Keywords](#keywords)
+- [Literals](#literals)
+- [Types](#types)
+- [Operators and precedence](#operators-and-precedence)
+- [Conversions with as](#conversions-with-as)
+- [Statements](#statements)
+- [Declarations](#declarations)
+- [Modules and imports](#modules-and-imports)
+- [Visibility](#visibility)
+- [The main function](#the-main-function)
+- [Built-in functions](#built-in-functions)
+- [unsafe](#unsafe)
+- [Attributes](#attributes)
+- [What the compiler refuses](#what-the-compiler-refuses)
+
+## Files
+
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
+
+A module file is a UTF-8 text file whose first token is `module` followed by a name on the same line. Anything else is
+error OS1003 (`a module file starts with \`module name\``). The order inside the file is fixed:
+
+```text
+module name                    // exactly once, first (comments may come before it)
+import a.b [as alias]          // zero or more, all before any other item
+item ...                       // functions, structs, classes, enums, interfaces, constants, module variables
+```
+
+Items can be written in any order: a function may call one written further down, and a type may be used before it is
+declared. There are no nested functions and no items inside function bodies (a function inside a function is
+OS1002).
+
+## Comments
+
+Status: **Implemented**.
+
+| Form | Meaning |
+|---|---|
+| `// text` | comment to the end of the line |
+| `# text` | also a comment to the end of the line |
+| `/* text */` | block comment; may span lines; does **not** nest (the first `*/` ends it) |
+
+```okayscript run
+module comments
+// a line comment
+# another line comment
+/* a block
+   comment */
+void main() {
+    print(1) // after code
+    print(2) # also after code
+}
+```
+
+```output
+1
+2
+```
+
+There are no documentation comments with a special meaning; tools read plain comments.
+
+## Statements and line breaks
+
+Status: **Implemented**.
+
+- A statement ends at the end of its line or at a `;`. Semicolons are optional. Two semicolons in a row (`;;`) are
+  OS1002.
+- An expression goes on over a line break when the break is inside `( )`, `[ ]` or `{ }` (of a struct literal), or
+  when the next line starts with a binary operator **other than** `*`.
+- A line that starts with `*`, `(`, `[`, `++` or `--` always starts a new statement (so `*p = 1` on its own line is a
+  store through a pointer, not a multiplication).
+- `if (c) a() else b()` may be written on one line: `else` ends the statement before it.
+
+```okayscript run
+module lines
+
+i32 Add(i32 a, i32 b) { return a + b; }
+
+void main() { i32 x = 1; i32 y = 2; print(Add(x, y)); x = x
+    + 10
+    print(x)
+    print(Add(
+        3,
+        4))
+}
+```
+
+```output
+3
+11
+7
+```
+
+## Names
+
+Status: **Implemented**.
+
+- A name starts with a letter or `_` and goes on with letters, digits and `_` (ASCII only). Names are case-sensitive.
+- `a.b.c` is read as a name and fields: a module alias, then a member (`geo.Point`), or a value and its fields
+  (`p.pos.x`).
+- A local name cannot be declared twice in one function, also not in an inner block (`i32 x` inside a block that
+  already sees an `x` is OS2004: there is no shadowing). A local cannot reuse the name of a module constant or
+  variable (OS2004), and a method's local cannot reuse a field name (OS2004).
+- The names in the [keyword](#keywords) table that the lexer reserves cannot be used as names. The other keywords
+  are only special where they are expected, and can be used as names (`i32 match = 1` compiles), but that is
+  confusing and best avoided.
+- Usual style in the standard library and the tests: `PascalCase` for types, functions and methods (`List`, `Push`),
+  `camelCase` for locals and fields, `UPPER_CASE` for constants. The compiler does not enforce a style.
+
+## Keywords
+
+Status: **Implemented** unless the row says **Planned**.
+
+Reserved by the lexer (never names): `var if else while for in function return true false break continue`.
+
+Words with a meaning in module files:
+
+| Word | Use |
+|---|---|
+| `module` | first line: the module's name |
+| `import`, `as` | `import a.b as c`; `as` also converts (`x as i64`) |
+| `public` | makes a top-level name usable from other modules |
+| `void` | a function that returns nothing |
+| `var` | a local or module variable whose type comes from its value |
+| `const` | a constant (module level or local) |
+| `struct`, `class`, `shareable` | value types; reference-counted classes; `shareable class` for threads |
+| `enum`, `interface` | enums (plain or with data); interfaces |
+| `this` | the value a method is called on (`this`, `ref this`, `own this` as the first parameter) |
+| `ref`, `own` | parameter modes, and the same words at the call (`ref x`, `own x`); `ref T F(..)` a `ref` result |
+| `weak` | a field that does not keep a class object alive |
+| `unsafe` | an `unsafe` block or function: pointers and raw system calls |
+| `ptr` | `ptr<T>`, a raw pointer type |
+| `if`, `else`, `while`, `for`, `foreach`, `in`, `break`, `continue`, `return` | control flow |
+| `switch`, `case`, `default` | `switch` on integers, chars and plain enums |
+| `match` | pattern matching on enums, numbers, chars, bools and strs |
+| `is` | `x is T`, `if (x is T name)` on interface values |
+| `throws`, `throw`, `try`, `catch` | typed errors |
+| `spawn` | `spawn F(args)` runs F on a new thread |
+| `threadlocal` | a module variable with one copy per thread |
+| `extern`, `export` | `extern "C"`, `export "C"`: C interop |
+| `true`, `false` | the two `bool` values |
+| `function` | refused in module files (OS2011): it is for script files |
+| `do`, `extend`, `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet") |
+
+There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
+`using`, `typedef`, `sizeof`, `defer` or `when`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+
+## Literals
+
+Status: **Implemented**.
+
+### Whole numbers
+
+| Form | Example | Notes |
+|---|---|---|
+| decimal | `42`, `0`, `9223372036854775807` | |
+| hexadecimal | `0xFF`, `0X1f` | digits `0-9a-fA-F`; at most 64 bits (OS1001 otherwise) |
+| binary | `0b1010` | digits `0` and `1` |
+
+- There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
+  "a number suffix is not in the language").
+- A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
+  parameter's type, or the other operand's type (`u8 a ...; a + 1000` makes `1000` a `u8`, which does not fit:
+  OS2003). When nothing decides, it is `i32` (`var a = 5` is an `i32`; `var a = 3000000000` is OS2003).
+- The value must fit the type it takes, or it is OS2003 (`256 does not fit in u8`).
+- `-5` is unary minus applied to `5`; `-9223372036854775808` is accepted as an `i64`.
+
+### Floating-point numbers
+
+`1.5`, `0.25`, `.5`, `2e10`, `1.5e-7`, `3E+2`. A literal with `.` or an exponent is a float. It takes `f64` unless the
+place it goes to is `f32`. An `f32` literal that does not fit is OS2003 (`3.5e38 does not fit in f32`).
+
+### Booleans
+
+`true` and `false`, of type `bool`.
+
+### Characters
+
+`'a'`, `'é'`, `'😀'`, `'\n'`, `'\u{1F600}'`. A character literal holds exactly one Unicode scalar value (type `char`,
+32 bits). An empty literal, two characters, a surrogate (`'\u{D800}'`) or a value above `U+10FFFF` is OS1001.
+
+### Strings
+
+| Form | Example | Escapes |
+|---|---|---|
+| normal | `"line\n"` | yes (table below); may also contain real line breaks |
+| triple-quoted | `"""` text over several lines `"""` | none: the text is taken as written; a line break right after the opening `"""` is dropped |
+| verbatim | `@"C:\path"` | none; `""` stands for one `"` |
+
+Escapes in normal strings and character literals:
+
+| Escape | Character |
+|---|---|
+| `\n`, `\t`, `\r` | line feed, tab, carriage return |
+| `\0` | the zero byte |
+| `\\`, `\"`, `\'` | backslash, double quote, single quote |
+| `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
+
+Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `str`.
+Interpolated strings (`$"n = {n}"`) are **Planned** (OS2011).
+
+```okayscript run
+module literals
+
+void main() {
+    print(0xFF)
+    print(0b1010)
+    print(1e3)
+    print(2.5e-3)
+    print('x')
+    print("tab\there \"quoted\" \u{41}")
+    print(@"no\escapes")
+    print("""two
+lines""")
+}
+```
+
+```output
+255
+10
+1000.0
+0.0025
+x
+tab	here "quoted" A
+no\escapes
+two
+lines
+```
+
+## Types
+
+Status: **Implemented**. [Data Types and Variables](Data-Types-and-Variables) explains each one.
+
+| Type | Written | Size |
+|---|---|---|
+| signed integers | `i8 i16 i32 i64` | 1, 2, 4, 8 bytes |
+| unsigned integers | `u8 u16 u32 u64` | 1, 2, 4, 8 bytes |
+| pointer-sized | `isize`, `usize` | the same as `i64`, `u64` |
+| floats | `f32 f64` | 4, 8 bytes (IEEE 754) |
+| `bool` | `true`/`false` | 1 byte |
+| `char` | a Unicode scalar value | 4 bytes |
+| `str` | a borrowed UTF-8 text view (pointer and length) | 16 bytes |
+| fixed array | `T[N]`, `T[N][M]` | N elements, stored inline |
+| slice | `T[]` | a view: pointer and length, 16 bytes |
+| raw pointer | `ptr<T>` | 8 bytes |
+| optional | `T?` (the same as `Optional<T>`) | |
+| function value | `(T, U) => R`, `() => void` | 16 bytes |
+| C function pointer | `extern "C" (T, U) => R` | 8 bytes |
+| user types | `struct`, `class`, `enum`, `interface`, and generic ones `Name<T>` | |
+| standard library | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, `Optional<T>` | always available |
+
+Old names that still work (aliases): `int`=`i32`, `long`=`i64`, `short`=`i16`, `sbyte`=`i8`, `byte`=`u8`,
+`uint`=`u32`, `ulong`=`u64`, `ushort`=`u16`, `float`=`f32`, `double`=`f64`, `string`=`String`.
+
+`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Planned** (OS2011).
+
+## Operators and precedence
+
+Status: **Implemented**.
+
+From the tightest binding (1) to the loosest (13). Operators on one row group left to right (`a - b - c` is
+`(a - b) - c`).
+
+| Level | Operators | Meaning |
+|---|---|---|
+| 1 | `f(x)` `a[i]` `a[lo..hi]` `a.b` `F(x) catch v` | call, index, slice, field or method, call with a fallback value |
+| 2 | `-x` `!x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, read through pointer, address of, C-style cast, pass an error on, start a thread |
+| 3 | `x as T` `x is T` | convert; test an interface value's struct |
+| 4 | `*` `/` `%` | multiply, divide, remainder |
+| 5 | `+` `-` | add, subtract |
+| 6 | `<<` `>>` | shift left, shift right |
+| 7 | `<` `<=` `>` `>=` | compare |
+| 8 | `==` `!=` | equal, not equal |
+| 9 | `&` | bitwise and |
+| 10 | `^` | bitwise exclusive or |
+| 11 | `\|` | bitwise or |
+| 12 | `&&` | logical and (the right side runs only if the left is true) |
+| 13 | `\|\|` | logical or (the right side runs only if the left is false) |
+
+Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `~` (bitwise not; write `x ^ -1` for a signed
+integer, `x ^ 0xFFFFFFFF` for a `u32`), `??`, `?.`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
+`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as i64` is
+`a * (2 as i64)`.
+
+Rules for the operands:
+
+- **Arithmetic** `+ - * /` need two numbers of the same kind. Two integers of the same signedness widen to the wider
+  type (`i8 + i32` is `i32`). Signed with unsigned, or an integer with a float, is OS2012 ("convert one side with
+  `as`"). `%` and the bit operators need integers. `-x` needs a signed integer or a float. `f32` widens to `f64` by
+  itself.
+- **Comparisons** work on numbers of one kind, `char` with `char`, `bool` with `bool` (`==`, `!=`), `str` with `str`
+  (`==`, `!=` only; `<` on `str` is OS2012), plain enums (`==`, `!=`), and pointers. A comparison gives `bool`;
+  `a < b < c` is OS2012.
+- **Logical** `&& || !` need `bool` (`if (n)` with an integer is OS2002).
+- **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
+  `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
+  returns a signed number), `Get`/`At` (`x[i]` to read / to change). See
+  [Structures and Objects](Structures-and-Objects).
+- **Integer division** truncates toward zero (`-7 / 2` is `-3`); the remainder has the sign of the left side
+  (`-7 % 3` is `-1`). `>>` on a signed integer keeps the sign (`-16 >> 2` is `-4`); on an unsigned one it fills with
+  zeros.
+- **Checks at run time** (panic, exit code 70): division or remainder by zero; `MIN / -1`; a shift count equal to or
+  larger than the width; in normal builds also `+ - *`, unary `-`, `++`, `--` and the compound assignments when the
+  result does not fit (integer overflow). `--release` makes the overflow cases wrap (two's complement); the others
+  always panic. Float operations never panic (`1.0 / 0.0` is `inf`).
+- **At compile time**: a constant division by zero or shift past the width is OS2015.
+
+```okayscript run
+module ops
+
+void main() {
+    print(2 + 3 * 4)
+    print(10 - 2 - 3)
+    print(7 / 2)
+    print(-7 / 2)
+    print(-7 % 3)
+    print(1 << 4)
+    print(-16 >> 2)
+    u32 x = 0xF0
+    print(x & 0x3C)
+    print(x | 1)
+    print(x ^ 0xFF)
+    print(1 + 2 == 3 && 4 > 3)
+    print(0.1 + 0.2)
+}
+```
+
+```output
+14
+5
+3
+-3
+-1
+16
+-4
+48
+241
+15
+true
+0.30000000000000004
+```
+
+## Conversions with as
+
+Status: **Implemented**.
+
+`x as T` converts explicitly; `(T)x` does the same for the primitive type words only (`(i64)y`). Nothing converts by
+itself except: an integer widening to a wider integer of the same signedness, and `f32` widening to `f64`.
+
+| From | To | Rule |
+|---|---|---|
+| integer or `bool` | integer | keeps the low bits (two's complement): `300 as u8` is `44`, `-1 as u32` is `4294967295`; `true` is 1 |
+| float | integer | truncates toward zero; out-of-range values saturate to the type's limit; NaN gives 0 |
+| integer or float | float | nearest value |
+| `u32`, `u8` | `char` | a `u32` that is not a valid character panics (`invalid character value`); a constant is OS2003 |
+| `char` | `u32` | the code point |
+| `char` | other integer, or other integer to `char` | OS2016: "go through u32 first" |
+| plain enum | integer | the case's number |
+| integer | enum | OS2016: "name one of its cases" |
+| pointer | integer, integer to pointer, pointer to pointer | only inside `unsafe` (OS2009) |
+| interface value | a struct `S` | gives `S?` (see [Structures and Objects](Structures-and-Objects)) |
+| anything else | | OS2016 (`cannot convert i32 to bool with \`as\``) |
+
+A literal converted with `as` takes the target type when it fits (`-1 as u64`).
+
+```okayscript run
+module casts
+
+void main() {
+    i32 x = 300
+    print(x as u8)
+    print(x as i8)
+    print(-1 as u32)
+    print(true as i32)
+    f64 f = -3.7
+    print(f as i32)
+    print(1e300 as i32)
+    print(65 as char)
+    print('é' as u32)
+    i32 y = 200
+    print((i64)y * 3)
+}
+```
+
+```output
+44
+44
+4294967295
+1
+-3
+2147483647
+A
+233
+600
+```
+
+## Statements
+
+Status: **Implemented** unless marked.
+
+| Statement | Form | Notes |
+|---|---|---|
+| block | `{ ... }` | names declared inside end at the `}` |
+| variable | `T name = value`, `T name`, `var name = value` | `T name` without a value must be set on every path before it is read (OS2007); `var` needs a value |
+| local constant | `const name = value`, `const T name = value` | worked out while compiling (OS2020 if not); cannot be assigned (OS2022) |
+| assignment | `place = value`, `place op= value` with `op` one of `+ - * / %` | the place: a variable, a field, an element, `*p`, a `ref` result |
+| step | `place++`, `place--` | statements only, integers only |
+| call | `F(args)` | an expression statement must do something: `x + 1` alone is OS2013 |
+| `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
+| `while` | `while (cond) stmt` | |
+| `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
+| `foreach` | `foreach (x in e)`, `foreach (i, x in e)` | over arrays, slices and `str` (characters; `i` is the byte offset); not over `List` or `Map`; the names are read-only (OS2006); `var` may be written before a name |
+| `break`, `continue` | | `break` leaves the innermost loop or `switch`; `continue` the innermost loop (OS2024 elsewhere) |
+| `return` | `return`, `return value` | a value in a `void` function, or none where one is needed, is OS2017; a function with a result that can reach its end is OS2008 |
+| `switch` | `switch (v) { case 1, 2: ... default: ... }` | integers, chars, plain enums; **no fall-through**; values must be constants (OS2020), unique (OS2025); a case needs at least one statement (OS2026; write `{}` for none) |
+| `match` | `match (v) { pattern [if guard] => stmt ... }` | enums, integers, chars, bools, strs; must cover every value (OS2050); every arm must be reachable (OS2051) |
+| `throw` | `throw E.Case` | typed errors |
+| `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
+| `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
+| `do`-`while` | | **Planned** (OS2011) |
+
+Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), or a
+case of an enum, with patterns for its data (`Circle(r)`, `Shape.Rect(w, _)`). An arm ends at a line break, a `;` or a
+`,`; its body is one statement or a block. Details and examples: [Functions and Control Flow](Functions-and-Control-Flow).
+
+## Declarations
+
+Status: **Implemented** unless marked.
+
+```text
+[public] R Name[<T, U: Iface>](params) [throws E] { body }     function (R is a type, or void)
+[public] ref R Name(params) { body }                            function whose result is a place in a parameter
+[public] unsafe R Name(params) { body }                         unsafe function: calls need an unsafe block
+export "C" R name(params) { body }                              callable from C
+extern "C" R name(params[, ...])                                a C function defined elsewhere (no body)
+extern "C" { R a(..)  R b(..) }                                 several of them
+[public] struct Name[<T>] [: Iface, Iface] { fields and methods }
+[public] [shareable] class Name[<T>] [: Iface] { fields and methods }
+[public] enum Name[<T>] [: base] { Case, Case(T a, U b), Case = 5 }
+[public] interface Name { R Method(this, T a) ... }             methods without bodies
+[public] const [T] NAME = value                                  constant, worked out while compiling
+[public] T name [= value]                                        module variable (zero when no value)
+[public] var name = value                                        module variable, type from the value
+[public] threadlocal T name [= value]                            one copy per thread
+```
+
+Parameters: `T name`, `ref T name`, `own T name`, `T name = default` (defaults only on the last parameters, never on
+`ref`: OS2066). A method's first parameter may be `this`, `ref this` or `own this` (no word: it reads the value).
+Fields: `[public] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
+interface. A method cannot have its own type parameters yet (OS2011). There is no function overloading: two
+functions with one name in one module is OS2004.
+
+A module variable starts with a value known while compiling (OS2020 otherwise) and cannot hold a value that needs
+cleanup, such as a `String` or a `List` (OS2060; a class reference written `T?` is allowed). Each declaration form is
+shown with examples on the pages for [functions](Functions-and-Control-Flow), [types](Structures-and-Objects),
+[threads](Multithreading-and-Async) and [C interop](Native-Library-Interoperability).
+
+```okayscript run exit=3
+module decls
+
+const N = 4
+const i64 BIG = 1 << 40
+i32 counter
+var start = 7
+i32[N] table
+
+i32 main() {
+    counter += 2
+    table[1] = start
+    print(counter)
+    print(table[1])
+    print(BIG)
+    const u8 small = 200
+    print(small)
+    return 3
+}
+```
+
+```output
+2
+7
+1099511627776
+200
+```
+
+`const N = 4` without a type acts like a literal: it takes the type it is used as. With a type it has that type.
+
+## Modules and imports
+
+Status: **Implemented**.
+
+- `import a.b` makes the module `a.b` usable under the name `b` (its last part); `import a.b as c` under the name
+  `c`. Two imports under one name are OS2004. A module name is a dotted name, not a file path (`import "x.okay"` is
+  OS2011).
+- The module `a.b` is the file `a/b.okay`. It is looked for beside the importing file, then beside the main file,
+  then in the standard library built into the compiler (`std.x` is `okayscript/std/x.okay`). Not found is OS2027.
+- The imported file's `module` line must equal the name it is imported by (OS2029).
+- Import cycles (`a` imports `b`, `b` imports `a`) are OS2028, reported with the chain.
+- A file imported several times is read once. All files become one executable.
+- Use: `alias.Name` for functions, types, struct literals (`geo.Point { x = 1 }`), constants, variables, enum cases,
+  also in array sizes and `case` labels. There is no `import a.{x, y}` and no way to bring names in without the alias.
+- `std.core` (printing, `Optional`), `std.mem` (`Box`), `std.collections` (`List`, `Map`) and `std.text` (`String`)
+  are always loaded: `List`, `Map`, `Box`, `String` and `Optional` can be used without an import. Their other
+  functions (for example `text.ParseI64`) need `import std.text`.
+- `std.arch.linux_x64` is the raw system-call module (`import std.arch.linux_x64 as sys`); it is only usable in
+  `unsafe` code.
+
+```okayscript file=shapes.okay
+module shapes
+
+public i32 Twice(i32 v) {
+    return v * 2
+}
+```
+
+```okayscript run
+module twonames
+import shapes
+import shapes as s
+
+void main() {
+    print(shapes.Twice(4))
+    print(s.Twice(5))
+}
+```
+
+```output
+8
+10
+```
+
+With a dotted name, `import util.text` reads `util/text.okay` and the module is used as `text.Twice(..)` (or under
+the name given with `as`).
+
+## Visibility
+
+Status: **Implemented** for top-level names; **Incomplete** for members.
+
+- A top-level function, struct, class, enum, interface, constant or module variable is private to its module unless
+  it is written `public`. Using a private name from another module is OS2030 (`\`Abs\` is private to module \`geo\`:
+  add \`public\` to use it from another module`).
+- A public module variable can be read and changed from other modules.
+- **Incomplete:** `public` on fields and methods is accepted but not checked yet: another module can read a field or
+  call a method that is not marked `public`. Write `public` on members that are meant to be used from outside anyway,
+  so code stays correct when the check comes.
+- There is no `private`, `protected` or `internal`.
+
+## The main function
+
+Status: **Implemented**.
+
+- Every program has exactly one `void main()` or `i32 main()` in its main file. No `main` is OS2014; parameters
+  (`main takes no parameters`) or another result type (`main returns i32 or nothing`) are OS2014.
+- `void main()` ends with exit code 0; `i32 main()` with the returned number. Arguments and the environment come from
+  `std.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
+- `main` cannot throw (OS2095).
+
+## Built-in functions
+
+Status: **Implemented**. These need no import.
+
+| Function | What it does |
+|---|---|
+| `print(x)` | writes one integer, float, `bool`, `char` or `str` and a newline; `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
+| `SizeOf<T>()` | the size of `T` in bytes, a `u64` constant |
+| `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
+| `Hash(x)` | a `u64` hash of an integer, `bool`, `char`, `str`, or a struct with `u64 Hash()` |
+| `Equal(a, b)` | equality for map keys: numbers, `str`, or a struct with `Equals` |
+| `CheckIndex(i, n)` | panics with "index out of bounds" unless `i < n` |
+| `CleanupAt(p)` | in `unsafe`: runs the cleanup of the value `p` points at |
+
+Floats print as the shortest text that reads back to the same value (`0.1`, `1.0`, `1e-6`, `1.2345678901234568e17`,
+`nan`, `inf`, `-inf`, `-0.0`). Integers print in decimal, `bool` as `true`/`false`, `char` as its UTF-8 bytes.
+
+## unsafe
+
+Status: **Implemented**.
+
+These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
+element), `*p` (read or write through a pointer), `p[i]`, `p + n`, `p - n` (in elements), `as` between pointers and
+integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+`CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `std.arch.linux_x64`. Holding or copying a
+pointer needs no `unsafe`. See [Memory Management](Memory-Management).
+
+```okayscript run
+module pointers
+
+void main() {
+    i32 x = 1
+    unsafe {
+        ptr<i32> p = &x
+        *p = 9
+    }
+    print(x)
+}
+```
+
+```output
+9
+```
+
+## Attributes
+
+Status: **Planned**. Attributes such as `@packed`, `@align(16)`, `@c_layout` or `@section(".x")` are in the design
+(`docs/scripting/okayscript_systems_design.md`, section 1.4) but not in the compiler: `@` outside a verbatim string
+is OS1001 (`unexpected character '@'`). Struct layout today is always "fields in order, each at its natural
+alignment", which is also the C layout.
+
+## What the compiler refuses
+
+Every refusal is an error with a code; the compile stops at the first one and exits with code 2. The groups:
+
+- **OS1001 to OS1003**: the text cannot be read (bad character, bad escape, number out of range), syntax, not a
+  module file. Nesting deeper than 512 brackets, blocks or operators in one place is OS1002.
+- **OS2001 to OS2031**: names, types, constants, control flow, imports, targets.
+- **OS2040 to OS2042**: C interop.
+- **OS2045 to OS2066**: methods, enums and `match`, generics, ownership and moves, interfaces, lambdas, operators,
+  default values.
+- **OS2080 to OS2088**: threads.
+- **OS2089 to OS2095**: typed errors.
+- **OS2096 to OS2098**: classes.
+- **OS2011**: "not in the language yet": a feature that is planned.
+
+Three refusals that surprise people coming from C, C++ or C#:
+
+```okayscript error=OS1002
+module noternary
+
+void main() {
+    i32 a = 1
+    print(a > 0 ? 1 : 2)
+}
+```
+
+```text
+noternary.okay:5:17: error OS1002: expected ')', found '?'
+        print(a > 0 ? 1 : 2)
+                    ^
+```
+
+```okayscript error=OS2011
+module nosuffix
+
+void main() {
+    f32 x = 1.5f
+}
+```
+
+```text
+nosuffix.okay:4:13: error OS2011: a number suffix is not in the language: the type comes from where the number is used, or write `as`
+        f32 x = 1.5f
+                ^
+```
+
+```okayscript error=OS2012
+module noconcat
+
+void main() {
+    print("a" + "b")
+}
+```
+
+```text
+noconcat.okay:4:15: error OS2012: `+` needs integers, found str
+        print("a" + "b")
+                  ^
+```
+
+Full list with messages and fixes: [Common Errors and Solutions](Common-Errors-and-Solutions).
+
+Sources: `okayscript/src/Lexer.cpp` (tokens, comments, string forms), `okayscript/native/src/ModuleParser.cpp`
+(grammar, precedence, literal fixes), `okayscript/native/src/Check.cpp` (types, conversions, rules and codes),
+`okayscript/native/src/Diag.hpp` (code list), `okayscript/native/src/Frontend.cpp` (import search),
+`okayscript/native/tests/run/`, `okayscript/native/tests/bad/`, and `docs/scripting/okayscript_systems_design.md`
+sections 1.4, 15.3, 16, 19, 22, 29, 35 and 38.

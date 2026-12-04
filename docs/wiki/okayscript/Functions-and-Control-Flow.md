@@ -1,0 +1,870 @@
+# Functions and Control Flow
+
+This page covers how to write and call functions in OkayScript module files: parameters and how they receive their
+arguments (read, `ref`, `own`), default values, results and `ref` results, generic functions, function values and
+lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `foreach`, `break`, `continue`, `switch`,
+`match`), typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
+[Structures and Objects](Structures-and-Objects).
+
+Contents
+
+- [Functions](#functions)
+- [Parameters: read, ref and own](#parameters-read-ref-and-own)
+- [Default argument values](#default-argument-values)
+- [Results and return](#results-and-return)
+- [ref results](#ref-results)
+- [Generic functions](#generic-functions)
+- [Function values and lambdas](#function-values-and-lambdas)
+- [if and else](#if-and-else)
+- [while and for](#while-and-for)
+- [foreach](#foreach)
+- [break and continue](#break-and-continue)
+- [switch](#switch)
+- [match](#match)
+- [Typed errors: throws, try, catch](#typed-errors-throws-try-catch)
+- [Panics](#panics)
+- [unsafe functions](#unsafe-functions)
+
+## Functions
+
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
+
+```text
+R Name(T1 a, T2 b) { ... }      returns a value of type R
+void Name(T1 a) { ... }         returns nothing
+```
+
+- The result type comes first, then the name, then the parameters. `function` is refused in module files (OS2011).
+- Functions can be written in any order and can call themselves (recursion) or each other. Any number of parameters
+  is allowed, of any type (structs too).
+- There is **no overloading**: two functions with one name in one module is OS2004. Use different names or default
+  values.
+- Calling with the wrong number of arguments is OS2005; an argument of the wrong type is OS2002.
+- Functions cannot be nested inside other functions; a lambda is the way to write a function inside one.
+
+```okayscript run
+module recursion
+
+i64 Factorial(i64 n) {
+    if (n <= 1) {
+        return 1
+    }
+    return n * Factorial(n - 1)
+}
+
+bool IsEven(u32 n) {
+    if (n == 0) {
+        return true
+    }
+    return IsOdd(n - 1)
+}
+
+bool IsOdd(u32 n) {
+    if (n == 0) {
+        return false
+    }
+    return IsEven(n - 1)
+}
+
+void main() {
+    print(Factorial(20))
+    print(IsEven(10))
+}
+```
+
+```output
+2432902008176640000
+true
+```
+
+## Parameters: read, ref and own
+
+Status: **Implemented**.
+
+How a parameter receives its argument is written on the parameter, and for `ref` again at the call:
+
+| Parameter | At the call | Meaning |
+|---|---|---|
+| `T x` | `F(a)` | **read**: the function borrows the value to read it; assigning to `x` is OS2006 |
+| `ref T x` | `F(ref a)` | **change**: the function borrows the caller's variable (or field, or element) and can change it |
+| `own T x` | `F(a)` or `F(own a)` | **take**: the value moves into the function (a number or other plain value is copied); after a move the caller cannot use `a` until it is set again (OS2059) |
+
+- Writing `ref` at the call is required for a `ref` parameter, and refused for others (OS2048).
+- A `ref` argument must have exactly the parameter's type (`ref i32` does not take an `i64`: OS2002).
+- One call cannot lend the same value to be changed twice (`Swap(ref a, ref a)` is OS2049). Different elements or
+  fields are fine (`Swap(ref c[0], ref c[3])`).
+- Moves only matter for values that need cleanup (`String`, `List`, structs that hold them, ...); see
+  [Memory Management](Memory-Management).
+
+```okayscript run
+module modes
+
+void Bump(ref i32 n) {
+    n += 1
+}
+
+void Swap(ref i32 a, ref i32 b) {
+    i32 t = a
+    a = b
+    b = t
+}
+
+void Keep(own String s) {
+    print(s.AsStr())
+}
+
+void main() {
+    i32 x = 5
+    Bump(ref x)
+    print(x)
+    i32[4] c = [1, 2, 3, 4]
+    Swap(ref c[0], ref c[3])
+    print(c[0])
+    String s = String("moved away")
+    Keep(own s)
+}
+```
+
+```output
+6
+4
+moved away
+```
+
+Forgetting `ref`:
+
+```okayscript error=OS2048
+module noref
+
+void Inc(ref i32 n) {
+    n += 1
+}
+
+void main() {
+    i32 x = 1
+    Inc(x)
+}
+```
+
+```text
+noref.okay:9:9: error OS2048: `Inc` changes this argument: write `ref` before it
+        Inc(x)
+            ^
+```
+
+## Default argument values
+
+Status: **Implemented**.
+
+`T name = value` gives a parameter a default value. A call may leave out that argument and every one after it.
+
+- Only the last parameters can have defaults (OS2066 otherwise), and never a `ref` parameter (OS2066).
+- The default is worked out at each call that leaves it out, in the module of the function (so it may use that
+  module's private constants).
+- There are no named arguments: arguments are matched by position.
+
+```okayscript run
+module defaults
+
+i32 Add(i32 a, i32 b = 10, i32 c = 100) {
+    return a + b + c
+}
+
+void main() {
+    print(Add(1))
+    print(Add(1, 2))
+    print(Add(1, 2, 3))
+}
+```
+
+```output
+111
+103
+6
+```
+
+## Results and return
+
+Status: **Implemented**.
+
+- `return value` gives the result; `return` alone ends a `void` function. A value in a `void` function, or none in a
+  function with a result, is OS2017.
+- A function with a result must return on every path: if its end can be reached, it is OS2008. A path that ends in
+  `panic(..)`, an endless loop with no `break`, or a `match` whose every arm returns, counts as not reaching the end.
+- A result can be any type: a number, a struct (copied out), a `String` or `List` (moved out), an enum, a `T?`.
+  Returning a slice is **Planned** (OS2011, "stage 5: borrows").
+
+```okayscript error=OS2008
+module noreturn
+
+i32 Sign(i32 v) {
+    if (v > 0) {
+        return 1
+    } else if (v < 0) {
+        return -1
+    }
+}
+
+void main() {
+    print(Sign(3))
+}
+```
+
+```text
+noreturn.okay:3:5: error OS2008: `Sign` can reach its end without returning a value
+    i32 Sign(i32 v) {
+        ^
+```
+
+Fix: end with `return 0`, or make the last branch a plain `else`.
+
+## ref results
+
+Status: **Implemented**.
+
+`ref T Name(..)` returns a **place** inside one of its parameters instead of a copy. The call can be read, assigned
+to, passed on as `ref`, or used to call a method, within the statement. The compiler proves that the place really is
+inside a `ref` parameter (or a read parameter, then it is read-only), and refuses anything else, such as a local
+variable (OS2061).
+
+```okayscript run
+module refresult
+
+struct Grid {
+    i32[4] cells
+}
+
+ref i32 Cell(ref Grid g, u64 i) {
+    return g.cells[i]
+}
+
+void main() {
+    Grid g = Grid { cells = [0, 0, 0, 0] }
+    Cell(ref g, 2) = 7
+    Cell(ref g, 2) += 1
+    print(g.cells[2])
+}
+```
+
+```output
+8
+```
+
+`List.At(i)` and `Map.At(key)` are `ref` results; that is how `list[i] = v` works.
+
+## Generic functions
+
+Status: **Implemented**.
+
+`R Name<T, U>(..)` declares type parameters. The compiler makes one copy of the function per list of type arguments
+it is used with (monomorphization), so a generic call costs the same as a normal one.
+
+- Type arguments are worked out from the arguments and from where the result goes (`Biggest(3, 9)` is
+  `Biggest<i32>`), or written out: `Biggest<f64>(2.5, 1.0)`. When they cannot be worked out: OS2053.
+- A body is checked for each copy; an operation the type does not support is an error at that use
+  (`>` on `bool` in `Max<bool>`: OS2012).
+- **Constraints** `T: Shape` or `T: Shape + Named` say which interfaces a type argument must implement; then the body
+  may call the interfaces' methods on `T`, and a type that does not implement them is OS2062.
+- `const` type parameters (`<const N>`) are **Planned** (OS2011). A generic function cannot be used as a function
+  value (wrap a call in a lambda).
+
+```okayscript run
+module generics
+
+T Biggest<T>(T a, T b) {
+    if (a > b) {
+        return a
+    }
+    return b
+}
+
+interface Named {
+    str Name(this)
+}
+
+struct Cat : Named {
+    str Name(this) { return "cat" }
+}
+
+void Greet<T: Named>(T who) {
+    print(who.Name())
+}
+
+void main() {
+    print(Biggest(3, 9))
+    print(Biggest<f64>(2.5, 1.0))
+    print(Biggest('a', 'q'))
+    Greet(Cat())
+}
+```
+
+```output
+9
+2.5
+q
+cat
+```
+
+## Function values and lambdas
+
+Status: **Implemented**.
+
+- `(T, U) => R` is the type of a function value; `() => void` takes nothing and returns nothing.
+- A function named on its own is a value: `Apply(Double, 4)`. Generic, `unsafe`, C-convention functions and
+  functions with `ref` or `own` parameters cannot be values (OS2011).
+- A **lambda** is written `(T a) => expression`, `(a, b) => a < b` (the types come from the function type it goes
+  to), or `() => { statements }`. A lambda's parameters are read-only (no `ref` or `own`: OS2048).
+- A lambda **borrows** the local names it uses, and can change them. Such a lambda can only be passed to a parameter or
+  kept in a local variable (OS2064 when it would outlive the names it borrows, for example when returned or stored in a
+  field).
+- `own (..) => ..` makes a lambda that keeps **copies** of what it uses (values that need cleanup move in). It can be
+  returned, stored and passed anywhere. Its copies can be read, not changed (OS2006).
+- A function value cannot be compared or printed. Calling it is `f(args)`.
+
+```okayscript run
+module lambdas
+
+i32 Apply((i32) => i32 f, i32 v) {
+    return f(v)
+}
+
+i32 Double(i32 v) {
+    return v * 2
+}
+
+(i32) => i32 MakeAdder(i32 k) {
+    return own (i32 v) => v + k
+}
+
+void main() {
+    print(Apply(Double, 4))
+    print(Apply((v) => v * v, 5))
+    i32 total = 0
+    var addTo = (i32 v) => { total += v }
+    addTo(4)
+    addTo(6)
+    print(total)
+    var add5 = MakeAdder(5)
+    print(add5(1))
+    List<i32> list = List<i32>()
+    list.Push(3)
+    list.Push(1)
+    list.Push(2)
+    list.SortBy((a, b) => a > b)
+    print(list[0])
+}
+```
+
+```output
+8
+25
+10
+6
+3
+```
+
+Keeping a borrowing lambda too long:
+
+```okayscript error=OS2064
+module escape
+
+(i32) => i32 Bad(i32 k) {
+    return (i32 v) => v + k
+}
+
+void main() {
+    print(Bad(1)(2))
+}
+```
+
+```text
+escape.okay:4:12: error OS2064: this lambda borrows `k`: it can only be passed to a parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)
+        return (i32 v) => v + k
+               ^
+```
+
+## if and else
+
+Status: **Implemented**.
+
+`if (condition) statement [else statement]`. The condition must be a `bool` (OS2002 for an integer). Braces are
+optional for a single statement; `else if` chains work.
+
+```okayscript run
+module ifs
+
+void main() {
+    i32 a = 5
+    if (a > 3) print("big") else print("small")
+    if (a > 9) {
+        print(1)
+    } else if (a > 4) {
+        print(2)
+    } else {
+        print(3)
+    }
+}
+```
+
+```output
+big
+2
+```
+
+There is no `?:` operator; use `if`/`else` with a variable.
+
+## while and for
+
+Status: **Implemented**. `do`-`while` is **Planned** (OS2011).
+
+- `while (condition) statement`.
+- `for (init; condition; step) statement`. Each of the three parts may be left out; `for (;;)` loops until `break`.
+  `init` may declare a variable (it lives only inside the loop) or be a statement; `step` is an assignment, `++`,
+  `--` or a call.
+- `while (true)` and `for (;;)` without `break` never end, and the compiler knows it (code after them is not "missing
+  a return").
+
+```okayscript run
+module loops
+
+void main() {
+    for (i32 i = 0; i < 3; i++) {
+        print(i)
+    }
+    i32 k = 10
+    while (k > 1) {
+        k = k / 2
+    }
+    print(k)
+    i32 n = 0
+    for (;;) {
+        n += 3
+        if (n > 10) {
+            break
+        }
+    }
+    print(n)
+}
+```
+
+```output
+0
+1
+2
+1
+12
+```
+
+## foreach
+
+Status: **Implemented** for arrays, slices and `str`. **Incomplete**: `foreach` over `List`, `Map` or other
+structs is refused (OS2012); use an index loop (`for (u64 i = 0; i < list.Length(); i++)`).
+
+- `foreach (x in e)` gives each item; `foreach (i, x in e)` also its index (a `u64`; for a `str` the byte offset of
+  each character). `var` may be written before either name.
+- The names are read-only (OS2006). An item that needs cleanup is only lent: it cannot be moved out (OS2057).
+- An array literal can be the collection: `foreach (v in [7, 8]) print(v)`.
+
+```okayscript run
+module foreachs
+
+void main() {
+    i32[4] a = [3, 1, 4, 1]
+    i32 sum = 0
+    foreach (v in a) {
+        sum += v
+    }
+    print(sum)
+    foreach (i, v in a[1..3]) {
+        print(i)
+        print(v)
+    }
+    foreach (c in "hé") {
+        print(c)
+    }
+    foreach (v in [7, 8]) print(v)
+}
+```
+
+```output
+9
+0
+1
+1
+4
+h
+é
+7
+8
+```
+
+## break and continue
+
+Status: **Implemented**.
+
+`break` leaves the innermost loop or `switch`. `continue` goes to the next round of the innermost loop (in a `for`, it
+runs the step first). Outside a loop (or, for `continue`, inside a `switch` that is not in a loop) they are OS2024.
+There are no labels: to leave two loops, use a `bool` or a function with `return`.
+
+```okayscript run
+module breaks
+
+void main() {
+    i32 k = 0
+    while (true) {
+        k++
+        if (k == 2) {
+            continue
+        }
+        if (k > 4) {
+            break
+        }
+        print(k * 10)
+    }
+}
+```
+
+```output
+10
+30
+40
+```
+
+## switch
+
+Status: **Implemented** (a jump table for dense integer cases since 2026-12-03).
+
+```text
+switch (value) {
+    case 1, 2:
+        statements
+    case 3:
+        statements
+    default:
+        statements
+}
+```
+
+- The value is an integer, a `char` or a plain enum (a `bool`, float or `str` is OS2012; use `match` for those).
+- `case` values are constants (OS2020), each used once (OS2025), and at most one `default` (OS2025).
+- **No fall-through**: each case runs only its own statements and leaves the `switch`. A case needs at least one
+  statement (OS2026); write `case 1, 2:` to share one body, and `{}` for a case that does nothing.
+- `break` inside a `switch` leaves the `switch`.
+
+```okayscript run
+module switches
+
+enum Dir : u8 { North, East, South, West }
+
+void main() {
+    for (i32 v = 1; v <= 4; v++) {
+        switch (v) {
+            case 1, 2:
+                print("small")
+            case 3:
+                print("three")
+            default:
+                print("other")
+        }
+    }
+    char ch = 'b'
+    switch (ch) {
+        case 'a': print("a")
+        case 'b': print("b")
+        default: {}
+    }
+    Dir d = Dir.South
+    switch (d) {
+        case Dir.North: print("up")
+        case Dir.South: print("down")
+        default: print("sideways")
+    }
+}
+```
+
+```output
+small
+small
+three
+other
+b
+down
+```
+
+## match
+
+Status: **Implemented**.
+
+```text
+match (value) {
+    pattern => statement
+    pattern if condition => statement
+    ...
+}
+```
+
+- `match` is a statement (it does not give a value). The value can be an enum (plain or with data), an integer, a
+  `char`, a `bool` or a `str`.
+- Arms are tried from the top; the first whose pattern fits (and whose `if` guard is true) runs. An arm ends at a line
+  break, `;` or `,`; its body is one statement or a `{ }` block.
+- Patterns: `_` (anything), a name (takes the value: `n => print(n)`), a literal (`0`, `-1`, `'a'`, `"yes"`,
+  `true`), a case of an enum (`Dot`, `Shape.Dot`), and a case with patterns for its data (`Rect(w, _)`,
+  `Rect(w, h)`); patterns nest.
+- **Coverage**: every possible value must have an arm, or it is OS2050, which names what is missing (for numbers and
+  strings this means a `_` or name arm). An arm that can never be reached is OS2051. A case that does not exist or the
+  wrong number of data patterns is OS2052.
+- Names bound by a pattern borrow the data: they are read-only and cannot be moved out (OS2057).
+
+```okayscript run
+module matching
+
+enum Shape {
+    Circle(f64 r),
+    Rect(f64 w, f64 h),
+    Dot
+}
+
+f64 Area(Shape s) {
+    match (s) {
+        Circle(r) => return 3.0 * r * r
+        Rect(w, h) if w == h => return w * w
+        Rect(w, h) => return w * h
+        Dot => return 0.0
+    }
+}
+
+void Describe(i32 n) {
+    match (n) {
+        0 => print("zero")
+        1 => print("one")
+        _ => print("many")
+    }
+}
+
+void main() {
+    print(Area(Shape.Circle(1.0)))
+    print(Area(Shape.Rect(2.0, 2.0)))
+    print(Area(Shape.Rect(2.0, 3.0)))
+    print(Area(Shape.Dot))
+    Describe(0)
+    Describe(7)
+    match ("yes") {
+        "yes" => print(true)
+        _ => print(false)
+    }
+}
+```
+
+```output
+3.0
+4.0
+6.0
+0.0
+zero
+many
+true
+```
+
+A missing case:
+
+```okayscript error=OS2050
+module missing
+
+enum Color { Red, Green, Blue }
+
+void main() {
+    Color c = Color.Green
+    match (c) {
+        Red => print("red")
+        Green => print("green")
+    }
+}
+```
+
+```text
+missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
+        match (c) {
+        ^
+```
+
+## Typed errors: throws, try, catch
+
+Status: **Implemented** (all three targets, and in `--emit obj` objects).
+
+A function that can fail says so with `throws E`, where `E` is an **error enum**. Errors are ordinary return values
+(no exceptions, no unwinding, no cost when nothing fails), and the compiler makes sure no error is ignored.
+
+| Form | Meaning |
+|---|---|
+| `R F(..) throws E { .. }` | F can fail with an error of type `E` |
+| `throw E.Case` | fail: the error goes to the enclosing `try` block, or out of the function |
+| `try F(args)` | call F; if it fails, pass the error on the same way as `throw` |
+| `F(args) catch value` | call F; if it fails, use `value` instead (worked out only then) |
+| `try { .. } catch (E name) { .. }` | an error from a `try` call or `throw` in the first block runs the second, with the error in `name` |
+
+Rules:
+
+- `E` is an enum (plain or with data) that owns nothing and takes 1, 2, 4 or 8 bytes (OS2093): the error travels in a
+  register. To give more detail, keep it beside the error (a field, a log) and give the error a case that says where
+  to look.
+- A call of a function that throws must have `try` or `catch` (OS2090: "the error cannot be ignored"). `try` on a call
+  that cannot fail, or a `try` block in which nothing can fail, is OS2094.
+- `try` and `throw` must give exactly the type that the enclosing `try` block catches or the function throws
+  (OS2092). To change an error's type, catch it and `throw` another one.
+- `try` or `throw` where nothing takes the error (a function without `throws`, outside a `try` block) is OS2091.
+- `F(..) catch value` needs F to have a result; for a `void` function use a `try` block (OS2090).
+- Cannot throw (OS2095): `main`, `export "C"` functions, `extern "C"` declarations, interface methods and the methods
+  that implement them, function values and lambdas, a function started with `spawn`, `Init` and `Cleanup`. A function
+  with a `ref` result cannot throw yet.
+- Cleanups of the `try` block run before the `catch` block. A panic is not an error: no `catch` sees it.
+- `std.fs` and `std.os` functions throw `os.IoError`.
+
+```okayscript run
+module errors
+
+enum ParseError {
+    Empty,
+    BadChar(i32 at)
+}
+
+i64 ParseDec(str s) throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    i64 v = 0
+    foreach (i, c in s) {
+        if (c < '0' || c > '9') {
+            throw ParseError.BadChar(i as i32)
+        }
+        v = v * 10 + ((c as u32) - 48) as i64
+    }
+    return v
+}
+
+i64 Sum(str a, str b) throws ParseError {
+    return try ParseDec(a) + try ParseDec(b)
+}
+
+void Show(str s) {
+    print(ParseDec(s) catch -1)
+    try {
+        print(try Sum(s, "1"))
+    } catch (ParseError e) {
+        match (e) {
+            Empty => print("empty")
+            BadChar(at) => print(at)
+        }
+    }
+}
+
+void main() {
+    Show("41")
+    Show("")
+    Show("4x")
+}
+```
+
+```output
+41
+42
+-1
+empty
+-1
+1
+```
+
+Ignoring an error:
+
+```okayscript error=OS2090
+module ignored
+
+enum E { Bad }
+
+i32 Get(i32 v) throws E {
+    if (v < 0) {
+        throw E.Bad
+    }
+    return v
+}
+
+void main() {
+    print(Get(1))
+}
+```
+
+```text
+ignored.okay:13:11: error OS2090: `Get` can fail with E, and the error cannot be ignored: write `try Get(..)` to pass it on, or `Get(..) catch value` to use a value instead
+        print(Get(1))
+              ^
+```
+
+Fix: `print(Get(1) catch 0)`, or a `try { print(try Get(1)) } catch (E e) { ... }` block.
+
+## Panics
+
+Status: **Implemented**.
+
+A panic is a bug found while the program runs. The program writes `panic: <message>` and a stack trace (one
+`  at function (file:line:col)` line per call, innermost first (functions are named with their module,
+`trace.Pick`; `main` is plain `main`), at most 20, then `  ... N more frames`) to standard
+error and ends with exit code 70. On another thread the first line is `panic in thread N: <message>`. Panics cannot be
+caught. `panic("message")` makes one by hand (the message must be a string literal); a function may end with it.
+
+```okayscript panic
+module trace
+
+i32 Pick(i32[3] a, i32 i) {
+    return a[i]
+}
+
+void main() {
+    i32[3] a = [1, 2, 3]
+    print(Pick(a, 1))
+    print(Pick(a, 7))
+}
+```
+
+```output
+2
+```
+
+```text
+panic: index out of bounds (index 7, length 3)
+  at trace.Pick (trace.okay:4:13)
+  at main (trace.okay:10:11)
+```
+
+The full list of panic messages is on [Common Errors and Solutions](Common-Errors-and-Solutions#runtime-panics).
+`--release` builds may inline small functions, and an inlined call has no line of its own in the trace.
+
+## unsafe functions
+
+Status: **Implemented**.
+
+`unsafe R Name(..)` marks a function whose callers must be inside an `unsafe` block (OS2009 otherwise). Inside it,
+pointer operations are allowed without another block. Use it for functions that take raw pointers and trust them.
+
+```okayscript run
+module unsafefn
+
+unsafe i32 Peek(ptr<i32> p) {
+    return *p
+}
+
+void main() {
+    i32 x = 7
+    unsafe {
+        print(Peek(&x))
+    }
+}
+```
+
+```output
+7
+```
+
+Sources: `okayscript/native/src/ModuleParser.cpp` (statements, parameters, lambdas, patterns),
+`okayscript/native/src/Check.cpp` (modes, defaults, coverage, error rules), `okayscript/std/core.okay` (`PanicSite`,
+the panic text), `okayscript/native/tests/run/` (`methods_ref_params`, `default_args`, `generics_*`, `closures`,
+`switch_*`, `enum_match`, `err_*`, `foreach_forms`), `okayscript/native/tests/bad/`, `okayscript/native/tests/panic/`,
+and `docs/scripting/okayscript_systems_design.md` sections 16, 22, 29, 35 and 45.

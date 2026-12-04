@@ -1,7 +1,11 @@
 #pragma once
-// Shared by the comparative-port tests here (noise_compare.cpp, vec3_compare.cpp; design note sections 21 and 29):
-// a float's bits, and the bit-for-bit check that prints the first 10 differences. Our own code.
+// Shared by the comparative-port tests here (noise_compare.cpp, vec3_compare.cpp, and the ports of design note 56:
+// checksum_compare, base64_compare, bounds_compare, utf8_compare, rng_compare): a float's bits, the bit-for-bit check
+// that prints the first 10 differences, a fixed pseudo-random sequence for inputs, the per-port count line and the
+// timing of both sides. Our own code.
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
@@ -16,4 +20,51 @@ inline bool SameBits(float a, float b, const char* name, int i) {
     static int shown = 0;
     if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
     return false;
+}
+
+// Inputs: xorshift64* (Marsaglia's xorshift with a multiply at the end), a fixed sequence, so every run checks the same
+// inputs. Each test makes its own with its own start.
+struct InputRandom {
+    uint64_t s;
+    explicit InputRandom(uint64_t seed) : s(seed) {}
+    uint64_t Next() {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        return s * 0x2545F4914F6CDD1DULL;
+    }
+    uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
+};
+
+// "name: N compared, M differ", and the total of differences for the last line.
+inline int& DifferTotal() {
+    static int total = 0;
+    return total;
+}
+inline void ReportCount(const char* name, int compared, int bad) {
+    std::printf("%s: %d compared, %d differ\n", name, compared, bad);
+    DifferTotal() += bad;
+}
+
+// With OKAY_INTEROP_TIMING=1 the tests time both sides (to standard error, so the expected output stays fixed).
+inline bool TimingWanted() {
+    const char* t = std::getenv("OKAY_INTEROP_TIMING");
+    return t && t[0] == '1';
+}
+// The best of 5 runs of f, in seconds.
+template <class F>
+double BestSeconds(F f) {
+    double best = 1e30;
+    for (int r = 0; r < 5; ++r) {
+        auto t0 = std::chrono::steady_clock::now();
+        f();
+        double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (s < best) best = s;
+    }
+    return best;
+}
+// One timing line: the same work on both sides, `units` (calls or bytes) per run.
+inline void TimingLine(const char* name, double cppSeconds, double okaySeconds, double units, const char* unit) {
+    std::fprintf(stderr, "%-16s C++ %9.2f ns/%s  OkayScript %9.2f ns/%s  ratio %.2f\n", name, cppSeconds * 1e9 / units,
+                 unit, okaySeconds * 1e9 / units, unit, okaySeconds / cppSeconds);
 }

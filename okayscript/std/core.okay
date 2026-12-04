@@ -608,8 +608,15 @@ public void PrintF32(float v) {
     }
 }
 
-// UTF-8 (RFC 3629): the bytes of a code point (a Unicode scalar value) into `out`; returns how many (1 to 4).
-public unsafe unsigned long Utf8Encode(unsigned int cp, ptr<unsigned char> out) {
+// UTF-8 (RFC 3629): the bytes of a code point into `out`; returns how many (1 to 4). A value that is not a Unicode
+// scalar (above U+10FFFF, or a surrogate U+D800..DFFF) is written as U+FFFD: a surrogate's three bytes are text that no
+// decoder, Utf8Decode included, reads back as one character. The one UTF-8 encoder of OkayScript (String.Push and
+// the engine's UTF-8 module, okayscript/engine/core/utf8.okay, use it).
+public unsafe unsigned long Utf8Encode(unsigned int cp0, ptr<unsigned char> out) {
+    unsigned int cp = cp0
+    if (cp > 1114111 || (cp >= 55296 && cp <= 57343)) {
+        cp = 65533
+    }
     if (cp < 128) {
         out[0] = cp as unsigned char
         return 1
@@ -727,10 +734,17 @@ unsafe bool IsContinuation(ptr<unsigned char> p, unsigned long i) {
 
 // Decode the character at the start of `p` (`left` bytes are left): its code point into `out`, and how many bytes it
 // took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
-// not valid give U+FFFD and take 1 byte (a string_view made by the compiler is always valid; this only matters for bytes an
-// `unsafe` program put there).
+// not valid give U+FFFD and take their "maximal subpart" (Unicode 15, section 3.9, U+FFFD substitution): the bytes of
+// a sequence that were right so far, at least one, so the byte that broke it is read again as the start of the next
+// character. With nothing left (`left` 0) it gives 0 and takes 0 bytes. The one UTF-8 decoder of OkayScript: `foreach`
+// over a string_view, std.text and the engine's UTF-8 module (okayscript/engine/core/utf8.okay, which gives the same results
+// as the engine's okay::utf8::Next) use it. A string_view made by the compiler is always valid.
 public unsigned long Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) {
     unsafe {
+        if (left == 0) {
+            out[0] = 0
+            return 0
+        }
         unsigned int b0 = p[0] as unsigned int
         if (b0 < 128) {
             out[0] = b0
@@ -759,8 +773,45 @@ public unsigned long Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<un
             }
         }
         out[0] = 65533
-        return 1
+        return Utf8BrokenLength(p, left, b0)
     }
+}
+
+// How many bytes a broken sequence that starts with `b0` takes (its maximal subpart, at least 1). The second byte has
+// tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above U+10FFFF); the
+// others are 80..BF.
+unsafe unsigned long Utf8BrokenLength(ptr<unsigned char> p, unsigned long left, unsigned int b0) {
+    if (b0 < 194 || b0 > 244) {
+        return 1  // a continuation byte alone, C0/C1 (always overlong) or F5..FF
+    }
+    unsigned long extra = 1
+    if (b0 >= 240) {
+        extra = 3
+    } else if (b0 >= 224) {
+        extra = 2
+    }
+    unsigned long k = 0
+    while (k < extra && k + 1 < left) {
+        unsigned int b = p[k + 1] as unsigned int
+        unsigned int lo = 128
+        unsigned int hi = 191
+        if (k == 0) {
+            if (b0 == 224) {
+                lo = 160
+            } else if (b0 == 237) {
+                hi = 159
+            } else if (b0 == 240) {
+                lo = 144
+            } else if (b0 == 244) {
+                hi = 143
+            }
+        }
+        if (b < lo || b > hi) {
+            return k + 1
+        }
+        k = k + 1
+    }
+    return k + 1
 }
 
 // ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only

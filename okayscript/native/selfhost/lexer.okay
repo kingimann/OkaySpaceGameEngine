@@ -739,42 +739,20 @@ bool ValidScalar(unsigned long cp) {
     return cp <= 1114111 && !(cp >= 55296 && cp <= 57343)
 }
 
-// The UTF-8 sequence at s[i] (no overlong forms, no surrogates, nothing above U+10FFFF) into cp; i moves past it.
+// The UTF-8 sequence at s[i] (no overlong forms, no surrogates, nothing above U+10FFFF) into cp; i moves past it. False,
+// and i unchanged, when the bytes there are not one. Decoded by std.core's Utf8Decode (OkayScript's one UTF-8 decoder):
+// it reads broken bytes as U+FFFD, and a real U+FFFD is the three bytes EF BF BD.
 bool DecodeUtf8At(string_view s, ref unsigned long i, ref unsigned long cp) {
-    unsigned char c = s[i]
+    unsigned int v = 0
     unsigned long n = 0
-    unsigned long v = 0
-    unsigned long least = 0
-    if (c < 128) {
-        n = 1
-        v = c as unsigned long
-    } else if ((c >> 5) == 6) {
-        n = 2
-        v = (c & 31) as unsigned long
-        least = 128
-    } else if ((c >> 4) == 14) {
-        n = 3
-        v = (c & 15) as unsigned long
-        least = 2048
-    } else if ((c >> 3) == 30) {
-        n = 4
-        v = (c & 7) as unsigned long
-        least = 65536
-    }
-    if (n == 0 || i + n > s.length) {
-        return false
-    }
-    for (unsigned long k = 1; k < n; k++) {
-        unsigned char d = s[i + k]
-        if ((d >> 6) != 2) {
+    unsafe {
+        ptr<unsigned char> p = s.Data() + i
+        n = Utf8Decode(p, s.length - i, &v)
+        if (v == 65533 && !(n == 3 && p[0] == 239)) {
             return false
         }
-        v = (v << 6) | (d & 63) as unsigned long
     }
-    if (v < least || !ValidScalar(v)) {
-        return false
-    }
-    cp = v
+    cp = v as unsigned long
     i = i + n
     return true
 }

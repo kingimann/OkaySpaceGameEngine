@@ -1,0 +1,91 @@
+module engine.core.checksum
+import std.math
+
+// The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
+// 23.3 and 56): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
+// Adler-32 (okay::inflate::detail::Adler32 in engine/include/okay/Core/Inflate.hpp). Both give the same 32-bit values
+// as the C++ for every input and every running value; okayscript/native/tests/interop/checksum_compare.cpp checks it.
+// Written from the definitions: CRC-32 is ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, start and end
+// with all bits flipped, as PNG, gzip and ZIP use it); Adler-32 is RFC 1950 section 8.2 (two sums modulo 65521). Our
+// own code. The C++ copies stay the engine's code until the owner decides to switch.
+
+// The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Made on
+// the first call (the language has no values computed while compiling yet); every call makes the same table, so two
+// threads that both make it write the same numbers.
+u32[256] crcTable
+bool crcReady = false
+
+void MakeCrcTable() {
+    for (u32 n = 0; n < 256; n++) {
+        u32 c = n
+        for (i32 k = 0; k < 8; k++) {
+            if ((c & 1) != 0) {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        crcTable[n] = c
+    }
+    crcReady = true
+}
+
+// CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
+public unsafe u32 Crc32(ptr<u8> p, u64 n, u32 crc = 0) {
+    if (!crcReady) {
+        MakeCrcTable()
+    }
+    u32 c = crc ^ 0xFFFFFFFF
+    for (u64 i = 0; i < n; i++) {
+        c = crcTable[((c ^ (p[i] as u32)) & 255) as u64] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+// The same over the bytes of a str.
+public u32 Crc32Str(str s, u32 crc = 0) {
+    unsafe {
+        return Crc32(s.Data(), s.length, crc)
+    }
+}
+
+// Adler-32 of `n` bytes at `p`. `adler` is a result from before (1 to start: the first sum begins at 1, the second at
+// 0). The sums are reduced every 5552 bytes: the most bytes of 255 that the second sum takes before it could pass
+// 2^32 (RFC 1950 leaves the reduction schedule to the writer; any schedule gives the same result).
+public unsafe u32 Adler32(ptr<u8> p, u64 n, u32 adler = 1) {
+    u32 a = adler & 0xFFFF
+    u32 b = adler >> 16
+    u64 i = 0
+    while (i < n) {
+        u64 stop = n
+        if (n - i > 5552) {
+            stop = i + 5552
+        }
+        while (i < stop) {
+            a += p[i] as u32
+            b += a
+            i++
+        }
+        a = a % 65521
+        b = b % 65521
+    }
+    return (b << 16) | a
+}
+
+public u32 Adler32Str(str s, u32 adler = 1) {
+    unsafe {
+        return Adler32(s.Data(), s.length, adler)
+    }
+}
+
+// ---- the C interface (section 21): what a C or C++ program links against
+export "C" u32 okay_crc32(ptr<u8> p, u64 n, u32 crc) {
+    unsafe {
+        return Crc32(p, n, crc)
+    }
+}
+export "C" u32 okay_adler32(ptr<u8> p, u64 n, u32 adler) {
+    unsafe {
+        return Adler32(p, n, adler)
+    }
+}

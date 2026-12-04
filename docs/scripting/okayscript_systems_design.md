@@ -1966,11 +1966,11 @@ it and the switch is made in the same change that deletes the C++ copy (rules 17
 
 | Order | Code | Lines | Needs | C++ test |
 |---|---|---|---|---|
-| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) or PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp` |
-| 2 | CRC32 and Adler32 (`Core/Inflate.hpp:525-556`) | 32 | C interop | `tests/test_brotli.cpp:50-68` |
-| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp` |
-| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208` |
-| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp` |
+| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) and PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp`; Noise done 2026-12-02 (section 21.5); PCG32 done 2026-12-04 (section 56: `okayscript/engine/core/rng.okay`, the same numbers and state text, Gaussian within 1 ulp; NextUInt32 1.9 times slower with `--release`) |
+| 2 | CRC32 and Adler32 (`Core/ImageWrite.hpp` Crc32, `Core/Inflate.hpp` Adler32) | 32 | C interop | `tests/test_brotli.cpp:50-68`; done 2026-12-04 (section 56: `okayscript/engine/core/checksum.okay`, the same values; CRC-32 as fast, Adler-32 1.2 times slower with `--release`) |
+| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp`; done 2026-12-04 (section 56: `okayscript/engine/core/base64.okay`, the same bytes and answers; 0.5 to 1.6 times the C++ time with `--release`) |
+| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208`; done 2026-12-04 (section 56: `okayscript/engine/math/bounds.okay`, the same bits; Raycast 1.4 times slower with `--release`) |
+| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp`; done 2026-12-04 (section 56: `okayscript/engine/core/utf8.okay` on std.core's decoder and encoder, now the only ones; the same results; 0.7 to 1.3 times the C++ time with `--release`) |
 | 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp`; done 2026-12-03 (section 27: `okayscript/native/selfhost/lexer.okay`, same token dump as the C++, 15 to 23 times slower) |
 
 ### 23.4 Decisions taken (defaults; the owner can change them)
@@ -4493,3 +4493,98 @@ of "hello"; a struct with a default-free literal computed from a loop) on all th
 
 **Written from** the language's own rules (sections 2, 3.2 and 22) and IEEE 754; our own code. Possible IP conflicts:
 none found.
+## 56. Comparative ports 2 to 5 and PCG32 (2026-12-04)
+
+Rows 1 to 5 of 23.3. Five more pieces of the engine written in OkayScript, each linked into one C++ test program with
+the C++ original (`okayscript build --emit obj`, section 21) and run on the same random inputs. The engine keeps running
+its C++ copies; no engine C++ file or CMake file changed.
+
+| Port (OkayScript file) | C++ original | Test program (`okayscript/native/tests/interop/`) | What is compared |
+|---|---|---|---|
+| `okayscript/engine/core/checksum.okay` | `okay::ImageWrite::Crc32` (`Core/ImageWrite.hpp`), `okay::inflate::detail::Adler32` (`Core/Inflate.hpp`) | `checksum_compare` | 20,000 buffers (every length 0 to 63, a tenth longer than Adler-32's 5552-byte run, 40,000 bytes of 0xFF), whole and continued over two pieces; the check values of "123456789" |
+| `okayscript/engine/core/base64.okay` | `okay::base64` (`Core/Base64.hpp`) | `base64_compare` | 50,000 encodes (both alphabets, with and without padding) and 50,000 texts for each of the three decoders: good, broken (a character changed, added or removed, line breaks, an extra '='), random |
+| `okayscript/engine/math/bounds.okay` | `okay::Bounds` / `okay::AABB` (`Math/Bounds.hpp`) | `bounds_compare` | 14 functions on 100,000 cases: empty, flat and huge boxes, NaN and infinities, rays with zero, axis-parallel and unnormalised directions, starts inside, TRS, perspective and random matrices for Transform |
+| `okayscript/engine/core/utf8.okay` | `okay::utf8` (`Core/Utf8.hpp`) | `utf8_compare` | 15 functions on 50,000 texts: well-formed characters of every length mixed with every broken kind (lone continuation bytes, cut-short sequences, overlong forms, encoded surrogates, values above U+10FFFF, C0/C1/F5..FF, random bytes) |
+| `okayscript/engine/core/rng.okay` | `okay::Rng` (`Core/Rng.hpp`, PCG32) | `rng_compare` | 2,000 generator pairs (random seeds and streams, 0, all ones) drawing 50 times each through every function, the state text after every draw, forks by number and by name, SetState on 9 broken texts |
+
+**Results, as run here** (linux-x64; `run_interop.sh` also on the windows-x64 objects through the stand-ins, as a shared
+library, and with `--release`; the linux-arm64 objects are built, their run is the ARM64 job's): every function gives
+**0 differences**: the same integers, the same bytes, the same float bits (a NaN result only has to be a NaN in
+`bounds_compare`: which operand's NaN an instruction keeps is not the source's choice; none differed). Gaussian goes
+through log, cos and sqrt, std.math's on one side and the C library's on the other, so it is allowed 1 ulp: all 7,765
+draws were exact. Each test was seen failing first: `utf8_compare` against the std.core decoder as it was (18,354 of
+50,000 walks differ: it read a broken sequence as one byte), and each of the others with one rule broken on purpose
+(Adler-32 modulo 65520: 19,709 differ; a CRC polynomial bit: 19,987; Base64's leftover-bits rule: 2,368; the slab
+test's `>`: 5,853; Below without its rejection step: 9,460 draws). A test cannot pass by seeing only one answer: the
+strict decoders, IsValid and Raycast print whether both outcomes were seen.
+
+**Time** (`OKAY_INTEROP_TIMING=1`, best of 5, ns per byte or per call; a shared 4-core machine with a load of about 10
+from other builds, so differences under about 30% are noise; C++ is g++ -O2):
+
+| Work | C++ | OkayScript debug | ratio | OkayScript `--release` | ratio |
+|---|---|---|---|---|---|
+| CRC-32, 1 MiB | 2.8 ns/byte | 2.8 | 1.00 | 2.8 | 0.99 |
+| Adler-32, 1 MiB | 0.38 | 0.88 | 2.29 | 0.48 | 1.24 |
+| Base64 encode, 1 MiB | 1.6-1.7 | 1.04 | 0.63 | 0.81 | 0.48 |
+| Base64 decode lenient, 1 MiB | 0.6 | 1.41 | 2.44 | 1.01 | 1.63 |
+| Base64 decode padded, 1 MiB | 17-22 (it grows a std::vector) | 31.8 | 1.89 | 26.5 | 1.18 |
+| Bounds Raycast (409,600 rays) | 45-47 ns/call | 102 | 2.16 | 61 | 1.36 |
+| UTF-8 Length, 1 MiB | 4.8-8.5 ns/byte | 11.9 | 2.49 | 9.3 | 1.10 |
+| UTF-8 IsValid, 1 MiB | 5.1-8.8 | 12.6 | 2.49 | 5.9 | 0.67 |
+| UTF-8 ToUtf32, 1 MiB | 4.4-8.5 | 12.2 | 1.43 | 5.6 | 1.25 |
+| Rng NextUInt32 (10,000,000) | 1.81 ns/call | 6.44 | 3.56 | 3.41 | 1.88 |
+
+With `--release` every port is within 2x of the C++. The debug builds are slower mostly from their overflow checks on
+`+` and `*` (Adler-32's sums, the loop counters) and from calls the optimizer leaves (NextUInt32 through a `ref this`
+pointer). The base64 encoder was 10.6 times slower in its first version, which picked each character with a chain of
+`if`s; it now indexes the alphabet's text, as the C++ does.
+
+**UTF-8: one decoder and one encoder.** std.core's `Utf8Decode` and `Utf8Encode` were the language's copies (`foreach`
+over a str, std.text); the engine port is built on them instead of carrying its own, and the self-hosted lexer's own
+decoder (`DecodeUtf8At` in `okayscript/native/selfhost/lexer.okay`) now calls `Utf8Decode` too. To give the engine's
+results, two rules changed: a broken sequence now takes its maximal subpart (the bytes that were right so far, at least
+one; Unicode section 3.9), not always one byte, so a cut-short character is one U+FFFD and not one per byte; and
+`Utf8Encode` writes U+FFFD for a surrogate or a value above U+10FFFF (a `char` is always a scalar, so `print` and
+`String.Push` are unchanged). `Utf8Decode` with 0 bytes left gives 0 and takes 0. Valid text is decoded by the same
+straight-line code as before (the broken case goes to a new `Utf8BrokenLength`); the benchmark check
+(`tests/bench/bench_check.py`, arm64 counts) shows +0.00% on all 12 benchmarks. `std.text`'s `AppendUtf16(List<u16>,
+str)` told a broken byte from a real U+FFFD by its length of 1; it now checks for the three bytes EF BF BD. New run test
+`tests/run/utf8_broken.okay` (its output worked out by hand): broken sequences of 1, 2 and 3 bytes, a cut-short end,
+nothing left, and the encoder on surrogates and U+110000. The selfhost comparison still gives the same token dump as
+the C++ lexer.
+
+**How the ports look.** Each keeps the C++ structure and order of operations (rule: same results first), as plain
+functions over `ptr<u8>` and a length inside `unsafe`, with methods where the C++ has an object (`Bounds`, `Rng`:
+`Rng(seed, stream)` through `Init`), default arguments where the C++ has them, and an `export "C"` function per entry
+point for the test. The CRC-32 and Base64 tables are made on the first call (the language has no values computed while
+compiling); every call makes the same table, so two threads that both make it write the same numbers. `compare_util.hpp`
+gained the shared input sequence, count line and timing helpers the five tests use (no test carries its own copy).
+
+**Compiler gaps found** (not changed here; candidates for the list in 23.2):
+- No package root for imports: `engine.math.bounds` cannot `import engine.math.vec3`, its neighbour, because a module
+  `a.b.c` is looked for at `a/b/c.okay` beside the importing file or the program, which for a file in
+  `okayscript/engine/math/` is `okayscript/engine/math/engine/math/vec3.okay`. So `bounds.okay` declares the three-float
+  `Vec3` layout itself (needed at the C boundary anyway) and writes its few vector steps per component, including
+  Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
+- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
+- No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
+- An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 55); none of these needed one.
+
+**Not done.** Rng's `Shuffle` and `Choose` are templates over any container in C++; the port has `ShuffleI32` over
+`i32`s and leaves `Choose` (one call of `Below`) to the caller. `Fork(const char*)` is `ForkNamed(str)` and, at the C
+boundary, a pointer and a length. `okay::utf8::ToWide`/`FromWide` (the platform's wchar_t) are not ported: OkayScript
+has no wchar_t; ToUtf16/ToUtf32 are what they call. Bounds keeps C++'s `Encapsulate`, `Expand` overloads under
+`EncapsulatePoint`/`Encapsulate` and `Expand`/`ExpandBy` (OkayScript has no overloading). `std.text`'s
+`String.AppendUtf16` and the port's `FromUtf16` still both join surrogate pairs (one into a String, one into a buffer);
+both encode through `Utf8Encode`. Found on the way, in the engine (not changed, the engine's C++ is not this work's):
+the engine has two Adler-32 copies, `okay::inflate::detail::Adler32` (header) and `okay::ImageWrite::Adler32`
+(`engine/src/Core/ImageWrite.cpp`), the same function. Unverified: the ARM64 runs (objects built here, run in
+`okaycodegen-run`), real Windows, and the timings on a quiet machine.
+
+**Written from**: CRC-32: ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, all bits flipped at start and
+end); Adler-32: RFC 1950 section 8.2; Base64: RFC 4648 sections 3.2, 4 and 5; UTF-8 and UTF-16: RFC 3629 and RFC 2781,
+and the Unicode standard's section 3.9 for U+FFFD of maximal subparts; PCG32: M. E. O'Neill's paper (2014), SplitMix64's
+mixing function and FNV-1a as the engine's header describes them; the box and slab ray test from the engine's own C++
+and general geometry. Every file is our own code, ported from our own C++ (same structure and constants). Possible IP
+conflicts: none found (CellWidth's ranges are the engine's own, written from UAX #11's property as ranges; PCG, SplitMix
+and FNV are published algorithms, not copied code).

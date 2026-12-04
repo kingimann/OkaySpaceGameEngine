@@ -7,7 +7,6 @@
 #include "okay/Render/SoftwareRenderer.hpp"   // GetCachedTexture: shares the texture cache
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/Atmosphere.hpp"         // sky palette, fog modes, post settings
-#include "okay/Render/PostQualityMath.hpp"   // shared bloom soft knee + AO power (UNVERIFIED on a GPU)
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
 #include "okay/Components/Character.hpp"
@@ -416,7 +415,6 @@ GLuint compile(GLenum type, const char* src) {
     return s;
 }
 const char* kQuadVert = rhi::kFullscreenVertGlsl;
-const char* kBlurFrag = rhi::kGaussianBlurGlsl;
 const char* kSsaoDepthVert =
     "#version 120\n"
     "SKIN\n"
@@ -429,38 +427,6 @@ const char* kSsaoDepthFrag =
     "  float d = clamp(length(uEye - vWorld) / uFar, 0.0, 1.0);\n"
     "  float hi = floor(d * 255.0) / 255.0;\n"                     // 16-bit pack in R+G
     "  gl_FragColor = vec4(hi, fract(d * 255.0), 0.0, 1.0);\n"
-    "}\n";
-const char* kSsaoFrag =
-    "#version 120\n"
-    "uniform sampler2D uDepth; uniform vec2 uTexel; uniform float uRadius; uniform float uFar;\n"
-    "varying vec2 vUV;\n"
-    "float depthAt(vec2 uv){ vec4 t = texture2D(uDepth, uv); return t.r + t.g / 255.0; }\n"
-    "void main(){\n"
-    "  float d = depthAt(vUV);\n"
-    "  if (d >= 0.995) { gl_FragColor = vec4(1.0); return; }\n"    // background/sky
-    "  float dist = max(d * uFar, 0.5);\n"
-    "  float sr = clamp(uRadius / dist, 0.004, 0.12);\n"           // world radius -> screen UV (approx)
-    "  float occ = 0.0;\n"
-    "  float range = uRadius * 1.6;\n"
-    "  for (int i = 0; i < 12; i++) {\n"
-    "    float a = float(i) * 2.618034;\n"                          // golden-angle spiral
-    "    float rr = sr * (0.25 + 0.75 * float(i) / 11.0);\n"
-    "    vec2 o = vec2(cos(a), sin(a)) * rr;\n"
-    "    o.x *= uTexel.x / uTexel.y;\n"                             // keep the disc round
-    "    float ds = depthAt(vUV + o);\n"
-    "    float diffW = (d - ds) * uFar;\n"                          // + = sample nearer (occluder)
-    "    if (diffW > 0.03 && diffW < range) occ += 1.0 - diffW / range;\n"
-    "  }\n"
-    "  float ao = 1.0 - occ / 12.0;\n"
-    "  gl_FragColor = vec4(ao, ao, ao, 1.0);\n"
-    "}\n";
-const char* kMulFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform float uStrength; uniform float uPower; varying vec2 vUV;\n"
-    "void main(){\n"
-    "  vec3 ao = texture2D(uSrc, vUV).rgb;\n"
-    "  if (uPower != 1.0) ao = pow(max(ao, vec3(0.0)), vec3(uPower));\n"          // PostQualityMath.hpp: AoCurve
-    "  gl_FragColor = vec4(mix(vec3(1.0), ao, uStrength), 1.0);\n"  // blended DST_COLOR*src
     "}\n";
 const char* kSkyFrag =
     "#version 120\n"
@@ -538,138 +504,6 @@ const char* kSkyFrag =
     "  }\n"
     "  if (uLin > 0.5) col = pow(max(col, vec3(0.0)), vec3(2.2));\n"              // linear for the HDR chain
     "  gl_FragColor = vec4(col, 1.0);\n"
-    "}\n";
-
-// Bright-pass + 2x2 box downsample (uThresh 0 = plain downsample).
-const char* kDownFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uThresh; uniform float uRadius; uniform float uSoft; varying vec2 vUV;\n"
-    OKAY_BLOOM_KNEE_SRC                                                          // soft knee (PostQualityMath.hpp); uSoft 0 = the old hard cut
-    "vec3 tap(vec2 uv){ vec3 c = texture2D(uSrc, uv).rgb; float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "  float k = bloomK(l, uThresh, uSoft); return c * k; }\n"
-    "void main(){ vec2 o = uTexel * uRadius;\n"
-    "  vec3 s = tap(vUV + vec2(-o.x, -o.y)) + tap(vUV + vec2(o.x, -o.y)) + tap(vUV + vec2(-o.x, o.y)) + tap(vUV + vec2(o.x, o.y));\n"
-    "  gl_FragColor = vec4(s * 0.25, 1.0); }\n";
-
-// Exposure, bloom composite, tonemap, colour grading and vignette in one pass.
-// The alpha trick: the host composites this image over its own sky, so a sky
-// pixel (alpha 0) that bloom or the vignette touch is written as "colour at
-// coverage" (black at alpha v darkens whatever is behind by 1 - v).
-const char* kUberFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform sampler2D uBloomA; uniform sampler2D uBloomC;\n"
-    "uniform float uExposure; uniform float uLinearIn; uniform float uTonemap;\n"
-    "uniform float uBloomOn; uniform float uBloomIntensity;\n"
-    "uniform float uGradeOn; uniform float uTemperature; uniform float uTint; uniform float uSaturation; uniform float uContrast;\n"
-    "uniform vec3 uLift; uniform vec3 uGamma; uniform vec3 uGain;\n"
-    "uniform float uVignette; uniform float uVignetteSmooth; uniform float uAspect;\n"
-    "varying vec2 vUV;\n"
-    // Tone curves. Source: aces(): K. Narkowicz, "ACES Filmic Tone Mapping Curve" (blog, 2016); hable() A-F and the white
-    // point 11.2: J. Hable, "Uncharted 2: HDR Lighting" (GDC 2010). Published formulas, used as published.
-    "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
-    "vec3 hable(vec3 v){ float A = 0.15, B = 0.50, C = 0.10, D = 0.20, E = 0.02, F = 0.30;\n"
-    "  return ((v*(A*v+C*B)+D*E)/(v*(A*v+B)+D*F))-E/F; }\n"
-    "vec3 filmic(vec3 x){ return clamp(hable(x * 2.0) / hable(vec3(11.2)), 0.0, 1.0); }\n"
-    "void main(){\n"
-    "  vec4 s = texture2D(uSrc, vUV);\n"
-    "  vec3 c = s.rgb * uExposure;\n"
-    "  float blLum = 0.0;\n"
-    "  if (uBloomOn > 0.5) {\n"
-    "    vec3 bl = (texture2D(uBloomA, vUV).rgb + texture2D(uBloomC, vUV).rgb) * (0.5 * uBloomIntensity * uExposure);\n"
-    "    c += bl; blLum = dot(bl, vec3(0.2126, 0.7152, 0.0722));\n"
-    "  }\n"
-    "  if (uLinearIn > 0.5) {\n"
-    "    if (uTonemap > 1.5) c = filmic(c); else if (uTonemap > 0.5) c = aces(c); else c = clamp(c, 0.0, 1.0);\n"
-    "    c = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));\n"
-    "  } else c = clamp(c, 0.0, 1.0);\n"
-    "  if (uGradeOn > 0.5) {\n"
-    "    c *= vec3(1.0 + 0.25 * uTemperature, 1.0 + 0.2 * uTint, 1.0 - 0.25 * uTemperature);\n"   // white balance
-    "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "    c = l + (c - l) * uSaturation;\n"
-    "    c = (c - 0.5) * uContrast + 0.5;\n"
-    "    c = c * (1.0 + uGain) + uLift * (1.0 - c);\n"                                           // lift the blacks, scale the whites
-    "    c = pow(max(c, vec3(0.0)), vec3(1.0) / max(vec3(1.0) + uGamma * 0.75, vec3(0.1)));\n"   // mid-tone gamma
-    "  }\n"
-    "  float cov = clamp(s.a + blLum * 2.0, 0.0, 1.0);\n"
-    "  float v = 0.0;\n"
-    "  if (uVignette > 0.0) {\n"
-    "    vec2 d = (vUV - 0.5) * vec2(uAspect, 1.0) * 2.0;\n"
-    "    float r = length(d) / sqrt(uAspect * uAspect + 1.0);\n"
-    "    v = 0.8 * uVignette * smoothstep(max(1.0 - uVignetteSmooth * 1.3, 0.0), 1.05, r);\n"
-    "  }\n"
-    "  vec3 pc = c * cov * (1.0 - v);\n"
-    "  float oa = 1.0 - (1.0 - v) * (1.0 - cov);\n"
-    "  gl_FragColor = vec4(oa > 1e-4 ? pc / oa : vec3(0.0), oa);\n"
-    "}\n";
-
-// Edge smoothing (the scene's "fxaa" switch; provenance audit A3). Our own pass, written from the general idea of
-// image-space anti-aliasing only (find a brightness edge, blend along it), no published shader followed:
-//   - brightness with the Rec. 709 luma weights (ITU-R BT.709) at the pixel and its four side neighbours;
-//   - a pixel is an edge when the spread of those five is above 0.02 + 0.06 x the brightest;
-//   - the edge runs across the brightness slope (right - left, down - up); taps at 1 and 2.5 texels along it on
-//     both sides, weights pixel 1 : near pair 2 : far pair 1, mixed in premultiplied alpha so a silhouette against
-//     an empty background keeps its colour, and blended in by 8 x the spread (all of it from a spread of 0.125).
-// The constants were chosen with tests/test_gl_post_alpha.cpp on Mesa (a turned cube: more part-covered silhouette
-// pixels, less total variation, no value outside its 5 x 5 neighbourhood, flat faces and empty background unchanged;
-// taps further than 2.5 texels started to overshoot that neighbourhood).
-const char* kEdgeSmoothFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform vec2 uTexel; varying vec2 vUV;\n"
-    "float brightness(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-    "vec4 premul(vec2 at){ vec4 t = texture2D(uSrc, at); return vec4(t.rgb * t.a, t.a); }\n"
-    "void main(){\n"
-    "  vec4 c = texture2D(uSrc, vUV);\n"
-    "  float m = brightness(c.rgb);\n"
-    "  float up = brightness(texture2D(uSrc, vUV - vec2(0.0, uTexel.y)).rgb);\n"
-    "  float down = brightness(texture2D(uSrc, vUV + vec2(0.0, uTexel.y)).rgb);\n"
-    "  float left = brightness(texture2D(uSrc, vUV - vec2(uTexel.x, 0.0)).rgb);\n"
-    "  float right = brightness(texture2D(uSrc, vUV + vec2(uTexel.x, 0.0)).rgb);\n"
-    "  float top = max(m, max(max(up, down), max(left, right)));\n"
-    "  float spread = top - min(m, min(min(up, down), min(left, right)));\n"
-    "  vec2 slope = vec2(right - left, down - up);\n"
-    "  float steep = length(slope);\n"
-    "  if (spread < 0.02 + 0.06 * top || steep < 1e-4) { gl_FragColor = c; return; }\n"
-    "  vec2 along = vec2(-slope.y, slope.x) * (uTexel / steep);\n"
-    "  vec4 own = vec4(c.rgb * c.a, c.a);\n"
-    "  vec4 sum = own + (premul(vUV + along) + premul(vUV - along)) * 2.0\n"
-    "           + premul(vUV + along * 2.5) + premul(vUV - along * 2.5);\n"
-    "  vec4 o = mix(own, sum * (1.0 / 7.0), clamp(spread * 8.0, 0.0, 1.0));\n"
-    "  gl_FragColor = o.a > 1e-4 ? vec4(o.rgb / o.a, o.a) : c;\n"
-    "}\n";
-
-// Depth of field: blend toward the blurred frame by how far the pixel's linear
-// depth (the SSAO depth pass) sits outside the focus range. The blurred copy is
-// premultiplied (colour times coverage, kDofCopyFrag + kDofBlurFrag) and the mix
-// happens premultiplied too, so an empty pixel (alpha 0, where the host paints its
-// sky) stays empty and a far object fades into the sky without a dark fringe.
-// Before, the copy and blur wrote alpha 1, which turned the sky an opaque dark blur.
-const char* kDofFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform sampler2D uBlur; uniform sampler2D uDepth;\n"
-    "uniform float uFocus; uniform float uRange; uniform float uFar; varying vec2 vUV;\n"
-    "void main(){\n"
-    "  vec4 t = texture2D(uDepth, vUV); float dn = t.r + t.g / 255.0;\n"
-    "  float d = dn >= 0.995 ? uFar * 4.0 : dn * uFar;\n"                           // background: far away
-    "  float coc = clamp((abs(d - uFocus) - uRange * 0.5) / max(uRange, 1e-3), 0.0, 1.0);\n"
-    "  vec4 s = texture2D(uSrc, vUV);\n"
-    "  vec4 p = mix(vec4(s.rgb * s.a, s.a), texture2D(uBlur, vUV), coc);\n"         // premultiplied mix
-    "  gl_FragColor = vec4(p.a > 1e-4 ? p.rgb / p.a : vec3(0.0), p.a);\n"
-    "}\n";
-// The depth of field's blurred copy: the display image premultiplied by its coverage ...
-const char* kDofCopyFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; varying vec2 vUV;\n"
-    "void main(){ vec4 c = texture2D(uSrc, vUV); gl_FragColor = vec4(c.rgb * c.a, c.a); }\n";
-// ... blurred with the same 9-tap gaussian as kBlurFrag, alpha included.
-const char* kDofBlurFrag =
-    "#version 120\n"
-    "uniform sampler2D uSrc; uniform vec2 uDir; varying vec2 vUV;\n"
-    "void main(){\n"
-    // 9-tap gaussian in 5 linear taps: weights and offsets derived in SsaoMath.hpp (OKAY_SSAO_BLUR_*), checked by tests/test_post_quality_math.cpp.
-    "  vec4 s = texture2D(uSrc, vUV) * 0.227027;\n"
-    "  s += (texture2D(uSrc, vUV + uDir * 1.384615) + texture2D(uSrc, vUV - uDir * 1.384615)) * 0.316216;\n"
-    "  s += (texture2D(uSrc, vUV + uDir * 3.230769) + texture2D(uSrc, vUV - uDir * 3.230769)) * 0.070270;\n"
-    "  gl_FragColor = s;\n"
     "}\n";
 
 GLuint buildQuadProgram(const char* fragSrc) {

@@ -19,13 +19,10 @@
 //      below 1 the effect spreads wider and lighter. Power 1 is exactly today's
 //      look. Default 1.
 //
-// The GLSL / HLSL function text (OKAY_BLOOM_KNEE_SRC) is one string: both
-// languages accept it as written. It is pasted into the OpenGL bright-pass shader
-// and the Direct3D 11 PSDown shader. test_post_quality_math.cpp checks the maths
-// on the CPU and that both renderers paste the same text.
-//
-// UNVERIFIED on a real GPU: only the CPU maths is run here; the shaders are
-// compile-checked (Direct3D 11, MinGW) or not compiled at all (GLSL).
+// The shader side is the post chain's (rhi::PostChain, RHI/PostChain.cpp: the "post down" and
+// "post ao apply" OkayShader sources, one for every backend). test_post_quality_math.cpp checks
+// the maths on the CPU and the source text; the passes run on the RHI's Software and OpenGL
+// devices in the tests; Direct3D is UNVERIFIED (compile-checked with MinGW only).
 // ---------------------------------------------------------------------------
 #include <cmath>
 
@@ -58,8 +55,3 @@ inline float ApplyPowered(float ao, float strength, float power) {
 
 } // namespace postq
 } // namespace okay
-
-#define OKAY_BLOOM_KNEE_SRC \
-    "float bloomK(float l, float t, float soft){ float knee = t * soft;\n" \
-    "  float s = clamp(l - t + knee, 0.0, 2.0 * knee); s = s * s / (4.0 * knee + 1e-5);\n" \
-    "  return max(max(s, l - t), 0.0) / max(l, 1e-4); }\n"

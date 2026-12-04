@@ -124,7 +124,6 @@
    "engine/include/okay/Math/VecInt.hpp": 2,
    "engine/src/Core/AssetDatabase.cpp": 2,
    "engine/src/Render/WeldMap.hpp": 1,
-   "tests/bench_frame.cpp": 1,
    "tests/crypto_timing.cpp": 3,
    "tests/test_anim_clip_tools.cpp": 1,
    "tests/test_anticheat_golden.cpp": 2,

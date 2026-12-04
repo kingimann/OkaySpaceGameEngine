@@ -41,7 +41,7 @@ namespace okay {
 class SkinnedMesh;
 class GpuTimer;
 class RenderFrameMarks;
-namespace rhi { class Device; class BloomPass; class ParticlePass; }
+namespace rhi { class Device; class BloomPass; class ParticlePass; class PostChain; }
 
 class GLRenderer {
 public:
@@ -169,26 +169,27 @@ private:
     bool EnsureQuad();
     void DrawQuad();                      // the fullscreen quad with attribute 0 bound
     bool EnsureSkyProgram();
-    bool EnsurePostChain();               // uber / edge smoothing / DoF / downsample programs
-    bool EnsurePostTargets(int w, int h, bool hdr);
+    bool EnsurePostTargets(int w, int h);   // the chain's RGBA8 output
     void DestroyPostTargets();
     void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore,
                          const struct Frustum& viewFr);   // the half-res packed-depth pass (SSAO, DoF)
     void DestroyShadow();
-    bool EnsurePostProgs();               // the fullscreen blur program (SSAO, post chain) + the quad
-    void DestroyBloom();
     // Bloom without the post chain runs on the RHI (docs/rendering/rhi.md): an RHI OpenGL device on this
     // context and the RHI bloom pass, made on first use. Declared in this order so the pass goes first.
     bool EnsureRhiBloom();
     std::unique_ptr<rhi::Device> m_rhi;
     std::unique_ptr<rhi::BloomPass> m_rhiBloom;
     bool m_rhiFailed = false;
+    // The scene post chain and ambient occlusion: rhi::PostChain on m_rhi, made on first use.
+    bool EnsureRhiPost();
+    std::unique_ptr<rhi::PostChain> m_rhiPost;
+    bool m_postFailed = false;
     // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on m_rhi, made on first use.
     std::unique_ptr<rhi::ParticlePass> m_rhiParticles;
     bool m_drawParticles = false, m_particlesFailed = false;
     std::size_t m_lastParticles = 0, m_lastParticleBatches = 0;
     void DrawSceneParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, const GameObject* ignore, int w, int h, bool linear);
-    bool EnsureSsaoProgs();               // linear-depth + AO + multiply programs
+    bool EnsureSsaoProgs();               // the linear-depth pre-pass program
     bool EnsureSsaoTargets(int w, int h);
     void DestroySsao();
 
@@ -203,23 +204,12 @@ private:
     int m_uLRect = -1, m_uLRight = -1, m_uLUp = -1, m_uCookieTex = -1, m_uCookieRows = -1, m_uSunSoft = -1, m_uFadeDist = -1;
     unsigned int m_localFbo = 0, m_localTex = 0;              // spot/point light tile atlas (4x4)
     int m_localW = 0, m_localH = 0;
-    // The post chain's bloom: half-res ping-pong pair (A/B) and the separable gaussian blur.
-    unsigned int m_quadVbo = 0;                               // fullscreen quad (2 tris)
-    unsigned int m_blurProg = 0;
-    unsigned int m_bloomFboA = 0, m_bloomTexA = 0;
-    unsigned int m_bloomFboB = 0, m_bloomTexB = 0;
-    int m_bloomW = 0, m_bloomH = 0;
-    int m_ublSrc = -1, m_ublDir = -1;                         // blur uniforms
-    // SSAO: geometry re-rendered at half res as packed linear depth, a spiral
-    // depth-difference AO pass, one blur round, multiplicative composite.
-    unsigned int m_ssaoDepthProg = 0, m_ssaoProg = 0, m_mulProg = 0;
+    unsigned int m_quadVbo = 0;                               // fullscreen quad (2 tris): the sky pass
+    // SSAO and depth of field read opaque geometry re-rendered at half res as packed linear depth.
+    unsigned int m_ssaoDepthProg = 0;
     unsigned int m_ssaoDepthFbo = 0, m_ssaoDepthTex = 0, m_ssaoDepthRb = 0;
-    unsigned int m_ssaoFboA = 0, m_ssaoTexA = 0;
-    unsigned int m_ssaoFboB = 0, m_ssaoTexB = 0;
     int m_ssaoW = 0, m_ssaoH = 0;
     int m_usdMVP = -1, m_usdModel = -1, m_usdEye = -1, m_usdFar = -1;   // depth pass
-    int m_usDepth = -1, m_usTexel = -1, m_usRadius = -1, m_usFar = -1;  // AO pass
-    int m_umSrc = -1, m_umStrength = -1, m_umPower = -1;                                // multiply
     int m_w = 0, m_h = 0, m_samples = 0;
     bool m_hdr = false;               // the live target set is RGBA16F (post chain active)
     bool m_hdrUnsupported = false;    // float targets failed to build once: stay on RGBA8
@@ -230,20 +220,8 @@ private:
         m_uskCloudScale = -1, m_uskCloudOffset = -1, m_uskTime = -1, m_uskLin = -1,
         m_uskMode = -1, m_uskTop = -1, m_uskHor = -1, m_uskBot = -1, m_uskHorizonPos = -1,
         m_uskSunOn = -1, m_uskSunPos = -1, m_uskSunRad = -1, m_uskStarsOn = -1, m_uskViewSize = -1;
-    unsigned int m_uberProg = 0, m_edgeSmoothProg = 0, m_dofProg = 0, m_downProg = 0;
-    int m_uuSrc = -1, m_uuBloomA = -1, m_uuBloomC = -1, m_uuExposure = -1, m_uuLinearIn = -1, m_uuTonemap = -1,
-        m_uuBloomOn = -1, m_uuBloomIntensity = -1, m_uuGradeOn = -1, m_uuTemperature = -1, m_uuTint = -1,
-        m_uuSaturation = -1, m_uuContrast = -1, m_uuLift = -1, m_uuGamma = -1, m_uuGain = -1,
-        m_uuVignette = -1, m_uuVignetteSmooth = -1, m_uuAspect = -1;
-    int m_ufSrc = -1, m_ufTexel = -1;                                   // edge smoothing
-    int m_udfSrc = -1, m_udfBlur = -1, m_udfDepth = -1, m_udfFocus = -1, m_udfRange = -1, m_udfFar = -1;   // DoF
-    unsigned int m_dofCopyProg = 0, m_dofBlurProg = 0;                 // DoF: premultiplied copy + blur (alpha kept)
-    int m_udcSrc = -1, m_udbSrc = -1, m_udbDir = -1;
-    int m_udnSrc = -1, m_udnTexel = -1, m_udnThresh = -1, m_udnRadius = -1, m_udnSoft = -1;                                 // downsample
     unsigned int m_outFbo = 0, m_outTex = 0;                            // RGBA8 result of the chain
-    unsigned int m_pingFbo[2] = {0, 0}, m_pingTex[2] = {0, 0};          // full-res RGBA8 pair (DoF / FXAA)
-    unsigned int m_bloomFboC = 0, m_bloomTexC = 0, m_bloomFboD = 0, m_bloomTexD = 0;   // quarter-res bloom pair
-    int m_postW = 0, m_postH = 0; bool m_postHdr = false;
+    int m_postW = 0, m_postH = 0;
     std::chrono::steady_clock::time_point m_clock0;                     // cloud drift clock
     bool m_clockSet = false;
     float m_skyTime = 0.0f;
@@ -251,10 +229,11 @@ private:
     // Render targets for the OTHER view sizes in use (Scene view, Game view, Camera
     // Preview, Animation preview all differ): parked and swapped back in instead of
     // deleting + re-creating the MSAA / resolve / bloom / SSAO targets every view.
+    static constexpr int kSizeSetIds = 10;
     struct SizeSet {
-        int w = 0, h = 0, samples = 0, bloomW = 0, bloomH = 0, ssaoW = 0, ssaoH = 0, postW = 0, postH = 0;
-        bool hdr = false, postHdr = false;
-        unsigned int ids[26] = {};
+        int w = 0, h = 0, samples = 0, ssaoW = 0, ssaoH = 0, postW = 0, postH = 0;
+        bool hdr = false;
+        unsigned int ids[kSizeSetIds] = {};
         unsigned lastUse = 0;
     };
     std::vector<SizeSet> m_parkedSets;

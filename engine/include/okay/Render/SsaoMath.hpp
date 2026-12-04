@@ -2,9 +2,8 @@
 // ---------------------------------------------------------------------------
 // Screen-space ambient occlusion (SSAO), the maths in one place.
 //
-// This is the algorithm the OpenGL renderer runs (GLRenderer.cpp: kSsaoFrag,
-// kBlurFrag, kMulFrag), written once so it can be unit tested on the CPU and so
-// the Direct3D 11 renderer shares the SAME numbers:
+// This is the algorithm the post chain runs (rhi::PostChain, RHI/PostChain.cpp: one OkayShader source for
+// every backend), written once more here in C++ so it can be unit tested on the CPU:
 //
 //   1. Depth: opaque geometry as depth / far (0..1) at half resolution.
 //   2. Estimate: for each pixel, 12 taps on a golden-angle spiral around it. A tap
@@ -13,14 +12,12 @@
 //   3. Blur: a 9-tap gaussian (5 linear taps), horizontal then vertical.
 //   4. Apply: colour *= mix(1, ao, strength).
 //
-// The constants are macros so the C++ below and the HLSL string (OKAY_SSAO_HLSL,
-// pasted into the Direct3D 11 shader source) are built from the very same
-// literals. test_ssao_math.cpp checks both. The HLSL expects the host shader to
-// declare uTex (t0), uNormalTex (t1), uSampClamp, uTexelDir and uP7 (x = radius,
-// y = far, z = strength, w = AO power) and the PSQuad struct, as D3D11Renderer.cpp does.
+// The constants are macros so the C++ below and the passes' OkayShader sources (PostChain.cpp) are
+// built from the very same literals. test_ssao_math.cpp checks both. The depth image is linear depth / far,
+// packed in RGBA8 (r + g / 255, the OpenGL renderer) or a float image (the Direct3D renderers).
 //
-// UNVERIFIED on a real GPU: the CPU functions are unit tested here, the HLSL and
-// the Direct3D 11 pass that uses it have only been compile-checked (MinGW).
+// The CPU functions are unit tested here; the passes run on the RHI's Software and OpenGL devices in the
+// tests (rhi, rhi_gl); Direct3D is UNVERIFIED (compile-checked with MinGW only).
 // ---------------------------------------------------------------------------
 #include <cmath>
 #include <cstddef>
@@ -179,42 +176,3 @@ inline Grid Blur(const Grid& in, int dx, int dy) {
 
 } // namespace ssao
 } // namespace okay
-
-// ---- HLSL (Direct3D 11) -------------------------------------------------------
-// Pasted into the Direct3D 11 shader source after the post-chain declarations.
-// PSAoDepth writes view depth / far (SV_Position.w is 1 / clip w); PSAo is the
-// estimate; the existing PSBlur is the blur; PSAoMul applies the result.
-#define OKAY_SSAO_HLSL \
-    "float4 PSAoDepth(float4 pos : SV_POSITION) : SV_TARGET {\n" \
-    "  return float4(saturate((1.0 / pos.w) / uP7.y), 0.0, 0.0, 1.0);\n" \
-    "}\n" \
-    "float ssaoDepthAt(float2 uv) {\n"                       /* point fetch: depths must not be blended */ \
-    "  float2 sz = 1.0 / uTexelDir.xy;\n" \
-    "  int2 q = int2(clamp(floor(uv * sz), float2(0.0, 0.0), sz - 1.0));\n" \
-    "  return uTex.Load(int3(q, 0)).r;\n" \
-    "}\n" \
-    "float4 PSAo(PSQuad i) : SV_TARGET {\n" \
-    "  float d = ssaoDepthAt(i.uv);\n" \
-    "  if (d >= " OKAY_SSAO_STR(OKAY_SSAO_BACKGROUND) ") return float4(1.0, 1.0, 1.0, 1.0);\n" \
-    "  float dist = max(d * " OKAY_SSAO_STR(OKAY_SSAO_FAR) ", " OKAY_SSAO_STR(OKAY_SSAO_MIN_DIST) ");\n" \
-    "  float sr = clamp(uP7.x / dist, " OKAY_SSAO_STR(OKAY_SSAO_SR_MIN) ", " OKAY_SSAO_STR(OKAY_SSAO_SR_MAX) ");\n" \
-    "  float occ = 0.0;\n" \
-    "  float range = uP7.x * " OKAY_SSAO_STR(OKAY_SSAO_RANGE_SCALE) ";\n" \
-    "  [unroll] for (int k = 0; k < " OKAY_SSAO_STR(OKAY_SSAO_TAPS) "; k++) {\n" \
-    "    float a = float(k) * " OKAY_SSAO_STR(OKAY_SSAO_GOLDEN) ";\n" \
-    "    float rr = sr * (" OKAY_SSAO_STR(OKAY_SSAO_RING_MIN) " + " OKAY_SSAO_STR(OKAY_SSAO_RING_SPAN) " * float(k) / " OKAY_SSAO_STR(OKAY_SSAO_TAPS_M1) ");\n" \
-    "    float2 o = float2(cos(a), sin(a)) * rr;\n" \
-    "    o.x *= uTexelDir.x / uTexelDir.y;\n" \
-    "    float ds = ssaoDepthAt(i.uv + o);\n" \
-    "    float diffW = (d - ds) * " OKAY_SSAO_STR(OKAY_SSAO_FAR) ";\n" \
-    "    if (diffW > " OKAY_SSAO_STR(OKAY_SSAO_MIN_DIFF) " && diffW < range) occ += 1.0 - diffW / range;\n" \
-    "  }\n" \
-    "  float ao = 1.0 - occ / " OKAY_SSAO_STR(OKAY_SSAO_TAPS) ".0;\n" \
-    "  return float4(ao, ao, ao, 1.0);\n" \
-    "}\n" \
-    "float4 PSAoMul(PSQuad i) : SV_TARGET {\n"                /* colour in t0, blurred AO in t1 */ \
-    "  float4 c = uTex.Sample(uSampClamp, i.uv);\n" \
-    "  float a = uNormalTex.Sample(uSampClamp, i.uv).r;\n" \
-    "  if (uP7.w != 1.0) a = pow(max(a, 0.0), uP7.w);\n"        /* PostQualityMath.hpp: AoCurve; w = power, 1 = unchanged */ \
-    "  return float4(c.rgb * lerp(1.0, a, saturate(uP7.z)), c.a);\n" \
-    "}\n"

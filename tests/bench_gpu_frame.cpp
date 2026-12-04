@@ -12,6 +12,9 @@
 //          bench_gpu_frame --baseline            print the counts as baseline lines (paste into the baseline file)
 //          bench_gpu_frame --check <file>        fail (exit 1) when a count is above its line in <file>
 //          bench_gpu_frame --dump <dir>          also write each scene's last picture as <dir>/<scene>.rgba (raw RGBA8)
+// The post scenes (postall, postlite) run the scene post chain (rhi::PostChain since round 4); with postall the bench
+// also times the software renderer's own post passes against the same chain on the RHI's Software device
+// ("software_post" line: the question whether the software renderer can use the chain).
 // The particle scenes (particles10k, particles100k) draw their Particle Systems inside the frame (GLRenderer::
 // SetDrawParticles: rhi::ParticlePass, one instanced draw per system) and also report the same frame without particles
 // and the CPU cost of the player's own particle steps for the same particles (its half-resolution software depth pass,
@@ -30,6 +33,7 @@
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Render/RHI/PostChain.hpp"
 #include "okay/Render/MeshHash.hpp"   // meshhash::Bytes: the picture hash
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/Visibility.hpp"
@@ -175,6 +179,39 @@ BenchScene MakeParticles(const char* name, int total) {
     b.particles = true;
     return b;
 }
+// The scene post chain (rhi::PostChain since round 4): 120 boxes, some bright enough to glow, on a floor; "postall"
+// turns on every effect (ambient occlusion, bloom, filmic curve, grading, vignette, depth of field, edge smoothing),
+// "postlite" only the ones that need no depth image (bloom, ACES, grading, vignette).
+BenchScene MakePost(const char* name, bool all) {
+    BenchScene b; b.name = name; b.scene = std::make_unique<Scene>(name);
+    Scene& s = *b.scene;
+    AddSun(s);
+    AddMesh(s, "Floor", Mesh::Cube(1.0f), {0, -0.5f, 0}, Color(0.45f, 0.45f, 0.42f), {50, 1, 50});
+    Lcg r(41);
+    const Mesh cube = Mesh::Cube(1.0f);
+    for (int i = 0; i < 120; ++i) {
+        MeshRenderer* mr = AddMesh(s, "Box", cube, {r.Range(-18, 18), r.Range(0.5f, 2.5f), r.Range(-18, 18)},
+                                   i % 10 == 0 ? Color(1.0f, 0.95f, 0.7f) : Color(0.3f + 0.05f * (i % 8), 0.5f, 0.6f - 0.04f * (i % 8)),
+                                   {1.0f + 0.1f * (float)(i % 5), 1.0f, 1.0f});
+        mr->specular = 0.3f;
+    }
+    auto& rs = s.renderSettings;
+    auto& ps = rs.post;
+    ps.bloom = true; ps.bloomThreshold = 0.7f; ps.bloomIntensity = 0.8f; ps.bloomSoftness = 0.5f;
+    ps.grading = true; ps.temperature = 0.2f; ps.saturation = 1.15f; ps.contrast = 1.1f; ps.lift = Vec3{0.02f, 0.0f, 0.03f};
+    rs.vignette = 0.5f;
+    ps.exposure = 1.1f;
+    if (all) {
+        ps.tonemap = Scene::RenderSettings::PostSettings::TonemapFilmic;
+        ps.ssao = true; ps.ssaoRadius = 0.8f; ps.ssaoIntensity = 0.9f;
+        ps.dof = true; ps.dofFocus = 30.0f; ps.dofRange = 12.0f;
+        ps.fxaa = true;
+    }
+    return b;
+}
+BenchScene MakePostAll() { return MakePost("postall", true); }
+BenchScene MakePostLite() { return MakePost("postlite", false); }
+
 BenchScene MakeParticles10k() { return MakeParticles("particles10k", 10000); }
 BenchScene MakeParticles100k() { return MakeParticles("particles100k", 100000); }
 
@@ -209,7 +246,7 @@ double PassCpuMs(const Scene& s, const Mat4& vp, const Vec3& eye, int reps) {
 }
 
 std::vector<std::function<BenchScene()>> AllScenes() {
-    return {MakeCubes, MakeStatic, MakeTextured, MakeGlass, MakeParticles10k, MakeParticles100k};
+    return {MakeCubes, MakeStatic, MakeTextured, MakeGlass, MakeParticles10k, MakeParticles100k, MakePostAll, MakePostLite};
 }
 
 // The player's own CPU steps for the scene's particles (player/PlayerRun.cpp, 3D particles): a half-resolution software
@@ -320,6 +357,68 @@ Result Run(BenchScene& b, GLRenderer& gl, int W, int H, int warmup, int frames, 
     return r;
 }
 
+// The software renderer's cost question (docs/rendering/rhi.md, round 4): the same effects on a W x H frame, (a) by the
+// software renderer's own C++ passes (ApplyBloom, ApplyScenePost, ApplySceneDof, ApplyFXAA; its SSAO needs its G-buffer
+// and is left out) and (b) by rhi::PostChain on the RHI's Software device (the CPU programs of the OkayShader passes:
+// bloom, the uber pass, depth of field, edge smoothing; and once more with ambient occlusion). Median ms of `reps` runs.
+struct SoftPostMs { double renderer = 0, device = 0, deviceAo = 0; };
+SoftPostMs SoftwarePostCost(int W, int H, int reps) {
+    SoftPostMs r;
+    Raster ras; ras.Resize(W, H);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const bool bright = (x / 16 + y / 12) % 7 == 0;
+            ras.color[(std::size_t)y * W + x] = Raster::PackRGB(bright ? 1.0f : 0.2f + 0.6f * x / W, bright ? 0.95f : 0.3f + 0.5f * y / H, 0.4f);
+            ras.depth[(std::size_t)y * W + x] = 1.0f / (5.0f + 40.0f * (float)x / (float)W);
+        }
+    const Raster src = ras;
+    Scene::RenderSettings rs;
+    rs.post.bloom = true; rs.post.grading = true; rs.post.saturation = 1.1f; rs.vignette = 0.4f; rs.post.dof = true; rs.post.fxaa = true;
+    const ScenePostPlan plan = PlanScenePost(rs);
+    const Mat4 vp = Mat4::Perspective(60.0f, (float)W / (float)H, 0.1f, 200.0f);
+    const bool bloomWas = BloomEnabled(), fxaaWas = FXAAEnabled();
+    BloomEnabled() = true; FXAAEnabled() = true;
+    std::vector<double> ms;
+    for (int k = 0; k < reps; ++k) {
+        ras = src;
+        const auto t0 = std::chrono::steady_clock::now();
+        ApplyBloom(ras); ApplyScenePost(ras, plan); ApplySceneDof(ras, rs.post.dofFocus, rs.post.dofRange, vp); ApplyFXAA(ras);
+        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    BloomEnabled() = bloomWas; FXAAEnabled() = fxaaWas;
+    r.renderer = Median(ms);
+    auto dev = rhi::CreateSoftwareDevice();
+    std::vector<std::uint8_t> px((std::size_t)W * H * 4), dpx((std::size_t)(W / 2) * (H / 2) * 4, 0);
+    for (int y = 0; y < H; ++y)   // RHI rows bottom first
+        std::memcpy(&px[(std::size_t)y * W * 4], &src.color[(std::size_t)(H - 1 - y) * W], (std::size_t)W * 4);
+    for (std::size_t i = 0; i < dpx.size(); i += 4) { dpx[i] = 30; dpx[i + 3] = 255; }
+    rhi::TextureDesc fd; fd.width = W; fd.height = H; fd.renderTarget = true; fd.initialData = px.data();
+    rhi::TextureDesc dd; dd.width = W / 2; dd.height = H / 2; dd.initialData = dpx.data();
+    rhi::TextureDesc od; od.width = W; od.height = H; od.renderTarget = true;
+    rhi::PostFrame pf; pf.w = W; pf.h = H; pf.dw = W / 2; pf.dh = H / 2;
+    pf.frame = dev->CreateTexture(fd); pf.depth = dev->CreateTexture(dd); pf.out = dev->CreateTexture(od);
+    {
+        rhi::PostChain chain;
+        if (chain.Init(*dev)) {
+            rhi::PostChainSettings s = rhi::PostSettingsFor(rs, false);
+            s.ao = false;
+            for (int pass = 0; pass < 2; ++pass) {
+                ms.clear();
+                for (int k = 0; k < reps; ++k) {
+                    dev->UpdateTexture(pf.frame, px.data());
+                    const auto t0 = std::chrono::steady_clock::now();
+                    chain.Apply(pf, s);
+                    ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+                (pass == 0 ? r.device : r.deviceAo) = Median(ms);
+                s.ao = true;
+            }
+        }
+    }
+    dev->Destroy(pf.frame); dev->Destroy(pf.depth); dev->Destroy(pf.out);
+    return r;
+}
+
 // "scene metric value" lines; '#' starts a comment.
 std::map<std::string, std::uint64_t> ReadBaseline(const std::string& path, bool& ok) {
     std::map<std::string, std::uint64_t> out;
@@ -377,6 +476,11 @@ int main(int argc, char** argv) {
             std::printf("GPUBENCH %-12s particles=%zu particle_draws=%zu cpu_ms_without_particles=%.3f player_particle_steps_ms=%.3f"
                         " particle_pass_cpu_ms=%.3f\n",
                         r.scene.c_str(), r.particles, r.particleDraws, r.cpuMsNoParticles, r.playerStepsMs, r.passCpuMs);
+    }
+    if (only.empty() || only == "postall") {   // the software renderer's question (see SoftwarePostCost)
+        const SoftPostMs sp = SoftwarePostCost(W, H, std::max(3, frames / 3));
+        std::printf("GPUBENCH software_post %dx%d software_renderer_post_ms=%.3f rhi_software_device_chain_ms=%.3f rhi_software_device_chain_with_ao_ms=%.3f\n",
+                    W, H, sp.renderer, sp.device, sp.deviceAo);
     }
     if (printBaseline)
         for (const Result& r : results)

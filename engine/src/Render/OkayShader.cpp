@@ -8,6 +8,7 @@
 // emitters, a linear register code with forward jumps and counted loops). No code taken from
 // any other shading language, compiler or engine.
 #include "okay/Render/OkayShader.hpp"
+#include "okay/Render/Spirv.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Debug/DebugUtil.hpp"
 
@@ -926,20 +927,22 @@ private:
 enum class Lang : std::uint8_t { Glsl, Hlsl, Msl };
 class Emitter {
 public:
-    Emitter(const Parser& p, const Compiled& c, Lang lang) : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl) {}
+    Emitter(const Parser& p, const Compiled& c, Lang lang, bool rhi = false) : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(rhi) {}
 
     std::string Run() {
         std::string o;
         o += "// generated from an .okayshader file\n";
         if (H) {
-            o += "cbuffer OkayCustom : register(b" + std::to_string(kHlslPropRegister) + ") {\n  float4 uOkTimeV;\n";
+            o += "cbuffer OkayCustom : register(b" + std::to_string(R ? 0 : kHlslPropRegister) + ") {\n  float4 uOkTimeV;\n";
             for (std::size_t i = 0; i < C.props.size(); ++i) o += "  float4 okp_" + C.props[i].name + "V;\n";
             o += "};\n";
             o += "static float uOkTime;\n";
             for (std::size_t i = 0; i < C.props.size(); ++i)
                 o += "static " + Ty(C.props[i].type) + " okp_" + C.props[i].name + ";\n";
-            for (std::size_t i = 0; i < C.textures.size(); ++i)
-                o += "Texture2D okt_" + C.textures[i].name + " : register(t" + std::to_string(kFirstTextureUnit + (int)i) + ");\n";
+            for (std::size_t i = 0; i < C.textures.size(); ++i) {
+                o += "Texture2D okt_" + C.textures[i].name + " : register(t" + std::to_string(R ? (int)i : kFirstTextureUnit + (int)i) + ");\n";
+                if (R) o += "SamplerState okS_" + C.textures[i].name + " : register(s" + std::to_string(i) + ");\n";
+            }
         } else if (!M) {
             o += "uniform float uOkTime;\n";
             for (const Property& p : C.props) o += "uniform " + Ty(p.type) + " okp_" + p.name + ";\n";
@@ -953,8 +956,8 @@ public:
              v3 + " i_albedo, " + v3 + " i_emission, float i_alpha, " + v3 + " i_normal, float i_metallic, float i_specular, float i_shininess";
         if (M) {
             if (!C.props.empty()) o += ", constant float4* okp";
-            for (const TextureSlot& t : C.textures) o += ", texture2d<float> okt_" + t.name;
-            if (!C.textures.empty()) o += ", sampler uSamp";
+            for (const TextureSlot& t : C.textures) o += ", texture2d<float> okt_" + t.name + (R ? ", sampler okS_" + t.name : std::string());
+            if (!C.textures.empty() && !R) o += ", sampler uSamp";
         }
         o += ") {\n";
         if (M) {   // the property slots as named values
@@ -981,6 +984,7 @@ private:
     const Compiled& C;
     bool H;
     bool M;   // MSL: float2/3/4 like HLSL, the GLSL names for most functions
+    bool R;   // CompileOptions::rhiRegisters: RHI registers and one sampler per texture
     int m_loop = 0;
 
     std::string Ty(Type t) const {
@@ -1120,8 +1124,9 @@ private:
             case Bi::Hash: return nd.promote == Type::Vec2 ? f1("ok_hash2") : f1("ok_hash3");
             case Bi::Sample: {
                 const std::string tex = Expr(nd.kids[0]);
-                if (M) return tex + ".sample(uSamp, " + arg(1) + ")";
-                return H ? tex + ".Sample(uSamp, " + arg(1) + ")" : "texture2D(" + tex + ", " + arg(1) + ")";
+                const std::string samp = R ? "okS_" + P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].name : std::string("uSamp");
+                if (M) return tex + ".sample(" + samp + ", " + arg(1) + ")";
+                return H ? tex + ".Sample(" + samp + ", " + arg(1) + ")" : "texture2D(" + tex + ", " + arg(1) + ")";
             }
             default: break;
         }
@@ -1174,6 +1179,378 @@ private:
             case SK::Discard:
                 o += pad + (M ? "discard_fragment();\n" : "discard;\n");
                 break;
+        }
+    }
+};
+
+// =====================================================================================
+// SPIR-V (the RHI's Vulkan device): the same tree as a binary module, through spirv::Module.
+// =====================================================================================
+// Every variable (locals, loop variables, the surface outputs) is a Function variable that is loaded and stored, so no
+// SSA phi is needed; `if` and `for` become structured selections and loops (OpSelectionMerge / OpLoopMerge, SPIR-V 2.11);
+// `discard` is OpKill, and statements after it in the same block are never reached, so they are not written. The helper
+// functions of the text emitters (ok_mod, ok_smooth, ok_norm, the noise and hash cells) are written inline with the same
+// operations in the same order, so the maths matches the GLSL. `!=` on floats is the unordered compare (true for NaN, as
+// C and GLSL), the other float compares are ordered.
+class SpirvEmitter {
+public:
+    SpirvEmitter(const Parser& p, const Compiled& c, bool surface) : P(p), C(c), S(surface), M(spirv::ExecModel::Fragment) {}
+
+    std::vector<std::uint32_t> Run() {
+        using spirv::BlockMember; using spirv::MemberType;
+        // The uniform block: only what the fragment stage reads, at the host's byte offsets.
+        std::vector<BlockMember> mem;
+        mem.push_back(BlockMember{"uOkTime", MemberType::Float, S ? 128u : 0u});
+        if (S) mem.push_back(BlockMember{"uEye", MemberType::Vec3, 144u});
+        m_propBase = (std::uint32_t)mem.size();
+        const std::uint32_t propsAt = S ? 160u : 16u;
+        for (std::size_t i = 0; i < C.props.size(); ++i) {
+            const int w = Width(C.props[i].type);
+            const MemberType mt = w == 1 ? MemberType::Float : w == 2 ? MemberType::Vec2 : w == 3 ? MemberType::Vec3 : MemberType::Vec4;
+            mem.push_back(BlockMember{"okp_" + C.props[i].name, mt, propsAt + 16u * (std::uint32_t)i});
+        }
+        m_ubo = M.UniformBlock(mem, spirv::kRhiSet, spirv::kRhiUniformBinding, "okU");
+        for (std::size_t i = 0; i < C.textures.size(); ++i)
+            m_tex.push_back(M.SampledImage(spirv::kRhiSet, spirv::kRhiFirstTextureBinding + (std::uint32_t)i, ("okt_" + C.textures[i].name).c_str()));
+        spirv::Id vUV = 0, vWorld = 0, vN = 0, vCol = 0;
+        if (S) {
+            vWorld = M.Input(M.TVec(3), 0, "vWorld"); vN = M.Input(M.TVec(3), 1, "vN");
+            vUV = M.Input(M.TVec(2), 2, "vUV"); vCol = M.Input(M.TVec(3), 3, "vCol");
+        } else {
+            vUV = M.Input(M.TVec(2), 0, "vUV");
+        }
+        const spirv::Id outColor = M.Output(M.TVec(4), 0, "outColor");
+        M.BeginMain();
+        // Inputs (read-only values made once in the first block) and the outputs' starting values.
+        const spirv::Id time = M.Member(m_ubo, 0);
+        spirv::Id in[5] = {0, 0, 0, 0, time};   // uv, position, view, vcolor, time (kInputs' order)
+        spirv::Id normal0 = 0, albedo0 = 0;
+        in[0] = M.Load(vUV);
+        if (S) {
+            // The surface host's main (SurfaceShader.cpp, kSurfaceFragMain): V and N normalised, with fixed fallbacks.
+            const spirv::Id world = M.Load(vWorld);
+            const spirv::Id eye = M.Member(m_ubo, 1);
+            in[1] = world;
+            in[2] = SafeNormalize(M.Bin(spirv::OpFSub, eye, world), {0.0f, 0.0f, 1.0f});
+            in[3] = M.Load(vCol);
+            normal0 = SafeNormalize(M.Load(vN), {0.0f, 1.0f, 0.0f});
+            albedo0 = M.CVec({1.0f, 1.0f, 1.0f});
+        } else {
+            in[1] = M.CVec({0.0f, 0.0f, 0.0f});
+            in[2] = M.CVec({0.0f, 0.0f, 1.0f});
+            in[3] = M.CVec({1.0f, 1.0f, 1.0f});
+            normal0 = M.CVec({0.0f, 1.0f, 0.0f});
+            albedo0 = M.CVec({0.0f, 0.0f, 0.0f});
+        }
+        for (int i = 0; i < 5; ++i) m_in[i] = in[i];
+        const spirv::Id start[7] = {albedo0, M.CVec({0.0f, 0.0f, 0.0f}), M.CFloat(1.0f), normal0, M.CFloat(0.0f), M.CFloat(0.0f), M.CFloat(16.0f)};
+        for (int i = 0; i < 7; ++i) {
+            m_out[i] = M.LocalVar(Ty(kOutputs[i].type), (std::string("s_") + kOutputs[i].name).c_str());
+            M.Store(m_out[i], start[i]);
+        }
+        for (std::size_t i = 0; i < C.props.size(); ++i) m_prop.push_back(M.Member(m_ubo, m_propBase + (std::uint32_t)i));
+        if (P.body >= 0) Stmt(P.body);
+        if (M.BlockOpen()) {
+            const spirv::Id rgb = M.Bin(spirv::OpFAdd, M.Load(m_out[0]), M.Load(m_out[1]));
+            M.Store(outColor, M.Construct(M.TVec(4), {rgb, M.Load(m_out[2])}));
+        }
+        M.EndMain();
+        return M.Finish();
+    }
+
+private:
+    const Parser& P;
+    const Compiled& C;
+    bool S;   // the surface host (else the pass host)
+    spirv::Module M;
+    spirv::Id m_ubo = 0;
+    std::uint32_t m_propBase = 0;
+    std::vector<spirv::Id> m_tex, m_prop;
+    spirv::Id m_in[5] = {}, m_out[7] = {};
+    std::unordered_map<int, spirv::Id> m_vars;   // local / loop symbol -> its Function variable
+
+    spirv::Id Ty(Type t) { return t == Type::Bool ? M.TBool() : M.TVec(Width(t)); }
+    spirv::Id Scalar(float v, int n) { return M.Splat(M.CFloat(v), n); }   // v in every component (a float for n = 1)
+    spirv::Id Widen(spirv::Id v, Type from, Type to) { return from == Type::Float && to != Type::Float ? M.Splat(v, Width(to)) : v; }
+    spirv::Id Ext(spirv::Glsl g, spirv::Id rt, std::vector<spirv::Id> a) { return M.Ext(g, rt, a); }
+
+    // ok_norm / the host's normalisation: l = length(v); l > 1e-20 ? v / l : fallback.
+    spirv::Id SafeNormalize(spirv::Id v, const std::vector<float>& fallback) {
+        const int n = M.Width(M.TypeOf(v));
+        const spirv::Id l = Ext(spirv::GlslLength, M.TFloat(), {v});
+        const spirv::Id ok = M.Cmp(spirv::OpFOrdGreaterThan, l, M.CFloat(1e-20f));
+        return M.Select(ok, M.Bin(spirv::OpFDiv, v, M.Splat(l, n)), M.CVec(fallback));
+    }
+    spirv::Id Mod(spirv::Id a, spirv::Id b) {   // ok_mod: a - b * floor(a / b)
+        const spirv::Id q = Ext(spirv::GlslFloor, M.TypeOf(a), {M.Bin(spirv::OpFDiv, a, b)});
+        return M.Bin(spirv::OpFSub, a, M.Bin(spirv::OpFMul, b, q));
+    }
+    spirv::Id Smooth(spirv::Id a, spirv::Id b, spirv::Id x) {   // ok_smooth: t = clamp((x - a) / (b - a), 0, 1); t * t * (3 - 2 t)
+        const int n = M.Width(M.TypeOf(x));
+        const spirv::Id t = Ext(spirv::GlslFClamp, M.TypeOf(x), {M.Bin(spirv::OpFDiv, M.Bin(spirv::OpFSub, x, a), M.Bin(spirv::OpFSub, b, a)),
+                                                                Scalar(0.0f, n), Scalar(1.0f, n)});
+        return M.Bin(spirv::OpFMul, M.Bin(spirv::OpFMul, t, t), M.Bin(spirv::OpFSub, Scalar(3.0f, n), Times(t, M.CFloat(2.0f))));
+    }
+    spirv::Id Times(spirv::Id v, spirv::Id s) {   // a vector (or float) times a float
+        if (M.Width(M.TypeOf(v)) == 1) return M.Bin(spirv::OpFMul, v, s);
+        return M.Emit(spirv::OpVectorTimesScalar, M.TypeOf(v), {v, s});
+    }
+    spirv::Id Perm(spirv::Id x) {   // ok_perm: ok_mod((x * 29 + 7) * x, 251)
+        const spirv::Id y = M.Bin(spirv::OpFMul, M.Bin(spirv::OpFAdd, M.Bin(spirv::OpFMul, x, M.CFloat(29.0f)), M.CFloat(7.0f)), x);
+        return Mod(y, M.CFloat(251.0f));
+    }
+    spirv::Id Cell(spirv::Id c, int n) {   // ok_cell2 / ok_cell3
+        c = Mod(c, Scalar(251.0f, n));
+        spirv::Id h = Perm(M.Extract(c, 0));
+        for (int k = 1; k < n; ++k) h = Perm(M.Bin(spirv::OpFAdd, h, M.Extract(c, (std::uint32_t)k)));
+        return h;
+    }
+    spirv::Id Lerp1(spirv::Id a, spirv::Id b, spirv::Id t) { return M.Bin(spirv::OpFAdd, a, M.Bin(spirv::OpFMul, M.Bin(spirv::OpFSub, b, a), t)); }
+    spirv::Id Noise(spirv::Id p, int n) {   // ok_noise2 / ok_noise3
+        const spirv::Id i = Ext(spirv::GlslFloor, M.TypeOf(p), {p});
+        const spirv::Id f = M.Bin(spirv::OpFSub, p, i);
+        const spirv::Id u = M.Bin(spirv::OpFMul, M.Bin(spirv::OpFMul, f, f), M.Bin(spirv::OpFSub, Scalar(3.0f, n), Times(f, M.CFloat(2.0f))));
+        auto corner = [&](float x, float y, float z) {
+            if (x == 0.0f && y == 0.0f && z == 0.0f) return Cell(i, n);
+            std::vector<float> o = {x, y};
+            if (n == 3) o.push_back(z);
+            return Cell(M.Bin(spirv::OpFAdd, i, M.CVec(o)), n);
+        };
+        const spirv::Id ux = M.Extract(u, 0), uy = M.Extract(u, 1);
+        const spirv::Id a = corner(0, 0, 0), b = corner(1, 0, 0), c = corner(0, 1, 0), d = corner(1, 1, 0);
+        spirv::Id r = Lerp1(Lerp1(a, b, ux), Lerp1(c, d, ux), uy);
+        if (n == 3) {
+            const spirv::Id e = corner(0, 0, 1), f1 = corner(1, 0, 1), g = corner(0, 1, 1), h = corner(1, 1, 1);
+            const spirv::Id hi = Lerp1(Lerp1(e, f1, ux), Lerp1(g, h, ux), uy);
+            r = Lerp1(r, hi, M.Extract(u, 2));
+        }
+        return M.Bin(spirv::OpFDiv, r, M.CFloat(251.0f));
+    }
+
+    spirv::Id SymValue(int s) {
+        const Symbol& sy = P.syms[(std::size_t)s];
+        switch (sy.kind) {
+            case SymKind::Input: return m_in[sy.index];
+            case SymKind::Output: return M.Load(m_out[sy.index]);
+            case SymKind::Property: return m_prop[(std::size_t)sy.index];
+            case SymKind::Texture: return 0;
+            default: { auto it = m_vars.find(s); return it == m_vars.end() ? Scalar(0.0f, Width(sy.type)) : M.Load(it->second); }
+        }
+    }
+    spirv::Id SymPtr(int s) {
+        const Symbol& sy = P.syms[(std::size_t)s];
+        if (sy.kind == SymKind::Output) return m_out[sy.index];
+        auto it = m_vars.find(s);
+        return it == m_vars.end() ? 0 : it->second;
+    }
+
+    spirv::Id Expr(int n) {
+        const Node& nd = P.nodes[(std::size_t)n];
+        auto kidT = [&](int i) { return P.nodes[(std::size_t)nd.kids[i]].t; };
+        switch (nd.k) {
+            case NK::Num: return M.CFloat(nd.num);
+            case NK::Bool: return M.CBool(nd.num != 0.0f);
+            case NK::Var: return SymValue(nd.sym);
+            case NK::Neg: return M.Neg(Expr(nd.kids[0]));
+            case NK::Not: return M.Not(Expr(nd.kids[0]));
+            case NK::Bin: {
+                const spirv::Id a = Expr(nd.kids[0]), b = Expr(nd.kids[1]);
+                const Type ta = kidT(0), tb = kidT(1);
+                const std::string& o = nd.op;
+                if (o == "&&") return M.Bin(spirv::OpLogicalAnd, a, b);
+                if (o == "||") return M.Bin(spirv::OpLogicalOr, a, b);
+                if (o == "==") return ta == Type::Bool ? M.Emit(spirv::OpLogicalEqual, M.TBool(), {a, b}) : M.Cmp(spirv::OpFOrdEqual, a, b);
+                if (o == "!=") return ta == Type::Bool ? M.Emit(spirv::OpLogicalNotEqual, M.TBool(), {a, b}) : M.Cmp(spirv::OpFUnordNotEqual, a, b);
+                if (o == "<") return M.Cmp(spirv::OpFOrdLessThan, a, b);
+                if (o == ">") return M.Cmp(spirv::OpFOrdGreaterThan, a, b);
+                if (o == "<=") return M.Cmp(spirv::OpFOrdLessThanEqual, a, b);
+                if (o == ">=") return M.Cmp(spirv::OpFOrdGreaterThanEqual, a, b);
+                if (o == "*" && ta != tb) return ta == Type::Float ? Times(b, a) : Times(a, b);   // float * vector is commutative
+                const spirv::Id wa = Widen(a, ta, nd.t), wb = Widen(b, tb, nd.t);
+                const spirv::Op op = o == "+" ? spirv::OpFAdd : o == "-" ? spirv::OpFSub : o == "*" ? spirv::OpFMul : spirv::OpFDiv;
+                return M.Bin(op, wa, wb);
+            }
+            case NK::Cond: {
+                const spirv::Id c = Expr(nd.kids[0]), a = Expr(nd.kids[1]), b = Expr(nd.kids[2]);
+                return M.Select(c, a, b);
+            }
+            case NK::Swz: {
+                const spirv::Id v = Expr(nd.kids[0]);
+                std::vector<std::uint32_t> comps;
+                for (int i = 0; i < nd.swzN; ++i) comps.push_back(nd.swz[i]);
+                return M.Shuffle(v, v, comps);
+            }
+            case NK::Ctor: {
+                if (nd.nk == 1 && kidT(0) == Type::Float) return Widen(Expr(nd.kids[0]), Type::Float, nd.t);
+                std::vector<spirv::Id> parts;
+                for (int i = 0; i < nd.nk; ++i) parts.push_back(Expr(nd.kids[i]));
+                return M.Construct(Ty(nd.t), parts);
+            }
+            case NK::Call: return Call(nd);
+        }
+        return M.CFloat(0.0f);
+    }
+
+    spirv::Id Call(const Node& nd) {
+        const Type pt = nd.promote;
+        const int pw = Width(pt);
+        const spirv::Id rt = Ty(pt);
+        auto arg = [&](int i) { return Widen(Expr(nd.kids[i]), P.nodes[(std::size_t)nd.kids[i]].t, pt); };
+        auto e1 = [&](spirv::Glsl g) { return Ext(g, rt, {arg(0)}); };
+        auto e2 = [&](spirv::Glsl g) { const spirv::Id a = arg(0), b = arg(1); return Ext(g, rt, {a, b}); };
+        auto e3 = [&](spirv::Glsl g) { const spirv::Id a = arg(0), b = arg(1), c = arg(2); return Ext(g, rt, {a, b, c}); };
+        switch (nd.bi) {
+            case Bi::Sin: return e1(spirv::GlslSin);
+            case Bi::Cos: return e1(spirv::GlslCos);
+            case Bi::Tan: return e1(spirv::GlslTan);
+            case Bi::Asin: return e1(spirv::GlslAsin);
+            case Bi::Acos: return e1(spirv::GlslAcos);
+            case Bi::Atan: return e1(spirv::GlslAtan);
+            case Bi::Exp: return e1(spirv::GlslExp);
+            case Bi::Log: return e1(spirv::GlslLog);
+            case Bi::Exp2: return e1(spirv::GlslExp2);
+            case Bi::Log2: return e1(spirv::GlslLog2);
+            case Bi::Sqrt: return e1(spirv::GlslSqrt);
+            case Bi::Abs: return e1(spirv::GlslFAbs);
+            case Bi::Sign: return e1(spirv::GlslFSign);
+            case Bi::Floor: return e1(spirv::GlslFloor);
+            case Bi::Ceil: return e1(spirv::GlslCeil);
+            case Bi::Fract: return e1(spirv::GlslFract);   // x - floor(x), the GLSL text's own form
+            case Bi::Saturate: return Ext(spirv::GlslFClamp, rt, {arg(0), Scalar(0.0f, pw), Scalar(1.0f, pw)});
+            case Bi::Radians: return e1(spirv::GlslRadians);
+            case Bi::Degrees: return e1(spirv::GlslDegrees);
+            case Bi::Normalize: {   // ok_norm: l > 1e-20 ? v / l : v * 0
+                const spirv::Id v = arg(0);
+                const spirv::Id l = Ext(spirv::GlslLength, M.TFloat(), {v});
+                const spirv::Id ok = M.Cmp(spirv::OpFOrdGreaterThan, l, M.CFloat(1e-20f));
+                return M.Select(ok, M.Bin(spirv::OpFDiv, v, M.Splat(l, pw)), Times(v, M.CFloat(0.0f)));
+            }
+            case Bi::Atan2: return e2(spirv::GlslAtan2);
+            case Bi::Pow: return e2(spirv::GlslPow);
+            case Bi::Min: return e2(spirv::GlslFMin);
+            case Bi::Max: return e2(spirv::GlslFMax);
+            case Bi::Mod: { const spirv::Id a = arg(0), b = arg(1); return Mod(a, b); }
+            case Bi::Step: return e2(spirv::GlslStep);
+            case Bi::Reflect: return e2(spirv::GlslReflect);
+            case Bi::Clamp: return e3(spirv::GlslFClamp);
+            case Bi::Mix: return e3(spirv::GlslFMix);
+            case Bi::Smoothstep: { const spirv::Id a = arg(0), b = arg(1), x = arg(2); return Smooth(a, b, x); }
+            case Bi::Length: return Ext(spirv::GlslLength, M.TFloat(), {arg(0)});
+            case Bi::Distance: { const spirv::Id a = arg(0), b = arg(1); return Ext(spirv::GlslDistance, M.TFloat(), {a, b}); }
+            case Bi::Dot: {
+                const spirv::Id a = arg(0), b = arg(1);
+                return pw == 1 ? M.Bin(spirv::OpFMul, a, b) : M.Emit(spirv::OpDot, M.TFloat(), {a, b});
+            }
+            case Bi::Luminance: return M.Emit(spirv::OpDot, M.TFloat(), {arg(0), M.CVec({0.2126f, 0.7152f, 0.0722f})});
+            case Bi::Cross: return e2(spirv::GlslCross);
+            case Bi::Noise: return Noise(arg(0), pw);
+            case Bi::Hash: return M.Bin(spirv::OpFDiv, Cell(Ext(spirv::GlslFloor, rt, {arg(0)}), pw), M.CFloat(251.0f));
+            case Bi::Sample: {
+                const int slot = P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].index;
+                const spirv::Id uv = arg(1);
+                return M.Sample(m_tex[(std::size_t)slot], uv);
+            }
+            default: break;
+        }
+        return M.CFloat(0.0f);
+    }
+
+    void Stmt(int id) {
+        if (!M.BlockOpen()) return;   // after a discard: never reached
+        const okay::oshader::Stmt& st = P.stmts[(std::size_t)id];
+        switch (st.k) {
+            case SK::Block:
+                for (int s : st.list) { if (!M.BlockOpen()) break; Stmt(s); }
+                break;
+            case SK::Decl: {
+                const Symbol& sy = P.syms[(std::size_t)st.sym];
+                const spirv::Id var = M.LocalVar(Ty(sy.type), ("l_" + sy.name).c_str());
+                m_vars[st.sym] = var;
+                spirv::Id init = 0;
+                if (st.expr >= 0) init = Expr(st.expr);
+                else init = sy.type == Type::Bool ? M.CBool(false) : Scalar(0.0f, Width(sy.type));
+                M.Store(var, init);
+                break;
+            }
+            case SK::Assign: {
+                const Symbol& sy = P.syms[(std::size_t)st.sym];
+                const spirv::Id ptr = SymPtr(st.sym);
+                if (!ptr) break;
+                const spirv::Id v = Expr(st.expr);
+                const int vw = Width(P.nodes[(std::size_t)st.expr].t);
+                const int tw = st.swzN > 0 ? st.swzN : Width(sy.type);
+                std::vector<std::uint32_t> comps;
+                for (int i = 0; i < st.swzN; ++i) comps.push_back(st.swz[i]);
+                spirv::Id src = v;
+                if (st.op != "=") {   // x op= v  ->  x = x op v
+                    const spirv::Id full = M.Load(ptr);
+                    const spirv::Id cur = st.swzN > 0 ? M.Shuffle(full, full, comps) : full;
+                    if (st.op == "*=" && vw == 1 && tw > 1) src = Times(cur, v);
+                    else {
+                        const spirv::Id w = vw == 1 && tw > 1 ? M.Splat(v, tw) : v;
+                        const spirv::Op op = st.op == "+=" ? spirv::OpFAdd : st.op == "-=" ? spirv::OpFSub : st.op == "*=" ? spirv::OpFMul : spirv::OpFDiv;
+                        src = M.Bin(op, cur, w);
+                    }
+                }
+                if (st.swzN > 0) {
+                    const spirv::Id full = M.Load(ptr);
+                    const int fw = Width(sy.type);
+                    if (st.swzN == 1) {
+                        src = M.Emit(spirv::OpCompositeInsert, M.TypeOf(full), {src, full, comps[0]});
+                    } else {
+                        std::vector<std::uint32_t> pick;
+                        for (int c = 0; c < fw; ++c) {
+                            std::uint32_t from = (std::uint32_t)c;
+                            for (int j = 0; j < st.swzN; ++j) if (comps[(std::size_t)j] == (std::uint32_t)c) from = (std::uint32_t)(fw + j);
+                            pick.push_back(from);
+                        }
+                        src = M.Shuffle(full, src, pick);
+                    }
+                }
+                M.Store(ptr, src);
+                break;
+            }
+            case SK::If: {
+                const spirv::Id c = Expr(st.expr);
+                const spirv::Id thenL = M.NewLabel(), merge = M.NewLabel(), elseL = st.b >= 0 ? M.NewLabel() : merge;
+                M.SelectionMerge(merge);
+                M.BranchIf(c, thenL, elseL);
+                M.StartBlock(thenL);
+                Stmt(st.a);
+                M.Branch(merge);
+                if (st.b >= 0) {
+                    M.StartBlock(elseL);
+                    Stmt(st.b);
+                    M.Branch(merge);
+                }
+                M.StartBlock(merge);
+                break;
+            }
+            case SK::For: {
+                // for (int i = from; i < to; i++) { float var = float(i); body }, as the GLSL text writes it.
+                const spirv::Id counter = M.LocalVar(M.TInt(), "li");
+                const spirv::Id var = M.LocalVar(M.TFloat(), ("l_" + P.syms[(std::size_t)st.sym].name).c_str());
+                m_vars[st.sym] = var;
+                M.Store(counter, M.CInt(st.from));
+                const spirv::Id header = M.NewLabel(), cond = M.NewLabel(), body = M.NewLabel(), cont = M.NewLabel(), merge = M.NewLabel();
+                M.Branch(header);
+                M.StartBlock(header);
+                M.LoopMerge(merge, cont);
+                M.Branch(cond);
+                M.StartBlock(cond);
+                const spirv::Id more = M.Emit(spirv::OpSLessThan, M.TBool(), {M.Load(counter), M.CInt(st.to)});
+                M.BranchIf(more, body, merge);
+                M.StartBlock(body);
+                M.Store(var, M.Emit(spirv::OpConvertSToF, M.TFloat(), {M.Load(counter)}));
+                Stmt(st.a);
+                M.Branch(cont);
+                M.StartBlock(cont);
+                M.Store(counter, M.Emit(spirv::OpIAdd, M.TInt(), {M.Load(counter), M.CInt(1)}));
+                M.Branch(header);
+                M.StartBlock(merge);
+                break;
+            }
+            case SK::Discard: M.Kill(); break;
         }
     }
 };
@@ -1460,7 +1837,9 @@ float Noise3(float px, float py, float pz) {
 
 } // namespace
 
-Compiled Compile(const std::string& source) {
+Compiled Compile(const std::string& source) { return Compile(source, CompileOptions{}); }
+
+Compiled Compile(const std::string& source, const CompileOptions& options) {
     Compiled out;
     if (source.size() > kMaxSource) { out.errors.push_back({1, 1, "source is too big (at most 1 MB)"}); return out; }
     std::vector<Token> toks;
@@ -1482,8 +1861,12 @@ Compiled Compile(const std::string& source) {
     if (!cpu) { out.errors = cerr; out.props.clear(); out.textures.clear(); return out; }
     out.cpu = cpu;
     out.glsl = Emitter(p, out, Lang::Glsl).Run();
-    out.hlsl = Emitter(p, out, Lang::Hlsl).Run();
-    out.msl = Emitter(p, out, Lang::Msl).Run();
+    out.hlsl = Emitter(p, out, Lang::Hlsl, options.rhiRegisters).Run();
+    out.msl = Emitter(p, out, Lang::Msl, options.rhiRegisters).Run();
+    if (options.spirv || options.rhiRegisters) {
+        out.spirvPass = SpirvEmitter(p, out, false).Run();
+        out.spirvSurface = SpirvEmitter(p, out, true).Run();
+    }
     out.ok = true;
     return out;
 }

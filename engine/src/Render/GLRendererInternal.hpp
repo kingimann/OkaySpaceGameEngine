@@ -114,18 +114,9 @@ extern const char* kFrag;
 extern const char* kDepthVert;
 extern const char* kDepthFrag;
 extern const char* kQuadVert;   // = rhi::kFullscreenVertGlsl
-extern const char* kBlurFrag;   // = rhi::kGaussianBlurGlsl
 extern const char* kSsaoDepthVert;
 extern const char* kSsaoDepthFrag;
-extern const char* kSsaoFrag;
-extern const char* kMulFrag;
 extern const char* kSkyFrag;
-extern const char* kDownFrag;
-extern const char* kUberFrag;
-extern const char* kEdgeSmoothFrag;
-extern const char* kDofFrag;
-extern const char* kDofCopyFrag;
-extern const char* kDofBlurFrag;
 extern int g_skinBones;   // joints the skinning shaders take (set when the first shader is compiled)
 GLuint compile(GLenum type, const char* src);
 GLuint buildQuadProgram(const char* fragSrc);

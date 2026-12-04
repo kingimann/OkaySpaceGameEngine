@@ -1,6 +1,7 @@
 // A picture in memory drawn over a whole RHI render target (see PixelBlit.hpp). Written by us.
 #include "okay/Render/RHI/PixelBlit.hpp"
 #include "okay/Render/RHI/BloomPass.hpp"   // the full-screen vertex stage of every backend
+#include "okay/Render/RHI/SpirvStage.hpp"
 
 namespace okay {
 namespace rhi {
@@ -40,6 +41,11 @@ ShaderDesc PixelBlitShaderDesc() {
     d.hlslVertex = kFullscreenVertHlsl; d.hlslFragment = kCopyHlsl;
     d.mslVertex = kFullscreenVertMsl; d.mslFragment = kCopyMsl;
     d.cpuVertex = &FullscreenVertCpu; d.cpuFragment = &CopyFrag; d.cpuVaryings = 2;
+    d.spirvVertex = FullscreenVertSpirv();
+    SpirvStage f(spirv::ExecModel::Fragment, d);   // the same copy: texture at (u, 1 - v)
+    const spirv::Id uv = f.In(0, 2);
+    f.Out(0, f.Tex(0, f.Join({f.X(uv, 0), f.Sub(f.F(1.0f), f.X(uv, 1))})));
+    d.spirvFragment = f.Finish();
     return d;
 }
 

@@ -47,6 +47,7 @@ if(OKAY_BUILD_TESTS)
     # NOT linked with okay::engine: UwpPlatform.cpp stands in for Platform.cpp here, exactly as in okay_engine_uwp.
     add_executable(test_xbox_uwp_runtime tests/test_xbox_uwp_runtime.cpp UwpPlatform.cpp ${CMAKE_SOURCE_DIR}/engine/src/Platform/BackendWait.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/Paths.cpp)
     target_include_directories(test_xbox_uwp_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/engine/include)
+    target_compile_definitions(test_xbox_uwp_runtime PRIVATE OKAY_SOURCE_DIR="${CMAKE_SOURCE_DIR}")   # rhi_stages.txt
     add_test(NAME xbox_uwp_runtime COMMAND test_xbox_uwp_runtime)
     # Xbox content transport: driver timeout / cancel / progress / resume, the okaycontent::Transport adapter and the factory hook, over a fake client.
     add_executable(test_xbox_uwp_content tests/test_xbox_uwp_content.cpp)

@@ -174,6 +174,7 @@ public:
     bool Init();
     ~D3D12Device() override;
 
+    // dup-allow: the Device interface's overrides, declared by every backend
     const Caps& GetCaps() const override { return m_caps; }
     BufferHandle CreateBuffer(const BufferDesc& d) override;
     TextureHandle CreateTexture(const TextureDesc& d) override;
@@ -529,14 +530,9 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12Device::DynamicAddress(DBuf& b) {
 
 BufferHandle D3D12Device::CreateBuffer(const BufferDesc& d) {
     if (d.size == 0 || d.size > 0x7fffffffu) { SetError("CreateBuffer: bad size"); return {}; }
-    DBuf b; b.size = d.size; b.dynamic = d.dynamic;
+    DBuf b;
     const BufferHandle h{NextId()};
-    if (d.dynamic) {
-        b.shadow.assign(d.size, 0);
-        if (d.initialData) std::memcpy(b.shadow.data(), d.initialData, d.size);
-        m_buffers[h.id] = std::move(b);
-        return h;
-    }
+    if (table::InitBufferRecord(b, d)) { m_buffers[h.id] = std::move(b); return h; }   // dynamic: lives in the ring
     D3D12_HEAP_PROPERTIES hp; std::memset(&hp, 0, sizeof(hp)); hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     const D3D12_RESOURCE_DESC bd = BufferDescD3D12(d.size);
     if (FAILED(m_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_ID3D12Resource, (void**)&b.res)) || !b.res) {
@@ -697,13 +693,7 @@ PipelineHandle D3D12Device::CreatePipeline(const PipelineDesc& d) {
 }
 
 SwapChainHandle D3D12Device::CreateSwapChain(int width, int height) {
-    TextureDesc td; td.width = width; td.height = height; td.renderTarget = true; td.sampled = true; td.debugName = "back buffer";
-    const TextureHandle t = CreateTexture(td);
-    if (!t) return {};
-    SwapChainHandle s{NextId()};
-    m_textures[t.id].swapChain = s.id;
-    m_swap[s.id] = t.id;
-    return s;
+    return table::MakeSwapChain(m_swap, m_textures, width, height, NextId(), [this](const TextureDesc& td) { return CreateTexture(td); });
 }
 
 bool D3D12Device::ResizeSwapChain(SwapChainHandle s, int width, int height) {
@@ -712,32 +702,24 @@ bool D3D12Device::ResizeSwapChain(SwapChainHandle s, int width, int height) {
 }
 
 bool D3D12Device::UpdateBuffer(BufferHandle h, std::size_t offset, const void* data, std::size_t bytes) {
-    DBuf* b = table::UpdateTarget(m_buffers, h.id, offset, bytes, data);
-    if (!b) { SetError("UpdateBuffer: bad buffer or range"); return false; }
-    if (!bytes) return true;
-    if (b->dynamic) {   // the CPU copy, then the whole buffer into a fresh range of this frame's ring
-        std::memcpy(b->shadow.data() + offset, data, bytes);
-        if (!WriteDynamic(*b)) return false;
-        CountUpload(b->size);
-        return true;
-    }
-    if (!CopyToBuffer(h.id, *b, offset, data, bytes)) return false;
-    CountUpload(bytes);
-    return true;
+    const char* e = table::UpdateRingBuffer(m_buffers, h.id, offset, data, bytes, [this](DBuf& b) { return WriteDynamic(b); },
+        [this, &h](DBuf& b, std::size_t o, const void* p, std::size_t n) { return CopyToBuffer(h.id, b, o, p, n); },
+        [this](std::size_t n) { CountUpload(n); });
+    if (e && *e) SetError(e);
+    return !e;
 }
 
 bool D3D12Device::UpdateBufferDiscard(BufferHandle h, const void* data, std::size_t bytes) {
-    DBuf* bp = table::DiscardTarget(m_buffers, h.id, bytes, data);
-    if (!bp) { SetError("UpdateBufferDiscard: bad buffer or size"); return false; }
-    DBuf& b = *bp;
-    if (!b.dynamic) return UpdateBuffer(h, 0, data, bytes);
-    // A fresh range of this frame's ring: draws already recorded keep reading the range they were given.
-    UploadAlloc up;
-    if (!Upload(b.size, 16, up)) { SetError("UpdateBufferDiscard: upload memory could not be made"); return false; }
-    if (bytes) { std::memcpy(up.cpu, data, bytes); std::memcpy(b.shadow.data(), data, bytes); }
-    b.ringAddr = up.gpu; b.ringFrame = m_deviceFrame;
-    CountUpload(bytes);
-    return true;
+    bool notDynamic = false;
+    const char* e = table::DiscardRingBuffer(m_buffers, h.id, data, bytes, notDynamic, [this](DBuf& b) -> unsigned char* {
+        UploadAlloc up;   // a fresh range of this frame's ring
+        if (!Upload(b.size, 16, up)) return nullptr;
+        b.ringAddr = up.gpu; b.ringFrame = m_deviceFrame;
+        return up.cpu;
+    }, [this](std::size_t n) { CountUpload(n); });
+    if (notDynamic) return UpdateBuffer(h, 0, data, bytes);
+    if (e && *e) SetError(e);
+    return !e;
 }
 
 bool D3D12Device::UpdateTexture(TextureHandle h, const void* pixels) {
@@ -805,15 +787,7 @@ void D3D12Device::Release(Kind k, std::uint32_t id) {
             break;
         }
         case Kind::Pipeline: m_pipes.erase(id); break;   // its PSO stays cached for pipelines with the same description
-        case Kind::SwapChain: {
-            auto it = m_swap.find(id);
-            if (it != m_swap.end()) {
-                auto t = m_textures.find(it->second);
-                if (t != m_textures.end()) { FreeTexture(t->second); m_textures.erase(t); }
-                m_swap.erase(it);
-            }
-            break;
-        }
+        case Kind::SwapChain: table::ReleaseSwapChain(m_swap, m_textures, id, [this](DTex& t) { FreeTexture(t); }); break;
     }
 }
 
@@ -826,11 +800,7 @@ bool D3D12Device::Submit(const CommandList& list) {
     ID3D12GraphicsCommandList* c = m_list;
     c->SetGraphicsRootSignature(m_root);
     c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    const DPipe* pipe = nullptr; const DShader* shader = nullptr;
-    DBuf* vb[kMaxVertexStreams] = {}; std::uint32_t vbId[kMaxVertexStreams] = {}, vbOffset[kMaxVertexStreams] = {};
-    DBuf* ib = nullptr; std::uint32_t ibId = 0; IndexType ibType = IndexType::U16; std::uint32_t ibOffset = 0;
-    const std::uint8_t* uniforms = nullptr; std::uint32_t uniformBytes = 0;
-    std::uint32_t slotTex[kMaxTextureSlots] = {}, slotSampler[kMaxTextureSlots] = {};
+    table::SubmitBindings<DPipe, DShader, DBuf> bound;   // pipeline, buffers, uniforms, texture slots (BackendTables.hpp)
     DXGI_FORMAT rtvFmt = DXGI_FORMAT_UNKNOWN, dsvFmt = DXGI_FORMAT_UNKNOWN;
     bool vbDirty = true, ibDirty = true, uniformsDirty = true, texDirty = true;
     bool ok = true;
@@ -864,9 +834,7 @@ bool D3D12Device::Submit(const CommandList& list) {
                 c->RSSetScissorRects(1, &sc);
                 if (ct && p.colorLoad == LoadOp::Clear) c->ClearRenderTargetView(rtv, p.clearColor, 0, nullptr);
                 if (dt && p.depthLoad == LoadOp::Clear) c->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, p.clearDepth, 0, 0, nullptr);
-                pipe = nullptr; shader = nullptr; ib = nullptr; uniforms = nullptr; uniformBytes = 0;
-                for (int k = 0; k < kMaxVertexStreams; ++k) { vb[k] = nullptr; vbOffset[k] = 0; }
-                for (int k = 0; k < kMaxTextureSlots; ++k) slotTex[k] = slotSampler[k] = 0;
+                bound.PassBegins();
                 vbDirty = ibDirty = uniformsDirty = texDirty = true;
                 ++m_stats.passes;
                 break;
@@ -878,58 +846,46 @@ bool D3D12Device::Submit(const CommandList& list) {
                 break;
             }
             case CommandList::Op::Pipeline: {
-                if (const char* e = table::FindPipeline(m_pipes, m_shaders, cmd.a, pipe, shader)) { fail(e); break; }
-                ID3D12PipelineState* pso = Pso(pipe->desc, *shader, rtvFmt, dsvFmt);
+                if (const char* e = table::FindPipeline(m_pipes, m_shaders, cmd.a, bound.pipe, bound.shader)) { fail(e); break; }
+                ID3D12PipelineState* pso = Pso(bound.pipe->desc, *bound.shader, rtvFmt, dsvFmt);
                 if (!pso) { fail("the device refused the pipeline state for this pass's targets"); break; }
                 c->SetPipelineState(pso);
                 vbDirty = uniformsDirty = true;
                 CountPipelineBind(cmd.a);
                 break;
             }
-            case CommandList::Op::VertexBuffer: {
-                auto it = m_buffers.find(cmd.a);
-                if (it == m_buffers.end()) { fail("unknown vertex buffer"); break; }
-                vb[cmd.c] = &it->second; vbId[cmd.c] = cmd.a; vbOffset[cmd.c] = cmd.b; vbDirty = true; break;
-            }
-            case CommandList::Op::IndexBuffer: {
-                auto it = m_buffers.find(cmd.a);
-                if (it == m_buffers.end()) { fail("unknown index buffer"); break; }
-                ib = &it->second; ibId = cmd.a; ibType = (IndexType)cmd.b; ibOffset = cmd.c; ibDirty = true;
+            case CommandList::Op::VertexBuffer:   // dup-allow: the dispatch into the shared SubmitBindings (BackendTables.hpp), not logic of its own
+            case CommandList::Op::IndexBuffer:
+                if (const char* e = bound.SetBuffer(m_buffers, cmd)) { fail(e); break; }
+                if (cmd.op == CommandList::Op::VertexBuffer) vbDirty = true; else ibDirty = true;
                 break;
-            }
-            case CommandList::Op::Texture: {
-                if (cmd.b) {
-                    auto it = m_textures.find(cmd.b);
-                    if (it == m_textures.end() || !m_samplers.count(cmd.c)) { fail("unknown texture or sampler"); break; }
-                    if (!it->second.srv.ptr) { fail("texture was not made to be sampled"); break; }
-                }
-                slotTex[cmd.a] = cmd.b; slotSampler[cmd.a] = cmd.b ? cmd.c : 0; texDirty = true;
+            case CommandList::Op::Texture:
+                if (const char* e = bound.SetTexture(m_textures, m_samplers, cmd, [](const DTex& t) { return t.srv.ptr != 0; })) { fail(e); break; }
+                texDirty = true;
                 break;
-            }
             case CommandList::Op::Uniforms:
-                table::UniformsOf(list, cmd, uniforms, uniformBytes); uniformsDirty = true; break;
+                bound.SetUniforms(list, cmd); uniformsDirty = true; break;
             case CommandList::Op::Draw:
             case CommandList::Op::DrawIndexed: {
                 // Direct3D 12 has one call for instanced and plain draws, so whether a stream is per instance does not matter here.
-                const table::DrawArgs da = table::DrawArgsOf(cmd);
-                const VertexLayout* layout = pipe ? &pipe->desc.layout : nullptr;
-                if (const char* bad = table::CheckDraw(layout, vb, vbOffset, ib, ibOffset, ibType, da)) { fail(bad); break; }
+                table::DrawArgs da;
+                if (const char* bad = bound.DrawOf(cmd, da)) { fail(bad); break; }
                 const bool indexed = da.indexed;
-                const VertexLayout& L = *layout;
+                const VertexLayout& L = bound.pipe->desc.layout;
                 // A dynamic buffer's ring copy belongs to one frame; a draw in a later frame writes it again first.
                 for (int st = 0; st < kMaxVertexStreams; ++st)
-                    if (vb[st] && vb[st]->dynamic && vb[st]->ringFrame != m_deviceFrame) vbDirty = true;
-                if (indexed && ib->dynamic && ib->ringFrame != m_deviceFrame) ibDirty = true;
+                    if (bound.vb[st] && bound.vb[st]->dynamic && bound.vb[st]->ringFrame != m_deviceFrame) vbDirty = true;
+                if (indexed && bound.ib->dynamic && bound.ib->ringFrame != m_deviceFrame) ibDirty = true;
                 if (vbDirty && !L.attributes.empty()) {
                     D3D12_VERTEX_BUFFER_VIEW views[kMaxVertexStreams]; std::memset(views, 0, sizeof(views));
                     for (int st = 0; st < L.StreamCount() && st < kMaxVertexStreams; ++st) {
-                        if (!vb[st]) continue;
+                        if (!bound.vb[st]) continue;
                         D3D12_GPU_VIRTUAL_ADDRESS base = 0;
-                        if (vb[st]->dynamic) base = DynamicAddress(*vb[st]);
-                        else { BufState(vbId[st], vb[st]->res, kBufferRead); base = vb[st]->res->GetGPUVirtualAddress(); }
+                        if (bound.vb[st]->dynamic) base = DynamicAddress(*bound.vb[st]);
+                        else { BufState(bound.vbId[st], bound.vb[st]->res, kBufferRead); base = bound.vb[st]->res->GetGPUVirtualAddress(); }
                         if (!base) { fail("vertex buffer has no memory"); break; }
-                        views[st].BufferLocation = base + vbOffset[st];
-                        views[st].SizeInBytes = (UINT)(vb[st]->size - vbOffset[st]);
+                        views[st].BufferLocation = base + bound.vbOffset[st];
+                        views[st].SizeInBytes = (UINT)(bound.vb[st]->size - bound.vbOffset[st]);
                         views[st].StrideInBytes = L.Stream(st).stride;
                     }
                     if (!ok) break;
@@ -938,33 +894,33 @@ bool D3D12Device::Submit(const CommandList& list) {
                 vbDirty = false;
                 if (indexed && ibDirty) {
                     D3D12_GPU_VIRTUAL_ADDRESS base = 0;
-                    if (ib->dynamic) base = DynamicAddress(*ib);
-                    else { BufState(ibId, ib->res, kBufferRead); base = ib->res->GetGPUVirtualAddress(); }
+                    if (bound.ib->dynamic) base = DynamicAddress(*bound.ib);
+                    else { BufState(bound.ibId, bound.ib->res, kBufferRead); base = bound.ib->res->GetGPUVirtualAddress(); }
                     if (!base) { fail("index buffer has no memory"); break; }
                     D3D12_INDEX_BUFFER_VIEW iv;
-                    iv.BufferLocation = base + ibOffset; iv.SizeInBytes = (UINT)(ib->size - ibOffset);
-                    iv.Format = ibType == IndexType::U16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+                    iv.BufferLocation = base + bound.ibOffset; iv.SizeInBytes = (UINT)(bound.ib->size - bound.ibOffset);
+                    iv.Format = bound.ibType == IndexType::U16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
                     c->IASetIndexBuffer(&iv);
                     ibDirty = false;
                 }
-                if (uniformsDirty && shader->cbBytes) {   // the uniform block into this frame's ring (root constant buffer view)
+                if (uniformsDirty && bound.shader->cbBytes) {   // the uniform block into this frame's ring (root constant buffer view)
                     UploadAlloc up;
-                    if (!Upload(shader->cbBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, up)) { fail("upload memory for uniforms"); break; }
-                    std::memset(up.cpu, 0, shader->cbBytes);
-                    if (uniforms) std::memcpy(up.cpu, uniforms, uniformBytes < shader->cbBytes ? uniformBytes : shader->cbBytes);
+                    if (!Upload(bound.shader->cbBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, up)) { fail("upload memory for uniforms"); break; }
+                    std::memset(up.cpu, 0, bound.shader->cbBytes);
+                    if (bound.uniforms) std::memcpy(up.cpu, bound.uniforms, bound.uniformBytes < bound.shader->cbBytes ? bound.uniformBytes : bound.shader->cbBytes);
                     c->SetGraphicsRootConstantBufferView(0, up.gpu);
                 }
                 uniformsDirty = false;
-                if (texDirty) {   // 8 shader views + 8 samplers into this frame's shader-visible heaps
+                if (texDirty) {   // 8 bound.shader views + 8 samplers into this frame's bound.shader-visible heaps
                     D3D12_CPU_DESCRIPTOR_HANDLE vc, sc; D3D12_GPU_DESCRIPTOR_HANDLE vg, sg;
-                    if (!GpuDescriptors(false, kMaxTextureSlots, vc, vg) || !GpuDescriptors(true, kMaxTextureSlots, sc, sg)) { fail("no shader-visible descriptors"); break; }
+                    if (!GpuDescriptors(false, kMaxTextureSlots, vc, vg) || !GpuDescriptors(true, kMaxTextureSlots, sc, sg)) { fail("no bound.shader-visible descriptors"); break; }
                     const UINT vinc = m_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                     const UINT sinc = m_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
                     for (int k = 0; k < kMaxTextureSlots; ++k) {
                         D3D12_CPU_DESCRIPTOR_HANDLE srcV = m_nullSrv, srcS = m_defaultSampler;
-                        if (slotTex[k]) {
-                            auto it = m_textures.find(slotTex[k]);
-                            auto sm = m_samplers.find(slotSampler[k]);
+                        if (bound.slotTex[k]) {
+                            auto it = m_textures.find(bound.slotTex[k]);
+                            auto sm = m_samplers.find(bound.slotSampler[k]);
                             if (it == m_textures.end() || sm == m_samplers.end()) { fail("a bound texture or sampler was destroyed"); break; }
                             TexState(it->second, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                             srcV = it->second.srv; srcS = sm->second;

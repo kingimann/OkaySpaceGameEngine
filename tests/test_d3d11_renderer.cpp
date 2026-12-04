@@ -6,6 +6,8 @@
 //   * RenderToTexture into a texture equals RenderToPixels, pixel for pixel (the no-read-back path draws the same frame)
 //   * particles inside the frame (SetDrawParticles): depth-tested against the box (tests/frame_particle_scene.hpp, the checks the
 //     OpenGL renderer passes in test_rhi_gl)
+//   * the scene post chain (rhi::PostChain on the renderer's own device, round 4): every effect on, the frame changes, grading
+//     with saturation 0 makes every covered pixel grey, and RenderToTexture equals RenderToPixels with the chain on too
 //   OKAY_SHOT_DIR=<folder>   save d3d11_renderer_*.png there (to look at; never committed)
 #include "test_framework.hpp"
 #include "renderer_box_scene.hpp"   // the box scene and the comparison with the software renderer (shared with d3d12_renderer)
@@ -69,6 +71,37 @@ int main() {
         ID3D11Texture2D* halfWide = warp.MakeTarget(W / 2, H);
         CHECK(halfWide && !renderer->RenderToTexture(b.s, b.vp, b.eye, W, H, 1, 0, 0, 0, 0, halfWide));
         if (halfWide) halfWide->Release();
+    }
+
+    // ---- The scene post chain on the RHI (rhi::PostChain over the renderer's resolve, depth image and output) ----
+    {
+        BoxScene b;
+        const int W = b.W, H = b.H;
+        const std::vector<std::uint8_t> plain = Bytes(renderer->RenderToPixels(b.s, b.vp, b.eye, W, H, 1, 0.1f, 0.1f, 0.15f, 1.0f), W, H);
+        auto& ps = b.s.renderSettings.post;
+        ps.exposure = 1.5f; ps.grading = true; ps.saturation = 0.0f;   // grey: every covered pixel R = G = B
+        ps.bloom = true; ps.bloomThreshold = 0.5f; ps.fxaa = true; ps.ssao = true; ps.dof = true; ps.dofFocus = 4.0f; ps.dofRange = 1.0f;
+        const std::vector<std::uint8_t> post = Bytes(renderer->RenderToPixels(b.s, b.vp, b.eye, W, H, 1, 0.1f, 0.1f, 0.15f, 1.0f), W, H);
+        const rhitest::Diff changed = rhitest::Compare(post, plain, 8);
+        std::printf("  post chain changed %d pixels of %d\n", changed.over, W * H);
+        CHECK(changed.over > W * H / 10);
+        int coloured = 0, covered = 0;
+        for (std::size_t i = 0; i + 3 < post.size(); i += 4) {
+            if (post[i + 3] < 128) continue;
+            ++covered;
+            if (std::abs((int)post[i] - (int)post[i + 1]) > 2 || std::abs((int)post[i + 1] - (int)post[i + 2]) > 2) ++coloured;
+        }
+        std::printf("  saturation 0: %d of %d covered pixels not grey\n", coloured, covered);
+        CHECK(covered > W * H / 4 && coloured == 0);
+        ID3D11Texture2D* tex = warp.MakeTarget(W, H);
+        std::vector<std::uint8_t> viaTexture;
+        CHECK(tex && renderer->RenderToTexture(b.s, b.vp, b.eye, W, H, 1, 0.1f, 0.1f, 0.15f, 1.0f, tex));
+        CHECK(tex && warp.Read(tex, viaTexture));
+        const rhitest::Diff same = rhitest::Compare(viaTexture, post, 0);
+        std::printf("  post chain: RenderToTexture vs RenderToPixels: %d pixels differ (max %d)\n", same.over, same.maxDiff);
+        CHECK(same.over == 0);
+        if (tex) tex->Release();
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/d3d11_renderer_post.png", rhitest::FlipRows(post.data(), W, H), W, H);
     }
 
     // ---- Particles inside the frame (SetDrawParticles): depth-tested on the GPU (scene and checks: frame_particle_scene.hpp) ----

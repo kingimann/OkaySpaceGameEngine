@@ -439,7 +439,7 @@ it does not use the restricted GDK, and the public SDK does not build one.
 ### Concrete compatibility problems (ranked)
 
 1. **Window and loop.** Every window, event and GL context call in `OwnWin32.cpp` is Win32-only. SDL2 is the desktop build. Needs a `CoreWindow` backend.
-2. **Run-time HLSL compiling.** `D3DCompile` is used by `D3D11Renderer` (and the `D3DPostHLSL` post effects). UWP forbids it; every shader has to be compiled to bytecode when the project is built. The `.cso` files cannot be made on Linux here.
+2. **Run-time HLSL compiling.** `D3DCompile` is used by `D3D11Renderer` and the RHI's Direct3D 11 device (the post chain, bloom and particles); on Xbox both take precompiled bytecode from the shader bundle (the RHI's stages since 2026-12-04, from `platform/xbox_uwp/shaders/rhi_stages.txt`; docs/rendering/rhi.md, round 4). UWP forbids it; every shader has to be compiled to bytecode when the project is built. The `.cso` files cannot be made on Linux here.
 3. **No swap chain.** The D3D11 renderer renders offscreen and reads back. A UWP window needs a swap chain on the `CoreWindow`.
 4. **`SDL_Renderer` everywhere in 2D.** About 280 words in the player, 250 in the editor, 107 in `okayui`. The software painter is the only SDL-free path today.
 5. **`okay_engine` is one big desktop library.** It links `d3d12`, `d3dcompiler`, `winhttp`, uses `LoadLibraryA` (XInput, GL), `getenv("APPDATA")`, `dbghelp`. A UWP build needs a reduced target and `#if` fences; this was not attempted.

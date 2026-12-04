@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 #include "okay/Render/PostQualityMath.hpp"
 #include "okay/Render/SsaoMath.hpp"
+#include "okay/Render/RHI/PostChain.hpp"   // the one source of the passes
+#include "okay/Scene/Scene.hpp"
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -86,30 +88,34 @@ int main() {
     CHECK(ApplyPowered(0.7f, 1.0f, 2.0f) < ApplyPowered(0.7f, 1.0f, 1.0f));
     CHECK_NEAR(ApplyPowered(0.7f, 0.0f, 3.0f), 1.0f, 1e-7f);     // strength 0 is always off
 
-    // Shader text: the same knee code in both renderers, wired to the settings.
-    const std::string knee_src = OKAY_BLOOM_KNEE_SRC;
-    CHECK(Has(knee_src, "float bloomK(float l, float t, float soft)"));
-    CHECK(Has(knee_src, "clamp(l - t + knee, 0.0, 2.0 * knee)"));
-    CHECK(Has(knee_src, "s * s / (4.0 * knee + 1e-5)"));
-    CHECK(Has(knee_src, "max(max(s, l - t), 0.0) / max(l, 1e-4)"));
+    // Shader text: the knee and the power are in the one source of the passes (rhi::PostChain), wired to the settings
+    // by rhi::PostSettingsFor for both GPU renderers.
+    const std::string down = okay::rhi::PostSources()[okay::rhi::kPostDown].text;
+    CHECK(Has(down, "float knee = thresh * soft;"));
+    CHECK(Has(down, "clamp(l - thresh + knee, 0.0, 2.0 * knee)"));
+    CHECK(Has(down, "q * q / (4.0 * knee + 0.00001)"));
+    CHECK(Has(down, "max(max(q, l - thresh), 0.0) / max(l, 0.0001)"));
+    const std::string apply = okay::rhi::PostSources()[okay::rhi::kPostAoApply].text;
+    CHECK(Has(apply, "if (power != 1.0)") && Has(apply, "a = pow(max(a, vec3(0.0, 0.0, 0.0)), vec3(power, power, power));"));
+    {
+        okay::Scene::RenderSettings rs;
+        rs.post.bloom = true; rs.post.bloomSoftness = 0.4f; rs.post.ssao = true; rs.post.ssaoPower = 2.5f;
+        const okay::rhi::PostChainSettings ps = okay::rhi::PostSettingsFor(rs, true);
+        CHECK_NEAR(ps.bloomSoftness, 0.4f, 1e-7f);
+        CHECK_NEAR(ps.aoPower, 2.5f, 1e-7f);
+        rs.post.bloom = false; rs.post.ssao = false;   // only the scene's switch softens / powers
+        const okay::rhi::PostChainSettings off = okay::rhi::PostSettingsFor(rs, true);
+        CHECK_NEAR(off.bloomSoftness, 0.0f, 1e-7f);
+        CHECK_NEAR(off.aoPower, 1.0f, 1e-7f);
+    }
     std::string here = OKAY_TESTS_DIR "/test_post_quality_math.cpp";
     std::string root = here.substr(0, here.find_last_of("/\\") + 1) + "../engine/src/Render/";
     const std::string gl = Slurp(root + "GLRenderer.cpp") + Slurp(root + "GLRendererShaders.cpp") + Slurp(root + "GLRendererPasses.cpp") + Slurp(root + "GLRendererResources.cpp") + Slurp(root + "GLRendererInternal.hpp");   // GLRenderer.cpp is split into four files (pure move)
-    const std::string dx = Slurp(root + "D3D11Renderer.cpp") + Slurp(root + "../../include/okay/Render/D3DPostHLSL.hpp") + Slurp(root + "../../include/okay/Render/D3D11Hlsl.hpp");   // the bright-pass lives in the shared post header
+    const std::string dx = Slurp(root + "D3D11Renderer.cpp") + Slurp(root + "../../include/okay/Render/D3D11Hlsl.hpp");
     CHECK(!gl.empty() && !dx.empty());
-    if (!gl.empty()) {
-        CHECK(Has(gl, "OKAY_BLOOM_KNEE_SRC"));
-        CHECK(Has(gl, "bloomK(l, uThresh, uSoft)"));
-        CHECK(Has(gl, "ps.bloom ? ps.bloomSoftness : 0.0f"));        // only the scene's switch softens
-        CHECK(Has(gl, "if (uPower != 1.0) ao = pow(max(ao, vec3(0.0)), vec3(uPower))"));
-        CHECK(Has(gl, "ps.ssao ? ps.ssaoPower : 1.0f"));
+    for (const std::string* r : {&gl, &dx}) {
+        CHECK(!Has(*r, "OKAY_BLOOM_KNEE_SRC") && !Has(*r, "bloomK("));   // no copy of its own
+        CHECK(Has(*r, "rhi::PostSettingsFor(rsTop, hdrOut)"));
     }
-    if (!dx.empty()) {
-        CHECK(Has(dx, "OKAY_BLOOM_KNEE_SRC"));
-        CHECK(Has(dx, "bloomK(l, uGammaThresh.w, uP7.w)"));
-        CHECK(Has(dx, "pc.p7[3] = ps.bloom ? ps.bloomSoftness : 0.0f"));
-        CHECK(Has(dx, "pc.p7[3] = rsTop.post.ssao ? rsTop.post.ssaoPower : 1.0f"));
-    }
-    CHECK(Has(OKAY_SSAO_HLSL, "if (uP7.w != 1.0) a = pow(max(a, 0.0), uP7.w);"));
     TEST_MAIN_RESULT();
 }

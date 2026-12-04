@@ -81,7 +81,8 @@ jobs:
                timeout 600 sudo apt-get $APT install -y --no-install-recommends cmake ninja-build libx11-dev libxrandr-dev libgl-dev libasound2-dev libgl1-mesa-dri g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev ccache; then
               exit 0
             fi
-            echo "apt attempt $i failed or timed out; retrying"
+            echo "apt attempt $i failed or timed out; retrying from archive.ubuntu.com (the default mirror can answer but crawl)"
+            bash scripts/ci-apt-mirror.sh --switch
             sleep 10
           done
           exit 1

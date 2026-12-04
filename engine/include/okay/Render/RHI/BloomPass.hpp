@@ -9,9 +9,9 @@
 // The same pass runs on every RHI backend; on Software it is the reference the
 // OpenGL picture is checked against (tests/test_rhi_gl.cpp).
 //
-// kFullscreenVertGlsl and kGaussianBlurGlsl are also the OpenGL renderer's
-// full-screen vertex shader and blur (SSAO and the post chain use them), so the
-// text lives here once.
+// Its programs are the post chain's (PostChain.hpp: kPostBright, kPostBlur, kPostAdd), one
+// OkayShader source each. kFullscreenVertGlsl is also the OpenGL renderer's full-screen vertex
+// shader (its sky pass), so the text lives here once.
 // ---------------------------------------------------------------------------
 #include "okay/Render/RHI/RHI.hpp"
 
@@ -19,12 +19,13 @@ namespace okay {
 namespace rhi {
 
 extern const char* const kFullscreenVertGlsl;   ///< attribute vec2 aPos (clip space) -> varying vec2 vUV
-extern const char* const kGaussianBlurGlsl;     ///< uniform sampler2D uSrc; uniform vec2 uDir (one texel)
 /// The same full-screen vertex stage for the other backends (HLSL VSMain, MSL rhiVertex, and the CPU function): attribute 0
 /// is a vec2 clip-space position, the varying is uv = pos * 0.5 + 0.5. Every full-screen RHI pass uses these.
 extern const char* const kFullscreenVertHlsl;
 extern const char* const kFullscreenVertMsl;
 void FullscreenVertCpu(const float (*attr)[4], const void* uniforms, const void* userData, float clip[4], float* var);
+/// The same stage as SPIR-V for the Vulkan backend (built once with rhi::SpirvStage; varying uv at location 0).
+const std::vector<std::uint32_t>& FullscreenVertSpirv();
 
 /// The pass's three shaders (bright, blur, add) as descriptions, for every backend: what Init makes. Also lets the
 /// shader text checks (ValidateHlslDesc, ValidateMslDesc) run on platforms without those backends.

@@ -864,6 +864,14 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME rhi_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_rhi_gl>)
     set_tests_properties(rhi_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
+# Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
+if(NOT EMSCRIPTEN)
+    add_executable(test_rhi_vulkan test_rhi_vulkan.cpp)
+    target_link_libraries(test_rhi_vulkan PRIVATE okay::engine)
+    add_test(NAME rhi_vulkan COMMAND test_rhi_vulkan)
+    set_tests_properties(rhi_vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 # Direct3D 11 on WARP (Microsoft's software rasteriser, part of Windows): the RHI's Direct3D 11 device, the Direct3D 11 scene
 # renderer and the Direct3D 11 painter on a real device, against the software references. Windows builds only: the windows-tests
 # workflow (.github/workflows/windows-tests.yml) cross-compiles them with MinGW and runs them on its runner, which has no
@@ -6031,6 +6039,12 @@ add_executable(test_okayshader_msl test_okayshader_msl.cpp)
 target_link_libraries(test_okayshader_msl PRIVATE okay::engine)
 target_compile_definitions(test_okayshader_msl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME okayshader_msl COMMAND test_okayshader_msl)
+# SPIR-V (Spirv.hpp): OkayShader's binary output and the RHI's hand-built stages against our own checker and hand-worked
+# goldens (no GPU, no other project's tools). docs/rendering/rhi.md "Vulkan".
+add_executable(test_okayshader_spirv test_okayshader_spirv.cpp)
+target_link_libraries(test_okayshader_spirv PRIVATE okay::engine)
+target_compile_definitions(test_okayshader_spirv PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okayshader_spirv COMMAND test_okayshader_spirv)
 # The Metal RHI backend's Apple-free tables (MetalTables.hpp); MetalDevice.mm itself is written, not compiled (no Mac).
 add_executable(test_rhi_metal_tables test_rhi_metal_tables.cpp)
 target_link_libraries(test_rhi_metal_tables PRIVATE okay::engine)

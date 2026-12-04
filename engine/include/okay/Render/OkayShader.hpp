@@ -18,15 +18,17 @@
 //       emission = hot * smoothstep(0.6, 1.0, n);
 //   }
 //
-// One source becomes four things: GLSL (OpenGL renderer), HLSL (Direct3D 11
-// renderer), MSL (the Metal RHI backend, written but not compiled: no Mac here) and a
-// register program that the software renderer runs per pixel.
-// All four come from the same checked syntax tree, and the helper functions
+// One source becomes five things: GLSL (OpenGL renderer), HLSL (Direct3D 11
+// renderer), MSL (the Metal RHI backend, written but not compiled: no Mac here), SPIR-V
+// binary modules (the Vulkan RHI backend; Spirv.hpp) and a register program that the
+// software renderer runs per pixel.
+// All five come from the same checked syntax tree, and the helper functions
 // (noise, hash, mod, smoothstep, normalize) are written the same way in each,
 // so the renderers agree.
 //
 // Written by us from the GLSL 1.20 / GLSL ES 3.00 and HLSL Shader Model 4
-// language references, Apple's Metal Shading Language Specification (what the generated text must be) and general compiler
+// language references, Apple's Metal Shading Language Specification (what the generated text must be), the SPIR-V and
+// GLSL.std.450 specifications (the binary modules) and general compiler
 // techniques (a hand-written lexer, a recursive-descent parser with precedence
 // levels, a type-checking pass, tree-walking code emitters and a linear
 // register code for the CPU). No code from any other shading language,
@@ -99,6 +101,16 @@ struct Compiled {
     /// `#include <metal_stdlib>` / `using namespace metal;` first (rhi::kMslPrelude).
     /// Checked by our own text checks only; Apple's compiler has never seen it (no Mac here).
     std::string msl;
+    /// SPIR-V 1.0 fragment modules for the RHI's Vulkan device (Spirv.hpp), one per RHI host, written from the same syntax
+    /// tree: the whole fragment stage (entry point `main`), not a function to paste into one, because a binary module
+    /// cannot be glued together like text. Binding rules (rhi.md "Vulkan"): descriptor set 0, the uniform block at binding
+    /// 0 (with the host's byte layout), texture i at binding 1 + i (a combined image and sampler), colour out at location 0.
+    ///   spirvPass     rhi::ShaderFromPass's fragment: varying uv at location 0; uOkTime at byte 0, property i at 16 + 16 i.
+    ///   spirvSurface  rhi::ShaderFromSurface's fragment: varyings world position, normal, uv, colour at locations 0-3;
+    ///                 uOkTime at 128, uEye at 144, property i at 160 + 16 i.
+    /// Colour = albedo + emission, alpha = alpha (unlit). Checked by spirv::Validate in the tests. Written only when asked
+    /// (CompileOptions::spirv, or rhiRegisters): empty otherwise, so the renderers' own compiles do not pay for it.
+    std::vector<std::uint32_t> spirvPass, spirvSurface;
     std::shared_ptr<const CpuProgram> cpu;
     /// First error as "file:line:col: error: ..." (empty when ok).
     std::string FirstError(const std::string& file = std::string()) const;
@@ -106,6 +118,18 @@ struct Compiled {
 
 /// Compile a source. Never throws; hostile input gives errors, not crashes.
 Compiled Compile(const std::string& source);
+
+/// How the text is laid out for its host.
+struct CompileOptions {
+    /// HLSL and MSL for an RHI pass (rhi::ShaderFromPass, the RHI's binding rules): the property cbuffer at
+    /// register(b0) instead of b4, texture i at register(t i) instead of t9 + i, each texture with its own sampler
+    /// okS_<name> at register(s i) (MSL: a `sampler okS_<name>` parameter after each texture, instead of one uSamp).
+    /// GLSL and the CPU program are the same either way.
+    bool rhiRegisters = false;
+    /// Also write the SPIR-V modules (Compiled::spirvPass / spirvSurface) for the RHI's Vulkan device. rhiRegisters implies it.
+    bool spirv = false;
+};
+Compiled Compile(const std::string& source, const CompileOptions& options);
 
 /// The GPU texture unit / register the n-th declared texture uses.
 constexpr int kFirstTextureUnit = 9;

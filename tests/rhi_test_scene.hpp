@@ -5,10 +5,13 @@
 // Each shader has GLSL, HLSL and C++ twins. The scene uses every round 1 feature:
 // a clear, a non-indexed triangle with vertex colours, an indexed cube with perspective, depth
 // test and back-face culling, a textured quad (nearest and linear samplers, repeat wrap), and an
-// alpha-blended quad over everything.
+// alpha-blended quad over everything. The post chain (rhi::PostChain) runs on a fixed frame and depth image
+// (PostInputs / RunPost).
 #include "okay/Render/RHI/RHI.hpp"
 #include "okay/Render/RHI/SurfaceShader.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Render/RHI/PostChain.hpp"
+#include "okay/Render/RHI/SpirvStage.hpp"
 #include "okay/Graphics/Image.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Quat.hpp"
@@ -22,6 +25,20 @@
 
 namespace rhitest {
 using namespace okay;
+
+// SPIR-V twins (Vulkan): the colour fragment (varying 0 -> colour) and a vertex stage clip = uMVP * (aPos, 1) passing one varying on.
+inline std::vector<std::uint32_t> ColorFragSpirv(const rhi::ShaderDesc& d) {
+    rhi::SpirvStage f(spirv::ExecModel::Fragment, d);
+    f.Out(0, f.In(0, 4));
+    return f.Finish();
+}
+inline std::vector<std::uint32_t> MvpVertSpirv(const rhi::ShaderDesc& d, int varyingWidth) {
+    rhi::SpirvStage v(spirv::ExecModel::Vertex, d);
+    const spirv::Id p = v.Attr(0, 3);
+    v.Out(0, v.Attr(1, varyingWidth));
+    v.Position(v.MatTimesVec(v.U("uMVP"), v.Join({p, v.F(1.0f)})));
+    return v.Finish();
+}
 
 // ---- A vertex-colour shader: aPos vec3, aColor (UNorm8x4); uMVP ----
 inline void ColorVert(const float (*a)[4], const void* u, const void*, float clip[4], float* var) {
@@ -52,6 +69,7 @@ inline rhi::ShaderDesc ColorShader() {
         "}\n";
     d.hlslFragment = "float4 PSMain(float4 pos : SV_Position, float4 col : TEXCOORD0) : SV_Target { return col; }\n";
     d.cpuVertex = &ColorVert; d.cpuFragment = &ColorFrag; d.cpuVaryings = 4;
+    d.spirvVertex = MvpVertSpirv(d, 4); d.spirvFragment = ColorFragSpirv(d);
     return d;
 }
 
@@ -92,6 +110,10 @@ inline rhi::ShaderDesc TexturedShader() {
         "Texture2D uTex : register(t0); SamplerState uTexS : register(s0);\n"
         "float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return uTex.Sample(uTexS, uv) * uTint; }\n";
     d.cpuVertex = &TexVert; d.cpuFragment = &TexFrag; d.cpuVaryings = 2;
+    d.spirvVertex = MvpVertSpirv(d, 2);
+    rhi::SpirvStage f(spirv::ExecModel::Fragment, d);
+    f.Out(0, f.Bin(spirv::OpFMul, f.Tex(0, f.In(0, 2)), f.U("uTint")));
+    d.spirvFragment = f.Finish();
     return d;
 }
 
@@ -248,6 +270,12 @@ inline rhi::ShaderDesc InstancedShader() {
         "}\n";
     d.hlslFragment = "float4 PSMain(float4 pos : SV_Position, float4 col : TEXCOORD0) : SV_Target { return col; }\n";
     d.cpuVertex = &InstVert; d.cpuFragment = &ColorFrag; d.cpuVaryings = 4;
+    rhi::SpirvStage v(spirv::ExecModel::Vertex, d);
+    const spirv::Id p = v.Attr(0, 3), inst = v.Attr(1, 4);
+    v.Out(0, v.Attr(2, 4));
+    const spirv::Id xy = v.Add(v.Mul(v.Swz(p, {0, 1}), v.X(inst, 3)), v.Swz(inst, {0, 1}));
+    v.Position(v.Join({xy, v.X(inst, 2), v.F(1.0f)}));
+    d.spirvVertex = v.Finish(); d.spirvFragment = ColorFragSpirv(d);
     return d;
 }
 inline std::vector<InstanceData> TestInstances(int n) {
@@ -438,6 +466,17 @@ inline Diff Compare(const std::vector<std::uint8_t>& a, const std::vector<std::u
     d.mean = sum / (double)a.size();
     return d;
 }
+/// Compare two RGBA8 pictures as they are SEEN over a background: colour times coverage (alpha) and the coverage. The
+/// post chain writes "colour at coverage": a pixel the frame barely covers (alpha a few / 255) keeps a colour divided by
+/// that tiny alpha, where 8-bit rounding of the premultiplied copies is magnified up to the whole range, but it adds only
+/// colour x alpha to the picture.
+inline Diff ComparePremultiplied(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int thr) {
+    std::vector<std::uint8_t> pa(a), pb(b);
+    for (std::vector<std::uint8_t>* v : {&pa, &pb})
+        for (std::size_t i = 0; i + 3 < v->size(); i += 4)
+            for (int k = 0; k < 3; ++k) (*v)[i + k] = (std::uint8_t)(((int)(*v)[i + k] * (int)(*v)[i + 3] + 127) / 255);
+    return Compare(pa, pb, thr);
+}
 /// Save an RHI read-back (row 0 = bottom) as an upright PNG.
 inline bool SaveUpright(const std::string& path, const std::vector<std::uint8_t>& px, int w, int h) {
     Image img(w, h);
@@ -456,6 +495,104 @@ inline bool LoadUpright(const std::string& path, std::vector<std::uint8_t>& px, 
         for (int x = 0; x < w; ++x)
             for (int k = 0; k < 4; ++k) px[((std::size_t)(h - 1 - y) * w + x) * 4 + k] = img.Data()[((std::size_t)y * w + x) * 4 + k];
     return true;
+}
+
+
+// ---- The post chain (rhi::PostChain) on fixed inputs ----
+/// A deterministic frame for the post chain, W x H, rows bottom first, 4 floats per pixel: an empty background
+/// (alpha 0, where a host paints its sky) on the left third, a lit wall with a colour gradient and a diagonal
+/// silhouette (sharp edges for edge smoothing), a bright patch (3.0 when hdr, else 1.0) that blooms, and a
+/// part-covered fringe. `depth` is the matching linear depth / far at half size, packed like the OpenGL renderer's
+/// pre-pass (r = the high byte, g = the low byte: value = r + g / 255): nothing drawn = 1.0, the wall a ramp from
+/// near (3 world units) to far (33) with small steps in blocks (0.6 units), so ambient occlusion and the depth of
+/// field have edges and slopes to find.
+inline void PostInputs(int W, int H, bool hdr, std::vector<float>& frame, std::vector<std::uint8_t>& depth, int& dw, int& dh) {
+    frame.assign((std::size_t)W * H * 4, 0.0f);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            float* p = &frame[((std::size_t)y * W + x) * 4];
+            const float u = ((float)x + 0.5f) / (float)W, v = ((float)y + 0.5f) / (float)H;
+            if (u < 0.33f && v > 0.25f) continue;                          // empty: alpha 0
+            const bool diag = (float)x - 1.3f * (float)y > (float)W * 0.55f;   // a darker wedge with a slanted edge
+            p[0] = 0.15f + 0.6f * u; p[1] = 0.25f + 0.5f * v; p[2] = diag ? 0.1f : 0.55f; p[3] = 1.0f;
+            if (u > 0.6f && u < 0.75f && v > 0.55f && v < 0.8f) { const float b = hdr ? 3.0f : 1.0f; p[0] = b; p[1] = b * 0.9f; p[2] = b * 0.6f; }
+            if (u >= 0.33f && u < 0.36f && v > 0.25f) p[3] = 0.5f;            // a part-covered fringe
+        }
+    dw = W / 2 > 0 ? W / 2 : 1; dh = H / 2 > 0 ? H / 2 : 1;
+    depth.assign((std::size_t)dw * dh * 4, 0);
+    for (int y = 0; y < dh; ++y)
+        for (int x = 0; x < dw; ++x) {
+            const float u = ((float)x + 0.5f) / (float)dw, v = ((float)y + 0.5f) / (float)dh;
+            float d = 1.0f;
+            if (!(u < 0.33f && v > 0.25f)) d = 0.02f + 0.2f * u + 0.004f * (float)(((x / 6) + (y / 5)) % 4);
+            const float s = d * 255.0f;
+            const float hi = std::floor(s);
+            std::uint8_t* q = &depth[((std::size_t)y * dw + x) * 4];
+            q[0] = (std::uint8_t)(hi > 255.0f ? 255.0f : hi);
+            q[1] = (std::uint8_t)std::floor((s - hi) * 255.0f + 0.5f > 255.0f ? 255.0f : (s - hi) * 255.0f + 0.5f);
+            q[2] = 0; q[3] = 255;
+        }
+}
+
+/// A w x h RGBA8 picture of one colour (rows bottom first), alpha 255.
+inline std::vector<std::uint8_t> FlatRgba8(int w, int h, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    std::vector<std::uint8_t> px((std::size_t)w * h * 4);
+    for (std::size_t i = 0; i < px.size(); i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; }
+    return px;
+}
+
+/// Run the chain once on `dev` over PostInputs and read the RGBA8 output (rows bottom first). Every resource made here
+/// is destroyed before it returns.
+inline bool RunPost(rhi::Device& dev, int W, int H, bool hdr, const rhi::PostChainSettings& s, std::vector<std::uint8_t>& out,
+                    std::string* err = nullptr) {
+    std::vector<float> f; std::vector<std::uint8_t> d; int dw = 0, dh = 0;
+    PostInputs(W, H, hdr, f, d, dw, dh);
+    std::vector<std::uint8_t> f8;
+    if (!hdr) {
+        f8.resize(f.size());
+        for (std::size_t i = 0; i < f.size(); ++i) { const float c = f[i] < 0 ? 0.0f : (f[i] > 1 ? 1.0f : f[i]); f8[i] = (std::uint8_t)(c * 255.0f + 0.5f); }
+    }
+    rhi::TextureDesc fd; fd.width = W; fd.height = H; fd.renderTarget = true;
+    fd.format = hdr ? rhi::Format::RGBA16F : rhi::Format::RGBA8; fd.initialData = hdr ? (const void*)f.data() : (const void*)f8.data();
+    fd.debugName = "post test frame";
+    rhi::TextureDesc dd; dd.width = dw; dd.height = dh; dd.initialData = d.data(); dd.debugName = "post test depth";
+    rhi::TextureDesc od; od.width = W; od.height = H; od.renderTarget = true; od.debugName = "post test out";
+    rhi::PostFrame pf;
+    pf.frame = dev.CreateTexture(fd); pf.w = W; pf.h = H; pf.hdr = hdr;
+    pf.depth = dev.CreateTexture(dd); pf.dw = dw; pf.dh = dh;
+    pf.out = dev.CreateTexture(od);
+    bool ok = pf.frame && pf.depth && pf.out;
+    {
+        rhi::PostChain chain;
+        ok = ok && chain.Init(dev);
+        if (!ok && err && err->empty()) *err = chain.Error().empty() ? dev.LastError() : chain.Error();
+        ok = ok && chain.Apply(pf, s) && dev.ReadTexture(pf.out, out);
+        if (!ok && err && err->empty()) *err = dev.LastError();
+    }
+    dev.Destroy(pf.frame); dev.Destroy(pf.depth); dev.Destroy(pf.out);
+    return ok;
+}
+
+/// The settings the post tests run, one per effect and all of them together (name, settings, hdr frame).
+struct PostCase { const char* name; rhi::PostChainSettings s; bool hdr; };
+inline std::vector<PostCase> PostCases() {
+    std::vector<PostCase> c;
+    rhi::PostChainSettings base;   // everything off: the uber pass alone (clamp, display range)
+    c.push_back({"plain", base, false});
+    { rhi::PostChainSettings s; s.exposure = 1.3f; s.linearIn = true; s.tonemap = 1; c.push_back({"aces", s, true}); }
+    { rhi::PostChainSettings s; s.linearIn = true; s.tonemap = 2; s.grade = true; s.temperature = 0.4f; s.tint = -0.3f;
+      s.saturation = 1.3f; s.contrast = 1.2f; s.lift[0] = 0.05f; s.lift[2] = 0.08f; s.gamma[1] = 0.3f; s.gain[0] = -0.1f; s.gain[2] = 0.2f;
+      s.vignette = 0.8f; s.vignetteSmooth = 0.6f; c.push_back({"filmic_grade_vignette", s, true}); }
+    { rhi::PostChainSettings s; s.linearIn = true; s.tonemap = 0; s.bloom = true; s.bloomThreshold = 0.8f; s.bloomIntensity = 0.9f;
+      s.bloomRadius = 1.2f; s.bloomSoftness = 0.5f; c.push_back({"bloom", s, true}); }
+    { rhi::PostChainSettings s; s.bloom = true; s.bloomThreshold = 0.6f; s.bloomIntensity = 0.7f; c.push_back({"bloom_ldr", s, false}); }
+    { rhi::PostChainSettings s; s.ao = true; s.aoRadius = 1.0f; s.aoStrength = 0.9f; s.aoPower = 1.5f; c.push_back({"ambient_occlusion", s, false}); }
+    { rhi::PostChainSettings s; s.dof = true; s.dofFocus = 12.0f; s.dofRange = 6.0f; c.push_back({"depth_of_field", s, false}); }
+    { rhi::PostChainSettings s; s.edgeSmooth = true; c.push_back({"edge_smoothing", s, false}); }
+    { rhi::PostChainSettings s; s.ao = true; s.aoRadius = 0.8f; s.bloom = true; s.bloomThreshold = 0.7f; s.exposure = 1.1f; s.linearIn = true;
+      s.tonemap = 2; s.grade = true; s.saturation = 1.1f; s.vignette = 0.5f; s.dof = true; s.dofFocus = 10.0f; s.dofRange = 6.0f;
+      s.edgeSmooth = true; c.push_back({"all", s, true}); }
+    return c;
 }
 
 } // namespace rhitest

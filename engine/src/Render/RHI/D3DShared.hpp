@@ -9,7 +9,7 @@
 #if defined(_WIN32)
 
 #include "okay/Render/RHI/RHI.hpp"
-#include "okay/Texture/Convert.hpp"   // FloatToHalf / HalfToFloat (RGBA16F upload and read-back)
+#include "BackendTables.hpp"   // ToGpu / FromGpuRow / GpuBytesPerPixel
 
 #include <d3d11.h>
 #if !defined(OKAY_XBOX_UWP)
@@ -38,7 +38,6 @@ inline DXGI_FORMAT TexFormat(Format f, bool sampledDepth) {
 }
 /// The format a render target, depth or shader view reads a texture of format `f` with.
 inline DXGI_FORMAT ViewFormat(Format f) { return f == Format::Depth ? DXGI_FORMAT_D24_UNORM_S8_UINT : TexFormat(f, false); }
-inline int GpuBytesPerPixel(Format f) { return f == Format::RGBA8 || f == Format::Depth ? 4 : (f == Format::RGBA16F ? 8 : 16); }
 
 inline D3D11_BLEND BlendD3D(BlendFactor f, bool alpha) {
     // The alpha factors may not name a colour (Direct3D refuses *_COLOR there); for the alpha
@@ -110,8 +109,9 @@ template <class ViewportT> ViewportT ViewportOf(const CommandList::Command& cmd)
 }
 
 /// CreateShader's checks for a Direct3D backend (`api`, e.g. "Direct3D 12"): the description, HLSL present and keeping the
-/// rules (ValidateHlslDesc), and a run-time compiler (none in a UWP app). "" when fine, else the message for SetError.
-inline std::string ShaderProblem(const ShaderDesc& d, const char* api) {
+/// rules (ValidateHlslDesc), and a run-time compiler (none in a UWP app; `precompiled`: the backend takes the stages from the
+/// Xbox shader bundle instead: D3D11Renderer::BundleShader). "" when fine, else the message for SetError.
+inline std::string ShaderProblem(const ShaderDesc& d, const char* api, bool precompiled = false) {
     const std::string err = ValidateShaderDesc(d);
     if (!err.empty()) return "CreateShader: " + err;
     const std::string who = std::string("CreateShader '") + d.debugName + "': ";
@@ -119,38 +119,17 @@ inline std::string ShaderProblem(const ShaderDesc& d, const char* api) {
     const std::string herr = ValidateHlslDesc(d);
     if (!herr.empty()) return who + herr;
 #if defined(OKAY_XBOX_UWP)
-    return who + "a UWP app has no run-time HLSL compiler (RHI shaders are not in the shader bundle yet)";
+    if (!precompiled) return who + "a UWP app has no run-time HLSL compiler and the " + api + " backend has no shader bundle";
 #else
-    return std::string();
+    (void)precompiled;
 #endif
+    return std::string();
 }
 
-/// CPU pixels (BytesPerPixel layout) -> GPU rows, tightly packed (RGBA16F becomes halves).
-inline void ToGpu(Format f, const void* src, int w, int h, std::vector<unsigned char>& out) {
-    const std::size_t n = (std::size_t)w * h * 4;
-    if (f == Format::RGBA16F) {
-        out.resize(n * 2);
-        const float* s = static_cast<const float*>(src);
-        std::uint16_t* d = reinterpret_cast<std::uint16_t*>(out.data());
-        for (std::size_t i = 0; i < n; ++i) d[i] = tex::FloatToHalf(s[i]);
-    } else {
-        const std::size_t bytes = n * (f == Format::RGBA32F ? 4 : 1);
-        out.assign(static_cast<const unsigned char*>(src), static_cast<const unsigned char*>(src) + bytes);
-    }
-}
-
-/// One GPU row of `w` pixels -> the CPU layout (RGBA16F halves become floats).
-inline void FromGpuRow(Format f, const unsigned char* src, int w, unsigned char* dst) {
-    if (f == Format::RGBA16F) {
-        for (int i = 0; i < w * 4; ++i) {
-            std::uint16_t hv; std::memcpy(&hv, src + i * 2, 2);
-            const float v = tex::HalfToFloat(hv);
-            std::memcpy(dst + i * 4, &v, 4);
-        }
-    } else {
-        std::memcpy(dst, src, (std::size_t)w * BytesPerPixel(f));
-    }
-}
+/// The pixel conversions live in BackendTables.hpp (the Vulkan device uses them too); the old names stay for these files.
+using table::ToGpu;
+using table::FromGpuRow;
+using table::GpuBytesPerPixel;
 
 #if !defined(OKAY_XBOX_UWP)
 /// Compile one HLSL stage with kHlslPrelude in front (D3DCompile). `profile`: vs_4_0 / ps_4_0 (Direct3D 11), vs_5_0 /

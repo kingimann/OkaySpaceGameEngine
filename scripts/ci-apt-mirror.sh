@@ -29,12 +29,15 @@ for f in /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*micro
   fi
 done
 PROBE="http://azure.archive.ubuntu.com/ubuntu/dists/noble/InRelease"
-if curl -fsS -m 20 -o /dev/null "$PROBE"; then
+# --switch: move to archive.ubuntu.com even though the default mirror answers. A workflow calls this after an install
+# attempt ran out of time: on 2026-12-04 the Azure mirror answered the probe but sent single packages over minutes, so
+# every attempt timed out (Windows tests runs 47260873050 and 47267928865).
+if [ "${1:-}" != "--switch" ] && curl -fsS -m 20 -o /dev/null "$PROBE"; then
   echo "apt mirror ok, no change"
   ensure_index
   exit 0
 fi
-echo "default apt mirror unreachable, switching to archive.ubuntu.com"
+echo "default apt mirror unreachable or too slow, switching to archive.ubuntu.com"
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
   [ -f "$f" ] || continue
   sudo sed -i \

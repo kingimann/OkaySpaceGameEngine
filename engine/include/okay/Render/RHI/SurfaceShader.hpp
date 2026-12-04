@@ -27,9 +27,17 @@ constexpr std::uint32_t kSurfaceMvpOffset = 0, kSurfaceModelOffset = 64, kSurfac
                         kSurfaceEyeOffset = 144, kSurfacePropsOffset = 160;
 
 /// Build the RHI shader description of an unlit surface. False (and `error` set) when the
-/// surface did not compile or is lit.
+/// surface did not compile or is lit. Its SPIR-V (the Vulkan device) is there only when the surface
+/// was compiled with oshader::CompileOptions::spirv.
 bool ShaderFromSurface(const oshader::Compiled& surface, ShaderDesc& out, std::string* error = nullptr);
 
+/// A full-screen PASS written as an unlit surface (post-processing: PostChain.cpp). The surface reads `uv` (0..1
+/// over the target, v = 0 at the bottom row) and samples its textures; colour = albedo + emission, alpha = alpha.
+/// Compile it with oshader::CompileOptions::rhiRegisters (so its HLSL and MSL follow the RHI's binding rules).
+/// Vertex stage: the full-screen quad (BloomPass.hpp: attribute 0 = vec2 clip position, kPostQuad). Uniform block:
+/// uOkTime at byte 0, property i at byte 16 + 16 i (the HLSL cbuffer OkayShader emits, at register(b0)). Texture
+/// slot i is the i-th declared texture. GLSL, HLSL, MSL and the CPU program all come from the one source.
+bool ShaderFromPass(const oshader::Compiled& pass, ShaderDesc& out, std::string* error = nullptr);
 /// The uniform block bytes for a draw: matrices column-major (okay::Mat4::m), `props`
 /// as ResolveProperties gives them (4 floats per property).
 std::vector<std::uint8_t> SurfaceUniforms(const float mvp[16], const float model[16], float time, const float eye[3],

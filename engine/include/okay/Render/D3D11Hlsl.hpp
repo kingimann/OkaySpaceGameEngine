@@ -4,10 +4,6 @@
 // for this text and compiles each entry point with the SDK's fxc.exe at BUILD time (D3DCompile does not exist in a UWP
 // app). The desktop renderer still compiles the very same string at run time. Pure text, no Direct3D include.
 // UNVERIFIED on a GPU (see docs/platform/xbox_uwp.md).
-#include "okay/Render/PostQualityMath.hpp"
-#include "okay/Render/D3DPostHLSL.hpp"
-#include "okay/Render/DofMath.hpp"
-#include "okay/Render/SsaoMath.hpp"
 
 namespace okay {
 
@@ -385,7 +381,7 @@ inline const char* D3D11HlslSource() {
     "  if (lin && uPost.x < 0.5) { col = aces(col); col = pow(max(col, 0.0), 1.0/2.2); }\n"
     "  return float4(col, gAlpha);\n"
     "}\n"
-    // ---- Procedural sky + the post chain (mirrors the GLSL in GLRenderer.cpp) ----
+    // ---- Procedural sky (mirrors the GLSL in GLRenderer.cpp) and the depth pre-pass ----
     "cbuffer PC : register(b3) {\n"
     "  float4x4 uInvVP;\n"
     "  float4 uEyeSz;\n"                      // xyz eye, w sun disc radius (radians)
@@ -482,12 +478,11 @@ inline const char* D3D11HlslSource() {
     "  if (uCloudOffTL.w > 0.5) col = pow(max(col, 0.0), 2.2);\n"
     "  return float4(col, 1.0);\n"
     "}\n"
-    // Post-chain pixel shaders (bright-pass, blur, uber, FXAA): shared text, D3DPostHLSL.hpp.
-    OKAY_POST_HLSL
-    // Ambient occlusion (SsaoMath.hpp): depth, estimate and multiply pixel shaders.
-    OKAY_SSAO_HLSL
-    // Depth of field (DofMath.hpp): mixes the sharp and blurred frame by distance from focus.
-    OKAY_DOF_HLSL;
+    // The linear depth image ambient occlusion and depth of field read (the passes themselves are rhi::PostChain's):
+    // view depth / far (SV_Position.w is 1 / clip w).
+    "float4 PSAoDepth(float4 pos : SV_POSITION) : SV_TARGET {\n"
+    "  return float4(saturate((1.0 / pos.w) / uP7.y), 0.0, 0.0, 1.0);\n"
+    "}\n";
   return kText;
 }
 

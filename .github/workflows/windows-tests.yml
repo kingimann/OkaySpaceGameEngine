@@ -44,6 +44,15 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      # Every run from 2026-12-03 on stopped with "No space left on device" while building (runs 47089095739,
+      # 47194926190, 47218095908), so no test ever reached the Windows machine. Remove the big preinstalled SDKs this
+      # job never uses (about 25 GB, the same list as ci.yml's build jobs) before building.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h /
+
       - name: Note the runner image
         run: echo "RUNNER_IMAGE=$ImageVersion" >> "$GITHUB_ENV"
 
@@ -102,6 +111,10 @@ jobs:
           set -e
           grep '^FAILED: ' build.log | sed 's/^FAILED: //' > build-failures.txt || true
           echo "targets that did not compile: $(wc -l < build-failures.txt)"
+          # The object files are not needed once everything is linked, and they take most of the disk; the next step
+          # copies the executables, so free the space first (the compiler cache keeps what a later run reuses).
+          find build-wt -name '*.obj' -not -path '*/_deps/*' -delete || true
+          df -h /
 
       - name: Export the test list and collect the executables
         run: |

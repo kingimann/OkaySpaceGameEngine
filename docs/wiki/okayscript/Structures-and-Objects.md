@@ -227,7 +227,7 @@ main.okay:5:22: error OS2006: this method borrows `this` to read: write `ref thi
                          ^
 ```
 
-Using `this` outside a method is OS2055. There is no function overloading: two methods (or two functions) of one name
+`this` exists only in methods (a parameter named `this` elsewhere is OS2055; the word used in a plain function is an unknown name, OS2001). There is no function overloading: two methods (or two functions) of one name
 are refused (OS2004); give them different names, or use [default argument values](Functions-and-Control-Flow).
 
 ## Init: making a value
@@ -311,8 +311,9 @@ called by hand (OS2045). After it, the fields are cleaned up in the order they a
 
 **Status: Implemented.**
 
-A struct's fields are laid out in the order they are written, each at an offset that is a multiple of its own size
-(alignment), and the size is rounded up to the largest alignment, as C does on the same machine. `SizeOf<T>()` is the
+A struct's fields are laid out in the order they are written, each at an offset that is a multiple of its alignment
+(for a number, its size; for a struct or array, the largest alignment inside it), and the size is rounded up to the
+largest alignment, as C does on the same machine. `SizeOf<T>()` is the
 size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whether the type needs cleanup.
 
 ```okayscript run

@@ -4,7 +4,9 @@ Fourteen complete OkayScript programs, from a few lines to about a hundred. Each
 checker compiles with `okayscript build` and runs; the output shown under it is what it printed. Copy one into a file
 (for example `example.okay`) and run it with `okayscript run example.okay`, or build it with `okayscript build
 example.okay -o example` and run `./example`. Every program works on linux-x64, linux-arm64 and windows-x64 (build
-for another target with `--target`).
+for another target with `--target`): when this page was written (2026-12-04), each was also built for linux-arm64 and
+run in the project's ARM64 simulator, and built for windows-x64 and run with the Linux stand-ins of the Windows
+functions, and gave the same output. Real ARM64 and Windows machines were not used.
 
 Each program says which parts of the language it uses, with links to the pages that explain them.
 
@@ -938,7 +940,7 @@ stopped: no such file or folder
 
 ## 13. Counting primes on several threads
 
-`thread.ParallelFor` splits 2..2,000,000 into 8 ranges, each on its own thread; each range counts its primes by trial
+`thread.ParallelFor` splits 0..200,000 into 8 ranges, each on its own thread; each range counts its primes by trial
 division and adds the count to an `Atomic`. Then the same with explicit `spawn` and `Join`, and a check that both agree
 with one thread. See [Multithreading and Async](Multithreading-and-Async).
 
@@ -981,7 +983,7 @@ struct PrimeJob {
 }
 
 void main() {
-    u64 limit = 2000000
+    u64 limit = 200000
     var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<u64>(0) })
     thread.ParallelFor(job.Clone(), limit, 8 as u64)
     u64 parallel = job.Get().found.Load(sync.Order.SeqCst)
@@ -1002,8 +1004,8 @@ void main() {
 ```
 
 ```output
-148933
-148933
+17984
+17984
 true
 ```
 

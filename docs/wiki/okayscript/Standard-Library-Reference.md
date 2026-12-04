@@ -307,7 +307,7 @@ target.
 | `PI`, `TAU`, `E` | `const f64` | π, 2π, e (`PI_F32`, `TAU_F32`, `E_F32` for f32) |
 | `INF`, `NAN` | `const f64` | positive infinity, a quiet NaN (`INF_F32`, `NAN_F32`) |
 | `Bits`, `FromBits` | `u64 Bits(f64 v)`, `f64 FromBits(u64 v)` | the IEEE 754 bits of a float, and back (`BitsF32` / `FromBitsF32` with `u32`) |
-| `IsNan`, `IsInf`, `IsFinite` | `bool IsNan(f64 x)` | classification (`IsNanF32`...) |
+| `IsNan`, `IsInf`, `IsFinite` / `IsNanF32`, `IsInfF32`, `IsFiniteF32` | `bool IsNan(f64 x)` | NaN? infinite? neither NaN nor infinite? |
 | `Abs` / `AbsF32` | `f64 Abs(f64 x)` | absolute value (also clears the sign of -0 and NaN) |
 | `CopySign` / `CopySignF32` | `f64 CopySign(f64 x, f64 s)` | `x` with the sign of `s` |
 | `Min`, `Max` / `MinF32`, `MaxF32` | `f64 Min(f64 a, f64 b)` | IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0 |
@@ -316,11 +316,11 @@ target.
 | `Round` / `RoundF32` | `f64 Round(f64 x)` | nearest whole number, halves away from zero (as C's `round`) |
 | `Fmod` / `FmodF32` | `f64 Fmod(f64 x, f64 y)` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
 | `Hypot` / `HypotF32` | `f64 Hypot(f64 x, f64 y)` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
-| `Sin`, `Cos`, `Tan` / `...F32` | `f64 Sin(f64 x)` | radians; exact argument reduction for every size of `x` |
-| `Asin`, `Acos`, `Atan` / `...F32` | `f64 Asin(f64 x)` | inverse functions; NaN outside [-1, 1] for Asin and Acos |
+| `Sin`, `Cos`, `Tan` / `SinF32`, `CosF32`, `TanF32` | `f64 Sin(f64 x)` | radians; exact argument reduction for every size of `x` |
+| `Asin`, `Acos`, `Atan` / `AsinF32`, `AcosF32`, `AtanF32` | `f64 Asin(f64 x)` | inverse functions; NaN outside [-1, 1] for Asin and Acos |
 | `Atan2` / `Atan2F32` | `f64 Atan2(f64 y, f64 x)` | the angle of (x, y) in (-π, π] |
-| `Exp`, `Exp2` / `...F32` | `f64 Exp(f64 x)` | eˣ, 2ˣ |
-| `Log`, `Log2`, `Log10` / `...F32` | `f64 Log(f64 x)` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
+| `Exp`, `Exp2` / `ExpF32`, `Exp2F32` | `f64 Exp(f64 x)` | eˣ, 2ˣ |
+| `Log`, `Log2`, `Log10` / `LogF32`, `Log2F32`, `Log10F32` | `f64 Log(f64 x)` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
 | `Pow` / `PowF32` | `f64 Pow(f64 x, f64 y)` | xʸ with every special case of ISO C Annex F.10.4.4 |
 
 Nothing in std.math panics or throws. Integer helpers (absolute value, min and max of integers) are not in std.math:

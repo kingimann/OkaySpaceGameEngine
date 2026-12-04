@@ -394,17 +394,60 @@ private:
         while (m_toks[i].type == Tok::Ident && m_toks[i].line == line) { ++idents; ++i; i = SkipTypeSuffix(i); }
         return i;
     }
-    // Consume such a run and return its last identifier (the declared name).
+    // Consume such a run and return its last identifier (the declared name). The type words before the name are
+    // checked (BuiltinTypeAt): `i32 x` or `unsigned x` is an error at the type's line and column.
     std::string ConsumeIdentRun(const char* what) {
+        const std::size_t start = m_pos;
         const Token& first = Expect(Tok::Ident, what);
         std::string last = first.text;
+        std::size_t lastAt = start;
         const int line = first.line;
         for (;;) {
             m_pos = SkipTypeSuffix(m_pos);
             if (!Check(Tok::Ident) || Peek().line != line) break;
+            lastAt = m_pos;
             last = m_toks[m_pos++].text;
         }
+        CheckTypeWords(start, lastAt);
         return last;
+    }
+    // The built-in type named by the words at token i: one word (`int`, `string_view`) or two (`unsigned int`,
+    // `signed char`). Sets `name` and returns how many tokens it takes; 0 when token i is no built-in type word.
+    // A name OkayScript no longer has (`i32`, `uint`, `String`) and a C++ spelling it does not have (`unsigned` or
+    // `signed` alone, `long long`, `short int`, `long double`) are errors at that word's line and column (rule 19g).
+    int BuiltinTypeAt(std::size_t i, std::string& name) const {
+        const Token& t = m_toks[i];
+        if (t.type != Tok::Ident) return 0;
+        const std::string& w = t.text;
+        if (RemovedTypeWord(w)) throw ScriptError(RemovedTypeMessage(w), t.line, t.column);
+        const Token& n = m_toks[i + 1];
+        const bool next = n.type == Tok::Ident && n.line == t.line;
+        if (w == "signed" || w == "unsigned") {
+            const bool ok = next && (n.text == "char" || (w == "unsigned" && (n.text == "short" || n.text == "int" || n.text == "long")));
+            if (!ok)
+                throw ScriptError(w == "signed"
+                    ? "`signed` goes only before `char` in OkayScript (`signed char`): `short`, `int` and `long` are signed already"
+                    : "`unsigned` needs `char`, `short`, `int` or `long` after it (`unsigned int`)", t.line, t.column);
+            name = w + " " + n.text;
+            return 2;
+        }
+        if (next && (w == "long" || w == "short") && (n.text == "long" || n.text == "int" || n.text == "double")) {
+            const std::string both = w + " " + n.text;
+            const char* write = both == "long long" ? "`long` (it is 64 bits already)" : both == "long double" ? "`double`"
+                              : w == "short" ? "`short`" : "`long`";
+            throw ScriptError("`" + both + "` is not a type in OkayScript: write " + write, t.line, t.column);
+        }
+        static const std::set<std::string> kWords = {"int", "long", "short", "float", "double", "bool", "char", "string",
+                                                     "string_view", "void"};
+        if (!kWords.count(w)) return 0;
+        name = w;
+        return 1;
+    }
+    // Check every type word in tokens [from, to) (a declaration's type with its generic arguments).
+    void CheckTypeWords(std::size_t from, std::size_t to) const {
+        std::string unused;
+        for (std::size_t i = from; i < to; ++i)
+            if (BuiltinTypeAt(i, unused) == 2) ++i;
     }
 
     FunctionDecl ParseTypedFunction(std::string& nameOut) {
@@ -1344,8 +1387,13 @@ private:
                 m_toks[m_pos + 1].line == Peek().line) {
                 const int line = Peek().line;
                 m_pos += 1;
-                std::string type = m_toks[m_pos++].text;
+                std::string type = m_toks[m_pos].text, builtin;
+                const std::size_t typeAt = m_pos;
+                const int words = BuiltinTypeAt(m_pos, builtin);   // `is unsigned int`; `is i32` is an error
+                if (words) type = builtin;
+                m_pos += words ? (std::size_t)words : 1;
                 m_pos = SkipTypeSuffix(m_pos);   // `is List<int>`
+                CheckTypeWords(typeAt, m_pos);
                 CountOperator();
                 l = std::make_unique<BinaryExpr>(Tok::Is, std::move(l), std::make_unique<StringExpr>(type));
                 l->line = line;
@@ -1486,9 +1534,14 @@ private:
         }
         const std::size_t typeTok = m_pos;
         std::string type = Expect(Tok::Ident, "type after 'new'").text;
+        {
+            std::string builtin;   // `new unsigned char[4]`; `new uint[4]` is an error
+            if (BuiltinTypeAt(typeTok, builtin) == 2) { ++m_pos; type = builtin; }
+        }
         const auto dotp = type.rfind('.');
         const std::string base = dotp == std::string::npos ? type : type.substr(dotp + 1);
         if (Check(Tok::Lt)) m_pos = SkipTypeSuffix(m_pos);   // generic arguments
+        CheckTypeWords(typeTok, m_pos);   // `new List<i32>()` is an error
         if (Match(Tok::LBracket)) {                         // new int[n] / new int[] { ... }
             ExprPtr size;
             if (!Check(Tok::RBracket)) size = ParseExpression();
@@ -1622,20 +1675,28 @@ private:
         if (Match(Tok::InterpString)) return BuildInterp(Prev().text);
         if (Match(Tok::True))   return std::make_unique<BoolExpr>(true);
         if (Match(Tok::False))  return std::make_unique<BoolExpr>(false);
-        // C# cast: (int)x, (float)a / b, (string)v.
-        if (Check(Tok::LParen) && m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::RParen) {
+        // A cast: (int)x, (float)a / b, (string)v, (unsigned char)n. An old type name in a cast is an error.
+        if (Check(Tok::LParen) && m_toks[m_pos + 1].type == Tok::Ident) {
             static const std::set<std::string> kCastTypes = {
-                "int", "float", "double", "long", "short", "byte", "uint", "ulong", "ushort", "sbyte",
-                "decimal", "string", "bool", "char"};
-            const std::string& ty = m_toks[m_pos + 1].text;
-            const Tok after = m_toks[m_pos + 3].type;
+                "int", "long", "short", "float", "double", "string", "string_view", "bool", "char", "signed char",
+                "unsigned char", "unsigned short", "unsigned int", "unsigned long"};
+            const std::size_t w1 = m_pos + 1;
+            const bool two = m_toks[w1 + 1].type == Tok::Ident && m_toks[w1 + 2].type == Tok::RParen;
+            const std::size_t close = two ? w1 + 2 : w1 + 1;
+            const Tok after = m_toks[close + 1].type;
             const bool operand = after == Tok::Ident || after == Tok::Number || after == Tok::LParen ||
                                  after == Tok::String || after == Tok::Minus || after == Tok::Not;
-            if (kCastTypes.count(ty) && operand) {
-                m_pos += 3;
-                return std::make_unique<CastExpr>(ty, ParseUnary());
+            if (m_toks[close].type == Tok::RParen && operand) {
+                const std::string& ty = m_toks[w1].text;
+                if (two || kCastTypes.count(ty) || RemovedTypeWord(ty) || ty == "signed" || ty == "unsigned") {
+                    std::string name;
+                    if (BuiltinTypeAt(w1, name) == (two ? 2 : 1) && kCastTypes.count(name)) {
+                        m_pos = close + 1;
+                        return std::make_unique<CastExpr>(name, ParseUnary());
+                    }
+                }
+                if (!two && m_enums.count(ty)) { m_pos = close + 1; return ParseUnary(); }   // (State)2
             }
-            if (m_enums.count(ty) && operand) { m_pos += 3; return ParseUnary(); }   // (State)2
         }
         if (Match(Tok::LParen)) { auto e = ParseExpression(); Expect(Tok::RParen, "')'"); return e; }
         if (Check(Tok::LBrace)) return ParseBraceList();   // int[] a = { 1, 2, 3 };

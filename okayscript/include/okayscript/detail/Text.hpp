@@ -168,6 +168,15 @@ inline std::vector<std::uint32_t> Utf8Decode(const std::string& s) {
     }
     return out;
 }
+/// The code point of text that is one character: one byte (its value, as before UTF-8 characters) or one whole UTF-8
+/// sequence; -1 for any other text. `(int)c` of a char uses it.
+inline long CharCode(const std::string& s) {
+    if (s.size() == 1) return (unsigned char)s[0];
+    if (s.size() < 2 || s.size() > 4) return -1;
+    const std::vector<std::uint32_t> cps = Utf8Decode(s);
+    if (cps.size() != 1 || (cps[0] == 0xFFFD && s != "\xEF\xBF\xBD")) return -1;
+    return (long)cps[0];
+}
 
 inline std::string Base64Encode(const std::string& in) {
     static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";   // dup-allow: okayscript_lang may not depend on the engine (okayscript_no_engine), so it cannot use the engine's copy

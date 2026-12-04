@@ -373,5 +373,22 @@ int main() {
         try { in.Run("nope()", "game/player.okay"); } catch (const okayscript::RuntimeError& e) { file = e.file; }
         CHECK_EQ(file, std::string("game/player.okay"));
     }
+    TEST("a file compiled before the C++-style type names still runs its casts the same (old words renamed on load)");
+    {
+        // Made as a file from 2026-12-03 would be: the cast word `short` in the strings table becomes `ulong` (the same
+        // length), which the compiler wrote for `(ulong)x` then. It must still take the 64-bit path of `unsigned long`.
+        std::string b = Compile("print((short)\"12345678901\")");
+        CHECK_EQ(RunText(b), std::string("12345678848\n"));   // `short`: the whole-number path of the float value
+        const std::size_t at = b.find("short");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) {
+            b.replace(at, 5, "ulong");
+            FixChecksum(b);
+            CHECK_EQ(RefusalOf(b), std::string("accepted"));
+            CHECK_EQ(RunText(b), RunText("print((unsigned long)\"12345678901\")"));
+            CHECK_EQ(RunText(b), std::string("12345678901\n"));
+        }
+    }
+
     TEST_RESULT();
 }

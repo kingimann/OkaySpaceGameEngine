@@ -1918,9 +1918,9 @@ const scripteditor::LanguageWords& OkayScriptLanguageWords() {
             "var","let","const","function","func","def","class","struct","enum","interface","new",
             "public","private","protected","internal","static","readonly","override","virtual","abstract",
             "sealed","ref","out","is","as","typeof","base","get","set","yield","using","namespace",
-            "void","int","float","double","bool","string","char","long","byte","uint","object",
+            "void","int","float","double","bool","string","string_view","char","long","short","signed","unsigned","object",
             "true","false","null","this","foreach","in","and","or","not","try","catch","finally","throw",
-            "short","ushort","ulong","sbyte","decimal","async","await","params","delegate","event",
+            "async","await","params","delegate","event",
             "operator","nameof","when","where","partial",
         };
         for (auto* k : kw) d.keywords.push_back(k);

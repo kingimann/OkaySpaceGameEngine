@@ -1,0 +1,6 @@
+// A type name OkayScript no longer has: an error at its line and column that says what to write now.
+// (okayscript/tests/test_errors.cpp checks every old name; this file uses `decimal`, the one old word
+// scripts/okayscript_migrate_types.py does not rewrite, so running the tool over this folder keeps the case as it is.)
+unsigned int count = 3
+decimal total = count * 2
+print(total)

@@ -1910,7 +1910,7 @@ std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
                         Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
                                                                std::to_string(base) + " digit");
                     v = v * base + static_cast<unsigned>(d);
-                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in u64");
+                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in unsigned long");
                 }
                 std::string dec;
                 std::uint64_t u = static_cast<std::uint64_t>(v);

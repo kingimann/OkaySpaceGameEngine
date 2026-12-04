@@ -195,12 +195,13 @@ main.okay:4:9: error OS2040: `extern "C"` functions are linked in by a C or C++ 
             ^
 ```
 
-So the OkayScript side of a program that calls C cannot be run by the wiki checker. Here is a complete pair, built and
-linked by hand for this page (linux-x64, 2026-12-04). The OkayScript side calls three C functions (one of them the C
+So the OkayScript side of a program that calls C is built as an object file (`--emit obj`; the wiki checker builds it
+that way too) and linked by the C++ program. Here is a complete pair, linked and run by hand for this page (linux-x64,
+2026-12-04). The OkayScript side calls three C functions (one of them the C
 library's `printf`), parses text with a [typed error](Functions-and-Control-Flow) and turns the error into a number
 for C:
 
-```text
+```okayscript obj
 module plugin
 
 extern "C" {

@@ -15,6 +15,8 @@ Every fenced block whose language is `okayscript` must say what it is, in its in
   ```okayscript error=OS2049   must be refused, and the first error line must carry that code
   ```okayscript panic          built and run; must stop with a panic (exit code 70); an ```output block after it, if
                                there, is compared with standard output
+  ```okayscript obj            built as an object file for C/C++ to link (`okayscript build --emit obj`); must compile
+                               (an `extern "C"` program is refused in an executable, so its examples use this mode)
   ```okayscript vm             the script VM (`okayscript file.okay`, the engine's scripting mode); compared with the
                                ```output block that follows
   ```okayscript file=geo.okay  not compiled alone: saved as geo.okay beside the next run/check/error/panic block of the
@@ -38,7 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIKI = os.path.join(ROOT, "docs", "wiki", "okayscript")
 DEFAULT_OK = os.path.join(ROOT, "okayscript", "native", "build", "okayscript")
 FENCE = re.compile(r"^```(\S*)[ \t]*(.*)$")
-MODES = ("run", "check", "panic", "vm")
+MODES = ("run", "check", "panic", "vm", "obj")
 
 
 class Block:
@@ -125,6 +127,10 @@ def check_block(ok, b, files, verbose):
             if out != b.expected:
                 return f"VM output differs:\n--- want\n{b.expected}--- got\n{out}"
             return None
+        if mode == "obj":
+            code, out, err = run([ok, "build", src, "--emit", "obj", "-o", os.path.join(work, "main.o")] + target + flags,
+                                 work, timeout=180)
+            return None if code == 0 else f"does not build as an object (exit {code}): {err.strip()[:400]}"
         if mode == "check":
             code, out, err = run([ok, "check", src] + target + flags, work)
             return None if code == 0 else f"does not compile (exit {code}): {err.strip()[:400]}"
@@ -187,7 +193,7 @@ def main():
                 continue
             mode = b.mode()
             if mode is None:
-                print(f"FAIL {b.where()}: an okayscript block must say run, check, error=CODE, panic, vm or file=NAME")
+                print(f"FAIL {b.where()}: an okayscript block must say run, check, obj, error=CODE, panic, vm or file=NAME")
                 bad += 1
                 total += 1
                 continue

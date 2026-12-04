@@ -1,16 +1,16 @@
 module mutual
 
-bool isEven(u32 n) {
+bool isEven(unsigned int n) {
     if (n == 0) { return true }
     return isOdd(n - 1)
 }
 
-bool isOdd(u32 n) {
+bool isOdd(unsigned int n) {
     if (n == 0) { return false }
     return isEven(n - 1)
 }
 
-i64 gcd(i64 a, i64 b) {
+long gcd(long a, long b) {
     if (b == 0) { return a }
     return gcd(b, a % b)
 }

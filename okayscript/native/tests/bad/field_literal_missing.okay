@@ -1,7 +1,7 @@
 module field_literal_missing
 struct S {
-    i32 hp = 10
-    i32 mp
+    int hp = 10
+    int mp
 }
 void main() {
     S s = S { hp = 1 }

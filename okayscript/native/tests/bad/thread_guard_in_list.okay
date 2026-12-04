@@ -2,8 +2,8 @@ module thread_guard_in_list
 import std.sync
 
 // Guards kept in a List would leave the statement that made them and could outlive their Mutex: refused.
-sync.Mutex<i64> m
+sync.Mutex<long> m
 
 void main() {
-    List<sync.Guard<i64>> held = List<sync.Guard<i64>>()
+    List<sync.Guard<long>> held = List<sync.Guard<long>>()
 }

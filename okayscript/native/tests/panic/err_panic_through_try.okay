@@ -7,14 +7,14 @@ enum E {
     Fail,
 }
 
-i64 Divide(i64 a, i64 b) throws E {
+long Divide(long a, long b) throws E {
     if (a < 0) {
         throw E.Fail
     }
     return a / b
 }
 
-i64 Ratio(i64 a, i64 b) throws E {
+long Ratio(long a, long b) throws E {
     return try Divide(a, b) + 1
 }
 

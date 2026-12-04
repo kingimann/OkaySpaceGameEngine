@@ -1,7 +1,7 @@
 module thread_spawn_not_call
 import std.thread
 
-i64 F() {
+long F() {
     return 1
 }
 

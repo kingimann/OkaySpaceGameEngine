@@ -4,8 +4,8 @@ import std.arch.linux_x64 as sys
 // The system calls of std.arch.linux_x64 that every target has (design note 20): the same results on linux-x64,
 // linux-arm64 (the arm64 numbers) and windows-x64 (kernel32 through the compiler's operating system layer).
 struct Piece {
-    ptr<u8> base
-    u64 len
+    ptr<unsigned char> base
+    unsigned long len
 }
 
 struct Two {
@@ -14,16 +14,16 @@ struct Two {
 }
 
 void main() {
-    str first = "two pieces"
-    str second = " in one writev\n"
+    string_view first = "two pieces"
+    string_view second = " in one writev\n"
     var parts = Two {
         a = Piece { base = first.Data(), len = first.Length() },
         b = Piece { base = second.Data(), len = second.Length() }
     }
     unsafe {
-        i64 n = sys.Syscall3(sys.WRITEV, 1, &parts as i64, 2)
+        long n = sys.Syscall3(sys.WRITEV, 1, &parts as long, 2)
         print(n)                                    // 10 + 15 bytes
-        i64 bad = sys.Syscall3(sys.WRITE, 99, first.Data() as i64, 1)
+        long bad = sys.Syscall3(sys.WRITE, 99, first.Data() as long, 1)
         print(bad)                                  // -9: EBADF, no file 99
         print(sys.Syscall0(sys.GETPID) > 0)
     }

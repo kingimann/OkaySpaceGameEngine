@@ -2,7 +2,7 @@ module thread_shared_ptr
 import std.sync
 
 struct Holder {
-    ptr<i64> p
+    ptr<long> p
 }
 
 void main() {

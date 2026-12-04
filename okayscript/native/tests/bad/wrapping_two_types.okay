@@ -2,7 +2,7 @@ module wrapping_two_types
 import std.math
 
 void main() {
-    u32 a = 5
-    u64 b = 6
+    unsigned int a = 5
+    unsigned long b = 6
     print(math.WrappingAdd(a, b))
 }

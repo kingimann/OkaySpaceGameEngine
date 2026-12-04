@@ -5,11 +5,11 @@ enum E {
     Fail,
 }
 
-i32 Get() throws E {
+int Get() throws E {
     return 1
 }
 
 void main() {
-    i32 v = Get()
+    int v = Get()
     print(v)
 }

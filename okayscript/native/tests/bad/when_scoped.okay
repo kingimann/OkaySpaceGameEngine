@@ -2,7 +2,7 @@ module when_scoped
 // A `when` inside a function is a block: its names end with it.
 void main() {
     when debug || release {
-        i32 x = 1
+        int x = 1
     }
     print(x)
 }

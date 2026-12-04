@@ -1,14 +1,14 @@
 module bitwise
 
 void main() {
-    u8 a = 202
-    u8 b = 172
+    unsigned char a = 202
+    unsigned char b = 172
     print(a & b)
     print(a | b)
     print(a ^ b)
-    i32 c = -1
+    int c = -1
     print(c & 255)
-    i64 d = 6
+    long d = 6
     print(d ^ 3 | 8)
     print(1 + 2 * 3 - 4 / 2)
     print((1 + 2) * 3)

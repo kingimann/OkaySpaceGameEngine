@@ -1,8 +1,8 @@
 module m
 
-void Swap(ref i32 a, ref i32 b) { }
+void Swap(ref int a, ref int b) { }
 
 void main() {
-    i32 a = 1
+    int a = 1
     Swap(ref a, ref a)
 }

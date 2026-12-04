@@ -4,12 +4,12 @@ import std.mem
 // A small scene graph (design note 38): children are held by strong references, the parent by a weak one, so a
 // subtree ends when the last strong reference to its root does, with no cycle to collect.
 class Node {
-    i64 id
-    f64 x
+    long id
+    double x
     weak Node parent
     List<Node> children
 
-    void Init(ref this, i64 i, f64 px) {
+    void Init(ref this, long i, double px) {
         id = i
         x = px
     }
@@ -22,7 +22,7 @@ class Node {
         c.parent = this
     }
     void Remove(Node c) {
-        for (u64 i = 0; i < children.Length(); i++) {
+        for (unsigned long i = 0; i < children.Length(); i++) {
             if (children.Get(i) == c) {
                 Node gone = children.RemoveAt(i)
                 gone.parent = Optional<Node>.None
@@ -30,16 +30,16 @@ class Node {
             }
         }
     }
-    f64 WorldX() {
+    double WorldX() {
         match (parent) {
             Has(p) => return x + p.WorldX()
             None => return x
         }
         return x
     }
-    i64 Count() {
-        i64 n = 1
-        for (u64 i = 0; i < children.Length(); i++) {
+    long Count() {
+        long n = 1
+        for (unsigned long i = 0; i < children.Length(); i++) {
             n += children.Get(i).Count()
         }
         return n

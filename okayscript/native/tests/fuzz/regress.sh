@@ -19,8 +19,8 @@ import sys
 d = sys.argv[1]
 def w(name, body): open(f"{d}/{name}.okay", "w").write("module deep\n\nvoid main() {\n" + body + "\n}\n")
 n = 100000
-w("parens", "    i32 x = " + "(" * n + "1" + ")" * n)
-w("parens_unclosed", "    i32 x = " + "(" * n + "1")
+w("parens", "    int x = " + "(" * n + "1" + ")" * n)
+w("parens_unclosed", "    int x = " + "(" * n + "1")
 w("chain", "    i32 x = 1" + " + 1 * 2 - x" * 50000)
 w("unary", "    i32 x = " + "- " * n + "1")
 w("not", "    bool b = " + "!" * n + "true")

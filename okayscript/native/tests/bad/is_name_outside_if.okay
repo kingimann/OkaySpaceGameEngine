@@ -1,14 +1,14 @@
 module is_name_outside_if
 // A name after `is` is only for `if (x is T name)` (section 29).
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 struct Circle : Shape {
-    f64 r
-    f64 Area(this) { return r }
+    double r
+    double Area(this) { return r }
 }
 struct Rock {
-    i32 w
+    int w
 }
 void main() {
     Shape s = Circle { r = 1.0 }

@@ -42,7 +42,7 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
-        for (const char* w : {"List", "Map", "Box", "String", "Optional"}) types_.insert(w);  // the standard library's (std.core)
+        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (std.core)
     }
 
     ModuleFile File(const std::string& path) {
@@ -1417,11 +1417,15 @@ private:
         return l;
     }
 
+    // The primitive type names (a multi-word one is one token, MergeTypeWords), and the old names, so `(i32)x` still
+    // reads as a cast and gets the message that names the new spelling (OS2100).
     static bool IsPrimitiveWord(const std::string& w) {
         static const std::set<std::string> words = {
-            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool", "f32", "f64", "char",
-            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort", "float", "double"};
-        return words.count(w) != 0;
+            "signed char", "short", "int", "long", "unsigned char", "unsigned short", "unsigned int", "unsigned long",
+            "float", "double", "bool", "char",
+            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64",
+            "sbyte", "byte", "uint", "ulong", "ushort"};
+        return words.count(w) != 0 || w.find(' ') != std::string::npos;
     }
 
     ExprP Unary() {
@@ -1979,8 +1983,37 @@ std::vector<Token> Lex(const std::string& source) {
 
 std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 
+// The C++-style type names of more than one word (`signed char`, `unsigned char`, `unsigned short`, `unsigned int`,
+// `unsigned long`) become one name token, "unsigned int", so they are one type everywhere a type can be written:
+// declarations, parameters, generics, arrays, `ptr<..>`, casts and function types. The words must stand side by side on
+// one line. Other runs of these words (`long long`, `short int`, `long double`, `signed int`, `unsigned unsigned`)
+// become one token too, so the checker can refuse them with a message that names what to write (OS2100); `signed` or
+// `unsigned` alone stays a word of its own and is refused there as well.
+static void MergeTypeWords(std::vector<Token>& toks) {
+    auto first = [](const std::string& w) { return w == "signed" || w == "unsigned" || w == "long" || w == "short"; };
+    auto next = [](const std::string& w) {
+        return w == "char" || w == "short" || w == "int" || w == "long" || w == "double" || w == "float" ||
+               w == "signed" || w == "unsigned";
+    };
+    std::vector<Token> out;
+    out.reserve(toks.size());
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        Token tk = toks[i];
+        if (tk.type == Tok::Ident && first(tk.text)) {
+            while (i + 1 < toks.size() && toks[i + 1].type == Tok::Ident && toks[i + 1].line == tk.line &&
+                   next(toks[i + 1].text)) {
+                tk.text += " " + toks[i + 1].text;
+                ++i;
+            }
+        }
+        out.push_back(std::move(tk));
+    }
+    toks.swap(out);
+}
+
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
     std::vector<Token> toks = Lex(source);
+    MergeTypeWords(toks);
     Parser p(toks, build);
     return p.File(path);
 }

@@ -1,1 +1,1 @@
-bad/move_out_of_field.okay:11:16: error OS2058: a String cannot move out of a field, an element or a place a call lends: it stays with its owner (put another value in its place, or call a method that takes it out)
+bad/move_out_of_field.okay:11:16: error OS2058: a string cannot move out of a field, an element or a place a call lends: it stays with its owner (put another value in its place, or call a method that takes it out)

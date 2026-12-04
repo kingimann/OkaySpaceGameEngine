@@ -8,7 +8,7 @@ enum High {
     Failed,
 }
 
-i32 Read() throws Low {
+int Read() throws Low {
     throw Low.Gone
 }
 

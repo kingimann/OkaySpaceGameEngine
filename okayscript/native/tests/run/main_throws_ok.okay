@@ -5,15 +5,15 @@ enum E {
     Bad,
 }
 
-i32 Half(i32 n) throws E {
+int Half(int n) throws E {
     if (n % 2 != 0) {
         throw E.Bad
     }
     return n / 2
 }
 
-i32 main() throws E {
-    i32 h = try Half(14)
+int main() throws E {
+    int h = try Half(14)
     print(h)
     return h - 7
 }

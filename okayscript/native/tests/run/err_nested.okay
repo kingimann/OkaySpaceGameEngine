@@ -4,17 +4,17 @@ module err_nested
 // changed into another type where the code says so (design note 35: conversion is explicit).
 
 enum Low {
-    Disk(i32 code),
+    Disk(int code),
     Gone,
 }
 
 enum High {
-    Storage(i32 code),
+    Storage(int code),
     NoSuchThing,
     Twice,
 }
 
-i32 Read(i32 n) throws Low {
+int Read(int n) throws Low {
     if (n == 0) {
         throw Low.Gone
     }
@@ -25,7 +25,7 @@ i32 Read(i32 n) throws Low {
 }
 
 // Low becomes High here, case by case
-i32 Load(i32 n) throws High {
+int Load(int n) throws High {
     try {
         return try Read(n)
     } catch (Low e) {
@@ -36,8 +36,8 @@ i32 Load(i32 n) throws High {
     }
 }
 
-i32 LoadTwice(i32 a, i32 b) throws High {
-    i32 total = 0
+int LoadTwice(int a, int b) throws High {
+    int total = 0
     try {
         total = total + try Load(a)
         try {
@@ -58,7 +58,7 @@ i32 LoadTwice(i32 a, i32 b) throws High {
     return total
 }
 
-void Show(i32 a, i32 b) {
+void Show(int a, int b) {
     try {
         print(try LoadTwice(a, b))
     } catch (High e) {

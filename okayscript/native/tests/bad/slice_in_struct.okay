@@ -1,7 +1,7 @@
 module b20
 
 struct S {
-    i32[] items
+    int[] items
 }
 
 void main() {

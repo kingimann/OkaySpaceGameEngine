@@ -1,8 +1,8 @@
 module machine
 
 void main() {
-    i32 state = 0
-    i32 steps = 0
+    int state = 0
+    int steps = 0
     while (state != 9) {
         steps++
         switch (state) {

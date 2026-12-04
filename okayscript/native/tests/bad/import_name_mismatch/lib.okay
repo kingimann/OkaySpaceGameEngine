@@ -1,5 +1,5 @@
 module wrong
 
-public i32 something() {
+public int something() {
     return 1
 }

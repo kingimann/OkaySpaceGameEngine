@@ -2,17 +2,17 @@ module errors
 
 enum ReadError {
     Missing,
-    Bad(i32 at),
+    Bad(int at),
 }
 
-i32 Parse(str s) throws ReadError {
+int Parse(string_view s) throws ReadError {
     if (s.length == 0) {
         throw ReadError.Missing
     }
     return 1
 }
 
-i32 Twice(str s) throws ReadError {
+int Twice(string_view s) throws ReadError {
     return try Parse(s) * 2
 }
 

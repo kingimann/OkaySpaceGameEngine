@@ -3,13 +3,13 @@ module class_field_unset
 // A class field that refers to another object has no zero value (design note 38): Init must set it. Here it does not,
 // so the program stops when the object is made.
 class Part {
-    i64 n
+    long n
 }
 
 class Machine {
     Part main
-    i64 size
-    void Init(ref this, i64 s) {
+    long size
+    void Init(ref this, long s) {
         size = s
     }
 }

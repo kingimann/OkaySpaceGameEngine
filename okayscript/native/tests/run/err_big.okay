@@ -5,11 +5,11 @@ module err_big
 // one), through an interface method, a function value, a lambda, and a closure that captures.
 enum ParseError {
     Empty,
-    At(i64 line, i64 col),
-    Range(i64 low, i64 high, i64 got),
+    At(long line, long col),
+    Range(long low, long high, long got),
 }
 
-i64 Digit(i64 v, i64 pos) throws ParseError {
+long Digit(long v, long pos) throws ParseError {
     if (v < 0) {
         throw ParseError.At(7, pos)
     }
@@ -19,13 +19,13 @@ i64 Digit(i64 v, i64 pos) throws ParseError {
     return v
 }
 
-i64 Two(i64 a, i64 b) throws ParseError {
-    i64 x = try Digit(a, 1)
-    i64 y = try Digit(b, 2)
+long Two(long a, long b) throws ParseError {
+    long x = try Digit(a, 1)
+    long y = try Digit(b, 2)
     return x * 10 + y
 }
 
-i64 Deep(i64 n, i64 a) throws ParseError {
+long Deep(long n, long a) throws ParseError {
     if (n == 0) {
         if (a == 0) {
             throw ParseError.Empty
@@ -37,7 +37,7 @@ i64 Deep(i64 n, i64 a) throws ParseError {
 
 // A float result comes back through memory when the function throws (design note 35); a struct result too: both
 // with the error slot after them.
-f64 Ratio(f64 a, f64 b, i64 c, i64 d, i64 e, i64 f, i64 g) throws ParseError {
+double Ratio(double a, double b, long c, long d, long e, long f, long g) throws ParseError {
     if (b == 0.0) {
         throw ParseError.Range(c + d, e + f, g)
     }
@@ -45,13 +45,13 @@ f64 Ratio(f64 a, f64 b, i64 c, i64 d, i64 e, i64 f, i64 g) throws ParseError {
 }
 
 struct Pair {
-    i64 a
-    i64 b
-    i64 c
+    long a
+    long b
+    long c
 }
 
-Pair MakePair(i64 v) throws ParseError {
-    i64 d = try Digit(v, 3)
+Pair MakePair(long v) throws ParseError {
+    long d = try Digit(v, 3)
     return Pair { a = d, b = d * 2, c = d * 3 }
 }
 
@@ -63,9 +63,9 @@ void Show(ParseError e) {
     }
 }
 
-void Report(i64 a, i64 b) {
+void Report(long a, long b) {
     try {
-        i64 v = try Two(a, b)
+        long v = try Two(a, b)
         print(v)
     } catch (ParseError e) {
         Show(e)
@@ -73,21 +73,21 @@ void Report(i64 a, i64 b) {
 }
 
 interface Reader {
-    i64 Read(ref this) throws ParseError
+    long Read(ref this) throws ParseError
 }
 
 struct Fixed : Reader {
-    i64 v
-    i64 Read(ref this) throws ParseError {
+    long v
+    long Read(ref this) throws ParseError {
         return try Digit(v, 9)
     }
 }
 
-i64 One(i64 v) throws ParseError {
+long One(long v) throws ParseError {
     return try Digit(v, 4)
 }
 
-i64 Apply((i64) => i64 throws ParseError f, i64 v) throws ParseError {
+long Apply((long) => long throws ParseError f, long v) throws ParseError {
     return try f(v)
 }
 
@@ -127,8 +127,8 @@ void main() {
     } catch (ParseError e) {
         Show(e)                               // 704
     }
-    i64 limit = 3
-    (i64) => i64 throws ParseError capped = (v) => {
+    long limit = 3
+    (long) => long throws ParseError capped = (v) => {
         if (v > limit) {
             throw ParseError.Range(0, limit, v)
         }

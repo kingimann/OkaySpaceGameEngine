@@ -1,6 +1,6 @@
 module class_lend_reach
 class Inner {
-    i64 v
+    long v
 }
 class Outer {
     Inner inner
@@ -8,7 +8,7 @@ class Outer {
         inner = Inner()
     }
 }
-void Replace(ref Outer o, ref i64 v) {
+void Replace(ref Outer o, ref long v) {
     o = Outer()
     v = 1
 }

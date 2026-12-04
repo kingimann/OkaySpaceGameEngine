@@ -1,6 +1,6 @@
 module notassign
 
-i32 f() { return 1 }
+int f() { return 1 }
 
 void main() {
     f() = 3

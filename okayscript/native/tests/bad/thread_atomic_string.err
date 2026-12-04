@@ -1,1 +1,1 @@
-bad/thread_atomic_string.okay:4:1: error OS2086: Atomic<String>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)
+bad/thread_atomic_string.okay:4:1: error OS2086: Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)

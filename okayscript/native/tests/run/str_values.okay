@@ -1,17 +1,17 @@
 module strs
 
-void show(str s) {
+void show(string_view s) {
     print(s)
     print(s.Length())
 }
 
 void main() {
-    str s = "hello"
+    string_view s = "hello"
     print(s.Length())
     print(s)
     show("two words")
     print("")
-    str e = ""
+    string_view e = ""
     print(e.Length())
     print("tab\there \"quoted\"")
 }

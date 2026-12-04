@@ -79,14 +79,14 @@ while read -r id name lo hi emin emax; do
     total=$((total + 1))
     cat > "$WORK/cfg.okay" <<CFG
 module cfg
-public const i64 FUNC = $v
-public const i64 COUNT = $COUNT
-public const i64 SEED = $((v + 7))
-public const f64 LO = $lo.0
-public const f64 HI = $hi.0
-public const i64 EMIN = $emin
-public const i64 EMAX = $emax
-public const i64 REPS = 200
+public const long FUNC = $v
+public const long COUNT = $COUNT
+public const long SEED = $((v + 7))
+public const double LO = $lo.0
+public const double HI = $hi.0
+public const long EMIN = $emin
+public const long EMAX = $emax
+public const long REPS = 200
 CFG
     sed -i 's/\([0-9]\)e\([0-9]*\)\.0$/\1.0e\2/; s/= \(-\?[0-9]*\)\.0\.0/= \1.0/' "$WORK/cfg.okay"
     exe="$WORK/acc_$v"

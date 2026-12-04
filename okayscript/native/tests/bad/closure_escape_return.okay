@@ -1,7 +1,7 @@
 module closure_escape_return
 // A lambda that borrows a local cannot be returned: the local ends with the function (section 29).
-(i32) => i32 F() {
-    i32 k = 2
-    return (i32 x) => x + k
+(int) => int F() {
+    int k = 2
+    return (int x) => x + k
 }
 void main() {}

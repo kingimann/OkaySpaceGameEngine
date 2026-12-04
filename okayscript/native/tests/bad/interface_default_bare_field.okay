@@ -1,12 +1,12 @@
 module interface_default_bare_field
 // A field named on its own is not seen inside a default body either.
 interface Sized {
-    i64 Size(this) {
+    long Size(this) {
         return count
     }
 }
 struct Bag : Sized {
-    i64 count
+    long count
 }
 void main() {
     Bag b = Bag { count = 3 }

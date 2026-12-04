@@ -1,8 +1,8 @@
 module m
 
-enum Shape { Circle(i32 r), Rect(i32 w, i32 h), Dot }
+enum Shape { Circle(int r), Rect(int w, int h), Dot }
 
-i32 Area(Shape s) {
+int Area(Shape s) {
     match (s) {
         Circle(r) => return r
         Rect(w, h) if w > 0 => return w * h

@@ -1,1 +1,1 @@
-bad/shift_too_far.okay:5:16: error OS2015: shift by 32 is past the width of i32
+bad/shift_too_far.okay:5:16: error OS2015: shift by 32 is past the width of int

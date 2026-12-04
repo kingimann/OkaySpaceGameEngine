@@ -1,11 +1,11 @@
 module layout
 
 struct Mixed {
-    u8 a
-    i64 b
+    unsigned char a
+    long b
     bool c
-    i16 d
-    u32 e
+    short d
+    unsigned int e
 }
 
 void main() {
@@ -17,11 +17,11 @@ void main() {
     print(m.e)
     unsafe {
         ptr<Mixed> p = &m
-        u64 base = p as u64
-        print((&m.b as u64) - base)
-        print((&m.c as u64) - base)
-        print((&m.d as u64) - base)
-        print((&m.e as u64) - base)
-        print(((p + 1) as u64) - base)
+        unsigned long base = p as unsigned long
+        print((&m.b as unsigned long) - base)
+        print((&m.c as unsigned long) - base)
+        print((&m.d as unsigned long) - base)
+        print((&m.e as unsigned long) - base)
+        print(((p + 1) as unsigned long) - base)
     }
 }

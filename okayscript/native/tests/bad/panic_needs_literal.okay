@@ -1,8 +1,8 @@
 module panic_needs_literal
 
-// panic takes a str literal: the message is written into the program.
+// panic takes a string_view literal: the message is written into the program.
 
 void main() {
-    str m = "no"
+    string_view m = "no"
     panic(m)
 }

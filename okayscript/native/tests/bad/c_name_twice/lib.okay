@@ -1,4 +1,4 @@
 module lib
 
-export "C" i32 okay_value() { return 2 }
-public i32 Other() { return 3 }
+export "C" int okay_value() { return 2 }
+public int Other() { return 3 }

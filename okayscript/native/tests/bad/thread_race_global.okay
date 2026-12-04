@@ -1,7 +1,7 @@
 module thread_race_global
 import std.thread
 
-i64 counter
+long counter
 
 void Bump() {
     counter++

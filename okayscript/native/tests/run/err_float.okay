@@ -1,31 +1,31 @@
 module err_float
 
-// Float results of functions that throw (design note 35): an f32 or f64 result comes back through memory (the error
+// Float results of functions that throw (design note 35): an float or double result comes back through memory (the error
 // takes the second integer register, which has no float partner), the same on every target.
 
 enum MathError {
-    Domain(i32 code),
+    Domain(int code),
 }
 
-f64 Root(f64 x) throws MathError {
+double Root(double x) throws MathError {
     if (x < 0.0) {
         throw MathError.Domain(1)
     }
-    f64 r = x
-    for (i32 i = 0; i < 40; i++) {
+    double r = x
+    for (int i = 0; i < 40; i++) {
         r = 0.5 * (r + x / r)
     }
     return r
 }
 
-f32 Inverse(f32 x) throws MathError {
+float Inverse(float x) throws MathError {
     if (x == 0.0) {
         throw MathError.Domain(2)
     }
     return 1.0 / x
 }
 
-f64 Hyp(f64 a, f64 b) throws MathError {
+double Hyp(double a, double b) throws MathError {
     return try Root(a * a + b * b)
 }
 
@@ -35,13 +35,13 @@ void main() {
     print(Hyp(3.0, 4.0) catch 0.0)
     print(Inverse(4.0) catch 0.0)
     print(Inverse(0.0) catch 0.0)
-    f64 sum = 0.0
-    for (i32 i = -3; i <= 3; i++) {
-        sum = sum + (Root(i as f64 * 4.0 + 1.0) catch 100.0)
+    double sum = 0.0
+    for (int i = -3; i <= 3; i++) {
+        sum = sum + (Root(i as double * 4.0 + 1.0) catch 100.0)
     }
     print(sum)  // 3 times 100, then the roots of 1, 5, 9 and 13
     try {
-        f32 v = try Inverse(0.0)
+        float v = try Inverse(0.0)
         print(v)
     } catch (MathError e) {
         match (e) {

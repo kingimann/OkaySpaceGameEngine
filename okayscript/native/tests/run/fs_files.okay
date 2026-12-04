@@ -8,31 +8,31 @@ import std.fs
 // `try` block, so a failure prints the step and the error in words and the next step goes on. The expected output is
 // the same on linux-x64, linux-arm64 and windows-x64.
 
-void Done(str what) {
-    String line = String(what)
+void Done(string_view what) {
+    string line = string(what)
     line.Append(": ok")
     print(line.AsStr())
 }
 
-void Failed(str what, os.IoError e) {
-    String line = String(what)
+void Failed(string_view what, os.IoError e) {
+    string line = string(what)
     line.Append(": ")
     line.Append(os.ErrorText(e))
     print(line.AsStr())
 }
 
 void main() {
-    String base = String("")
+    string base = string("")
     if (!os.Env("OKAY_TEST_DIR", ref base)) {
         base.Append(".")
     }
-    String root = fs.Join(base.AsStr(), "okay_fs_files")
+    string root = fs.Join(base.AsStr(), "okay_fs_files")
     try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }  // left over from a run that stopped
-    String deep = fs.Join(root.AsStr(), "a/b/c")
+    string deep = fs.Join(root.AsStr(), "a/b/c")
     try { try fs.MakeDirs(deep.AsStr()); Done("MakeDirs") } catch (os.IoError e) { Failed("MakeDirs", e) }
     try { try fs.MakeDirs(deep.AsStr()); Done("MakeDirs again") } catch (os.IoError e) { Failed("MakeDirs again", e) }
     try { try fs.MakeDir(deep.AsStr()); Done("MakeDir existing") } catch (os.IoError e) { Failed("MakeDir existing", e) }
-    String file = fs.Join(root.AsStr(), "a/notes.txt")
+    string file = fs.Join(root.AsStr(), "a/notes.txt")
     try { try fs.WriteAll(file.AsStr(), "first line\n"); Done("WriteAll") } catch (os.IoError e) { Failed("WriteAll", e) }
     try {
         try fs.Append(file.AsStr(), "second line \u{e9}\n")
@@ -40,7 +40,7 @@ void main() {
     } catch (os.IoError e) {
         Failed("Append", e)
     }
-    String text = fs.ReadAll(file.AsStr()) catch String("(not read)")
+    string text = fs.ReadAll(file.AsStr()) catch string("(not read)")
     os.Write(1, text.AsStr())
     try {
         fs.Info info = try fs.Stat(file.AsStr())
@@ -58,11 +58,11 @@ void main() {
     print(fs.IsDir(file.AsStr()))
 
     // an open File: written in pieces, read back in small reads, closed by its Cleanup
-    String big = fs.Join(root.AsStr(), "big.bin")
+    string big = fs.Join(root.AsStr(), "big.bin")
     try {
         fs.File f = try fs.Create(big.AsStr())
-        for (i64 i = 0; i < 1000; i++) {
-            String piece = String("")
+        for (long i = 0; i < 1000; i++) {
+            string piece = string("")
             piece.AppendI64(i)
             piece.Append(",")
             try f.Write(piece.AsStr())
@@ -71,10 +71,10 @@ void main() {
     } catch (os.IoError e) {
         Failed("Create", e)
     }
-    String all = String("")
+    string all = string("")
     try {
         fs.File g = try fs.Open(big.AsStr())
-        i64 reads = 0
+        long reads = 0
         while (try g.Read(ref all, 1000) > 0) {
             reads++
         }
@@ -91,7 +91,7 @@ void main() {
     print(all.Slice(0, 20))
     print(all.Slice(all.Length() - 12, all.Length()))
     try { try fs.WriteAll(big.AsStr(), "short"); Done("WriteAll shorter") } catch (os.IoError e) { Failed("WriteAll shorter", e) }
-    String again = fs.ReadAll(big.AsStr()) catch String("(not read)")
+    string again = fs.ReadAll(big.AsStr()) catch string("(not read)")
     print(again.AsStr())
 
     // listing: sorted by bytes, without . and ..
@@ -99,8 +99,8 @@ void main() {
         try fs.WriteAll(fs.Join(root.AsStr(), "Zeta.txt").AsStr(), "z")
         try fs.WriteAll(fs.Join(root.AsStr(), "alpha.txt").AsStr(), "a")
         try fs.WriteAll(fs.Join(root.AsStr(), "_under").AsStr(), "")
-        List<String> names = try fs.ListDir(root.AsStr())
-        for (u64 i = 0; i < names.Length(); i++) {
+        List<string> names = try fs.ListDir(root.AsStr())
+        for (unsigned long i = 0; i < names.Length(); i++) {
             print(names.Get(i).AsStr())
         }
     } catch (os.IoError e) {
@@ -108,11 +108,11 @@ void main() {
     }
     try { try fs.ListDir(file.AsStr()) } catch (os.IoError e) { Failed("ListDir of a file", e) }
     try { try fs.ListDir(fs.Join(root.AsStr(), "nothing").AsStr()) } catch (os.IoError e) { Failed("ListDir missing", e) }
-    List<String> none = fs.ListDir(deep.AsStr()) catch List<String>()
+    List<string> none = fs.ListDir(deep.AsStr()) catch List<string>()
     print(none.Length())
 
     // rename, remove, errors
-    String moved = fs.Join(root.AsStr(), "moved.txt")
+    string moved = fs.Join(root.AsStr(), "moved.txt")
     try { try fs.Rename(file.AsStr(), moved.AsStr()); Done("Rename") } catch (os.IoError e) { Failed("Rename", e) }
     print(fs.Exists(file.AsStr()))
     try {
@@ -121,7 +121,7 @@ void main() {
     } catch (os.IoError e) {
         Failed("Rename over", e)
     }
-    String m = fs.ReadAll(moved.AsStr()) catch String("(not read)")
+    string m = fs.ReadAll(moved.AsStr()) catch string("(not read)")
     print(m.AsStr())
     try { try fs.Remove(fs.Join(root.AsStr(), "a").AsStr()) } catch (os.IoError e) { Failed("Remove full folder", e) }
     try { try fs.Remove(deep.AsStr()); Done("Remove empty folder") } catch (os.IoError e) { Failed("Remove empty folder", e) }
@@ -129,7 +129,7 @@ void main() {
     try { try fs.Remove(moved.AsStr()) } catch (os.IoError e) { Failed("Remove missing", e) }
     try { try fs.ReadAll(moved.AsStr()) } catch (os.IoError e) { Failed("ReadAll missing", e) }
     try { try fs.ReadAll(root.AsStr()) } catch (os.IoError e) { Failed("ReadAll folder", e) }
-    String zero = String("x")
+    string zero = string("x")
     zero.PushByte(0)
     try { try fs.ReadAll(zero.AsStr()) } catch (os.IoError e) { Failed("ReadAll 0 byte", e) }
     try {

@@ -8,8 +8,8 @@ void main() {
     print("a\0b".length)
     print("line1\nline2")
     print("\r".length)
-    print('\r' as u32)
-    print('\0' as u32)
-    print('\t' as u32)
+    print('\r' as unsigned int)
+    print('\0' as unsigned int)
+    print('\t' as unsigned int)
     print("\u{e9}" == "é")
 }

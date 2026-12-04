@@ -2,16 +2,16 @@ module float_div_zero_ieee
 
 // Dividing a float by zero is not a panic: IEEE 754 gives inf, -inf or nan.
 void main() {
-    f64 z = 0.0
+    double z = 0.0
     print(1.0 / z)
     print(-1.0 / z)
     print(z / z)
-    f32 fz = 0.0
+    float fz = 0.0
     print(1.0 / fz)
-    f32 big = 3.0e38
+    float big = 3.0e38
     print(big * 10.0)
-    f64 huge = 1.0e308
+    double huge = 1.0e308
     print(huge * 10.0)
-    i32 n = 5
+    int n = 5
     print(n / 2)
 }

@@ -1,10 +1,10 @@
 module generic_interface_wrong_type
-// A struct implementing Source<i64> must take an i64, not another type.
+// A struct implementing Source<long> must take an long, not another type.
 interface Source<T> {
     bool Next(ref this, ref T out)
 }
-struct Bad : Source<i64> {
-    bool Next(ref this, ref i32 out) {
+struct Bad : Source<long> {
+    bool Next(ref this, ref int out) {
         return false
     }
 }

@@ -1,8 +1,8 @@
 module collatz
 
-i32 steps(u64 start) {
-    u64 n = start
-    i32 count = 0
+int steps(unsigned long start) {
+    unsigned long n = start
+    int count = 0
     while (n != 1) {
         if (n % 2 == 0) {
             n = n / 2
@@ -16,11 +16,11 @@ i32 steps(u64 start) {
 
 void main() {
     print(steps(27))
-    u64 best = 1
-    i32 bestSteps = 0
-    u64 i = 1
+    unsigned long best = 1
+    int bestSteps = 0
+    unsigned long i = 1
     while (i < 1000) {
-        i32 s = steps(i)
+        int s = steps(i)
         if (s > bestSteps) {
             best = i
             bestSteps = s

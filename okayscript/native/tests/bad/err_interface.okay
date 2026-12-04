@@ -7,12 +7,12 @@ enum E {
 }
 
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 
 struct Square : Shape {
-    f64 side
-    public f64 Area(this) throws E {
+    double side
+    public double Area(this) throws E {
         return side * side
     }
 }

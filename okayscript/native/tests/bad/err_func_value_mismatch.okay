@@ -4,9 +4,9 @@ module err_func_value_mismatch
 enum E {
     Fail,
 }
-i64 Twice(i64 v) {
+long Twice(long v) {
     return v * 2
 }
 void main() {
-    (i64) => i64 throws E f = Twice
+    (long) => long throws E f = Twice
 }

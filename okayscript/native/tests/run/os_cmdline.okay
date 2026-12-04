@@ -6,10 +6,10 @@ import std.os.cmdline as cmdline
 // were worked out by hand from Microsoft's "Parsing C command-line arguments"; the round trips must give the arguments
 // back exactly. Also UTF-8 to UTF-16 and back (std.text), which every Windows call goes through.
 
-void Show(str line) {
-    List<String> args = cmdline.Split(line)
-    String out = String("")
-    for (u64 i = 0; i < args.Length(); i++) {
+void Show(string_view line) {
+    List<string> args = cmdline.Split(line)
+    string out = string("")
+    for (unsigned long i = 0; i < args.Length(); i++) {
         out.Append("[")
         out.Append(args.Get(i).AsStr())
         out.Append("]")
@@ -17,12 +17,12 @@ void Show(str line) {
     print(out.AsStr())
 }
 
-void RoundTrip(str program, List<String> args) {
-    String line = cmdline.Join(program, args)
+void RoundTrip(string_view program, List<string> args) {
+    string line = cmdline.Join(program, args)
     print(line.AsStr())
-    List<String> back = cmdline.Split(line.AsStr())
+    List<string> back = cmdline.Split(line.AsStr())
     bool same = back.Length() == args.Length() + 1 && back.Get(0).AsStr() == program
-    for (u64 i = 0; same && i < args.Length(); i++) {
+    for (unsigned long i = 0; same && i < args.Length(); i++) {
         same = back.Get(i + 1).AsStr() == args.Get(i).AsStr()
     }
     print(same)
@@ -41,44 +41,44 @@ void main() {
     Show("p \"a\\\"b\"")
     Show("p a\"b c\"d")
     Show("")
-    List<String> args = List<String>()
-    args.Push(String("plain"))
-    args.Push(String("two words"))
-    args.Push(String(""))
-    args.Push(String("q\"uote"))
-    args.Push(String("back\\slash\\"))
-    args.Push(String("tab\there"))
-    args.Push(String("end\\\\"))
-    args.Push(String("\\\"x"))
-    args.Push(String("new\nline"))
+    List<string> args = List<string>()
+    args.Push(string("plain"))
+    args.Push(string("two words"))
+    args.Push(string(""))
+    args.Push(string("q\"uote"))
+    args.Push(string("back\\slash\\"))
+    args.Push(string("tab\there"))
+    args.Push(string("end\\\\"))
+    args.Push(string("\\\"x"))
+    args.Push(string("new\nline"))
     RoundTrip("C:\\a b\\p.exe", args)
     RoundTrip("p", args)
 
     // UTF-16: é (U+00E9), € (U+20AC) and 𝄞 (U+1D11E, a surrogate pair)
-    List<u16> w = List<u16>()
+    List<unsigned short> w = List<unsigned short>()
     print(AppendUtf16(ref w, "h\u{e9}\u{20ac}\u{1d11e}!"))
-    String hex = String("")
-    for (u64 i = 0; i < w.Length(); i++) {
-        hex.AppendU64(w.Get(i) as u64)
+    string hex = string("")
+    for (unsigned long i = 0; i < w.Length(); i++) {
+        hex.AppendU64(w.Get(i) as unsigned long)
         hex.Append(" ")
     }
     print(hex.AsStr())
-    String back = String("")
+    string back = string("")
     unsafe {
         back.AppendUtf16(w.items, w.Length())
     }
     print(back.AsStr() == "h\u{e9}\u{20ac}\u{1d11e}!")
     // a lone surrogate becomes U+FFFD; bytes that are not UTF-8 are refused
-    List<u16> lone = List<u16>()
-    lone.Push(55357 as u16)
-    lone.Push(65 as u16)
-    String fixed = String("")
+    List<unsigned short> lone = List<unsigned short>()
+    lone.Push(55357 as unsigned short)
+    lone.Push(65 as unsigned short)
+    string fixed = string("")
     unsafe {
         fixed.AppendUtf16(lone.items, 2)
     }
     print(fixed.AsStr() == "\u{fffd}A")
-    String bad = String("ok")
+    string bad = string("ok")
     bad.PushByte(255)
-    List<u16> w2 = List<u16>()
+    List<unsigned short> w2 = List<unsigned short>()
     print(AppendUtf16(ref w2, bad.AsStr()))
 }

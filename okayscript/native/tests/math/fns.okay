@@ -4,25 +4,25 @@ import cfg
 
 // The std.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
-// math_ref.cpp; 32 and up are the f32 versions of 0..31. Values travel as bits (an f32's in the low 32 bits).
+// math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (an float's in the low 32 bits).
 
-public u64 Run(i64 f, u64 a, u64 b) {
+public unsigned long Run(long f, unsigned long a, unsigned long b) {
     if (f >= 32) {
-        f32 x = math.FromBitsF32(a as u32)
-        f32 y = math.FromBitsF32(b as u32)
-        return math.BitsF32(Run32(f - 32, x, y)) as u64
+        float x = math.FromBitsF32(a as unsigned int)
+        float y = math.FromBitsF32(b as unsigned int)
+        return math.BitsF32(Run32(f - 32, x, y)) as unsigned long
     }
     return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
 }
 
-f64 Bool(bool v) {
+double Bool(bool v) {
     if (v) {
         return 1.0
     }
     return 0.0
 }
 
-f64 Run64(i64 f, f64 x, f64 y) {
+double Run64(long f, double x, double y) {
     switch (f) {
     case 0: return math.Sqrt(x)
     case 1: return math.Abs(x)
@@ -56,7 +56,7 @@ f64 Run64(i64 f, f64 x, f64 y) {
     return 0.0
 }
 
-f32 Run32(i64 f, f32 x, f32 y) {
+float Run32(long f, float x, float y) {
     switch (f) {
     case 0: return math.Sqrt(x)
     case 1: return math.AbsF32(x)
@@ -83,25 +83,25 @@ f32 Run32(i64 f, f32 x, f32 y) {
     case 22: return math.HypotF32(x, y)
     case 23: return math.CopySignF32(x, y)
     case 24: return math.ClampF32(x, -math.AbsF32(y), math.AbsF32(y))
-    case 25: return Bool(math.IsNanF32(x)) as f32
-    case 26: return Bool(math.IsInfF32(x)) as f32
-    case 27: return Bool(math.IsFiniteF32(x)) as f32
+    case 25: return Bool(math.IsNanF32(x)) as float
+    case 26: return Bool(math.IsInfF32(x)) as float
+    case 27: return Bool(math.IsFiniteF32(x)) as float
     }
     return 0.0
 }
 
-public bool TwoArgs(i64 f) {
-    i64 g = f % 32
+public bool TwoArgs(long f) {
+    long g = f % 32
     return g >= 17 && g <= 24
 }
 
 // ---- inputs
-u64 state = 0
+unsigned long state = 0
 
 // xorshift64* (Vigna): the state's shifts, then a multiplication that wraps.
-public u64 Next() {
+public unsigned long Next() {
     if (state == 0) {
-        state = math.WrappingMul(cfg.SEED as u64, 2654435761) | 1
+        state = math.WrappingMul(cfg.SEED as unsigned long, 2654435761) | 1
     }
     state = state ^ (state >> 12)
     state = state ^ (state << 25)
@@ -110,11 +110,11 @@ public u64 Next() {
 }
 
 // in [0, 1)
-public f64 Unit() { return ((Next() >> 11) as i64 as f64) * 1.1102230246251565e-16 }
+public double Unit() { return ((Next() >> 11) as long as double) * 1.1102230246251565e-16 }
 
-public f64 Uniform(f64 lo, f64 hi) { return lo + (hi - lo) * Unit() }
+public double Uniform(double lo, double hi) { return lo + (hi - lo) * Unit() }
 
-f64[40] EDGES = [
+double[40] EDGES = [
     0.0, -0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 5e-324, -5e-324,
     2.2250738585072014e-308, -2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308,
     1.5707963267948966, 3.141592653589793, -3.141592653589793, 1e300, -1e300, 1e-300, 0.9999999999999999,
@@ -122,18 +122,18 @@ f64[40] EDGES = [
     4503599627370497.0, 1e16, 88.72283935546875, -103.97208404541016, 3.4028234663852886e38, 1.401298464324817e-45
 ]
 
-public i64 EdgeCount() { return 40 }
+public long EdgeCount() { return 40 }
 
-// The i-th input value of the run (as an f64; the f32 runs round it). The first inputs are the edge values (each
+// The i-th input value of the run (as an double; the float runs round it). The first inputs are the edge values (each
 // pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
 // 2^EMAX with either sign, and a function's hard places.
-public u64 Input(i64 f, i64 i, i64 slot) {
+public unsigned long Input(long f, long i, long slot) {
     bool single = f >= 32
-    i64 g = f % 32
-    i64 n = 40
+    long g = f % 32
+    long n = 40
     if (TwoArgs(f)) {
         if (i < n * n) {
-            i64 k = i / n
+            long k = i / n
             if (slot == 1) {
                 k = i % n
             }
@@ -142,7 +142,7 @@ public u64 Input(i64 f, i64 i, i64 slot) {
     } else if (i < n) {
         return Pack(EDGES[i], single)
     }
-    u64 c = Next() % 10
+    unsigned long c = Next() % 10
     if (c < 3) {
         if (single) {
             return Next() >> 32
@@ -153,8 +153,8 @@ public u64 Input(i64 f, i64 i, i64 slot) {
         return Pack(Uniform(cfg.LO, cfg.HI), single)
     }
     if (c < 9) {
-        f64 e = Trunc(Uniform(cfg.EMIN as f64, (cfg.EMAX + 1) as f64))
-        f64 v = (1.0 + Unit()) * math.Exp2(e)
+        double e = Trunc(Uniform(cfg.EMIN as double, (cfg.EMAX + 1) as double))
+        double v = (1.0 + Unit()) * math.Exp2(e)
         if ((Next() & 1) == 1) {
             v = -v
         }
@@ -163,16 +163,16 @@ public u64 Input(i64 f, i64 i, i64 slot) {
     return Pack(Hard(g, slot), single)
 }
 
-f64 Trunc(f64 x) { return math.Trunc(x) }
+double Trunc(double x) { return math.Trunc(x) }
 
 // Places where a function is hard to get right.
-f64 Hard(i64 g, i64 slot) {
-    u64 r = Next()
-    f64 k = ((r >> 40) as i64) as f64  // up to 2^24
-    i64 nudge = ((r & 15) as i64) - 8
+double Hard(long g, long slot) {
+    unsigned long r = Next()
+    double k = ((r >> 40) as long) as double  // up to 2^24
+    long nudge = ((r & 15) as long) - 8
     if (g >= 6 && g <= 8) {  // near multiples of pi/2
-        f64 x = k * 1.5707963267948966
-        return math.FromBits(((math.Bits(x) as i64) + nudge) as u64)
+        double x = k * 1.5707963267948966
+        return math.FromBits(((math.Bits(x) as long) + nudge) as unsigned long)
     }
     if (g >= 14 && g <= 16) {  // near 1
         return 1.0 + Uniform(-1.0, 1.0) * math.Exp2(-Trunc(Uniform(1.0, 50.0)))
@@ -204,12 +204,12 @@ f64 Hard(i64 g, i64 slot) {
     return Uniform(cfg.LO, cfg.HI)
 }
 
-u64 Pack(f64 v, bool single) {
+unsigned long Pack(double v, bool single) {
     if (single) {
-        return math.BitsF32(v as f32) as u64
+        return math.BitsF32(v as float) as unsigned long
     }
     return math.Bits(v)
 }
 
-public u64 Bits64(f64 v) { return math.Bits(v) }
-public u64 Bits32(f64 v) { return math.BitsF32(v as f32) as u64 }
+public unsigned long Bits64(double v) { return math.Bits(v) }
+public unsigned long Bits32(double v) { return math.BitsF32(v as float) as unsigned long }

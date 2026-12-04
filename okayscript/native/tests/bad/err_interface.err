@@ -1,1 +1,1 @@
-bad/err_interface.okay:15:16: error OS2095: `Square.Area` throws E, but Shape.Area does not throw: they must say the same
+bad/err_interface.okay:15:19: error OS2095: `Square.Area` throws E, but Shape.Area does not throw: they must say the same

@@ -1,7 +1,7 @@
 module str_search
 
 void main() {
-    str s = "hello world"
+    string_view s = "hello world"
     print(s.find("o w"))
     print(s.find("zzz"))
     print(s.find(""))
@@ -19,7 +19,7 @@ void main() {
     print("".find("a"))
     print("aaab".find("ab"))
     print("é!".find("!"))
-    str t = s[6..]
+    string_view t = s[6..]
     print(t.startsWith("wor"))
     print(t.endsWith("world"))
 }

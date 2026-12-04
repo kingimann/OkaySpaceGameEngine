@@ -1,35 +1,35 @@
 module class_fields
 import std.mem
 
-// Class fields (design note 38): starting values, owned values (String, List) inside an object, structs inside an
+// Class fields (design note 38): starting values, owned values (string, List) inside an object, structs inside an
 // object, an optional reference to another object, and fields read and changed through any reference.
 struct Pos {
-    f64 x
-    f64 y
+    double x
+    double y
 }
 
 class Tag {
-    String text
-    void Init(ref this, str s) {
-        text = String(s)
+    string text
+    void Init(ref this, string_view s) {
+        text = string(s)
     }
 }
 
 class Thing {
-    String name = String("thing")
+    string name = string("thing")
     Pos at
-    i64[3] marks
+    long[3] marks
     Tag tag = Tag("none")
     Thing? next
-    List<String> notes
+    List<string> notes
 
-    void Init(ref this, f64 x) {
+    void Init(ref this, double x) {
         at.x = x
     }
 }
 
-void Rename(Thing t, str s) {
-    t.name = String(s)           // a field of an object is changed through any reference
+void Rename(Thing t, string_view s) {
+    t.name = string(s)           // a field of an object is changed through any reference
 }
 
 void Run() {
@@ -37,8 +37,8 @@ void Run() {
     print(a.name.Length())       // 5
     print(a.at.x + a.at.y)       // 1.5
     a.marks[1] = 7
-    a.notes.Push(String("one"))
-    a.notes.Push(String("two"))
+    a.notes.Push(string("one"))
+    a.notes.Push(string("two"))
     Thing b = Thing(2.0)
     b.next = Optional<Thing>.Has(a)
     Rename(b, "second")

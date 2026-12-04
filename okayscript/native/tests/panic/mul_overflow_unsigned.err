@@ -1,2 +1,2 @@
-panic: integer overflow in u64 multiplication
+panic: integer overflow in unsigned long multiplication
   at main (panic/mul_overflow_unsigned.okay:6:13)

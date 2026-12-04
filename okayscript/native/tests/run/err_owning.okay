@@ -1,23 +1,23 @@
 module err_owning
 import std.mem
 
-// An error that owns something (design note 54): here a String. It travels in the caller's slot like an error over
+// An error that owns something (design note 54): here a string. It travels in the caller's slot like an error over
 // 8 bytes, so it is moved, never copied as plain bytes: `catch value` drops the error it does not use, a `catch (E e)`
 // variable is cleaned up at the end of its block unless moved out, and a rethrow moves it on. Every heap block made is
 // freed: LiveBlocks() is 0 at the end.
 enum LoadError {
-    NotFound(String path),
-    Short(i64 got),
+    NotFound(string path),
+    Short(long got),
 }
 
 // A small error that owns something: a Box is 8 bytes but needs cleanup, so it goes through the slot too.
 enum Tiny {
-    Held(Box<i64> v),
+    Held(Box<long> v),
 }
 
-i64 Load(str path, i64 size) throws LoadError {
+long Load(string_view path, long size) throws LoadError {
     if (size < 0) {
-        throw LoadError.NotFound(String(path))
+        throw LoadError.NotFound(string(path))
     }
     if (size < 4) {
         throw LoadError.Short(size)
@@ -25,7 +25,7 @@ i64 Load(str path, i64 size) throws LoadError {
     return size
 }
 
-i64 LoadTwice(str a, str b) throws LoadError {
+long LoadTwice(string_view a, string_view b) throws LoadError {
     return (try Load(a, 10)) + (try Load(b, -1))
 }
 
@@ -36,7 +36,7 @@ void Show(LoadError e) {
     }
 }
 
-i64 Rethrow(str path) throws LoadError {
+long Rethrow(string_view path) throws LoadError {
     try {
         return try Load(path, -1)
     } catch (LoadError e) {
@@ -45,16 +45,16 @@ i64 Rethrow(str path) throws LoadError {
     }
 }
 
-i64 Small(i64 n) throws Tiny {
+long Small(long n) throws Tiny {
     if (n > 0) {
-        throw Tiny.Held(Box<i64>(n))
+        throw Tiny.Held(Box<long>(n))
     }
     return 0
 }
 
 void main() {
     print(Load("a.txt", 8) catch -1)          // 8
-    print(Load("b.txt", -1) catch -1)         // -1: the String is dropped
+    print(Load("b.txt", -1) catch -1)         // -1: the string is dropped
     try {
         print(try LoadTwice("c.txt", "d.txt"))
     } catch (LoadError e) {

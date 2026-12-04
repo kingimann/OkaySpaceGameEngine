@@ -1,6 +1,6 @@
 module shiftfar
 
 void main() {
-    i32 x = 1
+    int x = 1
     print(x << 32)
 }

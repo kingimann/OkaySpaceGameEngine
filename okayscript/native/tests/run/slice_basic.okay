@@ -1,23 +1,23 @@
 module slices
 
-void fill(i32[] s, i32 v) {
-    for (u64 i = 0; i < s.length; i++) { s[i] = v + (i as i32) }
+void fill(int[] s, int v) {
+    for (unsigned long i = 0; i < s.length; i++) { s[i] = v + (i as int) }
 }
 
-i32 sum(i32[] s) {
-    i32 t = 0
+int sum(int[] s) {
+    int t = 0
     foreach (x in s) t += x
     return t
 }
 
 void main() {
-    i32[6] a
-    i32[] all = a            // a view of the whole array
+    int[6] a
+    int[] all = a            // a view of the whole array
     print(all.length)        // 6
     fill(all, 10)            // a is 10 11 12 13 14 15
     print(a[5])              // 15
     print(sum(a))            // 75: an array goes where a slice is wanted
-    i32[] mid = a[1..4]      // 11 12 13
+    int[] mid = a[1..4]      // 11 12 13
     print(mid.length)        // 3
     print(sum(mid))          // 36
     mid[0] = 0
@@ -27,6 +27,6 @@ void main() {
     print(sum(a[..2]))       // 10 + 0
     var s2 = a[..]
     print(s2.length)         // 6
-    i32[] lit = [4, 5, 6]
+    int[] lit = [4, 5, 6]
     print(sum(lit))          // 15
 }

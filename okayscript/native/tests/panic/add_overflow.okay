@@ -1,8 +1,8 @@
 module p10
 
 void main() {
-    i32 big = 2147483647
+    int big = 2147483647
     print(big)
-    i32 one = 1
+    int one = 1
     print(big + one)
 }

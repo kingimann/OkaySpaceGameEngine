@@ -1,8 +1,8 @@
 module structs
 
 struct Vec2 {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
 void main() {

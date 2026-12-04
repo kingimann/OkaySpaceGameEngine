@@ -2,7 +2,7 @@ module m
 
 const LIMIT = 3
 
-void Inc(ref i32 n) { n++ }
+void Inc(ref int n) { n++ }
 
 void main() {
     Inc(ref LIMIT)

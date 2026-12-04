@@ -1,2 +1,2 @@
-panic: integer overflow in i32 division
+panic: integer overflow in int division
   at main (panic/min_divided_by_minus_one.okay:6:13)

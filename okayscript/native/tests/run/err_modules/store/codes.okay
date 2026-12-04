@@ -1,10 +1,10 @@
 module store.codes
 
-public enum Code : u8 {
+public enum Code : unsigned char {
     Busy = 16,
     Down = 99,
 }
 
-public i32 Number(Code c) {
-    return c as i32
+public int Number(Code c) {
+    return c as int
 }

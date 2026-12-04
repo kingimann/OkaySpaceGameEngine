@@ -6,8 +6,8 @@ import std.mem
 interface Source<T> {
     bool Next(ref this, ref T out)
     T Blank(this)                        // a starting value (a T has no zero of its own)
-    u64 Drain(ref this) {
-        u64 n = 0
+    unsigned long Drain(ref this) {
+        unsigned long n = 0
         T v = Blank()
         while (Next(ref v)) {
             n = n + 1
@@ -24,13 +24,13 @@ interface Sink<T> : Source<T> {
     void Put(ref this, T v)
 }
 
-struct Range : Source<i64> {
-    i64 at
-    i64 end
-    i64 Blank(this) {
+struct Range : Source<long> {
+    long at
+    long end
+    long Blank(this) {
         return 0
     }
-    bool Next(ref this, ref i64 out) {
+    bool Next(ref this, ref long out) {
         if (at >= end) {
             return false
         }
@@ -42,7 +42,7 @@ struct Range : Source<i64> {
 
 struct Queue<T> : Sink<T> {
     List<T> items
-    u64 head
+    unsigned long head
     T Blank(this) {
         return items.Get(0)
     }
@@ -59,14 +59,14 @@ struct Queue<T> : Sink<T> {
     }
 }
 
-struct Squares : Keyed<i64, i64> {
-    i64 Lookup(this, i64 key) {
+struct Squares : Keyed<long, long> {
+    long Lookup(this, long key) {
         return key * key
     }
 }
 
-struct Names : Keyed<i32, str> {
-    str Lookup(this, i32 key) {
+struct Names : Keyed<int, string_view> {
+    string_view Lookup(this, int key) {
         if (key == 1) {
             return "one"
         }
@@ -74,9 +74,9 @@ struct Names : Keyed<i32, str> {
     }
 }
 
-i64 Sum(ref Source<i64> s) {
-    i64 total = 0
-    i64 v = 0
+long Sum(ref Source<long> s) {
+    long total = 0
+    long v = 0
     while (s.Next(ref v)) {
         total += v
     }
@@ -88,24 +88,24 @@ V Pick<K, V, M: Keyed<K, V>>(M m, K k) {
 }
 
 void Run() {
-    Source<i64> r = Range { at = 1, end = 5 }
+    Source<long> r = Range { at = 1, end = 5 }
     print(Sum(ref r))                        // 1 + 2 + 3 + 4
-    Queue<str> q = Queue<str> { items = List<str>(), head = 0 }
+    Queue<string_view> q = Queue<string_view> { items = List<string_view>(), head = 0 }
     q.Put("a")
     q.Put("b")
     q.Put("c")
-    Sink<str> sk = q
+    Sink<string_view> sk = q
     sk.Put("d")
-    print(sk.Drain())                     // the default, with T = str
-    Queue<i64> qi = Queue<i64> { items = List<i64>(), head = 0 }
+    print(sk.Drain())                     // the default, with T = string_view
+    Queue<long> qi = Queue<long> { items = List<long>(), head = 0 }
     qi.Put(10)
     qi.Put(20)
-    Source<i64> si = qi                   // a Queue<i64> as Source<i64> (through Sink<i64>)
+    Source<long> si = qi                   // a Queue<long> as Source<long> (through Sink<long>)
     print(Sum(ref si))
-    Keyed<i64, i64> k = Squares {}
+    Keyed<long, long> k = Squares {}
     print(k.Lookup(7))
-    print(Pick<i32, str, Names>(Names {}, 1))
-    print(Pick<i64, i64, Squares>(Squares {}, 9))
+    print(Pick<int, string_view, Names>(Names {}, 1))
+    print(Pick<long, long, Squares>(Squares {}, 9))
     Range plain = Range { at = 0, end = 3 }
     print(plain.Drain())                  // the default called on the struct
 }

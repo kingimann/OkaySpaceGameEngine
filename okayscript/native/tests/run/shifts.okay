@@ -1,20 +1,20 @@
 module shifts
 
 void main() {
-    u8 x = 1
+    unsigned char x = 1
     x = x << 7
     print(x)
-    i8 y = -128
+    signed char y = -128
     print(y >> 7)
-    u64 one = 1
+    unsigned long one = 1
     print(one << 63)
-    i64 l = 1
+    long l = 1
     print(l << 62)
-    i32 s = 3
+    int s = 3
     print(1 << s)
-    u32 m = 4294967295
+    unsigned int m = 4294967295
     print(m >> s)
-    i32 n = -1
+    int n = -1
     print(n >> s)
-    print((n as u32) >> 28)
+    print((n as unsigned int) >> 28)
 }

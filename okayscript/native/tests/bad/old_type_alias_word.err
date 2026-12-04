@@ -1,0 +1,1 @@
+bad/old_type_alias_word.okay:5:11: error OS2100: `uint` is not a type in OkayScript any more: write `unsigned int`

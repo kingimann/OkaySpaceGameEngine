@@ -1,7 +1,7 @@
 module b21
 
 void main() {
-    str a = "x"
-    str b = "y"
+    string_view a = "x"
+    string_view b = "y"
     print(a < b)
 }

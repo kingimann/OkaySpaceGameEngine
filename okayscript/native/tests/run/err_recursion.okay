@@ -4,85 +4,85 @@ module err_recursion
 // level passes errors up with `try`; the deepest one is 2,000 calls down. Ends with LiveBlocks() = 0.
 
 enum CalcError {
-    Unexpected(i32 at),
-    Unclosed(i32 at),
+    Unexpected(int at),
+    Unclosed(int at),
     End,
 }
 
 struct Parser {
-    String text
-    u64 at
-    public u8 Peek(this) {
+    string text
+    unsigned long at
+    public unsigned char Peek(this) {
         if (at >= text.Length()) {
             return 0
         }
         return text.AsStr()[at]
     }
-    public i64 Sum(ref this) throws CalcError {
-        i64 v = try Product()
+    public long Sum(ref this) throws CalcError {
+        long v = try Product()
         while (Peek() == 43) {  // +
             at++
             v = v + try Product()
         }
         return v
     }
-    public i64 Product(ref this) throws CalcError {
-        i64 v = try Atom()
+    public long Product(ref this) throws CalcError {
+        long v = try Atom()
         while (Peek() == 42) {  // *
             at++
             v = v * try Atom()
         }
         return v
     }
-    public i64 Atom(ref this) throws CalcError {
-        u8 c = Peek()
+    public long Atom(ref this) throws CalcError {
+        unsigned char c = Peek()
         if (c == 0) {
             throw CalcError.End
         }
         if (c == 40) {  // (
-            u64 open = at
+            unsigned long open = at
             at++
-            i64 v = try Sum()
+            long v = try Sum()
             if (Peek() != 41) {
-                throw CalcError.Unclosed(open as i32)
+                throw CalcError.Unclosed(open as int)
             }
             at++
             return v
         }
         if (c >= 48 && c <= 57) {
-            i64 v = 0
+            long v = 0
             while (Peek() >= 48 && Peek() <= 57) {
-                v = v * 10 + (Peek() - 48) as i64
+                v = v * 10 + (Peek() - 48) as long
                 at++
             }
             return v
         }
-        throw CalcError.Unexpected(at as i32)
+        throw CalcError.Unexpected(at as int)
     }
 }
 
-i64 Calc(str s) throws CalcError {
-    var p = Parser { text = String(s), at = 0 }
-    i64 v = try p.Sum()
+long Calc(string_view s) throws CalcError {
+    var p = Parser { text = string(s), at = 0 }
+    long v = try p.Sum()
     if (p.at != p.text.Length()) {
-        throw CalcError.Unexpected(p.at as i32)
+        throw CalcError.Unexpected(p.at as int)
     }
     return v
 }
 
-void Show(str s) {
+void Show(string_view s) {
     try {
         print(try Calc(s))
     } catch (CalcError e) {
         match (e) {
             Unexpected(at) => {
-                String line = String("unexpected at ")
-                line.AppendI64(at as i64)
+                string line = string("unexpected at ")
+                line.AppendI64(at as long)
                 print(line.AsStr())
             }
             Unclosed(at) => {
-                String line = String("unclosed from ")
-                line.AppendI64(at as i64)
+                string line = string("unclosed from ")
+                line.AppendI64(at as long)
                 print(line.AsStr())
             }
             End => print("ends too soon")
@@ -99,13 +99,13 @@ void main() {
     Show("1)")          // unexpected at 1
     // 2,000 open parentheses: the error comes from the deepest Atom and passes up through 6,000 frames
     {
-        String deep = String("")
-        for (i32 i = 0; i < 2000; i++) {
+        string deep = string("")
+        for (int i = 0; i < 2000; i++) {
             deep.Append("(")
         }
         deep.Append("7")
         Show(deep.AsStr())   // unclosed from 1999
-        for (i32 i = 0; i < 2000; i++) {
+        for (int i = 0; i < 2000; i++) {
             deep.Append(")")
         }
         Show(deep.AsStr())   // 7

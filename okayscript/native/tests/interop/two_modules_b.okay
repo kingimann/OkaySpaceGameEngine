@@ -1,8 +1,8 @@
 module two_modules_b
 import std.math
 
-u64 calls = 0
-export "C" u64 okay_second(u64 n) {
+unsigned long calls = 0
+export "C" unsigned long okay_second(unsigned long n) {
     calls += 10
     print(math.WrappingMul(n, 3))
     return calls

@@ -1,6 +1,6 @@
 module thread_threadlocal_string
 
-threadlocal String name = String("x")
+threadlocal string name = string("x")
 
 void main() {
 }

@@ -1,14 +1,14 @@
 module thread_spawn_pointer
 import std.thread
 
-i64 Read(ptr<i64> p) {
+long Read(ptr<long> p) {
     unsafe {
         return *p
     }
 }
 
 void main() {
-    i64 x = 5
+    long x = 5
     unsafe {
         var h = spawn Read(&x)
         print(h.Join())

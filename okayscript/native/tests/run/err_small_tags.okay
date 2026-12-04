@@ -1,16 +1,16 @@
 module err_small_tags
 
 // Error types of every size the register holds (design note 35): 1, 2, 4 and 8 bytes, plain enums with negative
-// numbers and with a u8 or i16 base, and an enum with data of each size. The error word is the bytes plus one, so a
+// numbers and with a unsigned char or short base, and an enum with data of each size. The error word is the bytes plus one, so a
 // number like -1 must come back exactly.
 
-enum Tiny : u8 {
+enum Tiny : unsigned char {
     A,
     B,
     C = 255,
 }
 
-enum Signed : i16 {
+enum Signed : short {
     Low = -32768,
     Minus = -1,
     Zero = 0,
@@ -21,17 +21,17 @@ enum Wide {
     Max = 2147483647,
 }
 
-enum Two : u8 {
-    Small(u8 v),
+enum Two : unsigned char {
+    Small(unsigned char v),
     Plain,
 }
 
-enum Four : u16 {
-    Pair(u16 v),
+enum Four : unsigned short {
+    Pair(unsigned short v),
 }
 
 enum Eight {
-    Big(i32 v),
+    Big(int v),
     None,
 }
 
@@ -41,26 +41,26 @@ Tiny FailTiny(Tiny t) throws Tiny {
 Signed FailSigned(Signed s) throws Signed {
     throw s
 }
-i64 FailWide(Wide w) throws Wide {
+long FailWide(Wide w) throws Wide {
     throw w
 }
-bool FailTwo(u8 v) throws Two {
+bool FailTwo(unsigned char v) throws Two {
     throw Two.Small(v)
 }
-bool FailFour(u16 v) throws Four {
+bool FailFour(unsigned short v) throws Four {
     throw Four.Pair(v)
 }
-bool FailEight(i32 v) throws Eight {
+bool FailEight(int v) throws Eight {
     throw Eight.Big(v)
 }
 
 void main() {
-    try { try FailTiny(Tiny.C) } catch (Tiny e) { print(e as i64) }
-    try { try FailTiny(Tiny.A) } catch (Tiny e) { print(e as i64) }
-    try { try FailSigned(Signed.Low) } catch (Signed e) { print(e as i64) }
-    try { try FailSigned(Signed.Minus) } catch (Signed e) { print(e as i64) }
-    try { try FailWide(Wide.Neg) } catch (Wide e) { print(e as i64) }
-    try { try FailWide(Wide.Max) } catch (Wide e) { print(e as i64) }
+    try { try FailTiny(Tiny.C) } catch (Tiny e) { print(e as long) }
+    try { try FailTiny(Tiny.A) } catch (Tiny e) { print(e as long) }
+    try { try FailSigned(Signed.Low) } catch (Signed e) { print(e as long) }
+    try { try FailSigned(Signed.Minus) } catch (Signed e) { print(e as long) }
+    try { try FailWide(Wide.Neg) } catch (Wide e) { print(e as long) }
+    try { try FailWide(Wide.Max) } catch (Wide e) { print(e as long) }
     try {
         try FailTwo(255)
     } catch (Two e) {

@@ -1,5 +1,5 @@
 module export_on_struct
 
-export "C" struct Point { i32 x; i32 y }
+export "C" struct Point { int x; int y }
 
 void main() {}

@@ -6,6 +6,7 @@
 #include "Diag.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <tuple>
 #include <cfloat>
 #include <cmath>
@@ -325,19 +326,19 @@ constexpr int kObjectHeader = 16;
 class Checker {
 public:
     Checker(Program& p, native::Target t) : P(p), target(t) {
-        i8 = Int("i8", 1, true);
-        i16 = Int("i16", 2, true);
-        i32 = Int("i32", 4, true);
-        i64 = Int("i64", 8, true);
-        u8 = Int("u8", 1, false);
-        u16 = Int("u16", 2, false);
-        u32 = Int("u32", 4, false);
-        u64 = Int("u64", 8, false);
+        i8 = Int("signed char", 1, true);
+        i16 = Int("short", 2, true);
+        i32 = Int("int", 4, true);
+        i64 = Int("long", 8, true);
+        u8 = Int("unsigned char", 1, false);
+        u16 = Int("unsigned short", 2, false);
+        u32 = Int("unsigned int", 4, false);
+        u64 = Int("unsigned long", 8, false);
         boolT = Make(Type::Kind::Bool, "bool", 1, 1);
-        strT = Make(Type::Kind::Str, "str", 16, 8);
+        strT = Make(Type::Kind::Str, "string_view", 16, 8);
         voidT = Make(Type::Kind::Void, "void", 0, 1);
-        f32T = Make(Type::Kind::Float, "f32", 4, 4);
-        f64T = Make(Type::Kind::Float, "f64", 8, 8);
+        f32T = Make(Type::Kind::Float, "float", 4, 4);
+        f64T = Make(Type::Kind::Float, "double", 8, 8);
         charT = Make(Type::Kind::Char, "char", 4, 4);
     }
 
@@ -417,7 +418,7 @@ public:
         if (!mainFn.params.empty())
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` takes no parameters");
         if (mainFn.result != voidT && mainFn.result != i32)
-            Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` returns i32 or nothing");
+            Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` returns int or nothing");
         // `main` may throw (design note 51): an error that leaves it ends the program through std.core's MainError.
         if (mainFn.error && !P.preludeFn.count("MainError"))
             Fail("OS2001", mainFn.decl->line, mainFn.decl->col, "the prelude std.core has no MainError");
@@ -632,7 +633,7 @@ private:
             i128 v = 0;
             for (char c : e.text) {
                 v = v * 10 + (c - '0');
-                if (v > (static_cast<i128>(1) << 64)) FailAt("OS2003", e, e.text + " does not fit in u64");
+                if (v > (static_cast<i128>(1) << 64)) FailAt("OS2003", e, e.text + " does not fit in unsigned long");
             }
             return v;
         }
@@ -724,31 +725,28 @@ private:
                 Fail("OS2011", r.elem->line, r.elem->col, "`ptr<void>` is not in the language yet (stage 5)");
             return PtrTo(Resolve(*r.elem, ms));
         }
-        static const std::map<std::string, std::string> alias = {
-            {"isize", "i64"}, {"usize", "u64"}, {"int", "i32"},    {"long", "i64"},  {"short", "i16"},
-            {"sbyte", "i8"},  {"byte", "u8"},   {"uint", "u32"},   {"ulong", "u64"}, {"ushort", "u16"},
-            {"float", "f32"}, {"double", "f64"}};
         std::string n = r.name;
         if (bind && r.args.empty()) {  // a type parameter of the generic instance being worked on
             auto b = bind->find(n);
             if (b != bind->end()) return b->second;
         }
-        auto a = alias.find(n);
-        if (a != alias.end()) n = a->second;
-        if (n == "i8") return i8;
-        if (n == "i16") return i16;
-        if (n == "i32") return i32;
-        if (n == "i64") return i64;
-        if (n == "u8") return u8;
-        if (n == "u16") return u16;
-        if (n == "u32") return u32;
-        if (n == "u64") return u64;
+        // The primitive types, by their C++-style names (owner, 2026-12-04). Sizes are the same on every target:
+        // signed char and unsigned char 1 byte, short 2, int 4, long 8 (also on Windows), float 4, double 8, char 4
+        // (one Unicode scalar value), bool 1.
+        if (n == "signed char") return i8;
+        if (n == "short") return i16;
+        if (n == "int") return i32;
+        if (n == "long") return i64;
+        if (n == "unsigned char") return u8;
+        if (n == "unsigned short") return u16;
+        if (n == "unsigned int") return u32;
+        if (n == "unsigned long") return u64;
         if (n == "bool") return boolT;
-        if (n == "str") return strT;
-        if (n == "f32") return f32T;
-        if (n == "f64") return f64T;
+        if (n == "string_view") return strT;
+        if (n == "float") return f32T;
+        if (n == "double") return f64T;
         if (n == "char") return charT;
-        if (n == "string") n = "String";  // the script files' name for std.text's String (design note 1.2)
+        RefuseOldTypeName(n, r.line, r.col);
         if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
@@ -798,7 +796,59 @@ private:
             instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
+        if (n == "String")  // std.text's text type is `string` now; a program's own String was found above
+            Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
+    }
+
+    // A type name OkayScript no longer has (owner, 2026-12-04: the C++-style names): OS2100, naming what to write.
+    // `String` is refused only where no type of that name is found (a program may have its own struct String), at the
+    // end of Resolve.
+    static std::string NewTypeName(const std::string& n) {
+        static const std::map<std::string, std::string> old = {
+            {"i8", "signed char"}, {"i16", "short"}, {"i32", "int"}, {"i64", "long"},
+            {"u8", "unsigned char"}, {"u16", "unsigned short"}, {"u32", "unsigned int"}, {"u64", "unsigned long"},
+            {"f32", "float"}, {"f64", "double"}, {"str", "string_view"}, {"String", "string"},
+            {"isize", "long"}, {"usize", "unsigned long"}, {"sbyte", "signed char"}, {"byte", "unsigned char"},
+            {"ushort", "unsigned short"}, {"uint", "unsigned int"}, {"ulong", "unsigned long"}};
+        auto it = old.find(n);
+        return it == old.end() ? std::string() : it->second;
+    }
+    static void RefuseOldTypeName(const std::string& n, int line, int col) {
+        if (n != "String") {
+            std::string now = NewTypeName(n);
+            if (!now.empty())
+                Fail("OS2100", line, col, "`" + n + "` is not a type in OkayScript any more: write `" + now + "`");
+        }
+        if (n == "signed")
+            Fail("OS2100", line, col,
+                 "`signed` alone is not a type in OkayScript: write `signed char` (8 bits), or `short`, `int` or `long` "
+                 "(they are signed)");
+        if (n == "unsigned")
+            Fail("OS2100", line, col,
+                 "`unsigned` alone is not a type in OkayScript: write `unsigned int` (or `unsigned char`, "
+                 "`unsigned short`, `unsigned long`)");
+        if (n.find(' ') == std::string::npos) return;
+        // a run of C type words that is not one of OkayScript's names (ModuleParser's MergeTypeWords)
+        std::string write;
+        if (n == "long long" || n == "long int" || n == "signed long" || n == "signed long long" || n == "signed long int")
+            write = "write `long` (64 bits on every target)";
+        else if (n == "unsigned long long" || n == "unsigned long int")
+            write = "write `unsigned long` (64 bits on every target)";
+        else if (n == "short int" || n == "signed short" || n == "signed short int")
+            write = "write `short`";
+        else if (n == "unsigned short int")
+            write = "write `unsigned short`";
+        else if (n == "signed int")
+            write = "write `int`";
+        else if (n == "long double")
+            write = "write `double` (64-bit IEEE 754, the widest floating point type)";
+        else if (n.compare(0, 9, "unsigned ") == 0 && (n.find("float") != std::string::npos || n.find("double") != std::string::npos))
+            write = "there is no unsigned floating point type: write `float` or `double`";
+        else
+            write = "OkayScript's names are signed char, short, int, long, unsigned char, unsigned short, unsigned int, "
+                    "unsigned long, float, double, char and bool";
+        Fail("OS2100", line, col, "`" + n + "` is not a type in OkayScript: " + write);
     }
 
     static std::string ParamList(const std::vector<TypeParam>& tps) {
@@ -1483,9 +1533,20 @@ private:
     // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
     // symbol is made unique with a number.
     std::string UniqueSymbol(const std::string& want) {
+        // "Pair<int, string_view>" is "Pair<int,string_view>" in the executable: symbols have no spaces. The space inside
+        // a two-word type name becomes '_': "Max<unsigned char>" is "Max<unsigned_char>".
         std::string s;
-        for (char c : want)
-            if (c != ' ') s += c;  // "Pair<i32, str>" is "Pair<i32,str>" in the executable: symbols have no spaces
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            const char c = want[i];
+            if (c != ' ') {
+                s += c;
+                continue;
+            }
+            std::size_t w = s.size();
+            while (w > 0 && (std::isalnum(static_cast<unsigned char>(s[w - 1])) || s[w - 1] == '_')) --w;
+            const std::string word = s.substr(w);
+            if (word == "signed" || word == "unsigned") s += '_';
+        }
         const std::string base = s;
         for (int n = 2; !symbols.insert(s).second; ++n) s = base + "#" + std::to_string(n);
         return s;
@@ -1612,7 +1673,7 @@ private:
         for (std::size_t i = 0; i < d.params.size(); ++i) {
             const Param& p = d.params[i];
             const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : nullptr;
-            if (!t) Fail("OS2002", p.line, p.col, "the type of `" + p.name + "` is not known here: write it (`i32 " + p.name + "`)");
+            if (!t) Fail("OS2002", p.line, p.col, "the type of `" + p.name + "` is not known here: write it (`int " + p.name + "`)");
             if (wf && t != wf->fparams[i])
                 Fail("OS2002", p.line, p.col, "expected " + wf->fparams[i]->name + " for `" + p.name + "`, found " + t->name);
             if (outer) CheckNewName(p.name, p.line, p.col);
@@ -2079,7 +2140,7 @@ private:
                 Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
             return;
         }
-        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a str, a C function, or a struct or array of them");
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a string_view, a C function, or a struct or array of them");
     }
 
     // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name
@@ -2406,8 +2467,8 @@ private:
                  "C cannot call with; export a plain function and call it from C instead");
         if (!ok)
             Fail("OS2041", line, col,
-                 t->name + " cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> "
-                 "and a length; a char is a u32)");
+                 t->name + " cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> "
+                 "and a length; a char is an unsigned int)");
     }
 
     // An error type (design note 35): an enum. One of up to 8 bytes that owns nothing travels in the second result
@@ -2425,7 +2486,7 @@ private:
         const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
         if (!t->payload && t->size == 8)
             Fail("OS2093", line, col, "the error type " + t->name + " has a 64-bit number: give it 32 bits or fewer (`enum " +
-                                          en.name + " : i32`)");
+                                          en.name + " : int`)");
         if (t->payload && en.tagType->size < 4 &&
             en.variants.size() + 1 >= (std::size_t{1} << (8 * en.tagType->size)))
             Fail("OS2093", line, col, "the error type " + t->name + " has too many cases for its tag");
@@ -2883,7 +2944,7 @@ private:
         case StmtKind::ForEach: {
             const Type* ct = Check(*s.expr, nullptr);
             if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a str, found " + ct->name);
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a string_view, found " + ct->name);
             Consume(*s.expr, false);
             std::size_t outer = fn->vars.size();
             scopes.emplace_back();
@@ -3070,7 +3131,7 @@ private:
         Consume(*s.expr, false);
         bool isEnum = st->kind == Type::Kind::Enum;
         if (!isEnum && !st->IsInt() && !st->IsChar() && st != boolT && st != strT)
-            FailAt("OS2012", *s.expr, "`match` needs an enum, an integer, a char, a bool or a str, found " + st->name);
+            FailAt("OS2012", *s.expr, "`match` needs an enum, an integer, a char, a bool or a string_view, found " + st->name);
         const EnumInfo* en = isEnum ? &P.enums[static_cast<std::size_t>(st->enumId)] : nullptr;
         std::vector<char> covered(en ? en->variants.size() : 0, 0);
         bool all = false;
@@ -3301,7 +3362,7 @@ private:
     // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
     // field or array element of one, *p, p[i], or an element of a slice. The root variable's index, or -1.
     int Changeable(const Expr& e) {
-        if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a str cannot be changed: it is read-only");
+        if (e.kind == ExprKind::Index && e.kids[0]->ty == strT) FailAt("OS2019", e, "a string_view cannot be changed: it is read-only");
         const Expr* root = &e;
         for (;;) {
             if (root->kind == ExprKind::Field) {
@@ -3565,11 +3626,11 @@ private:
         double v;
         if (t->size == 4) {
             float f = std::strtof(e.text.c_str(), nullptr);
-            if (std::isinf(f)) FailAt("OS2003", e, e.text + " does not fit in f32");
+            if (std::isinf(f)) FailAt("OS2003", e, e.text + " does not fit in float");
             v = f;
         } else {
             v = std::strtod(e.text.c_str(), nullptr);
-            if (std::isinf(v)) FailAt("OS2003", e, e.text + " does not fit in f64");
+            if (std::isinf(v)) FailAt("OS2003", e, e.text + " does not fit in double");
         }
         return v;
     }
@@ -3621,7 +3682,7 @@ private:
         case ExprKind::Int: {
             for (char c : e.text) {
                 v = v * 10 + (c - '0');
-                if (v > (static_cast<i128>(1) << 64)) FailAt("OS2003", e, e.text + " does not fit in u64");
+                if (v > (static_cast<i128>(1) << 64)) FailAt("OS2003", e, e.text + " does not fit in unsigned long");
             }
             break;
         }
@@ -3988,7 +4049,7 @@ private:
             if (bt->kind == Type::Kind::Ptr)
                 Fail("OS2010", e.line, e.col, "a pointer has no fields: write (*p)." + e.text);
             if (bt->kind == Type::Kind::Str)
-                Fail("OS2010", e.line, e.col, "str has no field `" + e.text + "`: it has `length`, `Length()` and `Data()`");
+                Fail("OS2010", e.line, e.col, "string_view has no field `" + e.text + "`: it has `length`, `Length()` and `Data()`");
             Fail("OS2010", e.line, e.col, bt->name + " has no field `" + e.text + "`");
         }
         case ExprKind::Index: {
@@ -4021,7 +4082,7 @@ private:
                 return bt->elem;
             }
             if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
-                Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice, a str or a pointer, found " + bt->name);
+                Fail("OS2012", e.line, e.col, "`[ ]` needs an array, a slice, a string_view or a pointer, found " + bt->name);
             if (bt == strT) {  // the byte at an index: a u8 (the index is checked against the length while running)
                 const Type* sit = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
                 if (!sit->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + sit->name);
@@ -4040,7 +4101,7 @@ private:
         case ExprKind::Slice: {
             const Type* bt = Check(*e.kids[0], nullptr);
             if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
-                Fail("OS2012", e.line, e.col, "`[a..b]` needs an array, a slice or a str, found " + bt->name);
+                Fail("OS2012", e.line, e.col, "`[a..b]` needs an array, a slice or a string_view, found " + bt->name);
             i128 lo = 0, hi = 0;
             bool haveLo = false, haveHi = false;
             for (int k = 1; k <= 2; ++k) {
@@ -4350,7 +4411,7 @@ private:
                 else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
-                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a str, found " + t->name);
+                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a string_view, found " + t->name);
                 return voidT;
             }
             int fi = FindNamed(name, *mod, kFindFunc, callee.line, callee.col);
@@ -4836,10 +4897,14 @@ private:
             r.col = callee.col;
             r.args = CloneTypes(callee.typeArgs);
             bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name));
-            static const std::set<std::string> prims = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
-                                                        "bool", "f32", "f64", "char", "str", "int", "long", "short", "sbyte",
-                                                        "byte", "uint", "ulong", "ushort", "float", "double"};
-            if (!known && !prims.count(name)) return nullptr;
+            // the primitive types (a multi-word name is one token: `unsigned int(5)`), and the old names, which Resolve
+            // refuses with the new spelling (OS2100)
+            static const std::set<std::string> prims = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",
+                                                        "unsigned int", "unsigned long", "bool", "float", "double", "char",
+                                                        "string_view", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32",
+                                                        "u64", "usize", "f32", "f64", "str", "sbyte", "byte", "uint", "ulong",
+                                                        "ushort", "signed", "unsigned"};
+            if (!known && !prims.count(name) && name.find(' ') == std::string::npos) return nullptr;
             t = Resolve(r, *mod);
         }
         e.builtin = kMake;
@@ -4917,7 +4982,7 @@ private:
         case Type::Kind::Int: case Type::Kind::Bool: case Type::Kind::Float: case Type::Kind::Char: return true;
         case Type::Kind::Void: return true;
         case Type::Kind::Str:
-            why = "a str may point into a String that ends while the thread runs (send a String, or a str literal)";
+            why = "a string_view may point into a string that ends while the thread runs (send a string, or a literal \"...\")";
             return false;
         case Type::Kind::Ptr:
             why = "a raw pointer (" + t->name + ") is not checked across threads";
@@ -4964,7 +5029,7 @@ private:
             }
             return true;
         }
-        if (tn == "std.mem.Box" || tn == "std.collections.List" || tn == "std.collections.Map" || tn == "std.text.String") {
+        if (tn == "std.mem.Box" || tn == "std.collections.List" || tn == "std.collections.Map" || tn == "std.text.string") {
             for (const Type* a : TypeArgsOfStruct(t))
                 if (!ThreadSafe(a, why, shared)) {
                     why = t->name + " holds " + a->name + ": " + why;
@@ -5294,7 +5359,7 @@ private:
         }
         if (name == "panic") {
             args(1);
-            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a str literal: the message");
+            if (e.kids[1]->kind != ExprKind::Str) FailAt("OS2002", *e.kids[1], "`panic` takes a literal \"...\": the message");
             Check(*e.kids[1], strT);
             e.builtin = kPanic;
             return voidT;
@@ -5313,7 +5378,7 @@ private:
             const Type* t = Check(*e.kids[1], nullptr);
             if (t->kind == Type::Kind::Struct) return toMethod(name == "Hash" ? "Hash" : "Equals");
             if (!t->IsInt() && t != boolT && !t->IsChar() && !t->IsPlainEnum() && t != strT)
-                FailAt("OS2002", *e.kids[1], "`" + name + "` takes a whole number, a bool, a char, a plain enum, a str, or a "
+                FailAt("OS2002", *e.kids[1], "`" + name + "` takes a whole number, a bool, a char, a plain enum, a string_view, or a "
                                              "struct with a " + (name == "Hash" ? "Hash()" : "Equals(other)") + " method; found " + t->name);
             if (name == "Equal") {
                 e.kind = ExprKind::Binary;
@@ -5487,7 +5552,7 @@ private:
         if (member == "Sqrt" || member == "Floor") {
             if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
             const Type* t = Check(*e.kids[1], nullptr);
-            if (!t->IsFloat()) FailAt("OS2002", *e.kids[1], "`" + full + "` takes f32 or f64, found " + t->name);
+            if (!t->IsFloat()) FailAt("OS2002", *e.kids[1], "`" + full + "` takes float or double, found " + t->name);
             e.builtin = member == "Sqrt" ? kMathSqrt : kMathFloor;
             return t;
         }
@@ -5624,7 +5689,7 @@ private:
         if (to == u32 && from->IsChar()) return to;
         if ((to->IsChar() && from->IsInt()) || (from->IsChar() && to->IsInt()))
             Fail("OS2016", e.line, e.col,
-                 "cannot convert " + from->name + " to " + to->name + " with `as`: go through u32 first");
+                 "cannot convert " + from->name + " to " + to->name + " with `as`: go through unsigned int first");
         bool ptrInt = (to->kind == Type::Kind::Ptr && (from->IsInt() || from->kind == Type::Kind::Ptr)) ||
                       (to->IsInt() && from->kind == Type::Kind::Ptr);
         if (ptrInt) {

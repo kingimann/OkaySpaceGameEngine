@@ -2,16 +2,16 @@ module geometry
 
 // A library's types, written without any idea of the interface the program gives them below.
 public struct Rect {
-    public f64 w
-    public f64 h
-    public f64 Area(this) {
+    public double w
+    public double h
+    public double Area(this) {
         return w * h
     }
 }
 
 public class Ring {
-    public f64 r
-    public void Init(ref this, f64 r0) {
+    public double r
+    public void Init(ref this, double r0) {
         r = r0
     }
 }

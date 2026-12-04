@@ -1,18 +1,18 @@
 module class_busy_match
 
-// The optional String inside an object is matched (design note 38), and the match arm replaces it through another
+// The optional string inside an object is matched (design note 38), and the match arm replaces it through another
 // reference to the same object: the program stops.
 class Doc {
-    String? title
+    string? title
 }
 
 void Clear(Doc d) {
-    d.title = Optional<String>.None
+    d.title = Optional<string>.None
 }
 
 void main() {
     Doc d = Doc()
-    d.title = Optional<String>.Has(String("hello"))
+    d.title = Optional<string>.Has(string("hello"))
     Doc other = d
     match (d.title) {
         Has(s) => {

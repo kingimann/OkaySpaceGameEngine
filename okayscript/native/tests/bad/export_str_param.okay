@@ -1,5 +1,5 @@
 module export_str_param
 
-export "C" u64 count(str s) { return s.length }
+export "C" unsigned long count(string_view s) { return s.length }
 
 void main() {}

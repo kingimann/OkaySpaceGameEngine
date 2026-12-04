@@ -1,1 +1,1 @@
-bad/match_pattern_type.okay:8:16: error OS2052: this pattern is a str, the value is a i32
+bad/match_pattern_type.okay:8:16: error OS2052: this pattern is a string_view, the value is a int

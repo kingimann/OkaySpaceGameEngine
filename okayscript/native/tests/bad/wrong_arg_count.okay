@@ -1,6 +1,6 @@
 module argcount
 
-i32 f(i32 a) { return a }
+int f(int a) { return a }
 
 void main() {
     print(f(1, 2))

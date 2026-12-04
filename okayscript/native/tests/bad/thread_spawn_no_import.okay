@@ -1,6 +1,6 @@
 module thread_spawn_no_import
 
-i64 F() {
+long F() {
     return 1
 }
 

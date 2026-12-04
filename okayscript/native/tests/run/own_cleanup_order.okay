@@ -4,7 +4,7 @@ module own_cleanup_order
 // value only lent, after its statement; `break`), and `ref` results as places (`h.At(2) = 30`).
 
 struct Res {
-    i32 id
+    int id
     void Cleanup(ref this) {
         print("cleanup")
         print(id)
@@ -16,7 +16,7 @@ struct Pair {
     Res b
 }
 
-Res Make(i32 id) {
+Res Make(int id) {
     return Res{id = id}
 }
 
@@ -30,11 +30,11 @@ void Look(Res r) {
 }
 
 struct Holder {
-    i32[4] vals
-    ref i32 At(ref this, u64 i) {
+    int[4] vals
+    ref int At(ref this, unsigned long i) {
         return vals[i]
     }
-    ref i32 Get(this, u64 i) {
+    ref int Get(this, unsigned long i) {
         return vals[i]
     }
 }
@@ -48,7 +48,7 @@ void main() {
     a = Make(4)
     print("after assign")
     Pair p = Pair{a = Make(5), b = Make(6)}
-    for (i32 i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++) {
         Res t = Make(10 + i)
         if (i == 1) {
             break

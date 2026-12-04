@@ -1,10 +1,10 @@
 module field_start_panic
 // A field starting value is worked out each time a value is made; this one divides by a module variable that is 0.
-i32 parts = 0
+int parts = 0
 
 struct Share {
-    i32 whole = 100
-    i32 each = 100 / parts
+    int whole = 100
+    int each = 100 / parts
 }
 
 void main() {

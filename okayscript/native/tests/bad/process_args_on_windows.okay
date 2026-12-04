@@ -5,6 +5,6 @@ import std.arch.linux_x64 as sys
 // argv; std.os.Args reads GetCommandLineW there instead (design note 28).
 void main() {
     unsafe {
-        print(sys.ProcessArgs() as u64)
+        print(sys.ProcessArgs() as unsigned long)
     }
 }

@@ -1,6 +1,6 @@
 module noreturn
 
-i32 f(i32 a) {
+int f(int a) {
     if (a > 0) {
         return 1
     }

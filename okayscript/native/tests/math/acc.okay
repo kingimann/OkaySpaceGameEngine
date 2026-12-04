@@ -3,18 +3,18 @@ import std.arch.linux_x64 as sys
 import fns
 import cfg
 
-// Accuracy run of one std.math function (run_math.sh): COUNT records of three u64 (the arguments' bits and the
+// Accuracy run of one std.math function (run_math.sh): COUNT records of three unsigned long (the arguments' bits and the
 // result's bits) on standard output, read by math_ref, which compares them with <cmath>.
-u64[3072] buf
-i64 used = 0
+unsigned long[3072] buf
+long used = 0
 
 void Flush() {
-    i64 off = 0
-    i64 len = used * 8
+    long off = 0
+    long len = used * 8
     while (off < len) {
-        i64 n = 0
+        long n = 0
         unsafe {
-            n = sys.Syscall3(sys.WRITE, 1, (&buf[0] as i64) + off, len - off)
+            n = sys.Syscall3(sys.WRITE, 1, (&buf[0] as long) + off, len - off)
         }
         if (n <= 0) {
             return
@@ -25,12 +25,12 @@ void Flush() {
 }
 
 void main() {
-    i64 f = cfg.FUNC
+    long f = cfg.FUNC
     bool two = fns.TwoArgs(f)
-    i64 i = 0
+    long i = 0
     while (i < cfg.COUNT) {
-        u64 a = fns.Input(f, i, 0)
-        u64 b = 0
+        unsigned long a = fns.Input(f, i, 0)
+        unsigned long b = 0
         if (two) {
             b = fns.Input(f, i, 1)
         }

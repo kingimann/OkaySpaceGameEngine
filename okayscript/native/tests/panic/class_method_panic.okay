@@ -2,11 +2,11 @@ module class_method_panic
 
 // A panic inside a method of a class (design note 38): the trace names the method.
 class Ratio {
-    i64 den
-    void Init(ref this, i64 d) {
+    long den
+    void Init(ref this, long d) {
         den = d
     }
-    i64 Div(i64 v) {
+    long Div(long v) {
         return v / den
     }
 }

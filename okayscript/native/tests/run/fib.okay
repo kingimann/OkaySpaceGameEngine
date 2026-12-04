@@ -1,6 +1,6 @@
 module fib
 
-i32 fib(i32 n) {
+int fib(int n) {
     if (n < 2) {
         return n
     }

@@ -1,8 +1,8 @@
 module p4
 
 void main() {
-    i32[6] a
-    i32 n = 9
-    i32[] s = a[1..n]
+    int[6] a
+    int n = 9
+    int[] s = a[1..n]
     print(s.length)
 }

@@ -1,8 +1,8 @@
 module m
 
 struct P {
-    i32 x
-    i32 Add(i32 k) { return x + k }
+    int x
+    int Add(int k) { return x + k }
 }
 
 void main() {

@@ -5,7 +5,7 @@ enum E {
     Fail,
 }
 
-i32 Twice(i32 v) throws E {
+int Twice(int v) throws E {
     return try v * 2
 }
 

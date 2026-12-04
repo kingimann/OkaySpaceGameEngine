@@ -1,11 +1,11 @@
 module pc1
 
-char make(u32 code) {
+char make(unsigned int code) {
     return code as char
 }
 
 void main() {
     print(make(955))
-    u32 surrogate = 55296
+    unsigned int surrogate = 55296
     print(make(surrogate))
 }

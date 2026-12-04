@@ -1,7 +1,7 @@
 module p17
 
 void main() {
-    i8 c = 126
+    signed char c = 126
     c++
     print(c)
     c++

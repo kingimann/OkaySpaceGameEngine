@@ -3,5 +3,5 @@ module m
 struct Pair<A, B> { A a; B b }
 
 void main() {
-    Pair<i32> p
+    Pair<int> p
 }

@@ -3,24 +3,24 @@ import std.thread
 
 // spawn with copied arguments and results of several kinds: a whole number, a float, a struct, nothing.
 struct Pair {
-    i64 a
-    f64 b
+    long a
+    double b
 }
 
-i64 Square(i64 x) {
+long Square(long x) {
     return x * x
 }
 
-f64 Half(f64 x, i32 n) {
-    return x / 2.0 + (n as f64)
+double Half(double x, int n) {
+    return x / 2.0 + (n as double)
 }
 
-Pair Make(i64 a, f64 b) {
+Pair Make(long a, double b) {
     return Pair { a = a * 10, b = b * 3.0 }
 }
 
-i64 SumPair(Pair p) {
-    return p.a + (p.b as i64)
+long SumPair(Pair p) {
+    return p.a + (p.b as long)
 }
 
 void Nothing() {

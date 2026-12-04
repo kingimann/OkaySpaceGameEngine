@@ -4,19 +4,19 @@ import std.mem
 // A class implements interfaces like a struct does (design note 38). The interface value holds the reference (one
 // count), so the object stays alive while either the class reference or the interface value does.
 interface Shape {
-    f64 Area(this)
-    void Grow(ref this, f64 by)
+    double Area(this)
+    void Grow(ref this, double by)
 }
 
 class Circle : Shape {
-    f64 r
-    void Init(ref this, f64 r0) {
+    double r
+    void Init(ref this, double r0) {
         r = r0
     }
-    f64 Area(this) {
+    double Area(this) {
         return r * r * 3.0
     }
-    void Grow(ref this, f64 by) {
+    void Grow(ref this, double by) {
         r = r + by
     }
     void Cleanup(ref this) {
@@ -25,18 +25,18 @@ class Circle : Shape {
 }
 
 struct Square : Shape {
-    f64 side
-    f64 Area(this) {
+    double side
+    double Area(this) {
         return side * side
     }
-    void Grow(ref this, f64 by) {
+    void Grow(ref this, double by) {
         side = side + by
     }
 }
 
-f64 Total(List<Shape> shapes) {
-    f64 t = 0.0
-    for (u64 i = 0; i < shapes.Length(); i++) {
+double Total(List<Shape> shapes) {
+    double t = 0.0
+    for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes.Get(i).Area()
     }
     return t

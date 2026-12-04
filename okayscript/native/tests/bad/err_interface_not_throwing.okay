@@ -6,12 +6,12 @@ enum E {
 }
 
 interface Source {
-    i64 Next(ref this) throws E
+    long Next(ref this) throws E
 }
 
 struct Count : Source {
-    i64 n
-    i64 Next(ref this) {
+    long n
+    long Next(ref this) {
         n += 1
         return n
     }

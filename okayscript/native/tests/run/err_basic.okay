@@ -8,7 +8,7 @@ enum DivError {
     Negative,
 }
 
-i64 Div(i64 a, i64 b) throws DivError {
+long Div(long a, long b) throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -19,13 +19,13 @@ i64 Div(i64 a, i64 b) throws DivError {
 }
 
 // passes the error of Div on: no handling here
-i64 Mean(i64 sum, i64 count) throws DivError {
+long Mean(long sum, long count) throws DivError {
     return try Div(sum, count)
 }
 
-void Show(i64 a, i64 b) {
+void Show(long a, long b) {
     try {
-        i64 m = try Mean(a, b)
+        long m = try Mean(a, b)
         print(m)
     } catch (DivError e) {
         match (e) {
@@ -35,7 +35,7 @@ void Show(i64 a, i64 b) {
     }
 }
 
-bool Works(i64 a, i64 b) {
+bool Works(long a, long b) {
     try {
         try Div(a, b)
         return true
@@ -52,8 +52,8 @@ void main() {
     print(Works(1, 1)) // true
     print(Works(1, 0)) // false
     // statements after a failed `try` in the block are skipped
-    i64 count = 0
-    for (i64 i = -2; i <= 2; i++) {
+    long count = 0
+    for (long i = -2; i <= 2; i++) {
         try {
             count = count + try Div(100, i)
             count = count + 1000

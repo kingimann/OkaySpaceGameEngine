@@ -1,8 +1,8 @@
 module ps1
 
 void main() {
-    str s = "abc"
+    string_view s = "abc"
     print(s[2])
-    u64 i = s.length
+    unsigned long i = s.length
     print(s[i])
 }

@@ -1,6 +1,6 @@
 module b18
 
 void main() {
-    str s = "abc"
+    string_view s = "abc"
     print(s["a"])
 }

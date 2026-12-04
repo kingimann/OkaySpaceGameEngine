@@ -2,11 +2,11 @@ module thread_mutex_counter
 import std.thread
 import std.sync
 
-// A Mutex<i64> as a module variable: four threads add under the lock; the plain i64 inside is never raced.
-sync.Mutex<i64> total
+// A Mutex<long> as a module variable: four threads add under the lock; the plain long inside is never raced.
+sync.Mutex<long> total
 
-void Add(i64 n, i64 step) {
-    for (i64 i = 0; i < n; i++) {
+void Add(long n, long step) {
+    for (long i = 0; i < n; i++) {
         var g = total.Lock()
         g.At() += step
     }

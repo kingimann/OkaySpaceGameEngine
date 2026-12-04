@@ -5,11 +5,11 @@ enum E {
     Fail,
 }
 
-i32 Get() throws E {
+int Get() throws E {
     return 1
 }
 
-i32 Twice() {
+int Twice() {
     return try Get() * 2
 }
 

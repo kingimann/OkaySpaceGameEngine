@@ -1,1 +1,1 @@
-bad/ref_result_read_only.okay:8:5: error OS2006: `List<i32>.Get` lends this place to be read only (it has no `ref` parameter)
+bad/ref_result_read_only.okay:8:5: error OS2006: `List<int>.Get` lends this place to be read only (it has no `ref` parameter)

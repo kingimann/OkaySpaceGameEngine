@@ -1,6 +1,6 @@
 module assignparam
 
-void f(i32 n) {
+void f(int n) {
     n = 1
 }
 

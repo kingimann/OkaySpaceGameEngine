@@ -1,6 +1,6 @@
 module b14
 
 void main() {
-    i64 n = 5
+    long n = 5
     print(n as char)
 }

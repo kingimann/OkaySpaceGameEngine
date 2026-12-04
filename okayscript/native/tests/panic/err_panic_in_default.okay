@@ -6,14 +6,14 @@ enum E {
     Fail,
 }
 
-u8 Small(i32 v) throws E {
+unsigned char Small(int v) throws E {
     if (v > 255) {
         throw E.Fail
     }
-    return v as u8
+    return v as unsigned char
 }
 
-u8 Fallback(u8 x) {
+unsigned char Fallback(unsigned char x) {
     return x + 200
 }
 

@@ -1,1 +1,1 @@
-bad/float_literal_too_big.okay:4:13: error OS2003: 3.5e38 does not fit in f32
+bad/float_literal_too_big.okay:4:15: error OS2003: 3.5e38 does not fit in float

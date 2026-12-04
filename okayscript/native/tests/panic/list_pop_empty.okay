@@ -3,10 +3,10 @@ module list_pop_empty
 // Pop on an empty List is a panic (section 22).
 
 void main() {
-    List<String> l = List<String>()
-    l.Push(String("a"))
-    String a = l.Pop()
+    List<string> l = List<string>()
+    l.Push(string("a"))
+    string a = l.Pop()
     print(a.AsStr())
-    String b = l.Pop()
+    string b = l.Pop()
     print(b.AsStr())
 }

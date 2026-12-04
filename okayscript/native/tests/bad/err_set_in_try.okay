@@ -6,12 +6,12 @@ enum E {
     Fail,
 }
 
-i32 Get() throws E {
+int Get() throws E {
     throw E.Fail
 }
 
 void main() {
-    i32 v
+    int v
     try {
         try Get()
         v = 5

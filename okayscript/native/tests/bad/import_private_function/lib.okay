@@ -1,9 +1,9 @@
 module lib
 
-i32 hidden() {
+int hidden() {
     return 1
 }
 
-public i32 shown() {
+public int shown() {
     return 2
 }

@@ -3,7 +3,7 @@ module err_func_value_ignored
 enum E {
     Fail,
 }
-void Use((i64) => i64 throws E f) {
+void Use((long) => long throws E f) {
     print(f(1))
 }
 void main() {}

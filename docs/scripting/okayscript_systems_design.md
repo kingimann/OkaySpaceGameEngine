@@ -3485,8 +3485,8 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- A throwing `main` (needs the error word carried to the program's exit); errors larger than 8 bytes; a `ref` result
-  with an error. Throwing interface methods: section 49. Throwing function values and lambdas: section 50.
+- Errors larger than 8 bytes; a `ref` result with an error. Throwing interface methods: section 49. Throwing function
+  values and lambdas: section 50. A `main` that throws: section 51.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4306,8 +4306,32 @@ C returns no error of ours. The checker finds the error type of a call through a
 
 Tests: `run/err_func_value.okay` (a named throwing function and a throwing lambda as values, passed to a function that
 uses `try` and `catch` on them, a `try` block) on linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins);
-`bad/err_func_value_ignored`, `bad/err_func_value_mismatch`, `bad/err_lambda_plain_throws`, `bad/err_cfunc_throws`.
+`bad/err_func_value_ignored`, `bad/err_func_value_mismatch`, `bad/err_lambda_plain_throws`, `bad/err_cfunc_throws`;
+`bad/err_func_value` now checks that a throwing function is not a value of a plain function type (it was refused
+outright before).
 
-Still not done (35.7): `main`, errors larger than 8 bytes.
+Still not done (35.7): `main` (section 51), errors larger than 8 bytes.
 
 **Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.
+
+## 51. A `main` that throws (2026-12-04)
+
+The third gap of 35.7. `void main() throws E` and `i32 main() throws E` are allowed. An error that leaves `main` (a
+`throw` or `try` outside any `try` block) first runs the cleanups a return would run, then std.core's `MainError`
+writes on standard error
+
+    error: `main` ended with the error LoadError.TooBig
+      at run/main_throws.okay:28:17
+
+(the case's name, found from the error's tag, and the `throw` or failing call in `main` it left from) and ends the
+program with exit code 1; panics keep 70. A `main` that throws and does not fail ends as any `main` does. `MainError`
+is compiled into a program only when its `main` throws, so other programs are unchanged. In an object for a C or C++
+program (`--emit obj`) the host owns `main`, so nothing changes there.
+
+Tests: `run/main_throws` (a value cleaned up first, then the message and exit code 1), `run/main_throws_ok`, on all
+three targets. The old `bad/err_main_throws` is gone: that is allowed now.
+
+Still not done (35.7): errors larger than 8 bytes; a `ref` result with an error.
+
+**Written from** design note 35 and the panic records of design note 3.2; our own code. Possible IP conflicts: none
+found.

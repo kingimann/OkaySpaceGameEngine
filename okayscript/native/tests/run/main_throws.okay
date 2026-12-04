@@ -1,0 +1,30 @@
+module main_throws
+
+// A `main` that throws (design note 51): the error that leaves it is named on standard error with the place it left
+// from, values are cleaned up first, and the program ends with exit code 1.
+enum LoadError {
+    Missing,
+    TooBig(i32 size),
+}
+
+struct Note {
+    i64 id
+    void Cleanup(ref this) {
+        print(id)
+    }
+}
+
+i64 Load(i64 n) throws LoadError {
+    if (n > 3) {
+        throw LoadError.TooBig(n as i32)
+    }
+    return n * 10
+}
+
+void main() throws LoadError {
+    Note a = Note { id = 1 }
+    i64 v = Load(2) catch 0
+    print(v)
+    i64 w = try Load(5)
+    print(w + a.id)
+}

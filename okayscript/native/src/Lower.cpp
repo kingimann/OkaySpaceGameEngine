@@ -1310,10 +1310,37 @@ private:
             return;
         }
         CleanTo(0, false);
+        if (F.symbol == "main" && !opt_.objectFile) return MainFailed(word);
         Inst in;
         in.op = Op::Ret;
         in.b = word;
         Emit(in);
+    }
+    // An error leaves `main` (design note 51): std.core's MainError says which case, and where, and ends the program
+    // with exit code 1. The case is found from the tag (the low bytes of the error); each case has its own record.
+    void MainFailed(Operand word) {
+        const Type* et = F.error;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(et->enumId)];
+        int raw = Bin(Op::Sub, word, I(1));
+        Operand tag = R(Mov(R(raw), Width(en.tagType), Unsigned(en.tagType)));
+        const std::string& file = P.files[static_cast<std::size_t>(F.file)]->path;
+        auto fail = [&](const std::string& text) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("MainError"))].symbol;
+            in.args.push_back(R(SymAddr(sites_.Get(0, text, file, pos_.line, pos_.col, F.module))));
+            in.noReturn = true;
+            Emit(in);
+            Ret(I(0), 8, false);  // MainError does not return
+        };
+        for (const VariantInfo& v : en.variants) {
+            std::string hit = NewLabel(), next = NewLabel();
+            Branch(R(Bin(Op::Ceq, tag, I(static_cast<std::int64_t>(v.value)))), hit, next);
+            StartBlock(hit);
+            fail(en.name + "." + v.name);
+            StartBlock(next);
+        }
+        fail(en.name);
     }
     void MovTo(int dst, Operand a, int width = 8, bool uns = false) {
         Inst in;
@@ -3872,7 +3899,8 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (CheckOnly(fi)) continue;
-        if (!p.usesClasses && classRuntime(fi)) {
+        // std.core's MainError (design note 51) only for a `main` that throws.
+        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "std.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
             continue;
         }

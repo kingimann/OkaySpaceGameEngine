@@ -1,6 +1,7 @@
 module err_func_value
 
-// A function that throws cannot be used as a function value (a call through it could not pass the error): OS2095.
+// A function that throws is not a value of a plain function type: a call through `(i32) => i32` could not pass its
+// error. It is one of `(i32) => i32 throws E` (design note 50): OS2002.
 enum E {
     Fail,
 }

@@ -385,8 +385,10 @@ public:
             printFn[n] = it->second;
         }
         P.panicFn = printFn["PanicSite"];
-        auto leak = core.funcs.find("ClassLeakCheck");  // design note 38: the leak report at the end of main
-        if (leak != core.funcs.end()) P.preludeFn["ClassLeakCheck"] = leak->second;
+        for (const char* n : {"ClassLeakCheck", "MainError"}) {  // design notes 38 (the leak report) and 51
+            auto it = core.funcs.find(n);
+            if (it != core.funcs.end()) P.preludeFn[n] = it->second;
+        }
         for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
@@ -416,6 +418,9 @@ public:
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` takes no parameters");
         if (mainFn.result != voidT && mainFn.result != i32)
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` returns i32 or nothing");
+        // `main` may throw (design note 51): an error that leaves it ends the program through std.core's MainError.
+        if (mainFn.error && !P.preludeFn.count("MainError"))
+            Fail("OS2001", mainFn.decl->line, mainFn.decl->col, "the prelude std.core has no MainError");
         P.mainFunc = it->second;
     }
 
@@ -2479,8 +2484,6 @@ private:
             if (f.methodOf >= 0 && (f.decl->name == "Init" || f.decl->name == "Cleanup"))
                 refuse(f.decl->name == "Init" ? "`T(args)` cannot pass an error (write a function that makes the value and throws)"
                                               : "a cleanup runs on every way out, where no one could handle the error");
-            if (f.module == P.files[0]->name && f.decl->name == "main" && f.methodOf < 0 && !P.objectMode)
-                refuse("no one calls `main` to handle its error (catch it in `main` and print it)");
         }
         std::set<std::string> names;
         for (const Param& p : f.decl->params) {

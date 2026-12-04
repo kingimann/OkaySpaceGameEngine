@@ -246,6 +246,9 @@ if [ "$tests" = 1 ]; then
         # run it the way ctest does (from the tests folder), with ctest's own command when it knows the test
         if ctest --test-dir "$build" -R "^${name}\$" -N 2>/dev/null | grep -q "Test *#"; then
           ctest --test-dir "$build" -R "^${name}\$" --timeout 300 >/tmp/precheck_t.$$ 2>&1 || bad="$bad $name"
+        elif ctest --test-dir "$build" -R "^${name}_" -N 2>/dev/null | grep -q "Test *#"; then
+          # registered only under suffixed names (platform_window_own: the program needs an argument and a display)
+          ctest --test-dir "$build" -R "^${name}_" --timeout 300 >/tmp/precheck_t.$$ 2>&1 || bad="$bad $name"
         else
           (cd "$build/tests" && timeout 300 "$t" >/tmp/precheck_t.$$ 2>&1) || bad="$bad $name"
         fi

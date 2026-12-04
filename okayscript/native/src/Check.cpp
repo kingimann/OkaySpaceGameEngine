@@ -321,7 +321,7 @@ struct ModScope {
 };
 
 // The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
-// small. A module variable may be larger (design note 56): one over this lives in memory the program maps at start.
+// small. A module variable may be larger (design note 60): one over this lives in memory the program maps at start.
 constexpr long long kMaxArrayBytes = 1 << 20;
 // The most bytes one type may take (an array type, a struct): 1 GiB.
 constexpr long long kMaxTypeBytes = 1 << 30;
@@ -404,7 +404,7 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
-        if (P.usesMappedGlobals) {  // design note 56: main maps the memory of module variables over 1 MiB with OsMap
+        if (P.usesMappedGlobals) {  // design note 60: main maps the memory of module variables over 1 MiB with OsMap
             ModScope& memScope = ScopeOf("std.mem");
             auto it = memScope.funcs.find("OsMap");
             if (it == memScope.funcs.end()) Fail("OS2001", 1, 1, "std.mem has no OsMap");
@@ -1338,7 +1338,7 @@ private:
     }
 
     // ---- declarations
-    // std.dylib (design note 56) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
+    // std.dylib (design note 60) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
     // library's dlopen on Linux. A Linux program OkayScript writes has no C library (it is static, design note 8), so
     // there std.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
     void LoaderNeedsC(const ModuleFile& file) {
@@ -2079,7 +2079,7 @@ private:
         c.isFloat = c.type->IsFloat();
     }
 
-    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 56).
+    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 60).
     void StackFits(const Type* t, int line, int col, const std::string& what) {
         if (t && t->size > kMaxArrayBytes)
             Fail("OS2021", line, col,
@@ -2109,7 +2109,7 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
-                if (t->size > kMaxArrayBytes) {  // design note 56: in memory mapped when the program starts
+                if (t->size > kMaxArrayBytes) {  // design note 60: in memory mapped when the program starts
                     auto refuse = [&](const std::string& why) {
                         Fail("OS2021", g.decl->line, g.decl->col,
                              "`" + g.name + "` takes " + std::to_string(t->size) + " bytes: " + why);
@@ -5799,7 +5799,7 @@ private:
         }
         Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`");
     }
-    // `addr as extern "C" (T) => R` and back (design note 56): a C function pointer made from an address a loader gave
+    // `addr as extern "C" (T) => R` and back (design note 60): a C function pointer made from an address a loader gave
     // (dlsym, GetProcAddress) or read from a table of function pointers (a COM object's), and its address as a pointer
     // or a 64-bit whole number (to compare with 0). Unsafe: nothing checks that the code there takes these arguments.
     // One C function pointer type may also be turned into another (C allows it; the call must match the code).
@@ -5810,7 +5810,7 @@ private:
         if (!address(from) || !address(to))
             Fail("OS2016", e.line, e.col,
                  "cannot convert " + from->name + " to " + to->name +
-                     " with `as`: a C function pointer converts only to and from a pointer, a u64 or an i64, or another "
+                     " with `as`: a C function pointer converts only to and from a pointer, an unsigned long or a long, or another "
                      "C function pointer");
         if (unsafeDepth == 0)
             Fail("OS2009", e.line, e.col,

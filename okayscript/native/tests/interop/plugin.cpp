@@ -1,4 +1,4 @@
-// The C++ side of plugin.okay (design note 56): it finds the folder it runs from, where the test put the library built
+// The C++ side of plugin.okay (design note 60): it finds the folder it runs from, where the test put the library built
 // from plugin.library (lib plugin_lib.so on Linux, plugin_lib.dll on Windows) and a text file that is not a library,
 // and gives OkayScript their paths. Our own code.
 #include "c_abi.hpp"

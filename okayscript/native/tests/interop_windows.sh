@@ -32,7 +32,7 @@ for cpp in interop/*.cpp; do
     objs+=("$obj")
   done
   "$CXX" -std=c++17 -O2 -Wall -static -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
-  # interop/NAME.library: a DLL the program loads while it runs (std.dylib, design note 56), beside it as NAME_lib.dll
+  # interop/NAME.library: a DLL the program loads while it runs (std.dylib, design note 60), beside it as NAME_lib.dll
   if [[ -f "$base.library" ]]; then
     "$CXX" -std=c++17 -O2 -Wall -shared -static -Wl,--fatal-warnings -o "$OUT/${name}_lib.dll" -x c++ "$base.library"
   fi

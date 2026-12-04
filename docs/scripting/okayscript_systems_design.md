@@ -1947,7 +1947,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
-| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | done (section 56): `std.dylib` (Open, Library.Symbol, Library.Close, `LibraryError`), an address turned into a C function pointer with `as` in `unsafe`, `mem.TableSlot` for COM-style methods; Windows programs and objects through kernel32, Linux x64 and ARM64 objects through the host's dlopen; a Linux program has no C library, so it is refused there (OS2040); real Windows and ARM64 runs unverified until `okaycodegen-run` |
+| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | done (section 60): `std.dylib` (Open, Library.Symbol, Library.Close, `LibraryError`), an address turned into a C function pointer with `as` in `unsafe`, `mem.TableSlot` for COM-style methods; Windows programs and objects through kernel32, Linux x64 and ARM64 objects through the host's dlopen; a Linux program has no C library, so it is refused there (OS2040); real Windows and ARM64 runs unverified until `okaycodegen-run` |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
@@ -4611,17 +4611,17 @@ mixing function and FNV-1a as the engine's header describes them; the box and sl
 and general geometry. Every file is our own code, ported from our own C++ (same structure and constants). Possible IP
 conflicts: none found (CellWidth's ranges are the engine's own, written from UAX #11's property as ranges; PCG, SplitMix
 and FNV are published algorithms, not copied code).
-## 56. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
+## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
 and call them; and it can call through a table of C function pointers, such as a COM object's (Direct3D, WASAPI) or
 the table a GL loader or a driver hands over.
 
 - **`std.dylib`** (`okayscript/std/dylib.okay`): `Open(path) throws LibraryError` gives a `Library`;
-  `lib.Symbol(name) throws LibraryError` gives the address (`ptr<u8>`) of a function or a variable; `lib.Close()` lets
+  `lib.Symbol(name) throws LibraryError` gives the address (`ptr<unsigned char>`) of a function or a variable; `lib.Close()` lets
   it go; `ErrorText(e)` says an error in words. `LibraryError` is `NotFound`, `NotALibrary`, `NoSuchSymbol`,
   `InvalidName` (a 0 byte in a name; on Windows also text that is not UTF-8), `Closed` (Symbol or Close after Close),
-  or `Failed(String reason)` (the loader's own words: dlerror on Linux, "Windows error N"). Linux's dlopen gives only
+  or `Failed(string reason)` (the loader's own words: dlerror on Linux, "Windows error N"). Linux's dlopen gives only
   words, so `NotFound` (a path with a '/' that does not exist) and `NotALibrary` (a file whose first 4 bytes are not
   ELF's) are worked out by std.dylib; a bare name that is not found is `Failed` with the loader's words. Every
   function is bound when the library is loaded (RTLD_NOW). A `Library` is not closed when it goes out of scope:
@@ -4632,7 +4632,7 @@ the table a GL loader or a driver hands over.
   the Microsoft x64 convention, AAPCS64, through the same `CallC` and `PlanCCall`).
 - **COM-style calls:** `mem.TableSlot(object, n)` (std.mem) reads slot n of the table whose address is the object's
   first word; it is turned into a C function pointer whose first parameter is the object and called with the object
-  first: `var release = mem.TableSlot(device, 2) as extern "C" (ptr<u8>) => u32` then `release(device)`. On Windows
+  first: `var release = mem.TableSlot(device, 2) as extern "C" (ptr<unsigned char>) => unsigned int` then `release(device)`. On Windows
   x64 a COM method uses the ordinary Microsoft x64 convention, so nothing else is needed.
 
 **Where it works.** Windows: programs and objects, through kernel32's LoadLibraryW, GetProcAddress and FreeLibrary
@@ -4668,7 +4668,7 @@ ERROR_MOD_NOT_FOUND (`kernel32_standins.okay`).
 - `interop/ctable` (all five runs, including windows-stand-ins and the ARM64 simulator with okay-cc): a COM-style
   counter with AddRef, Release, Add and a six-argument Mix (three doubles; two arguments on the stack with the
   Microsoft x64 convention), a plain table of three functions, and an `export "C"` function's address through u64,
-  two other pointer types and `ptr<u8>`.
+  two other pointer types and `ptr<unsigned char>`.
 - Bad programs: `cfunc_cast_needs_unsafe`, `cfunc_cast_small_int`, `dylib_linux_program`, `dylib_arm64_program`.
 
 **Speed and security.** No code a program had before changes (a cast to or from a C function pointer is the same 8

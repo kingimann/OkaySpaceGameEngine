@@ -15,7 +15,7 @@
 #                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
 #                  own code in the map). run/NAME.flags, if there, holds extra `okayscript build` options (the programs
 #                  that wrap on purpose use --release). run/NAME.only, if there, lists the targets the program is for
-#                  (std.dylib in a program is Windows only, design note 56); the others leave it out.
+#                  (std.dylib in a program is Windows only, design note 60); the others leave it out.
 # panic/NAME.okay  is built and run the same way, but must end with exit code 70; its standard error must equal
 #                  panic/NAME.err exactly ("panic: message", then one "  at function (file:line:col)" line per frame,
 #                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing

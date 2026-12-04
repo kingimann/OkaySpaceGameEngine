@@ -1,10 +1,10 @@
 module cfunc_cast_small_int
 
-// Only an address becomes a C function pointer (design note 56): a pointer, a u64 or an i64, or another C function
+// Only an address becomes a C function pointer (design note 60): a pointer, a unsigned long or an long, or another C function
 // pointer. A float, a smaller whole number or a struct is refused.
 void main() {
     unsafe {
-        u32 small = 4096
-        var f = small as extern "C" (i64) => i64
+        unsigned int small = 4096
+        var f = small as extern "C" (long) => long
     }
 }

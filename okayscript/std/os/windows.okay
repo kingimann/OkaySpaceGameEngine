@@ -542,9 +542,9 @@ public long Run(string_view program, List<string> args, bool capture, ref string
     return 0
 }
 
-// kernel32's last error code as it is ("System Error Codes"), for std.dylib (design note 56), whose errors are not
+// kernel32's last error code as it is ("System Error Codes"), for std.dylib (design note 60), whose errors are not
 // Linux error numbers.
-public u32 LastErrorCode() {
+public unsigned int LastErrorCode() {
     unsafe {
         return GetLastError()
     }

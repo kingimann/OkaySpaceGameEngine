@@ -22,7 +22,7 @@ PROGRAMS=(run/hello run/float_print_shortest run/float_basic run/float_functions
 # real clone/futex (ARM64 Linux) and CreateThread/SRW lock (Windows) paths the simulator and stand-ins only model.
 for f in run/thread_*.okay; do PROGRAMS+=("${f%.okay}"); done
 PROGRAMS+=(panic/thread_panic)
-# std.dylib in a Windows program (design note 56): kernel32.dll loaded and called through pointers (Windows only, .targets).
+# std.dylib in a Windows program (design note 60): kernel32.dll loaded and called through pointers (Windows only, .targets).
 PROGRAMS+=(run/dylib_windows)
 for t in windows-x64 linux-arm64; do
   mkdir -p "$OUT/$t"

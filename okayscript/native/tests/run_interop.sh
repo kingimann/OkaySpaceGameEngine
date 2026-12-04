@@ -6,7 +6,7 @@
 #                      there, and the files listed in interop/NAME.sources (paths from the repository root), each built
 #                      to its own object. interop/NAME.flags: extra `okayscript build` options. interop/NAME.library:
 #                      C++ source of a shared library built beside the program (lib<NAME>_lib.so), which it loads while
-#                      it runs (std.dylib, design note 56).
+#                      it runs (std.dylib, design note 60).
 # It is linked with `g++ -std=c++17 -O2 -ffp-contract=off` (the engine's include folder on the path, linker warnings
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).

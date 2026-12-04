@@ -2,7 +2,7 @@ module dylib_arm64_program
 import std.dylib as dylib
 
 // std.dylib loads libraries with the C library's dlopen on Linux; a Linux program OkayScript writes has no C library,
-// so the import is refused there (design note 56). Objects (`--emit obj`) and Windows programs have a loader.
+// so the import is refused there (design note 60). Objects (`--emit obj`) and Windows programs have a loader.
 void main() {
     print(dylib.ErrorText(dylib.LibraryError.Closed))
 }

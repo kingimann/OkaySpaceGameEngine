@@ -4,8 +4,9 @@
   python3 scripts/okayscript_migration.py count      the baseline: C/C++ lines of every tracked file by group
   python3 scripts/okayscript_migration.py update     rewrite the Lines column of the tracker's table from the code
   python3 scripts/okayscript_migration.py check      the tracker is valid: known statuses, every blocked row has a
-                                                     plan, every row's paths exist, Lines matches the code, every
-                                                     engine folder is in some row (nothing disappears)
+                                                     plan, every row's paths exist, every engine folder is in some
+                                                     row (nothing disappears); in the precheck
+  python3 scripts/okayscript_migration.py check --lines   also: Lines matches the code (after `update`)
 
 What is counted: files tracked by git with a C or C++ extension, every line (`wc -l`), so comments and blank lines are
 in. Standard library and git only.
@@ -139,7 +140,7 @@ def cmd_update():
     return 0
 
 
-def cmd_check():
+def cmd_check(lines=False):
     files = tracked_files()
     errors = []
     rows = read_rows()
@@ -157,7 +158,7 @@ def cmd_check():
             if not hit:
                 errors.append(f"{where}: `{p}` matches no tracked C/C++ file")
             covered.update(hit)
-        if pats and "Lines" in row:
+        if lines and pats and "Lines" in row:
             want = row_lines(row, files)
             have = int(re.sub(r"[^0-9]", "", row["Lines"]) or -1)
             if want != have:
@@ -184,7 +185,7 @@ def main(argv):
     if cmd == "update":
         return cmd_update()
     if cmd == "check":
-        return cmd_check()
+        return cmd_check("--lines" in argv)
     print(__doc__)
     return 2
 

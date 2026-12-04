@@ -1,0 +1,12 @@
+calls: 42601235
+again: 42601235
+shape: 12201240
+open and close: 0
+missing library: 1
+not a library: 2
+a folder: 6
+missing name: 3
+name with a 0 byte: 4
+symbol after close: 5
+closed twice: 5
+path with a 0 byte: 4

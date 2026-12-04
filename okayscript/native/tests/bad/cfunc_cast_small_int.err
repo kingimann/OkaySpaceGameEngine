@@ -1,0 +1,1 @@
+bad/cfunc_cast_small_int.okay:8:23: error OS2016: cannot convert u32 to extern "C" (i64) => i64 with `as`: a C function pointer converts only to and from a pointer, a u64 or an i64, or another C function pointer

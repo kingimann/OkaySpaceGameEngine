@@ -1,0 +1,65 @@
+module ctable
+import std.mem as mem
+
+// Calls through C function tables (design note 56): a COM-style object, whose first word is the address of its table
+// of methods and whose methods take the object first, called through mem.TableSlot; a plain table of function
+// pointers (as a GL loader or a driver's table of operations hands over) indexed and turned into C function pointers
+// with `as`; an address turned into a C function pointer and back. The C++ side (ctable.cpp) owns the object and the
+// tables and checks each answer.
+
+extern "C" {
+    ptr<u8> host_new_counter(i64 start)
+    u32 host_refs(ptr<u8> counter)
+    ptr<ptr<u8>> host_function_table()
+}
+
+// slots of the counter's table: 0 AddRef, 1 Release, 2 Add, 3 Mix (see ctable.cpp)
+export "C" i64 okay_use_counter() {
+    unsafe {
+        ptr<u8> c = host_new_counter(40)
+        var addRef = mem.TableSlot(c, 0) as extern "C" (ptr<u8>) => u32
+        var release = mem.TableSlot(c, 1) as extern "C" (ptr<u8>) => u32
+        var add = mem.TableSlot(c, 2) as extern "C" (ptr<u8>, i64) => i64
+        var mix = mem.TableSlot(c, 3) as extern "C" (ptr<u8>, f64, i32, f64, i64, f64) => f64
+        u32 refs = addRef(c)                       // 2
+        i64 v = add(c, 2)                          // 42
+        f64 m = mix(c, 0.5, 3, 0.25, 100, 2.0)     // 42 + 0.5 * 3 + 0.25 * 100 - 2 = 66.5
+        u32 after = release(c)                     // 1
+        u32 host = host_refs(c)                    // 1, as the host sees it
+        release(c)                                 // 0: the host frees it
+        return (refs as i64) * 1000000000 + v * 10000000 + (m * 10.0) as i64 * 1000 + (after as i64) * 10 + host as i64
+    }
+}
+
+// The table's 3 functions (0: a + b, 1: a * b, 2: a - b), each turned into a C function pointer and called.
+export "C" i64 okay_use_table(i64 a, i64 b) {
+    unsafe {
+        ptr<ptr<u8>> t = host_function_table()
+        i64 sum = 0
+        for (u64 i = 0; i < 3; i++) {
+            var f = t[i] as extern "C" (i64, i64) => i64
+            sum = sum * 1000 + f(a, b)
+        }
+        return sum
+    }
+}
+
+export "C" i64 okay_triple(i64 x) { return x * 3 }
+
+// An OkayScript `export "C"` function's address as a u64 and back, and one C function pointer type turned into
+// another and back again: the same code is called each time.
+export "C" i64 okay_round_trip(i64 x) {
+    unsafe {
+        u64 at = okay_triple as u64
+        var f = at as extern "C" (i64) => i64
+        var g = f as extern "C" (u64) => u64
+        var h = g as extern "C" (i64) => i64
+        ptr<u8> p = h as ptr<u8>
+        var k = p as extern "C" (i64) => i64
+        bool same = at == (k as u64)
+        if (!same) {
+            return -1
+        }
+        return f(x) + k(x)
+    }
+}

@@ -200,6 +200,17 @@ public unsafe void MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, uns
     }
 }
 
+// The address in slot `slot` of the table of function pointers that `object` starts with: how a COM object (and a C++
+// object of a class with virtual functions and one base) holds its methods (design note 56). Turn it into a C function
+// pointer whose first parameter is the object, and call it with the object first:
+//     var addRef = mem.TableSlot(device, 1) as extern "C" (ptr<u8>) => u32
+//     addRef(device)
+// Nothing checks the slot is inside the table, or that the object is one: as in C, it is the caller's word.
+public unsafe ptr<u8> TableSlot(ptr<u8> object, u64 slot) {
+    ptr<ptr<u8>> table = (object as ptr<ptr<ptr<u8>>>)[0]
+    return table[slot]
+}
+
 // The blocks handed out and not freed yet: 0 at the end of a program that cleaned up everything it made.
 public long LiveBlocks() {
     return liveBlocks

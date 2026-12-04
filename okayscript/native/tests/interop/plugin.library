@@ -1,0 +1,49 @@
+// A shared library for interop/plugin (design note 56), built by run_interop.sh (lib<NAME>_lib.so beside the program)
+// and interop_windows.sh (<NAME>_lib.dll): what the OkayScript side loads with std.dylib. Functions with integer and
+// float arguments, a variable, and a COM-style object (its first word the address of its table of methods, each
+// taking the object first). Our own code.
+#include "c_abi.hpp"
+#include <cstdint>
+
+#ifdef _WIN32
+#define PLUGIN_VISIBLE __declspec(dllexport)
+#else
+#define PLUGIN_VISIBLE __attribute__((visibility("default")))
+#endif
+#define PLUGIN_EXPORT extern "C" PLUGIN_VISIBLE
+
+extern "C" {
+PLUGIN_VISIBLE int64_t plugin_counter = 1234;
+}
+
+PLUGIN_EXPORT OKAY_C int64_t plugin_add(int64_t a, int64_t b) { return a + b; }
+PLUGIN_EXPORT OKAY_C double plugin_scale(double v, int32_t times) { return v * times; }
+
+struct Shape;
+struct ShapeTable {
+    uint32_t(OKAY_C* AddRef)(Shape*);
+    uint32_t(OKAY_C* Release)(Shape*);
+    double(OKAY_C* Area)(Shape*);
+    // five arguments after the object: with the Microsoft x64 convention the last two are on the stack
+    double(OKAY_C* Grow)(Shape*, double, double, int32_t, double, int64_t);
+};
+struct Shape {
+    const ShapeTable* table;
+    uint32_t refs;
+    double w, h;
+};
+static OKAY_C uint32_t shape_add_ref(Shape* s) { return ++s->refs; }
+static OKAY_C uint32_t shape_release(Shape* s) {
+    uint32_t left = --s->refs;
+    if (left == 0) delete s;
+    return left;
+}
+static OKAY_C double shape_area(Shape* s) { return s->w * s->h; }
+static OKAY_C double shape_grow(Shape* s, double dw, double dh, int32_t times, double bonus, int64_t extra) {
+    s->w += dw * times;
+    s->h += dh * times;
+    return s->w * s->h + bonus + static_cast<double>(extra);
+}
+static const ShapeTable kShapeTable = {shape_add_ref, shape_release, shape_area, shape_grow};
+
+PLUGIN_EXPORT OKAY_C Shape* plugin_new_shape(double w, double h) { return new Shape{&kShapeTable, 1, w, h}; }

@@ -1,0 +1,91 @@
+module dylib_windows
+import std.dylib as dylib
+import std.fs as fs
+import std.os as os
+
+// std.dylib in a windows-x64 program (design note 56): kernel32.dll loaded by name, three of its functions found by
+// name and called through C function pointers with the Microsoft x64 convention (WriteFile takes its fifth argument on
+// the stack, above the 32 bytes of shadow space; the stand-ins check both), then each error case. Windows only
+// (dylib_windows.only): a Linux program has no loader (bad/dylib_linux_program). With --windows-stand-ins the
+// kernel32 stand-ins play the loader (they know only kernel32.dll, okayscript/native/src/kernel32_standins.okay); the
+// real .exe is checked by check_pe and runs on Windows in okaycodegen-run (target_programs.sh; unverified until it
+// runs there, where OKAY_TEST_DIR is not set and the text file is made in the current folder and removed).
+
+void Show(dylib.LibraryError e) {
+    match (e) {
+        Failed(why) => print(why.AsStr())
+        _ => print(dylib.ErrorText(e))
+    }
+}
+
+void main() throws dylib.LibraryError {
+    dylib.Library k = try dylib.Open("KERNEL32.DLL")
+    print(k.IsOpen())                                  // true
+    unsafe {
+        // GetStdHandle takes a DWORD; -11 (STD_OUTPUT_HANDLE) as an i64 has the same low 32 bits
+        var getStd = (try k.Symbol("GetStdHandle")) as extern "C" (i64) => u64
+        var write = (try k.Symbol("WriteFile")) as extern "C" (u64, ptr<u8>, u32, ptr<u32>, u64) => i32
+        var pid = (try k.Symbol("GetCurrentProcessId")) as extern "C" () => u32
+        str text = "written through a pointer\n"
+        u32 done = 0
+        i32 ok = write(getStd(-11), text.Data(), text.Length() as u32, &done, 0)
+        print(ok != 0)                                 // true
+        print(done)                                    // 26
+        print(pid() != 0)                              // true
+        // a C function pointer back to an address, and one C function pointer type turned into another
+        print((write as u64) != 0)                     // true
+        var again = write as extern "C" (u64, ptr<u8>, u32, ptr<u32>, u64) => i32
+        print(again(getStd(-11), text.Data(), 8, &done, 0) != 0)   // "written " then true
+        print(done)                                    // 8
+    }
+    try {
+        dylib.Library none = try dylib.Open("no_such_library_anywhere.dll")
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // no such library
+    }
+    String dir = String("")
+    os.Env("OKAY_TEST_DIR", ref dir)
+    String notLib = fs.Join(dir.AsStr(), "not_a_library.dll")
+    try {
+        try fs.WriteAll(notLib.AsStr(), "plain text, not a DLL")
+    } catch (os.IoError e) {
+        print("could not write")
+    }
+    try {
+        dylib.Library none = try dylib.Open(notLib.AsStr())
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // not a library for this system
+    }
+    try {
+        dylib.Library none = try dylib.Open("kernel32\0.dll")
+        print(none.IsOpen())
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // invalid name
+    }
+    try {
+        ptr<u8> none = try k.Symbol("NoSuchFunctionAnywhere")
+        print("found?")
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // no such name in the library
+    }
+    try {
+        try fs.Remove(notLib.AsStr())
+    } catch (os.IoError e) {
+        print("could not remove")
+    }
+    try k.Close()
+    print(k.IsOpen())                                  // false
+    try {
+        ptr<u8> none = try k.Symbol("WriteFile")
+        print("found?")
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // the library is closed
+    }
+    try {
+        try k.Close()
+    } catch (dylib.LibraryError e) {
+        Show(e)                                        // the library is closed
+    }
+}

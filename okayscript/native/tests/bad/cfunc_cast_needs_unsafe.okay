@@ -1,0 +1,8 @@
+module cfunc_cast_needs_unsafe
+
+// An address turned into a C function pointer (design note 56) needs `unsafe`: nothing checks the code there takes
+// these arguments.
+void main() {
+    u64 at = 4096
+    var f = at as extern "C" (i64) => i64
+}

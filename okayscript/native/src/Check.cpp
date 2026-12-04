@@ -355,6 +355,7 @@ public:
             ms.file = static_cast<int>(i);
             mods.push_back(ms);
         }
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
@@ -1337,6 +1338,18 @@ private:
     }
 
     // ---- declarations
+    // std.dylib (design note 56) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
+    // library's dlopen on Linux. A Linux program OkayScript writes has no C library (it is static, design note 8), so
+    // there std.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
+    void LoaderNeedsC(const ModuleFile& file) {
+        if (target == native::Target::WindowsX64 || P.objectMode) return;
+        for (const ImportDecl& im : file.imports)
+            if (im.path == "std.dylib")
+                Fail("OS2040", im.line, im.col,
+                     "std.dylib loads libraries with the C library's dlopen on Linux, and a Linux program built by "
+                     "OkayScript has no C library: build an object with `--emit obj` and link it into a C or C++ "
+                     "program (on Windows it works in programs too, through kernel32)");
+    }
     void Declare(ModScope& ms, const ModuleFile& file) {
         for (const ImportDecl& im : file.imports) {
             std::string alias = im.alias;
@@ -5776,6 +5789,7 @@ private:
         if ((to->IsChar() && from->IsInt()) || (from->IsChar() && to->IsInt()))
             Fail("OS2016", e.line, e.col,
                  "cannot convert " + from->name + " to " + to->name + " with `as`: go through unsigned int first");
+        if (to->kind == Type::Kind::CFunc || from->kind == Type::Kind::CFunc) return CFuncCast(e, from, to);
         bool ptrInt = (to->kind == Type::Kind::Ptr && (from->IsInt() || from->kind == Type::Kind::Ptr)) ||
                       (to->IsInt() && from->kind == Type::Kind::Ptr);
         if (ptrInt) {
@@ -5784,6 +5798,25 @@ private:
             return to;
         }
         Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`");
+    }
+    // `addr as extern "C" (T) => R` and back (design note 56): a C function pointer made from an address a loader gave
+    // (dlsym, GetProcAddress) or read from a table of function pointers (a COM object's), and its address as a pointer
+    // or a 64-bit whole number (to compare with 0). Unsafe: nothing checks that the code there takes these arguments.
+    // One C function pointer type may also be turned into another (C allows it; the call must match the code).
+    const Type* CFuncCast(const Expr& e, const Type* from, const Type* to) {
+        auto address = [&](const Type* t) {
+            return t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc || (t->IsInt() && t->size == 8);
+        };
+        if (!address(from) || !address(to))
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert " + from->name + " to " + to->name +
+                     " with `as`: a C function pointer converts only to and from a pointer, a u64 or an i64, or another "
+                     "C function pointer");
+        if (unsafeDepth == 0)
+            Fail("OS2009", e.line, e.col,
+                 "converting an address to or from a C function pointer needs an `unsafe` block (nothing checks the "
+                 "code there takes these arguments)");
+        return to;
     }
 
     const Type* StructLit(Expr& e) {

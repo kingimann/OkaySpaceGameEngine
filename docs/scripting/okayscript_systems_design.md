@@ -1947,7 +1947,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 14 | `std.fs`, `std.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `std.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `std.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
-| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
+| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | done (section 56): `std.dylib` (Open, Library.Symbol, Library.Close, `LibraryError`), an address turned into a C function pointer with `as` in `unsafe`, `mem.TableSlot` for COM-style methods; Windows programs and objects through kernel32, Linux x64 and ARM64 objects through the host's dlopen; a Linux program has no C library, so it is refused there (OS2040); real Windows and ARM64 runs unverified until `okaycodegen-run` |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
@@ -4611,3 +4611,78 @@ mixing function and FNV-1a as the engine's header describes them; the box and sl
 and general geometry. Every file is our own code, ported from our own C++ (same structure and constants). Possible IP
 conflicts: none found (CellWidth's ranges are the engine's own, written from UAX #11's property as ranges; PCG, SplitMix
 and FNV are published algorithms, not copied code).
+## 56. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
+
+Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
+and call them; and it can call through a table of C function pointers, such as a COM object's (Direct3D, WASAPI) or
+the table a GL loader or a driver hands over.
+
+- **`std.dylib`** (`okayscript/std/dylib.okay`): `Open(path) throws LibraryError` gives a `Library`;
+  `lib.Symbol(name) throws LibraryError` gives the address (`ptr<u8>`) of a function or a variable; `lib.Close()` lets
+  it go; `ErrorText(e)` says an error in words. `LibraryError` is `NotFound`, `NotALibrary`, `NoSuchSymbol`,
+  `InvalidName` (a 0 byte in a name; on Windows also text that is not UTF-8), `Closed` (Symbol or Close after Close),
+  or `Failed(String reason)` (the loader's own words: dlerror on Linux, "Windows error N"). Linux's dlopen gives only
+  words, so `NotFound` (a path with a '/' that does not exist) and `NotALibrary` (a file whose first 4 bytes are not
+  ELF's) are worked out by std.dylib; a bare name that is not found is `Failed` with the loader's words. Every
+  function is bound when the library is loaded (RTLD_NOW). A `Library` is not closed when it goes out of scope:
+  pointers taken from it would point at code that is gone; it stays loaded until `Close` or the end of the program.
+- **An address as a C function pointer:** `addr as extern "C" (T, U) => R` inside `unsafe` (OS2009 outside), from a
+  pointer, a u64 or an i64, and back to those; one C function pointer type to another (as C allows). Anything else is
+  OS2016. The call then uses the C convention of the target, as for any C function pointer (section 41: System V,
+  the Microsoft x64 convention, AAPCS64, through the same `CallC` and `PlanCCall`).
+- **COM-style calls:** `mem.TableSlot(object, n)` (std.mem) reads slot n of the table whose address is the object's
+  first word; it is turned into a C function pointer whose first parameter is the object and called with the object
+  first: `var release = mem.TableSlot(device, 2) as extern "C" (ptr<u8>) => u32` then `release(device)`. On Windows
+  x64 a COM method uses the ordinary Microsoft x64 convention, so nothing else is needed.
+
+**Where it works.** Windows: programs and objects, through kernel32's LoadLibraryW, GetProcAddress and FreeLibrary
+(std.dylib's `extern "C"` functions are kernel32 imports, as std.os.layer's are; Wide, Units and LastErrorCode of
+the Windows layer are public for it). Linux x64 and ARM64: objects (`--emit obj`) only, through the C library of the
+program they are linked into (dlopen, dlsym, dlclose, dlerror). A Linux program OkayScript writes is static and has
+no C library, and glibc's loader cannot be used without it (it needs the C library's start-up, its thread pointer and
+its own TLS), so `import std.dylib` in a Linux program is refused at the import line (OS2040, saying to build an
+object). Writing our own ELF loader for such programs is possible but is not done: a library the program loads would
+still need the C library it was linked against.
+
+**Stand-ins.** In `--windows-stand-ins` programs (the tests here) LoadLibraryW knows only kernel32.dll, and its
+GetProcAddress gives the stand-ins of GetStdHandle, WriteFile, GetLastError and GetCurrentProcessId, which check the
+Microsoft x64 convention (stack alignment, shadow space, the fifth argument on the stack) as every stand-in does, so a
+call through such a pointer is checked; a file that exists is ERROR_BAD_EXE_FORMAT and other names
+ERROR_MOD_NOT_FOUND (`kernel32_standins.okay`).
+
+**Tests** (as run, linux-x64 machine, shared):
+- `run/dylib_windows.okay` (windows-x64 only, `run/NAME.only`, which `run_tests.sh` and `target_programs.sh` now
+  read): kernel32.dll opened, GetStdHandle, WriteFile (five arguments) and GetCurrentProcessId found and called through
+  pointers, a pointer to u64 and to another pointer type, then each error. Passes with `--windows-stand-ins`, with
+  `--release` and with `--no-opt`; the real .exe passes check_pe and is in the okaycodegen-run Windows list (not run
+  on Windows yet: unverified).
+- `interop/plugin` (linux-x64, linux-x64-shared, windows-x64, linux-arm64): a shared library built by the test
+  (`interop/plugin.library`; `run_interop.sh` and `interop_windows.sh` build `NAME.library` files beside the program)
+  loaded by path; integer and float functions called, its variable read and changed through its address, a COM-style
+  object made by the library and its methods called through `mem.TableSlot` (one with five arguments after the object),
+  the library closed and loaded again (its variable starts over), and every error: missing library, a text file, a
+  folder (Failed, with the loader's words), a missing name, a 0 byte in a name and a path, Symbol and Close after
+  Close. Passes on linux-x64 and in the shared-library run; the linux-arm64 objects are built here (run on ARM64 by
+  okaycodegen-run, unverified); the Windows DLL and program are built by `interop_windows.sh` only where MinGW is
+  (not here; unverified). Not in the windows-stand-ins run: the object stand-ins have no loader.
+- `interop/ctable` (all five runs, including windows-stand-ins and the ARM64 simulator with okay-cc): a COM-style
+  counter with AddRef, Release, Add and a six-argument Mix (three doubles; two arguments on the stack with the
+  Microsoft x64 convention), a plain table of three functions, and an `export "C"` function's address through u64,
+  two other pointer types and `ptr<u8>`.
+- Bad programs: `cfunc_cast_needs_unsafe`, `cfunc_cast_small_int`, `dylib_linux_program`, `dylib_arm64_program`.
+
+**Speed and security.** No code a program had before changes (a cast to or from a C function pointer is the same 8
+bytes). Loading a library runs its code: a program loads what its author names, and the paths are the program's; on
+Windows a bare name follows LoadLibraryW's search, which can find a DLL in the current folder (Microsoft's "Dynamic-
+Link Library Search Order"); a program that must not do that passes a full path.
+
+**Not done.** Our own ELF loader for Linux programs (above); `RTLD_GLOBAL` and other dlopen modes, and
+LoadLibraryExW's flags; a struct through a C function pointer (section 41's limit); a typed `Symbol<T>` (a function
+pointer type cannot be a type argument yet); finding which library a name came from (dladdr).
+
+**Written from**, and IP: Microsoft's Win32 reference pages of LoadLibraryW, GetProcAddress and FreeLibrary and
+"System Error Codes"; POSIX.1-2017 dlopen, dlsym, dlclose and dlerror (RTLD_NOW 2 as the Linux C libraries define it);
+the System V gABI's ELF identification bytes; the COM binary layout (an object whose first word points to a table of
+function pointers that take the object first) as Microsoft's COM documentation describes it. Our own code. Possible
+IP conflicts: none found ("COM", "Direct3D", "WASAPI" and "ALSA" are named only to say what can be called).
+

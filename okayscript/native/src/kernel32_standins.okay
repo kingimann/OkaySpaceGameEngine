@@ -809,3 +809,87 @@ export "C" long __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) {
     }
     return 1
 }
+
+// ---- libraries (std.dylib, design note 56)
+// The stand-ins load no files: only "kernel32.dll" (any case, with or without ".dll") can be loaded, and its
+// GetProcAddress gives the stand-ins of the four kernel32 functions every windows-x64 program imports and std.dylib's
+// test calls through pointers (GetStdHandle, WriteFile, GetLastError, GetCurrentProcessId): code that checks the
+// Microsoft x64 convention as every stand-in does, so a call through such a pointer is checked too. A file that exists
+// is "not a library" (ERROR_BAD_EXE_FORMAT, what Windows says of a file that is not a DLL); a name that is not a file
+// is ERROR_MOD_NOT_FOUND.
+
+const u64 kKernel32 = 4398046511104  // 2^42: the module handle of kernel32.dll here
+
+extern "C" {
+    u64 GetStdHandle(u32 which)
+    i32 WriteFile(u64 file, ptr<u8> buffer, u32 count, ptr<u32> done, u64 overlapped)
+    u32 GetLastError()
+    u32 GetCurrentProcessId()
+}
+
+// Is `name` kernel32 or kernel32.dll, ASCII letters compared without case?
+bool IsKernel32(str name) {
+    str want = "kernel32.dll"
+    if (name.length != 8 && name.length != 12) {
+        return false
+    }
+    for (u64 i = 0; i < name.length; i++) {
+        u8 c = name[i]
+        if (c >= 65 && c <= 90) {
+            c = c + 32
+        }
+        if (c != want[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+export "C" i64 __okay_standin_LoadLibraryW(ptr<u64> a) {
+    unsafe {
+        String path = Path(a[0])
+        if (IsKernel32(path.AsStr())) {
+            return kKernel32 as i64
+        }
+        i64 size = 0
+        bool isDir = false
+        i64 when = 0
+        if (linux.Stat(path.AsStr(), ref size, ref isDir, ref when) == 0) {
+            return Fail(193)  // ERROR_BAD_EXE_FORMAT
+        }
+    }
+    return Fail(126)  // ERROR_MOD_NOT_FOUND
+}
+
+export "C" i64 __okay_standin_GetProcAddress(ptr<u64> a) {
+    unsafe {
+        if (a[0] != kKernel32) {
+            return Fail(6)  // ERROR_INVALID_HANDLE
+        }
+        String name = String("")
+        AppendCString(ref name, a[1] as ptr<u8>)
+        str n = name.AsStr()
+        if (n == "GetStdHandle") {
+            return GetStdHandle as i64
+        }
+        if (n == "WriteFile") {
+            return WriteFile as i64
+        }
+        if (n == "GetLastError") {
+            return GetLastError as i64
+        }
+        if (n == "GetCurrentProcessId") {
+            return GetCurrentProcessId as i64
+        }
+    }
+    return Fail(127)  // ERROR_PROC_NOT_FOUND
+}
+
+export "C" i64 __okay_standin_FreeLibrary(ptr<u64> a) {
+    unsafe {
+        if (a[0] != kKernel32) {
+            return Fail(6)  // ERROR_INVALID_HANDLE
+        }
+    }
+    return 1
+}

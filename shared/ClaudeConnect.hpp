@@ -62,8 +62,11 @@ inline std::string FindOkayProgram(const std::string& exeDir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path dir = fs::u8path(exeDir);
+    // lexically_normal: one spelling for one file. On Windows `dir / name` adds a '\' after a folder given with '/'
+    // ("C:/x/2.910.0/Tools\okay.exe" from the Tools folder, "C:/x/2.910.0\Tools\okay.exe" from the version folder), so
+    // the same program came back as two different strings; normal form uses the platform's separator throughout.
     for (const fs::path& p : {dir / name, dir / "Tools" / name, dir.parent_path() / "Tools" / name})
-        if (fs::is_regular_file(p, ec)) return fs::absolute(p, ec).u8string();
+        if (fs::is_regular_file(p, ec)) return fs::absolute(p, ec).lexically_normal().u8string();
     return {};
 }
 

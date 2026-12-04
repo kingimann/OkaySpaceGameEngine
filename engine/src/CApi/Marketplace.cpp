@@ -367,7 +367,7 @@ int okay_account_market_get(okay_account* a, int64_t id) {
         if (!okayfile::ReplaceFile(dest, r.body)) return a->Say(OKAY_ERR, "Couldn't save the file on this device.");
         {   // the note the editor's Files list reads, in the download queue's words (shared/DownloadQueue.cpp)
             auto clean = [](std::string v) { for (char& c : v) if (c == '\n' || c == '\r') c = ' '; return v; };
-            std::ofstream note(dest.string() + ".okayasset");
+            std::ofstream note(dest.string() + ".okayasset", std::ios::binary);   // binary: "\n" lines on every OS, not "\r\n" on Windows
             note << "title=" << clean(w->title) << "\nauthor=" << clean(w->author) << "\nkind=" << clean(w->kind)
                  << "\nid=" << w->id << "\nurl=" << clean(w->url) << "\ntime=" << (long long)std::time(nullptr) << "\n";
         }

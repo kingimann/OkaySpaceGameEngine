@@ -1538,6 +1538,10 @@ void TestClaudeConnect(const TempDir& tmp) {
     CHECK(!inVersion.empty() && fs::path(inVersion).parent_path().filename() == "Tools" &&
           fs::path(inVersion).parent_path().parent_path().filename() == "2.910.0");
     CHECK(cc::FindOkayProgram(tmp.Sub("launcher/Versions/2.910.0")) == inVersion);
+    // One spelling for one file, however the folder was written (on Windows the two calls above differed only in '/'
+    // against '\'; a "." in the folder shows the same thing here).
+    CHECK(cc::FindOkayProgram(tmp.Sub("launcher/Versions/2.910.0/Tools/.")) == inVersion);
+    CHECK(cc::FindOkayProgram(tmp.Sub("launcher/Versions/2.910.0/./")) == inVersion);
 }
 
 } // namespace

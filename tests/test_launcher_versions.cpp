@@ -8,6 +8,7 @@
 #include "VersionsManager.hpp"
 #include "VersionsNet.hpp"
 #include "UpdaterCore.hpp"   // the self-updater rules: checksum required, stage then swap, reasons
+#include "LongPathForm.hpp"   // SysPath / MakeDirs: the test's own file helpers reach the long-path install below on Windows
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
 #include "versions_list_fixture.hpp"
 #include "okayinstall/Manifest.hpp"      // the install record OkayInstaller's core keeps for each version
@@ -45,9 +46,10 @@ struct TempDir {
     }
     ~TempDir() {
         std::error_code ec;
-        fs::permissions(path, fs::perms::all, ec);
-        for (auto& e : fs::recursive_directory_iterator(path, ec)) fs::permissions(e.path(), fs::perms::all, ec);
-        fs::remove_all(path, ec);
+        const fs::path sys = okaylongpath::SysPath(path);
+        fs::permissions(sys, fs::perms::all, ec);
+        for (fs::recursive_directory_iterator it(sys, ec), end; !ec && it != end; it.increment(ec)) fs::permissions(it->path(), fs::perms::all, ec);
+        fs::remove_all(sys, ec);
     }
 };
 
@@ -62,13 +64,16 @@ Settings RoundTrip(const Settings& s) {
     return back;
 }
 
+// The test's own file helpers go through SysPath as the launcher's code does: the stage 8 block puts the launcher in a folder
+// of more than 300 characters, which plain create_directories / ofstream cannot reach on Windows (the fake launcher was never
+// written there, so every check of that block failed on the Windows test machine). Elsewhere SysPath is the path itself.
 void Put(const fs::path& p, const std::string& text) {
     std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream(p, std::ios::binary | std::ios::trunc) << text;
+    okaylongpath::MakeDirs(p.parent_path(), ec);
+    std::ofstream(okaylongpath::SysPath(p), std::ios::binary | std::ios::trunc) << text;
 }
 std::string Get(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
+    std::ifstream in(okaylongpath::SysPath(p), std::ios::binary);
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
@@ -80,8 +85,9 @@ bool Has(const std::string& hay, const std::string& needle) { return hay.find(ne
 std::map<std::string, std::string> Snapshot(const fs::path& root) {
     std::map<std::string, std::string> out;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string rel = fs::relative(it->path(), root, ec).generic_string();
+    const fs::path sys = okaylongpath::SysPath(root);
+    for (fs::recursive_directory_iterator it(sys, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string rel = fs::relative(it->path(), sys, ec).generic_string();
         std::error_code e2;
         out[rel] = it->is_directory(e2) ? "<dir>" : Sha(Get(it->path()));
     }
@@ -89,7 +95,7 @@ std::map<std::string, std::string> Snapshot(const fs::path& root) {
 }
 bool NoScratch(const fs::path& launcherDir) {
     std::error_code ec;
-    for (fs::directory_iterator it(okayver::VersionsDir(launcherDir), ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(okaylongpath::SysPath(okayver::VersionsDir(launcherDir)), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string n = it->path().filename().string();
         if (n.rfind(".partial-", 0) == 0 || n.rfind(".removing-", 0) == 0) return false;
     }
@@ -97,7 +103,7 @@ bool NoScratch(const fs::path& launcherDir) {
 }
 bool NoPartFiles(const fs::path& root) {
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    for (fs::recursive_directory_iterator it(okaylongpath::SysPath(root), ec), end; !ec && it != end; it.increment(ec))
         if (it->path().extension() == ".part") return false;
     return true;
 }
@@ -155,7 +161,7 @@ struct Server {
             const std::string& body = it->second;
             if (body.size() > maxBytes) { r.error = "too big"; return r; }
             const std::size_t half = body.size() / 2;
-            std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+            std::ofstream out(okaylongpath::SysPath(dest), std::ios::binary | std::ios::trunc);   // (the real download does the same)
             out.write(body.data(), (std::streamsize)half);
             out.flush();
             onBytes(half);
@@ -207,7 +213,8 @@ TwoReleases MakeTwoReleases() {
 
 bool Complete(const fs::path& launcher, const std::string& ver) {
     const fs::path tools = okayver::VersionsDir(launcher) / ver / "Tools";
-    return okayver::IsInstalled(launcher, ver) && fs::is_regular_file(tools / "OkaySpacePlayer.exe") && fs::is_regular_file(tools / "SDL2.dll") &&
+    return okayver::IsInstalled(launcher, ver) && fs::is_regular_file(okaylongpath::SysPath(tools / "OkaySpacePlayer.exe")) &&
+           fs::is_regular_file(okaylongpath::SysPath(tools / "SDL2.dll")) &&
            Get(tools / okayver::EditorExeName()) == EditorOf(ver) && Get(tools / "OkaySpacePlayer.exe") == Body(ver, "OkaySpacePlayer.exe");
 }
 
@@ -774,7 +781,7 @@ int main() {
         okayupdater::FetchFn fetch = [&](const std::string&, const fs::path& to, std::string&) { Put(to, newBody); return true; };
         CHECK(okayupdater::Stage("OkayEngine.exe", "https://example.invalid/OkayEngine.exe", dest, &good, fetch).ok);
         CHECK(okayupdater::CommitAll({{"OkayEngine.exe", dest, true}}, 1).ok && Get(dest) == newBody);
-        CHECK(fs::exists(fs::path(dest.string() + ".old")));
+        CHECK(fs::exists(okaylongpath::SysPath(fs::path(dest.string() + ".old"))));
     }
 
     // ---- removing ----------------------------------------------------------------------------------------------------------------

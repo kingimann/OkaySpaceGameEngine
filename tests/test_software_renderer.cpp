@@ -1,5 +1,7 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
+#include <cstdio>
+#include <vector>
 
 using namespace okay;
 
@@ -189,6 +191,35 @@ int main() {
         CHECK(eHard > 0.0);
         CHECK(eAA < eHard);     // closer to the reference
         CHECK(eAA < 60.0);      // and within a plain tolerance of it
+    }
+
+    // --- An unlit surface shows its material colour, as on the GPU renderers (their unlit shader returns before the
+    //     filmic tonemap they give lit surfaces). The software renderer tonemapped the whole frame afterwards, so an
+    //     unlit (200, 120, 40) came out (191, 152, 58) and the Direct3D 11 / 12 checks against it failed (Windows test
+    //     run, 2026-12-04). A lit surface still gets the curve, and with a post chain (here the scene's exposure) every
+    //     pixel goes through it, as on the GPU. ---
+    {
+        auto centre = [](bool unlit, float exposure) {
+            Scene scene("unlit");
+            GameObject* go = scene.CreateGameObject("Box");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.2f); mr->color = Color::FromBytes(200, 120, 40); mr->unlit = unlit;
+            scene.CreateGameObject("Sun")->AddComponent<Light>();
+            scene.renderSettings.post.exposure = exposure;
+            scene.Start(); scene.Update(0.0f);
+            ApplySceneLight(scene);
+            const Vec3 eye{0, 0, 4};
+            const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, {0, 0, 0}, Vec3::Up);
+            Raster r; std::vector<std::uint32_t> down;
+            const std::uint32_t* px = RenderMeshesSS(r, down, scene, vp, eye, 32, 32, 1, nullptr);
+            return px[16 * 32 + 16];
+        };
+        const std::uint32_t u = centre(true, 1.0f);
+        std::printf("  unlit box: %u %u %u (material 200 120 40)\n", u & 255u, (u >> 8) & 255u, (u >> 16) & 255u);
+        CHECK((u & 255u) == 200 && ((u >> 8) & 255u) == 120 && ((u >> 16) & 255u) == 40);
+        const std::uint32_t chain = centre(true, 2.0f);   // the scene's exposure: a post chain on the GPU, the curve for all
+        CHECK(chain != u);
+        CHECK(centre(false, 1.0f) != u);                   // lit: shaded and tonemapped
     }
 
     TEST_MAIN_RESULT();

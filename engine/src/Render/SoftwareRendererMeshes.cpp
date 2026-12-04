@@ -32,6 +32,11 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
         RenderShadowMap(scene, vp, eye);   // depth-from-light pre-pass for cast shadows
         RenderLocalShadowMaps(scene, vp, eye);   // spot / point / area light shadow maps
     }
+    // Unlit pixels keep their colour through the scene's tonemap curve, as on the GPU renderers, whose unlit shader returns
+    // before the filmic tonemap they give lit surfaces. With a GPU post chain (PostActive) every pixel goes through the
+    // chain's curve there, so here too: the mask is only kept when the curve runs without one.
+    if (PlanScenePost(rs).any() && !PostActive(rs)) r.unlit.assign((std::size_t)r.width * r.height, 0);
+    else if (!r.unlit.empty()) r.unlit.clear();
     if (SSAOEnabled() || rs.post.ssao) {      // allocate the SSAO G-buffer for this frame (the process-wide switch or the scene's own Ambient occlusion)
         std::size_t n = (std::size_t)r.width * r.height;
         r.gpos.assign(n, Vec3{0, 0, 0}); r.gnrm.assign(n, Vec3{0, 0, 0});
@@ -183,6 +188,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
         const bool customOk = mr->shader == MeshRenderer::Shader::Custom && cbind.ok;
         const bool customBad = mr->shader == MeshRenderer::Shader::Custom && !cbind.ok;
         const bool unlit = !customOk && (mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || customBad);
+        const std::uint8_t unlitTag = unlit ? 1 : 0;   // Raster::unlit: the scene curve leaves these pixels' colour alone
         // Scrolling-UV offset (animated textures): advance the texture coordinates by
         // the scroll speed * elapsed time. Added after tiling, like offset.
         const float scrollU = mr->uvScroll.x * Time::ElapsedTime();
@@ -581,7 +587,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
                     float lb[3] = {tri[0]->lb * tri[0]->vb, tri[1]->lb * tri[1]->vb, tri[2]->lb * tri[2]->vb};
                     r.TriangleTex(sx, sy, sd, iw, uu, vv, *triTex, shaded, lr, lg, lb, sp3,
                                   faceEr, faceEg, faceEb,
-                                  fo, fogR, fogG, fogB, bandY0, bandY1);
+                                  fo, fogR, fogG, fogB, bandY0, bandY1, unlitTag);
                 } else if (smooth) {
                     float lr[3] = {tri[0]->lr * tri[0]->vr, tri[1]->lr * tri[1]->vr, tri[2]->lr * tri[2]->vr};
                     float lg[3] = {tri[0]->lg * tri[0]->vg, tri[1]->lg * tri[1]->vg, tri[2]->lg * tri[2]->vg};
@@ -591,7 +597,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
                                      fo, fogR, fogG, fogB, bandY0, bandY1);
                 } else
                     r.Triangle(sx[0], sy[0], sd[0], sx[1], sy[1], sd[1],
-                               sx[2], sy[2], sd[2], abgr, bandY0, bandY1);
+                               sx[2], sy[2], sd[2], abgr, bandY0, bandY1, unlitTag);
             }
         }
     }

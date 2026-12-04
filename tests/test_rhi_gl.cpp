@@ -14,6 +14,7 @@
 //                                   (used once to compare the old OpenGL bloom code with the RHI one)
 #include "test_framework.hpp"
 #include "rhi_test_scene.hpp"
+#include "frame_particle_scene.hpp"
 #include "gl_test_context.hpp"
 #include <Okay.hpp>
 #include "okay/Platform/Platform.hpp"
@@ -21,6 +22,8 @@
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/RHI/BloomPass.hpp"
 #include "okay/Render/RHI/SurfaceShader.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Debug/RenderStats.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -32,12 +35,7 @@ using namespace okay;
 
 namespace {
 
-// Rows top-down (the renderer's read-back) <-> bottom-up (RHI order).
-std::vector<std::uint8_t> FlipRows(const std::uint8_t* px, int w, int h) {
-    std::vector<std::uint8_t> out((std::size_t)w * h * 4);
-    for (int y = 0; y < h; ++y) std::memcpy(&out[(std::size_t)y * w * 4], px + (std::size_t)(h - 1 - y) * w * 4, (std::size_t)w * 4);
-    return out;
-}
+using rhitest::FlipRows;   // rows top-down (the renderer's read-back) <-> bottom-up (RHI order)
 
 bool RunBloom(rhi::Device& dev, const std::vector<std::uint8_t>& frame, int w, int h, float thr, float inten, std::vector<std::uint8_t>& out) {
     rhi::BloomPass bloom;
@@ -68,16 +66,7 @@ int main() {
     CHECK(gl->GetBackend() == rhi::Backend::OpenGL && gl->GetCaps().maxTextureSize >= 1024);
 
     // ---- Upload and read back ----
-    {
-        std::uint8_t px[5 * 3 * 4];
-        for (int i = 0; i < 60; ++i) px[i] = (std::uint8_t)(i * 4 + 1);
-        rhi::TextureDesc td; td.width = 5; td.height = 3; td.renderTarget = true; td.initialData = px;
-        rhi::TextureHandle t = gl->CreateTexture(td);
-        std::vector<std::uint8_t> back;
-        CHECK(t && gl->ReadTexture(t, back) && back.size() == 60 && std::memcmp(back.data(), px, 60) == 0);
-        gl->Destroy(t);
-        CHECK(gl->LiveResources() == 0);
-    }
+    CHECK(rhitest::UploadReadsBack(*gl));
 
     // ---- The test scene on both backends ----
     {
@@ -95,6 +84,81 @@ int main() {
             rhitest::SaveUpright(std::string(shots) + "/rhi_gl.png", a, W, H);
             rhitest::SaveUpright(std::string(shots) + "/rhi_software_ref.png", s, W, H);
         }
+    }
+
+    // ---- Instanced draws: OpenGL (one glDraw*Instanced) against n separate draws, the fallback and Software ----
+    {
+        const int W = 96, H = 64, N = 9;
+        std::printf("  instancing: %s\n", gl->GetCaps().instancing ? "instanced draws" : "one draw per instance (fallback)");
+        rhi::GLDeviceOptions fo; fo.noInstancing = true;
+        auto glFallback = rhi::CreateOpenGLDevice(fo);
+        CHECK(glFallback != nullptr && !glFallback->GetCaps().instancing);
+        for (int indexed = 0; indexed < 2; ++indexed) {
+            std::vector<std::uint8_t> one, sep, fb, ref; std::string err;
+            const rhi::Stats s0 = gl->GetStats();
+            CHECK(rhitest::DrawInstancedScene(*gl, W, H, N, true, indexed != 0, one, &err));
+            if (!err.empty()) std::printf("  gl instanced: %s\n", err.c_str());
+            const rhi::Stats s1 = gl->GetStats();
+            CHECK(s1.instances - s0.instances == (std::uint64_t)N);
+            if (gl->GetCaps().instancing) CHECK(s1.draws - s0.draws == 1);
+            CHECK(rhitest::DrawInstancedScene(*gl, W, H, N, false, indexed != 0, sep, &err));
+            const rhitest::Diff exact = rhitest::Compare(one, sep, 0);
+            Report(indexed ? "indexed instanced vs separate draws, OpenGL (exact)" : "instanced vs separate draws, OpenGL (exact)", exact, (std::size_t)W * H);
+            CHECK(!one.empty() && exact.over == 0);
+            const rhi::Stats f0 = glFallback->GetStats();
+            CHECK(rhitest::DrawInstancedScene(*glFallback, W, H, N, true, indexed != 0, fb, &err));
+            CHECK(glFallback->GetStats().draws - f0.draws == (std::uint64_t)N);   // one GL draw per instance
+            const rhitest::Diff fall = rhitest::Compare(one, fb, 0);
+            Report("instanced vs the one-draw-per-instance fallback, OpenGL (exact)", fall, (std::size_t)W * H);
+            CHECK(fall.over == 0);
+            CHECK(rhitest::DrawInstancedScene(*sw, W, H, N, true, indexed != 0, ref, &err));
+            const rhitest::Diff d = rhitest::Compare(one, ref, 2);
+            Report("instanced OpenGL vs Software (limit 2)", d, (std::size_t)W * H);
+            CHECK(d.over <= W * H / 50 && d.mean < 1.0);   // only quad edges may differ
+            if (shots && !indexed) {
+                rhitest::SaveUpright(std::string(shots) + "/rhi_instanced_gl.png", one, W, H);
+                rhitest::SaveUpright(std::string(shots) + "/rhi_instanced_software.png", ref, W, H);
+            }
+        }
+        CHECK(gl->LiveResources() == 0 && glFallback->LiveResources() == 0);
+    }
+
+    // ---- Particles (rhi::ParticlePass): OpenGL against Software, instanced against one draw per particle ----
+    {
+        const rhitest::ParticleScene sc;
+        std::vector<std::uint8_t> one, each, fb, ref; std::string err; std::size_t batches = 0;
+        const rhi::Stats s0 = gl->GetStats();
+        CHECK(rhitest::DrawParticleScene(*gl, sc, true, one, &err, &batches));
+        if (!err.empty()) std::printf("  gl particles: %s\n", err.c_str());
+        const rhi::Stats s1 = gl->GetStats();
+        if (gl->GetCaps().instancing) CHECK(s1.draws - s0.draws == 1 + batches);
+        CHECK(s1.uploads - s0.uploads == 1);   // the frame's instances: one upload
+        CHECK(rhitest::DrawParticleScene(*gl, sc, false, each, &err));
+        const rhitest::Diff same = rhitest::Compare(one, each, 0);
+        Report("particles: one instanced draw per batch vs one draw per particle, OpenGL (exact)", same, (std::size_t)sc.W * sc.H);
+        CHECK(!one.empty() && same.over == 0);
+        rhi::GLDeviceOptions fo; fo.noInstancing = true;
+        auto glFallback = rhi::CreateOpenGLDevice(fo);
+        CHECK(glFallback && rhitest::DrawParticleScene(*glFallback, sc, true, fb, &err));
+        const rhitest::Diff fall = rhitest::Compare(one, fb, 0);
+        Report("particles: instanced vs the fallback, OpenGL (exact)", fall, (std::size_t)sc.W * sc.H);
+        CHECK(fall.over == 0);
+        CHECK(rhitest::DrawParticleScene(*sw, sc, true, ref, &err));
+        const rhitest::Diff d = rhitest::Compare(one, ref, 3);
+        Report("particles: OpenGL vs Software (limit 3)", d, (std::size_t)sc.W * sc.H);
+        CHECK(d.over <= sc.W * sc.H / 50 && d.mean < 1.0);   // quad edges and sampling may differ a little
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/rhi_particles_gl.png", one, sc.W, sc.H);
+            rhitest::SaveUpright(std::string(shots) + "/rhi_particles_software.png", ref, sc.W, sc.H);
+        }
+        CHECK(gl->LiveResources() == 0 && sw->LiveResources() == 0);
+    }
+
+    // ---- Particles inside the OpenGL renderer's frame (GLRenderer::SetDrawParticles; scene and checks: frame_particle_scene.hpp) ----
+    {
+        auto renderer = std::make_unique<GLRenderer>();
+        rhitest::RunFrameParticles(*renderer, shots, "gl_renderer");
+        renderer->Destroy();
     }
 
     // ---- An OkayShader surface on both backends ----

@@ -4,11 +4,21 @@
 // Also: kind, driver name, output size, textures, render targets, read-back, two painters on two windows (each
 // keeps its own GL context current), resize, and refusals. Exit 77 = skipped (no display, no GLX).
 //
+// Also the 3D frame shown with no read-back: the GL renderer (okay::GLRenderer) on a context that shares textures with the
+// painter's draws straight into a painter texture (RenderToGLTexture), and the window shows the same pixels as the old
+// read-back path (RenderToPixels, UpdateTexture), with no glReadPixels in the normal frame.
+//
+// Also: the editor's OpenGL views draw particles inside that frame (the renderer's particle pass; the editor's CPU billboard loop
+// is guarded in its source), and a resize after a frame that did not end in a swap still gives the painter its whole window.
+//
 // OKAY_GL_PAINTER_SHOTS=<dir> writes gl.ppm and soft.ppm of the compared frame there (to look at, never committed).
 #include "test_framework.hpp"
+#include <Okay.hpp>
+#include "okay/Render/GLRenderer.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Platform/Painter.hpp"
 #include "OkayUI_SoftPainter.hpp"
+#include "painter_test_scene.hpp"   // Compare, WritePpm, CheckTextureRules (shared with the Direct3D 11 painter's test)
 
 #include <algorithm>
 #include <chrono>
@@ -133,29 +143,40 @@ void Scene(Painter& p) {
     p.DestroyTexture(t); p.DestroyTexture(tl); p.DestroyTexture(target);
 }
 
-struct Diff { int bad = 0; double mean = 0; int maxd = 0; };
-Diff Compare(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int w, int h, int tol) {
-    Diff d; double sum = 0;
-    for (int i = 0; i < w * h; ++i) {
-        int m = 0;
-        for (int c = 0; c < 3; ++c) { const int e = std::abs((int)a[(size_t)i * 4 + c] - (int)b[(size_t)i * 4 + c]); sum += e; m = std::max(m, e); }
-        d.maxd = std::max(d.maxd, m);
-        if (m > tol) ++d.bad;
-    }
-    d.mean = sum / (3.0 * w * h);
-    return d;
-}
-void WritePpm(const std::string& path, const std::vector<std::uint8_t>& px, int w, int h) {
-    if (FILE* f = std::fopen(path.c_str(), "wb")) {
-        std::fprintf(f, "P6\n%d %d\n255\n", w, h);
-        for (int i = 0; i < w * h; ++i) std::fwrite(&px[(size_t)i * 4], 1, 3, f);
-        std::fclose(f);
-    }
-}
+using paintertest::Compare;
+using paintertest::Diff;
+using paintertest::WritePpm;
 const std::uint8_t* At(const std::vector<std::uint8_t>& px, int w, int x, int y) { return &px[((size_t)y * w + x) * 4]; }
 } // namespace
 
+// editor/main.cpp cannot be linked into a test, so its particle path is guarded in the source: on OpenGL the renderer draws the
+// particles inside the 3D frame (checked on a real context below), and the view's CPU billboard loop and the particles' part of the
+// software depth pass are skipped, so nothing is drawn twice. Camera stacks keep the CPU billboards.
+void CheckEditorParticlePath() {
+    RUN_SUITE("editor: GPU particles on the OpenGL scene view, CPU billboards only where still needed");
+    std::string root = __FILE__;
+    root = root.substr(0, root.find_last_of("/\\"));
+    root = root.substr(0, root.find_last_of("/\\"));
+    std::string src;
+    if (FILE* f = std::fopen((root + "/editor/main.cpp").c_str(), "rb")) {
+        char buf[65536]; std::size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) src.append(buf, n);
+        std::fclose(f);
+    }
+    CHECK(!src.empty());
+    auto has = [&](const char* t) { return src.find(t) != std::string::npos; };
+    CHECK(has("g_glRenderer->SetDrawParticles(true)"));                          // Render3DTexture: the GL renderer draws them
+    CHECK(has("g_glRenderer->SetDrawParticles(false)"));                         // Render3DPassPixels: a stack is composited on the CPU
+    CHECK(has("const bool gpuParticles = !stackTex && g_view3DGpuParticles;"));
+    CHECK(has("SceneHasOverlayNeedingDepth(ed.scene(), gpuParticles)"));         // the depth pass only for lines and trails then
+    CHECK(!has("SceneHasOverlayNeedingDepth(ed.scene())"));
+    const std::size_t loop = src.find("// Particles: camera-facing billboards projected with the 3D camera.");
+    const std::size_t gate = src.find("if (!gpuParticles) {", loop == std::string::npos ? 0 : loop);
+    CHECK(loop != std::string::npos && gate != std::string::npos && gate - loop < 800);   // the billboard loop is skipped on the GPU path
+}
+
 int main() {
+    CheckEditorParticlePath();
     RUN_SUITE("OpenGL painter on an own-backend window");
     if (!IsCompiledIn(BackendKind::Own)) { std::cout << "SKIP: own backend not compiled in\n"; return 77; }
     if (!std::getenv("DISPLAY")) { std::cout << "SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"; return 77; }
@@ -182,20 +203,7 @@ int main() {
     std::uint8_t dr = 0, dg = 0, db = 0, da = 0;
     p->SetDrawColor(1, 2, 3, 4);
     CHECK(p->GetDrawColor(&dr, &dg, &db, &da) && dr == 1 && dg == 2 && db == 3 && da == 4);
-    {   // textures: size, a non-target cannot be a target, bad sizes refused, bad updates refused
-        TextureDesc td; td.width = 5; td.height = 7;
-        ui2d::Tex t = p->CreateTexture(td, nullptr);
-        int tw = 0, th = 0; p->QueryTexture(t, &tw, &th);
-        CHECK(t && tw == 5 && th == 7);
-        CHECK(!p->SetRenderTarget(t));
-        ui2d::Rect bad{3, 3, 4, 4};
-        std::vector<std::uint8_t> px(64 * 4, 255);
-        CHECK(!p->UpdateTexture(t, &bad, px.data(), 16));
-        CHECK(!p->UpdateTexture(t, nullptr, px.data(), 4));   // pitch smaller than a row
-        p->DestroyTexture(t);
-        td.width = 0;
-        CHECK(p->CreateTexture(td, nullptr) == nullptr);
-    }
+    paintertest::CheckTextureRules(*p);   // textures: size, a non-target cannot be a target, bad sizes refused, bad updates refused
 
     // the same frame on both painters
     std::unique_ptr<Painter> ref = OkayUI::soft::CreateBitmapPainter(W, H);
@@ -207,7 +215,7 @@ int main() {
     CHECK(ref->ReadPixels(s, sw, sh));
     CHECK(gw == W && gh == H && sw == W && sh == H);
     if (gw == W && gh == H && sw == W && sh == H) {
-        const Diff df = Compare(g, s, W, H, 8);
+        const Diff df = Compare(g, s, 8);
         std::cout << "  gl vs software: " << df.bad << " pixels differ by more than 8 (of " << W * H << "), mean " << df.mean << ", max " << df.maxd << "\n";
         CHECK(df.bad <= W * H / 200);   // 0.5 percent: edges of the rotated copy and linear sampling round differently
         CHECK(df.mean < 1.0);
@@ -311,6 +319,214 @@ int main() {
     CHECK(p->ReadPixels(a, aw, ah) && aw == 400 && ah == 300);
     if (aw == 400 && ah == 300) { CHECK(At(a, 400, 395, 295)[0] == 255); CHECK(At(a, 400, 380, 295)[0] == 10); }
     p->Present();
+
+    // The 3D frame with no read-back (docs/rendering/rhi.md, "Presentation"): the renderer's context shares with the painter's,
+    // RenderToGLTexture draws into the painter's texture, the painter draws that texture. The window must show exactly what the
+    // old path shows (RenderToPixels, read back, UpdateTexture into a texture, the same Copy), and the direct frames read nothing back.
+    win->SetSize(W, H);
+    Pump(*b, 300);
+    {
+        WindowDesc hd = d; hd.title = "okay-gl"; hd.width = 16; hd.height = 16; hd.hidden = true; hd.resizable = false;
+        std::unique_ptr<Window> hw = b->MakeWindow(hd);
+        CHECK(hw != nullptr);
+        GLAttributes none; none.shareWith = hw.get();   // a window with no context yet has nothing to share: refused, not made unshared
+        CHECK(hw && !hw->CreateGLContext(none));
+        GLAttributes ga;   // 3.2 compatibility, as the hosts ask for the renderer
+        ga.shareWith = p->GLShareWindow();
+        CHECK(ga.shareWith == win.get());
+        {   // a painter without OpenGL offers nothing to share: the hosts keep the read-back path for it
+            std::unique_ptr<Painter> soft = OkayUI::soft::CreateBitmapPainter(8, 8);
+            CHECK(soft && soft->GLShareWindow() == nullptr && soft->GLFence() == nullptr && soft->GLTextureName(nullptr) == 0);
+        }
+        const bool shared = hw && ga.shareWith && hw->CreateGLContext(ga);
+        CHECK(shared);
+        const bool loaded = shared && okay::GLRenderer::LoadGL([](const char* n) -> void* { return Get(BackendKind::Own)->GLProcAddress(n); });
+        CHECK(loaded);
+        if (loaded) {
+            auto gr = std::make_unique<okay::GLRenderer>();
+            okay::Scene sc("present");
+            okay::GameObject* cube = sc.CreateGameObject("Cube");
+            cube->AddComponent<okay::MeshRenderer>()->mesh = okay::Mesh::Cube(1.5f);
+            cube->transform->localPosition = okay::Vec3{1.2f, 0.9f, 0.0f};   // off centre, up and right: a flipped or mirrored frame differs
+            cube->transform->localRotation = okay::Quat::Euler(20.0f, 30.0f, 0.0f);
+            sc.CreateGameObject("Sun")->AddComponent<okay::Light>();
+            const int RW = 200, RH = 150;
+            const okay::Vec3 eye{0, 0, 6};
+            const okay::Mat4 vp = okay::Mat4::Perspective(60.0f, (float)RW / RH, 0.1f, 100.0f) * okay::Mat4::LookAt(eye, okay::Vec3{0, 0, 0}, okay::Vec3{0, 1, 0});
+            sc.Start(); sc.Update(0.0f);
+            okay::ApplySceneLight(sc);
+            TextureDesc vt; vt.width = RW; vt.height = RH; vt.streaming = true;
+            const ui2d::Rect dst{30, 40, RW, RH};
+            auto showOn = [&](ui2d::Tex t, std::vector<std::uint8_t>& out) {   // the host's layering: a background, the frame over it
+                p->SetClipRect(nullptr); p->SetBlendMode(BlendMode::None);
+                p->SetDrawColor(40, 60, 90, 255); p->Clear();
+                p->Copy(t, nullptr, &dst);
+                int ow2 = 0, oh2 = 0;
+                CHECK(p->ReadPixels(out, ow2, oh2) && ow2 == W && oh2 == H);
+            };
+            // the old path: render, read back, upload, draw
+            ui2d::Tex oldTex = p->CreateTexture(vt, nullptr);
+            CHECK(hw->MakeCurrent());
+            const std::uint32_t* px = gr->RenderToPixels(sc, vp, eye, RW, RH, 4, 0.0f, 0.0f, 0.0f, 0.0f);
+            CHECK(px != nullptr);
+            CHECK(gr->PixelReadbacks() == 1);
+            std::vector<std::uint8_t> oldShot, newShot;
+            if (px) { CHECK(p->UpdateTexture(oldTex, nullptr, px, RW * 4)); showOn(oldTex, oldShot); }
+            // the new path, three frames: no read-back in any of them
+            ui2d::Tex newTex = p->CreateTexture(vt, nullptr);
+            CHECK(p->GLTextureName(newTex) != 0 && p->GLTextureName(newTex) != p->GLTextureName(oldTex));
+            CHECK(p->GLTextureName(nullptr) == 0);
+            bool drew = true;
+            for (int f = 0; f < 3; ++f) {
+                void* painterDone = p->GLFence();
+                CHECK(hw->MakeCurrent());
+                void* frameDone = nullptr;
+                drew = gr->RenderToGLTexture(sc, vp, eye, RW, RH, 4, 0.0f, 0.0f, 0.0f, 0.0f, p->GLTextureName(newTex), painterDone, &frameDone) && drew;
+                p->GLTextureWritten(newTex, frameDone);
+                showOn(newTex, newShot);
+                p->Present();
+            }
+            CHECK(drew);
+            std::cout << "  shared-texture frames: " << gr->SharedTextureFrames() << ", read-backs: " << gr->PixelReadbacks() << "\n";
+            CHECK(gr->SharedTextureFrames() == 3);
+            CHECK(gr->PixelReadbacks() == 1);   // still only the old path's one
+            CHECK(oldShot.size() == newShot.size() && !oldShot.empty());
+            if (oldShot.size() == newShot.size() && !oldShot.empty()) {
+                const Diff df = Compare(oldShot, newShot, 0);
+                int alphaOff = 0;
+                for (int i = 0; i < W * H; ++i) alphaOff += oldShot[(size_t)i * 4 + 3] != newShot[(size_t)i * 4 + 3];
+                int cubePx = 0;   // the frame really has the cube in it (not two empty pictures that agree)
+                for (int y = dst.y; y < dst.y + RH; ++y)
+                    for (int x = dst.x; x < dst.x + RW; ++x) { const std::uint8_t* q = At(newShot, W, x, y); cubePx += !(q[0] == 40 && q[1] == 60 && q[2] == 90); }
+                int upper = 0;    // and it is the right way up: the cube sits in the upper half of the view
+                for (int y = dst.y; y < dst.y + RH / 2; ++y)
+                    for (int x = dst.x; x < dst.x + RW; ++x) { const std::uint8_t* q = At(newShot, W, x, y); upper += !(q[0] == 40 && q[1] == 60 && q[2] == 90); }
+                std::cout << "  direct vs read-back: " << df.bad << " pixels differ (max " << df.maxd << "), alpha differs at " << alphaOff
+                          << "; cube covers " << cubePx << " pixels, " << upper << " in the upper half\n";
+                CHECK(df.bad == 0);
+                CHECK(alphaOff == 0);
+                CHECK(cubePx > 1500);
+                CHECK(upper > cubePx * 2 / 3);
+            }
+            // Frame time, both ways (Mesa's software GL here: CPU numbers, not a real GPU's).
+            {
+                const int RW2 = 1280, RH2 = 720, N = 20;
+                const okay::Mat4 vp2 = okay::Mat4::Perspective(60.0f, (float)RW2 / RH2, 0.1f, 100.0f) * okay::Mat4::LookAt(eye, okay::Vec3{0, 0, 0}, okay::Vec3{0, 1, 0});
+                TextureDesc bt; bt.width = RW2; bt.height = RH2; bt.streaming = true;
+                ui2d::Tex a = p->CreateTexture(bt, nullptr), c = p->CreateTexture(bt, nullptr);
+                const ui2d::Rect full{0, 0, W, H};
+                auto ms = [](std::chrono::steady_clock::time_point t0) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+                double readMs = 0, directMs = 0;
+                for (int pass = 0; pass < 2; ++pass) {   // pass 0 warms up both paths
+                    auto t0 = std::chrono::steady_clock::now();
+                    for (int f = 0; f < N; ++f) {
+                        hw->MakeCurrent();
+                        const std::uint32_t* q = gr->RenderToPixels(sc, vp2, eye, RW2, RH2, 4, 0, 0, 0, 0);
+                        if (q) p->UpdateTexture(a, nullptr, q, RW2 * 4);
+                        p->Copy(a, nullptr, &full); p->Present();
+                    }
+                    p->ReadPixels(newShot, gw, gh);   // drain the queue before the clock stops
+                    if (pass) readMs = ms(t0) / N;
+                    t0 = std::chrono::steady_clock::now();
+                    for (int f = 0; f < N; ++f) {
+                        void* pd2 = p->GLFence();
+                        hw->MakeCurrent();
+                        void* fd = nullptr;
+                        gr->RenderToGLTexture(sc, vp2, eye, RW2, RH2, 4, 0, 0, 0, 0, p->GLTextureName(c), pd2, &fd);
+                        p->GLTextureWritten(c, fd);
+                        p->Copy(c, nullptr, &full); p->Present();
+                    }
+                    p->ReadPixels(newShot, gw, gh);
+                    if (pass) directMs = ms(t0) / N;
+                }
+                std::printf("  1280x720 frame, MSAA 4, llvmpipe: read-back path %.2f ms, direct path %.2f ms\n", readMs, directMs);
+                p->DestroyTexture(a); p->DestroyTexture(c);
+            }
+            // The editor's Scene and Game views on OpenGL (editor/main.cpp, Render3DTexture): the renderer draws the particles inside
+            // the frame it writes into the view's painter texture (SetDrawParticles), depth tested against the frame's own depth.
+            {
+                okay::Scene ps("particles");
+                okay::GameObject* box = ps.CreateGameObject("Box");
+                auto* bmr = box->AddComponent<okay::MeshRenderer>();
+                bmr->mesh = okay::Mesh::Cube(1.4f);
+                bmr->color = okay::Color::FromBytes(150, 150, 150);
+                ps.CreateGameObject("Sun")->AddComponent<okay::Light>();
+                auto addPuffs = [&](const char* name, okay::Vec3 at, okay::Color c) {
+                    okay::GameObject* go = ps.CreateGameObject(name);
+                    go->transform->localPosition = at;
+                    auto* sys = go->AddComponent<okay::ParticleSystem>();
+                    sys->emissionRate = 0.0f; sys->burstCount = 5; sys->startLifetime = 100.0f;
+                    sys->startVelocity = okay::Vec3{0, 0, 0}; sys->velocityRandom = 0.0f; sys->gravityModifier = 0.0f; sys->windInfluence = 0.0f;
+                    sys->fadeOverLife = false; sys->startSize = 0.5f; sys->startColor = c;
+                };
+                const okay::Vec3 front{-0.3f, 0.3f, 1.6f}, behind{0.45f, -0.4f, -1.6f};
+                addPuffs("Front", front, okay::Color(1.0f, 0.1f, 0.1f, 1.0f));     // between the camera and the box
+                addPuffs("Behind", behind, okay::Color(0.1f, 0.2f, 1.0f, 1.0f));   // hidden by the box
+                ps.Start(); ps.Update(0.01f);
+                okay::ApplySceneLight(ps);
+                ui2d::Tex view = p->CreateTexture(vt, nullptr);
+                auto viewFrame = [&](bool particles, std::vector<std::uint8_t>& out) {
+                    gr->SetDrawParticles(particles);
+                    void* painterDone = p->GLFence();
+                    CHECK(hw->MakeCurrent());
+                    void* frameDone = nullptr;
+                    CHECK(gr->RenderToGLTexture(ps, vp, eye, RW, RH, 4, 0.0f, 0.0f, 0.0f, 0.0f, p->GLTextureName(view), painterDone, &frameDone));
+                    p->GLTextureWritten(view, frameDone);
+                    showOn(view, out);
+                };
+                auto at = [&](const std::vector<std::uint8_t>& img, okay::Vec3 w, int k) {   // the window pixel a world point lands on
+                    const okay::Vec4 c = vp * okay::Vec4{w, 1.0f};
+                    const int x = dst.x + (int)((c.x / c.w * 0.5f + 0.5f) * RW), y = dst.y + (int)((0.5f - c.y / c.w * 0.5f) * RH);
+                    return (int)At(img, W, x, y)[k];
+                };
+                const auto readbacksBefore = gr->PixelReadbacks();
+                std::vector<std::uint8_t> base, with;
+                viewFrame(false, base);
+                CHECK(gr->LastParticleCount() == 0);
+                viewFrame(true, with);
+                std::cout << "  editor view on OpenGL: " << gr->LastParticleCount() << " particles in " << gr->LastParticleDraws() << " draws; front puff red "
+                          << at(base, front, 0) << " -> " << at(with, front, 0) << "\n";
+                CHECK(gr->LastParticleCount() == 10 && gr->LastParticleDraws() == 2);   // drawn once, by the GPU, one draw per system
+                CHECK(at(with, front, 0) > at(base, front, 0) + 60);                   // the front puff covers the box
+                for (int k = 0; k < 3; ++k) CHECK(at(with, behind, k) == at(base, behind, k));   // the box's real depth hides the other
+                CHECK(gr->PixelReadbacks() == readbacksBefore);                         // and nothing was read back for it
+                gr->SetDrawParticles(false);
+                p->DestroyTexture(view);
+            }
+            // Resize after a frame that did not end in a swap (here: the read-back above). Mesa's software GL on X11 takes a window's new
+            // size only at a buffer swap, so the painter's first frame after the resize was drawn, and read back, at the old size (the
+            // rest of the window empty: zeros). The painter's Clear now checks the corner and swaps once when the size is stale.
+            // Growing, then shrinking (a stale larger buffer would put the picture off by the height difference).
+            auto resizedFrame = [&](int nw, int nh) {
+                win->SetSize(nw, nh);
+                Pump(*b, 300);
+                p->SetClipRect(nullptr); p->SetBlendMode(BlendMode::None);
+                p->SetDrawColor(10, 20, 30, 255); p->Clear();
+                ui2d::Rect rr{nw - 10, nh - 10, 10, 10};
+                p->SetDrawColor(255, 255, 255, 255); p->FillRect(&rr);
+                std::vector<std::uint8_t> a; int aw = 0, ah = 0;
+                CHECK(p->ReadPixels(a, aw, ah) && aw == nw && ah == nh);
+                if (aw == nw && ah == nh) {
+                    int cleared = 0;
+                    for (int i = 0; i < nw * nh; ++i) cleared += a[(size_t)i * 4] == 10 && a[(size_t)i * 4 + 1] == 20 && a[(size_t)i * 4 + 2] == 30;
+                    std::cout << "  resized to " << nw << "x" << nh << " after a frame with no swap: corner " << (int)At(a, nw, nw - 5, nh - 5)[0]
+                              << ", top-left " << (int)At(a, nw, 2, 2)[0] << ", cleared " << cleared << " of " << nw * nh - 100 << "\n";
+                    CHECK(At(a, nw, nw - 5, nh - 5)[0] == 255 && At(a, nw, nw - 5, nh - 5)[2] == 255);
+                    CHECK(At(a, nw, 2, 2)[0] == 10 && At(a, nw, 2, 2)[2] == 30);
+                    CHECK(cleared == nw * nh - 100);
+                }
+            };
+            resizedFrame(360, 270);   // the frame before ended in ReadPixels, not Present
+            resizedFrame(300, 200);   // and again (the frame above was not presented either)
+            p->Present();
+            hw->MakeCurrent();
+            gr->Destroy();
+            gr.reset();
+            p->DestroyTexture(oldTex); p->DestroyTexture(newTex);
+        }
+        if (hw) hw->DestroyGLContext();
+        hw.reset();
+    }
 
     p.reset();   // destroys the context before the window
     win.reset();

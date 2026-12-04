@@ -98,6 +98,12 @@ struct BatchPlan {
 
 BatchPlan PlanBatches(const std::vector<DrawItem>& items, const BatchOptions& opt = BatchOptions());
 
+/// The order to submit single draw items in, as indices into `items`, by the same rules PlanBatches orders its
+/// batches: opaque items by state key, material and mesh, then front to back; transparent items last, back to front
+/// (blending needs that order). Ties keep the input order. `keepOpaqueOrder`: the opaque items stay in input order
+/// (for a renderer whose picture depends on it); the transparent ones are still sorted.
+std::vector<int> DrawOrder(const std::vector<DrawItem>& items, const Vec3& cameraPosition, bool keepOpaqueOrder = false);
+
 /// A mesh plus the transform to bake in.
 struct MergeInput {
     const Mesh* mesh = nullptr;

@@ -864,6 +864,25 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME rhi_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_rhi_gl>)
     set_tests_properties(rhi_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# Direct3D 11 on WARP (Microsoft's software rasteriser, part of Windows): the RHI's Direct3D 11 device, the Direct3D 11 scene
+# renderer and the Direct3D 11 painter on a real device, against the software references. Windows builds only: the windows-tests
+# workflow (.github/workflows/windows-tests.yml) cross-compiles them with MinGW and runs them on its runner, which has no
+# graphics card. docs/rendering/rhi.md, "Presentation".
+if(WIN32)
+    add_executable(test_rhi_d3d11 test_rhi_d3d11.cpp)
+    target_link_libraries(test_rhi_d3d11 PRIVATE okay::engine)
+    add_test(NAME rhi_d3d11 COMMAND test_rhi_d3d11)
+    add_executable(test_d3d11_renderer test_d3d11_renderer.cpp)
+    target_link_libraries(test_d3d11_renderer PRIVATE okay::engine)
+    add_test(NAME d3d11_renderer COMMAND test_d3d11_renderer)
+    set_tests_properties(rhi_d3d11 d3d11_renderer PROPERTIES TIMEOUT 300)
+    if(TARGET okay_ui_soft)
+        add_executable(test_d3d11_painter test_d3d11_painter.cpp)
+        target_link_libraries(test_d3d11_painter PRIVATE okay_ui_soft)
+        add_test(NAME d3d11_painter COMMAND test_d3d11_painter)
+        set_tests_properties(d3d11_painter PROPERTIES TIMEOUT 300)
+    endif()
+endif()
 
 add_executable(test_uishape test_uishape.cpp)
 target_link_libraries(test_uishape PRIVATE okay::engine)
@@ -1229,6 +1248,22 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# GPU frame benchmark (OpenGL on a hidden window; Mesa llvmpipe under Xvfb here): per scene draws, uploads, constants
+# set, program / material / texture switches, CPU ms and GPU ms (GL timestamp queries). The ctest below is the check:
+# a count above its line in tests/gpu_frame_bench_baseline.txt fails it (times are only reported). Skips (77) without
+# Xvfb or GL. docs/rendering/rhi.md "Upgrade round".
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(bench_gpu_frame bench_gpu_frame.cpp)
+    target_link_libraries(bench_gpu_frame PRIVATE okay::engine okay::platform)
+    add_test(NAME gpu_frame_bench COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:bench_gpu_frame>
+             --frames 3 --warmup 3 --check ${CMAKE_CURRENT_SOURCE_DIR}/gpu_frame_bench_baseline.txt)
+    set_tests_properties(gpu_frame_bench PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # Draw order on OpenGL: transparent objects back to front whatever the scene order, constants grouped by material.
+    add_executable(test_gl_draw_order test_gl_draw_order.cpp)
+    target_link_libraries(test_gl_draw_order PRIVATE okay::engine okay::platform)
+    add_test(NAME gl_draw_order COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_gl_draw_order>)
+    set_tests_properties(gl_draw_order PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 
 # Physics broad phase: the sort-and-sweep pair finder gives the brute force pair list in the same order, and whole 2D and 3D
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)

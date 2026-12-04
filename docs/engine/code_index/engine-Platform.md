@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 491 names.
+Back to the [code index](../code_index.md). 46 headers, 493 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -429,18 +429,20 @@ Back to the [code index](../code_index.md). 46 headers, 491 names.
 
 ## `engine/include/okay/Platform/Painter.hpp`
 
-- `PainterKind` enum, line 29
-- `BlendMode` enum, line 30
-- `ScaleMode` enum, line 31
-- `TextureDesc` struct, line 33
-- `TextureTally` struct, line 45: What every painter's textures hold now (width * height * 4 bytes each), for the memory report (okay/Core/Memory.hpp). The
-- `PainterTextures` function, line 46
-- `PainterTextureChanges` function, line 49: Goes up whenever any painter makes, frees or uploads into a texture: with OkayUI::DrawDataHash it tells a host whether the
-- `NotePainterTextureChange` function, line 50
-- `CountedTexture` class, line 53: One texture's share of PainterTextures(), held inside the backend's texture record: Count() once the texture exists, and the
-- `Painter` class, line 64
-- `PainterDesc` struct, line 152
-- `CreateGLPainter` function, line 164: opengl (own code, off by default): a GPU painter on a window of the own backend made with WindowDesc::opengl. It creates the
+- `PainterKind` enum, line 35
+- `BlendMode` enum, line 36
+- `ScaleMode` enum, line 37
+- `TextureDesc` struct, line 39
+- `TextureTally` struct, line 51: What every painter's textures hold now (width * height * 4 bytes each), for the memory report (okay/Core/Memory.hpp). The
+- `PainterTextures` function, line 52
+- `PainterTextureChanges` function, line 55: Goes up whenever any painter makes, frees or uploads into a texture: with OkayUI::DrawDataHash it tells a host whether the
+- `NotePainterTextureChange` function, line 56
+- `CountedTexture` class, line 59: One texture's share of PainterTextures(), held inside the backend's texture record: Count() once the texture exists, and the
+- `Painter` class, line 70
+- `PainterDesc` struct, line 187
+- `CreateGLPainter` function, line 199: opengl (own code, off by default): a GPU painter on a window of the own backend made with WindowDesc::opengl. It creates the
+- `CreateD3D11Painter` function, line 207: direct3d11 (own code, Windows): a Direct3D 11 painter on a window of the own backend made WITHOUT WindowDesc::opengl (a window
+- `CreateD3D11PainterOffscreen` function, line 211: The Direct3D 11 painter with no window: the "window" is an offscreen w x h texture (ReadPixels reads it; Present only sends the
 
 ## `engine/include/okay/Platform/Parties.hpp`
 
@@ -469,24 +471,24 @@ Back to the [code index](../code_index.md). 46 headers, 491 names.
 - `CursorShape` enum, line 150: The pointer shapes a UI toolkit asks for (the names follow the common set of system cursors).
 - `WindowDesc` struct, line 152
 - `GLAttributes` struct, line 165
-- `GLCurrent` struct, line 172: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
-- `Window` class, line 181
-- `SampleFormat` enum, line 252: ---- Audio -------------------------------------------------------------------
-- `AudioSpec` struct, line 257
-- `BytesPerSample` function, line 269
-- `AudioDevice` class, line 271
-- `DisplayInfo` struct, line 283: ---- Displays -----------------------------------------------------------------
-- `InitFlags` struct, line 298: ---- The backend ---------------------------------------------------------------
-- `Backend` class, line 302
-- `CpuCount` function, line 444: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 445
-- `TicksMs` function, line 450: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 452: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 453
-- `PerfFrequency` function, line 454
-- `DelayMs` function, line 455
-- `WakeMainLoop` function, line 458: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
-- `Log` function, line 460: Log one line through the default backend (stderr when there is none).
+- `GLCurrent` struct, line 176: What is current for GL on this thread (see Backend::CurrentGL). Opaque to callers.
+- `Window` class, line 185
+- `SampleFormat` enum, line 259: ---- Audio -------------------------------------------------------------------
+- `AudioSpec` struct, line 264
+- `BytesPerSample` function, line 276
+- `AudioDevice` class, line 278
+- `DisplayInfo` struct, line 290: ---- Displays -----------------------------------------------------------------
+- `InitFlags` struct, line 305: ---- The backend ---------------------------------------------------------------
+- `Backend` class, line 309
+- `CpuCount` function, line 451: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 452
+- `TicksMs` function, line 457: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 459: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 460
+- `PerfFrequency` function, line 461
+- `DelayMs` function, line 462
+- `WakeMainLoop` function, line 465: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 467: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 

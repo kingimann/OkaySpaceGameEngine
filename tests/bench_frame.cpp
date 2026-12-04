@@ -19,6 +19,7 @@
 // median of several runs; a shared machine is noisy by about 10 percent (the CPU-time column is less noisy than wall time).
 // Written from scratch for this repository; it only calls the engine's own public API.
 #include "test_framework.hpp"
+#include "bench_scene_util.hpp"
 #include <Okay.hpp>
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -70,13 +71,7 @@ double CpuMs() {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 
-struct Lcg {   // our own tiny deterministic random source (the scenes must be identical on every run)
-    std::uint64_t s;
-    explicit Lcg(std::uint64_t seed) : s(seed) {}
-    std::uint32_t Next() { s = s * 6364136223846793005ULL + 1442695040888963407ULL; return (std::uint32_t)(s >> 33); }
-    float Unit() { return (float)(Next() & 0xFFFFFF) / 16777216.0f; }
-    float Range(float a, float b) { return a + (b - a) * Unit(); }
-};
+using benchutil::Lcg;   // our own tiny deterministic random source (tests/bench_scene_util.hpp)
 
 std::uint64_t Fnv(std::uint64_t h, const void* data, std::size_t n) {
     const unsigned char* p = (const unsigned char*)data;
@@ -94,15 +89,7 @@ struct World {
     bool fixedStep = true;         // Play and the player run physics in fixed steps with interpolation
 };
 
-GameObject* AddMesh(Scene& s, const char* name, const Mesh& m, Vec3 pos, Color col, Vec3 scale = {1, 1, 1}) {
-    GameObject* go = s.CreateGameObject(name);
-    go->transform->localPosition = pos;
-    go->transform->localScale = scale;
-    auto* mr = go->AddComponent<MeshRenderer>();
-    mr->mesh = m;
-    mr->color = col;
-    return go;
-}
+using benchutil::AddMesh;
 
 void AddCamera(World& w) {
     GameObject* cam = w.scene->CreateGameObject("Camera");

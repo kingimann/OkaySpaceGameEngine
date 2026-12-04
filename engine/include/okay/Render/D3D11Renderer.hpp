@@ -6,10 +6,11 @@
 // as a w*h RGBA8 buffer, a DROP-IN for RenderMeshesSS / GLRenderer so the editor
 // feeds it through the exact same texture-upload path.
 //
-// It owns its OWN isolated D3D11 device and renders to an OFFSCREEN target (no
-// swapchain), so it never touches the device of the editor's 2D painter (okay::pb) — mirroring how
-// GLRenderer uses an isolated GL context. The whole translation unit is guarded by
-// _WIN32, so the Linux build / headless tests never reference Direct3D.
+// Init() makes its OWN isolated D3D11 device and renders to an OFFSCREEN target (no
+// swapchain). InitShared() builds it on the Direct3D 11 painter's device instead (the
+// Windows player and editor), so RenderToTexture draws the frame straight into a painter
+// texture with no read-back (docs/rendering/rhi.md, "Presentation"). The whole translation
+// unit is guarded by _WIN32, so the Linux build / headless tests never reference Direct3D.
 // ---------------------------------------------------------------------------
 #if defined(_WIN32)
 
@@ -22,6 +23,8 @@
 #include <cstdint>
 
 namespace okay {
+
+class GpuTimer;
 
 class D3D11Renderer {
 public:
@@ -48,8 +51,8 @@ public:
     /// -1 (the default) = synchronous, for one-off renders.
     void SetReadbackStream(int id);
 
-    /// Build on an EXISTING device + immediate context (e.g. the one a Direct3D 11
-    /// 2D painter presents with). Then RenderToTexture can draw straight
+    /// Build on an EXISTING device + immediate context (the Direct3D 11 painter's:
+    /// okay::platform::Painter::D3D11Device). Then RenderToTexture can draw straight
     /// into textures that device presents, with no CPU read-back. Takes its own
     /// references; `device` is an ID3D11Device*.
     bool InitShared(void* device);
@@ -84,6 +87,20 @@ public:
     static bool BundleShader(const char* entry, const void** data, std::size_t* size);
     /// The device (an ID3D11Device*, no reference added) or nullptr. For the swap-chain presenter (D3D11Present.hpp).
     void* DeviceForPresent() const;
+
+    /// A GPU timer on this renderer's device (Debug/GpuTimer.hpp): D3D11_QUERY_TIMESTAMP at each pass edge inside a
+    /// D3D11_QUERY_TIMESTAMP_DISJOINT per frame, read a frame or more later without waiting. Null before Init().
+    /// The host makes it active with SetActiveGpuTimer(); the renderer owns it (freed by Destroy()).
+    GpuTimer* HardwareTimer();
+
+    /// Draw the scene's Particle Systems INSIDE the 3D frame (rhi::ParticlePass): one instanced draw per system,
+    /// depth-tested against the frame's depth buffer, before the post chain. Off by default; a host that turns it on
+    /// stops drawing particles itself (GLRenderer::SetDrawParticles is the same switch). UNVERIFIED on Windows.
+    /// Before Init() the switch is not kept.
+    void SetDrawParticles(bool on);
+    bool DrawsParticles() const;
+    std::size_t LastParticleCount() const;   ///< particles the last frame drew
+    std::size_t LastParticleDraws() const;   ///< their draw calls (one per system)
 
     /// Release all D3D resources + the device.
     void Destroy();

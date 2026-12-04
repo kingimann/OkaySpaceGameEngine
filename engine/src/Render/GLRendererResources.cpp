@@ -17,7 +17,10 @@
 #include "okay/Core/Time.hpp"
 #include "okay/Render/OkayShader.hpp"     // Custom (.okayshader) surfaces
 
+#include "okay/Debug/GpuTimer.hpp"      // HardwareTimer: GL timestamp queries
+#include "okay/Debug/RenderStats.hpp"   // counted uploads, program switches, draws, per-object constants
 #include "GLRendererInternal.hpp"
+#include <cstdio>
 
 namespace okay {
 using namespace gl_render;
@@ -190,27 +193,7 @@ unsigned int GLRenderer::TextureFor(const std::string& name) {
     if (tex) {
         info.anisotropy = ts.anisotropy;
         m_texInfo[tex] = ts;
-        const int wrapMode = ts.wrap == TextureSampling::Clamp ? GL_CLAMP_TO_EDGE
-                           : ts.wrap == TextureSampling::Mirror ? 0x8370 /*GL_MIRRORED_REPEAT*/ : GL_REPEAT;
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapMode);
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapMode);
-        const bool point = ts.filter == TextureSampling::Point;
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, point ? 0x2600 /*GL_NEAREST*/ : GL_LINEAR);
-        if (ts.mipmaps) {
-            const int minF = point ? 0x2700 /*GL_NEAREST_MIPMAP_NEAREST*/
-                           : ts.filter == TextureSampling::Bilinear ? 0x2701 /*GL_LINEAR_MIPMAP_NEAREST*/
-                                                                    : GL_LINEAR_MIPMAP_LINEAR;
-            g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
-        } else {
-            g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, point ? 0x2600 : GL_LINEAR);
-        }
-        // Anisotropic filtering (the picture's `anisotropy` setting, 8 by default): keeps textured floors and terrain
-        // sharp at grazing angles. GL_TEXTURE_MAX_ANISOTROPY (EXT_texture_filter_anisotropic, core in 4.6); a driver
-        // without it ignores the call, and the error it raises is cleared so later checks are not confused.
-        if (!point && ts.anisotropy > 1) {
-            g.TexParameteri(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY*/, ts.anisotropy);
-            if (g.GetError) for (int i = 0; i < 4 && g.GetError() != 0; ++i) {}
-        }
+        ApplyTextureSampling(ts);
         if (info.gpuBytes) MemoryTracker::Global().Add(GpuTextureCategory(), std::int64_t(info.gpuBytes), 1);
     }
     m_uploadInfo[name] = info;
@@ -218,9 +201,34 @@ unsigned int GLRenderer::TextureFor(const std::string& name) {
     return tex;
 }
 
-gputex::Caps GLRenderer::QueryTextureCaps() {
+// A picture's import settings (Filter, Wrap, Mipmaps, anisotropy) on the texture bound to GL_TEXTURE_2D.
+void gl_render::ApplyTextureSampling(const TextureSampling& ts) {
+    const int wrapMode = ts.wrap == TextureSampling::Clamp ? GL_CLAMP_TO_EDGE
+                       : ts.wrap == TextureSampling::Mirror ? 0x8370 /*GL_MIRRORED_REPEAT*/ : GL_REPEAT;
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapMode);
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapMode);
+    const bool point = ts.filter == TextureSampling::Point;
+    g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, point ? 0x2600 /*GL_NEAREST*/ : GL_LINEAR);
+    if (ts.mipmaps) {
+        const int minF = point ? 0x2700 /*GL_NEAREST_MIPMAP_NEAREST*/
+                       : ts.filter == TextureSampling::Bilinear ? 0x2701 /*GL_LINEAR_MIPMAP_NEAREST*/
+                                                                : GL_LINEAR_MIPMAP_LINEAR;
+        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
+    } else {
+        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, point ? 0x2600 : GL_LINEAR);
+    }
+    // Anisotropic filtering (the picture's `anisotropy` setting, 8 by default): keeps textured floors and terrain
+    // sharp at grazing angles. GL_TEXTURE_MAX_ANISOTROPY (EXT_texture_filter_anisotropic, core in 4.6); a driver
+    // without it ignores the call, and the error it raises is cleared so later checks are not confused.
+    if (!point && ts.anisotropy > 1) {
+        g.TexParameteri(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY*/, ts.anisotropy);
+        if (g.GetError) for (int i = 0; i < 4 && g.GetError() != 0; ++i) {}
+    }
+}
+
+// The current context's extension names: GL 3.0+ lists them one by one, GL 2.1 in one space-separated string.
+std::vector<std::string> gl_render::ContextExtensions() {
     std::vector<std::string> ext;
-    const char* version = g.GetString ? reinterpret_cast<const char*>(g.GetString(GL_VERSION)) : nullptr;
     GLint n = 0;
     if (g.GetStringi && g.GetIntegerv) g.GetIntegerv(0x821D /*GL_NUM_EXTENSIONS*/, &n);
     if (n > 0 && n < 100000) {
@@ -240,7 +248,12 @@ gputex::Caps GLRenderer::QueryTextureCaps() {
         }
     }
     if (g.GetError) for (int i = 0; i < 16 && g.GetError() != 0; ++i) {}
-    return gputex::CapsFrom(version, ext);
+    return ext;
+}
+
+gputex::Caps GLRenderer::QueryTextureCaps() {
+    const char* version = g.GetString ? reinterpret_cast<const char*>(g.GetString(GL_VERSION)) : nullptr;
+    return gputex::CapsFrom(version, ContextExtensions());
 }
 
 const GLRenderer::TextureUploadInfo* GLRenderer::UploadInfo(const std::string& name) const {
@@ -331,6 +344,8 @@ void GLRenderer::BuildExpandedVerts(const Mesh& mesh, bool groupBySlot) {
     // Per-slot drawing: with material slots the triangles are written grouped by slot (a stable order), and the first vertex
     // and count of each group are kept, so each slot can be drawn with its own picture. Skinned meshes keep their order.
     m_slotRanges.clear();
+    m_cornerSrc.clear();
+    m_cornerSrc.reserve(T.size());
     std::vector<int> order;
     const bool bySlot = groupBySlot && mesh.HasSlots();
     if (bySlot) {
@@ -380,6 +395,7 @@ void GLRenderer::BuildExpandedVerts(const Mesh& mesh, bool groupBySlot) {
             if (vcols) { const Color& vc = mesh.vertexColors[idx[k]]; out[8] *= vc.r; out[9] *= vc.g; out[10] *= vc.b; }
             out[11] = tan.x; out[12] = tan.y; out[13] = tan.z;
             out += 14;
+            m_cornerSrc.push_back(idx[k]);
         }
     }
     m_verts.resize((std::size_t)(out - m_verts.data()));
@@ -426,14 +442,65 @@ GLRenderer::MeshVB* GLRenderer::EnsureMeshVB(const Mesh& mesh, std::uint64_t ver
         e.lastFullHash = m_frame;
     }
     e.vertCount = (int)(m_verts.size() / 14);
+    e.uniqueVerts = e.vertCount;
     ++e.buildSerial;
     if (e.vertCount == 0) return nullptr;
     if (!e.vbo) g.GenBuffers(1, &e.vbo);
     if (!e.vbo) { e.vertCount = 0; return nullptr; }
+    // Static meshes are drawn indexed: corners that came from the same mesh vertex with the same 14 values (the same
+    // position, normal, uv, colour and face tangent) share one vertex, so the GPU gets fewer bytes and can reuse a
+    // transformed vertex. Exactly the values the expanded buffer held, in the same triangle order: the same picture.
+    // Skinned meshes stay expanded (their joint buffer follows the expanded order).
+    const bool indexed = version == 0 && g.DrawElements && m_cornerSrc.size() == (std::size_t)e.vertCount;
+    if (indexed) {
+        const int corners = e.vertCount;
+        int maxSrc = 0;
+        for (int v : m_cornerSrc) maxSrc = v > maxSrc ? v : maxSrc;
+        std::vector<int> head((std::size_t)maxSrc + 1, -1), next;
+        next.reserve((std::size_t)corners);
+        m_index.resize((std::size_t)corners);
+        int unique = 0;
+        for (int c = 0; c < corners; ++c) {
+            const float* cv = &m_verts[(std::size_t)c * 14];
+            const int src = m_cornerSrc[(std::size_t)c];
+            int found = -1;
+            for (int u = head[(std::size_t)src]; u >= 0; u = next[(std::size_t)u])
+                if (std::memcmp(&m_verts[(std::size_t)u * 14], cv, 14 * sizeof(float)) == 0) { found = u; break; }
+            if (found < 0) {   // a new vertex: compact it to the front (u <= c, so nothing unread is overwritten)
+                found = unique++;
+                if (found != c) std::memmove(&m_verts[(std::size_t)found * 14], cv, 14 * sizeof(float));
+                next.push_back(head[(std::size_t)src]);
+                head[(std::size_t)src] = found;
+            }
+            m_index[(std::size_t)c] = (unsigned int)found;
+        }
+        if (!e.ibo) g.GenBuffers(1, &e.ibo);
+        if (e.ibo) {
+            e.uniqueVerts = unique;
+            m_verts.resize((std::size_t)unique * 14);
+            g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, e.ibo);
+            CountedBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptrOK)(m_index.size() * sizeof(unsigned int)), m_index.data(), GL_STATIC_DRAW);
+            g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        } else {
+            BuildExpandedVerts(mesh, true);   // no index buffer after all: the plain expanded order
+        }
+    } else if (e.ibo) {
+        g.DeleteBuffers(1, &e.ibo);
+        e.ibo = 0;
+    }
     g.BindBuffer(GL_ARRAY_BUFFER, e.vbo);
-    g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)),
+    CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(m_verts.size() * sizeof(float)),
                  m_verts.data(), version ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     return &e;
+}
+
+void GLRenderer::DrawMeshVB(const MeshVB& mv, int first, int count) {
+    if (mv.ibo) {
+        g.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, mv.ibo);
+        CountedDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void*)((std::uintptr_t)first * sizeof(unsigned int)));
+    } else {
+        CountedDrawArrays(GL_TRIANGLES, (GLint)first, (GLsizei)count);
+    }
 }
 
 bool GLRenderer::SupportsGpuSkinning() const {
@@ -480,7 +547,7 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
         }
         if (!mv->skinVbo) g.GenBuffers(1, &mv->skinVbo);
         g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
-        g.BufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);
+        CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);
         mv->skinFor = mv->vbo; mv->skinVer = mv->buildSerial;
     }
     g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
@@ -495,6 +562,132 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
         for (int r = 0; r < 3; ++r) { *o++ = M.m[r]; *o++ = M.m[4 + r]; *o++ = M.m[8 + r]; *o++ = M.m[12 + r]; }
     g.Uniform4fv(uBones, (GLsizei)(skin->palette.size() * 3), m_boneRows.data());
     g.Uniform1f(uSkin, 1.0f);
+}
+
+
+// ---- Counted calls (Debug/RenderStats.hpp) ----------------------------------------------------------------------
+void gl_render::CountedBufferData(GLenum target, GLsizeiptrOK bytes, const void* data, GLenum usage) {
+    g.BufferData(target, bytes, data, usage);
+    RenderStatsCollector::Global().Upload(bytes > 0 ? (std::uint64_t)bytes : 0u);
+}
+void gl_render::CountedUseProgram(GLuint program) {
+    g.UseProgram(program);
+    RenderStatsCollector::Global().BindShader(program);
+}
+void gl_render::CountedDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    g.DrawArrays(mode, first, count);
+    RenderStatsCollector::Global().DrawCall(mode == GL_TRIANGLES ? (std::uint64_t)count / 3 : 0u, (std::uint64_t)count);
+}
+void gl_render::CountedDrawElements(GLenum mode, GLsizei count, GLenum type, const void* offset) {
+    g.DrawElements(mode, count, type, offset);
+    RenderStatsCollector::Global().DrawCall(mode == GL_TRIANGLES ? (std::uint64_t)count / 3 : 0u, (std::uint64_t)count);
+}
+
+// True when `loc` of the main program already holds (x, y, z) (and remember it otherwise). Only while m_objCacheOn.
+bool GLRenderer::ObjSame(int loc, float x, float y, float z) {
+    if (!m_objCacheOn || loc < 0 || loc >= 4096) return false;
+    const std::size_t i = (std::size_t)loc;
+    if (i >= m_objHas.size()) { m_objHas.resize(i + 1, 0); m_objVal.resize(i + 1); }
+    std::array<float, 3>& v = m_objVal[i];
+    // compared bit for bit: -0 and +0, or two NaNs, are sent again rather than assumed equal
+    if (m_objHas[i] && std::memcmp(&v[0], &x, 4) == 0 && std::memcmp(&v[1], &y, 4) == 0 && std::memcmp(&v[2], &z, 4) == 0) return true;
+    v = {x, y, z};
+    m_objHas[i] = 1;
+    return false;
+}
+void GLRenderer::ObjU1f(int loc, float x) { if (ObjSame(loc, x, 0.0f, 0.0f)) return; g.Uniform1f(loc, x); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU2f(int loc, float x, float y) { if (ObjSame(loc, x, y, 0.0f)) return; g.Uniform2f(loc, x, y); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU3f(int loc, float x, float y, float z) { if (ObjSame(loc, x, y, z)) return; g.Uniform3f(loc, x, y, z); RenderStatsCollector::Global().UniformSets(); }
+void GLRenderer::ObjU1i(int loc, int v) {
+    float f; std::memcpy(&f, &v, 4);   // the int's bits, kept apart from floats by the location
+    if (ObjSame(loc, f, 0.0f, 0.0f)) return;
+    g.Uniform1i(loc, v); RenderStatsCollector::Global().UniformSets();
+}
+void GLRenderer::ObjMat4(int loc, const float* m) { g.UniformMatrix4fv(loc, 1, GL_FALSE, m); RenderStatsCollector::Global().UniformSets(); }
+
+// ---- GPU timer: GL timestamp queries ------------------------------------------------------------------------------
+// Written from the OpenGL 3.3 core specification, "Timer Queries" (glQueryCounter with GL_TIMESTAMP; glGetQueryObject
+// with GL_QUERY_RESULT_AVAILABLE, then GL_QUERY_RESULT in nanoseconds). The ring and scopes are TimestampGpuTimer's.
+namespace {
+constexpr GLenum kGlTimestamp = 0x8E28, kGlQueryResult = 0x8866, kGlQueryResultAvailable = 0x8867;
+
+class GLGpuTimer final : public TimestampGpuTimer {
+public:
+    ~GLGpuTimer() override { Free(); }
+    const char* Name() const override { return "gl-timestamp"; }
+    /// Without a current context (the renderer is destroyed late): forget the query names, delete nothing.
+    void Abandon() { for (auto& q : m_q) q.clear(); }
+    void Free() {
+        for (auto& q : m_q) {
+            if (!q.empty() && g.DeleteQueries) g.DeleteQueries((GLsizei)q.size(), q.data());
+            q.clear();
+        }
+    }
+
+protected:
+    bool Stamp(int slot, int index) override {
+        std::vector<GLuint>& q = m_q[slot];
+        while ((int)q.size() <= index) {
+            GLuint id = 0;
+            g.GenQueries(1, &id);
+            if (!id) return false;
+            q.push_back(id);
+        }
+        g.QueryCounter(q[(std::size_t)index], kGlTimestamp);
+        return true;
+    }
+    bool Read(int slot, int count, std::vector<std::uint64_t>& ticks, double& perSecond, bool& invalid) override {
+        const std::vector<GLuint>& q = m_q[slot];
+        if (count > (int)q.size()) { invalid = true; return true; }
+        for (int i = 0; i < count; ++i) {
+            GLint avail = 0;
+            g.GetQueryObjectiv(q[(std::size_t)i], kGlQueryResultAvailable, &avail);
+            if (!avail) return false;
+        }
+        ticks.assign((std::size_t)count, 0);
+        for (int i = 0; i < count; ++i) g.GetQueryObjectui64v(q[(std::size_t)i], kGlQueryResult, &ticks[(std::size_t)i]);
+        perSecond = 1.0e9;   // GL timestamps are nanoseconds
+        return true;
+    }
+
+private:
+    std::vector<GLuint> m_q[kSlots];
+};
+} // namespace
+
+bool gl_render::ContextHas(int major, int minor, const char* ext1, const char* ext2) {
+    if (!g.GetString) return false;
+    const char* v = reinterpret_cast<const char*>(g.GetString(GL_VERSION));
+    int ma = 0, mi = 0;
+    if (!v || std::sscanf(v, "%d.%d", &ma, &mi) != 2) return false;   // OpenGL ES ("OpenGL ES 3.0"): not desktop GL
+    if (ma > major || (ma == major && mi >= minor)) return true;
+    if (!ext1) return false;
+    bool has1 = false, has2 = ext2 == nullptr;
+    for (const std::string& e : ContextExtensions()) {
+        if (e == ext1) has1 = true;
+        if (ext2 && e == ext2) has2 = true;
+    }
+    return has1 && has2;
+}
+
+GpuTimer* GLRenderer::HardwareTimer() {
+    if (m_hwTimer || m_hwTimerTried) return m_hwTimer.get();
+    m_hwTimerTried = true;
+    if (!g.ok || !g.GenQueries || !g.DeleteQueries || !g.QueryCounter || !g.GetQueryObjectiv || !g.GetQueryObjectui64v || !g.GetString)
+        return nullptr;
+    // A loaded pointer is not proof of support (GLX hands out any name): GL 3.3, or the extension.
+    if (!ContextHas(3, 3, "GL_ARB_timer_query")) return nullptr;
+    m_hwTimer.reset(new GLGpuTimer());
+    return m_hwTimer.get();
+}
+
+void GLRenderer::FreeHardwareTimer(bool contextCurrent) {
+    if (!m_hwTimer) { m_hwTimerTried = false; return; }
+    if (ActiveGpuTimer() == m_hwTimer.get()) SetActiveGpuTimer(nullptr);
+    auto* t = static_cast<GLGpuTimer*>(m_hwTimer.get());
+    if (contextCurrent) t->Free(); else t->Abandon();
+    m_hwTimer.reset();
+    m_hwTimerTried = false;
 }
 
 } // namespace okay

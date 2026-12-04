@@ -8,12 +8,14 @@
 #include "okay/Optimize/LodGroup.hpp"
 #include "okay/Optimize/MeshSimplify.hpp"
 #include "okay/Optimize/OcclusionBuffer.hpp"
+#include "okay/Render/MeshHash.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -73,15 +75,35 @@ Bounds WorldBox(const GameObject* go, const Mesh& mesh) {
     return b;
 }
 
+// A merged batch kept between frames. Keyed by WHO is in it (the group key and the member objects); `content` says
+// what they looked like when it was merged (each member's mesh arrays, sizes, sampled contents and transform), `full`
+// the exact contents, checked about once a second (a lone vertex edited in place can slip past the sample). When the
+// content changes the batch is merged again into the SAME Mesh object, so the GPU renderers' buffer caches (keyed by
+// the Mesh's address) update one buffer instead of making a new one per frame.
+struct CachedBatch {
+    std::unique_ptr<Mesh> mesh;
+    std::uint64_t content = 0, full = 0;
+    unsigned lastUsed = 0, lastFull = 0;
+    bool empty = false;               ///< the merge produced nothing drawable
+};
+
 struct Store {
     Frame frame;
     std::unordered_map<const GameObject*, const Mesh*> lodMesh;
     std::unordered_set<const GameObject*> lodCulled;
     std::unordered_set<const GameObject*> visible;
-    std::vector<Mesh> owned;          ///< merged meshes; item pointers address these
-    std::uint64_t cacheKey = 0;
-    std::vector<Mesh> cache;
+    std::unordered_map<std::uint64_t, CachedBatch> batches;   ///< item pointers address these meshes
+    unsigned builds = 0;
 };
+
+// What a member contributes to its batch: the mesh arrays (address and size), a sample of their contents and the
+// transform. `exact` hashes every byte instead of the sample.
+std::uint64_t MemberKey(std::uint64_t h, const Mesh& m, const Mat4& model, bool exact) {
+    h = Mix(h, (std::uint64_t)reinterpret_cast<std::uintptr_t>(m.vertices.data()));
+    h = Mix(h, (std::uint64_t)reinterpret_cast<std::uintptr_t>(m.triangles.data()));
+    h = Mix(h, exact ? meshhash::MeshFull(m) : meshhash::MeshSample(m));
+    return meshhash::Bytes(model.m, sizeof(model.m), h);
+}
 
 Store& S() { static Store s; return s; }
 
@@ -169,7 +191,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
     st.lodMesh.clear();
     st.lodCulled.clear();
     st.visible.clear();
-    st.owned.clear();
+    ++st.builds;
     const Frustum fr = Frustum::FromVP(vp);
     const bool occOn = OcclusionCullingEnabled();
     optimize::OcclusionBuffer occ(160, 90);
@@ -204,6 +226,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
 
     std::vector<Cand> cands;
     cands.reserve(scene.Objects().size());
+    bool anyPlanar = false;   // a flat ground shadow is drawn: keep the opaque scene order (Frame::items)
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         if (!go || !go->ActiveInHierarchy() || go->HiddenFromCamera(ignore)) continue;
@@ -228,6 +251,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         const bool movingUv = mr->uvScroll.x != 0.0f || mr->uvScroll.y != 0.0f;
         const bool opaque = mr->color.a >= 0.999f;
         const bool planar = mr->groundShadow && mr->castShadows && !ShadowsEnabled();
+        anyPlanar = anyPlanar || planar;
         c.batchable = opaque && !skinned && !movingUv && !mr->outline && !mr->triplanar && !planar
                       && mesh->TriangleCount() > 0 && mesh->TriangleCount() < 20000;
         c.dynamic = c.batchable && !go->isStatic;
@@ -254,7 +278,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
     }
     std::vector<int> consumed(cands.size(), 0);   // 0 draw, 1 swallowed, 2 emit batch
     std::vector<int> batchAt(cands.size(), -1);
-    struct Batch { Mesh mesh; MeshRenderer* mr = nullptr; GameObject* go = nullptr; int lod = -1; };
+    struct Batch { const Mesh* mesh = nullptr; MeshRenderer* mr = nullptr; GameObject* go = nullptr; int lod = -1; Bounds box; };
     std::vector<Batch> batches;
     for (auto& kv : groups) {
         Group& g = kv.second;
@@ -263,23 +287,56 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         for (int i : g.idx) verts += (int)cands[(std::size_t)i].mesh->vertices.size();
         if (g.dyn && (g.idx.size() < 4 || verts > 8000)) continue;
         if (!g.dyn && verts > 65535) continue;
-        std::vector<optimize::MergeInput> in;
-        in.reserve(g.idx.size());
+        // Reuse the batch merged on an earlier frame when nothing in it changed (CachedBatch).
+        std::uint64_t who = Mix(kv.first, (std::uint64_t)g.idx.size());
+        std::uint64_t content = Mix(kv.first, 0x5354u);
         for (int i : g.idx) {
-            optimize::MergeInput m;
-            m.mesh = cands[(std::size_t)i].mesh;
-            m.transform = cands[(std::size_t)i].model;
-            in.push_back(m);
+            const Cand& c = cands[(std::size_t)i];
+            who = Mix(who, (std::uint64_t)reinterpret_cast<std::uintptr_t>(c.go));
+            content = MemberKey(content, *c.mesh, c.model, false);
         }
-        optimize::MergeResult merged = optimize::MergeStaticMeshes(in);
-        if (merged.mesh.triangles.size() < 3 || merged.skipped == (int)in.size()) continue;
+        CachedBatch& cb = st.batches[who];
+        cb.lastUsed = st.builds;
+        bool keep = cb.mesh && cb.content == content;
+        std::uint64_t full = 0;
+        const bool exactDue = !keep || st.builds - cb.lastFull >= 60u;
+        if (exactDue) {
+            full = Mix(kv.first, 0x4655u);
+            for (int i : g.idx) full = MemberKey(full, *cands[(std::size_t)i].mesh, cands[(std::size_t)i].model, true);
+            if (keep && full != cb.full) keep = false;
+            cb.lastFull = st.builds;
+        }
+        if (!keep) {
+            std::vector<optimize::MergeInput> in;
+            in.reserve(g.idx.size());
+            for (int i : g.idx) {
+                optimize::MergeInput m;
+                m.mesh = cands[(std::size_t)i].mesh;
+                m.transform = cands[(std::size_t)i].model;
+                in.push_back(m);
+            }
+            optimize::MergeResult merged = optimize::MergeStaticMeshes(in);
+            cb.empty = merged.mesh.triangles.size() < 3 || merged.skipped == (int)in.size();
+            if (!cb.mesh) cb.mesh.reset(new Mesh());
+            *cb.mesh = std::move(merged.mesh);   // the same Mesh object: the GPU caches update one buffer
+            cb.content = content;
+            cb.full = full;
+            ++st.frame.batchesRebuilt;
+        }
+        if (cb.empty) continue;
         const int slot = (int)batches.size();
         Batch b;
-        b.mesh = std::move(merged.mesh);
+        b.mesh = cb.mesh.get();
         const int first = g.idx.front();
         b.mr = cands[(std::size_t)first].mr;
         b.go = cands[(std::size_t)first].go;
         b.lod = cands[(std::size_t)first].lod;
+        for (int i : g.idx) {
+            const Bounds& mb = cands[(std::size_t)i].box;
+            if (mb.IsEmpty()) continue;
+            if (b.box.IsEmpty()) b.box = mb;
+            else b.box.Encapsulate(mb);
+        }
         for (int i : g.idx) consumed[(std::size_t)i] = 1;
         consumed[(std::size_t)first] = 2;
         batchAt[(std::size_t)first] = slot;
@@ -287,8 +344,9 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         st.frame.drawsSaved += (int)g.idx.size() - 1;
         ++st.frame.batches;
     }
-    st.owned.reserve(batches.size());
-    for (Batch& b : batches) st.owned.push_back(std::move(b.mesh));
+    // Forget batches no view has used for a while (objects deleted, or a camera that no longer sees the same set).
+    for (auto it = st.batches.begin(); it != st.batches.end();)
+        if (st.builds - it->second.lastUsed > 8u) it = st.batches.erase(it); else ++it;
     st.frame.items.reserve(cands.size());
     for (int i = 0; i < (int)cands.size(); ++i) {
         if (consumed[(std::size_t)i] == 1) continue;
@@ -297,22 +355,43 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
             Item it;
             it.go = batches[(std::size_t)slot].go;
             it.mr = batches[(std::size_t)slot].mr;
-            it.mesh = &st.owned[(std::size_t)slot];
+            it.mesh = batches[(std::size_t)slot].mesh;
             it.model = Mat4::Identity();
             it.lod = batches[(std::size_t)slot].lod;
+            it.materialKey = cands[(std::size_t)i].key;
+            it.box = batches[(std::size_t)slot].box;
             it.batched = true;
             st.frame.items.push_back(it);
             continue;
         }
         const Cand& c = cands[(std::size_t)i];
         Item it;
-        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod;
+        it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod; it.materialKey = c.key; it.box = c.box;
         st.frame.items.push_back(it);
     }
-    // Transparents after opaques so a blended surface is not covered by a later solid.
-    std::stable_partition(st.frame.items.begin(), st.frame.items.end(), [](const Item& it) {
-        return it.mr && it.mr->color.a >= 0.999f;
-    });
+    // Submit order (optimize::DrawOrder, the rules PlanBatches uses): transparents after opaques, back to front, so
+    // each blended surface lands on what is behind it; opaques grouped by program, material and mesh so the renderers
+    // skip the constants that stay the same, then front to back.
+    {
+        std::vector<optimize::DrawItem> keys(st.frame.items.size());
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const Item& it = st.frame.items[i];
+            optimize::DrawItem& d = keys[i];
+            d.transparent = !(it.mr && it.mr->color.a >= 0.999f);
+            d.stateKey = it.mr && it.mr->shader == MeshRenderer::Shader::Custom
+                         ? (std::hash<std::string>{}(it.mr->customShader) | 1u) : 0u;   // the program: main, or a custom one
+            const std::uint64_t mk = it.materialKey;
+            d.materialId = (int)(std::uint32_t)(mk ^ (mk >> 32));
+            const std::uint64_t mp = (std::uint64_t)reinterpret_cast<std::uintptr_t>(it.mesh);
+            d.meshId = (int)(std::uint32_t)(mp ^ (mp >> 32));
+            d.bounds = it.box;
+        }
+        const std::vector<int> order = optimize::DrawOrder(keys, eye, anyPlanar);
+        std::vector<Item> sorted;
+        sorted.reserve(order.size());
+        for (int i : order) sorted.push_back(st.frame.items[(std::size_t)i]);
+        st.frame.items.swap(sorted);
+    }
     st.frame.ready = true;
     LastCullCounters().drawn = (int)st.frame.items.size();
     LastCullCounters().culled = st.frame.frustumCulled;

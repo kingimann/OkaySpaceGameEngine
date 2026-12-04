@@ -44,7 +44,7 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 | Data races between threads | compile time (see [Multithreading and Async](Multithreading-and-Async)) | **Implemented** |
 | A `string_view` taken from a `string` used after the `string` changed | not checked | **Incomplete** |
 | Anything done through raw pointers in `unsafe` | not checked | by design |
-| Stack overflow | the process is killed by the system (SIGSEGV, exit status 139), no message | **Incomplete** |
+| Stack overflow | linux-x64: a panic with a message (exit code 70), on `main` and on spawned threads; linux-arm64 and windows-x64: the process is killed by the system, no message | **Incomplete** (linux-x64 done) |
 
 "Debug build" means `okayscript build file.okay` with no option; "release build" means `okayscript build file.okay
 --release`. The three targets are `linux-x64` (the default on Linux), `linux-arm64` and `windows-x64`. Everything on
@@ -960,9 +960,40 @@ panic: index out of bounds (index 3, length 3)
   at main (main.okay:8:15)
 ```
 
-A stack overflow (very deep recursion) is **not** a panic yet: the system ends the program with a segmentation fault
-(exit status 139 on Linux) and no message. On Linux, threads started with `spawn` have 1 MiB stacks with a 1 MiB
-no-access guard area below them; on Windows the system gives each thread its stack and guard page.
+A stack overflow (very deep recursion) is a panic on **linux-x64** (since 2026-12-04): `panic: stack overflow: the
+calls went too deep (does a function call itself without end?)`, then the function that ran out (at its first row of
+code: the exact place in it depends on where the stack started), `...`, and the call that began the deep calls (in
+`main`, or in the function a thread was spawned with), exit code 70. On a spawned thread the first line says `panic in
+thread N:`. How: std.core gives each thread a small stack of its own for a SIGSEGV handler (`sigaltstack`) at the start
+of `main` and of every spawned thread; a SIGSEGV that is not at the stack pointer (a bad pointer in `unsafe` code) still
+ends the program as before (exit status 139). With mutual recursion (`A` calls `B` calls `A`) the first frame may name
+either function.
+
+On **linux-arm64** and **windows-x64** a stack overflow is not a panic yet: the system ends the program (SIGSEGV, exit
+status 139, on Linux; a stack overflow exception on Windows) and no message. The handler must be a function the system
+can call (an `export "C"` one), which linux-arm64 executables cannot have yet; Windows would need a vectored exception
+handler. On Linux, threads started with `spawn` have 1 MiB stacks with a 1 MiB no-access guard area below them; on
+Windows the system gives each thread its stack and guard page. A single frame larger than the guard (over 1 MiB of
+locals) could jump over it, as OkayCodegen does not probe the stack on Linux.
+
+```okayscript panic
+module deep
+
+long Deeper(long n) {
+    return Deeper(n + 1) + 1
+}
+
+void main() {
+    print(Deeper(0))
+}
+```
+
+```text
+panic: stack overflow: the calls went too deep (does a function call itself without end?)
+  at deep.Deeper (main.okay:4:21)
+  ...
+  at main (main.okay:8:11)
+```
 
 ## What is not checked yet
 

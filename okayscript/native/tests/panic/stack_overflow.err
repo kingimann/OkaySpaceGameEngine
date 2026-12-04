@@ -1,0 +1,4 @@
+panic: stack overflow: the calls went too deep (does a function call itself without end?)
+  at stack_overflow.Deeper (panic/stack_overflow.okay:9:21)
+  ...
+  at main (panic/stack_overflow.okay:14:11)

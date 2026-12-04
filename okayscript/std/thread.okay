@@ -20,13 +20,16 @@ import std.sync
 // the end faults (SIGSEGV) instead of overwriting other memory. OkayCodegen does not probe the stack on Linux, so the
 // guard is as large as the gap Linux keeps below the main thread's stack (stack_guard_gap, 256 pages): a frame larger
 // than 1 MiB could still jump over it, on any thread. On Windows CreateThread gives the stack (the program's
-// default size, 8 MiB reserved) with Windows' own guard page.
+// default size, 8 MiB reserved) with Windows' own guard page. On linux-x64 the mapping has kSignalStack more above the
+// stack: the stack std.core's stack overflow handler runs on for this thread (set in ThreadEnter), so running off the
+// end is a panic with a message (exit code 70), as on the main thread.
 // A panic on any thread prints that thread's message and stack trace ("panic in thread N: ...") and ends the whole
 // process with exit code 70 (std.core's PanicSite), like an uncaught exception that ends a C++ program.
 
 const unsigned long kHeader = 64
 const unsigned long kStack = 1048576
 const unsigned long kGuard = 1048576  // no access: costs address space only, no memory
+const unsigned long kSignalStack = 65536  // std.core's kSignalStackBytes
 
 unsigned long started = 0  // threads started so far (atomic): the next one's number
 
@@ -112,7 +115,7 @@ public unsafe void SpawnStart(unsigned long block, unsigned long entry) {
         return
     }
     // PROT_READ | PROT_WRITE (3), MAP_PRIVATE | MAP_ANONYMOUS (0x22); then the guard at the bottom PROT_NONE
-    long at = sys.Syscall6(sys.MMAP, 0, (kStack + kGuard) as long, 3, 34, -1, 0)
+    long at = sys.Syscall6(sys.MMAP, 0, (kStack + kGuard + kSignalStack) as long, 3, 34, -1, 0)
     if (at <= 0) {
         panic("out of memory for a thread's stack")
     }
@@ -120,7 +123,7 @@ public unsafe void SpawnStart(unsigned long block, unsigned long entry) {
         panic("a thread's guard page could not be made")
     }
     w[3] = at as unsigned long
-    w[4] = kStack + kGuard
+    w[4] = kStack + kGuard + kSignalStack
     ((block + 8) as ptr<unsigned int>)[0] = 1
     if (sys.StartThread(entry, block, (at as unsigned long) + kStack + kGuard, block + 8) <= 0) {
         panic("a thread could not be started")
@@ -130,6 +133,9 @@ public unsafe void SpawnStart(unsigned long block, unsigned long entry) {
 // The first thing a new thread does: its block becomes the thread pointer.
 public unsafe void ThreadEnter(unsigned long block) {
     sys.SetThreadPointer(block)
+    when os == linux && arch == x64 {
+        StackGuardStart((block as ptr<unsigned long>)[3] + kGuard + kStack)
+    }
 }
 
 // The last thing a thread does. Linux: exit (this thread only); the kernel clears the tid word and wakes the joiner

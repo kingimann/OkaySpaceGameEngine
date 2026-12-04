@@ -1,0 +1,15 @@
+module stack_overflow
+
+// A function that calls itself without end runs out of stack. That used to end the program with SIGSEGV (exit 139)
+// and no message; now it is a panic (exit code 70). The trace shows the function that ran out at its first row of code
+// (where in it the stack ran out depends on where the stack started, so not that row), then the call that began the
+// deep calls. linux-x64 only (stack_overflow.targets): on linux-arm64 and windows-x64 the operating system's stack
+// fault still ends the program (std.core, "Stack overflow").
+long Deeper(long n) {
+    return Deeper(n + 1) + 1
+}
+
+void main() {
+    print(1)
+    print(Deeper(0))
+}

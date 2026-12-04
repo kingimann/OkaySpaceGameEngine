@@ -1,0 +1,6 @@
+module foo
+// A module file (first line `module name`) is for the native compiler (`okayscript run` / `okayscript build`). The
+// script runner used to ignore the `module` line and run it with its own rules: this printed 5000000000, not
+// 5000000001 (script numbers are floats). Now it is refused at the `module` line.
+long Big() { return 5000000000 }
+void main() { print(Big() + 1) }

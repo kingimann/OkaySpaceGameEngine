@@ -36,7 +36,10 @@ One command, `okayscript`, holds two different things:
 | `okayscript file.okay`, `-e`, `--compile`, `--verify`, `--disasm`, `--version`, `--help` | the **script VM** (a bytecode machine): a dynamic script file, as the engine runs game scripts | engine scripts; see [Compiler Architecture](Compiler-Architecture#the-script-vm-path) |
 
 The first word decides. `build`, `check` and `run` go to the native compiler; `lsp` alone goes to the language server;
-anything else goes to the VM command line, unchanged.
+anything else goes to the VM command line, unchanged. The script VM refuses a module file (since 2026-12-04): it would
+run it with the VM's own rules (numbers are floats there, so `5000000000 + 1` printed `5000000000`), so it stops at the
+`module` line with `file:1:1: this is a module file (`module foo`): the script runner can't run it; compile it with
+`okayscript run <file>` or `okayscript build <file>`` (exit code 2). The engine's script VM gives the same error.
 
 **A trap:** `okayscript prog.okay` (no `build` or `run`) does not compile a module file. It hands the file to the
 dynamic VM, which reads a different, untyped language. Some module files even run there, with different results:
@@ -449,7 +452,7 @@ Solutions](Common-Errors-and-Solutions).
 | 66 | the source file cannot be read | the same |
 | 70 | the compiler could not finish (OkayCodegen could not write the output, the built-in standard library is missing) | also: a program that panicked (panics always exit 70), or a program that could not be started |
 | 73 | the output (or `--map` file) cannot be written | the temporary file cannot be written |
-| 128+N | | the program was killed by signal N (Linux), for example 139 for a crash in a thread that ran off its stack |
+| 128+N | | the program was killed by signal N (Linux), for example 139 for a bad pointer in `unsafe` code, or for a stack overflow on linux-arm64 (on linux-x64 a stack overflow is a panic, exit code 70) |
 
 These match the VM command line's codes (64, 66, 73 are the BSD `sysexits` numbers).
 

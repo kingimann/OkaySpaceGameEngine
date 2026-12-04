@@ -845,6 +845,18 @@ unsafe void ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char>
     ErrStr(")\n")
 }
 
+// One frame line for function `func` at row `row` of the table (its file, line and column), or at "?" for -1.
+unsafe void ErrRowFrame(ptr<unsigned int> w, unsigned long func, long row) {
+    if (row >= 0) {
+        unsigned long at = (w[9] as unsigned long) / 4 + (row as unsigned long) * 4
+        unsigned long fa = (w[10] as unsigned long) / 4 + (w[at + 1] as unsigned long) * 2
+        ErrFrame(w, func, (w as ptr<unsigned char>) + (w[fa] as unsigned long), w[fa + 1] as unsigned long, w[at + 2] as unsigned long, w[at + 3] as unsigned long)
+    } else {
+        string_view unknown = "?"
+        ErrFrame(w, func, unknown.Data(), 1, 0, 0)
+    }
+}
+
 // The frames, innermost first: the function that holds the failed check (its position is the check's own), then the
 // callers, each at the call that is still running.
 // Whether function `func` of the trace table is a thread's entry (`__okay_spawn.NAME`, made by the compiler for spawn).
@@ -882,16 +894,8 @@ unsafe void ErrTrace(ptr<unsigned long> site, ptr<unsigned long> fp, ptr<unsigne
         if (k < 0 || ThreadEntryFrame(w, k as unsigned long)) {
             break  // the start code, or a thread's entry: the frames before it are not this thread's (design note 30)
         }
-        long row = TraceRow(w, base, ret)
         if (shown < 20) {
-            if (row >= 0) {
-                unsigned long at = (w[9] as unsigned long) / 4 + (row as unsigned long) * 4
-                unsigned long fa = (w[10] as unsigned long) / 4 + (w[at + 1] as unsigned long) * 2
-                ErrFrame(w, k as unsigned long, (w as ptr<unsigned char>) + (w[fa] as unsigned long), w[fa + 1] as unsigned long, w[at + 2] as unsigned long, w[at + 3] as unsigned long)
-            } else {
-                string_view unknown = "?"
-                ErrFrame(w, k as unsigned long, unknown.Data(), 1, 0, 0)
-            }
+            ErrRowFrame(w, k as unsigned long, TraceRow(w, base, ret))
             shown = shown + 1
         }
         total = total + 1
@@ -910,29 +914,34 @@ unsafe void ErrTrace(ptr<unsigned long> site, ptr<unsigned long> fp, ptr<unsigne
 
 unsigned int panicking = 0  // threads (design note 30): the first panic prints and ends the process; a second one waits
 
+// The start of every panic's message: the first panic goes on (a second one, on another thread, waits for the first
+// to end the process), and says "panic: ", or "panic in thread N: " on a spawned thread (its number in the order
+// threads started; main is 0; the trace after it is that thread's own frames).
+unsafe void PanicStart() {
+    if (sys.AtomicExchange(&panicking, 1) != 0) {
+        while (true) {
+            sys.SpinHint()  // another thread is printing its panic and will end the process (exit_group)
+        }
+    }
+    unsigned long tp = sys.ThreadPointer()
+    unsigned long thread = 0
+    if (tp != 0) {
+        thread = (tp as ptr<unsigned long>)[2]
+    }
+    if (thread != 0) {
+        ErrStr("panic in thread ")
+        ErrNumber(thread as long, true)
+        ErrStr(": ")
+    } else {
+        ErrStr("panic: ")
+    }
+}
+
 public void PanicSite(ptr<unsigned long> site, long a, long b, long c) {
     unsafe {
-        if (sys.AtomicExchange(&panicking, 1) != 0) {
-            while (true) {
-                sys.SpinHint()  // another thread is printing its panic and will end the process (exit_group)
-            }
-        }
+        PanicStart()
         unsigned long kind = site[6]
         unsigned long shape = kind & 15
-        // A spawned thread's panic says which thread (its number in the order threads started; main is 0); the trace
-        // below is that thread's own frames.
-        unsigned long tp = sys.ThreadPointer()
-        unsigned long thread = 0
-        if (tp != 0) {
-            thread = (tp as ptr<unsigned long>)[2]
-        }
-        if (thread != 0) {
-            ErrStr("panic in thread ")
-            ErrNumber(thread as long, true)
-            ErrStr(": ")
-        } else {
-            ErrStr("panic: ")
-        }
         WriteAll(2, site[0] as ptr<unsigned char>, site[1])
         if (shape == 1) {
             ErrStr(" (index ")
@@ -973,6 +982,131 @@ public void PanicSite(ptr<unsigned long> site, long a, long b, long c) {
             ErrTrace(site, sys.FramePointer(), table)
         }
         sys.Syscall1(sys.EXIT_GROUP, 70)
+    }
+}
+
+// ---- Stack overflow (linux-x64; design note 3.2): a call that needs more stack than is left touches the guard below
+// the stack, and the kernel sends SIGSEGV. Without a handler the program just died (exit 139, no message); with this
+// one it ends as a panic: a message, the function that ran out (at its first row of code: the exact place in it
+// depends on where the stack happened to start), the outermost call of the deep calls, and exit code 70.
+// Not on linux-arm64 yet: the handler must be a function the kernel can call, an `export "C"` one, and an arm64
+// executable cannot have those yet (OS2040). Not on windows-x64 yet either (it would need a vectored exception handler
+// through kernel32 and SetThreadStackGuarantee). Both still end with the operating system's own stack fault.
+// The compiler calls StackGuardStart at the start of `main`, and std.thread's ThreadEnter on a spawned thread: it gives
+// the thread a stack of its own for the handler (sigaltstack), as the handler cannot run on the stack that ran out,
+// and sets the handler (rt_sigaction, SA_ONSTACK). A SIGSEGV that is not at the stack pointer (a bad pointer in unsafe
+// code) is not a stack overflow: the handler then sends the signal again with the default action, so the program ends
+// as it did before (exit 139).
+// Our own code, written from the Linux man pages sigaltstack(2), sigaction(2) and kill(2) and the kernel's documented
+// user-space layouts (uapi headers): struct sigaction { handler, flags, restorer, mask }, stack_t { sp, flags, size },
+// and the ucontext the handler gets (x86-64: the saved registers from byte 40 in the order r8..r15, rdi, rsi, rbp, rbx,
+// rdx, rax, rcx, rsp, rip).
+when os == linux && arch == x64 {
+    struct SignalAction {
+        extern "C" (int, ptr<unsigned long>, ptr<unsigned long>) => void handler
+        unsigned long flags
+        unsigned long restorer
+        unsigned long mask
+    }
+
+    struct SignalStack {
+        unsigned long sp
+        unsigned long flags
+        unsigned long size
+    }
+
+    public const long kSignalStackBytes = 65536  // std.thread keeps this much above each thread's stack for it
+    const long kSigSegv = 11
+    // SA_SIGINFO 4 (the handler gets the fault address and the registers), SA_ONSTACK 0x08000000 (on the stack of
+    // its own), SA_RESTORER 0x04000000 (x86-64 wants one; the handler never returns to it), SA_NODEFER 0x40000000 and
+    // SA_RESETHAND 0x80000000 (a SIGSEGV sent again from the handler takes the default action at once).
+    const long kSignalFlags = 3422552068
+
+    // Give this thread its signal stack (kSignalStackBytes at `stack`; 0: made here, for the main thread, which keeps
+    // it to the end) and (again, harmless) the SIGSEGV handler. Quietly does nothing when the memory or the calls are
+    // refused: the program then ends as it did without it.
+    public void StackGuardStart(unsigned long stack) {
+        unsafe {
+            long at = stack as long
+            if (at == 0) {
+                at = sys.Syscall6(sys.MMAP, 0, kSignalStackBytes, 3, 34, -1, 0)
+            }
+            if (at <= 0) {
+                return
+            }
+            var alt = SignalStack { sp = at as unsigned long, flags = 0, size = kSignalStackBytes as unsigned long }
+            if (sys.Syscall2(sys.SIGALTSTACK, &alt as long, 0) != 0) {
+                return
+            }
+            var act = SignalAction { handler = __okay_stack_overflow, flags = kSignalFlags as unsigned long, restorer = 0, mask = 0 }
+            ptr<unsigned long> words = &act as ptr<unsigned long>
+            words[2] = words[0]  // any address: the handler ends the process and never returns to its restorer
+            sys.Syscall4(sys.RT_SIGACTION, kSigSegv, &act as long, 0, 8)
+        }
+    }
+
+    export "C" void __okay_stack_overflow(int signal, ptr<unsigned long> info, ptr<unsigned long> context) {
+        unsafe {
+            unsigned long fault = info[2]  // si_addr
+            unsigned long sp = 0
+            unsigned long fp = 0
+            unsigned long pc = 0
+            fp = context[15]
+            sp = context[20]
+            pc = context[21]
+            // At the stack pointer: a push or a call below it, or a store into a frame just made (at most 1 MiB).
+            if (fault + 65536 < sp || fault >= sp + 1048576) {
+                sys.Syscall2(sys.KILL, sys.Syscall0(sys.GETPID), kSigSegv)  // not an overflow: end as before
+                return
+            }
+            PanicStart()
+            ErrStr("stack overflow: the calls went too deep (does a function call itself without end?)\n")
+            ptr<unsigned int> w = sys.TraceTable() as ptr<unsigned int>
+            unsigned long base = (w as ptr<unsigned long>)[0] - (w[4] as unsigned long)
+            long fn = TraceFunction(w, base, pc + 1)
+            if (fn >= 0) {
+                // the function's first row: its declaration (the prologue before it may have none)
+                unsigned long range = (w[8] as unsigned long) / 4 + (fn as unsigned long) * 4
+                unsigned long rows = (w[9] as unsigned long) / 4
+                long row = -1
+                for (unsigned long i = 0; i < (w[6] as unsigned long); i++) {
+                    unsigned long at = w[rows + i * 4] as unsigned long
+                    if (at >= (w[range] as unsigned long) && at < (w[range + 1] as unsigned long)) {
+                        row = i as long
+                        break
+                    }
+                }
+                ErrRowFrame(w, fn as unsigned long, row)
+            }
+            // The frame chain down to its end (a saved frame pointer of 0: the start code's, or a thread's start):
+            // the outermost frames are the call in `main` (or in the spawned function) that began the deep calls.
+            unsigned long last = 0
+            unsigned long before = 0
+            unsigned long frame = fp
+            while (frame != 0) {
+                ptr<unsigned long> f = frame as ptr<unsigned long>
+                unsigned long next = f[0]
+                if (next == 0) {
+                    break  // f[1] returns into the start code (or a thread's start)
+                }
+                before = last
+                last = f[1]
+                if (next <= frame) {
+                    break
+                }
+                frame = next
+            }
+            long outer = TraceFunction(w, base, last)
+            if (outer >= 0 && ThreadEntryFrame(w, outer as unsigned long)) {
+                last = before
+                outer = TraceFunction(w, base, last)
+            }
+            if (outer >= 0 && last != 0) {
+                ErrStr("  ...\n")
+                ErrRowFrame(w, outer as unsigned long, TraceRow(w, base, last))
+            }
+            sys.Syscall1(sys.EXIT_GROUP, 70)
+        }
     }
 }
 

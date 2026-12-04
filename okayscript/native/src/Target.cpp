@@ -64,6 +64,11 @@ const std::vector<OsCall>& OsCalls() {
         {"CLONE", 56, 220, nullptr, 5, nullptr},
         {"EXECVE", 59, 221, nullptr, 3, nullptr},
         {"WAIT4", 61, 260, nullptr, 4, nullptr},
+        // the stack overflow handler of std.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
+        // old, 8), sigaltstack(new, old), kill(pid, sig)
+        {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
+        {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},
+        {"KILL", 62, 129, nullptr, 2, nullptr},
     };
     return calls;
 }

@@ -116,5 +116,47 @@ int main() {
         std::string deep(300, '(');
         CHECK_EQ(Err("x = " + deep + "1"), std::string("1: parse error: expression nested too deeply"));
     }
+
+    // What the parser used to accept and run wrongly, without a word (the syntax inspection of 2026-12-04): each is
+    // refused now at its line and column.
+    TEST("a module file is refused, not run with script rules");
+    CHECK_EQ(Err("// a comment first\nmodule foo\nlong Big() { return 5000000000 }"),
+             std::string("2: this is a module file (`module foo`): the script runner can't run it; compile it with "
+                         "`okayscript run <file>` or `okayscript build <file>`"));
+    CHECK_EQ(Err("var module = 1\nmodule = 2\nprint(module)"), std::string("no error"));   // still a plain name
+    {
+        const auto d = ValidateSource("module foo\nvoid main() { }");
+        CHECK_EQ(d.size(), (std::size_t)1);
+        if (!d.empty()) { CHECK_EQ(d[0].line, 1); CHECK_EQ(d[0].column, 1); }
+    }
+    TEST("repeat, ranges and constructor are refused until they exist");
+    CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"),
+             std::string("1: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or "
+                         "`while (...) { ... }`"));
+    CHECK_EQ(Err("var i = 0\nrepeat until (i == 3) { i++ }"), Err("repeat 3 { }").replace(0, 1, "2"));
+    CHECK_EQ(Err("var repeat = 1\nrepeat = repeat + 1\nprint(repeat)"), std::string("no error"));
+    CHECK_EQ(Err("var n = 3\nrepeat (n) { print(1) }"), Err("repeat 3 { }").replace(0, 1, "2"));   // not a function `repeat`
+    CHECK_EQ(Err("function repeat(n) { return n }\nprint(repeat(2))"), std::string("no error"));
+    CHECK_EQ(Err("for i in 0..3 { print(i) }"),
+             std::string("1: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) "
+                         "(`for i in range(0, 3)`)"));
+    CHECK_EQ(Err("print(0..3)").substr(0, 11), std::string("1: ranges ("));
+    CHECK_EQ(Err("print(1.2.3)"), std::string("1: '1.2.3' is not a number (more than one '.')"));
+    CHECK_EQ(Err("var x = 1e5"), std::string("1: '1e5' is not a number script files can read (no exponents, hex or '_' in "
+                                             "numbers yet): write the plain digits"));
+    CHECK_EQ(Err("var x = 0x10").substr(0, 10), std::string("1: '0x10' "));
+    CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));
+    CHECK_EQ(Err("var x = 5f\nvar y = 2L\nvar z = 3 * x"), std::string("no error"));   // suffixes stay as they were
+    CHECK_EQ(Err("class P {\n  public int hp\n  public constructor(int h) { hp = h }\n}"),
+             std::string("3: `constructor` is not in OkayScript script files yet: a constructor has the class's name "
+                         "(`public P(...) { ... }`)"));
+    CHECK_EQ(Err("class P {\n  function destructor() { }\n}"),
+             std::string("2: `destructor` is not in OkayScript script files yet: a script class has no destructor"));
+    TEST("a number, a string or a block straight after a statement on its line is refused");
+    CHECK_EQ(Err("print(1) 2"), std::string("1: parse error: expected the end of the statement (a new line or ';'), got '2'"));
+    CHECK_EQ(Err("var a = 1 \"x\""), std::string("1: parse error: expected the end of the statement (a new line or ';'), got string"));
+    CHECK_EQ(Err("f() { }\nf() { print(1) }"), std::string("no error"));   // a bare function, defined twice
+    CHECK_EQ(Err("function f() {\n  g() {\n  }\n}"), std::string("2: parse error: expected the end of the statement (a new line or ';'), got '{'"));
+    CHECK_EQ(Err("a() b()\nvar x = 1; var y = 2"), std::string("no error"));   // side by side, as scripts write them
     TEST_RESULT();
 }

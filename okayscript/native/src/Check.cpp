@@ -387,7 +387,8 @@ public:
             printFn[n] = it->second;
         }
         P.panicFn = printFn["PanicSite"];
-        for (const char* n : {"ClassLeakCheck", "MainError"}) {  // design notes 38 (the leak report) and 51
+        // design notes 38 (the leak report) and 51; StackGuardStart (the stack overflow panic) is in a Linux build only
+        for (const char* n : {"ClassLeakCheck", "MainError", "StackGuardStart"}) {
             auto it = core.funcs.find(n);
             if (it != core.funcs.end()) P.preludeFn[n] = it->second;
         }

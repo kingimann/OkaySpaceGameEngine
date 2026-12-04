@@ -476,7 +476,9 @@ public:
 
     Function Run() {
         f_.name = F.symbol;
-        f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
+        // its own copy, as of every other std function)
+        f_.localSym = opt_.objectFile && (!F.cAbi || F.module.compare(0, 4, "std.") == 0);
         // OkayScript has no volatile, and another thread's writes are seen only through std.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
@@ -534,6 +536,10 @@ public:
         // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
         // area already holding the starting values) becomes the thread pointer before anything else runs.
         if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
+        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (std.core's StackGuardStart sets
+        // the handler up; once, here, so no other call pays for it).
+        if (MainEntry() && P.preludeFn.count("StackGuardStart"))
+            CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         byValReg_.assign(F.vars.size(), -1);

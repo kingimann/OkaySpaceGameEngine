@@ -9,6 +9,7 @@ only an order.
 **Contents**
 
 - [Where things stand (2026-12-04)](#where-things-stand-2026-12-04)
+- [The owner's syntax points: tracker](#the-owners-syntax-points-tracker)
 - [The stages](#the-stages)
 - [What the language still lacks (design note 23.2)](#what-the-language-still-lacks-design-note-232)
 - [Tools](#tools)
@@ -50,6 +51,38 @@ only an order.
     and events (`event`, `emit`, subscribe/unsubscribe), in both the native compiler and the script VM. Each will be
     marked Implemented on these pages only when it runs, is tested and is migrated everywhere. Until then it is
     **Planned** and no page shows it as working code.
+
+## The owner's syntax points: tracker
+
+The 15 points the owner asked for on 2026-12-04, as they stand in the native compiler (module files, `okayscript
+run`/`build`) and in the script VM (script files, `okayscript file.okay` and the engine), checked by running each one on
+2026-12-04. **Implemented** means it runs, is tested and is on its wiki page; **Incomplete** means one side has it or a
+part of it; **Planned** means neither side has it. A point moves to Implemented only when both sides have it, its tests
+pass and the code that uses it is migrated. This table changes in the same change as the code.
+
+| # | Point | Status | Native compiler | Script VM | Wiki page |
+|---|---|---|---|---|---|
+| 1 | `function Name(params) -> type` | **Planned** | no: `function` is refused (OS2011); the form is `long Add(long a, long b)` | `function F(a)` and `int F(int a)` yes; `-> type` is a parse error | [Functions and Control Flow](Functions-and-Control-Flow) |
+| 2 | `constructor` / `destructor` | **Planned** | no: methods named `Init` and `Cleanup` do the job | no: a constructor has the class's name, no destructor; `constructor(...)`/`destructor()` are refused with "not in OkayScript script files yet" (before 2026-12-04 `constructor` silently became a method) | [Structures and Objects](Structures-and-Objects), [Memory Management](Memory-Management) |
+| 3 | `public`/`private`/`protected`/`internal`, enforced | **Incomplete** | `public` on top-level items is enforced across modules (OS2030); members are not enforced; the other three words do not exist | members private unless `public`, checked at run time; `private` accepted; `protected`/`internal` accepted and act as private (only the editor warns) | [Structures and Objects](Structures-and-Objects), [Language Reference](Language-Reference) |
+| 4 | Objects made without a keyword (`P(3)`) | **Incomplete** | yes: `P(3)` runs `Init`, `P { x = 1 }` | no: `new P(3)` is needed | [Structures and Objects](Structures-and-Objects) |
+| 5 | `list<T>`/`map<K, V>`, literals, Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains, Find | **Incomplete** | `List<T>` and `Map<K, V>` with `Push`, `Pop`, `Length()`, `Has`, `Set`, `RemoveAt`, `Clear`...; no literals, no `foreach` over them, no `Add`, `Contains`, `Find`, `RemoveLast` | `[1, 2]` and `{"a": 1}` literals, `Add`, `Remove`, `RemoveAt`, `Clear`, `Count`, `Contains`, `Find`; no `RemoveLast`; element types not checked | [Arrays and Collections](Arrays-and-Collections), [Standard Library Reference](Standard-Library-Reference) |
+| 6 | `repeat N`, `repeat until`, `for i in a..b` | **Planned** | no (parse errors) | no: `repeat ...` and `a..b` are refused with "not in OkayScript yet" since 2026-12-04 (before, `repeat 3 { }` ran its block once and `for i in 0..3` ran zero times, without a word); `for i in range(0, 3)` works | [Functions and Control Flow](Functions-and-Control-Flow) |
+| 7 | Default parameters | **Implemented** | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
+| 8 | Named arguments | **Incomplete** | no | yes (`F(1, b: 5)`, checked at run time) | [Functions and Control Flow](Functions-and-Control-Flow) |
+| 9 | Properties with `get`/`set` | **Incomplete** | no | yes | [Structures and Objects](Structures-and-Objects) |
+| 10 | `async`/`await` with a real scheduler | **Planned** | no: the words are reserved and refused (OS2011) | no (engine coroutines run one OS thread each) | [Multithreading and Async](Multithreading-and-Async) |
+| 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
+| 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |
+| 13 | One syntax for native and VM | **Planned** | module files | its own parser; since 2026-12-04 it refuses a module file at the `module` line instead of running it with float numbers (it printed `5000000000` for `5000000000 + 1`) | [Compiler Architecture](Compiler-Architecture), [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names only; `okayscript migrate` is Planned | none | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| 15 | Tests for each point and this tracker | **Incomplete** | test folders `run/`, `bad/`, `panic/`, the benchmark check, the wiki example runner | VM tests in `okayscript/tests` and `tests/okayscript_cli` | this page |
+
+Fixed on 2026-12-04 while checking these points (no new syntax): the script VM refuses a module file; `repeat ...`,
+`a..b`, `constructor(...)`/`destructor()`, numbers such as `1.2.3`, `1e5`, `0x10` and `1_000` (read before as `1.2`,
+`1`, `0`, `1`) and a number, a string or a `{` straight after a statement on its line are refused with their line and
+column instead of running wrongly; and on linux-x64 a stack overflow is a panic with a message (exit code 70) instead of
+a bare SIGSEGV ([Memory Management](Memory-Management#what-panics); not yet on linux-arm64 and windows-x64).
 
 ## The stages
 

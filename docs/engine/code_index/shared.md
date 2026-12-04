@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 88 headers, 1157 names.
+Back to the [code index](../code_index.md). 88 headers, 1161 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -955,11 +955,15 @@ Back to the [code index](../code_index.md). 88 headers, 1157 names.
 
 ## `shared/OwnPainter.hpp`
 
-- `OwnPainterPick` enum, line 24
-- `ParseOwnPainter` function, line 27: The value of OKAY_OWN_PAINTER as a choice: "software" / "soft" (any letter case) = Software; anything else, or null, = OpenGL.
-- `OwnPainterChoice` function, line 33
-- `OwnWindowsWantGL` function, line 36: True when windows made on 'b' should carry a GL pixel format (WindowDesc::opengl): 'b' is the own backend and OpenGL will be tried.
-- `MakeOwnPainter` function, line 41: The painter for an own-backend window: OpenGL first unless OKAY_OWN_PAINTER says software, the software painter as the fallback.
+- `OwnPainterPick` enum, line 29
+- `ParseOwnPainter` function, line 33: The value of OKAY_OWN_PAINTER as a choice: "software" / "soft" (any letter case) = Software, "direct3d11" / "d3d11" = Direct3D11;
+- `OwnPainterChoice` function, line 40
+- `D3D11PainterAllowedBy` function, line 42: A host whose 3D is drawn by Direct3D 11 may take the Direct3D 11 painter: OKAY_OWN_PAINTER is unset or names it (Windows only).
+- `D3D11PainterAllowed` function, line 50
+- `WindowsWantD3D11Painter` function, line 53: True when a window made on 'b' should be tried with the Direct3D 11 painter first (made WITHOUT WindowDesc::opengl): 'b' is the
+- `MakeD3D11Painter` function, line 57: The Direct3D 11 painter as a painter factory (okay::pb::SetOwnPainterFactory); null (the reason printed) when it cannot start.
+- `OwnWindowsWantGL` function, line 65: True when windows made on 'b' should carry a GL pixel format (WindowDesc::opengl): 'b' is the own backend and OpenGL will be tried.
+- `MakeOwnPainter` function, line 71: The painter for an own-backend window: OpenGL first unless OKAY_OWN_PAINTER says software or direct3d11, the software painter as
 
 ## `shared/OwnStack.hpp`
 

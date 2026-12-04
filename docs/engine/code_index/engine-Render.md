@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 57 headers, 543 names.
+Back to the [code index](../code_index.md). 59 headers, 549 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -63,9 +63,14 @@ Back to the [code index](../code_index.md). 57 headers, 543 names.
 - `ObjectWorldSphere` function, line 114: World-space bounding sphere of what a renderer draws for 'go'. False when it
 - `CulledByFrustum` function, line 150: True when 'go' should be skipped for a camera / light frustum.
 
+## `engine/include/okay/Render/D3D11Draw2D.hpp`
+
+- `D3D11Draw2D` class, line 24
+
 ## `engine/include/okay/Render/D3D11Hlsl.hpp`
 
 - `D3D11HlslSource` function, line 14
+- `D3D11Hlsl2DSource` function, line 498: The 2D shader of D3D11Draw2D (the Direct3D 11 painter and OkayUI's Direct3D 11 render backend): positions in pixels of the
 
 ## `engine/include/okay/Render/D3D11OverlayHlsl.hpp`
 
@@ -74,11 +79,11 @@ Back to the [code index](../code_index.md). 57 headers, 543 names.
 
 ## `engine/include/okay/Render/D3D11Present.hpp`
 
-- `D3D11SwapChain` class, line 23
+- `D3D11SwapChain` class, line 24
 
 ## `engine/include/okay/Render/D3D11Renderer.hpp`
 
-- `D3D11Renderer` class, line 28
+- `D3D11Renderer` class, line 29
 
 ## `engine/include/okay/Render/D3D12Renderer.hpp`
 
@@ -141,6 +146,13 @@ Back to the [code index](../code_index.md). 57 headers, 543 names.
 - `BuildClips` function, line 431: The import step that makes the clips' keys (Clip::nodes and Clip::blends) from the curves the reader kept: keys at
 - `LoadMemory` function, line 434: Parse + Build. The meshes come back as polygons (Mesh::polygons): call BuildParts for triangles; the clips come back
 - `LoadFile` function, line 435
+
+## `engine/include/okay/Render/GLFunctions.hpp`
+
+- `Need` enum, line 40: Which programs need an entry point to start.
+- `Functions` struct, line 145: The loaded entry points. A member is null when the host did not hand out its name (or a check above dropped it).
+- `ContextVersion` function, line 156: The current context's version from GL_VERSION: desktop "4.6 ..." or "OpenGL ES 3.0 ...". False without GetString or a context.
+- `LoadFunctions` function, line 169: Fills 'f' for the context current on this thread. True when every entry point 'need' names was found; otherwise the
 
 ## `engine/include/okay/Render/GLRenderer.hpp`
 

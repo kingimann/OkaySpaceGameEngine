@@ -148,7 +148,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -159,7 +159,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -172,7 +172,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -254,7 +254,7 @@ remain:
 - A raw system call (`sys.SyscallN`) is only portable for the calls in `OsCalls()` (`Target.cpp`); others are OS2031.
 - Thread stacks: on Linux a thread gets 1 MiB with a 1 MiB guard below it; running off it ends with SIGSEGV (exit
   status 139) and no message. On Windows the stack and guard page are Windows' own.
-- Exit status: `main`'s `i32` goes to `exit_group` on Linux, which keeps the low 8 bits, and to `ExitProcess` on
+- Exit status: `main`'s `int` goes to `exit_group` on Linux, which keeps the low 8 bits, and to `ExitProcess` on
   Windows, which takes the whole 32-bit value (from the Windows documentation; not tested with values above 255).
 - Line ends: OkayScript writes `\n` everywhere (no CR LF on Windows).
 

@@ -35,7 +35,7 @@ Loops, `if`/`else`, `%`, `print`. See [Functions and Control Flow](Functions-and
 module main
 
 void main() {
-    for (i32 i = 1; i <= 15; i++) {
+    for (int i = 1; i <= 15; i++) {
         if (i % 15 == 0) {
             print("FizzBuzz")
         } else if (i % 3 == 0) {
@@ -69,21 +69,21 @@ FizzBuzz
 
 ## 2. Primes with a sieve
 
-A `List<bool>` of 100,000 entries, nested loops, a `String` built from numbers. See
+A `List<bool>` of 100,000 entries, nested loops, a `string` built from numbers. See
 [Arrays and Collections](Arrays-and-Collections#list).
 
 ```okayscript run
 module main
 
-List<bool> Sieve(u64 limit) {
+List<bool> Sieve(unsigned long limit) {
     List<bool> composite = List<bool>()
     composite.Reserve(limit + 1)
-    for (u64 i = 0; i <= limit; i++) {
+    for (unsigned long i = 0; i <= limit; i++) {
         composite.Push(false)
     }
-    for (u64 p = 2; p * p <= limit; p++) {
+    for (unsigned long p = 2; p * p <= limit; p++) {
         if (!composite[p]) {
-            for (u64 m = p * p; m <= limit; m += p) {
+            for (unsigned long m = p * p; m <= limit; m += p) {
                 composite[m] = true
             }
         }
@@ -92,12 +92,12 @@ List<bool> Sieve(u64 limit) {
 }
 
 void main() {
-    u64 limit = 100000
+    unsigned long limit = 100000
     List<bool> composite = Sieve(limit)
-    u64 count = 0
-    u64 last = 0
-    String first = String("")
-    for (u64 n = 2; n <= limit; n++) {
+    unsigned long count = 0
+    unsigned long last = 0
+    string first = string("")
+    for (unsigned long n = 2; n <= limit; n++) {
         if (!composite[n]) {
             count++
             last = n
@@ -121,7 +121,7 @@ void main() {
 
 ## 3. Word frequencies
 
-Text processing: splitting a `str` into words by bytes, lower-casing ASCII letters, counting with a `Map<String, i64>`,
+Text processing: splitting a `string_view` into words by bytes, lower-casing ASCII letters, counting with a `Map<string, long>`,
 then sorting the entries with `SortBy` (by count, then alphabetically). See
 [Arrays and Collections](Arrays-and-Collections#map).
 
@@ -129,15 +129,15 @@ then sorting the entries with `SortBy` (by count, then alphabetically). See
 module main
 
 struct Entry {
-    String word
-    i64 count
+    string word
+    long count
 }
 
-bool IsLetter(u8 b) {
+bool IsLetter(unsigned char b) {
     return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 39
 }
 
-u8 Lower(u8 b) {
+unsigned char Lower(unsigned char b) {
     if (b >= 65 && b <= 90) {
         return b + 32
     }
@@ -148,13 +148,13 @@ bool Before(Entry a, Entry b) {
     if (a.count != b.count) {
         return a.count > b.count
     }
-    str x = a.word.AsStr()
-    str y = b.word.AsStr()
-    u64 n = x.length
+    string_view x = a.word.AsStr()
+    string_view y = b.word.AsStr()
+    unsigned long n = x.length
     if (y.length < n) {
         n = y.length
     }
-    for (u64 i = 0; i < n; i++) {
+    for (unsigned long i = 0; i < n; i++) {
         if (x[i] != y[i]) {
             return x[i] < y[i]
         }
@@ -163,31 +163,31 @@ bool Before(Entry a, Entry b) {
 }
 
 void main() {
-    str text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs. A fox is quick!"
-    Map<String, i64> counts = Map<String, i64>()
-    String word = String("")
-    for (u64 i = 0; i <= text.length; i++) {
+    string_view text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs. A fox is quick!"
+    Map<string, long> counts = Map<string, long>()
+    string word = string("")
+    for (unsigned long i = 0; i <= text.length; i++) {
         if (i < text.length && IsLetter(text[i])) {
             word.PushByte(Lower(text[i]))
         } else if (word.Length() > 0) {
             if (counts.Has(word)) {
                 counts[word] += 1
             } else {
-                counts.Set(String(word.AsStr()), 1)
+                counts.Set(string(word.AsStr()), 1)
             }
             word.Clear()
         }
     }
     List<Entry> entries = List<Entry>()
-    for (u64 s = 0; s < counts.Slots(); s++) {
+    for (unsigned long s = 0; s < counts.Slots(); s++) {
         if (counts.Filled(s)) {
-            entries.Push(Entry { word = String(counts.KeyAt(s).AsStr()), count = counts.ValueAt(s) })
+            entries.Push(Entry { word = string(counts.KeyAt(s).AsStr()), count = counts.ValueAt(s) })
         }
     }
     entries.SortBy(Before)
     print(entries.Length())
-    for (u64 i = 0; i < 5; i++) {
-        String line = String(entries[i].word.AsStr())
+    for (unsigned long i = 0; i < 5; i++) {
+        string line = string(entries[i].word.AsStr())
         line.Append(": ")
         line.AppendI64(entries[i].count)
         print(line.AsStr())
@@ -206,15 +206,15 @@ a: 1
 
 ## 4. Caesar cipher on UTF-8 text
 
-`char` values, `foreach` over the characters of a `str`, conversions between `char` and `u32`, building a `String`
+`char` values, `foreach` over the characters of a `string_view`, conversions between `char` and `unsigned int`, building a `string`
 with `Push`. Letters outside A-Z and a-z (like `é`) are kept as they are. See
 [Data Types and Variables](Data-Types-and-Variables).
 
 ```okayscript run
 module main
 
-char Shift(char c, u32 by) {
-    u32 code = c as u32
+char Shift(char c, unsigned int by) {
+    unsigned int code = c as unsigned int
     if (code >= 65 && code <= 90) {
         return (65 + (code - 65 + by) % 26) as char
     }
@@ -224,8 +224,8 @@ char Shift(char c, u32 by) {
     return c
 }
 
-String Encode(str text, u32 by) {
-    String out = String("")
+string Encode(string_view text, unsigned int by) {
+    string out = string("")
     foreach (c in text) {
         out.Push(Shift(c, by))
     }
@@ -233,10 +233,10 @@ String Encode(str text, u32 by) {
 }
 
 void main() {
-    str message = "Hello, Wörld! Zebra crossing."
-    String secret = Encode(message, 3)
+    string_view message = "Hello, Wörld! Zebra crossing."
+    string secret = Encode(message, 3)
     print(secret.AsStr())
-    String back = Encode(secret.AsStr(), 23)
+    string back = Encode(secret.AsStr(), 23)
     print(back.AsStr())
     print(back.AsStr() == message)
     print(message.length)
@@ -253,33 +253,33 @@ true
 ## 5. Parsing CSV lines with typed errors
 
 Each line is `name,score`. A line that is wrong gives an error value (`throws`), which the caller handles per line
-with `try { } catch`, so one bad line does not stop the rest. Uses `ParseF64`, `str` ranges and `match` on the error.
+with `try { } catch`, so one bad line does not stop the rest. Uses `ParseF64`, `string_view` ranges and `match` on the error.
 See [Functions and Control Flow](Functions-and-Control-Flow).
 
 ```okayscript run
 module main
 
 enum CsvError {
-    MissingComma(i32 line),
-    BadNumber(i32 line),
-    EmptyName(i32 line),
+    MissingComma(int line),
+    BadNumber(int line),
+    EmptyName(int line),
 }
 
 struct Row {
-    str name
-    f64 score
+    string_view name
+    double score
 }
 
-Row ParseLine(str line, i32 number) throws CsvError {
-    i64 comma = line.find(",")
+Row ParseLine(string_view line, int number) throws CsvError {
+    long comma = line.find(",")
     if (comma < 0) {
         throw CsvError.MissingComma(number)
     }
-    u64 at = comma as u64
+    unsigned long at = comma as unsigned long
     if (at == 0) {
         throw CsvError.EmptyName(number)
     }
-    f64 score = 0.0
+    double score = 0.0
     if (!ParseF64(line[at + 1..], ref score)) {
         throw CsvError.BadNumber(number)
     }
@@ -287,11 +287,11 @@ Row ParseLine(str line, i32 number) throws CsvError {
 }
 
 void main() {
-    str[6] lines = ["ann,91.5", "bob,78", "cy;88", ",70", "dee,ninety", "eve,100"]
-    f64 total = 0.0
-    i32 good = 0
+    string_view[6] lines = ["ann,91.5", "bob,78", "cy;88", ",70", "dee,ninety", "eve,100"]
+    double total = 0.0
+    int good = 0
     foreach (i, line in lines) {
-        i32 number = (i + 1) as i32
+        int number = (i + 1) as int
         try {
             Row r = try ParseLine(line, number)
             total += r.score
@@ -307,7 +307,7 @@ void main() {
         }
     }
     print(good)
-    print(total / (good as f64))
+    print(total / (good as double))
 }
 ```
 
@@ -327,7 +327,7 @@ eve
 
 ## 6. A reverse-Polish calculator
 
-A stack (`List<f64>`) and an error enum. Tokens are separated by spaces; `+ - * /` pop two numbers and push the result.
+A stack (`List<double>`) and an error enum. Tokens are separated by spaces; `+ - * /` pop two numbers and push the result.
 Every way it can fail is a case of `CalcError`, and `Eval(...) catch` gives a fallback value.
 
 ```okayscript run
@@ -340,14 +340,14 @@ enum CalcError {
     LeftOver,
 }
 
-f64 Pop(ref List<f64> stack) throws CalcError {
+double Pop(ref List<double> stack) throws CalcError {
     if (stack.Length() == 0) {
         throw CalcError.StackEmpty
     }
     return stack.Pop()
 }
 
-f64 Apply(u8 op, f64 a, f64 b) throws CalcError {
+double Apply(unsigned char op, double a, double b) throws CalcError {
     switch (op) {
         case 43: return a + b
         case 45: return a - b
@@ -361,19 +361,19 @@ f64 Apply(u8 op, f64 a, f64 b) throws CalcError {
     }
 }
 
-f64 Eval(str text) throws CalcError {
-    List<f64> stack = List<f64>()
-    u64 start = 0
-    for (u64 i = 0; i <= text.length; i++) {
+double Eval(string_view text) throws CalcError {
+    List<double> stack = List<double>()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= text.length; i++) {
         if (i < text.length && text[i] != 32) {
             continue
         }
         if (i > start) {
-            str tok = text[start..i]
-            f64 n = 0.0
+            string_view tok = text[start..i]
+            double n = 0.0
             if (tok.length == 1 && (tok[0] == 43 || tok[0] == 45 || tok[0] == 42 || tok[0] == 47)) {
-                f64 b = try Pop(ref stack)
-                f64 a = try Pop(ref stack)
+                double b = try Pop(ref stack)
+                double a = try Pop(ref stack)
                 stack.Push(try Apply(tok[0], a, b))
             } else if (ParseF64(tok, ref n)) {
                 stack.Push(n)
@@ -383,14 +383,14 @@ f64 Eval(str text) throws CalcError {
         }
         start = i + 1
     }
-    f64 result = try Pop(ref stack)
+    double result = try Pop(ref stack)
     if (stack.Length() != 0) {
         throw CalcError.LeftOver
     }
     return result
 }
 
-str Describe(str text) {
+string_view Describe(string_view text) {
     try {
         try Eval(text)
         return "ok"
@@ -437,26 +437,26 @@ it with `match`. Shows owned values moving into enum cases, `ref` parameters for
 module main
 
 enum Token {
-    Number(i64 value),
-    Op(u8 symbol),
+    Number(long value),
+    Op(unsigned char symbol),
     Open,
     Close,
 }
 
 enum Expr {
-    Num(i64 value),
-    Bin(u8 op, Box<Expr> left, Box<Expr> right),
+    Num(long value),
+    Bin(unsigned char op, Box<Expr> left, Box<Expr> right),
 }
 
-List<Token> Tokenize(str s) {
+List<Token> Tokenize(string_view s) {
     List<Token> out = List<Token>()
-    u64 i = 0
+    unsigned long i = 0
     while (i < s.length) {
-        u8 b = s[i]
+        unsigned char b = s[i]
         if (b >= 48 && b <= 57) {
-            i64 v = 0
+            long v = 0
             while (i < s.length && s[i] >= 48 && s[i] <= 57) {
-                v = v * 10 + ((s[i] - 48) as i64)
+                v = v * 10 + ((s[i] - 48) as long)
                 i++
             }
             out.Push(Token.Number(v))
@@ -474,14 +474,14 @@ List<Token> Tokenize(str s) {
     return out
 }
 
-i32 Precedence(u8 op) {
+int Precedence(unsigned char op) {
     if (op == 42 || op == 47) {
         return 2
     }
     return 1
 }
 
-Expr Primary(List<Token> toks, ref u64 at) {
+Expr Primary(List<Token> toks, ref unsigned long at) {
     match (toks[at]) {
         Number(v) => {
             at++
@@ -497,10 +497,10 @@ Expr Primary(List<Token> toks, ref u64 at) {
     }
 }
 
-Expr Parse(List<Token> toks, ref u64 at, i32 minPrec) {
+Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
     Expr left = Primary(toks, ref at)
     while (at < toks.Length()) {
-        u8 op = 0
+        unsigned char op = 0
         match (toks[at]) {
             Op(s) => op = s
             _ => return left
@@ -515,12 +515,12 @@ Expr Parse(List<Token> toks, ref u64 at, i32 minPrec) {
     return left
 }
 
-i64 Eval(Expr e) {
+long Eval(Expr e) {
     match (e) {
         Num(v) => return v
         Bin(op, l, r) => {
-            i64 a = Eval(l.Get())
-            i64 b = Eval(r.Get())
+            long a = Eval(l.Get())
+            long b = Eval(r.Get())
             if (op == 43) return a + b
             if (op == 45) return a - b
             if (op == 42) return a * b
@@ -529,9 +529,9 @@ i64 Eval(Expr e) {
     }
 }
 
-i64 Calc(str s) {
+long Calc(string_view s) {
     List<Token> toks = Tokenize(s)
-    u64 at = 0
+    unsigned long at = 0
     Expr tree = Parse(toks, ref at, 1)
     return Eval(tree)
 }
@@ -562,9 +562,9 @@ sort on a slice of an array. See [Structures and Objects](Structures-and-Objects
 module main
 
 void InsertionSort<T>(T[] items) {
-    for (u64 i = 1; i < items.length; i++) {
+    for (unsigned long i = 1; i < items.length; i++) {
         T v = items[i]
-        u64 j = i
+        unsigned long j = i
         while (j > 0 && items[j - 1] > v) {
             items[j] = items[j - 1]
             j--
@@ -573,11 +573,11 @@ void InsertionSort<T>(T[] items) {
     }
 }
 
-i64 Search<T>(T[] sorted, T want) {
-    u64 lo = 0
-    u64 hi = sorted.length
+long Search<T>(T[] sorted, T want) {
+    unsigned long lo = 0
+    unsigned long hi = sorted.length
     while (lo < hi) {
-        u64 mid = lo + (hi - lo) / 2
+        unsigned long mid = lo + (hi - lo) / 2
         if (sorted[mid] < want) {
             lo = mid + 1
         } else {
@@ -585,13 +585,13 @@ i64 Search<T>(T[] sorted, T want) {
         }
     }
     if (lo < sorted.length && sorted[lo] == want) {
-        return lo as i64
+        return lo as long
     }
     return -1
 }
 
 void main() {
-    i32[8] nums = [42, 7, 19, -3, 88, 7, 0, 23]
+    int[8] nums = [42, 7, 19, -3, 88, 7, 0, 23]
     InsertionSort(nums)
     foreach (n in nums) {
         print(n)
@@ -602,7 +602,7 @@ void main() {
     InsertionSort(letters)
     print(Search(letters, 'm'))
     print(letters[0])
-    f64[3] values = [2.5, -1.0, 0.25]
+    double[3] values = [2.5, -1.0, 0.25]
     InsertionSort(values[1..])
     print(values[1])
 }
@@ -634,14 +634,14 @@ module main
 import std.math
 
 struct Vec2 {
-    f64 x
-    f64 y
+    double x
+    double y
     Vec2 Plus(this, Vec2 o) { return Vec2 { x = x + o.x, y = y + o.y } }
     Vec2 Minus(this, Vec2 o) { return Vec2 { x = x - o.x, y = y - o.y } }
-    Vec2 Times(this, f64 s) { return Vec2 { x = x * s, y = y * s } }
+    Vec2 Times(this, double s) { return Vec2 { x = x * s, y = y * s } }
     Vec2 Negate(this) { return Vec2 { x = -x, y = -y } }
     bool Equals(this, Vec2 o) { return x == o.x && y == o.y }
-    f64 Length(this) { return math.Sqrt(x * x + y * y) }
+    double Length(this) { return math.Sqrt(x * x + y * y) }
 }
 
 struct Ball {
@@ -649,7 +649,7 @@ struct Ball {
     Vec2 vel
 }
 
-void Step(ref Ball b, f64 dt) {
+void Step(ref Ball b, double dt) {
     Vec2 gravity = Vec2 { x = 0.0, y = -9.8 }
     b.vel += gravity * dt
     b.pos += b.vel * dt
@@ -661,9 +661,9 @@ void Step(ref Ball b, f64 dt) {
 
 void main() {
     Ball b = Ball { pos = Vec2 { x = 0.0, y = 10.0 }, vel = Vec2 { x = 2.0, y = 0.0 } }
-    i32 bounces = 0
-    f64 lastVy = 0.0
-    for (i32 i = 0; i < 400; i++) {
+    int bounces = 0
+    double lastVy = 0.0
+    for (int i = 0; i < 400; i++) {
         Step(ref b, 0.01)
         if (lastVy < 0.0 && b.vel.y > 0.0) {
             bounces++
@@ -703,23 +703,23 @@ const H = 8
 struct Grid {
     bool[64] cells
 
-    bool Get(this, i32 x, i32 y) {
-        i32 cx = (x + W) % W
-        i32 cy = (y + H) % H
+    bool Get(this, int x, int y) {
+        int cx = (x + W) % W
+        int cy = (y + H) % H
         return cells[cy * W + cx]
     }
-    void Set(ref this, i32 x, i32 y, bool v) {
+    void Set(ref this, int x, int y, bool v) {
         cells[y * W + x] = v
     }
 }
 
 Grid Next(Grid g) {
     Grid out = g
-    for (i32 y = 0; y < H; y++) {
-        for (i32 x = 0; x < W; x++) {
-            i32 n = 0
-            for (i32 dy = -1; dy <= 1; dy++) {
-                for (i32 dx = -1; dx <= 1; dx++) {
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            int n = 0
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
                     if ((dx != 0 || dy != 0) && g.Get(x + dx, y + dy)) {
                         n++
                     }
@@ -733,9 +733,9 @@ Grid Next(Grid g) {
 }
 
 void Show(Grid g) {
-    for (i32 y = 0; y < 5; y++) {
-        String row = String("")
-        for (i32 x = 0; x < 6; x++) {
+    for (int y = 0; y < 5; y++) {
+        string row = string("")
+        for (int x = 0; x < 6; x++) {
             if (g.Get(x, y)) {
                 row.Push('#')
             } else {
@@ -755,7 +755,7 @@ void main() {
     g.Set(2, 2, true)
     Show(g)
     print("")
-    for (i32 i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; i++) {
         g = Next(g)
     }
     Show(g)
@@ -786,31 +786,31 @@ module main
 import std.math
 
 interface Shape {
-    f64 Area(this)
-    str Name(this)
+    double Area(this)
+    string_view Name(this)
 }
 
 struct Circle : Shape {
-    f64 r
-    f64 Area(this) { return math.PI * r * r }
-    str Name(this) { return "circle" }
+    double r
+    double Area(this) { return math.PI * r * r }
+    string_view Name(this) { return "circle" }
 }
 
 struct Rect : Shape {
-    f64 w
-    f64 h
-    f64 Area(this) { return w * h }
-    str Name(this) { return "rect" }
+    double w
+    double h
+    double Area(this) { return w * h }
+    string_view Name(this) { return "rect" }
 }
 
 struct Triangle : Shape {
-    f64 base
-    f64 height
-    f64 Area(this) { return base * height / 2.0 }
-    str Name(this) { return "triangle" }
+    double base
+    double height
+    double Area(this) { return base * height / 2.0 }
+    string_view Name(this) { return "triangle" }
 }
 
-f64 Twice<T: Shape>(T s) {
+double Twice<T: Shape>(T s) {
     return s.Area() * 2.0
 }
 
@@ -820,10 +820,10 @@ void main() {
     shapes.Push(Rect { w = 2.0, h = 3.0 })
     shapes.Push(Triangle { base = 4.0, height = 5.0 })
     shapes.Push(Rect { w = 1.5, h = 1.5 })
-    f64 total = 0.0
-    i32 rects = 0
-    u64 biggest = 0
-    for (u64 i = 0; i < shapes.Length(); i++) {
+    double total = 0.0
+    int rects = 0
+    unsigned long biggest = 0
+    for (unsigned long i = 0; i < shapes.Length(); i++) {
         total += shapes[i].Area()
         if (shapes[i] is Rect) {
             rects++
@@ -859,17 +859,17 @@ module main
 import std.os
 import std.fs
 
-void Log(str path, str message, i64 n) throws os.IoError {
-    String line = String(message)
+void Log(string_view path, string_view message, long n) throws os.IoError {
+    string line = string(message)
     line.Append(" #")
     line.AppendI64(n)
     line.Push('\n')
     try fs.Append(path, line.AsStr())
 }
 
-i64 CountLines(str text) {
-    i64 lines = 0
-    for (u64 i = 0; i < text.length; i++) {
+long CountLines(string_view text) {
+    long lines = 0
+    for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 10) {
             lines++
         }
@@ -877,35 +877,35 @@ i64 CountLines(str text) {
     return lines
 }
 
-void Run(str base) throws os.IoError {
-    String dir = fs.Join(base, "logs")
+void Run(string_view base) throws os.IoError {
+    string dir = fs.Join(base, "logs")
     try fs.MakeDirs(dir.AsStr())
-    String log = fs.Join(dir.AsStr(), "app.log")
-    for (i64 i = 1; i <= 5; i++) {
+    string log = fs.Join(dir.AsStr(), "app.log")
+    for (long i = 1; i <= 5; i++) {
         try Log(log.AsStr(), "started job", i)
     }
     try Log(log.AsStr(), "finished all", 5)
-    String text = try fs.ReadAll(log.AsStr())
+    string text = try fs.ReadAll(log.AsStr())
     print(CountLines(text.AsStr()))
     print(text.Slice(0, 14))
 
-    String summary = String("lines: ")
+    string summary = string("lines: ")
     summary.AppendI64(CountLines(text.AsStr()))
     summary.Append("\nbytes: ")
     summary.AppendU64(text.Length())
     summary.Push('\n')
     try fs.WriteAll(fs.Join(dir.AsStr(), "summary.txt").AsStr(), summary.AsStr())
 
-    List<String> names = try fs.ListDir(dir.AsStr())
-    for (u64 i = 0; i < names.Length(); i++) {
-        String path = fs.Join(dir.AsStr(), names[i].AsStr())
+    List<string> names = try fs.ListDir(dir.AsStr())
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        string path = fs.Join(dir.AsStr(), names[i].AsStr())
         fs.Info info = try fs.Stat(path.AsStr())
-        String line = String(names[i].AsStr())
+        string line = string(names[i].AsStr())
         line.Append(" ")
         line.AppendI64(info.size)
         print(line.AsStr())
     }
-    String again = try fs.ReadAll(fs.Join(dir.AsStr(), "summary.txt").AsStr())
+    string again = try fs.ReadAll(fs.Join(dir.AsStr(), "summary.txt").AsStr())
     os.Write(1, again.AsStr())
     try fs.RemoveAll(dir.AsStr())
     print(fs.Exists(dir.AsStr()))
@@ -913,14 +913,14 @@ void Run(str base) throws os.IoError {
 }
 
 void main() {
-    String base = String("")
+    string base = string("")
     if (!os.Env("OKAY_TEST_DIR", ref base)) {
         base.Append(".")
     }
     try {
         try Run(base.AsStr())
     } catch (os.IoError e) {
-        String msg = String("stopped: ")
+        string msg = string("stopped: ")
         msg.Append(os.ErrorText(e))
         print(msg.AsStr())
     }
@@ -949,14 +949,14 @@ module main
 import std.thread
 import std.sync
 
-bool IsPrime(u64 n) {
+bool IsPrime(unsigned long n) {
     if (n < 2) {
         return false
     }
     if (n % 2 == 0) {
         return n == 2
     }
-    for (u64 d = 3; d * d <= n; d += 2) {
+    for (unsigned long d = 3; d * d <= n; d += 2) {
         if (n % d == 0) {
             return false
         }
@@ -964,9 +964,9 @@ bool IsPrime(u64 n) {
     return true
 }
 
-u64 CountRange(u64 first, u64 end) {
-    u64 c = 0
-    for (u64 n = first; n < end; n++) {
+unsigned long CountRange(unsigned long first, unsigned long end) {
+    unsigned long c = 0
+    for (unsigned long n = first; n < end; n++) {
         if (IsPrime(n)) {
             c++
         }
@@ -975,26 +975,26 @@ u64 CountRange(u64 first, u64 end) {
 }
 
 struct PrimeJob {
-    sync.Atomic<u64> found
+    sync.Atomic<unsigned long> found
 
-    void Run(this, u64 first, u64 end) {
+    void Run(this, unsigned long first, unsigned long end) {
         found.Add(CountRange(first, end), sync.Order.Relaxed)
     }
 }
 
 void main() {
-    u64 limit = 200000
-    var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<u64>(0) })
-    thread.ParallelFor(job.Clone(), limit, 8 as u64)
-    u64 parallel = job.Get().found.Load(sync.Order.SeqCst)
+    unsigned long limit = 200000
+    var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<unsigned long>(0) })
+    thread.ParallelFor(job.Clone(), limit, 8 as unsigned long)
+    unsigned long parallel = job.Get().found.Load(sync.Order.SeqCst)
     print(parallel)
 
-    List<thread.Handle<u64>> handles = List<thread.Handle<u64>>()
-    u64 step = limit / 4
-    for (u64 i = 0; i < 4; i++) {
+    List<thread.Handle<unsigned long>> handles = List<thread.Handle<unsigned long>>()
+    unsigned long step = limit / 4
+    for (unsigned long i = 0; i < 4; i++) {
         handles.Push(spawn CountRange(i * step, (i + 1) * step))
     }
-    u64 total = 0
+    unsigned long total = 0
     while (handles.Length() > 0) {
         total += handles.Pop().Join()
     }
@@ -1020,11 +1020,11 @@ module main
 import std.mem
 
 class Node {
-    str name
+    string_view name
     weak Node parent
     List<Node> children
 
-    void Init(ref this, str n) {
+    void Init(ref this, string_view n) {
         name = n
     }
     void Add(Node child) {
@@ -1037,7 +1037,7 @@ class Node {
 void Detach(Node child) {
     match (child.parent) {
         Has(p) => {
-            for (u64 i = 0; i < p.children.Length(); i++) {
+            for (unsigned long i = 0; i < p.children.Length(); i++) {
                 if (p.children[i] == child) {
                     p.children.RemoveAt(i)
                     break
@@ -1049,27 +1049,27 @@ void Detach(Node child) {
     child.parent = Optional<Node>.None
 }
 
-i64 Count(Node n) {
-    i64 c = 1
-    for (u64 i = 0; i < n.children.Length(); i++) {
+long Count(Node n) {
+    long c = 1
+    for (unsigned long i = 0; i < n.children.Length(); i++) {
         c += Count(n.children[i])
     }
     return c
 }
 
-void PrintTree(Node n, i32 depth) {
-    String line = String("")
-    for (i32 i = 0; i < depth; i++) {
+void PrintTree(Node n, int depth) {
+    string line = string("")
+    for (int i = 0; i < depth; i++) {
         line.Append("  ")
     }
     line.Append(n.name)
     print(line.AsStr())
-    for (u64 i = 0; i < n.children.Length(); i++) {
+    for (unsigned long i = 0; i < n.children.Length(); i++) {
         PrintTree(n.children[i], depth + 1)
     }
 }
 
-str PathOf(Node n) {
+string_view PathOf(Node n) {
     match (n.parent) {
         Has(p) => return p.name
         None => return "(root)"

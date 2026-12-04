@@ -44,12 +44,12 @@ module example
 import std.math
 
 // A function: result type first, then the name.
-i64 Square(i64 x) {
+long Square(long x) {
     return x * x
 }
 
 void main() {
-    i64 n = 12
+    long n = 12
     print(Square(n))
     print(math.Sqrt(2.0))
 }
@@ -61,9 +61,9 @@ void main() {
 ```
 
 - One module per file. The first line is `module name` (dotted names allowed: `module game.physics`).
-- `main` takes no parameters and returns nothing (exit code 0) or `i32` (the exit code). Command-line arguments come
+- `main` takes no parameters and returns nothing (exit code 0) or `int` (the exit code). Command-line arguments come
   from `std.os`'s `os.Args()`.
-- The prelude (`std.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `String`, `str` helpers,
+- The prelude (`std.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
   `ParseI64`, `ParseF64`, `LiveBlocks`.
 
 ## Grammar summary
@@ -96,14 +96,18 @@ cond       = ( "os" | "arch" ) ( "==" | "!=" ) ident | "release" | "debug" | "!"
            | "(" cond ")"                                      // os: linux windows; arch: x64 arm64
 const      = "const" [ type ] ident "=" expr
 global     = [ "threadlocal" ] type ident [ "=" expr ]           // a module variable
-type       = i8 | i16 | i32 | i64 | u8 | u16 | u32 | u64 | isize | usize | f32 | f64 | bool | char | str
+type       = prim
            | ident [ "<" type { "," type } ">" ]                 // struct, class, enum, interface, List<T>...
-           | path "." ident                                      // a type of another module: sync.Mutex<i64>
+           | path "." ident                                      // a type of another module: sync.Mutex<long>
            | type "[" number "]"                                 // fixed array, at most 1 MiB
            | type "[" "]"                                        // slice (a view: pointer and length)
            | type "?"                                            // optional: Has(v) or None
            | "ptr" "<" type ">"                                  // raw pointer
            | "(" [ type { "," type } ] ")" "=>" type [ "throws" type ]   // function value
+prim       = "signed" "char" | "short" | "int" | "long"                  // 1, 2, 4, 8 bytes, signed
+           | "unsigned" ( "char" | "short" | "int" | "long" )             // 1, 2, 4, 8 bytes, unsigned
+           | "float" | "double" | "bool" | "char" | "string_view" | "string"  // char: 4 bytes, one Unicode scalar
+                                    // anything else (i32, u8, f64, str, String, signed, long long...) is OS2100
 stmt       = ( type | "var" ) ident [ "=" expr ]
            | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr  // no &= |= ^= <<= >>=: write x = x & m
            | place "++" | place "--"
@@ -113,7 +117,7 @@ stmt       = ( type | "var" ) ident [ "=" expr ]
            | "do" stmt "while" "(" expr ")"                       // the body runs at least once
            | "when" cond block { "else" "when" cond block } [ "else" block ]
            | "for" "(" [ stmt ] ";" [ expr ] ";" [ stmt ] ")" stmt
-           | "foreach" "(" [ "var" ] ident [ "," [ "var" ] ident ] "in" expr ")" stmt   // arrays, slices, str
+           | "foreach" "(" [ "var" ] ident [ "," [ "var" ] ident ] "in" expr ")" stmt   // arrays, slices, string_view
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
            | "match" "(" expr ")" "{" { pattern [ "if" expr ] "=>" ( stmt | block ) } "}"
            | "break" | "continue" | "return" [ expr ] | "throw" expr
@@ -140,16 +144,18 @@ string escapes `\n \t \" \\ \u{...}`.
 
 | Fact | Detail |
 |---|---|
-| Integer types | `i8..i64`, `u8..u64`; `isize`/`usize` are 64-bit. Old words `int long short byte...` are aliases. |
-| Literals | take the type the place needs and must fit (`u8 x = 300` is OS2003); with nothing to decide, `i32` (integers) or `f64` |
+| Integer types | `signed char` `short` `int` `long` (1, 2, 4, 8 bytes) and `unsigned char` `unsigned short` `unsigned int` `unsigned long`; the sizes are fixed on every target (`long` is 64-bit on Windows too). `signed char`/`unsigned char` are numbers, not characters. |
+| Type names | exactly the C++ names above plus `float`, `double`, `bool`, `char`, `string_view`, `string`. `i32`, `u8`, `f64`, `str`, `String`, `usize`, `byte`, `uint`, `signed`/`unsigned` alone, `long long`, `short int`, `long double` are refused (OS2100, which names the fix) |
+| `char` | one Unicode scalar value (U+0000..U+10FFFF, no surrogates), 4 bytes, unsigned; `'x'` literals; text is UTF-8 |
+| Literals | take the type the place needs and must fit (`unsigned char x = 300` is OS2003); with nothing to decide, `int` (integers) or `double` |
 | Mixing types | two integers of one signedness widen to the wider type; signed with unsigned, integer with float: write `as` (OS2012) |
-| Narrowing | needs `as` (`(300 as u32) as u8` is 44); `i64` to `i32` without `as` is OS2002 |
+| Narrowing | needs `as` (`(300 as unsigned int) as unsigned char` is 44); `long` to `int` without `as` is OS2002 |
 | Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; `math.WrappingAdd/Sub/Mul` always wrap |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
-| `print` | exactly one argument (integer, float, bool, char, str) and a newline; `print()` prints only the newline |
-| `str` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is a `u8`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
-| `String` | owned, growable text; `String("x")`, `Append`, `AppendI64`, `AppendF64`, `Push(char)`, `AsStr()`, `Length()` |
+| `print` | exactly one argument (integer, float, bool, char, `string_view`) and a newline; `print()` prints only the newline |
+| `string_view` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is an `unsigned char`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
+| `string` | owned, growable text; `string("x")`, `Append`, `AppendI64`, `AppendF64`, `Push(char)`, `AsStr()`, `Length()` |
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
@@ -160,7 +166,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
 | Optional | `T?`, made by `Optional<T>.Has(v)` / `Optional<T>.None`, read with `match` (`Has(v) =>`, `None =>`) |
 | Errors | `T F() throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
-| Panics | bugs (bounds, overflow, divide by zero, missing Map key, `f64 as i64` out of range) print a trace and exit 70; not catchable |
+| Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
 | Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
 | `match` | must cover every case or have `_`; a guard `if cond` is allowed |
@@ -171,13 +177,13 @@ string escapes `\n \t \" \\ \u{...}`.
 The checker stops at the **first** mistake: fix it and check again. Each block below is refused with exactly the code
 shown; the `text` block under it is the real first line of the compiler's message (file named `main.okay`).
 
-**1. `foreach` over a `List`** (it works on arrays, slices and `str` only). Use an index loop.
+**1. `foreach` over a `List`** (it works on arrays, slices and `string_view` only). Use an index loop.
 
 ```okayscript error=OS2012
 module m
 
 void main() {
-    List<i64> l = List<i64>()
+    List<long> l = List<long>()
     l.Push(1)
     foreach (v in l) {
         print(v)
@@ -186,7 +192,7 @@ void main() {
 ```
 
 ```text
-main.okay:6:19: error OS2012: `foreach` needs an array, a slice or a str, found List<i64>
+main.okay:6:19: error OS2012: `foreach` needs an array, a slice or a string_view, found List<long>
 ```
 
 **2. `for (x in xs)`** does not exist; the C-style `for` takes three parts. Write `foreach (x in xs)`.
@@ -195,7 +201,7 @@ main.okay:6:19: error OS2012: `foreach` needs an array, a slice or a str, found 
 module m
 
 void main() {
-    i32[3] xs = [1, 2, 3]
+    int[3] xs = [1, 2, 3]
     for (x in xs) {
         print(x)
     }
@@ -206,20 +212,20 @@ void main() {
 main.okay:5:12: error OS1002: expected the end of the statement, found 'in'
 ```
 
-**3. Mixing signed and unsigned** (common with `u64` lengths and `i64` counters).
+**3. Mixing signed and unsigned** (common with `unsigned long` lengths and `long` counters).
 
 ```okayscript error=OS2012
 module m
 
 void main() {
-    i64 total = 5
-    str s = "abc"
+    long total = 5
+    string_view s = "abc"
     print(total + s.length)
 }
 ```
 
 ```text
-main.okay:6:17: error OS2012: `+` mixes i64 and u64: convert one side with `as`
+main.okay:6:17: error OS2012: `+` mixes long and unsigned long: convert one side with `as`
 ```
 
 **4. Changing a parameter.** Parameters are read-only; take `ref` or copy into a local.
@@ -227,7 +233,7 @@ main.okay:6:17: error OS2012: `+` mixes i64 and u64: convert one side with `as`
 ```okayscript error=OS2006
 module m
 
-void Bump(i32 n) {
+void Bump(int n) {
     n = n + 1
 }
 
@@ -245,12 +251,12 @@ main.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`r
 ```okayscript error=OS2048
 module m
 
-void Bump(ref i32 n) {
+void Bump(ref int n) {
     n += 1
 }
 
 void main() {
-    i32 x = 1
+    int x = 1
     Bump(x)
     print(x)
 }
@@ -260,14 +266,14 @@ void main() {
 main.okay:9:10: error OS2048: `Bump` changes this argument: write `ref` before it
 ```
 
-**6. Using a value after it moved.** A `String`, `List`, `Map`, `Box` or a struct holding one moves on assignment.
+**6. Using a value after it moved.** A `string`, `List`, `Map`, `Box` or a struct holding one moves on assignment.
 
 ```okayscript error=OS2059
 module m
 
 void main() {
-    String s = String("a")
-    String t = s
+    string s = string("a")
+    string t = s
     print(s.Length())
 }
 ```
@@ -283,7 +289,7 @@ module m
 
 enum E { Bad }
 
-i64 F() throws E {
+long F() throws E {
     throw E.Bad
 }
 
@@ -301,7 +307,7 @@ main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be igno
 ```okayscript error=OS2008
 module m
 
-i64 Sign(i64 x) {
+long Sign(long x) {
     if (x > 0) {
         return 1
     }
@@ -313,7 +319,7 @@ void main() {
 ```
 
 ```text
-main.okay:3:5: error OS2008: `Sign` can reach its end without returning a value
+main.okay:3:6: error OS2008: `Sign` can reach its end without returning a value
 ```
 
 **9. A struct literal that leaves out a field** (give the field a starting value, or set it).
@@ -321,7 +327,7 @@ main.okay:3:5: error OS2008: `Sign` can reach its end without returning a value
 ```okayscript error=OS2010
 module m
 
-struct P { i32 x; i32 y }
+struct P { int x; int y }
 
 void main() {
     P p = P { x = 1 }
@@ -333,15 +339,18 @@ void main() {
 main.okay:6:11: error OS2010: field `y` of P is not set (and has no starting value)
 ```
 
-**10. Calling a private function of another module** (OS2030: add `public`). **11. Indexing a `str` gives a byte**,
-not a `char` (OS2002 "expected char, found u8"): use `foreach (c in s)` for characters. **12. A data race**: a module
+**10. Calling a private function of another module** (OS2030: add `public`). **11. Indexing a `string_view` gives a byte**,
+not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with
 `--emit obj`). **15. More than one argument to `print`** (OS2005). **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
-variable twice to be changed in one call** (OS2049). **21. `math.WrappingMul` (and its siblings) with only number literals as arguments** types them as `i32`
-(OS2003 "does not fit in i32" for a big one): make at least one argument a typed variable.
+variable twice to be changed in one call** (OS2049). **21. `math.WrappingMul` (and its siblings) with only number literals as arguments** types them as `int`
+(OS2003 "does not fit in int" for a big one): make at least one argument a typed variable. **22. A type name OkayScript does
+not have** (OS2100): the names used before 2026-12-04 (`i32` is now `int`, `u8` `unsigned char`, `i64` `long`, `u64`
+and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `string`), and C++ spellings outside the
+list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
 for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`. Every code has at least one test in
@@ -356,11 +365,11 @@ import std.math
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.
-i64 Parse(str s) throws ParseError {
+long Parse(string_view s) throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
-    i64 v = 0
+    long v = 0
     if (!ParseI64(s, ref v)) {
         throw ParseError.Bad
     }
@@ -368,45 +377,45 @@ i64 Parse(str s) throws ParseError {
 }
 
 struct Stats {
-    i64 count
-    i64 total
-    void Add(ref this, i64 x) {
+    long count
+    long total
+    void Add(ref this, long x) {
         count += 1
         total += x
     }
 }
 
 void main() {
-    // Build text with String, print it with AsStr().
-    String line = String("sum=")
+    // Build text with string, print it with AsStr().
+    string line = string("sum=")
     // Index loop over a List.
-    List<str> words = List<str>()
+    List<string_view> words = List<string_view>()
     words.Push("10")
     words.Push("x")
     words.Push("32")
     Stats st = Stats { count = 0, total = 0 }
-    for (u64 i = 0; i < words.Length(); i++) {
+    for (unsigned long i = 0; i < words.Length(); i++) {
         st.Add(Parse(words[i]) catch 0)
     }
     line.AppendI64(st.total)
     print(line.AsStr())
     // Map: Has before Get (Get of a missing key panics).
-    Map<str, i64> seen = Map<str, i64>()
+    Map<string_view, long> seen = Map<string_view, long>()
     seen.Set("a", 1)
     if (seen.Has("a")) {
         seen.At("a") += 1
     }
     print(seen.Get("a"))
     // Converting between number types: always `as`.
-    u64 n = words.Length()
-    i64 signed = n as i64
-    f64 avg = (st.total as f64) / (signed as f64)
+    unsigned long n = words.Length()
+    long count = n as long
+    double avg = (st.total as double) / (count as double)
     print(avg)
     // Wrapping arithmetic on purpose (hashes, random numbers).
-    // (With only literals as arguments, WrappingMul reads them as i32: give it a typed variable.)
-    u64 basis = 14695981039346656037
-    u64 prime = 1099511628211
-    u64 h = math.WrappingMul(basis, prime)
+    // (With only literals as arguments, WrappingMul reads them as int: give it a typed variable.)
+    unsigned long basis = 14695981039346656037
+    unsigned long prime = 1099511628211
+    unsigned long h = math.WrappingMul(basis, prime)
     print(h)
 }
 ```
@@ -443,12 +452,14 @@ Writing these gives an error; the compiler names a later stage for some of them.
   bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
   generic interfaces do exist since 2026-12-03.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
-- `const` generic parameters (`<const u64 N>`), template specialization.
+- `const` generic parameters (`<const unsigned long N>`), template specialization.
 - Throwing from `Init`, `Cleanup`, `export "C"`/`extern "C"` functions, C function pointers or a function started with
   `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
   says `throws E`.)
 - Spawning a lambda or a method (OS2080); write a function that takes its value with `own`.
 - Arrays over 1 MiB (OS2021).
+- `long long`, `short int`, `long double`, `signed`/`unsigned` alone, and the old names `i32`, `u8`, `f64`, `str`,
+  `String`, `usize`, `byte`, `uint` (OS2100). `long` is 64-bit everywhere, also where C++ makes it 32-bit (Windows).
 
 ## How to verify OkayScript you wrote
 

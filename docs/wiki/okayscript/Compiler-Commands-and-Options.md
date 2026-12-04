@@ -41,7 +41,7 @@ anything else goes to the VM command line, unchanged.
 **A trap:** `okayscript prog.okay` (no `build` or `run`) does not compile a module file. It hands the file to the
 dynamic VM, which reads a different, untyped language. Some module files even run there, with different results:
 the program in [Debug and release builds](#debug-and-release-builds---release---no-opt) panics when compiled, but the
-VM prints `4000000000`, because the VM has no `i32`. Always write `okayscript run prog.okay` for a module file.
+VM prints `4000000000`, because the VM does not hold an `int` to 32 bits (all its integer types share one kind of value). Always write `okayscript run prog.okay` for a module file.
 
 ## Getting the compiler
 
@@ -142,10 +142,10 @@ machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that t
 module args
 import std.os
 
-i32 main() {
-    List<String> a = os.Args()
+int main() {
+    List<string> a = os.Args()
     print(a.Length())
-    for (u64 i = 1; i < a.Length(); i++) {
+    for (unsigned long i = 1; i < a.Length(); i++) {
         print(a.Get(i).AsStr())
     }
     return 3
@@ -157,7 +157,7 @@ i32 main() {
 ```
 
 Run as `okayscript run args.okay one "two words"` it printed `3`, `one`, `two words` and ended with exit code 3.
-`main` returns `i32` (the exit code) or nothing (exit code 0). `os.Args()` includes the program's own path first.
+`main` returns `int` (the exit code) or nothing (exit code 0). `os.Args()` includes the program's own path first.
 
 ## Targets: --target
 
@@ -210,18 +210,18 @@ that.
 ```okayscript panic
 module ov
 
-i32 Grow(i32 x) {
+int Grow(int x) {
     return x * 2
 }
 
 void main() {
-    i32 big = 2000000000
+    int big = 2000000000
     print(Grow(big))
 }
 ```
 
 ```text
-panic: integer overflow in i32 multiplication
+panic: integer overflow in int multiplication
   at ov.Grow (main.okay:4:14)
   at main (main.okay:9:11)
 ```
@@ -231,12 +231,12 @@ The same program with `--release` wraps:
 ```okayscript run flags=--release
 module ov
 
-i32 Grow(i32 x) {
+int Grow(int x) {
     return x * 2
 }
 
 void main() {
-    i32 big = 2000000000
+    int big = 2000000000
     print(Grow(big))
 }
 ```
@@ -260,7 +260,7 @@ library is printed too (about 8,800 lines for a two-function program in a debug 
 ```okayscript run
 module add
 
-i64 Add(i64 a, i64 b) {
+long Add(long a, long b) {
     return a + b
 }
 
@@ -375,7 +375,7 @@ The object needs no `main`. Without `--emit obj`, a file with no `main` is refus
 ```okayscript check
 module lib
 
-export "C" i64 okay_square(i64 x) {
+export "C" long okay_square(long x) {
     return x * x
 }
 
@@ -425,14 +425,14 @@ the lexer and parser and `OS2xxx` for the checker. As run:
 module bad
 
 void main() {
-    i32 x = "five"
+    int x = "five"
     print(x)
 }
 ```
 
 ```text
-bad.okay:4:13: error OS2002: expected i32, found str
-        i32 x = "five"
+bad.okay:4:13: error OS2002: expected int, found string_view
+        int x = "five"
                 ^
 ```
 
@@ -464,7 +464,7 @@ not match its import name OS2029. `std.os.layer` is special: the target picks it
 ```okayscript file=geo.okay
 module geo
 
-public i64 Area(i64 w, i64 h) {
+public long Area(long w, long h) {
     return w * h
 }
 ```
@@ -519,7 +519,7 @@ Its answer to `initialize`, as run:
 ```
 
 (One line in reality; wrapped here.) After opening the `bad.okay` above it published the diagnostic
-`"code":"OS2002","message":"expected i32, found str"` at line 3, characters 12 to 13 (the protocol counts from 0).
+`"code":"OS2002","message":"expected int, found string_view"` at line 3, characters 12 to 13 (the protocol counts from 0).
 
 ## The VS Code extension
 

@@ -74,7 +74,7 @@ def code(src):
             j = min(j + 1, n)
             out.append(src[i:j])
             i = j
-        elif c.isalpha() or c == "_":
+        elif (c.isascii() and c.isalpha()) or c == "_":  # a non-ASCII letter is not a name start
             m = IDENT.match(src, i)
             w = m.group(0)
             out.append(MAP.get(w, w))
@@ -154,6 +154,7 @@ def convert(text, kind):
 def self_test():
     cases = [
         ("i32 x = 5", "int x = 5"),
+        ("é i32", "é int"),
         ("u64[4] a", "unsigned long[4] a"),
         ("List<u8> b = List<u8>()", "List<unsigned char> b = List<unsigned char>()"),
         ("f64 y = x as f64", "double y = x as double"),

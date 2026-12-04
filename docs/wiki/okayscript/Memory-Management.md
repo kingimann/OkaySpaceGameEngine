@@ -38,11 +38,11 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 | Use before set, use after move | compile time (OS2007, OS2059) | **Implemented** (linux-x64, linux-arm64, windows-x64) |
 | A borrow kept too long (`ref` result into a local) | compile time (OS2061) | **Implemented** |
 | Two changes of one value in one call | compile time (OS2049) | **Implemented** |
-| Array, slice, str and List index out of range | run time: a panic | **Implemented** |
+| Array, slice, `string_view` and List index out of range | run time: a panic | **Implemented** |
 | Integer overflow | debug builds: a panic; `--release`: wraps | **Implemented** |
 | Use after free of a class object | prevented by counts, pins and a run-time "busy" check | **Implemented** |
 | Data races between threads | compile time (see [Multithreading and Async](Multithreading-and-Async)) | **Implemented** |
-| A `str` taken from a `String` used after the String changed | not checked | **Incomplete** |
+| A `string_view` taken from a `string` used after the `string` changed | not checked | **Incomplete** |
 | Anything done through raw pointers in `unsafe` | not checked | by design |
 | Stack overflow | the process is killed by the system (SIGSEGV, exit status 139), no message | **Incomplete** |
 
@@ -54,8 +54,8 @@ stand-ins of the Windows functions in the tests here, and on real machines in a 
 ## Values that need cleanup
 
 A type **needs cleanup** when it has a `Cleanup` method or holds a value that needs cleanup. The standard library's
-`String`, `List<T>`, `Map<K, V>`, `Box<T>`, `fs.File`, `sync.Mutex<T>`, `sync.Channel<T>` and every class reference
-need cleanup. Numbers, `bool`, `char`, `str`, raw pointers, plain enums, and structs and arrays made only of those do
+`string`, `List<T>`, `Map<K, V>`, `Box<T>`, `fs.File`, `sync.Mutex<T>`, `sync.Channel<T>` and every class reference
+need cleanup. Numbers, `bool`, `char`, `string_view`, raw pointers, plain enums, and structs and arrays made only of those do
 not.
 
 The difference matters for one thing: **a value that needs cleanup moves; every other value is copied.**
@@ -79,7 +79,7 @@ A struct's own `Cleanup` runs first, then its fields are cleaned up in the order
 module main
 
 struct Noisy {
-    str name
+    string_view name
     void Cleanup(ref this) {
         print(name)
     }
@@ -118,7 +118,7 @@ second
 module main
 
 void main() {
-    String s = String("x")
+    string s = string("x")
     s.Cleanup()
 }
 ```
@@ -146,8 +146,8 @@ refused until it is given a value again:
 module main
 
 void main() {
-    String a = String("hello")
-    String b = a
+    string a = string("hello")
+    string b = a
     print(a.AsStr())
 }
 ```
@@ -175,15 +175,15 @@ The rules the checker applies:
 module main
 
 void main() {
-    List<String> names = List<String>()
-    names.Push(String("ann"))
-    String first = names[0]
+    List<string> names = List<string>()
+    names.Push(string("ann"))
+    string first = names[0]
 }
 ```
 
 ```text
-main.okay:6:20: error OS2058: a String cannot move out of a field, an element or a place a call lends: it stays with its owner (put another value in its place, or call a method that takes it out)
-        String first = names[0]
+main.okay:6:20: error OS2058: a string cannot move out of a field, an element or a place a call lends: it stays with its owner (put another value in its place, or call a method that takes it out)
+        string first = names[0]
                        ^
 ```
 
@@ -194,13 +194,13 @@ This program shows moves into a function, out of a function, on one path of an `
 module main
 
 struct Res {
-    i32 id
+    int id
     void Cleanup(ref this) {
         print(-id)
     }
 }
 
-Res Make(i32 id) {
+Res Make(int id) {
     return Res { id = id }
 }
 
@@ -221,13 +221,13 @@ void main() {
     Res b = a              // moves: only b is cleaned up
     Maybe(true)            // a moves into Keep, which cleans it up
     Maybe(false)           // a stays, and is cleaned up at the end of Maybe
-    for (i32 i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++) {
         Res r = Make(100 + i)
         Keep(own r)        // moved out every round
     }
-    List<String> words = List<String>()
-    words.Push(String("kept"))
-    String last = words.Pop()
+    List<string> words = List<string>()
+    words.Push(string("kept"))
+    string last = words.Pop()
     print(last.AsStr())
     print(words.Length())
 }
@@ -255,8 +255,8 @@ copy does not change the original:
 module main
 
 struct Point {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
 void main() {
@@ -274,7 +274,7 @@ void main() {
 ```
 
 There is no general "copy this value" operation for types that need cleanup. Make a new value from the old one:
-`String copy = String(original.AsStr())`.
+`string copy = string(original.AsStr())`.
 
 ## Parameter modes: read, ref and own
 
@@ -300,26 +300,26 @@ Every parameter has one of three modes. The mode is written before the parameter
 ```okayscript run
 module main
 
-void Grow(ref List<i32> list, i32 n) {
-    for (i32 i = 0; i < n; i++) {
+void Grow(ref List<int> list, int n) {
+    for (int i = 0; i < n; i++) {
         list.Push(i)
     }
 }
 
-i32 Sum(List<i32> list) {
-    i32 total = 0
-    for (u64 i = 0; i < list.Length(); i++) {
+int Sum(List<int> list) {
+    int total = 0
+    for (unsigned long i = 0; i < list.Length(); i++) {
         total += list[i]
     }
     return total
 }
 
-void Consume(own List<i32> list) {
+void Consume(own List<int> list) {
     print(list.Length())
 }                                  // list is cleaned up here
 
 void main() {
-    List<i32> numbers = List<i32>()
+    List<int> numbers = List<int>()
     Grow(ref numbers, 5)
     print(Sum(numbers))
     Consume(own numbers)
@@ -336,10 +336,10 @@ void main() {
 ```okayscript error=OS2048
 module main
 
-void Inc(ref i32 n) { n += 1 }
+void Inc(ref int n) { n += 1 }
 
 void main() {
-    i32 a = 1
+    int a = 1
     Inc(a)
 }
 ```
@@ -354,8 +354,8 @@ main.okay:7:9: error OS2048: `Inc` changes this argument: write `ref` before it
 module main
 
 struct Point {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
 void Show(Point p) {
@@ -377,14 +377,14 @@ main.okay:9:5: error OS2006: `p` is a parameter: it can be read, not changed (`r
 ```okayscript error=OS2057
 module main
 
-void Keep(own String s) { print(s.AsStr()) }
+void Keep(own string s) { print(s.AsStr()) }
 
-void Use(String s) {
+void Use(string s) {
     Keep(own s)
 }
 
 void main() {
-    String s = String("x")
+    string s = string("x")
     Use(s)
 }
 ```
@@ -409,14 +409,14 @@ two different elements or two different fields are allowed.
 ```okayscript error=OS2049
 module main
 
-void Swap(ref i32 a, ref i32 b) {
-    i32 t = a
+void Swap(ref int a, ref int b) {
+    int t = a
     a = b
     b = t
 }
 
 void main() {
-    i32 x = 1
+    int x = 1
     Swap(ref x, ref x)
 }
 ```
@@ -429,7 +429,7 @@ main.okay:11:21: error OS2049: `x` is lent to be changed twice in this call
 
 One exception keeps code short: a number, `bool`, `char` or pointer read from the lent value as another argument is
 allowed, because it is copied before the call (`list.Push(list.Length())`). An aggregate (a struct, an array, a
-String) read that way is refused.
+`string`) read that way is refused.
 
 ## ref results
 
@@ -448,12 +448,12 @@ statement (read, assigned, passed as `ref`, or used to call a method); it cannot
 module main
 
 struct Scores {
-    i32[4] values
+    int[4] values
 
-    ref i32 At(ref this, u64 i) {
+    ref int At(ref this, unsigned long i) {
         return values[i]
     }
-    ref i32 Get(this, u64 i) {
+    ref int Get(this, unsigned long i) {
         return values[i]
     }
 }
@@ -475,8 +475,8 @@ void main() {
 ```okayscript error=OS2061
 module main
 
-ref i32 Bad() {
-    i32 x = 5
+ref int Bad() {
+    int x = 5
     return x
 }
 
@@ -497,20 +497,20 @@ main.okay:5:12: error OS2061: `x` is a local: it ends when the function returns,
 
 A module variable (a variable written outside any function) starts as zeros or with a value known while compiling.
 It cannot hold a value that needs cleanup (OS2060), with one exception: a class reference written `C?` (it starts as
-`None` and is cleaned up when `main` ends). Keep a `List` or a `String` in `main` and lend it with `ref`.
+`None` and is cleaned up when `main` ends). Keep a `List` or a `string` in `main` and lend it with `ref`.
 
 ```okayscript error=OS2060
 module main
 
-List<i32> numbers
+List<int> numbers
 
 void main() {
 }
 ```
 
 ```text
-main.okay:3:11: error OS2060: a module variable cannot hold a List<i32>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)
-    List<i32> numbers
+main.okay:3:11: error OS2060: a module variable cannot hold a List<int>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)
+    List<int> numbers
               ^
 ```
 
@@ -526,13 +526,13 @@ hand out raw memory are `unsafe`:
 
 | Function | What it does |
 |---|---|
-| `unsafe ptr<u8> Alloc(u64 size)` | `size` bytes (at least 1), 16-byte aligned, **not cleared**. Out of memory is a panic. |
-| `unsafe void Free(ptr<u8> p, u64 size)` | gives back a block; `size` must be the size it was allocated with. Free of a null pointer does nothing. |
-| `unsafe ptr<u8> Realloc(ptr<u8> p, u64 oldSize, u64 newSize)` | the same block if both sizes round to the same size class, else a new block with the first `min(oldSize, newSize)` bytes copied and the old one freed |
-| `unsafe void CopyBytes(ptr<u8> to, ptr<u8> from, u64 n)` | copies n bytes; the two ranges must not overlap |
-| `unsafe void MoveBytes(ptr<u8> to, ptr<u8> from, u64 n)` | copies n bytes when the ranges may overlap |
-| `i64 LiveBlocks()` | blocks handed out and not freed: 0 at the end of a program that cleaned up everything |
-| `i64 LiveObjects()` | class objects alive (debug builds; always 0 in release builds) |
+| `unsafe ptr<unsigned char> Alloc(unsigned long size)` | `size` bytes (at least 1), 16-byte aligned, **not cleared**. Out of memory is a panic. |
+| `unsafe void Free(ptr<unsigned char> p, unsigned long size)` | gives back a block; `size` must be the size it was allocated with. Free of a null pointer does nothing. |
+| `unsafe ptr<unsigned char> Realloc(ptr<unsigned char> p, unsigned long oldSize, unsigned long newSize)` | the same block if both sizes round to the same size class, else a new block with the first `min(oldSize, newSize)` bytes copied and the old one freed |
+| `unsafe void CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes; the two ranges must not overlap |
+| `unsafe void MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes when the ranges may overlap |
+| `long LiveBlocks()` | blocks handed out and not freed: 0 at the end of a program that cleaned up everything |
+| `long LiveObjects()` | class objects alive (debug builds; always 0 in release builds) |
 
 How it works: blocks of up to 4096 bytes come from nine size classes (16 to 4096 bytes) with free lists, refilled from
 1 MiB chunks taken from the operating system; a larger block is its own mapping and goes back to the system when freed.
@@ -541,21 +541,21 @@ a thread, `Alloc` and `Free` take a spin lock; a program that never starts a thr
 
 The heap does not track who owns a block: freeing twice, freeing with the wrong size, or using a block after freeing
 it is undefined (the program may crash or read garbage). That is why these functions are `unsafe`; ordinary code uses
-`String`, `List`, `Map`, `Box` and classes, which call them correctly.
+`string`, `List`, `Map`, `Box` and classes, which call them correctly.
 
 ```okayscript run
 module main
 import std.mem
 
-unsafe void Fill(ptr<u8> p, u64 n, u8 v) {
-    for (u64 i = 0; i < n; i++) {
+unsafe void Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
+    for (unsigned long i = 0; i < n; i++) {
         p[i] = v
     }
 }
 
 void main() {
     unsafe {
-        ptr<u8> block = mem.Alloc(16)
+        ptr<unsigned char> block = mem.Alloc(16)
         Fill(block, 16, 7)
         block = mem.Realloc(block, 16, 64)
         print(block[15])
@@ -594,18 +594,18 @@ module main
 
 enum Tree {
     Leaf,
-    Node(i64 value, Box<Tree> left, Box<Tree> right),
+    Node(long value, Box<Tree> left, Box<Tree> right),
 }
 
-Tree Build(i64 lo, i64 hi) {
+Tree Build(long lo, long hi) {
     if (lo > hi) {
         return Tree.Leaf
     }
-    i64 mid = (lo + hi) / 2
+    long mid = (lo + hi) / 2
     return Tree.Node(mid, Box<Tree>(Build(lo, mid - 1)), Box<Tree>(Build(mid + 1, hi)))
 }
 
-i64 Sum(Tree t) {
+long Sum(Tree t) {
     match (t) {
         Leaf => return 0
         Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
@@ -616,9 +616,9 @@ void Work() {
     Tree t = Build(1, 100)
     print(Sum(t))
     print(LiveBlocks())
-    Box<i32> b = Box<i32>(6)
+    Box<int> b = Box<int>(6)
     b.At() *= 7
-    i32 plain = b.Take()
+    int plain = b.Take()
     print(plain)
 }
 
@@ -649,8 +649,8 @@ needs an `unsafe { ... }` block or an `unsafe` function; using it elsewhere is r
 | `*p` | the T at p (read or write) |
 | `p[i]` | the i-th T after p (no bounds check) |
 | `p + n`, `p - n` | n T's further or back (the address moves by `n * SizeOf<T>()`) |
-| `p as u64`, `n as ptr<T>`, `p as ptr<U>` | casts between pointers and whole numbers, and between pointer types |
-| calling an `unsafe` function | `unsafe void Poke(ptr<i32> p) { ... }` |
+| `p as unsigned long`, `n as ptr<T>`, `p as ptr<U>` | casts between pointers and whole numbers, and between pointer types |
+| calling an `unsafe` function | `unsafe void Poke(ptr<int> p) { ... }` |
 | calling an `extern "C"` function or a C function pointer | see [Native Library Interoperability](Native-Library-Interoperability) |
 | `CleanupAt(p)`, `CleanupAndFree(p, size)` | run the cleanup of the value p points at (and free its block): what `List` and `Box` use |
 
@@ -661,20 +661,20 @@ stale pointer crashes the program with a segmentation fault (no panic message), 
 module main
 
 struct Four {
-    i32 a
-    i32 b
-    i32 c
-    i32 d
+    int a
+    int b
+    int c
+    int d
 }
 
-unsafe void Poke(ptr<i32> p, i32 v) {
+unsafe void Poke(ptr<int> p, int v) {
     *p = v
 }
 
 void main() {
-    i32 x = 5
+    int x = 5
     unsafe {
-        ptr<i32> p = &x
+        ptr<int> p = &x
         *p = 42
         Poke(p, *p + 1)
     }
@@ -682,14 +682,14 @@ void main() {
 
     var f = Four { a = 0, b = 0, c = 0, d = 0 }
     unsafe {
-        ptr<i32> q = &f as ptr<i32>
-        for (i32 i = 0; i < 4; i++) {
+        ptr<int> q = &f as ptr<int>
+        for (int i = 0; i < 4; i++) {
             q[i] = (i + 1) * 10
         }
-        ptr<i32> last = q + 3
+        ptr<int> last = q + 3
         print(*last)
-        u32 v = 16909060
-        ptr<u8> bytes = &v as ptr<u8>
+        unsigned int v = 16909060
+        ptr<unsigned char> bytes = &v as ptr<unsigned char>
         print(bytes[0])
     }
     print(f.b)
@@ -707,20 +707,20 @@ void main() {
 module main
 
 void main() {
-    i32 x = 5
-    ptr<i32> p = &x
+    int x = 5
+    ptr<int> p = &x
 }
 ```
 
 ```text
 main.okay:5:18: error OS2009: `&` needs an `unsafe` block
-        ptr<i32> p = &x
+        ptr<int> p = &x
                      ^
 ```
 
 **What `unsafe` does not change.** Inside `unsafe` the rest of the language is still checked: types, moves, `ref`
 rules, bounds checks on arrays and slices. Only what goes through raw pointers is trusted. One trap: reading a value
-that needs cleanup out of memory (`String s = *p`) makes a second owner of the same heap memory, and both will clean it
+that needs cleanup out of memory (`string s = *p`) makes a second owner of the same heap memory, and both will clean it
 up. The collections are written to avoid this; your own `unsafe` code must too.
 
 ## Classes: shared objects with reference counts
@@ -745,10 +745,10 @@ module main
 import std.mem
 
 class Counter {
-    i64 id
-    i64 hits = 10
+    long id
+    long hits = 10
 
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Hit(ref this) {
@@ -832,11 +832,11 @@ module main
 import std.mem
 
 class Node {
-    i64 id
+    long id
     weak Node parent
     List<Node> children
 
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Add(Node c) {
@@ -848,7 +848,7 @@ class Node {
     }
 }
 
-i64 ParentId(Node n) {
+long ParentId(Node n) {
     match (n.parent) {
         Has(p) => return p.id
         None => return -1
@@ -891,10 +891,10 @@ would have (the exit code is not changed). Release builds count nothing and prin
 module main
 
 class Person {
-    str name
+    string_view name
     Person? friend
 
-    void Init(ref this, str n) {
+    void Init(ref this, string_view n) {
         name = n
     }
 }
@@ -921,7 +921,7 @@ leak check: 2 class object(s) still alive at the end of main (a cycle of strong 
 ```
 
 The fix is to make one side `weak` (for example `weak Person friend`), or to cut the link by hand before the objects
-are dropped (`a.friend = Optional<Person>.None`). The report covers class objects only; heap blocks of `String`,
+are dropped (`a.friend = Optional<Person>.None`). The report covers class objects only; heap blocks of `string`,
 `List` and others are counted by `LiveBlocks()`, which a program can print itself.
 
 ## What panics
@@ -932,21 +932,21 @@ panics:
 
 | Message | When |
 |---|---|
-| `index out of bounds (index 5, length 3)` | an array, slice, str or `List` index past the end |
-| `string slice not on a character boundary (range 0..2, length 3)` | a `str` slice that cuts a UTF-8 character |
+| `index out of bounds (index 5, length 3)` | an array, slice, `string_view` or `List` index past the end |
+| `string slice not on a character boundary (range 0..2, length 3)` | a `string_view` slice that cuts a UTF-8 character |
 | `Pop on an empty List` | `List.Pop()` with no items |
 | `the Map has no such key` | `Map.Get(key)` / `Map.At(key)` for a missing key |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | the class "busy" check above |
 | ``Machine.Init did not set `main` (a reference to a class object is never empty)`` | an `Init` that left a class-reference field unset |
 | `out of memory` | `std.mem` could not get more memory from the operating system |
 | `this slot of the Map is empty` | `Map.KeyAt(s)` / `Map.ValueAt(s)` of a slot that holds nothing |
-| `integer overflow in i32 addition` (and the other operations) | debug builds only; see [Data Types and Variables](Data-Types-and-Variables) |
+| `integer overflow in int addition` (and the other operations) | debug builds only; see [Data Types and Variables](Data-Types-and-Variables) |
 
 ```okayscript panic
 module main
 
 void main() {
-    List<i32> list = List<i32>()
+    List<int> list = List<int>()
     list.Push(1)
     list.Push(2)
     list.Push(3)
@@ -956,7 +956,7 @@ void main() {
 
 ```text
 panic: index out of bounds (index 3, length 3)
-  at std.collections.List<i32>.Get (std/collections.okay:89:9)
+  at std.collections.List<int>.Get (std/collections.okay:89:9)
   at main (main.okay:8:15)
 ```
 
@@ -968,9 +968,9 @@ no-access guard area below them; on Windows the system gives each thread its sta
 
 These are real gaps. Code that runs into them compiles and may misbehave.
 
-- **A `str` taken from a `String`** (`AsStr()`, `Slice()`) points into the String's bytes. Keeping it after the
-  String changes or ends is a use after free. The compiler does not check it yet (design note 22.6). Use the `str`
-  inside the statement, or while the String is surely unchanged.
+- **A `string_view` taken from a `string`** (`AsStr()`, `Slice()`) points into the `string`'s bytes. Keeping it after the
+  `string` changes or ends is a use after free. The compiler does not check it yet (design note 22.6). Use the `string_view`
+  inside the statement, or while the `string` is surely unchanged.
 - **Raw pointer code** is trusted, including a copy of a value that needs cleanup out of memory.
 - **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
   points at freed memory (design note 30.6).
@@ -990,7 +990,7 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   such option.
 - **`volatile` reads and writes and CPU instructions (`std.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
   not a word of the language today.
-- **Checked borrows of a `str` from a `String`** (section 22.6).
+- **Checked borrows of a `string_view` from a `string`** (section 22.6).
 - **A message for stack overflow** (section 3.2 plans a guard page reported by the panic handler; today the process
   just ends with a segmentation fault).
 

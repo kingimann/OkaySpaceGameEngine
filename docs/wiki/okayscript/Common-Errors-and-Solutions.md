@@ -56,8 +56,8 @@ program. Codes not in this list are not used.
 | OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
 | OS1003 | not a module file | `a module file starts with \`module name\`` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
-| OS2002 | wrong type | `expected i32, found bool`; `\`print\` takes a number, a bool, a char or a str, found S`; `the type of \`a\` is not known here: write it` |
-| OS2003 | a literal does not fit its type | `256 does not fit in u8`; `3.5e38 does not fit in f32`; `1114112 is not a valid character` |
+| OS2002 | wrong type | `expected int, found bool`; `\`print\` takes a number, a bool, a char or a string_view, found S`; `the type of \`a\` is not known here: write it` |
+| OS2003 | a literal does not fit its type | `256 does not fit in unsigned char`; `3.5e38 does not fit in float`; `1114112 is not a valid character` |
 | OS2004 | defined twice | `\`x\` is already defined (line 3)`; `\`x\` is already a field of P (line 4)`; `the name \`geo\` is already used by another import`; `\`Get\` is already defined in P (line 5)` (an `extend` method the type has); `A extends itself (through the interfaces it extends)`; `method \`Area\` is already in Solid (from Shape)` |
 | OS2005 | wrong number of arguments | `\`f\` takes 1 argument, got 2`; `\`Add\` takes 1 to 3 arguments, got 0`; `\`Shape.Rect\` carries 2 values: write Shape.Rect(..)` |
 | OS2006 | a read-only value changed | `\`n\` is a parameter: it can be read, not changed (\`ref\` lends it to be changed)`; `this method borrows \`this\` to read: write \`ref this\` to change it`; `\`x\` is a \`foreach\` name: it can be read, not changed` |
@@ -66,18 +66,18 @@ program. Codes not in this list are not used.
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
 | OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet`; `\`function\` is for script files; a module file writes the result type` |
-| OS2012 | operator not allowed for these types | `\`+\` mixes i32 and u32: convert one side with \`as\``; `\`%\` needs integers, found f64`; `\`<\` cannot compare str values`; `\`foreach\` needs an array, a slice or a str, found List<String>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
+| OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare string_view values`; `\`foreach\` needs an array, a slice or a string_view, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
-| OS2014 | no `main`, or a wrong one | `no \`main\` function`; `\`main\` takes no parameters`; `\`main\` returns i32 or nothing` |
-| OS2015 | constant division by zero, shift past the width | `division by zero`; `shift by 32 is past the width of i32` |
-| OS2016 | conversion not allowed with `as` | `cannot convert i32 to bool with \`as\``; `cannot convert char to u8 with \`as\`: go through u32 first`; `cannot convert i64 to Color with \`as\`: name one of its cases` |
+| OS2014 | no `main`, or a wrong one | `no \`main\` function`; `\`main\` takes no parameters`; `\`main\` returns int or nothing` |
+| OS2015 | constant division by zero, shift past the width | `division by zero`; `shift by 32 is past the width of int` |
+| OS2016 | conversion not allowed with `as` | `cannot convert int to bool with \`as\``; `cannot convert char to unsigned char with \`as\`: go through unsigned int first`; `cannot convert long to Color with \`as\`: name one of its cases` |
 | OS2017 | a `return` value where none is allowed | `\`f\` returns nothing: \`return\` takes no value here` |
 | OS2018 | a type contains itself | `struct Node contains itself`; `enum List contains itself` |
-| OS2019 | not assignable | `this cannot be assigned to`; `a str cannot be changed: it is read-only`; `\`length\` cannot be changed` |
+| OS2019 | not assignable | `this cannot be assigned to`; `a string_view cannot be changed: it is read-only`; `\`length\` cannot be changed` |
 | OS2020 | not a constant | `\`n\` is not a constant: an array size is known while compiling`; `a module variable starts with a value known while compiling`; `\`A\` is worked out from itself` |
 | OS2021 | bad array size | `an array needs at least 1 element, not 0`; `an array of N T is too large (the limit is 1 MiB)` |
 | OS2022 | a constant changed | `\`LIMIT\` is a constant: it cannot be changed` |
-| OS2023 | constant index or range out of range | `the index 3 is out of range for i32[3]`; `the range 3..1 runs backwards` |
+| OS2023 | constant index or range out of range | `the index 3 is out of range for int[3]`; `the range 3..1 runs backwards` |
 | OS2024 | `break`/`continue` outside a loop | `\`break\` is only allowed inside a loop or a switch`; `\`continue\` is only allowed inside a loop` |
 | OS2025 | duplicate `case` or `default` | `the case 1 is already used (line 6)`; `this switch already has a \`default\`` |
 | OS2026 | empty `case` | `this case has no statements (cases do not fall through: write \`case 1, 2:\` to share one, or \`{}\` to do nothing)` |
@@ -87,7 +87,7 @@ program. Codes not in this list are not used.
 | OS2030 | private name used from another module | `\`Abs\` is private to module \`geo\`: add \`public\` to use it from another module` |
 | OS2031 | a system call the target does not have | `system call OPEN does not exist on target linux-arm64 (arm64 has only openat)`; `system call CLOSE is not done yet on target windows-x64 ...` |
 | OS2040 | `extern`/`export` used wrongly | `\`extern "C"\` functions are linked in by a C or C++ program: build an object with \`--emit obj\``; `only "C"`; `\`...\` is only for an \`extern "C"\` function` |
-| OS2041 | a type that cannot cross the C boundary | `str cannot cross the C boundary: use numbers, bool, pointers, or structs of them` |
+| OS2041 | a type that cannot cross the C boundary | `string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them` |
 | OS2042 | a C symbol name defined twice | `the C name \`x\` is already used (...)` |
 | OS2045 | `Cleanup` called by hand | `Cleanup runs by itself when the owner of the value ends; it is not called by hand` |
 | OS2046 | `Init`/`Cleanup` of the wrong shape or place | `an Init method is written \`void Init(ref this, ...)\``; `a Cleanup method is written \`void Cleanup(ref this)\``; `\`Cleanup\` belongs in the declaration of P, not in \`extend\`` |
@@ -95,41 +95,42 @@ program. Codes not in this list are not used.
 | OS2049 | a value lent to change used again in the call | `\`a\` is lent to be changed twice in this call` |
 | OS2050 | `match` misses values | `this \`match\` does not cover Shape.Rect`; `... does not cover every other value (add \`_ =>\`)` |
 | OS2051 | an arm never reached | `this arm is never reached: an arm above already takes every value` |
-| OS2052 | a pattern that does not fit | `Shape has no case \`Square\``; `\`Shape.Rect\` carries 2 values, the pattern has 1`; `this pattern is a str, the value is a i32` |
+| OS2052 | a pattern that does not fit | `Shape has no case \`Square\``; `\`Shape.Rect\` carries 2 values, the pattern has 1`; `this pattern is a string_view, the value is an int` |
 | OS2053 | type arguments cannot be worked out | `cannot tell what \`T\` is for \`Zero\`: write Zero<T>(..)` |
 | OS2054 | a type that cannot start as zeros | `Level cannot start as zeros: no case of Level is 0`; `an interface value has no zero` |
 | OS2055 | `this` misused | `\`this\` is a parameter of methods only (functions written inside a struct)` |
 | OS2056 | wrong number of type arguments | `\`Pair\` takes 2 type arguments (Pair<A, B>), got 1`; `\`Twice\` takes no type arguments` |
 | OS2057 | move out of a lent value | `\`l\` is only lent here (a parameter without \`own\`): its value cannot move out of it` |
-| OS2058 | move out of a field, element or `ref` result | `a String cannot move out of a field, an element or a place a call lends` |
+| OS2058 | move out of a field, element or `ref` result | `a string cannot move out of a field, an element or a place a call lends` |
 | OS2059 | use after move, move in a loop | `\`a\` was moved on line 7: it cannot be used until it is set again`; `\`s\` moves out here inside a loop ...` |
-| OS2060 | a module variable that needs cleanup | `a module variable cannot hold a List<i32>: it needs cleanup ...` |
+| OS2060 | a module variable that needs cleanup | `a module variable cannot hold a List<int>: it needs cleanup ...` |
 | OS2061 | a `ref` result not inside a parameter | `\`x\` is a local: it ends when the function returns, so a \`ref\` result cannot point into it` |
 | OS2062 | not an interface it implements, unmet constraint, a bad `extend` | `expected Shape, found Rock, which does not implement it (write \`struct Rock : Shape\`)`; `\`Color\` is not an interface`; `only a struct or a class can be extended, not \`Color\`` |
-| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`f64 Area(this)\``; `an interface method cannot return a \`ref\` place`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
+| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`double Area(this)\``; `an interface method cannot return a \`ref\` place`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
 | OS2064 | a borrowing lambda kept too long | `this lambda borrows \`k\`: it can only be passed to a parameter or kept in a local variable, not kept longer (write \`own (..) => ..\` to keep copies)` |
 | OS2065 | an operator method misused | `\`P.Equals\` cannot be the \`==\` operator: it must return bool`; `\`as Tag\` would copy a value that needs cleanup` |
 | OS2066 | a default value misused | `\`b\` needs a default value too: the parameters with default values come last`; `a \`ref\` parameter cannot have a default value` |
 | OS2080 | `spawn` misused | `\`spawn\` needs \`import std.thread\``; `\`spawn\` takes a call of a function`; `\`spawn\` of a method is not done yet` |
 | OS2081 | lending to a thread | `\`spawn\` cannot lend \`l\` to another thread` |
-| OS2082 | not Transferable (cannot go to another thread) | `a str cannot go to another thread ...`; `Channel<Node>: ... Node is a class whose reference count is not atomic` |
+| OS2082 | not Transferable (cannot go to another thread) | `a string_view cannot go to another thread ...`; `Channel<Node>: ... Node is a class whose reference count is not atomic` |
 | OS2083 | not Shareable | `Shared<Holder>: several threads read what it holds at once, and a Holder cannot be shared` |
 | OS2084 | data race on a module variable | `\`counter\` is a module variable that every thread shares, and \`Bump\` runs on the thread ... (a data race)` |
-| OS2085 | `threadlocal` misused | `\`threadlocal\` goes with a module variable, not a constant`; `a threadlocal variable cannot hold a String` |
+| OS2085 | `threadlocal` misused | `\`threadlocal\` goes with a module variable, not a constant`; `a threadlocal variable cannot hold a string` |
 | OS2086 | `Atomic` of a wrong type | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes` |
 | OS2087 | threads in `--emit obj` | `threads are not done yet in an object for a C or C++ program` |
-| OS2088 | a `Guard` kept outside its function | `List<Guard<i64>> cannot hold a Guard<i64>: a Guard points into its Mutex` |
+| OS2088 | a `Guard` kept outside its function | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex` |
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |
 | OS2091 | `try` or `throw` where nothing takes the error | `\`Get\` gives an error E, but nothing here takes it: write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `... this lambda does not throw (it throws only where a function type \`(..) => R throws E\` is wanted) ...` |
 | OS2092 | another error type | `\`Read\` gives an error Low, but \`Load\` throws High` |
-| OS2093 | not a usable error type | `an error type is an enum whose cases say what went wrong, found i32`; `the error type E has a 64-bit number: give it 32 bits or fewer (\`enum E : i32\`)` (errors of any size, and errors that own something, are allowed since 2026-12-04) |
+| OS2093 | not a usable error type | `an error type is an enum whose cases say what went wrong, found int`; `the error type E has a 64-bit number: give it 32 bits or fewer (\`enum E : int\`)` (errors of any size, and errors that own something, are allowed since 2026-12-04) |
 | OS2094 | nothing can fail there | `this call cannot fail (its function does not throw): remove \`try\``; `nothing in this \`try\` block can fail with E` |
 | OS2095 | a function that cannot throw, or an implementation that disagrees | `\`okay_get\` cannot throw: an \`export "C"\` function is called by C ...`; `an \`extern "C"\` function cannot throw: C returns no error of ours`; `\`Init\` cannot throw: ...`; `\`Cleanup\` cannot throw: ...`; `\`W\` throws E, and a thread has no caller to pass it to: spawn a function that catches it`; `\`Count.Next\` does not throw, but Source.Next throws E: they must say the same` |
 | OS2096 | `weak` or `class` misused | `\`weak\` goes with a reference to a class`; `a method of the class Node cannot take \`own this\`` |
-| OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and str is not` |
+| OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and string_view is not` |
 | OS2098 | a `shareable class` field changed after `Init` | `\`level\` is a field of the shareable class Config: it is set by Init and then only read` |
 | OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\` or \`debug\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
+| OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 
 ## Common mistakes and fixes
 
@@ -144,7 +145,7 @@ Often a missing bracket, a `?:` or a C operator OkayScript does not have (`x++` 
 module syntax
 
 void main() {
-    i32 a = 4
+    int a = 4
     print(a > 3 ? 1 : 2)
 }
 ```
@@ -161,8 +162,8 @@ Fix: there is no `?:`; use `if`/`else`.
 module syntaxfixed
 
 void main() {
-    i32 a = 4
-    i32 r = 2
+    int a = 4
+    int r = 2
     if (a > 3) {
         r = 1
     }
@@ -213,7 +214,7 @@ A typo, a name used outside the block it was declared in, or a name from another
 module scope
 
 void main() {
-    for (i32 i = 0; i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
     }
     print(i)
 }
@@ -231,7 +232,7 @@ Fix: declare the variable before the loop when it is needed after it.
 module scopefixed
 
 void main() {
-    i32 i = 0
+    int i = 0
     for (; i < 3; i++) {
     }
     print(i)
@@ -245,21 +246,21 @@ void main() {
 ### OS2002: wrong type
 
 A value of one type where another is needed. There are few automatic conversions: only widening to a wider integer
-of the same signedness, and `f32` to `f64`.
+of the same signedness, and `float` to `double`.
 
 ```okayscript error=OS2002
 module narrowing
 
 void main() {
-    i64 big = 7
-    i32 small = big
+    long big = 7
+    int small = big
     print(small)
 }
 ```
 
 ```text
-narrowing.okay:5:17: error OS2002: expected i32, found i64
-        i32 small = big
+narrowing.okay:5:17: error OS2002: expected int, found long
+        int small = big
                     ^
 ```
 
@@ -269,8 +270,8 @@ Fix: convert with `as` (it keeps the low bits).
 module narrowingfixed
 
 void main() {
-    i64 big = 7
-    i32 small = big as i32
+    long big = 7
+    int small = big as int
     print(small)
 }
 ```
@@ -287,26 +288,26 @@ A literal takes the type of where it goes, including the other side of an operat
 module fits
 
 void main() {
-    u8 a = 200
-    i64 b = a + 1000
+    unsigned char a = 200
+    long b = a + 1000
     print(b)
 }
 ```
 
 ```text
-fits.okay:5:17: error OS2003: 1000 does not fit in u8
-        i64 b = a + 1000
-                    ^
+fits.okay:5:18: error OS2003: 1000 does not fit in unsigned char
+        long b = a + 1000
+                     ^
 ```
 
-Fix: convert the variable first, so the literal becomes an `i64`.
+Fix: convert the variable first, so the literal becomes a `long`.
 
 ```okayscript run
 module fitsfixed
 
 void main() {
-    u8 a = 200
-    i64 b = a as i64 + 1000
+    unsigned char a = 200
+    long b = a as long + 1000
     print(b)
 }
 ```
@@ -322,11 +323,11 @@ There is no shadowing: an inner block cannot reuse a name, and there is no funct
 ```okayscript error=OS2004
 module twice
 
-i32 Area(i32 side) {
+int Area(int side) {
     return side * side
 }
 
-i32 Area(i32 w, i32 h) {
+int Area(int w, int h) {
     return w * h
 }
 
@@ -337,7 +338,7 @@ void main() {
 
 ```text
 twice.okay:7:5: error OS2004: `Area` is already defined (line 3)
-    i32 Area(i32 w, i32 h) {
+    int Area(int w, int h) {
         ^
 ```
 
@@ -346,7 +347,7 @@ Fix: give the functions different names, or use a default value.
 ```okayscript run
 module twicefixed
 
-i32 Area(i32 w, i32 h = -1) {
+int Area(int w, int h = -1) {
     if (h < 0) {
         return w * w
     }
@@ -369,7 +370,7 @@ void main() {
 ```okayscript error=OS2005
 module count
 
-i32 Add(i32 a, i32 b) {
+int Add(int a, int b) {
     return a + b
 }
 
@@ -385,7 +386,7 @@ count.okay:8:11: error OS2005: `Add` takes 2 arguments, got 3
 ```
 
 Fix: pass exactly the parameters (or give the last ones default values). `print` takes one value; print several
-values with several calls or build a `String`.
+values with several calls or build a `string`.
 
 ### OS2006: changing a parameter
 
@@ -394,12 +395,12 @@ A parameter without `ref` is only lent to be read.
 ```okayscript error=OS2006
 module param
 
-void Reset(i32 n) {
+void Reset(int n) {
     n = 0
 }
 
 void main() {
-    i32 x = 5
+    int x = 5
     Reset(x)
 }
 ```
@@ -415,12 +416,12 @@ Fix: make it `ref` and write `ref` at the call.
 ```okayscript run
 module paramfixed
 
-void Reset(ref i32 n) {
+void Reset(ref int n) {
     n = 0
 }
 
 void main() {
-    i32 x = 5
+    int x = 5
     Reset(ref x)
     print(x)
 }
@@ -439,8 +440,8 @@ write \`ref this\` to change it`).
 module unset
 
 void main() {
-    i32 total
-    for (i32 i = 0; i < 3; i++) {
+    int total
+    for (int i = 0; i < 3; i++) {
         total += i
     }
     print(total)
@@ -459,8 +460,8 @@ Fix: start it with a value.
 module unsetfixed
 
 void main() {
-    i32 total = 0
-    for (i32 i = 0; i < 3; i++) {
+    int total = 0
+    for (int i = 0; i < 3; i++) {
         total += i
     }
     print(total)
@@ -483,14 +484,14 @@ Taking an address, reading through a pointer, raw system calls and C calls need 
 module address
 
 void main() {
-    i32 x = 1
-    ptr<i32> p = &x
+    int x = 1
+    ptr<int> p = &x
 }
 ```
 
 ```text
 address.okay:5:18: error OS2009: `&` needs an `unsafe` block
-        ptr<i32> p = &x
+        ptr<int> p = &x
                      ^
 ```
 
@@ -500,9 +501,9 @@ Fix: put the pointer code in `unsafe { }` (and keep it as short as possible).
 module addressfixed
 
 void main() {
-    i32 x = 1
+    int x = 1
     unsafe {
-        ptr<i32> p = &x
+        ptr<int> p = &x
         *p = 5
     }
     print(x)
@@ -521,8 +522,8 @@ A struct literal must set every field that has no starting value.
 module literal
 
 struct Vec2 {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
 void main() {
@@ -537,14 +538,14 @@ literal.okay:9:13: error OS2010: field `y` of Vec2 is not set (and has no starti
                 ^
 ```
 
-Fix: set the field, or give it a starting value in the struct (`i32 y = 0`).
+Fix: set the field, or give it a starting value in the struct (`int y = 0`).
 
 ```okayscript run
 module literalfixed
 
 struct Vec2 {
-    i32 x
-    i32 y = 0
+    int x
+    int y = 0
 }
 
 void main() {
@@ -579,7 +580,7 @@ suffix.okay:4:11: error OS2011: a number suffix is not in the language: the type
               ^
 ```
 
-Fix: write the type where the value goes (`i64 n = 5`) or use `as` (`5 as i64`).
+Fix: write the type where the value goes (`long n = 5`) or use `as` (`5 as long`).
 
 ### OS2012: mixed types in an operator
 
@@ -587,14 +588,14 @@ Fix: write the type where the value goes (`i64 n = 5`) or use `as` (`5 as i64`).
 module mix
 
 void main() {
-    i32 count = 3
-    f64 total = 10.0
+    int count = 3
+    double total = 10.0
     print(total / count)
 }
 ```
 
 ```text
-mix.okay:6:17: error OS2012: `/` mixes f64 and i32: convert one side with `as`
+mix.okay:6:17: error OS2012: `/` mixes double and int: convert one side with `as`
         print(total / count)
                     ^
 ```
@@ -605,9 +606,9 @@ Fix: convert the integer to a float with `as`.
 module mixfixed
 
 void main() {
-    i32 count = 3
-    f64 total = 10.0
-    print(total / (count as f64))
+    int count = 3
+    double total = 10.0
+    print(total / (count as double))
 }
 ```
 
@@ -615,7 +616,7 @@ void main() {
 3.3333333333333335
 ```
 
-The same code OS2012 is used for `+` on strings (build a `String` instead), `<` on `str`, `foreach` over a `List`
+The same code OS2012 is used for `+` on strings (build a `string` instead), `<` on `string_view`, `foreach` over a `List`
 (use an index loop), `switch` on a `bool` (use `if` or `match`), and `==` on a struct without an `Equals` method.
 
 ### OS2013: a statement that does nothing
@@ -624,7 +625,7 @@ The same code OS2012 is used for `+` on strings (build a `String` instead), `<` 
 module nothing
 
 void main() {
-    i32 x = 1
+    int x = 1
     x + 1
 }
 ```
@@ -639,20 +640,20 @@ Fix: you probably meant `x += 1` or `x = x + 1`.
 
 ### OS2014: no main, or a wrong one
 
-`main` is `void main()` or `i32 main()`, with no parameters. Arguments come from `os.Args()` (`import std.os`).
+`main` is `void main()` or `int main()`, with no parameters. Arguments come from `os.Args()` (`import std.os`).
 
 ```okayscript error=OS2014
 module wrongmain
 
-i64 main() {
+long main() {
     return 0
 }
 ```
 
 ```text
-wrongmain.okay:3:5: error OS2014: `main` returns i32 or nothing
-    i64 main() {
-        ^
+wrongmain.okay:3:6: error OS2014: `main` returns int or nothing
+    long main() {
+         ^
 ```
 
 ### OS2016: conversion not allowed
@@ -661,23 +662,23 @@ wrongmain.okay:3:5: error OS2014: `main` returns i32 or nothing
 module toBool
 
 void main() {
-    i32 n = 1
+    int n = 1
     bool b = n as bool
     print(b)
 }
 ```
 
 ```text
-toBool.okay:5:16: error OS2016: cannot convert i32 to bool with `as`
+toBool.okay:5:16: error OS2016: cannot convert int to bool with `as`
         bool b = n as bool
                    ^
 ```
 
-Fix: compare instead: `bool b = n != 0`. For characters, go through `u32` (`c as u32`, `v as char`).
+Fix: compare instead: `bool b = n != 0`. For characters, go through `unsigned int` (`c as unsigned int`, `v as char`).
 
 ### OS2019 and OS2022: changing what cannot change
 
-`str` values, `.length`, and constants are read-only.
+`string_view` values, `.length`, and constants are read-only.
 
 ```okayscript error=OS2022
 module constant
@@ -695,7 +696,7 @@ constant.okay:6:5: error OS2022: `LIMIT` is a constant: it cannot be changed
         ^
 ```
 
-Fix: use a module variable (`i32 limit = 10`) when it has to change.
+Fix: use a module variable (`int limit = 10`) when it has to change.
 
 ### OS2020: not a constant
 
@@ -705,18 +706,18 @@ Array sizes, `case` values and the starting values of module variables must be k
 module arraysize
 
 void main() {
-    i32 n = 4
-    i32[n] cells
+    int n = 4
+    int[n] cells
 }
 ```
 
 ```text
 arraysize.okay:5:9: error OS2020: `n` is not a constant: an array size is known while compiling
-        i32[n] cells
+        int[n] cells
             ^
 ```
 
-Fix: use a `const`, or a `List<i32>` when the size is only known while running.
+Fix: use a `const`, or a `List<int>` when the size is only known while running.
 
 ```okayscript run
 module arraysizefixed
@@ -724,11 +725,11 @@ module arraysizefixed
 const N = 4
 
 void main() {
-    i32[N] cells
+    int[N] cells
     cells[3] = 9
     print(cells[3])
-    List<i32> grow = List<i32>()
-    for (i32 i = 0; i < 6; i++) {
+    List<int> grow = List<int>()
+    for (int i = 0; i < 6; i++) {
         grow.Push(i)
     }
     print(grow.Length())
@@ -748,7 +749,7 @@ void main() {
 module emptycase
 
 void main() {
-    i32 v = 1
+    int v = 1
     switch (v) {
         case 1:
         case 2:
@@ -771,7 +772,7 @@ Fix: list the values in one case.
 module emptycasefixed
 
 void main() {
-    i32 v = 1
+    int v = 1
     switch (v) {
         case 1, 2:
             print("one or two")
@@ -810,7 +811,7 @@ Fix: put `helpers.okay` (starting with `module helpers`) beside the file, or cor
 ```okayscript file=shop.okay
 module shop
 
-i32 Price() {
+int Price() {
     return 5
 }
 ```
@@ -830,7 +831,7 @@ buyer.okay:5:16: error OS2030: `Price` is private to module `shop`: add `public`
                    ^
 ```
 
-Fix: write `public i32 Price()` in `shop.okay`.
+Fix: write `public int Price()` in `shop.okay`.
 
 ### OS2048 and OS2049: ref at the call
 
@@ -840,14 +841,14 @@ A `ref` parameter needs `ref` at the call (OS2048), and one call cannot lend the
 ```okayscript error=OS2049
 module twiceLent
 
-void Swap(ref i32 a, ref i32 b) {
-    i32 t = a
+void Swap(ref int a, ref int b) {
+    int t = a
     a = b
     b = t
 }
 
 void main() {
-    i32 x = 1
+    int x = 1
     Swap(ref x, ref x)
 }
 ```
@@ -864,7 +865,7 @@ twiceLent.okay:11:21: error OS2049: `x` is lent to be changed twice in this call
 module cover
 
 void main() {
-    i32 n = 3
+    int n = 3
     match (n) {
         0 => print("zero")
         1 => print("one")
@@ -884,7 +885,7 @@ Fix: add an arm for the rest.
 module coverfixed
 
 void main() {
-    i32 n = 3
+    int n = 3
     match (n) {
         0 => print("zero")
         1 => print("one")
@@ -918,19 +919,19 @@ infer.okay:9:11: error OS2053: cannot tell what `T` is for `Zero`: write Zero<T>
               ^
 ```
 
-Fix: write the type argument: `Zero<i32>()`.
+Fix: write the type argument: `Zero<int>()`.
 
 ### OS2057 and OS2059: moves
 
-A value that needs cleanup (`String`, `List`, ...) moves when it is assigned to another variable, passed to an `own`
+A value that needs cleanup (`string`, `List`, ...) moves when it is assigned to another variable, passed to an `own`
 parameter or put in a collection. The old variable cannot be used until it is set again.
 
 ```okayscript error=OS2059
 module moved
 
 void main() {
-    String a = String("hello")
-    String b = a
+    string a = string("hello")
+    string b = a
     print(a.AsStr())
 }
 ```
@@ -947,16 +948,16 @@ word), which only lends it. See [Memory Management](Memory-Management).
 ```okayscript run
 module movedfixed
 
-void Show(String s) {
+void Show(string s) {
     print(s.AsStr())
 }
 
 void main() {
-    String a = String("hello")
+    string a = string("hello")
     Show(a)
-    String b = a
+    string b = a
     print(b.AsStr())
-    a = String("again")
+    a = string("again")
     print(a.AsStr())
 }
 ```
@@ -972,15 +973,15 @@ again
 ```okayscript error=OS2060
 module globallist
 
-List<i32> items
+List<int> items
 
 void main() {
 }
 ```
 
 ```text
-globallist.okay:3:11: error OS2060: a module variable cannot hold a List<i32>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)
-    List<i32> items
+globallist.okay:3:11: error OS2060: a module variable cannot hold a List<int>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)
+    List<int> items
               ^
 ```
 
@@ -989,12 +990,12 @@ Fix: keep the list in `main` and lend it to the functions that need it with `ref
 ```okayscript run
 module globallistfixed
 
-void Add(ref List<i32> items, i32 v) {
+void Add(ref List<int> items, int v) {
     items.Push(v)
 }
 
 void main() {
-    List<i32> items = List<i32>()
+    List<int> items = List<int>()
     Add(ref items, 4)
     Add(ref items, 5)
     print(items.Length())
@@ -1014,14 +1015,14 @@ mode, parameters and result. Methods with a default body may be left out.
 module missingmethod
 
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"
     }
 }
 
 struct Ring : Shape {
-    f64 r
+    double r
 }
 
 void main() {
@@ -1042,15 +1043,15 @@ Fix: write the method (`Name` keeps its default).
 module missingfixed
 
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"
     }
 }
 
 struct Ring : Shape {
-    f64 r
-    f64 Area(this) {
+    double r
+    double Area(this) {
         return 3.0 * r * r
     }
 }
@@ -1084,7 +1085,7 @@ variable used by a spawned function must be `threadlocal` or synchronized (OS208
 module race
 import std.thread
 
-i64 counter
+long counter
 
 void Bump() {
     counter += 1
@@ -1110,7 +1111,7 @@ module racefixed
 import std.thread
 import std.sync
 
-sync.Atomic<i64> counter
+sync.Atomic<long> counter
 
 void Bump() {
     counter.Add(1, sync.Order.SeqCst)
@@ -1137,14 +1138,14 @@ module passon
 
 enum E { Bad }
 
-i32 Get(i32 v) throws E {
+int Get(int v) throws E {
     if (v < 0) {
         throw E.Bad
     }
     return v
 }
 
-i32 Twice(i32 v) {
+int Twice(int v) {
     return try Get(v) * 2
 }
 
@@ -1166,14 +1167,14 @@ module passonfixed
 
 enum E { Bad }
 
-i32 Get(i32 v) throws E {
+int Get(int v) throws E {
     if (v < 0) {
         throw E.Bad
     }
     return v
 }
 
-i32 Twice(i32 v) throws E {
+int Twice(int v) throws E {
     return try Get(v) * 2
 }
 
@@ -1227,6 +1228,118 @@ void main() {
 1
 ```
 
+### OS2100: not a type name in OkayScript
+
+Since 2026-12-04 the built-in types have the C++ names, with fixed sizes: `signed char`, `short`, `int`, `long`,
+`unsigned char`, `unsigned short`, `unsigned int`, `unsigned long`, `float`, `double`, `bool`, `char`, and the text
+types `string_view` and `string`. Every other spelling is refused with OS2100, at the line and column where it is
+written, and the message says what to write. See [Data Types and Variables](Data-Types-and-Variables#integers).
+
+A name from before 2026-12-04 (`i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` `isize` `usize` `f32` `f64` `str`
+`String`, and the alias words `sbyte` `byte` `ushort` `uint` `ulong`):
+
+```okayscript error=OS2100
+module oldnames
+
+i64 Twice(i64 x) {
+    return x * 2
+}
+
+void main() {
+    print(Twice(21))
+}
+```
+
+```text
+oldnames.okay:3:1: error OS2100: `i64` is not a type in OkayScript any more: write `long`
+    i64 Twice(i64 x) {
+    ^
+```
+
+```okayscript error=OS2100
+module oldtext
+
+void main() {
+    String s = String("hi")
+    print(s.AsStr())
+}
+```
+
+```text
+oldtext.okay:4:5: error OS2100: `String` is not a type in OkayScript any more: write `string`
+        String s = String("hi")
+        ^
+```
+
+`signed` or `unsigned` alone (in C++ they mean `int` and `unsigned int`; OkayScript asks for the full name):
+
+```okayscript error=OS2100
+module signedalone
+
+void main() {
+    signed n = -3
+    print(n)
+}
+```
+
+```text
+signedalone.okay:4:5: error OS2100: `signed` alone is not a type in OkayScript: write `signed char` (8 bits), or `short`, `int` or `long` (they are signed)
+        signed n = -3
+        ^
+```
+
+A C++ spelling with more words than the OkayScript name (`long long`, `long int`, `short int`, `signed int`,
+`unsigned long long`, `long double`):
+
+```okayscript error=OS2100
+module longlong
+
+void main() {
+    long long big = 9000000000
+    print(big)
+}
+```
+
+```text
+longlong.okay:4:5: error OS2100: `long long` is not a type in OkayScript: write `long` (64 bits on every target)
+        long long big = 9000000000
+        ^
+```
+
+Fix: write the name the message gives. `long` is 64 bits on every target (also on Windows, where C++'s `long` is 32
+bits), so `long long` is not needed. To change old source files all at once, run
+`python3 scripts/okayscript_migrate_types.py FILE_OR_FOLDER` (it rewrites the type names in `.okay` files and leaves
+everything else alone).
+
+```okayscript run
+module typefixed
+
+long Twice(long x) {
+    return x * 2
+}
+
+void main() {
+    print(Twice(21))
+    string s = string("hi")
+    print(s.AsStr())
+    int n = -3
+    print(n)
+    long big = 9000000000
+    print(big)
+    List<unsigned char> bytes = List<unsigned char>()
+    bytes.Push(200)
+    print(bytes[0] as unsigned long)
+}
+```
+
+```output
+42
+hi
+-3
+9000000000
+200
+```
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1235,14 +1348,14 @@ innermost first. Panics cannot be caught.
 
 | Message | Cause | Also with `--release` |
 |---|---|---|
-| `index out of bounds (index I, length N)` | `a[i]` on an array, slice, `str`, `List`, or `CheckIndex` with `i >= n` (or negative) | yes |
-| `slice range out of bounds (range A..B, length N)` | `a[A..B]` outside the array, slice or `str` | yes |
-| `string slice not on a character boundary (range A..B, length N)` | a `str` slice that cuts a UTF-8 character | yes |
+| `index out of bounds (index I, length N)` | `a[i]` on an array, slice, `string_view`, `List`, or `CheckIndex` with `i >= n` (or negative) | yes |
+| `slice range out of bounds (range A..B, length N)` | `a[A..B]` outside the array, slice or `string_view` | yes |
+| `string slice not on a character boundary (range A..B, length N)` | a `string_view` slice that cuts a UTF-8 character | yes |
 | `division by zero`, `remainder by zero` | `/` or `%` by an integer zero | yes |
 | `integer overflow in T division` | the smallest signed value divided by `-1` | yes |
 | `shift past the width of T (count N)` | `<<` or `>>` by the width or more, or a negative count | yes |
 | `integer overflow in T addition` (`subtraction`, `multiplication`, `negation`) | `+ - *`, unary `-`, `++`, `--`, `+= -= *=` overflow | no: wraps |
-| `invalid character value (value N)` | `u32 as char` with a surrogate or a value above `0x10FFFF` | yes |
+| `invalid character value (value N)` | `unsigned int as char` with a surrogate or a value above `0x10FFFF` | yes |
 | `Pop on an empty List` | `List.Pop()` with no items | yes |
 | `the Map has no such key` | `Map.Get(key)` or `map[key]` for a missing key | yes |
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
@@ -1258,24 +1371,24 @@ innermost first. Panics cannot be caught.
 module overflow
 
 void main() {
-    i32 a = 2147483647
+    int a = 2147483647
     a++
 }
 ```
 
 ```text
-panic: integer overflow in i32 addition
-  at main (overflow.okay:5:6)
+panic: integer overflow in int addition
+  at main (main.okay:5:6)
 ```
 
 How to fix panics: check the index against `.length` or `Length()` first; test `Map.Has(key)` before `Get`; check a
-divisor for zero; use a wider type, `as i64`, or `math.WrappingAdd` (from `std.math`) when wrap-around is wanted.
+divisor for zero; use a wider type, `as long`, or `math.WrappingAdd` (from `std.math`) when wrap-around is wanted.
 
 ```okayscript panic
 module mapmiss
 
 void main() {
-    Map<str, i32> ages = Map<str, i32>()
+    Map<string_view, int> ages = Map<string_view, int>()
     ages.Set("ada", 36)
     print(ages.Get("ada"))
     print(ages.Get("bob"))
@@ -1288,15 +1401,15 @@ void main() {
 
 ```text
 panic: the Map has no such key
-  at std.collections.Map<str,i32>.Get (std/collections.okay:339:13)
-  at main (mapmiss.okay:7:16)
+  at std.collections.Map<string_view,int>.Get (std/collections.okay:339:13)
+  at main (main.okay:7:16)
 ```
 
 ```okayscript run
 module mapmissfixed
 
 void main() {
-    Map<str, i32> ages = Map<str, i32>()
+    Map<string_view, int> ages = Map<string_view, int>()
     ages.Set("ada", 36)
     if (ages.Has("bob")) {
         print(ages.Get("bob"))

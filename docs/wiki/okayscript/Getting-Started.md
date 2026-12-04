@@ -71,21 +71,21 @@ Hello, world!
 ```
 
 - `module hello` names the module. It must be the first thing in the file (comments may come before it).
-- `void main()` takes nothing. It returns nothing (exit code 0) or an `i32` (the exit code).
-- `print(x)` writes one number, `bool`, `char` or `str` and then a newline. `print()` writes only a newline.
+- `void main()` takes nothing. It returns nothing (exit code 0) or an `int` (the exit code).
+- `print(x)` writes one number, `bool`, `char` or `string_view` and then a newline. `print()` writes only a newline.
 
 A slightly bigger program with a function, a loop and a variable:
 
 ```okayscript run
 module squares
 
-i32 Square(i32 n) {
+int Square(int n) {
     return n * n
 }
 
 void main() {
-    i32 total = 0
-    for (i32 i = 1; i <= 4; i++) {
+    int total = 0
+    for (int i = 1; i <= 4; i++) {
         print(Square(i))
         total += Square(i)
     }
@@ -133,13 +133,13 @@ source line and a caret under the column, and ends with exit code 2.
 module oops
 
 void main() {
-    i32 count = true
+    int count = true
 }
 ```
 
 ```text
-oops.okay:4:17: error OS2002: expected i32, found bool
-        i32 count = true
+oops.okay:4:17: error OS2002: expected int, found bool
+        int count = true
                     ^
 ```
 
@@ -151,8 +151,8 @@ program runs (an index out of range, an integer overflow, a division by zero) is
 module bounds
 
 void main() {
-    i32[3] a = [1, 2, 3]
-    i32 i = 5
+    int[3] a = [1, 2, 3]
+    int i = 5
     print(a[i])
 }
 ```
@@ -186,12 +186,12 @@ them.
 
 ## Arguments and exit codes
 
-`main` can return an `i32`: that number is the program's exit code.
+`main` can return an `int`: that number is the program's exit code.
 
 ```okayscript run exit=3
 module three
 
-i32 main() {
+int main() {
     print("leaving with 3")
     return 3
 }
@@ -201,14 +201,14 @@ i32 main() {
 leaving with 3
 ```
 
-Command-line arguments come from `std.os`. `os.Args()` gives a `List<String>`; item 0 is the program's own path.
+Command-line arguments come from `std.os`. `os.Args()` gives a `List<string>`; item 0 is the program's own path.
 
 ```okayscript run
 module args
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length())
 }
 ```
@@ -219,7 +219,7 @@ void main() {
 
 A run with arguments (shown as text, because the example checker passes none). `args2.okay` is the program above
 with the `print` line replaced by
-`for (u64 i = 1; i < a.Length(); i++) { print(a[i].AsStr()) }`, which skips item 0:
+`for (unsigned long i = 1; i < a.Length(); i++) { print(a[i].AsStr()) }`, which skips item 0:
 
 ```text
 $ okayscript run args2.okay one "two words"
@@ -227,7 +227,7 @@ one
 two words
 ```
 
-`foreach` does not work on a `List` (only on arrays, slices and `str`); use an index loop as above.
+`foreach` does not work on a `List` (only on arrays, slices and `string_view`); use an index loop as above.
 
 ## Several files
 
@@ -238,15 +238,15 @@ Only names marked `public` can be used from another module, written `module.Name
 module geo
 
 public struct Point {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
-public i32 Dist(Point a, Point b) {
+public int Dist(Point a, Point b) {
     return Abs(a.x - b.x) + Abs(a.y - b.y)
 }
 
-i32 Abs(i32 v) {
+int Abs(int v) {
     if (v < 0) {
         return -v
     }

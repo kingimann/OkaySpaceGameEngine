@@ -23,7 +23,7 @@ only an order.
 - **Done:** the language for systems programs (sized numbers, structs, arrays, slices, pointers in `unsafe`, generics,
   interfaces with default bodies, bases and type parameters, `extend`, enums with data and `match`, closures,
   operators, default arguments, `do`-`while`, `when` blocks per OS and build kind, ownership with `Cleanup`, `Box`,
-  `List`, `Map`, `String`, classes with reference counts and `weak`, typed errors with no gaps left, threads with race
+  `List`, `Map`, `string`, classes with reference counts and `weak`, typed errors with no gaps left, threads with race
   checks), a
   standard library for text, collections, maths, files, folders, processes, clocks and threads, three targets, C
   interop, an optimizer that meets the speed target, a language server and a VS Code extension.
@@ -34,14 +34,15 @@ only an order.
   manager, compile-time tables, SIMD, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
-- **Being built (owner, 2026-12-04):**
-  - **C++-style type names.** `i8 i16 i32 i64` become `signed char short int long`, `u8 u16 u32 u64` become
-    `unsigned char unsigned short unsigned int unsigned long`, `f32 f64` become `float double`, `str` becomes
-    `string_view` and `String` becomes `string`. The sizes stay fixed on every target (`long` is 64-bit everywhere),
-    `char` stays one Unicode code point (32-bit, unsigned), and the old names will be refused with an error that names
-    the new one. Every source file is migrated by `scripts/okayscript_migrate_types.py`. **Until that change is merged,
-    the names on these pages are the ones the compiler accepts today** (the examples are compiled and run, so they
-    always show what works).
+- **Asked for by the owner on 2026-12-04:**
+  - **C++-style type names: done on 2026-12-04** (**Implemented**, linux-x64, linux-arm64, windows-x64, and in the
+    script VM). The types are `signed char`, `short`, `int`, `long`, `unsigned char`, `unsigned short`,
+    `unsigned int`, `unsigned long`, `float`, `double`, `bool`, `char`, `string_view` and `string` (before: `i8` ...
+    `u64`, `f32`, `f64`, `str`, `String`). The sizes stay fixed on every target (`long` is 64-bit everywhere), `char`
+    stays one Unicode code point (32-bit, unsigned), and the old names are refused with OS2100, which names the new
+    one. Source files were migrated by `scripts/okayscript_migrate_types.py`; generated code did not change. Function
+    names that contain an old type name (`ParseI64`, `AsStr`, `SinF32`, ...) are kept for now: the owner decides
+    ([Standard Library Reference](Standard-Library-Reference#names-kept-for-now)).
   - **Familiar syntax, planned after the type names:** `function Name(...) -> type` declarations, `constructor` and
     `destructor`, `public`/`private`/`protected`/`internal` enforced, `list<T>` and `map<K, V>` with `[...]`/`{...}`
     literals and the standard operations (Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains, Find), `repeat N`,
@@ -59,9 +60,9 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 0 | Inspection and design | **Done** | 2026-12-02 | |
 | 1 | OkayCodegen: the back end taken out of okay-cc and shared | **Done** | 2026-12-02 (section 14) | |
 | 2 | First native programs (numbers, structs, functions, `unsafe`, system calls, static ELF) | **Done** | 2026-12-02 (section 15) | |
-| 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `str`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
+| 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `string_view`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
 | 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47) | the `??` and `?.` operators of the design (not in the compiler); `extend` of a generic type, an interface with more than one base, methods with their own type parameters, `const` type parameters (OS2011) |
-| 5 | Ownership and the heap: moves, `own`/`ref`, `Cleanup`, `Box`, `List`, `Map`, `String` | **Done**, with gaps | 2026-12-02 (section 22) | a `str` taken from a `String` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
+| 5 | Ownership and the heap: moves, `own`/`ref`, `Cleanup`, `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
 | 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
 | 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `std.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
@@ -89,8 +90,8 @@ in priority order. State on 2026-12-04:
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |
-| 8 | Heap, `Box`, `Cleanup`, moves | **Done** (str borrows not checked) |
-| 9 | `List`, `Map`, `String`, number formatting and parsing, sort | **Done** |
+| 8 | Heap, `Box`, `Cleanup`, moves | **Done** (`string_view` borrows not checked) |
+| 9 | `List`, `Map`, `string`, number formatting and parsing, sort | **Done** |
 | 10 | Interfaces with dynamic dispatch, `is`/`as` | **Done**, with default bodies, `extend`, a base interface, generic interfaces and generic structs implementing one (section 47) |
 | 11 | Function values and closures | **Done** |
 | 12 | `ref` and out parameters | **Done** |
@@ -104,7 +105,7 @@ in priority order. State on 2026-12-04:
 | 20 | Compile-time choices per OS and build option | **Done**: `when` on `os`, `arch`, `release`, `debug` (section 48) |
 | 21 | Tables computed at compile time | **Planned** (after the optimizer) |
 | 22 | SIMD vector types | **Planned** |
-| 23 | Arrays over 1 MiB, growable byte buffers | **Incomplete**: `List<u8>` grows; a fixed array over 1 MiB is still refused (OS2021) |
+| 23 | Arrays over 1 MiB, growable byte buffers | **Incomplete**: `List<unsigned char>` grows; a fixed array over 1 MiB is still refused (OS2021) |
 | 24 | `dynamic` values inside module code | **Planned** (the word is refused: OS2011, "a later stage") |
 | 25 | Floats in registers, inlining | **Done** |
 
@@ -114,16 +115,16 @@ The 1 MiB limit, as the compiler says it today:
 module big
 
 void main() {
-    i64[200000] a
+    long[200000] a
     a[0] = 1
     print(a[0])
 }
 ```
 
 ```text
-big.okay:4:9: error OS2021: an array of 200000 i64 is too large (the limit is 1 MiB)
-        i64[200000] a
-            ^
+big.okay:4:10: error OS2021: an array of 200000 long is too large (the limit is 1 MiB)
+        long[200000] a
+             ^
 ```
 
 A `List` has no such limit:
@@ -132,8 +133,8 @@ A `List` has no such limit:
 module biglist
 
 void main() {
-    List<i64> a = List<i64>()
-    for (i64 i = 0; i < 200000; i++) {
+    List<long> a = List<long>()
+    for (long i = 0; i < 200000; i++) {
         a.Push(i)
     }
     print(a[199999])
@@ -172,7 +173,7 @@ None of these compile today; the design note gives the intended shape (as `text`
 - `??` and `?.` on optional values (stage 4 list in section 11; `match` with `Has`/`None` works today).
 - `defer`, attributes such as `@packed`, `@align(16)`, `@c_layout` (the grammar sketch of section 1.4; the compiler
   never reorders fields, so every struct already has C's layout).
-- `const` generic parameters (`const usize N`).
+- `const` generic parameters (`const unsigned long N`).
 - `--freestanding` builds with no OS layer (section 6.5).
 - `std.io` buffered readers and writers; `std.crypto` will call libsodium through C interop when needed (CLAUDE.md rule
   18: cryptography is never written by us).

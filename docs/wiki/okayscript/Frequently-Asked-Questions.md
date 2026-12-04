@@ -30,10 +30,17 @@ hold any value and scoping is dynamic. In a module file every value has a fixed 
 module files; the script mode is in `docs/scripting/okayscript.md`.
 
 **Does it look like C, C++ or C#?**
-The surface is C-family and type-first (`i32 Add(i32 a, i32 b) { .. }`, `for`, `while`, `switch`), with optional
+The surface is C-family and type-first (`int Add(int a, int b) { .. }`, `for`, `while`, `switch`), with optional
 semicolons. The rules are its own: parameter modes (`ref`, `own`), no `null`, no implicit narrowing, `switch` without
 fall-through, `match` that must cover every case, typed errors. The
 [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide) maps C++ habits to OkayScript.
+
+**Are the type names the same as in C++?**
+The words are (since 2026-12-04): `signed char`, `short`, `int`, `long`, `unsigned char` ... `unsigned long`,
+`float`, `double`, `bool`, `char`, `string`, `string_view`. The sizes are not left to the platform: they are fixed and
+the same on every target, so `long` is 64-bit also on Windows. `char` is one Unicode character (4 bytes), and the
+8-bit integers are `signed char` and `unsigned char`. The older names (`i32`, `u8`, `f64`, `str`, `String`, ...) and
+spellings such as `long long` are refused with OS2100. See [Data Types and Variables](Data-Types-and-Variables#integers).
 
 **Is there a formal grammar?**
 The grammar sketch is in `docs/scripting/okayscript_systems_design.md` section 1.4 (it also shows planned parts).
@@ -41,8 +48,8 @@ What the compiler accepts today is on [Language Reference](Language-Reference); 
 (`okayscript/native/src/ModuleParser.cpp`) is the final word.
 
 **Is Unicode supported?**
-Yes for text: `str` and `String` hold UTF-8, `char` is a full Unicode character, `foreach` over a `str` decodes
-UTF-8, and slicing a `str` in the middle of a character panics. Names in code are ASCII only. There is no Unicode
+Yes for text: `string_view` and `string` hold UTF-8, `char` is a full Unicode character, `foreach` over a `string_view` decodes
+UTF-8, and slicing a `string_view` in the middle of a character panics. Names in code are ASCII only. There is no Unicode
 case mapping or normalization (no third-party data tables, by the project's rules).
 
 ## Running and platforms
@@ -89,7 +96,7 @@ No. A value that may be missing is `T?` (`Optional<T>`, with `None` and `Has(v)`
 **Is it memory-safe?**
 Outside `unsafe` blocks: indexes and slices are bounds-checked, there are no null pointers, moved values cannot be
 used, borrows of `ref` parameters and lambdas cannot escape, and data races on module variables are refused when a
-program uses threads. Known gaps (**Incomplete**): a `str` taken from a `String` can outlive the `String` (not checked
+program uses threads. Known gaps (**Incomplete**): a `string_view` taken from a `string` can outlive the `string` (not checked
 yet), and `unsafe` code is trusted. See [Memory Management](Memory-Management).
 
 **What does exit code 70 mean?**
@@ -127,14 +134,14 @@ They are not in the language: `++`, `--` and assignments are statements, and the
 keeps every change to a variable on its own line. Use an `if`/`else`.
 
 **Why does `foreach` not work on a `List`?**
-`foreach` works on fixed arrays, slices and `str` only (**Incomplete**). For a `List`, loop over the index:
-`for (u64 i = 0; i < list.Length(); i++) { .. list[i] .. }`.
+`foreach` works on fixed arrays, slices and `string_view` only (**Incomplete**). For a `List`, loop over the index:
+`for (unsigned long i = 0; i < list.Length(); i++) { .. list[i] .. }`.
 
 **Is there function overloading?**
 No, on purpose: a call always has one meaning. Use different names, or default argument values.
 
 **Is there inheritance?**
-Not of fields. Use interfaces (`interface Shape { f64 Area(this) }`, `struct Circle : Shape`) and composition. An
+Not of fields. Use interfaces (`interface Shape { double Area(this) }`, `struct Circle : Shape`) and composition. An
 interface method may have a default body that every struct without its own gets, an interface may extend one other
 (`interface Solid : Shape`), and `extend Type : I { .. }` adds an interface and methods to an existing type. See
 [Structures and Objects](Structures-and-Objects#default-method-bodies).
@@ -144,7 +151,7 @@ With a `when` block: `when os == windows { .. } else { .. }`, also on `arch`, `r
 branch is checked. See [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 **Is there string interpolation or `+` on strings?**
-Not yet: `$"..."` is **Planned** (OS2011), and `+` on `str` is refused (OS2012). Build text with `String`:
+Not yet: `$"..."` is **Planned** (OS2011), and `+` on `string_view` is refused (OS2012). Build text with `string`:
 `s.Append("x")`, `s.AppendI64(n)`, `s.Push(c)`.
 
 **Is there `async`/`await`?**

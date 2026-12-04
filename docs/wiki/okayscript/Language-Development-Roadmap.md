@@ -34,6 +34,21 @@ only an order.
   manager, compile-time tables, SIMD, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
+- **Being built (owner, 2026-12-04):**
+  - **C++-style type names.** `i8 i16 i32 i64` become `signed char short int long`, `u8 u16 u32 u64` become
+    `unsigned char unsigned short unsigned int unsigned long`, `f32 f64` become `float double`, `str` becomes
+    `string_view` and `String` becomes `string`. The sizes stay fixed on every target (`long` is 64-bit everywhere),
+    `char` stays one Unicode code point (32-bit, unsigned), and the old names will be refused with an error that names
+    the new one. Every source file is migrated by `scripts/okayscript_migrate_types.py`. **Until that change is merged,
+    the names on these pages are the ones the compiler accepts today** (the examples are compiled and run, so they
+    always show what works).
+  - **Familiar syntax, planned after the type names:** `function Name(...) -> type` declarations, `constructor` and
+    `destructor`, `public`/`private`/`protected`/`internal` enforced, `list<T>` and `map<K, V>` with `[...]`/`{...}`
+    literals and the standard operations (Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains, Find), `repeat N`,
+    `repeat until`, `for i in a..b`, named arguments, properties (`get`/`set`), `async`/`await` with a real scheduler,
+    and events (`event`, `emit`, subscribe/unsubscribe), in both the native compiler and the script VM. Each will be
+    marked Implemented on these pages only when it runs, is tested and is migrated everywhere. Until then it is
+    **Planned** and no page shows it as working code.
 
 ## The stages
 

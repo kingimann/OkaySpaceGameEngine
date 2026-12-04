@@ -1,6 +1,7 @@
 #pragma once
 // The RHI test scene and picture helpers, shared by tests/test_rhi.cpp (Software, headless),
-// tests/test_rhi_gl.cpp (OpenGL vs Software under Xvfb) and tests/test_rhi_d3d11.cpp (Direct3D 11 on WARP vs Software, Windows).
+// tests/test_rhi_gl.cpp (OpenGL vs Software under Xvfb) and tests/rhi_device_checks.hpp (Direct3D 11 and 12 on WARP vs Software,
+// Windows).
 // Each shader has GLSL, HLSL and C++ twins. The scene uses every round 1 feature:
 // a clear, a non-indexed triangle with vertex colours, an indexed cube with perspective, depth
 // test and back-face culling, a textured quad (nearest and linear samplers, repeat wrap), and an
@@ -404,8 +405,9 @@ inline bool DrawParticleScene(rhi::Device& dev, const ParticleScene& sc, bool in
     return ok ? true : failWith("particle scene");
 }
 
-/// A 5 x 3 render-target texture made with data reads back byte for byte (and leaves no resource behind).
-inline bool UploadReadsBack(rhi::Device& dev) {
+/// A 5 x 3 render-target texture made with data reads back byte for byte (and leaves no resource behind). `settle`, when
+/// given, runs before the leak check (a device with frames in flight ends its frames there, so destroyed resources go).
+inline bool UploadReadsBack(rhi::Device& dev, void (*settle)(rhi::Device&) = nullptr) {
     std::uint8_t px[5 * 3 * 4];
     for (int i = 0; i < 60; ++i) px[i] = (std::uint8_t)(i * 4 + 1);
     rhi::TextureDesc td; td.width = 5; td.height = 3; td.renderTarget = true; td.initialData = px;
@@ -413,6 +415,7 @@ inline bool UploadReadsBack(rhi::Device& dev) {
     std::vector<std::uint8_t> back;
     const bool ok = t && dev.ReadTexture(t, back) && back.size() == 60 && std::memcmp(back.data(), px, 60) == 0;
     dev.Destroy(t);
+    if (settle) settle(dev);
     return ok && dev.LiveResources() == 0;
 }
 

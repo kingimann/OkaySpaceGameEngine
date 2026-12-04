@@ -78,17 +78,19 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **What:** An opt-in explicit-API sibling of the Direct3D 11 backend, used only by the player when Build Game asks for it.
 - **Parts:**
   - 38.4.1 Opt-in selection - `player/PlayerRun.cpp` - Build Game "Prefer Direct3D 12" (config `d3d12=1`); the editor does not use it
-  - 38.4.2 Device and command plumbing - `Render/D3D12Renderer` - isolated device, queue, list, descriptors and an offscreen target; GPU wait and barriers
+  - 38.4.2 Device and command plumbing - `Render/D3D12Renderer` - isolated device, queue, list, descriptors and an offscreen target; barriers; a ring of 3 frames in flight (allocator, upload buffers, shader-visible descriptor range and a fence value per slot): the CPU waits only when the slot it takes next is still busy; texture uploads are recorded on the frame's list and old resources are released once their frame's fence passes (no wait per frame, no wait mid-frame)
   - 38.4.3 Shader - `Render/D3D12Renderer` - a copy of the Direct3D 11 HLSL (`kHLSL12`, ps_5_1) so shading matches
   - 38.4.4 Features - `Render/D3D12Renderer` - sun shadow map with PCF, fog, textures; per the file comment up to 4x MSAA and a planar ground shadow; normal, gloss, AO, metallic-roughness and emissive maps (the header comment was corrected to match the code)
   - 38.4.5 Missing - `Render/D3D12Renderer` - no cascades, no spot or point shadows, no post chain, no GPU skinning, no sky pass (no matches in the source)
-- **Code:** `Render/D3D12Renderer`
-- **API:** `D3D12Renderer::Init`, `D3D12Renderer::RenderToPixels`, Build Game "Prefer Direct3D 12"
+  - 38.4.6 Read-back and timing - `Render/D3D12Renderer` - a ring of read-back buffers per stream: `SetReadbackStream(id)` returns the newest finished frame without waiting (the player's single camera uses it); the synchronous read-back waits once for its frame; `HardwareTimer()` stamps timestamp queries into a query heap, resolved at the end of the frame and read when its fence passes; draws, uploads, constants and read-backs counted into the render statistics; `CpuWaits` / `FullGpuWaits` count the waits
+  - 38.4.7 RHI device - `Render/RHI/D3D12Device` - the RHI's Direct3D 12 device (`rhi::CreateD3D12Device`): buffers (dynamic ones in the upload ring), textures, samplers, shaders (the RHI HLSL, shader model 5.0), pipeline state objects cached by description, one root signature (b0 root constant buffer, t0-t7 and s0-s7 tables), recorded transitions as barriers, instancing, read-back; 3 frames in flight with a fence value each (`Stats::frameWaits`)
+- **Code:** `Render/D3D12Renderer`, `Render/RHI/D3D12Device`
+- **API:** `D3D12Renderer::Init`, `D3D12Renderer::RenderToPixels`, `D3D12Renderer::SetReadbackStream`, `D3D12Renderer::HardwareTimer`, `rhi::CreateD3D12Device`, Build Game "Prefer Direct3D 12"
 - **Editor:** Build Game > GPU renderer > Prefer Direct3D 12 (Windows only)
-- **Docs:** `docs/rendering/lighting.md` (limitations)
-- **Tests:** -
-- **Status:** Partial - opt-in and incomplete; the source says it is compile and link verified through MinGW and "intended to be runtime-tested on Windows"
-- **Open:** (the header and code now agree: up to 4x MSAA is applied); labelled "preview" in Build Settings; no post effects, cascades or skinning; no runtime test
+- **Docs:** `docs/rendering/lighting.md` (limitations), `docs/rendering/rhi.md` ("Direct3D 12")
+- **Tests:** `rhi_d3d12` (Windows only, WARP: the RHI device against Software in rhi_d3d11's scenes, the PSO cache, barriers, 10 frames with at most 7 frame-slot waits), `d3d12_renderer` (Windows only, WARP: a fixed scene against the software renderer, one wait per synchronous frame, at most one full wait in 10 streamed frames, the GPU timer)
+- **Status:** Partial - opt-in and incomplete; compiled with MinGW only; the WARP tests are registered for the windows-tests workflow and had not run yet when they were added (2026-12-03)
+- **Open:** labelled "preview" in Build Settings; no post effects, cascades or skinning; the renderer does not draw through the RHI device yet
 - **Related:** 38.1, 38.3, 2.3
 - **Words:** D3D12, Direct3D 12, DirectX 12, explicit API, command queue, opt-in backend
 - **Seen as:** characters do not animate or post effects are off when D3D12 is chosen; shadows only from one sun

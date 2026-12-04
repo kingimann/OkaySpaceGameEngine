@@ -53,12 +53,7 @@ TextureHandle WrapD3D11ShaderView(Device&, void*, int, int) { return {}; }
 
 #include "okay/Core/Log.hpp"
 #include "BackendTables.hpp"
-#include "okay/Texture/Convert.hpp"   // FloatToHalf / HalfToFloat (RGBA16F upload and read-back)
-
-#include <d3d11.h>
-#if !defined(OKAY_XBOX_UWP)
-#include <d3dcompiler.h>
-#endif
+#include "D3DShared.hpp"   // HLSL compile, formats, blend / compare mappings, pixel conversions (shared with Direct3D 12)
 
 #include <cstdio>
 #include <cstring>
@@ -101,73 +96,11 @@ struct DPipe {
     void Release() { SafeRelease(layout); SafeRelease(blend); SafeRelease(depth); SafeRelease(raster); }
 };
 
-DXGI_FORMAT TexFormat(Format f, bool sampledDepth) {
-    switch (f) {
-        case Format::RGBA8: return DXGI_FORMAT_R8G8B8A8_UNORM;
-        case Format::RGBA16F: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-        case Format::RGBA32F: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-        case Format::Depth: return sampledDepth ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_D24_UNORM_S8_UINT;
-    }
-    return DXGI_FORMAT_R8G8B8A8_UNORM;
-}
-int GpuBytesPerPixel(Format f) { return f == Format::RGBA8 || f == Format::Depth ? 4 : (f == Format::RGBA16F ? 8 : 16); }
-
-D3D11_BLEND BlendD3D(BlendFactor f, bool alpha) {
-    // The alpha factors may not name a colour (Direct3D refuses *_COLOR there); for the alpha
-    // channel OpenGL's SRC_COLOR reads the source alpha anyway, so the alpha twin is the same maths.
-    switch (f) {
-        case BlendFactor::Zero: return D3D11_BLEND_ZERO;
-        case BlendFactor::One: return D3D11_BLEND_ONE;
-        case BlendFactor::SrcColor: return alpha ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_SRC_COLOR;
-        case BlendFactor::OneMinusSrcColor: return alpha ? D3D11_BLEND_INV_SRC_ALPHA : D3D11_BLEND_INV_SRC_COLOR;
-        case BlendFactor::DstColor: return alpha ? D3D11_BLEND_DEST_ALPHA : D3D11_BLEND_DEST_COLOR;
-        case BlendFactor::OneMinusDstColor: return alpha ? D3D11_BLEND_INV_DEST_ALPHA : D3D11_BLEND_INV_DEST_COLOR;
-        case BlendFactor::SrcAlpha: return D3D11_BLEND_SRC_ALPHA;
-        case BlendFactor::OneMinusSrcAlpha: return D3D11_BLEND_INV_SRC_ALPHA;
-        case BlendFactor::DstAlpha: return D3D11_BLEND_DEST_ALPHA;
-        case BlendFactor::OneMinusDstAlpha: return D3D11_BLEND_INV_DEST_ALPHA;
-    }
-    return D3D11_BLEND_ONE;
-}
-
-D3D11_COMPARISON_FUNC CompareD3D(CompareOp c) {
-    switch (c) {
-        case CompareOp::Never: return D3D11_COMPARISON_NEVER;
-        case CompareOp::Less: return D3D11_COMPARISON_LESS;
-        case CompareOp::Equal: return D3D11_COMPARISON_EQUAL;
-        case CompareOp::LessEqual: return D3D11_COMPARISON_LESS_EQUAL;
-        case CompareOp::Greater: return D3D11_COMPARISON_GREATER;
-        case CompareOp::NotEqual: return D3D11_COMPARISON_NOT_EQUAL;
-        case CompareOp::GreaterEqual: return D3D11_COMPARISON_GREATER_EQUAL;
-        case CompareOp::Always: return D3D11_COMPARISON_ALWAYS;
-    }
-    return D3D11_COMPARISON_LESS_EQUAL;
-}
-
-DXGI_FORMAT VertexFormatD3D(VertexFormat f) {
-    switch (f) {
-        case VertexFormat::Float1: return DXGI_FORMAT_R32_FLOAT;
-        case VertexFormat::Float2: return DXGI_FORMAT_R32G32_FLOAT;
-        case VertexFormat::Float3: return DXGI_FORMAT_R32G32B32_FLOAT;
-        case VertexFormat::Float4: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-        case VertexFormat::UNorm8x4: return DXGI_FORMAT_R8G8B8A8_UNORM;
-    }
-    return DXGI_FORMAT_R32G32B32_FLOAT;
-}
-
-// CPU pixels (BytesPerPixel layout) -> GPU rows for UpdateSubresource / initial data.
-void ToGpu(Format f, const void* src, int w, int h, std::vector<unsigned char>& out) {
-    const std::size_t n = (std::size_t)w * h * 4;
-    if (f == Format::RGBA16F) {
-        out.resize(n * 2);
-        const float* s = static_cast<const float*>(src);
-        std::uint16_t* d = reinterpret_cast<std::uint16_t*>(out.data());
-        for (std::size_t i = 0; i < n; ++i) d[i] = tex::FloatToHalf(s[i]);
-    } else {
-        const std::size_t bytes = n * (f == Format::RGBA32F ? 4 : 1);
-        out.assign(static_cast<const unsigned char*>(src), static_cast<const unsigned char*>(src) + bytes);
-    }
-}
+using d3d::TexFormat; using d3d::GpuBytesPerPixel; using d3d::BlendD3D; using d3d::CompareD3D; using d3d::VertexFormatD3D;
+using d3d::ToGpu;
+#if !defined(OKAY_XBOX_UWP)
+using d3d::CompileStage;
+#endif
 
 // The context state Submit changes, saved and put back (every Get* adds a reference).
 struct SavedState {
@@ -259,11 +192,8 @@ public:
     }
 
     TextureHandle CreateTexture(const TextureDesc& d) override {
-        if (d.width <= 0 || d.height <= 0 || d.width > m_caps.maxTextureSize || d.height > m_caps.maxTextureSize) {
-            SetError("CreateTexture: bad size"); return {};
-        }
+        if (const char* bad = table::CheckTextureDesc(d, m_caps.maxTextureSize)) { SetError(bad); return {}; }
         const bool depth = IsDepth(d.format);
-        if (depth && d.initialData) { SetError("CreateTexture: a depth texture takes no initial data"); return {}; }
         D3D11_TEXTURE2D_DESC td; std::memset(&td, 0, sizeof(td));
         td.Width = (UINT)d.width; td.Height = (UINT)d.height; td.MipLevels = 1; td.ArraySize = 1;
         td.Format = TexFormat(d.format, depth && d.sampled);
@@ -312,15 +242,7 @@ public:
     }
 
     SamplerHandle CreateSampler(const SamplerDesc& d) override {
-        D3D11_SAMPLER_DESC sd; std::memset(&sd, 0, sizeof(sd));
-        const bool minL = d.minFilter == Filter::Linear, magL = d.magFilter == Filter::Linear;
-        sd.Filter = minL ? (magL ? D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D11_FILTER_MIN_LINEAR_MAG_MIP_POINT)
-                         : (magL ? D3D11_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_POINT);
-        sd.AddressU = d.wrapU == Wrap::Repeat ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.AddressV = d.wrapV == Wrap::Repeat ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-        sd.MaxAnisotropy = 1; sd.MinLOD = 0.0f; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        D3D11_SAMPLER_DESC sd; d3d::FillSamplerDesc(d, sd);
         ID3D11SamplerState* s = nullptr;
         if (FAILED(m_dev->CreateSamplerState(&sd, &s)) || !s) { SetError("CreateSampler: CreateSamplerState failed"); return {}; }
         SamplerHandle h{NextId()}; m_samplers[h.id] = s; return h;
@@ -341,10 +263,10 @@ public:
     }
 
     bool UpdateBuffer(BufferHandle h, std::size_t offset, const void* data, std::size_t bytes) override {
-        auto it = m_buffers.find(h.id);
-        if (it == m_buffers.end() || !data || offset + bytes > it->second.size) { SetError("UpdateBuffer: bad buffer or range"); return false; }
+        DBuf* bp = table::UpdateTarget(m_buffers, h.id, offset, bytes, data);
+        if (!bp) { SetError("UpdateBuffer: bad buffer or range"); return false; }
         if (!bytes) return true;
-        DBuf& b = it->second;
+        DBuf& b = *bp;
         if (b.dynamic) {   // the whole buffer through Map(WRITE_DISCARD); a part goes into the CPU copy first
             std::memcpy(b.shadow.data() + offset, data, bytes);
             D3D11_MAPPED_SUBRESOURCE ms;
@@ -355,7 +277,7 @@ public:
             return true;
         }
         D3D11_BOX box; box.left = (UINT)offset; box.right = (UINT)(offset + bytes); box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
-        m_ctx->UpdateSubresource(it->second.buf, 0, &box, data, 0, 0);
+        m_ctx->UpdateSubresource(b.buf, 0, &box, data, 0, 0);
         CountUpload(bytes);
         return true;
     }
@@ -400,15 +322,7 @@ public:
         for (int y = 0; y < t.h; ++y) {
             const unsigned char* src = static_cast<const unsigned char*>(ms.pData) + (std::size_t)y * ms.RowPitch;
             unsigned char* dst = out.data() + (std::size_t)y * t.w * cpuBpp;
-            if (t.fmt == Format::RGBA16F) {
-                for (int i = 0; i < t.w * 4; ++i) {
-                    std::uint16_t hv; std::memcpy(&hv, src + i * 2, 2);
-                    const float f = tex::HalfToFloat(hv);
-                    std::memcpy(dst + i * 4, &f, 4);
-                }
-            } else {
-                std::memcpy(dst, src, (std::size_t)t.w * cpuBpp);
-            }
+            d3d::FromGpuRow(t.fmt, src, t.w, dst);
         }
         m_ctx->Unmap(st, 0);
         st->Release();
@@ -417,19 +331,8 @@ public:
     bool TextureSize(TextureHandle h, int& w, int& hh) const override { return table::TextureSize(m_textures, h.id, w, hh); }
     TextureHandle BackBuffer(SwapChainHandle s) override { return table::BackBuffer(m_swap, s.id); }
     bool ResizeSwapChain(SwapChainHandle s, int width, int height) override {
-        auto it = m_swap.find(s.id);
-        if (it == m_swap.end() || width <= 0 || height <= 0) return false;
-        DTex& old = m_textures[it->second];
-        if (old.w == width && old.h == height) return true;
-        TextureDesc td; td.width = width; td.height = height; td.renderTarget = true; td.sampled = true;
-        const TextureHandle t = CreateTexture(td);
-        if (!t) return false;
-        DTex fresh = m_textures[t.id];
-        m_textures.erase(t.id);
-        old.Release();
-        fresh.swapChain = s.id;
-        old = fresh;   // the back buffer keeps its handle
-        return true;
+        return table::ResizeBackBuffer(m_swap, m_textures, s.id, width, height,
+                                       [this](const TextureDesc& td) { return CreateTexture(td); }, [](DTex& t) { t.Release(); });
     }
     bool Present(SwapChainHandle s) override { return m_swap.count(s.id) != 0; }
     std::size_t LiveResources() const override {
@@ -491,33 +394,11 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> m_swap;   // swap chain -> its back buffer texture
 };
 
-#if !defined(OKAY_XBOX_UWP)
-bool CompileStage(const std::string& body, const char* entry, const char* profile, const char* name,
-                  std::vector<unsigned char>& out, std::string& error) {
-    const std::string src = std::string(kHlslPrelude) + body;
-    ID3DBlob* blob = nullptr; ID3DBlob* err = nullptr;
-    if (FAILED(D3DCompile(src.c_str(), (SIZE_T)src.size(), name, nullptr, nullptr, entry, profile, 0, 0, &blob, &err)) || !blob) {
-        error = err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string("unknown error");
-        if (err) err->Release();
-        if (blob) blob->Release();
-        return false;
-    }
-    if (err) err->Release();
-    const unsigned char* p = static_cast<const unsigned char*>(blob->GetBufferPointer());
-    out.assign(p, p + blob->GetBufferSize());
-    blob->Release();
-    return true;
-}
-#endif
 
 ShaderHandle D3D11Device::CreateShader(const ShaderDesc& d) {
-    const std::string err = ValidateShaderDesc(d);
-    if (!err.empty()) { SetError("CreateShader: " + err); return {}; }
-    if (d.hlslVertex.empty() || d.hlslFragment.empty()) { SetError(std::string("CreateShader '") + d.debugName + "': no HLSL for the Direct3D 11 backend"); return {}; }
-    const std::string herr = ValidateHlslDesc(d);
-    if (!herr.empty()) { SetError(std::string("CreateShader '") + d.debugName + "': " + herr); return {}; }
+    const std::string problem = d3d::ShaderProblem(d, "Direct3D 11");
+    if (!problem.empty()) { SetError(problem); return {}; }
 #if defined(OKAY_XBOX_UWP)
-    SetError(std::string("CreateShader '") + d.debugName + "': a UWP app has no run-time HLSL compiler (RHI shaders are not in the shader bundle yet)");
     return {};
 #else
     std::vector<unsigned char> vsCode, psCode;
@@ -609,17 +490,15 @@ bool D3D11Device::Submit(const CommandList& list) {
             case CommandList::Op::Transition: ++m_stats.transitions; break;
             case CommandList::Op::BeginPass: {
                 const RenderPassDesc& p = list.Pass(cmd.a);
-                auto ct = p.color ? m_textures.find(p.color.id) : m_textures.end();
-                auto dt = p.depth ? m_textures.find(p.depth.id) : m_textures.end();
-                if ((p.color && (ct == m_textures.end() || !ct->second.rtv)) ||
-                    (p.depth && (dt == m_textures.end() || !dt->second.dsv))) { fail("bad render pass attachment"); break; }
+                DTex* ct = nullptr; DTex* dt = nullptr;
+                if (!table::FindAttachments(m_textures, p, ct, dt, [](const DTex& t) { return t.rtv != nullptr; },
+                                            [](const DTex& t) { return t.dsv != nullptr; })) { fail("bad render pass attachment"); break; }
                 c->PSSetShaderResources(0, kMaxTextureSlots, noSrv);   // nothing bound in the last pass survives it
-                ID3D11RenderTargetView* rtv = p.color ? ct->second.rtv : nullptr;
-                ID3D11DepthStencilView* dsv = p.depth ? dt->second.dsv : nullptr;
+                ID3D11RenderTargetView* rtv = ct ? ct->rtv : nullptr;
+                ID3D11DepthStencilView* dsv = dt ? dt->dsv : nullptr;
                 c->OMSetRenderTargets(rtv ? 1u : 0u, rtv ? &rtv : nullptr, dsv);
-                const DTex& any = p.color ? ct->second : dt->second;
-                D3D11_VIEWPORT v; std::memset(&v, 0, sizeof(v));
-                v.Width = (FLOAT)any.w; v.Height = (FLOAT)any.h; v.MaxDepth = 1.0f;
+                const DTex& any = ct ? *ct : *dt;
+                const D3D11_VIEWPORT v = d3d::Viewport<D3D11_VIEWPORT>(0, 0, (float)any.w, (float)any.h);
                 c->RSSetViewports(1, &v);
                 if (rtv && p.colorLoad == LoadOp::Clear) c->ClearRenderTargetView(rtv, p.clearColor);
                 if (dsv && p.depthLoad == LoadOp::Clear) c->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, p.clearDepth, 0);
@@ -630,9 +509,7 @@ bool D3D11Device::Submit(const CommandList& list) {
             }
             case CommandList::Op::EndPass: break;
             case CommandList::Op::Viewport: {
-                // Rows are stored as given, so the RHI's bottom-left y is Direct3D's top-left y.
-                D3D11_VIEWPORT v; std::memset(&v, 0, sizeof(v));
-                v.TopLeftX = (FLOAT)cmd.a; v.TopLeftY = (FLOAT)cmd.b; v.Width = (FLOAT)cmd.c; v.Height = (FLOAT)cmd.d; v.MaxDepth = 1.0f;
+                const D3D11_VIEWPORT v = d3d::ViewportOf<D3D11_VIEWPORT>(cmd);   // the RHI's bottom-left y is Direct3D's top-left y
                 c->RSSetViewports(1, &v);
                 break;
             }
@@ -679,28 +556,15 @@ bool D3D11Device::Submit(const CommandList& list) {
                 break;
             }
             case CommandList::Op::Uniforms:
-                uniforms = cmd.b ? list.UniformData(cmd.a) : nullptr; uniformBytes = cmd.b; uniformsDirty = true; break;
+                table::UniformsOf(list, cmd, uniforms, uniformBytes); uniformsDirty = true; break;
             case CommandList::Op::Draw:
             case CommandList::Op::DrawIndexed: {
-                if (!pipe) { fail("draw without a pipeline"); break; }
-                const bool indexed = cmd.op == CommandList::Op::DrawIndexed;
-                if (indexed && !ib) { fail("DrawIndexed without an index buffer"); break; }
-                const std::uint32_t count = cmd.a - cmd.a % 3;
-                const std::uint32_t instances = cmd.d ? cmd.d : 1;
-                const VertexLayout& L = pipe->desc.layout;
+                const table::DrawArgs da = table::DrawArgsOf(cmd);
                 bool perInstance = false;
-                {   // every stream the layout reads has a buffer, and the draw stays inside it
-                    const char* bad = nullptr;
-                    for (int st = 0; st < L.StreamCount() && !bad; ++st) {
-                        if (table::StreamElementEnd(L, st) == 0) continue;
-                        if (!vb[st]) { bad = "the pipeline reads a vertex stream that has no buffer set"; break; }
-                        const bool inst = L.Stream(st).rate == InputRate::PerInstance;
-                        perInstance = perInstance || inst;
-                        if (inst && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], 0, instances)) bad = "instance read past the end of its vertex buffer";
-                        else if (!inst && !indexed && !table::StreamFits(L, st, vb[st]->size, vbOffset[st], cmd.b, count)) bad = "draw reads past the end of the vertex buffer";
-                    }
-                    if (bad) { fail(bad); break; }
-                }
+                if (const char* bad = table::CheckDraw(pipe ? &pipe->desc.layout : nullptr, vb, vbOffset, ib, ibOffset, ibType, da, &perInstance)) { fail(bad); break; }
+                const bool indexed = da.indexed;
+                const std::uint32_t count = da.count, instances = da.instances;
+                const VertexLayout& L = pipe->desc.layout;
                 if (vbDirty) {
                     if (!L.attributes.empty()) {
                         ID3D11Buffer* bufs[kMaxVertexStreams] = {}; UINT strides[kMaxVertexStreams] = {}, offs[kMaxVertexStreams] = {};
@@ -711,9 +575,6 @@ bool D3D11Device::Submit(const CommandList& list) {
                         c->IASetVertexBuffers(0, (UINT)L.StreamCount(), bufs, strides, offs);
                     }
                     vbDirty = false;
-                }
-                if (indexed && (std::size_t)ibOffset + ((std::size_t)cmd.b + count) * (ibType == IndexType::U16 ? 2u : 4u) > ib->size) {
-                    fail("draw reads past the end of the index buffer"); break;
                 }
                 if (uniformsDirty && shader->cb && uniforms) {
                     D3D11_MAPPED_SUBRESOURCE ms;

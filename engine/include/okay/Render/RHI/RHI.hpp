@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // RHI: the engine's rendering hardware interface. One small set of calls that every
-// drawing backend implements (OpenGL, Software and Direct3D 11 today; Direct3D 12,
+// drawing backend implements (OpenGL, Software, Direct3D 11 and Direct3D 12 today;
 // Vulkan and WebGPU in later rounds), so a rendering feature is written ONCE on top of
 // it instead of once per renderer. Design, mapping per backend and the migration
 // order: docs/rendering/rhi.md.
@@ -348,6 +348,9 @@ struct Stats {
     std::uint64_t instances = 0;       ///< instances drawn (a plain draw is 1)
     std::uint64_t uploads = 0, uploadBytes = 0;       ///< buffer and texture uploads after creation (UpdateBuffer/UpdateTexture)
     std::uint64_t readbacks = 0, readbackBytes = 0;   ///< ReadTexture calls
+    /// Times the CPU stopped to wait for the device (backends that run ahead and count it: Direct3D 12). Waiting for a
+    /// frame slot to come free (frameWaits) is part of it; the rest are read-backs, which need the finished picture.
+    std::uint64_t cpuWaits = 0, frameWaits = 0;
 };
 
 // ---- Device ------------------------------------------------------------------------
@@ -391,7 +394,9 @@ public:
     /// a destroyed resource; LastError() says why.
     virtual bool Submit(const CommandList& list) = 0;
 
-    /// Frame bracket: EndFrame frees deferred resources whose frames are done.
+    /// Frame bracket: EndFrame frees deferred resources whose frames are done. On a backend that runs ahead
+    /// (framesInFlight > 1, Direct3D 12) it also ends the device's frame: its work is sent and the next frame slot
+    /// is taken (the CPU waits only when that slot's work from framesInFlight frames ago is not done yet).
     void BeginFrame() {}
     void EndFrame();
     std::uint64_t FrameIndex() const { return m_frame; }
@@ -404,6 +409,8 @@ public:
 protected:
     enum class Kind : std::uint8_t { Buffer, Texture, Sampler, Shader, Pipeline, SwapChain };
     virtual void Release(Kind k, std::uint32_t id) = 0;
+    /// Called by EndFrame before deferred resources are freed (a backend's own end of frame). Default: nothing.
+    virtual void FrameEnding() {}
     std::uint32_t NextId() { return ++m_nextId; }
     void SetError(const std::string& e) { m_error = e; }
     /// CreatePipeline's common checks (shader known to the backend, ValidatePipelineDesc); sets the error.
@@ -477,7 +484,22 @@ bool WrapD3D11Targets(Device& dev, void* rtv, void* dsv, int width, int height, 
 /// reads, block-compressed included) as a sampled RHI texture, e.g. a picture from the D3D11 renderer's texture
 /// cache. The RHI holds a reference while the handle lives. Empty handle on other backends.
 TextureHandle WrapD3D11ShaderView(Device& dev, void* srv, int width, int height);
-/// The text the Direct3D 11 backend puts before every HLSL stage (defines rhiClip).
+/// A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). `commandQueue`
+/// (ID3D12CommandQueue*, a direct queue) is the queue it submits to: give the host renderer's queue so the GPU keeps
+/// their work in order; null makes the device its own. It runs framesInFlight (3) frames ahead: per frame slot one
+/// command allocator, one upload ring (uniforms, dynamic buffers, texture uploads) and one shader-visible descriptor
+/// range, and one fence value; EndFrame() sends the frame and waits only when the slot it takes next is still in use
+/// (Stats::frameWaits). ReadTexture waits for the GPU (Stats::cpuWaits). The same HLSL as Direct3D 11 (shader model 5.0).
+/// Null on other platforms or when `d3d12Device` is null. Swap chains are off-screen textures for now (like Direct3D 11).
+std::unique_ptr<Device> CreateD3D12Device(void* d3d12Device, void* commandQueue = nullptr);
+/// The caps a Direct3D 12 device on `d3d12Device` has (what CreateD3D12Device fills). A default (Software) Caps on
+/// other platforms or when `d3d12Device` is null.
+Caps QueryD3D12Caps(void* d3d12Device);
+/// Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
+/// and target formats, shared by pipelines with the same description). 0 on other backends.
+std::size_t D3D12PipelineStates(Device& dev);
+
+/// The text the Direct3D 11 and 12 backends put before every HLSL stage (defines rhiClip).
 extern const char* const kHlslPrelude;
 
 /// The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).

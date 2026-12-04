@@ -6,7 +6,7 @@
 > **Status:** round 2 (2026-11-26, owner: "yes i want a custom one"). The core, the OpenGL, Software and Direct3D 11
 > backends, the OkayShader bridge for unlit surfaces and Bloom without the post chain (OpenGL and Direct3D 11
 > renderers) are in. The Direct3D 11 backend is compile-checked with MinGW only: unverified until it runs on Windows.
-> Direct3D 12, Vulkan and WebGPU are later rounds. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
+> Round 3 (2026-12-03) added the Direct3D 12 device (compile-checked with MinGW only, unverified). Vulkan and WebGPU are later rounds. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
 > Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb).
 >
 > **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
@@ -23,7 +23,7 @@ at a time, each proved with a picture test, and each backend's own copy of that 
 
 | Object | What it is |
 |---|---|
-| `Device` | Makes and destroys every resource, answers `GetCaps()`, runs command lists (`Submit`), reads textures back. `CreateSoftwareDevice()`, `CreateOpenGLDevice()`, `CreateD3D11Device(ID3D11Device*)`. |
+| `Device` | Makes and destroys every resource, answers `GetCaps()`, runs command lists (`Submit`), reads textures back. `CreateSoftwareDevice()`, `CreateOpenGLDevice()`, `CreateD3D11Device(ID3D11Device*)`, `CreateD3D12Device(ID3D12Device*, queue)`. |
 | `SwapChain` | The picture shown in a window: `BackBuffer()` is a texture a render pass can draw into, `Present()` shows it. OpenGL: framebuffer 0 and a swap callback. Software: a texture the host reads. |
 | `Buffer` | Vertex or index bytes (`BufferUsage`), optional initial data, `UpdateBuffer`. |
 | `Texture` | 2D, `RGBA8`, `RGBA16F`, `RGBA32F` or `Depth`; sampled and/or a render target. Upload and read-back take rows bottom first. |
@@ -60,12 +60,13 @@ of a buffer, and a bad attachment. Handle ids are never reused, so a stale handl
 **State tracking and barriers.** The command list records a `Transition` (texture, new state: render target, depth
 write, shader read...) whenever a texture's use changes. A transition asked for inside a pass is moved to just before
 that pass begins (Direct3D 12 and Vulkan cannot change a state inside one). OpenGL and Software count and ignore them
-(`Caps::needsBarriers` false); the Direct3D 12 and Vulkan backends will turn them into resource barriers, checking the
+(`Caps::needsBarriers` false); the Direct3D 12 backend turns them into resource barriers (Vulkan will too), checking the
 device's last known state so a transition that is already true costs nothing.
 
 **Lifetime.** `Device::Destroy(handle)` frees at once on backends with `Caps::framesInFlight` 1 (OpenGL, Software).
 A backend that lets the CPU run ahead (Direct3D 12, Vulkan: 2 or 3 frames) keeps the resource until that many
-`EndFrame()` calls have passed (tested with a stand-in device). `LiveResources()` counts what is alive, for leak checks;
+`EndFrame()` calls have passed (tested with a stand-in device); Direct3D 12 then releases its objects once the GPU's fence
+passes the last work that used them. `LiveResources()` counts what is alive, for leak checks;
 the tests check it returns to 0. Destroying a swap chain's back buffer alone does nothing; it goes with its swap chain.
 
 **Capabilities** (`Caps`): backend, device name, max texture size, texture slots, float render targets, depth textures,
@@ -78,7 +79,7 @@ the tests check it returns to 0. Destroying a swap chain's back buffer alone doe
 | Software | Round 1, done | Runs the lists on the CPU: homogeneous clipping on all six planes, 8 sub-pixel bits, edge functions with a top-left tie rule (two triangles sharing an edge never both draw a pixel: a blended full-screen quad must not add its diagonal twice), perspective-correct varyings, depth, GL-style bilinear sampling (texel centres at (i + 0.5) / size), blending in float with the destination read as 8-bit or rounded to half floats. It is the reference picture for the other backends. The software renderer's own rasterizer (`TriangleSpan.hpp`) was not reused: its float edge test draws shared edges twice, right for its opaque passes, wrong for blending. |
 | OpenGL | Round 1, done | Shares `GLRenderer::LoadGL`'s entry points (no second loader; six optional ones were added). Buffer objects, 2D textures (sampler state applied when bound: GL 2.1 has no sampler objects), one program per shader with attribute locations bound by name, a cached framebuffer object per (colour, depth) pair, back buffer = framebuffer 0. Its own vertex array object when the context has them. `Submit` leaves GL in the state `GLRenderer` expects (no program, framebuffer 0, blend/depth/cull off, masks on, unit 0, the old vertex array object). `WrapGLTexture` lets an RHI pass draw into a texture the renderer made. Not yet: `glDrawElementsBaseVertex`, read-back of depth. |
 | Direct3D 11 | Round 2, written; unverified | `RHI/D3D11Device.cpp`. Runs on the D3D11 renderer's own `ID3D11Device` and immediate context (it keeps a reference; no second device, no loader: `D3DCompile` from d3dcompiler, already linked). Buffers: default usage, `UpdateSubresource`. Textures: the views their use needs (SRV, RTV, DSV; a sampled depth texture is typeless R24G8); RGBA16F converted to and from halves (`tex::FloatToHalf`). Samplers: state objects. Shaders: VS + PS compiled at `CreateShader` (vs_4_0 / ps_4_0) and one dynamic constant buffer, written with `Map(WRITE_DISCARD)` before a draw when the uniforms changed. Pipeline: input layout + blend, depth-stencil and rasterizer state objects (Direct3D 11 returns the same object for an identical description, so there is no cache of our own). Render pass: `OMSetRenderTargets` + clears; shader inputs of the last pass unbound first. `Submit` saves the context state it touches (input assembler, shaders, b0, t0-t7, s0-s7, targets, blend, depth, rasterizer, viewport) and puts it back. `WrapD3D11Texture` uses a renderer texture. Swap chains are off-screen textures for now (as on Software). Xbox (UWP) has no run-time compiler: `CreateShader` fails there until RHI shaders go into the shader bundle. Compiles with MinGW win32 (rule 21a); not run on Windows yet: `rhi_d3d11` (Windows only, WARP) runs it in the windows-tests workflow. |
-| Direct3D 12 | Round 4 | Command allocators per frame in flight (3), descriptor heaps, a per-frame upload ring for the uniform arena, root signature with one root CBV + a descriptor table of textures, PSOs cached by pipeline description, the recorded transitions as resource barriers, deferred destruction. |
+| Direct3D 12 | Round 3, written; unverified | `RHI/D3D12Device.cpp`, see "Direct3D 12" below. Compiles with MinGW; not run on Windows yet: `rhi_d3d12` (Windows only, WARP) runs it in the windows-tests workflow. |
 | Metal | Written 2026-11-30, not compiled (no Mac; owner: iOS is not compiled) | `RHI/MetalDevice.mm` for iOS (`docs/platform/ios.md`). MSL in every `ShaderDesc` (`mslVertex` / `mslFragment`, checked on every platform by `ValidateMslDesc`; OkayShader emits MSL), shared-storage buffers and colour textures, a 3-frame uniform ring (256-byte offsets), one pipeline state per (pipeline, colour format, depth), `rhiClip` flips y like Direct3D (front faces clockwise), the swap chain's back buffer is a texture drawn the right way up into the CAMetalLayer drawable at `Present`. The Apple-free tables (`RHI/MetalTables.hpp`) are tested on Linux (`rhi_metal_tables`). |
 | Vulkan | Round 5 | As Direct3D 12, plus render passes / dynamic rendering, SPIR-V (from our own GLSL-to-SPIR-V or OkayShader emitter, never glslang: rule 19a), memory from our own sub-allocator. Not on the Windows-only plan yet (rule 14). |
 | WebGPU | Later | Close to Vulkan in shape; WGSL from OkayShader. Only if the web player comes back. |
@@ -237,7 +238,7 @@ two full-frame copies through the CPU per frame.
   OpenGL painter moving onto `TrianglePainter` (`GLPainter.cpp` was off limits to this branch; the change is prepared and its copy is
   marked `dup-allow` until then); the launcher and other apps keep the OpenGL painter (`OKAY_OWN_PAINTER=direct3d11` picks the
   Direct3D 11 one in any app); the Xbox overlay still draws with its own presenter path.
-- Direct3D 12: unchanged (a full GPU wait and a read-back per frame); a later wave.
+- Direct3D 12: still read back (no Direct3D 12 painter), but without a full GPU wait per frame since round 3 (below).
 
 ## Particles round (wave 2: instancing, particles inside the 3D frame)
 
@@ -339,3 +340,62 @@ two full-frame copies through the CPU per frame.
 - Run here (Mesa llvmpipe, Xvfb): `gl_painter`, and the tests listed in the round report. Not run: Windows (WGL) and any real
   GPU; the editor was compile-checked only (its source check runs in `gl_painter`).
 
+## Direct3D 12 (round 3, 2026-12-03, branch `local/render-d3d12`)
+
+- The RHI device, `RHI/D3D12Device.cpp` (`CreateD3D12Device(ID3D12Device*, ID3D12CommandQueue* or null)`). Same HLSL and rules as
+  Direct3D 11, compiled as shader model 5.0. The pieces the two Direct3D devices share (HLSL compile, DXGI formats, blend and
+  compare mappings, pixel conversions) moved to `RHI/D3DShared.hpp`, and the per-draw stream and index checks to
+  `BackendTables.hpp` (`CheckDrawStreams`, `IndexRangeFits`), one copy for both.
+  - Frames in flight: 3 slots, each with a command allocator, an upload ring (1 MB pages, persistently mapped; uniforms,
+    dynamic buffers, texture and buffer uploads; uploads over 4 MB get their own buffer, released after the frame) and
+    shader-visible descriptor heaps (4096 shader views, 1024 samplers per page), and the fence value signalled after the
+    slot's last work. `EndFrame()` sends the open command list, signals, takes the next slot and waits only if that slot's
+    fence value is not reached yet (`Stats::frameWaits`); then it resets the slot. `Device::FrameEnding()` is the new hook
+    that `EndFrame()` calls for this. `Stats::cpuWaits` counts every wait (frame slots and read-backs).
+  - One command list, open while a frame records: `Submit`, uploads and copies record into it; it is sent at `EndFrame`,
+    `ReadTexture` (which then waits for it: the one wait a read-back needs) and `Present`.
+  - Root signature, made once for the RHI's binding model: b0 = root constant buffer view (the draw's uniform block copied
+    into the upload ring, 256-byte aligned), a table of 8 shader views (t0-t7) and a table of 8 samplers (s0-s7), all
+    stages; an empty slot holds a null view and a point/clamp sampler. Textures and samplers have CPU-side descriptors,
+    copied into the frame's heap when a draw's bindings changed.
+  - Pipelines: one PSO per distinct (pipeline description, colour format, depth format), cached by those bytes; two RHI
+    pipelines with the same description share it (`D3D12PipelineStates(dev)` counts them). `CreatePipeline` makes the
+    RGBA8 one at once, so a bad input layout fails there as on Direct3D 11; other target formats at first use.
+  - Buffers: default heap, uploads through the ring with `CopyBufferRegion`. Dynamic buffers live in the ring itself:
+    `UpdateBufferDiscard` writes a fresh range and draws read it there; a CPU copy writes it again the first time a later
+    frame uses it. Buffers decay to COMMON after each `ExecuteCommandLists` (Microsoft's implicit transition rules), so
+    their state is tracked per command list; textures' states are tracked across lists, and each recorded transition or
+    use becomes a barrier only when the state really changes.
+  - Destroy: kept for 3 `EndFrame` calls (as before), then the Direct3D objects wait in a list tagged with the fence value
+    of the last work that may use them.
+- `D3D12Renderer` (the scene renderer, still its own device and HLSL) runs on the same kind of ring. Before, a frame waited
+  for the whole GPU once at its end (read-back) and again mid-frame for every texture upload, for a vertex buffer that grew
+  and for a target or shadow-map resize. Now: texture uploads are recorded at the start of the frame's own list (the
+  upload buffer is released after the frame), grown buffers, old targets and old shadow maps are released once their
+  frame's fence passes, and the only waits are a frame slot that is still busy 3 frames later and the read-back. The
+  read-back is a ring of 3 buffers per stream: `SetReadbackStream(id)` (as Direct3D 11's) returns the newest finished frame
+  without waiting for the one just sent; the player's single-camera frame uses it (camera stacks stay synchronous); the
+  synchronous read-back waits once, for its own frame. A side effect fixed on the way: a vertex buffer that grew used to be
+  released while the frame's unsent list still drew from it. `CpuWaits()` / `FullGpuWaits()` count the waits.
+  `HardwareTimer()`: timestamp queries in a query heap at the frame's and passes' edges (Shadows, Meshes, Readback), resolved
+  into a read-back buffer at the end of the frame and read once its fence passes (`TimestampGpuTimer`); the render
+  statistics count draws, uploads, constants and read-backs. Output: the same draws in the same order, so the same
+  pixels (a stream returns an earlier frame by design).
+- Waits per frame, Direct3D 12 renderer: before, 1 full wait at the end plus 1 per texture uploaded, per vertex-buffer
+  growth and per resize; after, synchronous read-back: 1 (its own frame); streaming: 0 once the stream runs (a wait for an
+  older frame only when none of the 2 before has finished), plus a frame-slot wait only when the GPU is 3 frames behind.
+- Tests (Windows only, WARP from `IDXGIFactory4::EnumWarpAdapter`; registered for WIN32 builds, so windows-tests runs them):
+  `rhi_d3d12` (the shared device checks `tests/rhi_device_checks.hpp`, which `rhi_d3d11` now uses too: upload and
+  read-back, the test scene, instancing and particles against Software with `rhi_gl`'s tolerances; the PSO cache; a texture
+  drawn into, sampled, drawn into again; 10 frames with at most 7 frame-slot waits and no other wait; a dynamic buffer left
+  for longer than the ring) and `d3d12_renderer` (the box scene of `tests/renderer_box_scene.hpp`, shared with
+  `d3d11_renderer`, against the software renderer; one wait per synchronous frame; at most one full wait in 10 streamed
+  frames, every frame the same picture; a resize mid-stream; the GPU timer returns hardware frames).
+- Unverified: all of it. Compiled with MinGW (`x86_64-w64-mingw32-g++-win32`, the windows-tests flags); nothing was run on
+  Direct3D 12. Written from Microsoft's public Direct3D 12 documentation (command queues, allocators and lists, fences,
+  descriptor heaps and tables, root signatures, pipeline state objects, resource barriers and implicit state transitions,
+  upload and read-back heaps, copyable footprints, timestamp queries) and the MinGW headers the engine already uses.
+- Not done: the scene renderer drawing through the RHI device (it keeps its own HLSL and root signature, migration step 8);
+  a Direct3D 12 swap chain and painter (frames are still read back); wrapping the renderer's targets for RHI passes
+  (`WrapD3D12*`); depth read-back. Fixed with this round: the toon-band and rim-strength constants were never set on
+  Direct3D 12 (their line sat inside a comment), so Toon and Rim materials ignored those settings there.

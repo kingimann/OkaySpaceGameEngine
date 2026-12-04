@@ -1458,8 +1458,10 @@ private:
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
             // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
             // (design note 28: std.os.layer's Windows file is written with them); the executable or object imports it.
-            // A program's own `extern "C"` is still for objects only.
-            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && ms.name.compare(0, 4, "std.") == 0;
+            // A program's own `extern "C"` is still for objects only. `okayscript_*` functions in the standard library
+            // (the panic hook, design note 58) come from the C or C++ program the object is linked into, not kernel32.
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && ms.name.compare(0, 4, "std.") == 0 &&
+                                  fd.name.compare(0, 11, "okayscript_") != 0;
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");

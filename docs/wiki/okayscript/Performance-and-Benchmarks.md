@@ -29,7 +29,7 @@ instruction counts of the benchmark check do not move and are the real gate.
 | Each benchmark | at most 2x | 11 of 12 within 2x in every run; **matmul** was 1.23x, 2.43x and 2.52x in three runs | 2026-12-04 |
 | Output | the same bytes as C++ | the same on all 12 | 2026-12-04 |
 | Instruction counts against the stored baseline | at most +2% | +0.00% on every benchmark | 2026-12-04 |
-| std.math against glibc `<cmath>`, geometric mean over 56 functions | 2x (rule 2b's "worked on alongside") | **about 2.2x** in wall clock (2.04 to 2.34 in the runs of 2026-12-03 and 12-04) | see below |
+| std.math against glibc `<cmath>`, geometric mean over 56 functions | 2x (rule 2b's "worked on alongside") | **about 2.1x** in wall clock (2.06 to 2.10 in three runs after the arctangent change; 2.04 to 2.34 in earlier runs) | 2026-12-04, see below |
 | Native code against the script VM (fib(30)) | none | about 37x faster (debug build), 60x (`--release`) | 2026-12-04 |
 
 The benchmark target was first met on 2026-12-03 (design note section 32). On the 2026-12-04 runs, matmul's C++ time
@@ -93,6 +93,10 @@ Two more runs of matmul and vec3 the same day, best of 11: matmul 1.23 and 2.43,
 means OkayScript was faster: `map_bench` (our `Map` against `std::unordered_map`) and `scene_bench` (counted objects
 against `shared_ptr`) are faster than the C++ versions in these runs.
 
+After the language and arctangent changes of #1552 (2026-12-03/04), the same run gave a geometric mean of **1.06**,
+every benchmark within 2x (matmul 1.72, noise 1.65, the rest at most 1.39), all 12 outputs the same bytes, and the
+instruction-count check `+0.00%` on every benchmark (run for this page on 2026-12-04).
+
 History (design note 32.2): on 2026-12-03, before the optimizer work of that day, the geometric mean was **2.52x**
 (matmul 17.85x, vec3 8.27x); after it, three runs gave 1.04, 1.06 and 1.08.
 
@@ -154,10 +158,13 @@ compares with glibc 2.39's `<cmath>`, wall clock, `--release`, geometric mean ov
 | 2026-12-03 | 3.0x | float constant pool, value ranges, branch fixes (39) |
 | 2026-12-03 | 2.34x | f32 functions computed in f32 precision (43) |
 | 2026-12-03 | 2.04 to 2.29x | jump tables for `switch` (45; the change was smaller than the noise) |
-| **2026-12-04** | **2.21x** | no change; one run of `run_math.sh --bench --count 2000` for this page |
+| 2026-12-04 | 2.21x | no change; one run of `run_math.sh --bench --count 2000` for this page |
+| **2026-12-04** | **2.06 to 2.10x** | one division in the arctangent core (46: Asin, Acos, Atan, Atan2 13-22% faster); three runs for this page |
 
-Some functions from the 2026-12-04 run (ns per call, `--release` / `<cmath>`): Sin 1.21x, Cos 1.44x, Exp 0.97x, Pow
-1.66x, Log 2.48x, Atan 3.81x, Asin 5.42x, LogF32 3.45x. Executed instructions per call give a steadier picture:
+Some functions from the first 2026-12-04 run (ns per call, `--release` / `<cmath>`): Sin 1.21x, Cos 1.44x, Exp 0.97x,
+Pow 1.66x, Log 2.48x, Atan 3.81x, Asin 5.42x, LogF32 3.45x. After the arctangent change, over three runs: Atan 3.14 to
+3.28x, Asin 3.77 to 4.94x, Acos 3.71 to 5.53x, Atan2 1.37 to 1.48x (single functions move a lot between runs on this
+machine). Executed instructions per call give a steadier picture:
 2.24x on the geometric mean with the 56-way dispatch of the timing harness counted in (39.2), 1.25x in a harness that
 calls each function directly (43). What is left is mostly the double-double arithmetic Asin, Acos, Atan and Log use
 for their last bit, and the copies of two-address SSE code.
@@ -262,5 +269,6 @@ quiet machine, and repeat a run before believing a single ratio.
 - The check: `okayscript/native/tests/bench/bench_check.py`, `baseline.txt`, `count_insns.cpp`.
 - std.math: `okayscript/std/math.okay`, `okayscript/native/tests/math/run_math.sh`, `math_ref.cpp`.
 - History and analysis: `docs/scripting/okayscript_systems_design.md` sections 24, 26, 32 (the speed target), 34
-  (standard library speed), 39 and 43 (std.math), 45 (jump tables); `STATUS.md` (the OkayScript row).
-- Measurements dated 2026-12-04 were made for this page with the compiler of this wiki's base commit.
+  (standard library speed), 39 and 43 (std.math), 45 (jump tables), 46 (arctangent); `STATUS.md` (the OkayScript row).
+- Measurements dated 2026-12-04 were made for this page with the compiler of this wiki's base commit; the ones marked
+  "after #1552" or "after the arctangent change" with main after #1552 (commit `4079e024f`).

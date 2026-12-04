@@ -115,8 +115,9 @@ okayscript check <file.okay> [--target <t>]
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
 first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
-not have, `extern "C"` outside an object). `check` takes no other option: `okayscript check x.okay --release` is a
-usage error (exit 64).
+not have, `extern "C"` outside an object, a `when os == windows` branch). `check` takes no other option and always
+reads the program as a debug build (`when debug` is true): `okayscript check x.okay --release` is a usage error
+(exit 64).
 
 ```okayscript check
 module hello
@@ -187,6 +188,10 @@ void main() {
 
 The same program checks cleanly for linux-x64.
 
+`--target` also sets the build constants `os` (`linux` or `windows`) and `arch` (`x64` or `arm64`) that `when` blocks
+test, so a program can choose code per target without any option of its own
+([when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
+
 ## Debug and release builds: --release, --no-opt
 
 **Status: Implemented** on all three targets.
@@ -197,6 +202,7 @@ The same program checks cleanly for linux-x64.
 | Array and slice bounds, division by zero, `MIN / -1`, shifts past the width | panic | panic (the same) |
 | Optimizer | level 1: folding, propagation, redundancy and dead code removal, loop rotation; every call kept, so a panic's stack trace lists every frame | level 2: also inlining and loop-invariant code motion (an inlined call has no frame in a trace) |
 | Leak report for class objects | on (each object 8 bytes bigger) | off |
+| Build constants for `when` | `debug` true, `release` false | `release` true, `debug` false |
 
 `--no-opt` turns the optimizer off in either build. Output must be the same with and without it; the test suite checks
 that.

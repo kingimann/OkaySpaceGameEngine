@@ -25,6 +25,7 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Generics](#generics)
 - [Interfaces](#interfaces)
 - [Constraints: generics with interfaces](#constraints-generics-with-interfaces)
+- [extend: adding methods and interfaces to a type](#extend-adding-methods-and-interfaces-to-a-type)
 - [is and as](#is-and-as)
 - [Operators](#operators)
 - [Classes](#classes)
@@ -633,14 +634,17 @@ one
 24
 ```
 
-Not in the language: `const` generic parameters (`T[N]` for any N), generic interfaces, and a generic function used as
-a value (OS2011: wrap a call in a lambda).
+Not in the language: `const` generic parameters (`T[N]` for any N), a method with type parameters of its own, and a
+generic function used as a value (each OS2011; for the last, wrap a call in a lambda). Generic interfaces are
+described under [Interfaces](#generic-interfaces-and-generic-structs-that-implement-one).
 
 ## Interfaces
 
-**Status: Implemented** (default method bodies, `extend`, generic interfaces and interface inheritance are not).
+**Status: Implemented** (linux-x64, linux-arm64, windows-x64). Default method bodies, an interface that extends
+another, generic interfaces, generic structs that implement an interface and [`extend`](#extend-adding-methods-and-interfaces-to-a-type)
+were added on 2026-12-03 (design note section 47).
 
-An interface lists methods without bodies. A struct (or class) says which interfaces it implements after a colon, and
+An interface lists methods, usually without bodies (a body is a [default](#default-method-bodies)). A struct (or class) says which interfaces it implements after a colon, and
 must have each method with the same `this` mode, parameters and result (OS2063).
 
 A variable whose type is an interface holds **any** struct that implements it, and its method calls go through a table
@@ -706,11 +710,248 @@ void main() {
 
 Rules and limits:
 
-- Interface methods take `this` or `ref this`, never `own this` (OS2063), and cannot throw (OS2095).
+- Interface methods take `this` or `ref this`, never `own this` (OS2063), and cannot return a `ref` place (OS2063).
+- An interface method may throw (`f64 Area(this) throws E`); the struct's method that implements it must say the same
+  `throws E`, or neither throws (OS2095). See [typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - An interface value has no zero, so a struct holding one cannot be made with `T()` (OS2054).
-- A struct that does not say `: Shape` cannot be used as a Shape (OS2062), even if it has the methods.
-- Not done: default method bodies, `extend` (adding an interface to an existing type), generic interfaces, an interface
-  that extends another, and a generic struct that implements an interface (each OS2011).
+- A struct that does not say `: Shape` (or get it through [`extend`](#extend-adding-methods-and-interfaces-to-a-type))
+  cannot be used as a Shape (OS2062), even if it has the methods.
+
+### Default method bodies
+
+An interface method may have a body. A struct or class that implements the interface and does not write that method
+gets the default; one that writes it keeps its own.
+
+- The default sees **only the interface's own methods** (and those of the interfaces it extends), called on their own
+  (`Area()`) or after `this.`. A field of the struct, or a method only the struct has, is refused (OS2063: "a default
+  body of I sees only I's methods"). So a default means the same for every struct that takes it.
+- The default is compiled as a method of each struct that takes it, so calls are direct when the struct is known and
+  it fills the struct's slot for dynamic dispatch. It can also be called on the struct itself (`d.Name()`).
+- Names inside a default resolve in the module of the interface that declares it.
+- A struct that has a field with the method's name cannot take the default (OS2063).
+
+```okayscript run
+module defaults
+
+interface Shape {
+    f64 Area(this)
+    str Name(this) {
+        return "shape"                   // a default body
+    }
+    f64 Double(this) {
+        return Area() * 2.0              // a default may call the interface's other methods
+    }
+}
+
+struct Square : Shape {
+    f64 side
+    f64 Area(this) {
+        return side * side
+    }
+    str Name(this) {
+        return "square"                  // writes its own: the default is not used
+    }
+}
+
+struct Dot : Shape {
+    f64 Area(this) {
+        return 0.0
+    }                                    // takes both defaults
+}
+
+void Describe(Shape s) {
+    print(s.Name())
+    print(s.Double())
+}
+
+void main() {
+    Describe(Square { side = 2.0 })
+    Describe(Dot {})
+    Dot d = Dot {}
+    print(d.Name())                      // also callable on the struct directly
+}
+```
+
+```output
+square
+8.0
+shape
+0.0
+shape
+```
+
+A default that reads a field of the struct:
+
+```okayscript error=OS2063
+module defaultfield
+
+interface Named {
+    str Name(this) {
+        return this.label
+    }
+}
+
+struct Tag : Named {
+    str label
+}
+
+void main() {
+    Tag t = Tag { label = "x" }
+    print(t.Name())
+}
+```
+
+```text
+defaultfield.okay:5:21: error OS2063: a default body of Named sees only Named's methods, not `label` of the struct
+            return this.label
+                        ^
+```
+
+Fix: add a method to the interface (`str Label(this)`) and call it from the default.
+
+### Interfaces that extend another
+
+`interface Solid : Shape { ... }` gives Solid all of Shape's methods, then its own. A Solid value **is** a Shape value
+(`Shape s = solid` needs no conversion, and `is`/`as` still work through it). A struct that implements Solid implements
+Shape too, and a type parameter `T: Solid` has Shape's methods. Chains are fine (`Labeled : Solid : Shape`).
+
+- One base per interface: `interface C : A, B` is OS2011 ("an interface that extends more than one other is not in
+  the language yet").
+- Refused: an interface that extends itself through a chain (OS2004), a base's method listed again (OS2004), and a
+  Shape value where a Solid is wanted (OS2002).
+
+```okayscript run
+module bases
+
+interface Shape {
+    f64 Area(this)
+}
+
+interface Solid : Shape {
+    f64 Volume(this)
+    f64 Density(this) {
+        return Volume() / Area()         // a default may use the base interface's methods
+    }
+}
+
+struct Cube : Solid {
+    f64 s
+    f64 Area(this) {
+        return 6.0 * s * s
+    }
+    f64 Volume(this) {
+        return s * s * s
+    }
+}
+
+f64 AreaOf(Shape x) {
+    return x.Area()
+}
+
+f64 Heavy<T: Solid>(T x) {
+    return x.Density() + x.Area()        // a constraint by Solid has Shape's methods too
+}
+
+void main() {
+    Cube c = Cube { s = 3.0 }
+    Solid so = c
+    print(so.Volume())
+    Shape sh = so                        // a Solid value is a Shape value
+    print(sh.Area())
+    print(AreaOf(c))                     // Cube implements Shape through Solid
+    print(Heavy<Cube>(c))
+}
+```
+
+```output
+27.0
+54.0
+54.0
+54.5
+```
+
+### Generic interfaces and generic structs that implement one
+
+- **Generic interfaces**: `interface Source<T>`, `interface Keyed<K, V>`, `interface Sink<T> : Source<T>`. Each list
+  of type arguments is an interface of its own (`Source<i64>` and `Source<str>` are different interfaces). A struct
+  implements one instance (`struct Range : Source<i64>`); a constraint can name one (`S: Source<i64>`, or
+  `M: Keyed<K, V>` using the generic's other type parameters). The name without its type arguments is OS2056. A
+  constraint on the interface's own type parameter (`interface Box<T: Shape>`) is OS2011.
+- **A generic struct that implements an interface**: `struct Stack<T> : Sized`. Each instance (`Stack<i64>`,
+  `Stack<str>`) implements it, and a default body works for instances too. An instance that lacks a method the
+  interface needs is refused where it is first used (OS2063, naming the instance).
+
+```okayscript run
+module genericifaces
+import std.mem
+
+interface Source<T> {
+    bool Next(ref this, ref T out)
+}
+
+interface Sized {
+    u64 Count(this)
+    bool Empty(this) {
+        return Count() == 0
+    }
+}
+
+struct Range : Source<i64> {
+    i64 at
+    i64 end
+    bool Next(ref this, ref i64 out) {
+        if (at >= end) {
+            return false
+        }
+        out = at
+        at += 1
+        return true
+    }
+}
+
+// A generic struct that implements an interface: each instance (Stack<i64>, Stack<str>) implements it.
+struct Stack<T> : Sized {
+    List<T> items
+    void Push(ref this, T v) {
+        items.Push(v)
+    }
+    u64 Count(this) {
+        return items.Length()
+    }
+}
+
+i64 SumAll<S: Source<i64>>(ref S src) {
+    i64 total = 0
+    i64 v = 0
+    while (src.Next(ref v)) {
+        total += v
+    }
+    return total
+}
+
+void main() {
+    Range r = Range { at = 1, end = 5 }
+    print(SumAll<Range>(ref r))
+    List<Sized> all = List<Sized>()
+    Stack<i64> a = Stack<i64>()
+    a.Push(4)
+    a.Push(5)
+    all.Push(a)
+    all.Push(Stack<str>())
+    for (u64 i = 0; i < all.Length(); i++) {
+        print(all.Get(i).Count())
+        print(all.Get(i).Empty())
+    }
+}
+```
+
+```output
+10
+2
+false
+0
+true
+```
 
 ## Constraints: generics with interfaces
 
@@ -797,6 +1038,113 @@ void main() {
 main.okay:11:15: error OS2062: Rock does not implement Shape, which AreaOf needs of `T` (used at main.okay:16:11)
     f64 AreaOf<T: Shape>(T s) {
                   ^
+```
+
+## extend: adding methods and interfaces to a type
+
+**Status: Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 47).
+
+```text
+extend Type : Iface1, Iface2 { methods }
+extend Type { methods }
+extend module.Type : Iface { methods }
+```
+
+`extend` adds methods, and optionally interfaces, to a struct or class declared elsewhere, even in another module. This
+is how a library's type gets an interface the library never knew about.
+
+- The added methods are checked in the module that writes the `extend`, and are methods of the type everywhere
+  (`public` makes them usable from other modules, as usual). An `extend` adds no fields.
+- An `extend` without `: I` only adds methods. Several `extend` blocks may extend the same type.
+- With `: I`, the type must then have every method of I, its own, added in an `extend`, or a [default](#default-method-bodies)
+  (OS2063 otherwise).
+- Refused: a type that is not a struct or class (OS2062), a generic type (OS2011, "extending a generic type is not in
+  the language yet"), a method the type already has (OS2004), and `Init` or `Cleanup` (OS2046: they belong in the
+  type's own declaration).
+
+```okayscript file=geometry.okay
+module geometry
+
+// A library's type, written without knowing the interface the program gives it.
+public struct Rect {
+    public f64 w
+    public f64 h
+    public f64 Area(this) {
+        return w * h
+    }
+}
+```
+
+```okayscript run
+module main
+import std.mem
+import geometry
+
+interface Shape {
+    f64 Area(this)
+    str Name(this) {
+        return "shape"
+    }
+}
+
+// Give the library's Rect this program's interface, and a new method.
+extend geometry.Rect : Shape {
+    str Name(this) {
+        return "rect"
+    }
+    f64 Perimeter(this) {
+        return 2.0 * (w + h)
+    }
+}
+
+// An `extend` without an interface only adds methods; several may extend one type.
+extend geometry.Rect {
+    bool IsSquare(this) {
+        return w == h
+    }
+}
+
+void Show(Shape s) {
+    print(s.Name())
+    print(s.Area())
+}
+
+void main() {
+    geometry.Rect r = geometry.Rect { w = 2.0, h = 3.0 }
+    print(r.Perimeter())
+    print(r.IsSquare())
+    Show(r)
+}
+```
+
+```output
+10.0
+false
+rect
+6.0
+```
+
+`Init` and `Cleanup` cannot be added:
+
+```okayscript error=OS2046
+module extendbad
+
+struct P {
+    i64 x
+}
+
+extend P {
+    void Cleanup(ref this) {
+    }
+}
+
+void main() {}
+```
+
+```text
+extendbad.okay:8:10: error OS2046: `Cleanup` belongs in the declaration of P, not in `extend`
+        void Cleanup(ref this) {
+             ^
 ```
 
 ## is and as
@@ -1074,8 +1422,8 @@ are usable everywhere without an import or a module name.
 ## Not done yet
 
 - `??` and `?.` on optional values (stage 4 of the design note, section 11); use `match`.
-- Interface default bodies, `extend`, generic interfaces, interface inheritance, a generic struct implementing an
-  interface (OS2011; design note 29.3).
+- `extend` of a generic type, an interface that extends more than one other, a constraint on an interface's own type
+  parameter, and methods with type parameters of their own (each OS2011).
 - `const` generic parameters.
 - Partial moves (moving one field out of a struct) are refused.
 - Access control on fields and methods (`public` is accepted there but not checked).
@@ -1084,10 +1432,12 @@ are usable everywhere without an import or a module name.
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 1.4 (grammar), 2 (types, generics, interfaces),
-  22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes).
+  22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes), 47 (default bodies, `extend`, interface bases, generic
+  interfaces).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
 - Standard library: `okayscript/std/core.okay` (`Optional<T>`).
 - Tests: `okayscript/native/tests/run/` `structs_basic`, `field_starting_values`, `methods_basic`, `enum_match`,
-  `enum_layout`, `generics_basic`, `interfaces`, `operators`, `operators_class`, `class_*`; `tests/bad/` for the
+  `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
+  `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; `tests/bad/` for the
   refusals.

@@ -285,7 +285,7 @@ main.okay:5:19: error OS2012: `foreach` needs an array, a slice or a str, found 
 A `str` is read-only UTF-8 text: a pointer and a length in bytes. `s.length` (or `s.Length()`) is the number of
 **bytes**; `s[i]` is the byte at `i` (a `u8`); `foreach (c in s)` walks the **characters** (`char` values, decoded
 from UTF-8). A `str` cannot be changed (OS2019). See [Data Types and Variables](Data-Types-and-Variables) for `char`
-and string literals, and [`std.text`](Standard-Library-Reference#stdtext) for `String`.
+and string literals, and [`std.text`](Standard-Library-Reference#stdtext-prelude) for `String`.
 
 ```okayscript run
 module main
@@ -628,7 +628,7 @@ outlives the Map, and `String` keys otherwise.
 `String` (from `std.text`; `string` is another name for the type) is UTF-8 text that owns its bytes on the heap and can grow. Make one
 with `String("text")`; `AsStr()` gives a `str` view of it. The full list of methods (`Append`, `Push`, `AppendI64`,
 `AppendF64`, `Slice`, `ParseI64`, `ParseF64` and more) is on the
-[Standard Library Reference](Standard-Library-Reference#stdtext).
+[Standard Library Reference](Standard-Library-Reference#stdtext-prelude).
 
 ```okayscript run
 module main

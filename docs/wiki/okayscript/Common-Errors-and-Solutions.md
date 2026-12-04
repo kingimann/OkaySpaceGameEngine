@@ -53,19 +53,19 @@ program. Codes not in this list are not used.
 | Code | Kind of mistake | Typical messages |
 |---|---|---|
 | OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `\u{D800} is not a valid character` |
-| OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
+| OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
 | OS1003 | not a module file | `a module file starts with \`module name\`` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
 | OS2002 | wrong type | `expected i32, found bool`; `\`print\` takes a number, a bool, a char or a str, found S`; `the type of \`a\` is not known here: write it` |
 | OS2003 | a literal does not fit its type | `256 does not fit in u8`; `3.5e38 does not fit in f32`; `1114112 is not a valid character` |
-| OS2004 | defined twice | `\`x\` is already defined (line 3)`; `\`x\` is already a field of P (line 4)`; `the name \`geo\` is already used by another import` |
+| OS2004 | defined twice | `\`x\` is already defined (line 3)`; `\`x\` is already a field of P (line 4)`; `the name \`geo\` is already used by another import`; `\`Get\` is already defined in P (line 5)` (an `extend` method the type has); `A extends itself (through the interfaces it extends)`; `method \`Area\` is already in Solid (from Shape)` |
 | OS2005 | wrong number of arguments | `\`f\` takes 1 argument, got 2`; `\`Add\` takes 1 to 3 arguments, got 0`; `\`Shape.Rect\` carries 2 values: write Shape.Rect(..)` |
 | OS2006 | a read-only value changed | `\`n\` is a parameter: it can be read, not changed (\`ref\` lends it to be changed)`; `this method borrows \`this\` to read: write \`ref this\` to change it`; `\`x\` is a \`foreach\` name: it can be read, not changed` |
 | OS2007 | used before set | `\`x\` is used before it is set` |
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned) | `\`do\` is not in the language yet (stage 3)`; `interpolated strings are not in the language yet`; `a number suffix is not in the language`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`function\` is for script files` |
+| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet`; `\`function\` is for script files; a module file writes the result type` |
 | OS2012 | operator not allowed for these types | `\`+\` mixes i32 and u32: convert one side with \`as\``; `\`%\` needs integers, found f64`; `\`<\` cannot compare str values`; `\`foreach\` needs an array, a slice or a str, found List<String>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | no `main`, or a wrong one | `no \`main\` function`; `\`main\` takes no parameters`; `\`main\` returns i32 or nothing` |
@@ -90,7 +90,7 @@ program. Codes not in this list are not used.
 | OS2041 | a type that cannot cross the C boundary | `str cannot cross the C boundary: use numbers, bool, pointers, or structs of them` |
 | OS2042 | a C symbol name defined twice | `the C name \`x\` is already used (...)` |
 | OS2045 | `Cleanup` called by hand | `Cleanup runs by itself when the owner of the value ends; it is not called by hand` |
-| OS2046 | `Init`/`Cleanup` of the wrong shape | `an Init method is written \`void Init(ref this, ...)\`` |
+| OS2046 | `Init`/`Cleanup` of the wrong shape or place | `an Init method is written \`void Init(ref this, ...)\``; `a Cleanup method is written \`void Cleanup(ref this)\``; `\`Cleanup\` belongs in the declaration of P, not in \`extend\`` |
 | OS2048 | `ref`/`own` missing or wrong at a call | `\`Inc\` changes this argument: write \`ref\` before it`; `this parameter of \`Show\` is not \`ref\`: leave \`ref\` out` |
 | OS2049 | a value lent to change used again in the call | `\`a\` is lent to be changed twice in this call` |
 | OS2050 | `match` misses values | `this \`match\` does not cover Shape.Rect`; `... does not cover every other value (add \`_ =>\`)` |
@@ -105,8 +105,8 @@ program. Codes not in this list are not used.
 | OS2059 | use after move, move in a loop | `\`a\` was moved on line 7: it cannot be used until it is set again`; `\`s\` moves out here inside a loop ...` |
 | OS2060 | a module variable that needs cleanup | `a module variable cannot hold a List<i32>: it needs cleanup ...` |
 | OS2061 | a `ref` result not inside a parameter | `\`x\` is a local: it ends when the function returns, so a \`ref\` result cannot point into it` |
-| OS2062 | not an interface it implements, unmet constraint | `expected Shape, found Rock, which does not implement it (write \`struct Rock : Shape\`)` |
-| OS2063 | interface method missing or of the wrong shape | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`f64 Area(this)\`` |
+| OS2062 | not an interface it implements, unmet constraint, a bad `extend` | `expected Shape, found Rock, which does not implement it (write \`struct Rock : Shape\`)`; `\`Color\` is not an interface`; `only a struct or a class can be extended, not \`Color\`` |
+| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`f64 Area(this)\``; `an interface method cannot return a \`ref\` place`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
 | OS2064 | a borrowing lambda kept too long | `this lambda borrows \`k\`: it can only be passed to a parameter or kept in a local variable, not kept longer (write \`own (..) => ..\` to keep copies)` |
 | OS2065 | an operator method misused | `\`P.Equals\` cannot be the \`==\` operator: it must return bool`; `\`as Tag\` would copy a value that needs cleanup` |
 | OS2066 | a default value misused | `\`b\` needs a default value too: the parameters with default values come last`; `a \`ref\` parameter cannot have a default value` |
@@ -121,14 +121,15 @@ program. Codes not in this list are not used.
 | OS2088 | a `Guard` kept outside its function | `List<Guard<i64>> cannot hold a Guard<i64>: a Guard points into its Mutex` |
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |
-| OS2091 | `try` or `throw` where nothing takes the error | `write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `a lambda cannot throw` |
+| OS2091 | `try` or `throw` where nothing takes the error | `\`Get\` gives an error E, but nothing here takes it: write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `... this lambda does not throw (it throws only where a function type \`(..) => R throws E\` is wanted) ...` |
 | OS2092 | another error type | `\`Read\` gives an error Low, but \`Load\` throws High` |
-| OS2093 | not a usable error type | `an error type is an enum whose cases say what went wrong, found i32`; `the error type Detailed takes 24 bytes` |
+| OS2093 | not a usable error type | `an error type is an enum whose cases say what went wrong, found i32`; `the error type E has a 64-bit number: give it 32 bits or fewer (\`enum E : i32\`)` (errors of any size, and errors that own something, are allowed since 2026-12-04) |
 | OS2094 | nothing can fail there | `this call cannot fail (its function does not throw): remove \`try\``; `nothing in this \`try\` block can fail with E` |
-| OS2095 | a function that cannot throw | `\`main\` cannot throw`; `an interface method cannot throw`; `\`okay_get\` cannot throw: an \`export "C"\` function is called by C` |
+| OS2095 | a function that cannot throw, or an implementation that disagrees | `\`okay_get\` cannot throw: an \`export "C"\` function is called by C ...`; `an \`extern "C"\` function cannot throw: C returns no error of ours`; `\`Init\` cannot throw: ...`; `\`Cleanup\` cannot throw: ...`; `\`W\` throws E, and a thread has no caller to pass it to: spawn a function that catches it`; `\`Count.Next\` does not throw, but Source.Next throws E: they must say the same` |
 | OS2096 | `weak` or `class` misused | `\`weak\` goes with a reference to a class`; `a method of the class Node cannot take \`own this\`` |
 | OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and str is not` |
 | OS2098 | a `shareable class` field changed after `Init` | `\`level\` is a field of the shareable class Config: it is set by Init and then only read` |
+| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\` or \`debug\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
 
 ## Common mistakes and fixes
 
@@ -558,9 +559,11 @@ void main() {
 
 ### OS2011: not in the language yet
 
-The feature is planned but not built. The message names the stage or the reason. Common ones: `$"..."`
-interpolation, `do`-`while`, number suffixes (`5L`, `1.0f`), `async`/`await`, `extend`, `dynamic`, returning or
-storing a slice, a method with its own type parameters, a generic interface.
+The feature is planned but not built, or is not part of module files. The message names the stage or the reason.
+Common ones: `$"..."` interpolation, number suffixes (`5L`, `1.0f`), `async`/`await`, `dynamic`, `ptr<void>`,
+returning or storing a slice, a method with its own type parameters, `const` type parameters, `extend` of a generic
+type, an interface with more than one base. (`do`-`while`, `extend`, interface default bodies and generic interfaces
+were OS2011 before 2026-12-03; they are in the language now.)
 
 ```okayscript error=OS2011
 module suffix
@@ -1002,6 +1005,71 @@ void main() {
 2
 ```
 
+### OS2063: an interface method is missing
+
+A struct that says `: Shape` must have every method of Shape that has no default body, written with the same `this`
+mode, parameters and result. Methods with a default body may be left out.
+
+```okayscript error=OS2063
+module missingmethod
+
+interface Shape {
+    f64 Area(this)
+    str Name(this) {
+        return "shape"
+    }
+}
+
+struct Ring : Shape {
+    f64 r
+}
+
+void main() {
+    Ring g = Ring { r = 1.0 }
+    print(g.Name())
+}
+```
+
+```text
+missingmethod.okay:10:15: error OS2063: Ring does not have `Area`, which Shape needs
+    struct Ring : Shape {
+                  ^
+```
+
+Fix: write the method (`Name` keeps its default).
+
+```okayscript run
+module missingfixed
+
+interface Shape {
+    f64 Area(this)
+    str Name(this) {
+        return "shape"
+    }
+}
+
+struct Ring : Shape {
+    f64 r
+    f64 Area(this) {
+        return 3.0 * r * r
+    }
+}
+
+void main() {
+    Ring g = Ring { r = 1.0 }
+    print(g.Name())
+    print(g.Area())
+}
+```
+
+```output
+shape
+3.0
+```
+
+A default body may use only the interface's own methods; reading a field of the struct in it is OS2063 too (see
+[Default method bodies](Structures-and-Objects#default-method-bodies)).
+
 ### OS2064: a lambda kept too long
 
 See [Functions and Control Flow](Functions-and-Control-Flow#function-values-and-lambdas): write `own (..) => ..` to
@@ -1118,6 +1186,45 @@ void main() {
 ```output
 4
 0
+```
+
+### OS2099: when tests only build constants
+
+A `when` condition may use only `os` (`linux`, `windows`), `arch` (`x64`, `arm64`), `release` and `debug`. See
+[when](Functions-and-Control-Flow#when-choices-made-while-compiling).
+
+```okayscript error=OS2099
+module whenconst
+
+void main() {
+    when platform == linux {
+        print(1)
+    }
+}
+```
+
+```text
+whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`
+        when platform == linux {
+             ^
+```
+
+Fix:
+
+```okayscript run
+module whenfixed
+
+void main() {
+    when os == linux {
+        print(1)
+    } else {
+        print(2)
+    }
+}
+```
+
+```output
+1
 ```
 
 ## Runtime panics

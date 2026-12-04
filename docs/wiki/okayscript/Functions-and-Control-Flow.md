@@ -2,8 +2,8 @@
 
 This page covers how to write and call functions in OkayScript module files: parameters and how they receive their
 arguments (read, `ref`, `own`), default values, results and `ref` results, generic functions, function values and
-lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `foreach`, `break`, `continue`, `switch`,
-`match`), typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
+lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `foreach`, `break`,
+`continue`, `switch`, `match`), compile-time `when` blocks, typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
 [Structures and Objects](Structures-and-Objects).
 
 Contents
@@ -17,10 +17,12 @@ Contents
 - [Function values and lambdas](#function-values-and-lambdas)
 - [if and else](#if-and-else)
 - [while and for](#while-and-for)
+- [do-while](#do-while)
 - [foreach](#foreach)
 - [break and continue](#break-and-continue)
 - [switch](#switch)
 - [match](#match)
+- [when: choices made while compiling](#when-choices-made-while-compiling)
 - [Typed errors: throws, try, catch](#typed-errors-throws-try-catch)
 - [Panics](#panics)
 - [unsafe functions](#unsafe-functions)
@@ -415,7 +417,7 @@ There is no `?:` operator; use `if`/`else` with a variable.
 
 ## while and for
 
-Status: **Implemented**. `do`-`while` is **Planned** (OS2011).
+Status: **Implemented**. For a loop whose body runs at least once, see [do-while](#do-while).
 
 - `while (condition) statement`.
 - `for (init; condition; step) statement`. Each of the three parts may be left out; `for (;;)` loops until `break`.
@@ -453,6 +455,94 @@ void main() {
 2
 1
 12
+```
+
+## do-while
+
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 47).
+
+- `do statement while (condition)`. The body runs once, then the condition is tested; while it is `true`, the body
+  runs again. The condition is tested once after every round.
+- The body is usually a block (`do { ... } while (c)`). A body without braces ends at the word `while`:
+  `do m += 7 while (m < 20)`.
+- `continue` jumps to the condition (not to the top of the body); `break` leaves the loop.
+- A variable that the body sets is set after the loop, because the body always ran once. A value moved out in the body
+  and not set again before the round ends is refused, as in the other loops (OS2059).
+- `do` without `while (condition)` after its body is a syntax error (OS1002).
+
+```okayscript run
+module dowhile
+
+// Count the digits of a number: 0 has one digit, so the body must run at least once.
+i64 Digits(i64 v) {
+    i64 n = v
+    i64 count = 0
+    do {
+        count += 1
+        n = n / 10
+    } while (n != 0)
+    return count
+}
+
+void main() {
+    print(Digits(0))
+    print(Digits(12345))
+
+    // The body runs once even though the condition is false from the start.
+    i32 a = 10
+    do {
+        print(a)
+        a += 1
+    } while (a < 5)
+
+    // A body without braces ends at `while`.
+    i32 m = 0
+    do m += 7 while (m < 20)
+    print(m)
+
+    // continue goes to the condition; break leaves the loop.
+    i32 j = 0
+    i32 odd = 0
+    do {
+        j++
+        if (j % 2 == 0) {
+            continue
+        }
+        if (j > 9) {
+            break
+        }
+        odd += j
+    } while (j < 100)
+    print(odd)
+}
+```
+
+```output
+1
+5
+10
+21
+25
+```
+
+Forgetting the `while` part:
+
+```okayscript error=OS1002
+module nowhile
+
+void main() {
+    i32 a = 0
+    do {
+        a += 1
+    }
+    print(a)
+}
+```
+
+```text
+nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `do`, found 'print'
+        print(a)
+        ^
 ```
 
 ## foreach
@@ -687,6 +777,102 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
         ^
 ```
 
+## when: choices made while compiling
+
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 48). This is how
+a program picks code per operating system, CPU or build kind; there is no text preprocessor (`#ifdef`).
+
+```text
+when CONDITION { items or statements } [else when CONDITION { ... }] [else { ... }]
+```
+
+- **The build constants.** `os` is `linux` or `windows`, and `arch` is `x64` or `arm64`; both come from
+  `okayscript build --target`. `release` is true with `--release`, `debug` is true without it.
+- **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `!`, `&&`, `||`
+  and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
+  (OS2099), so a misspelling cannot quietly turn a branch off.
+- **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;
+  not `import`, which stays at the top of the file: OS2099). And as a statement inside a function, where the kept
+  branch is a block of its own: names declared in it end with it (OS2001 after it).
+- **Which branch.** The first branch whose condition is true is kept; if none is true and there is no `else`,
+  nothing is kept.
+- **Parsed, not checked.** Every branch is parsed, so a syntax error anywhere is an error on every target. Only the
+  kept branch is checked and compiled, so another branch may call what only another target has.
+- `when` is not a reserved word: it has this meaning only at the start of an item or a statement, followed by a name,
+  `!` or `(`. A variable may still be called `when`.
+- `okayscript check` reads the file as a debug build for its `--target` (default linux-x64; `check` has no
+  `--release`). The editor's language server (`okayscript lsp`) always reads the file as a linux-x64 debug build.
+
+```okayscript run
+module whens
+
+// At the top of a file: whole items for one target.
+when os == windows {
+    const i64 kSep = 92                  // '\'
+    str OsName() {
+        return "windows"
+    }
+} else when os == linux {
+    const i64 kSep = 47                  // '/'
+    str OsName() {
+        return "linux"
+    }
+}
+
+// A branch that is not taken is parsed but not checked, so it may name what exists only on another target.
+when os == windows && arch == arm64 {
+    void NotBuiltAnywhereYet() {
+        NoSuchFunction()
+    }
+}
+
+void main() {
+    print(OsName())
+    print(kSep)
+    // Inside a function: a block of its own.
+    when debug {
+        print("debug build")
+    } else {
+        print("release build")
+    }
+    when arch == arm64 {
+        print("arm64")
+    } else when !(os == linux) {
+        print("x64, not linux")
+    } else {
+        print("x64 linux")
+    }
+}
+```
+
+```output
+linux
+47
+debug build
+x64 linux
+```
+
+The same program built with `--release` prints `release build` on its third line; built with
+`--target windows-x64` it prints `windows` and `92`.
+
+A misspelled value:
+
+```okayscript error=OS2099
+module whentypo
+
+void main() {
+    when os == linxu {
+        print("never")
+    }
+}
+```
+
+```text
+whentypo.okay:4:16: error OS2099: `linxu` is not a value of `os` (linux or windows)
+        when os == linxu {
+                   ^
+```
+
 ## Typed errors: throws, try, catch
 
 Status: **Implemented** (all three targets, and in `--emit obj` objects).
@@ -704,18 +890,27 @@ A function that can fail says so with `throws E`, where `E` is an **error enum**
 
 Rules:
 
-- `E` is an enum (plain or with data) that owns nothing and takes 1, 2, 4 or 8 bytes (OS2093): the error travels in a
-  register. To give more detail, keep it beside the error (a field, a log) and give the error a case that says where
-  to look.
+- `E` is an enum, plain or with data. A plain enum with a 64-bit base (`enum E : i64`) is refused (OS2093: give it 32
+  bits or fewer); any other type is refused too (OS2093: "an error type is an enum whose cases say what went wrong").
+  The cases may carry any data, of any size, and may own something (a `String`, a `Box`). An error of up to 8 bytes
+  that owns nothing comes back in a register; a larger one, or one that owns something, is written into a slot the
+  caller gives (no heap, no tables, no unwinding; design note sections 52 and 54).
 - A call of a function that throws must have `try` or `catch` (OS2090: "the error cannot be ignored"). `try` on a call
   that cannot fail, or a `try` block in which nothing can fail, is OS2094.
 - `try` and `throw` must give exactly the type that the enclosing `try` block catches or the function throws
   (OS2092). To change an error's type, catch it and `throw` another one.
 - `try` or `throw` where nothing takes the error (a function without `throws`, outside a `try` block) is OS2091.
-- `F(..) catch value` needs F to have a result; for a `void` function use a `try` block (OS2090).
-- Cannot throw (OS2095): `main`, `export "C"` functions, `extern "C"` declarations, interface methods and the methods
-  that implement them, function values and lambdas, a function started with `spawn`, `Init` and `Cleanup`. A function
-  with a `ref` result cannot throw yet.
+- `F(..) catch value` needs F to have a result; for a `void` function, or a function with a `ref` result, use a `try`
+  block (OS2090).
+- **What may throw** (each since 2026-12-03/04, design note sections 49 to 54): ordinary functions and methods;
+  interface methods (the struct's method that implements one must say the same `throws E`, or neither throws:
+  OS2095); function values and lambdas whose type says so (`(i64) => i64 throws E`; a lambda made for a plain
+  function type that uses `throw` or `try` is OS2091); functions with a `ref` result; and `main` (see below).
+- **What cannot throw** (OS2095): `export "C"` functions and `extern "C"` declarations (C sees no error of ours), C
+  function pointers, `Init` (write a function that makes the value and throws), `Cleanup` (it runs on every way out),
+  and a function started with `spawn` (a thread has no caller to pass the error to).
+- An owned error is cleaned up like any value: `F(..) catch value` drops the error it does not use, and the name in
+  `catch (E e)` owns it until the end of its block (unless the block moves it on with `throw e`).
 - Cleanups of the `try` block run before the `catch` block. A panic is not an error: no `catch` sees it.
 - `std.fs` and `std.os` functions throw `os.IoError`.
 
@@ -799,6 +994,133 @@ ignored.okay:13:11: error OS2090: `Get` can fail with E, and the error cannot be
 ```
 
 Fix: `print(Get(1) catch 0)`, or a `try { print(try Get(1)) } catch (E e) { ... }` block.
+
+Errors with data, an interface method, a lambda and a `ref` result that throw:
+
+```okayscript run
+module moreerrors
+import std.mem
+
+// An error with a lot of data (24 bytes here) and one that owns a String: both are allowed.
+enum ParseError {
+    Empty,
+    At(i64 line, i64 col),
+    Named(String what),
+}
+
+// An interface method that throws: its implementations must say the same.
+interface Source {
+    i64 Read(this, i64 i) throws ParseError
+}
+
+struct Table : Source {
+    i64 size
+    i64 Read(this, i64 i) throws ParseError {
+        if (i >= size) {
+            throw ParseError.At(i, 7)
+        }
+        return i * 10
+    }
+}
+
+i64 Pull(Source s, i64 i) throws ParseError {
+    return try s.Read(i)
+}
+
+// A `ref` result with an error: the place can be changed through `try`.
+ref i64 Slot(ref List<i64> xs, u64 i) throws ParseError {
+    if (i >= xs.Length()) {
+        throw ParseError.Named(String("no such slot"))
+    }
+    return xs.At(i)
+}
+
+void Report(ParseError e) {
+    match (e) {
+        Empty => print("empty")
+        At(line, col) => print(line * 100 + col)
+        Named(what) => print(what.AsStr())
+    }
+}
+
+void main() {
+    Table t = Table { size = 2 }
+    try {
+        print(try Pull(t, 1))
+        print(try Pull(t, 3))
+    } catch (ParseError e) {
+        Report(e)
+    }
+
+    // A lambda that throws: its type says `throws ParseError`.
+    (i64) => i64 throws ParseError half = (v) => {
+        if (v % 2 != 0) {
+            throw ParseError.Empty
+        }
+        return v / 2
+    }
+    print(half(10) catch -1)
+    print(half(7) catch -1)
+
+    List<i64> xs = List<i64>()
+    xs.Push(5)
+    try {
+        try Slot(ref xs, 0) += 10
+        print(xs.Get(0))
+        try Slot(ref xs, 3) += 1
+    } catch (ParseError e) {
+        Report(e)
+    }
+}
+```
+
+```output
+10
+307
+5
+-1
+15
+no such slot
+```
+
+### A main that throws
+
+`void main() throws E` and `i32 main() throws E` are allowed. When an error leaves `main`, the cleanups a `return`
+would run happen first, then the program writes the error's case and the place it left from on standard error and
+ends with exit code **1** (a panic ends with 70). A `main` that throws and does not fail ends as any `main` does.
+
+```okayscript run exit=1
+module mainthrows
+
+enum LoadError {
+    Missing,
+    TooBig(i32 size),
+}
+
+i64 Load(i64 n) throws LoadError {
+    if (n > 3) {
+        throw LoadError.TooBig(n as i32)
+    }
+    return n * 10
+}
+
+void main() throws LoadError {
+    print(try Load(2))
+    print(try Load(5))
+    print("not reached")
+}
+```
+
+```output
+20
+```
+
+Standard error:
+
+```text
+error: `main` ended with the error LoadError.TooBig
+  at main.okay:17:15
+```
 
 ## Panics
 

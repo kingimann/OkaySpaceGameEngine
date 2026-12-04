@@ -75,6 +75,7 @@ zero or more, `[x]` optional.
 file       = "module" path NEWLINE { import } { item }
 import     = "import" path [ "as" ident ]                       // std.math, geo, std.arch.linux_x64 as sys
 item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
+           | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
            | "export" "\"C\"" func                               // linux-x64 programs, or --emit obj
 func       = [ "unsafe" ] ( type | "void" | "ref" type ) ident [ "<" tparam { "," tparam } ">" ]
@@ -87,7 +88,12 @@ class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { 
 field      = [ "weak" ] type ident [ "=" expr ]                  // fields may be separated by ";" on one line
 enum       = "enum" ident [ tparams ] "{" case { "," case } [ "," ] "}"
 case       = ident [ "(" type ident { "," type ident } ")" ] [ "=" number ]
-interface  = "interface" ident "{" { signature } "}"            // no bodies
+interface  = "interface" ident [ tparams ] [ ":" type ] "{" { signature | func } "}"   // a func is a default body;
+                                                                 // one base only: interface Solid : Shape
+extend     = "extend" type [ ":" type { "," type } ] "{" { func } "}"   // methods (and interfaces) for a struct or class
+when       = "when" cond "{" { item } "}" { "else" "when" cond "{" { item } "}" } [ "else" "{" { item } "}" ]
+cond       = ( "os" | "arch" ) ( "==" | "!=" ) ident | "release" | "debug" | "!" cond | cond ( "&&" | "||" ) cond
+           | "(" cond ")"                                      // os: linux windows; arch: x64 arm64
 const      = "const" [ type ] ident "=" expr
 global     = [ "threadlocal" ] type ident [ "=" expr ]           // a module variable
 type       = i8 | i16 | i32 | i64 | u8 | u16 | u32 | u64 | isize | usize | f32 | f64 | bool | char | str
@@ -97,13 +103,15 @@ type       = i8 | i16 | i32 | i64 | u8 | u16 | u32 | u64 | isize | usize | f32 |
            | type "[" "]"                                        // slice (a view: pointer and length)
            | type "?"                                            // optional: Has(v) or None
            | "ptr" "<" type ">"                                  // raw pointer
-           | "(" [ type { "," type } ] ")" "=>" type             // function value
+           | "(" [ type { "," type } ] ")" "=>" type [ "throws" type ]   // function value
 stmt       = ( type | "var" ) ident [ "=" expr ]
            | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr  // no &= |= ^= <<= >>=: write x = x & m
            | place "++" | place "--"
            | "if" "(" expr ")" stmt [ "else" stmt ]
            | "if" "(" expr "is" ident ident ")" stmt             // look inside an interface value
            | "while" "(" expr ")" stmt
+           | "do" stmt "while" "(" expr ")"                       // the body runs at least once
+           | "when" cond block { "else" "when" cond block } [ "else" block ]
            | "for" "(" [ stmt ] ";" [ expr ] ";" [ stmt ] ")" stmt
            | "foreach" "(" [ "var" ] ident [ "," [ "var" ] ident ] "in" expr ")" stmt   // arrays, slices, str
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
@@ -145,13 +153,13 @@ string escapes `\n \t \" \\ \u{...}`.
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
-| Methods | inside the struct; first parameter `this` (read) or `ref this` (change); fields named directly |
+| Methods | inside the struct, or added later with `extend T { .. }`; first parameter `this` (read) or `ref this` (change); fields named directly |
 | Constructors | a struct literal `P { x = 1, y = 2 }` (every field without a starting value set), or `P(args)` calling `Init(ref this, ...)` |
 | Cleanup | `void Cleanup(ref this)` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice |
 | Moves | a value needing cleanup moves on assignment, `own` argument, field store, return; the old name is dead (OS2059) |
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
 | Optional | `T?`, made by `Optional<T>.Has(v)` / `Optional<T>.None`, read with `match` (`Has(v) =>`, `None =>`) |
-| Errors | `T F() throws E` (E: a small enum); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block |
+| Errors | `T F() throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `f64 as i64` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
 | Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
@@ -414,6 +422,12 @@ More idioms, each shown working on another page:
 
 - Ownership and cleanup: [Memory Management](Memory-Management).
 - Generics with constraints, interfaces, `is`/`as`: [Structures and Objects](Structures-and-Objects).
+- Interface default bodies, `extend`, an interface with a base, generic interfaces:
+  [Structures and Objects](Structures-and-Objects#default-method-bodies).
+- `do`-`while` and `when` (code per OS, CPU or build kind): [Functions and Control Flow](Functions-and-Control-Flow#do-while),
+  [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
+- Errors with data, from interface methods, lambdas and `main`:
+  [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - Lists, maps, sorting with `SortBy`: [Arrays and Collections](Arrays-and-Collections).
 - Threads with `spawn`, `Mutex`, `Atomic`, `Channel`, `ParallelFor`: [Multithreading and Async](Multithreading-and-Async).
 - Calling C and being called from C: [Native Library Interoperability](Native-Library-Interoperability).
@@ -425,10 +439,14 @@ Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach`), `foreach` over `List` or `Map` (use an index or `Slots()`/`Filled()`/`KeyAt()`).
 - `??`, `?.`, `defer`, attributes (`@packed`), `_` in numbers, string interpolation (`$"..."`), `printf`-style format.
-- `async`, `await`, `extend`, `dynamic` (OS2011, "not in the language yet"), interface method bodies (OS2063).
+- `async`, `await`, `dynamic` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
+  bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
+  generic interfaces do exist since 2026-12-03.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
 - `const` generic parameters (`<const u64 N>`), template specialization.
-- Throwing from `main`, `Init`, `Cleanup`, interface methods, lambdas, function values or `export "C"` functions (OS2095).
+- Throwing from `Init`, `Cleanup`, `export "C"`/`extern "C"` functions, C function pointers or a function started with
+  `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
+  says `throws E`.)
 - Spawning a lambda or a method (OS2080); write a function that takes its value with `own`.
 - Arrays over 1 MiB (OS2021).
 
@@ -485,10 +503,10 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    (`bad/NAME.okay:4:16: error OS2002: ...`). A panic gets `panic/NAME.okay` with `panic/NAME.err` (the whole panic
    text) and `.out` if it printed first. A program of several files is a folder `NAME/` with `main.okay`.
 3. **New error codes** take the next free number: `grep -o '"OS2[0-9]*"' okayscript/native/src/*.cpp | sort -u |
-   tail -1` (OS2098 was the highest on 2026-12-04; OS1001 to OS1003 are the lexer and parser). Messages say what is
+   tail -1` (OS2099 was the highest on 2026-12-04; OS1001 to OS1003 are the lexer and parser). Messages say what is
    wrong and what to write instead, in plain words.
 4. **Run everything:** `bash okayscript/native/build.sh --test` (all three targets, interop, selfhost, thread stress,
-   std.math, the language server, the benchmark check). On 2026-12-04 it passed 186 run, 45 panic and 258 bad programs
+   std.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)
    per target. `SAN=1` runs it under AddressSanitizer and UBSan. A change to `tools/okaycodegen/` also runs
    `bash tools/okaycodegen/build.sh --test` and okay-cc's tests.
 5. **Speed (rule 2b).** A change to the compiler, OkayCodegen or `okayscript/std` must keep

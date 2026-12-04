@@ -165,7 +165,7 @@ panic: index out of bounds (index 5, length 3)
 ## Targets
 
 Status: **Implemented** for linux-x64. **Experimental** for linux-arm64 and windows-x64: every test program is run
-for them in our ARM64 simulator and through Linux stand-ins for `kernel32.dll`, and a selection of about 34 programs
+for them in our ARM64 simulator and through Linux stand-ins for `kernel32.dll`, and a selection of 36 programs
 is run on real Windows and ARM64 machines by the `okaycodegen-run` workflow.
 
 | Target | What `build` writes |

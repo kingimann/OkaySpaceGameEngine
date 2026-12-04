@@ -50,7 +50,7 @@ case mapping or normalization (no third-party data tables, by the project's rule
 **Which platforms can I compile for?**
 `--target linux-x64` (default on Linux), `linux-arm64` and `windows-x64`. Status: linux-x64 **Implemented**;
 linux-arm64 and windows-x64 **Experimental**: every test program runs for them in our own ARM64 simulator and through
-Linux stand-ins for `kernel32.dll`, and about 34 programs run on real Windows and ARM64 machines in the
+Linux stand-ins for `kernel32.dll`, and 36 programs (plus 11 C interop programs) run on real Windows and ARM64 machines in the
 `okaycodegen-run` workflow. macOS, Windows on ARM, WebAssembly, Android and iOS targets are not started. See
 [Platform Compatibility](Platform-Compatibility).
 
@@ -114,7 +114,7 @@ The project's target is: with `--release`, within 2x of `g++ -O2` on every bench
 `okayscript/native/tests/bench/` and 1.3x on their geometric mean, with the same output bit for bit. It was met on
 2026-12-03 (geometric mean about 1.05x), and every change to the compiler or standard library is checked against
 stored instruction counts so it does not get slower. `std.math` functions are still slower than the C library's
-(about 6x). Numbers and method: [Performance and Benchmarks](Performance-and-Benchmarks).
+(about 2.1x in wall clock on 2026-12-04; the goal is 2x). Numbers and method: [Performance and Benchmarks](Performance-and-Benchmarks).
 
 **What does `--release` change?**
 Integer overflow wraps instead of panicking, and the optimizer also inlines small functions and moves loop-invariant
@@ -134,8 +134,14 @@ keeps every change to a variable on its own line. Use an `if`/`else`.
 No, on purpose: a call always has one meaning. Use different names, or default argument values.
 
 **Is there inheritance?**
-No. Use interfaces (`interface Shape { f64 Area(this) }`, `struct Circle : Shape`) and composition. See
-[Structures and Objects](Structures-and-Objects).
+Not of fields. Use interfaces (`interface Shape { f64 Area(this) }`, `struct Circle : Shape`) and composition. An
+interface method may have a default body that every struct without its own gets, an interface may extend one other
+(`interface Solid : Shape`), and `extend Type : I { .. }` adds an interface and methods to an existing type. See
+[Structures and Objects](Structures-and-Objects#default-method-bodies).
+
+**How do I write code for one operating system only (`#ifdef`)?**
+With a `when` block: `when os == windows { .. } else { .. }`, also on `arch`, `release` and `debug`. Only the kept
+branch is checked. See [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 **Is there string interpolation or `+` on strings?**
 Not yet: `$"..."` is **Planned** (OS2011), and `+` on `str` is refused (OS2012). Build text with `String`:
@@ -146,9 +152,10 @@ Not yet: `$"..."` is **Planned** (OS2011), and `+` on `str` is refused (OS2012).
 `threadlocal`, `ParallelFor`. See [Multithreading and Async](Multithreading-and-Async).
 
 **What else is not there yet?**
-`do`-`while`, `extend`, `dynamic` values, attributes (`@packed`), compile-time `when` blocks, SIMD vector types,
-`const` type parameters, generic interfaces, interface default bodies, methods with their own type parameters, slices
-stored in structs or returned, `~`, `??`, `?.`, number suffixes. Each is refused with an error rather than half
+`dynamic` values, attributes (`@packed`), SIMD vector types, `const` type parameters, methods with their own type
+parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned,
+`~`, `??`, `?.`, number suffixes. (`do`-`while`, `when`, `extend`, interface default bodies and generic interfaces
+arrived on 2026-12-03.) Each is refused with an error rather than half
 working. Plans and their order: [Language Development Roadmap](Language-Development-Roadmap).
 
 **Can I use third-party OkayScript libraries or a package manager?**

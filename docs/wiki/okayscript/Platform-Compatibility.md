@@ -25,9 +25,9 @@ functions a Windows program calls, used to run Windows code on Linux.
 
 | Target | Status | Every test program | On real hardware |
 |---|---|---|---|
-| `linux-x64` (Linux, x86-64) | **Implemented** | runs natively: 186 run, 45 panic, 258 refused programs pass (2026-12-04) | yes: every test runs on a real x86-64 Linux machine |
-| `linux-arm64` (Linux, AArch64) | **Experimental** | runs in our AArch64 simulator: 186 / 45 / 258 pass (2026-12-04) | 36 programs and 11 interop programs on a GitHub ARM64 runner, every push to the compiler (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
-| `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 186 / 45 / 258 pass (2026-12-04); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
+| `linux-x64` (Linux, x86-64) | **Implemented** | runs natively: 203 run, 45 panic, 281 refused programs pass (2026-12-04, after #1552) | yes: every test runs on a real x86-64 Linux machine |
+| `linux-arm64` (Linux, AArch64) | **Experimental** | runs in our AArch64 simulator: 203 / 45 / 281 pass (2026-12-04, after #1552) | 36 programs and 11 interop programs on a GitHub ARM64 runner, every push to the compiler (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
+| `windows-x64` (Windows 10/11, x86-64) | **Experimental** | runs with the kernel32 stand-ins: 203 / 45 / 281 pass (2026-12-04, after #1552); every real `.exe` is checked by `check_pe` | the same 36 programs and 11 interop programs on a GitHub Windows runner (`okaycodegen-run`); last checked run on `main` passed on 2026-12-04 |
 | macOS, Windows on ARM, iOS | **Planned**, parked (CLAUDE.md rule 14) | none | none |
 | Android | **Incomplete**: no Android target; ARM64 objects for an Android `.so` are written but never linked or run on a device | | none |
 | WebAssembly | not planned until asked (design note 6.4) | | |
@@ -121,6 +121,7 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 |---|---|---|---|
 | Language (types, generics, interfaces, closures, classes, typed errors) | Implemented | simulator + 36 real programs | stand-ins + 36 real programs |
 | Panics with stack traces | Implemented | simulator + real | stand-ins + real |
+| `when` blocks (`os`, `arch`, `release`, `debug`) | Implemented | simulator (`when_build` gives its arm64 output) | stand-ins (`when_build` gives its Windows output) |
 | `print`, `std.text`, `std.collections`, `std.mem`, `std.math` | Implemented (std.math checked on 1,000,000 inputs per function) | simulator (std.math on 100,000 inputs) | stand-ins (std.math on 100,000 inputs) |
 | `std.os`: args, environment, clocks, sleep, exit, run programs, CPU count, current folder | Implemented | simulator + real | stand-ins + real |
 | `std.fs`: whole files, `File`, Stat, folders, rename, remove, listing | Implemented | simulator + real | stand-ins + real |
@@ -133,9 +134,12 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 | `--asm` listing | yes | no | no |
 | `okayscript run` | on a Linux x86-64 machine | no (build, then copy) | on Windows (`okayscript.exe`, unverified) |
 
-The source code is the same for every target: there is no `#ifdef`. The standard library's operating-system layer
-(`std.os.layer`) has one file per OS (`std/os/linux.okay`, `std/os/windows.okay`), and the target picks the file.
-Choosing code per OS in your own program is **Planned** (design note 23.2 row 20).
+The source code is the same for every target: there is no text preprocessor and no `#ifdef`. The standard library's
+operating-system layer (`std.os.layer`) has one file per OS (`std/os/linux.okay`, `std/os/windows.okay`), and the
+target picks the file. Your own program chooses code per target with a `when` block (**Implemented** since 2026-12-03,
+design note section 48): `when os == windows { .. } else { .. }`, also `arch == arm64`, `release` and `debug`. Only the
+kept branch is checked and compiled, so the other branch may call what exists only on another target. Full rules:
+[when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 The same program, checked for each target:
 

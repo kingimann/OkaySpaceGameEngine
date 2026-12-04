@@ -109,7 +109,14 @@ inside it). It reads the module grammar (summary in [Language Reference](Languag
   a struct literal and `Name<` as the start of a type. `List`, `Map`, `Box`, `String`, `Optional` are known names.
 - Statements end at a newline or `;`. An expression continues over a line break inside brackets, or when the next line
   starts with a binary operator (other than `*`).
-- Words of later stages are refused with the stage that brings them (`async`, `await`, `extend`, `do`).
+- Words of later stages are refused with OS2011 and the stage that brings them (`async`, `await`; `dynamic` and
+  `ptr<void>` are refused the same way).
+- **`when` blocks are decided here** (design note 48). The front end gives the parser the build constants (`os` and
+  `arch` from `--target`, `release` from `--release`); every branch is parsed, only the kept branch's items or
+  statements go into the tree, so the checker and the lowering never see a `when`. An unknown constant or value is
+  OS2099.
+- `do`, `when` and `extend` are not reserved words: the parser reads them as keywords only where a statement or an
+  item starts (so the standard library may keep variables with those names).
 - The parser stops at the first mistake (`CompileError` in `Diag.hpp`).
 
 ## 4. The checker
@@ -124,14 +131,24 @@ that one). What it decides:
 - **Generics**: each use of a generic function, struct or enum with a new list of type arguments makes one *instance*
   (its own copy of the declaration, checked like any function). This is *monomorphization*: one compiled copy per
   type, as C++ templates. Constraints `T: Shape` are checked against the interface (OS2062); a generic struct's method
-  is checked only when something calls it.
+  is checked only when something calls it. A generic interface (`Source<T>`) is instanced the same way: each list of
+  type arguments is an interface of its own.
+- **Interfaces** (design note 47): each struct that implements an interface gets a vtable [cleanup, size, struct id,
+  methods]. An interface with a base puts the base's methods first, so a `Solid` value is a `Shape` value as it is. A
+  default body is copied into each struct that takes it and checked as that struct's method, seeing only the
+  interface's methods (OS2063). `extend` blocks add methods (and interfaces) to a struct of any module; they are
+  checked in the module that writes them.
 - **Definite assignment**: a variable read before it is set on some path is refused (OS2007); a function that can end
   without `return` is refused.
 - **Ownership** (design note 3): moves of values that need cleanup, use after move (OS2059), `own`/`ref` parameters,
   read-only parameters (OS2006), lending one thing twice in one call (OS2049), lambdas that borrow and must not
   outlive what they borrow (OS2064), where drop flags are needed (a move on some paths only).
 - **Classes**: counted references, `weak` fields, Init/field checks (OS2054), `shareable class` rules (OS2097, OS2098).
-- **Typed errors**: `throws`, `try`, `catch`, no ignored error (OS2089 to OS2095).
+- **Typed errors**: `throws`, `try`, `catch`, no ignored error (OS2089 to OS2095). The error comes back in the second
+  result register (0: none) when it is up to 8 bytes and owns nothing; otherwise the caller passes the address of an
+  error slot as a hidden argument and the register only says "failed" (design note 52). Interface methods and function
+  values carry their error type in their type (sections 49, 50); a `main` that throws gets std.core's `MainError`,
+  which prints the error and ends with exit code 1 (section 51).
 - **Threads**: what may go to another thread (Transferable, OS2082), what may be shared (Shareable, OS2083), and the
   race walk (OS2084): every function reachable from a `spawn` is followed and each module variable it uses without a
   lock or atomic is reported.
@@ -360,16 +377,16 @@ commit, linux-x64 machine):
 
 | Suite | Result |
 |---|---|
-| `tests/run/` programs (output and exit code compared), per target | linux-x64, linux-arm64 (simulator), windows-x64 (stand-ins): 186 passed, 0 failed each |
+| `tests/run/` programs (output and exit code compared), per target | linux-x64, linux-arm64 (simulator), windows-x64 (stand-ins): 203 passed, 0 failed each (re-run after #1552) |
 | `tests/panic/` programs (panic text and trace compared) | 45 passed on each target |
-| `tests/bad/` programs (first error line compared) | 258 passed on each target |
+| `tests/bad/` programs (first error line compared) | 281 passed on each target (re-run after #1552) |
 | `tests/interop/` (OkayScript objects in C++ programs) | linux-x64 11, linux-x64 shared library 11, windows stand-ins 10 passed |
 | self-hosted lexer | same dump for 593 files and 2000 random inputs |
 | thread stress | 160 + 48 + 160 runs, 0 failed |
 | std.fs against C++ (`compare/fs`) | same output on all three targets (1,268 files) |
-| language server (`tests/lsp/test_lsp.py`) | 58 checks passed |
-| std.math against the C library (`tests/math`) | 56 functions pass on all three targets |
-| benchmark check (`tests/bench/bench_check.py`) | no benchmark above its baseline |
+| language server (`tests/lsp/test_lsp.py`) | 58 checks passed (also after #1552) |
+| std.math against the C library (`tests/math`) | 56 functions pass on all three targets (linux-x64 re-run after #1552) |
+| benchmark check (`tests/bench/bench_check.py`) | no benchmark above its baseline (also after #1552: +0.00% each) |
 
 The C++ side is also run with AddressSanitizer and UBSan (`SAN=1`) and a fuzzer (`tests/fuzz/`). OkayCodegen has its
 own suites (`bash tools/okaycodegen/build.sh --test`).

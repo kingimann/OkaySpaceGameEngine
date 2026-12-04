@@ -47,9 +47,11 @@ first if you have never built an OkayScript program.
 | destructor | `void Cleanup(ref this)` | runs at scope end, newest first |
 | constructor | `void Init(ref this, ...)`, called as `T(args)` | or a literal `T { a = 1, b = 2 }` |
 | templates | generics `T Max<T>(T a, T b)`, constraints `<T: Shape>` | one compiled copy per type |
-| virtual functions | `interface` + `struct S : I` | no inheritance of fields or code |
+| virtual functions | `interface` + `struct S : I` | no inheritance of fields; an interface method may have a default body |
+| `#ifdef _WIN32` | `when os == windows { .. }` | only the kept branch is checked; no text preprocessor |
+| `do { } while (c);` | `do { } while (c)` | the same meaning |
 | `std::vector`, `std::unordered_map`, `std::string` | `List<T>`, `Map<K, V>`, `String` (and `str` for borrowed text) | in the prelude, no import needed |
-| exceptions | `T F() throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are small enums; no unwinding |
+| exceptions | `T F() throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are enums (with data); no unwinding |
 | `std::thread`, `std::mutex`, `std::atomic` | `spawn F(x)`, `Join()`, `sync.Mutex<T>`, `sync.Atomic<T>` | data races are compile errors |
 | undefined behaviour (overflow, out of bounds) | a panic with a stack trace (exit code 70) | overflow wraps with `--release` |
 | `std::cout << a << b` | `print(x)`: one value and a newline | build text with `String.Append...` |
@@ -447,7 +449,10 @@ No template specialization, no non-type parameters (`template <int N>`), no vari
 **Status: Implemented.** An `interface` lists methods; a struct or class says which interfaces it implements. A value
 of interface type calls through a table (dynamic dispatch, like `virtual`). A generic `<T: Shape>` calls directly
 (static dispatch). `x is S`, `if (x is S name)` and `x as S` look at which type an interface value holds (like
-`dynamic_cast`). There is no inheritance of fields or method bodies.
+`dynamic_cast`). There is no inheritance of fields. What C++ does with a base class's non-pure virtual function is an
+interface method with a **default body**; an interface may extend one other (`interface Solid : Shape`), and
+`extend Type : I { .. }` adds an interface and methods to a type declared elsewhere. All three are explained on
+[Structures and Objects](Structures-and-Objects#default-method-bodies).
 
 ```cpp
 struct Shape { virtual double Area() const = 0; virtual ~Shape() = default; };
@@ -632,8 +637,9 @@ missing
 ## Exceptions: typed errors
 
 **Status: Implemented** (all three targets). A function that can fail says so: `T F(...) throws E`, where E is an
-enum of at most 8 bytes that owns nothing. The error comes back in a register next to the result: there are no
-tables, no unwinding and no cost on the path that works. Every call that can fail must be marked:
+enum (its cases may carry data, of any size, and may own a `String` or a `Box`). A small error comes back in a register
+next to the result, a larger one in a slot the caller gives: there are no tables, no unwinding and no cost on the path
+that works. Every call that can fail must be marked:
 
 | C++ | OkayScript |
 |---|---|
@@ -706,9 +712,10 @@ void main() {
 main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be ignored: write `try F(..)` to pass it on, or `F(..) catch value` to use a value instead
 ```
 
-What C++ exceptions do that typed errors do not: an error cannot carry a heap object or a message string (keep detail
-beside it); `main`, `Init`, `Cleanup`, interface methods, lambdas, function values, `export "C"` functions and the
-function `spawn` starts cannot throw (OS2095). Bugs (out of bounds, overflow) are **panics**, not errors: they end the
+What C++ exceptions do that typed errors do not: there is no `catch (...)` and no base class of errors (each function
+names one error enum); `Init`, `Cleanup`, `export "C"` and `extern "C"` functions and the function `spawn` starts
+cannot throw (OS2095). `main`, interface methods, lambdas and function values may throw when they say `throws E`; full
+rules: [Typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch). Bugs (out of bounds, overflow) are **panics**, not errors: they end the
 program with a stack trace, and no `catch` sees them.
 
 ## Lambdas and std::function
@@ -925,14 +932,12 @@ Use this list before porting. "Planned" items have a place in the design note
 |---|---|---|
 | Inheritance of fields and method bodies | not in the language (by design) | interfaces + a field holding the shared part |
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
-| Interface default bodies, `extend`, generic interfaces, an interface extending another | **Planned** (OS2011 today) | write the body in each struct |
+| Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
 | Networking (`std.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Planned** (23.2 row 21) | fill a table at start-up |
 | SIMD types and intrinsics | **Planned** (23.2 row 22) | scalar code |
-| Compile-time choice per OS (`#ifdef _WIN32`) | **Planned** (23.2 row 20) | the standard library's OS layer picks per target |
 | `printf`-style formatting, `$"..."` interpolation | not done | `String.Append`, `AppendI64`, `AppendF64` |
-| Exceptions carrying data objects or messages | not in the language (errors are small enums) | keep the detail beside the error |
 | `dynamic_cast` with inheritance chains | `is`/`as` on interface values only | |
 | Variadic templates, template specialization, non-type template parameters | not done | |
 | Macros, the preprocessor | not in the language | functions and `const` |
@@ -964,5 +969,6 @@ Details: [Native Library Interoperability](Native-Library-Interoperability).
   `interfaces`, `list_basic`, `map_basic`, `string_basic`, `enum_match`, `err_basic`, `closures`, `operators`,
   `thread_mutex_counter`, `pointers`), refusals in `okayscript/native/tests/bad/`.
 - Design and limits: `docs/scripting/okayscript_systems_design.md` sections 3 (memory), 22 (stages 4 and 5), 23.2 (what
-  is missing), 29 (interfaces, closures, operators), 30 (threads), 35 (typed errors), 38 (classes).
+  is missing), 29 (interfaces, closures, operators), 30 (threads), 35 (typed errors), 38 (classes), 47 (default bodies,
+  `extend`, interface bases), 48 (`when`), 49 to 54 (the rest of typed errors).
 - The standard library: `okayscript/std/collections.okay`, `text.okay`, `mem.okay`, `sync.okay`, `thread.okay`.

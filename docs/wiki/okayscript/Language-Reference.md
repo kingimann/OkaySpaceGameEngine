@@ -144,7 +144,7 @@ Words with a meaning in module files:
 | `weak` | a field that does not keep a class object alive |
 | `unsafe` | an `unsafe` block or function: pointers and raw system calls |
 | `ptr` | `ptr<T>`, a raw pointer type |
-| `if`, `else`, `while`, `for`, `foreach`, `in`, `break`, `continue`, `return` | control flow |
+| `if`, `else`, `while`, `for`, `do`, `foreach`, `in`, `break`, `continue`, `return` | control flow (`do` is the [do-while loop](Functions-and-Control-Flow#do-while)) |
 | `switch`, `case`, `default` | `switch` on integers, chars and plain enums |
 | `match` | pattern matching on enums, numbers, chars, bools and strs |
 | `is` | `x is T`, `if (x is T name)` on interface values |
@@ -152,12 +152,14 @@ Words with a meaning in module files:
 | `spawn` | `spawn F(args)` runs F on a new thread |
 | `threadlocal` | a module variable with one copy per thread |
 | `extern`, `export` | `extern "C"`, `export "C"`: C interop |
+| `extend` | `extend T : I { methods }`: [adds methods and interfaces](Structures-and-Objects#extend-adding-methods-and-interfaces-to-a-type) to a struct or class declared elsewhere |
+| `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement) |
 | `true`, `false` | the two `bool` values |
 | `function` | refused in module files (OS2011): it is for script files |
-| `do`, `extend`, `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet") |
+| `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef`, `sizeof`, `defer` or `when`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef`, `sizeof` or `defer`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 
@@ -431,11 +433,60 @@ Status: **Implemented** unless marked.
 | `throw` | `throw E.Case` | typed errors |
 | `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
-| `do`-`while` | | **Planned** (OS2011) |
+| `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), or a
 case of an enum, with patterns for its data (`Circle(r)`, `Shape.Rect(w, _)`). An arm ends at a line break, a `;` or a
 `,`; its body is one statement or a block. Details and examples: [Functions and Control Flow](Functions-and-Control-Flow).
+
+The forms added on 2026-12-03 (`do`-`while`, `when`, `extend`, an interface method with a default body) in one
+program:
+
+```okayscript run
+module newforms
+
+interface Named {
+    str Name(this) {
+        return "thing"                   // a default body
+    }
+}
+
+struct Box {
+    i64 size
+}
+
+extend Box : Named {                     // Box gets the interface and one more method
+    i64 Twice(this) {
+        return size * 2
+    }
+}
+
+when os == windows {
+    const i32 kOsId = 2
+} else {
+    const i32 kOsId = 1
+}
+
+void main() {
+    i64 n = 0
+    do {
+        n += 3
+    } while (n < 10)
+    print(n)
+    Box b = Box { size = 4 }
+    print(b.Twice())
+    print(b.Name())
+    print(kOsId)
+}
+```
+
+```output
+12
+8
+thing
+1
+```
 
 ## Declarations
 
@@ -451,7 +502,9 @@ extern "C" { R a(..)  R b(..) }                                 several of them
 [public] struct Name[<T>] [: Iface, Iface] { fields and methods }
 [public] [shareable] class Name[<T>] [: Iface] { fields and methods }
 [public] enum Name[<T>] [: base] { Case, Case(T a, U b), Case = 5 }
-[public] interface Name { R Method(this, T a) ... }             methods without bodies
+[public] interface Name[<T>] [: Base] { R Method(this, T a) ... }   methods; a method with a body is a default
+extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
+when cond { items } [else when cond { items }] [else { items }] items kept only for some targets or build kinds
 [public] const [T] NAME = value                                  constant, worked out while compiling
 [public] T name [= value]                                        module variable (zero when no value)
 [public] var name = value                                        module variable, type from the value
@@ -563,11 +616,12 @@ Status: **Implemented** for top-level names; **Incomplete** for members.
 
 Status: **Implemented**.
 
-- Every program has exactly one `void main()` or `i32 main()` in its main file. No `main` is OS2014; parameters
+- Every program has exactly one `void main()` or `i32 main()` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
   (`main takes no parameters`) or another result type (`main returns i32 or nothing`) are OS2014.
 - `void main()` ends with exit code 0; `i32 main()` with the returned number. Arguments and the environment come from
   `std.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
-- `main` cannot throw (OS2095).
+- `main` may throw (`void main() throws E`): an error that leaves it is written on standard error with its place, and
+  the program ends with exit code 1 ([details](Functions-and-Control-Flow#a-main-that-throws)).
 
 ## Built-in functions
 
@@ -634,6 +688,7 @@ Every refusal is an error with a code; the compile stops at the first one and ex
 - **OS2080 to OS2088**: threads.
 - **OS2089 to OS2095**: typed errors.
 - **OS2096 to OS2098**: classes.
+- **OS2099**: `when` (an unknown build constant or value, an `import` inside `when`).
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:
@@ -687,4 +742,4 @@ Sources: `okayscript/src/Lexer.cpp` (tokens, comments, string forms), `okayscrip
 (grammar, precedence, literal fixes), `okayscript/native/src/Check.cpp` (types, conversions, rules and codes),
 `okayscript/native/src/Diag.hpp` (code list), `okayscript/native/src/Frontend.cpp` (import search),
 `okayscript/native/tests/run/`, `okayscript/native/tests/bad/`, and `docs/scripting/okayscript_systems_design.md`
-sections 1.4, 15.3, 16, 19, 22, 29, 35 and 38.
+sections 1.4, 15.3, 16, 19, 22, 29, 35, 38 and 47 to 54.

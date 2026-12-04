@@ -2,7 +2,7 @@
 
 This page says where compiled OkayScript stands: which stages of the plan are done, which are partly done, and what is
 planned, with the date each was finished and where the details are. It is taken from the stage table (design note
-section 11), the list of what the language still lacks (section 23.2), the reports of each stage (sections 13 to 45)
+section 11), the list of what the language still lacks (section 23.2), the reports of each stage (sections 13 to 54)
 and `STATUS.md`, checked against the compiler on 2026-12-04. Nothing here is a promise of dates: the plan has no dates,
 only an order.
 
@@ -21,15 +21,17 @@ only an order.
 ## Where things stand (2026-12-04)
 
 - **Done:** the language for systems programs (sized numbers, structs, arrays, slices, pointers in `unsafe`, generics,
-  interfaces, enums with data and `match`, closures, operators, default arguments, ownership with `Cleanup`, `Box`,
-  `List`, `Map`, `String`, classes with reference counts and `weak`, typed errors, threads with race checks), a
+  interfaces with default bodies, bases and type parameters, `extend`, enums with data and `match`, closures,
+  operators, default arguments, `do`-`while`, `when` blocks per OS and build kind, ownership with `Cleanup`, `Box`,
+  `List`, `Map`, `String`, classes with reference counts and `weak`, typed errors with no gaps left, threads with race
+  checks), a
   standard library for text, collections, maths, files, folders, processes, clocks and threads, three targets, C
   interop, an optimizer that meets the speed target, a language server and a VS Code extension.
-- **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `std.math` speed (about 2.2x
+- **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `std.math` speed (about 2.1x
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
 - **Planned:** async and networking, a debugger, profiler, formatter, test runner, documentation tool and package
-  manager, compile-time code, SIMD, per-OS code choices, macOS and Windows on ARM, engine scripts compiled natively.
+  manager, compile-time tables, SIMD, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
 
@@ -43,9 +45,9 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 1 | OkayCodegen: the back end taken out of okay-cc and shared | **Done** | 2026-12-02 (section 14) | |
 | 2 | First native programs (numbers, structs, functions, `unsafe`, system calls, static ELF) | **Done** | 2026-12-02 (section 15) | |
 | 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `str`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
-| 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29) | `extend`, interface default bodies, generic interfaces, interface inheritance (all OS2011); the `??` and `?.` operators of the design (not in the compiler) |
+| 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47) | the `??` and `?.` operators of the design (not in the compiler); `extend` of a generic type, an interface with more than one base, methods with their own type parameters, `const` type parameters (OS2011) |
 | 5 | Ownership and the heap: moves, `own`/`ref`, `Cleanup`, `Box`, `List`, `Map`, `String` | **Done**, with gaps | 2026-12-02 (section 22) | a `str` taken from a `String` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
-| 6 | Typed errors | **Done** | 2026-12-03 (section 35) | errors from interface methods, lambdas and `main`; errors over 8 bytes |
+| 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
 | 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `std.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
 | 9 | C interop and libraries | **Done for objects** | 2026-12-02/03 (sections 21, 33, 37, 40, 41, 42) | `okayscript build --lib`/`--shared` options (a shared library is linked by g++ from our objects today); loading a dynamic library at run time and COM-style calls (23.2 row 17) |
@@ -67,24 +69,24 @@ in priority order. State on 2026-12-04:
 |---|---|---|
 | 1 | C interop (`export "C"`, `extern "C"`, `--emit obj`) | **Done** on all three targets as objects |
 | 2 | Windows x64 and ARM64 targets | **Done** (Experimental on real hardware) |
-| 3 | `std.math` | **Done**; speed about 2.2x the C library (goal 2x) |
+| 3 | `std.math` | **Done**; speed about 2.1x the C library in wall clock (goal 2x) |
 | 4 | Wrapping and checked integer operations per operation | **Partly**: `math.WrappingAdd`, `WrappingSub`, `WrappingMul` exist; checked operations that return an overflow flag do not |
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |
 | 8 | Heap, `Box`, `Cleanup`, moves | **Done** (str borrows not checked) |
 | 9 | `List`, `Map`, `String`, number formatting and parsing, sort | **Done** |
-| 10 | Interfaces with dynamic dispatch, `is`/`as` | **Done** (no default bodies, `extend`, generic structs implementing an interface) |
+| 10 | Interfaces with dynamic dispatch, `is`/`as` | **Done**, with default bodies, `extend`, a base interface, generic interfaces and generic structs implementing one (section 47) |
 | 11 | Function values and closures | **Done** |
 | 12 | `ref` and out parameters | **Done** |
-| 13 | Typed errors | **Done** |
+| 13 | Typed errors | **Done**, no gaps left (sections 35, 49 to 54) |
 | 14 | `std.fs`, `std.os` | **Done** (gaps above) |
 | 15 | `class` with reference counts and `weak` | **Done** |
 | 16 | Threads, atomics, locks, channels, parallel-for, thread-local storage | **Done** (spawning closures next) |
 | 17 | Dynamic library loading, calls through function tables, COM-style calls | **Planned** (C function pointers across the boundary are done, section 41) |
 | 18 | Operator overloading | **Done** |
 | 19 | Default argument values | **Done** |
-| 20 | Compile-time choices per OS and build option | **Planned** |
+| 20 | Compile-time choices per OS and build option | **Done**: `when` on `os`, `arch`, `release`, `debug` (section 48) |
 | 21 | Tables computed at compile time | **Planned** (after the optimizer) |
 | 22 | SIMD vector types | **Planned** |
 | 23 | Arrays over 1 MiB, growable byte buffers | **Incomplete**: `List<u8>` grows; a fixed array over 1 MiB is still refused (OS2021) |
@@ -104,7 +106,9 @@ void main() {
 ```
 
 ```text
-main.okay:4:5: error OS2021: an array of 200000 i64 is too large (the limit is 1 MiB)
+big.okay:4:9: error OS2021: an array of 200000 i64 is too large (the limit is 1 MiB)
+        i64[200000] a
+            ^
 ```
 
 A `List` has no such limit:
@@ -148,7 +152,8 @@ The plan for the `okayscript` command (design note 10):
 None of these compile today; the design note gives the intended shape (as `text` sketches only):
 
 - `async`/`await`, an executor, timers, `std.net` (TCP, UDP, DNS) over epoll and IOCP (stage 14).
-- `extend T : I { ... }` blocks, interface default bodies, generic interfaces (section 29.3).
+- `extend` of a generic type, an interface with more than one base, a constraint on an interface's own type parameter
+  (each OS2011 today; section 47 lists them as not done).
 - `??` and `?.` on optional values (stage 4 list in section 11; `match` with `Has`/`None` works today).
 - `defer`, attributes such as `@packed`, `@align(16)`, `@c_layout` (the grammar sketch of section 1.4; the compiler
   never reorders fields, so every struct already has C's layout).
@@ -165,7 +170,8 @@ From design note 23.4 and the stage reports; the owner can change any of them:
 
 - **No function overloading**; default argument values instead.
 - **Operators** are methods with fixed names (`Plus`, `Equals`, `Compare`...).
-- **Errors are small enums** returned in a register (no exception tables, no unwinding, no `Error` interface).
+- **Errors are enums** returned in a register, or in a slot the caller gives when they are larger than 8 bytes or own
+  something (no exception tables, no unwinding, no `Error` interface).
 - **No JIT.** The script VM stays for engine scripts; typed code is compiled ahead of time.
 - **One IR**, OkayCodegen's, shared with okay-cc; it stays non-SSA and the passes use dataflow facts (opt/opt.hpp).
 - **No cycle collector** for classes; `weak` breaks cycles.
@@ -175,9 +181,9 @@ From design note 23.4 and the stage reports; the owner can change any of them:
 
 ## Rules that decide what is built next
 
-- **Speed first (CLAUDE.md rule 2b).** While a benchmark is outside 2x of C++ or the geometric mean outside 1.3x, no
+- **Speed first (CLAUDE.md rule 2b).** While a benchmark is outside 2x of `g++ -O2` or the geometric mean outside 1.3x, no
   new language features are added. The target was met on 2026-12-03 and is kept by the benchmark check; `std.math`
-  (about 2.2x, goal 2x) is worked on alongside. See [Performance and Benchmarks](Performance-and-Benchmarks).
+  (about 2.1x, goal 2x) is worked on alongside. See [Performance and Benchmarks](Performance-and-Benchmarks).
 - **Security first.** No open security finding may remain in a system that gets new features.
 - **Our own code (CLAUDE.md rule 19a).** Every part is written from specifications, manuals and papers; nothing is taken
   from GCC, LLVM, Rust, Go or any other compiler. Each stage report lists what it was written from.
@@ -194,8 +200,8 @@ here changes too.
 ## Sources
 
 - `docs/scripting/okayscript_systems_design.md`: section 11 (stages and exit tests), 23.2 (what the language lacks),
-  23.4 (decisions), 10 (tools), and the stage reports 13 to 45.
-- `STATUS.md` (the row "OkayScript as a systems language", last updated 2026-12-03).
+  23.4 (decisions), 10 (tools), and the stage reports 13 to 54.
+- `STATUS.md` (the row "OkayScript as a systems language" and the "Last updated" line of 2026-12-04, after #1552).
 - The compiler's refusals of later-stage words: `okayscript/native/src/ModuleParser.cpp` (`LaterStage`), `Check.cpp`
   (OS2011 messages).
 - Real-hardware runs: `.github/workflows/okaycodegen-run.yml`.

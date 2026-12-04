@@ -1,0 +1,1 @@
+bad/simd_int_divide.okay:5:17: error OS2012: `/` is for float vectors: i32x4 has no lane by lane division

@@ -1,0 +1,1 @@
+bad/simd_load_type.okay:5:26: error OS2002: `f32x4.Load` needs an array or a slice of f32, found i32[8]

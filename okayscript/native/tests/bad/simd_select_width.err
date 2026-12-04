@@ -1,0 +1,1 @@
+bad/simd_select_width.okay:5:24: error OS2002: `Select` on i32x4 picks from vectors of 4-byte lanes, found f64x2

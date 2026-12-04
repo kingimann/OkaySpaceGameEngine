@@ -1,0 +1,10 @@
+module simd_store_readonly
+
+void Fill(f32[8] out) {
+    f32x4(1.0).Store(out, 0)
+}
+
+void main() {
+    f32[8] d
+    Fill(d)
+}

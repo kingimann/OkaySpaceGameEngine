@@ -1,0 +1,5 @@
+module simd_mixed_types
+
+void main() {
+    f32x4 a = f32x4(1.0) + i32x4(1)
+}

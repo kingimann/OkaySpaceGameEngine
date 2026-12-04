@@ -3562,7 +3562,7 @@ private:
     int VecOperand(const Expr& e) { return VecLoad(Value(e), e.ty); }
     // The first lane's address and the lanes' bound for T.Load and v.Store: an array or a slice, checked so that lanes
     // i to i + n - 1 are inside it.
-    Operand VecPlace(const Expr& mem, const Expr& ix, const Type* t, bool write) {
+    Operand VecPlace(const Expr& call, const Expr& mem, const Expr& ix, const Type* t, bool write) {
         const Type* mt = mem.ty;
         Operand base = mt->kind == Type::Kind::Array && write && RefersToStorage(mem) ? Address(mem) : Value(mem);
         Operand len = I(mt->count);
@@ -3571,12 +3571,13 @@ private:
             base = R(Load(base, 8, true));
         }
         Operand i = Value(ix);
+        pos_ = SrcPos{F.file, call.line, call.col};
         const long long n = t->count;
         if (!(IsImm(i) && IsImm(len) && i.imm >= 0 && i.imm + n <= len.imm)) {
             // bad when the bound is below n, or i is above bound - n (unsigned: a negative i is above it too)
             int shortLen = Bin(Op::Clt, len, I(n), true);
             int past = Bin(Op::Cgt, i, R(Bin(Op::Sub, len, I(n))), true);
-            PanicIf(R(Bin(Op::Or, R(shortLen), R(past))), 1 | (Unsigned(ix.ty) ? 16 : 0), "index out of bounds", i, len);
+            PanicIf(R(Bin(Op::Or, R(shortLen), R(past))), 1 | (Unsigned(ix.ty) ? 16 : 0), "vector lanes out of bounds", i, len);
         }
         return R(Bin(Op::Add, base, Scaled(i, t->elem->size)));
     }
@@ -3633,7 +3634,7 @@ private:
             return VecResult(Emit(in).dst, t);
         }
         if (e.builtin == kVecLoad) {
-            Operand at = VecPlace(*e.kids[1], *e.kids[2], t, false);
+            Operand at = VecPlace(e, *e.kids[1], *e.kids[2], t, false);
             return VecResult(VecLoad(at, t), t);
         }
         if (e.builtin == kVecFromBits) return Value(*e.kids[1]);  // the same 16 bytes
@@ -3641,7 +3642,7 @@ private:
         const Type* rt = recv->ty;
         if (e.builtin == kVecStore) {
             int v = VecOperand(*recv);
-            Operand at = VecPlace(*e.kids[1], *e.kids[2], rt, true);
+            Operand at = VecPlace(e, *e.kids[1], *e.kids[2], rt, true);
             VecStore(at, v, rt);
             return I(0);
         }

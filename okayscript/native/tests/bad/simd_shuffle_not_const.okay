@@ -1,0 +1,6 @@
+module simd_shuffle_not_const
+
+void main() {
+    i32 k = 1
+    i32x4 a = i32x4(1, 2, 3, 4).Shuffle(0, k, 2, 3)
+}

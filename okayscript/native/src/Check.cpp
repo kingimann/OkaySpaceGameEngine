@@ -5243,6 +5243,9 @@ private:
         else if (op == "^" && !fl) e.vecOp = kVXor;
         else if (op == "/")
             Fail("OS2012", e.line, e.col, "`/` is for float vectors: " + lt->name + " has no lane by lane division");
+        else if (fl && (op == "&" || op == "|" || op == "^"))
+            Fail("OS2012", e.line, e.col, "`" + op + "` is for integer vectors: " + lt->name + " has float lanes (`T.FromBits` " +
+                                              "gives an integer vector of the same bits)");
         else
             Fail("OS2012", e.line, e.col, "`" + op + "` is not an operator of " + lt->name);
         return lt;

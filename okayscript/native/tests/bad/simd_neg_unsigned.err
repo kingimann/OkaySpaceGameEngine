@@ -1,0 +1,1 @@
+bad/simd_neg_unsigned.okay:4:15: error OS2012: `-` needs a signed integer or a float vector, found u32x4

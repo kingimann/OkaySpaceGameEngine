@@ -16,7 +16,9 @@ import argparse, concurrent.futures as cf, json, os, subprocess, sys, tempfile, 
 
 
 def plan(tests_json, build_root, bin_dir, source_dir):
-    """Return a list of (name, argv or None, cwd, env, timeout, reason_not_run, will_fail, run_serial)."""
+    """Return a list of (name, argv or None, cwd, env, timeout, reason_not_run, will_fail, run_serial, skip_code).
+
+    skip_code: the test's SKIP_RETURN_CODE (as ctest reads it): exiting with it means "skipped", not "failed"."""
     build_root = build_root.rstrip("/") + "/"
     out = []
     for t in tests_json.get("tests", []):
@@ -24,15 +26,15 @@ def plan(tests_json, build_root, bin_dir, source_dir):
         cmd = t.get("command") or []
         props = {p["name"]: p["value"] for p in t.get("properties", [])}
         if props.get("DISABLED"):
-            out.append((name, None, None, None, None, "disabled in CMake", False, False)); continue
+            out.append((name, None, None, None, None, "disabled in CMake", False, False, None)); continue
         if not cmd:
-            out.append((name, None, None, None, None, "no command", False, False)); continue
+            out.append((name, None, None, None, None, "no command", False, False, None)); continue
         exe = cmd[0]
         if not exe.startswith(build_root) or not exe.lower().endswith(".exe"):
-            out.append((name, None, None, None, None, "command is not a built .exe (%s)" % os.path.basename(exe), False, False)); continue
+            out.append((name, None, None, None, None, "command is not a built .exe (%s)" % os.path.basename(exe), False, False, None)); continue
         local = os.path.join(bin_dir, exe[len(build_root):])
         if not os.path.isfile(local):
-            out.append((name, None, None, None, None, "executable was not built or not copied", False, False)); continue
+            out.append((name, None, None, None, None, "executable was not built or not copied", False, False, None)); continue
 
         def fix(a):
             if a.startswith(build_root):
@@ -48,7 +50,9 @@ def plan(tests_json, build_root, bin_dir, source_dir):
             if "=" in kv:
                 k, v = kv.split("=", 1); env[k] = fix(v)
         to = props.get("TIMEOUT")
-        out.append((name, argv, cwd, env, float(to) if to else None, None, bool(props.get("WILL_FAIL")), bool(props.get("RUN_SERIAL"))))
+        skip = props.get("SKIP_RETURN_CODE")
+        out.append((name, argv, cwd, env, float(to) if to else None, None, bool(props.get("WILL_FAIL")), bool(props.get("RUN_SERIAL")),
+                    int(skip) if skip not in (None, "") else None))
     return out
 
 
@@ -109,6 +113,7 @@ def failure_lines(text, limit=40):
 
 def run_one(item, default_timeout, dll_dir):
     name, argv, cwd, env, to, _, will_fail = item[:7]
+    skip_code = item[8] if len(item) > 8 else None
     e = dict(os.environ); e.update(env)
     e["PATH"] = dll_dir + os.pathsep + os.path.dirname(argv[0]) + os.pathsep + e.get("PATH", "")
     start = time.time()
@@ -116,7 +121,11 @@ def run_one(item, default_timeout, dll_dir):
         p = subprocess.run(argv, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            stdin=subprocess.DEVNULL, timeout=to or default_timeout)
         ok = (p.returncode == 0) != will_fail
-        status, text = ("passed" if ok else "failed (exit %d)" % p.returncode), p.stdout
+        if skip_code is not None and p.returncode == skip_code:
+            status = "skipped"   # the test says it cannot run here (no Vulkan driver, no GPU...): ctest's SKIP_RETURN_CODE
+        else:
+            status = "passed" if ok else "failed (exit %d)" % p.returncode
+        text = p.stdout
     except subprocess.TimeoutExpired as x:
         status, text = "failed (timeout)", x.stdout or b""
     except OSError as x:
@@ -151,7 +160,8 @@ def main(argv=None):
     for i in serial:
         r = run_one(i, a.timeout, a.dll_dir or a.bin)
         results.append(r); print("%-50s %s (%.1fs, alone)" % (r[0], r[1], r[2]), flush=True)
-    failed = [r for r in results if r[1] != "passed"]
+    failed = [r for r in results if r[1] not in ("passed", "skipped")]
+    skipped = [r for r in results if r[1] == "skipped"]
     for n, st, _, t in sorted(failed):  # show why in the job log itself (artifacts are not always reachable)
         print("##### FAILED %s: %s" % (n, st))
         for line in failure_lines(t):
@@ -183,7 +193,7 @@ def main(argv=None):
     s.append("Full output: the `windows-tests-log` artifact (LastTest.log).")
     with open(a.summary, "a", encoding="utf-8") as f:
         f.write("\n".join(s) + "\n")
-    print("passed %d, failed %d, not run %d" % (len(results) - len(failed), len(failed), len(notrun)))
+    print("passed %d, failed %d, skipped %d, not run %d" % (len(results) - len(failed) - len(skipped), len(failed), len(skipped), len(notrun)))
     return 1 if (a.strict and failed) else 0
 
 
@@ -217,6 +227,14 @@ def self_test():
     assert r[1] == "passed", r
     r = run_one(("slow", [py, "-c", "import time; time.sleep(5)"], d, {}, 0.5, None, False), 10, d)
     assert r[1] == "failed (timeout)", r
+    # SKIP_RETURN_CODE (ctest's): the test exits with it when it cannot run here (rhi_vulkan with no Vulkan driver on the
+    # runner, 2026-12-04, was counted as "failed (exit 77)"). Only that exact code is a skip; any other stays a failure.
+    j2 = {"tests": [{"name": "vk", "command": [br + "/tests/t_ok.exe"], "properties": [{"name": "SKIP_RETURN_CODE", "value": 77}]}]}
+    assert plan(j2, br, os.path.join(d, "bin"), d)[0][8] == 77
+    r = run_one(("vk", [py, "-c", "import sys; sys.exit(77)"], d, {}, None, None, False, False, 77), 10, d)
+    assert r[1] == "skipped", r
+    r = run_one(("vk", [py, "-c", "import sys; sys.exit(3)"], d, {}, None, None, False, False, 77), 10, d)
+    assert r[1] == "failed (exit 3)", r
     # A test's output with letters the console code page has no room for (a path with "\u65e5\u672c", the Windows runner's
     # cp1252 console) must print, not stop the whole run with UnicodeEncodeError (main's Windows tests, 2026-11-27).
     import io

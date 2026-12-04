@@ -2,6 +2,7 @@
 // typing, widening) and 3 (read-only parameters, `unsafe`); definite assignment is the usual forward data-flow idea
 // (a variable is set on every path that reaches a read), done while walking the statements. Our own code.
 #include "Check.hpp"
+#include "CompileTime.hpp"
 
 #include "Diag.hpp"
 #include "okayscript/TypeNames.hpp"   // the removed type names (shared with the script VM)
@@ -421,6 +422,7 @@ public:
                 InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
             }
         }
+        RunCompileTimeCalls();
         ThreadsDone();
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
@@ -2134,6 +2136,7 @@ private:
                                                           : " (keep this in a function and lend it with `ref`)"));
                     P.cleanupGlobals.push_back(idx);
                 }
+                curGlobal_ = idx;
                 if (d.init) Flatten(*d.init, t, 0, g.init);
                 else FlattenDefaults(t, 0, g.init);
             });
@@ -2145,8 +2148,51 @@ private:
         P.globals[static_cast<std::size_t>(idx)].state = 2;
     }
 
+    // Calls in module variables' starting values (design note 56), run once every body is checked.
+    struct Computed {
+        int global = -1;
+        int offset = 0;
+        const Expr* call = nullptr;
+    };
+    std::vector<Computed> computed_;
+    int curGlobal_ = -1;
+    void RunCompileTimeCalls() {
+        for (const Computed& c : computed_) {
+            GlobalInfo& g = P.globals[static_cast<std::size_t>(c.global)];
+            Context saved = SaveContext();
+            EnterModule(g.module);
+            std::vector<unsigned char> bytes;
+            try {
+                bytes = RunAtCompileTime(P, *c.call, g.file, [&](const Type* t, std::vector<InitItem>& items) {
+                    FlattenDefaults(t, 0, items);
+                });
+            } catch (...) {
+                RestoreContext(saved);
+                throw;
+            }
+            RestoreContext(saved);
+            for (std::size_t k = 0; k < bytes.size(); k += 8) {
+                const int n = static_cast<int>(std::min<std::size_t>(8, bytes.size() - k));
+                unsigned __int128 v = 0;
+                for (int b = 0; b < n; ++b) v |= static_cast<unsigned __int128>(bytes[k + static_cast<std::size_t>(b)]) << (8 * b);
+                if (!v) continue;
+                InitItem it;
+                it.offset = c.offset + static_cast<int>(k);
+                it.size = n;
+                it.value = static_cast<__int128>(v);
+                g.init.push_back(it);
+            }
+        }
+    }
+
     // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
     void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
+        if (e.kind == ExprKind::Call && !e.isConst && e.builtin == 0 && e.callee >= 0) {
+            // A call (design note 56): run after every body is checked (RunCompileTimeCalls), its bytes put here.
+            computed_.push_back(Computed{curGlobal_, off, &e});
+            P.funcs[static_cast<std::size_t>(e.callee)].used = true;
+            return;
+        }
         if (t->IsInt() || t == boolT || t->IsFloat() || t->IsChar()) {
             if (!e.isConst) FailAt("OS2020", e, "a module variable starts with a value known while compiling");
             out.push_back(InitItem{off, t->size, e.value, false, ""});

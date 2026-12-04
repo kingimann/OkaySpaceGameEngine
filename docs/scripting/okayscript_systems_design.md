@@ -1951,7 +1951,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
-| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
+| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 56): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
 | 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 55): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<u8>` is the growable buffer (section 22) |
 | 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
@@ -4463,3 +4463,33 @@ writes and the starting zeros) on all three targets and with `--release`; `bad/b
 
 **Written from** the mmap(2) and VirtualAlloc behaviour std.mem already uses (design note 22); our own code. Possible IP
 conflicts: none found.
+
+## 56. Tables computed while compiling (2026-12-04)
+
+Row 21 of 23.2. A module variable's starting value may now be a call of a function of the program:
+`u32[256] crcTable = MakeCrcTable()`. The checker runs the call after every body is checked (`CompileTime.cpp`), on
+the checked syntax tree, and puts the result's bytes in the program's data, so nothing runs when the program starts and
+the table costs no start-up time (file readers and audio decoders build their tables this way).
+
+- **How it runs:** an interpreter over the checked tree. Every value is a byte array laid out as in memory, so structs,
+  arrays, nested arrays and struct literals with default field values come out exactly as the compiled code would see
+  them. Integer arithmetic is checked as in a debug build (overflow, division by zero, shifts too far, array bounds);
+  floats are IEEE 754 single or double, as the targets compute them (no fused multiply-add, the same rounding).
+- **What it may use:** locals, parameters, arrays, structs, `if`, `while`, `for`, `do`, `switch`, `break`, `continue`,
+  `return`, calls of other functions of the program (also recursive, up to 1,000 deep), casts and constants.
+- **What it refuses**, with OS2020 "while running this at compile time: ..." at the exact place: reading or changing
+  another module variable (only constants are known then), methods, `unsafe` code and pointers, functions that throw,
+  `match`, lambdas, the heap (`List`, `String`, classes) and system calls; a panic (the message is the one the
+  program would print); more than 20,000,000 steps (about 2 seconds here); calls nested over 1,000 deep. A
+  starting value that is a call inside a larger expression (`five() + 1`) is still OS2020 (only a whole call is run).
+- Module variables over 1 MiB (section 55) still start as zeros: a computed table must fit in 1 MiB.
+
+Not done yet (listed, not dropped): methods, `match` and enums, and `List`/`String` inside a compile-time call (they
+need the heap model in the interpreter). They are the next step of row 21 when an engine port needs them.
+
+Tests: `run/compile_time_table.okay` (the CRC-32 table, checked against hand-worked entries 1, 128 and 255 and the CRC
+of "hello"; a struct with a default-free literal computed from a loop) on all three targets; `bad/ct_panic`,
+`bad/ct_forever`, `bad/ct_global`; `bad/global_not_constant` now uses `five() + 1`.
+
+**Written from** the language's own rules (sections 2, 3.2 and 22) and IEEE 754; our own code. Possible IP conflicts:
+none found.

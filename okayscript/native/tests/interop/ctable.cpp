@@ -4,22 +4,22 @@
 #include <cstdint>
 #include <cstdio>
 
-struct Counter;
-struct CounterTable {
-    uint32_t(OKAY_C* AddRef)(Counter*);
-    uint32_t(OKAY_C* Release)(Counter*);
-    int64_t(OKAY_C* Add)(Counter*, int64_t);
-    double(OKAY_C* Mix)(Counter*, double, int32_t, double, int64_t, double);
+struct Tally;
+struct TallyTable {
+    uint32_t(OKAY_C* AddRef)(Tally*);
+    uint32_t(OKAY_C* Release)(Tally*);
+    int64_t(OKAY_C* Add)(Tally*, int64_t);
+    double(OKAY_C* Mix)(Tally*, double, int32_t, double, int64_t, double);
 };
-struct Counter {
-    const CounterTable* table;
+struct Tally {
+    const TallyTable* table;
     uint32_t refs;
     int64_t value;
 };
 
 static int freed = 0;
-static OKAY_C uint32_t counter_add_ref(Counter* c) { return ++c->refs; }
-static OKAY_C uint32_t counter_release(Counter* c) {
+static OKAY_C uint32_t counter_add_ref(Tally* c) { return ++c->refs; }
+static OKAY_C uint32_t counter_release(Tally* c) {
     uint32_t left = --c->refs;
     if (left == 0) {
         delete c;
@@ -27,15 +27,15 @@ static OKAY_C uint32_t counter_release(Counter* c) {
     }
     return left;
 }
-static OKAY_C int64_t counter_add(Counter* c, int64_t n) { return c->value += n; }
+static OKAY_C int64_t counter_add(Tally* c, int64_t n) { return c->value += n; }
 // Six arguments, three of them doubles: with the Microsoft x64 convention the fifth and sixth go on the stack.
-static OKAY_C double counter_mix(Counter* c, double a, int32_t n, double b, int64_t m, double d) {
+static OKAY_C double counter_mix(Tally* c, double a, int32_t n, double b, int64_t m, double d) {
     return static_cast<double>(c->value) + a * n + b * static_cast<double>(m) - d;
 }
-static const CounterTable kCounterTable = {counter_add_ref, counter_release, counter_add, counter_mix};
+static const TallyTable kTallyTable = {counter_add_ref, counter_release, counter_add, counter_mix};
 
-extern "C" OKAY_C Counter* host_new_counter(int64_t start) { return new Counter{&kCounterTable, 1, start}; }
-extern "C" OKAY_C uint32_t host_refs(Counter* c) { return c->refs; }
+extern "C" OKAY_C Tally* host_new_counter(int64_t start) { return new Tally{&kTallyTable, 1, start}; }
+extern "C" OKAY_C uint32_t host_refs(Tally* c) { return c->refs; }
 
 static OKAY_C int64_t op_add(int64_t a, int64_t b) { return a + b; }
 static OKAY_C int64_t op_mul(int64_t a, int64_t b) { return a * b; }

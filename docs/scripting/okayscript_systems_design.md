@@ -3485,9 +3485,9 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- An error type that owns something (a String inside it). Throwing interface methods: section 49. Throwing function
-  values and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8 bytes: section 52. A `ref`
-  result with an error: section 53.
+- Nothing left in the language for typed errors. Throwing interface methods: section 49. Throwing function values
+  and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8 bytes: section 52. A `ref` result
+  with an error: section 53. Errors that own something: section 54.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4355,7 +4355,7 @@ to 8 bytes still travels in the second result register as its bytes plus one. A 
 - `main` has no caller to give it a slot: it keeps a local one, and `MainError` (section 51) reads the case from there.
 
 No heap, no tables and no unwinding: the cost is one extra argument on calls of functions that throw a large error.
-Errors that own something (cleanup on every path that drops them) are still refused (OS2093).
+Errors that own something were still refused (OS2093) until section 54.
 
 Tests: `run/err_big.okay` (a 32-byte error passed on through calls and recursion, caught with a value, in a `try`
 block and a nested one with a rethrow, through an interface method, a named function as a value, a capturing lambda,
@@ -4376,6 +4376,26 @@ of a `ref` result are unchanged (the place is inside a parameter, design note 29
 Tests: `run/err_ref_result.okay` (a place found in a List and changed through, an error caught in a `try` block, with a
 small and a 24-byte error) on all three targets and with `--release`; `bad/err_ref_result_catch`.
 
-Still not done (35.7): an error type that owns something.
+Still not done (35.7): an error type that owns something (section 54).
 
 **Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.
+
+## 54. Errors that own something (2026-12-04)
+
+The last item of 35.7: an error type may own something, such as `enum LoadError { NotFound(String path), Short(i64
+got) }`. Such an error always travels in the caller's slot (section 52), even when it is 8 bytes or less (a `Box<T>`
+inside one), so it is moved, never copied as plain bytes. The rules are those of any owned value:
+
+- `throw e` moves the value into the slot; `try F(..)` passes the slot on, so the error is not copied on its way up.
+- `F(..) catch value` drops the error it does not use, before the value is worked out.
+- `catch (E e)`: `e` owns the error and is cleaned up at the end of its block, unless the block moves it out (`throw
+  e`, or `match` taking its data).
+- An error that leaves `main` ends the program (section 51) without its cleanup, as a panic does.
+
+Tests: `run/err_owning.okay` (a String inside an error: caught with a value, through two calls, in `try` blocks, a
+rethrow, a block that does not use it, a small error holding a `Box`; `LiveBlocks()` is 0 at the end) on all three
+targets and with `--release`. The old `bad/err_owns` is gone: that is allowed now.
+
+With this, typed errors have no gaps left from 35.7.
+
+**Written from** design notes 22 (ownership and cleanup), 35 and 52; our own code. Possible IP conflicts: none found.

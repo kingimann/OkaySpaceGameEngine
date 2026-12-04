@@ -1299,7 +1299,8 @@ private:
     static bool HiddenFloat(const Type* result, const Type* error) { return error && result->IsFloat(); }
     // An error over 8 bytes (design note 52) does not fit the register: the caller passes the address of a slot as a
     // hidden last integer argument, the error is written there, and the error word is 1.
-    static bool BigError(const Type* et) { return et && et->size > 8; }
+    // An error that owns something (design note 54) goes the same way, so it is never copied as plain bytes.
+    bool BigError(const Type* et) const { return et && (et->size > 8 || TypeNeedsCleanup(P, et)); }
     Operand ErrorWord(Operand v, const Type* et) {
         if (BigError(et)) {
             Copy(R(TargetSlot()), v, et);
@@ -2927,7 +2928,10 @@ private:
                 varMem_[v] = 1;
                 Store(R(varReg_[v]), ev, Width(et));
             }
+            const std::size_t mark = owned_.size();
+            if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
             Statement(*s.elseS);
+            CleanTo(mark, true);
             Jump(end);
             StartBlock(end);
             return;
@@ -3743,7 +3747,8 @@ private:
                 in.args.push_back(v);
             }
         }
-        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : Local(err->size)));  // design note 52
+        int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
+        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : (scratch = Local(err->size))));  // note 52
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -3765,7 +3770,7 @@ private:
             for (const Lend& l : lends) BusyEnd(l.obj, l.write);
         }
         inflight_.resize(flying);  // the callee owns them now
-        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1);
+        if (err) CallFailed(e, in.b, g.result, scalar ? dst : -1, aggregate ? result : -1, scratch, err);
         if (made >= 0) return R(made);
         if (hiddenFloat) return R(Load(R(result), g.result->size, true));
         if (aggregate) return R(result);
@@ -3774,13 +3779,14 @@ private:
     }
     // After a call that can fail (design note 35): one test of the error word and a branch. On an error, `try F(..)`
     // sends it on (SendError); `F(..) catch v` puts v where the result goes (the register dst, or the place at result).
-    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result) {
+    void CallFailed(const Expr& e, Operand word, const Type* res, int dst, int result, int scratch, const Type* err) {
         std::string bad = NewLabel(), ok = NewLabel();
         Branch(word, bad, ok);
         StartBlock(bad);
         if (e.tryKind == 1) {
             SendError(word);
         } else {
+            if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Operand v = Value(*e.orElse);
             if (result >= 0) StoreValue(R(result), v, res);
             else if (dst >= 0) MovTo(dst, v);

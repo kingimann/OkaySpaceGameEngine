@@ -2410,15 +2410,15 @@ private:
                  "and a length; a char is a u32)");
     }
 
-    // An error type (design note 35): an enum that owns nothing. One of up to 8 bytes travels in the second result
-    // register as its bytes plus one (0 means no error; plus one cannot overflow to 0, as checked here); a larger one is
-    // written to a slot the caller gives (design note 52).
+    // An error type (design note 35): an enum. One of up to 8 bytes that owns nothing travels in the second result
+    // register as its bytes plus one (0 means no error; plus one cannot overflow to 0, as checked here); a larger one, or
+    // one that owns something, is written to a slot the caller gives (design notes 52 and 54).
     void ErrorType(const Type* t, int line, int col) {
         if (t->kind != Type::Kind::Enum)
             Fail("OS2093", line, col, "an error type is an enum whose cases say what went wrong, found " + t->name);
-        if (NeedsCleanup(t))
-            Fail("OS2093", line, col, "the error type " + t->name + " owns something that needs cleanup: an error is copied as plain bytes");
-        if (t->size > 8) return;  // design note 52: written to a slot the caller gives, not carried in the register
+        // Over 8 bytes (design note 52) or owning something (design note 54): written to a slot the caller gives, not
+        // carried in the register.
+        if (t->size > 8 || NeedsCleanup(t)) return;
         if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8)
             Fail("OS2093", line, col, "the error type " + t->name + " takes " + std::to_string(t->size) +
                                           " bytes: an error of up to 8 bytes is 1, 2, 4 or 8 bytes (it travels in a register)");

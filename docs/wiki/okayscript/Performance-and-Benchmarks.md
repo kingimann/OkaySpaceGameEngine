@@ -1,0 +1,266 @@
+# Performance and Benchmarks
+
+This page gives the measured speed of compiled OkayScript against C++ (`g++ -O2`), the speed rule the project keeps
+(CLAUDE.md rule 2b), how the benchmark set and the automatic benchmark check work, the numbers for `std.math` against
+the C library, and how to run every measurement yourself. Every number says when and how it was measured. Timings
+come from one shared 4-core Linux x86-64 machine with other work running, so single timings move by up to 20%; the
+instruction counts of the benchmark check do not move and are the real gate.
+
+**Contents**
+
+- [Summary](#summary)
+- [The speed rule (CLAUDE.md rule 2b)](#the-speed-rule-claudemd-rule-2b)
+- [The benchmark set](#the-benchmark-set)
+- [Results against C++](#results-against-c)
+- [The benchmark check: instruction counts](#the-benchmark-check-instruction-counts)
+- [std.math against the C library](#stdmath-against-the-c-library)
+- [Other measurements](#other-measurements)
+- [Debug builds and release builds](#debug-builds-and-release-builds)
+- [Writing fast OkayScript](#writing-fast-okayscript)
+- [What is still slow, and why](#what-is-still-slow-and-why)
+- [How to run the measurements](#how-to-run-the-measurements)
+- [Sources](#sources)
+
+## Summary
+
+| Measure | Target | Result | Measured |
+|---|---|---|---|
+| Benchmark set, `--release` against `g++ -O2`, geometric mean | at most 1.3x | **1.05x** | 2026-12-04, best of 5, CPU seconds |
+| Each benchmark | at most 2x | 11 of 12 within 2x in every run; **matmul** was 1.23x, 2.43x and 2.52x in three runs | 2026-12-04 |
+| Output | the same bytes as C++ | the same on all 12 | 2026-12-04 |
+| Instruction counts against the stored baseline | at most +2% | +0.00% on every benchmark | 2026-12-04 |
+| std.math against glibc `<cmath>`, geometric mean over 56 functions | 2x (rule 2b's "worked on alongside") | **about 2.2x** in wall clock (2.04 to 2.34 in the runs of 2026-12-03 and 12-04) | see below |
+| Native code against the script VM (fib(30)) | none | about 37x faster (debug build), 60x (`--release`) | 2026-12-04 |
+
+The benchmark target was first met on 2026-12-03 (design note section 32). On the 2026-12-04 runs, matmul's C++ time
+itself varied from 0.042 to 0.068 seconds between runs, which moves its ratio across the 2x line; its instruction
+count is unchanged since the baseline. It is the benchmark closest to the limit (its inner loop keeps two bounds checks,
+see [What is still slow](#what-is-still-slow-and-why)).
+
+## The speed rule (CLAUDE.md rule 2b)
+
+The owner's rule (2026-12-03): while a system is below its speed target, no new features are added to it. For
+OkayScript the target is: compiled OkayScript with `--release` within **2x** of `g++ -O2` on every benchmark and
+**1.3x** on the geometric mean, the same output bit for bit (`okayscript/native/tests/bench/`). It was met on
+2026-12-03 (geometric mean about 1.05x), so features continue, but **every change to the OkayScript compiler,
+OkayCodegen or `okayscript/std` runs the benchmark check, and a count above its stored baseline fails it.** If a
+benchmark falls out of the target, features stop again until it is back. `std.math` (outside the target) is worked on
+alongside.
+
+## The benchmark set
+
+`okayscript/native/tests/compare/`: each `NAME.okay` has a C++ twin `NAME.cpp` that does the same work and prints the
+same checksums (float results are printed as their bits, so "the same" means bit for bit).
+
+| Benchmark | What it does |
+|---|---|
+| `crc_bench` | CRC-32 over a buffer, table driven |
+| `dispatch_bench` | calls through function values and a `switch` dispatch |
+| `lexer_bench` | the OkayScript lexer's byte classification over 2 MB of text |
+| `list_bench` | `List<T>`: push, index, sort with a comparator |
+| `map_bench` | `Map<K, V>`: one million inserts, lookups, removals |
+| `matmul_bench` | dense matrix multiply with bounds-checked indexes |
+| `noise_bench` | the engine's Noise functions (value, Perlin, simplex, Worley) |
+| `particles_bench` | a struct-of-fields particle update loop |
+| `scene_bench` | a 100,000-node scene graph of `class` objects (against `std::shared_ptr`) |
+| `string_bench` | `String` building, number formatting, parsing |
+| `thread_sum` | four threads hash 200,000,000 numbers (against `std::thread`) |
+| `vec3_bench` | a `Vec3` struct with operators |
+
+## Results against C++
+
+`bash okayscript/native/tests/compare/run_compare.sh`, run on 2026-12-04 (load average about 3 on 4 cores): the
+OkayScript program built with `okayscript build --release`, the C++ one with `g++ -std=c++17 -O2`; each run 5 times,
+the best CPU time (user + system) kept. All 12 outputs were the same bytes.
+
+| Benchmark | OkayScript (s) | C++ -O2 (s) | Ratio |
+|---|---:|---:|---:|
+| crc_bench | 0.0870 | 0.0973 | 0.89 |
+| dispatch_bench | 0.0640 | 0.0524 | 1.22 |
+| lexer_bench | 0.0758 | 0.0610 | 1.24 |
+| list_bench | 0.0852 | 0.0788 | 1.08 |
+| map_bench | 0.1645 | 0.3882 | 0.42 |
+| matmul_bench | 0.1057 | 0.0420 | 2.52 |
+| noise_bench | 0.0901 | 0.0822 | 1.10 |
+| particles_bench | 0.0640 | 0.0538 | 1.19 |
+| scene_bench | 0.0536 | 0.0646 | 0.83 |
+| string_bench | 0.0192 | 0.0230 | 0.83 |
+| thread_sum | 0.1806 | 0.1320 | 1.37 |
+| vec3_bench | 0.0233 | 0.0239 | 0.97 |
+| **geometric mean** | | | **1.05** |
+
+Two more runs of matmul and vec3 the same day, best of 11: matmul 1.23 and 2.43, vec3 0.94 and 0.71. A ratio below 1
+means OkayScript was faster: `map_bench` (our `Map` against `std::unordered_map`) and `scene_bench` (counted objects
+against `shared_ptr`) are faster than the C++ versions in these runs.
+
+History (design note 32.2): on 2026-12-03, before the optimizer work of that day, the geometric mean was **2.52x**
+(matmul 17.85x, vec3 8.27x); after it, three runs gave 1.04, 1.06 and 1.08.
+
+## The benchmark check: instruction counts
+
+Wall-clock time is too noisy to fail a change on, so `okayscript/native/tests/bench/bench_check.py` counts executed
+instructions, which do not depend on the machine's load:
+
+- **AArch64 (the main gate):** every benchmark is built with `okayscript build --release --target linux-arm64` and run
+  in OkayCodegen's AArch64 simulator (`build/arm64_run` with `OKAY_ARM64_STEPS=1`). The count is exact and the same on
+  every machine.
+- **x86-64:** the same benchmark built for linux-x64 and run by `tests/bench/count_insns.cpp` (our own: the CPU's
+  retired-instructions counter through `perf_event_open`, user space only, the smallest of 3 runs). Where the counter
+  cannot be opened (a virtual machine, `perf_event_paranoid` above 2) this part prints "skipped: no hardware counter"
+  and never fails the check. The machine these pages were written on has no counter, so the x86-64 column of the
+  baseline is empty (`-`).
+- Each benchmark runs at a smaller size than its timed run (a table `SCALE` in the script lowers one or two loop
+  bounds); a benchmark without an entry fails loudly.
+- A count more than **2%** above `tests/bench/baseline.txt` fails the check. `--update-baseline` rewrites the file and
+  may only be used in a change that says why.
+
+It runs in about 35 seconds, from `okayscript/native/build.sh --test` and from `scripts/precheck.sh` (step 4c) when a
+change touches `okayscript/native/`, `okayscript/std/` or `tools/okaycodegen/`. Its output on 2026-12-04:
+
+```text
+bench_check: x64 skipped: no hardware counter (perf_event_open refused); arm64 counts only
+| benchmark | arm64 baseline | arm64 now | change | x64 baseline | x64 now | change |
+| crc_bench | 170613340 | 170613340 | +0.00% | - | - |  |
+| dispatch_bench | 121315458 | 121315458 | +0.00% | - | - |  |
+| lexer_bench | 68436555 | 68436555 | +0.00% | - | - |  |
+| list_bench | 64847333 | 64847333 | +0.00% | - | - |  |
+| map_bench | 159271885 | 159271885 | +0.00% | - | - |  |
+| matmul_bench | 497499556 | 497499556 | +0.00% | - | - |  |
+| noise_bench | 190901968 | 190901968 | +0.00% | - | - |  |
+| particles_bench | 208428772 | 208428772 | +0.00% | - | - |  |
+| scene_bench | 40086839 | 40086839 | +0.00% | - | - |  |
+| string_bench | 91905404 | 91905404 | +0.00% | - | - |  |
+| thread_sum | 292182275 | 292182275 | +0.00% | - | - |  |
+| vec3_bench | 27684856 | 27684856 | +0.00% | - | - |  |
+bench_check: no benchmark more than 2% above its baseline
+```
+
+The check was itself tested by turning one optimization off on purpose (the register hint of design note 32.1 step
+12): vec3 +23.7% and particles +17.0% x86-64 instructions were reported.
+
+## std.math against the C library
+
+**Status:** accuracy **Implemented** (every function within 1 ulp of glibc or closer to the true value, on 1,000,000
+inputs per function, all three targets); speed **Incomplete** (above the 2x goal).
+
+`std.math` is written in OkayScript from the IEEE 754 definitions and published series (no C library code). How it
+compares with glibc 2.39's `<cmath>`, wall clock, `--release`, geometric mean over the 56 functions (28 f64, 28 f32):
+
+| Date | Ratio to `<cmath>` | What changed (design note section) |
+|---|---:|---|
+| 2026-12-02 | about 15x | first version (24) |
+| 2026-12-03 | about 6x | floats in registers (26) |
+| 2026-12-03 | 3.6x | the general optimizer work (32) |
+| 2026-12-03 | 3.0x | float constant pool, value ranges, branch fixes (39) |
+| 2026-12-03 | 2.34x | f32 functions computed in f32 precision (43) |
+| 2026-12-03 | 2.04 to 2.29x | jump tables for `switch` (45; the change was smaller than the noise) |
+| **2026-12-04** | **2.21x** | no change; one run of `run_math.sh --bench --count 2000` for this page |
+
+Some functions from the 2026-12-04 run (ns per call, `--release` / `<cmath>`): Sin 1.21x, Cos 1.44x, Exp 0.97x, Pow
+1.66x, Log 2.48x, Atan 3.81x, Asin 5.42x, LogF32 3.45x. Executed instructions per call give a steadier picture:
+2.24x on the geometric mean with the 56-way dispatch of the timing harness counted in (39.2), 1.25x in a harness that
+calls each function directly (43). What is left is mostly the double-double arithmetic Asin, Acos, Atan and Log use
+for their last bit, and the copies of two-address SSE code.
+
+## Other measurements
+
+| What | Result | Source |
+|---|---|---|
+| fib(30), recursive, native against the script VM | native 0.0088 s (debug), 0.0053 s (`--release`); VM 0.32 s (the VM as built by `native/build.sh`, `-O1`) | measured 2026-12-04, best of 5, CPU seconds |
+| The engine's Noise ported to OkayScript, against the C++ original | 1.1x to 2.4x (1.6x geometric mean); bit-identical on 100,000 inputs per function | design note 26.2, re-measured 2026-12-03 |
+| std.fs walk of the source tree, against C++ `<filesystem>` | about 4x (0.089 s against 0.022 s): the per-byte hashing loop | design note 28.4, 2026-12-03 |
+| The self-hosted lexer against the C++ lexer | 11 to 23 times slower | design note 27, 2026-12-03 |
+| A program with no threads, after threads were added | not slower (the thread support costs nothing until used) | design note 30.4 |
+| Typed errors on the path that works | no measurable cost (the error comes back in a register) | design note 35.5 |
+
+The fib program (it prints the 30th Fibonacci number):
+
+```okayscript run flags=--release
+module fib
+
+i64 Fib(i64 n) {
+    if (n < 2) {
+        return n
+    }
+    return Fib(n - 1) + Fib(n - 2)
+}
+
+void main() {
+    print(Fib(30))
+}
+```
+
+```output
+832040
+```
+
+## Debug builds and release builds
+
+The ratios above are for `--release`. A debug build (the default) is slower because:
+
+- every `+ - *` on integers carries an overflow check and a branch;
+- the optimizer runs at level 1: no inlining and no loop-invariant code motion, so small functions (`List.Get`,
+  `std.math`'s helpers) are real calls;
+- every class object carries an extra word for the leak report.
+
+The std.math run of 2026-12-04 shows the gap: Pow 45 ns debug against 30 ns release, Hypot 44 against 20,
+IsFinite 17 against 2. Measure with `--release`.
+
+## Writing fast OkayScript
+
+These follow from how the compiler works today ([Compiler Architecture](Compiler-Architecture#6-the-optimizer)):
+
+- **Build with `--release` for measurements and shipping.** It also wraps integer overflow instead of panicking, so use
+  `math.Wrapping*` or `--release` deliberately where wrapping is the meaning.
+- **Index with the loop variable you test.** `for (u64 i = 0; i < a.length; i++) { a[i] }` loses its bounds check (the
+  loop test already decided it); `a[i * n + j]` keeps it.
+- **Prefer arrays and structs held by value in hot loops.** Fields of a local struct are kept in registers when its
+  address is only used for fixed offsets.
+- **Keep hot functions small** (under about 80 IR instructions for a leaf called in a loop): they are inlined in
+  `--release`.
+- **`switch` on close-together values** becomes a jump table (one compare and one jump).
+- **Avoid function values in the hottest loop** when a direct call would do: calls through a function value are not
+  inlined yet (`List.SortBy` with a lambda pays a call per comparison).
+- **`class` objects cost a count update per copy**; pass them as plain (read) parameters, which borrow without
+  counting.
+
+## What is still slow, and why
+
+From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
+
+- **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
+  whole range before the loop) would remove them.
+- **list, dispatch**: a call through a function value per element; specializing a generic function for a known
+  function value would inline it.
+- **lexer**: byte classification goes through `String.At` with its bounds check.
+- **AArch64** gains less from the optimizer than x86-64: no division by a constant, no addressing-mode folding, no
+  float literal pool yet.
+- **Struct results** come back through memory, not registers (this keeps `std.math`'s double-double values in memory).
+
+## How to run the measurements
+
+Build the compiler first (`JOBS=2 bash okayscript/native/build.sh`).
+
+```text
+bash okayscript/native/tests/compare/run_compare.sh                  # every benchmark against g++ -O2, best of 5
+RUNS=11 ONLY="matmul_bench vec3_bench" bash okayscript/native/tests/compare/run_compare.sh
+KEEP=/some/dir bash okayscript/native/tests/compare/run_compare.sh   # keep the built programs
+python3 okayscript/native/tests/bench/bench_check.py                 # the instruction-count check (about 35 s)
+python3 okayscript/native/tests/bench/bench_check.py --only vec3_bench --no-x64
+bash okayscript/native/tests/math/run_math.sh --bench --count 2000   # std.math accuracy and time per function
+bash okayscript/native/tests/math/run_math.sh --quick                # accuracy only, 20,000 inputs (what --test runs)
+```
+
+`run_math.sh --bench` prints one `time` line per function (`std.math ... ns (debug), ... ns (--release); <cmath> ...
+ns per call`); it does not print a mean, so the geometric means on this page were computed from those lines. Use a
+quiet machine, and repeat a run before believing a single ratio.
+
+## Sources
+
+- The rule: CLAUDE.md rule 2b.
+- The benchmark set and its runner: `okayscript/native/tests/compare/` (`run_compare.sh`, `*_bench.okay`, `*_bench.cpp`).
+- The check: `okayscript/native/tests/bench/bench_check.py`, `baseline.txt`, `count_insns.cpp`.
+- std.math: `okayscript/std/math.okay`, `okayscript/native/tests/math/run_math.sh`, `math_ref.cpp`.
+- History and analysis: `docs/scripting/okayscript_systems_design.md` sections 24, 26, 32 (the speed target), 34
+  (standard library speed), 39 and 43 (std.math), 45 (jump tables); `STATUS.md` (the OkayScript row).
+- Measurements dated 2026-12-04 were made for this page with the compiler of this wiki's base commit.

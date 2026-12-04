@@ -382,7 +382,7 @@ int Queue::AddWithId(int id, const std::string& url, const std::string& title, c
     d->v.installTo = installTo;
     d->v.dest = dest.string(); d->part = dest.string() + ".part";
     {   // The note the editor's Asset Manager reads (title / author / kind / item id).
-        std::ofstream meta(dest.string() + ".okayasset");
+        std::ofstream meta(dest.string() + ".okayasset", std::ios::binary);   // binary: "\n" lines on every OS, not "\r\n" on Windows
         auto clean = [](std::string v) { for (char& c : v) if (c == '\n' || c == '\r') c = ' '; return v; };
         meta << "title=" << clean(d->v.title) << "\n" << "author=" << clean(author) << "\n"
              << "kind=" << clean(kind) << "\n" << "id=" << clean(itemId) << "\n"

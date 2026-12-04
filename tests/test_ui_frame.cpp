@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -573,7 +574,7 @@ int main() {
         CHECK(red.r > 0.7f && red.b < 0.3f);
         CHECK(blue.b > 0.6f && blue.r < 0.35f);
         CHECK(empty.r < 0.2f && empty.b < 0.2f);
-        CHECK(pix.img.SavePNG("/tmp/okay-ui-frame-rotated.png"));
+        CHECK(pix.img.SavePNG((std::filesystem::temp_directory_path() / "okay-ui-frame-rotated.png").string()));   // not "/tmp": Windows has none
     }
 
     TEST_MAIN_RESULT();

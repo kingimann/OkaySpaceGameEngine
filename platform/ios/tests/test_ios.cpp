@@ -314,7 +314,9 @@ int main() {
         const std::string pref = okay::ios::PrefPath(home);
         CHECK(!pref.empty() && pref.back() == '/' && std::filesystem::is_directory(pref) && Has(pref, "Library/Application Support"));
         CHECK(okay::ios::PrefPath("").empty());
-        CHECK(Paths::CacheDirFor(Paths::Platform::IOS, SandboxEnv(home), "x") == home + "/Library/Caches");
+        // Paths gives '/' paths on every platform (a Windows temp folder's '\\' become '/'), so compare with that form.
+        CHECK(Paths::CacheDirFor(Paths::Platform::IOS, SandboxEnv(home), "x") == std::filesystem::path(home).generic_string() + "/Library/Caches");
+        CHECK(Paths::CacheDirFor(Paths::Platform::IOS, SandboxEnv("C:\\Users\\a\\home"), "x") == "C:/Users/a/home/Library/Caches");
 
         // ---- The backend over a fake host ------------------------------------------------------------------------------
         FakeHost host; host.home = home; host.resources = (tmp / "bundle").string();

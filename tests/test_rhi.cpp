@@ -539,6 +539,35 @@ int main() {
             CHECK(red(0, 0) && red(ex * 0.9f, 0) && red(-ex * 0.9f, 0) && red(0, ext * 0.9f) && red(0, -ext * 0.9f));
             CHECK(!red(ex * 1.1f, 0) && !red(-ex * 1.1f - 1, 0) && !red(0, ext * 1.1f) && !red(0, -ext * 1.1f - 1));
         }
+        // A target whose row 0 is the top (the Direct3D 11 renderer's scene target): clip y negated, axes unchanged, so the
+        // same particle lands on the mirrored rows of this (bottom-up) target, the right way up.
+        {
+            const ParticleView plain = ParticleView::FromCamera(pv, Vec3{0, 0, 4});
+            const ParticleView down = ParticleView::FromCamera(pv, Vec3{0, 0, 4}, false, true);
+            bool rowsOk = true;
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r)
+                    rowsOk = rowsOk && down.viewProj.m[c * 4 + r] == (r == 1 ? -plain.viewProj.m[c * 4 + r] : plain.viewProj.m[c * 4 + r]);
+            CHECK(rowsOk);
+            CHECK(Vec3::Dot(down.right, plain.right) > 0.9999f && Vec3::Dot(down.up, plain.up) > 0.9999f &&
+                  Vec3::Dot(down.forward, plain.forward) > 0.9999f);
+            auto redRow = [&](const ParticleView& view) {   // the mean row of the red pixels (-1: none)
+                ParticleInstance q; q.pos[1] = 1.0f; q.halfSize = 0.2f; q.color[1] = q.color[2] = 0;
+                CommandList clr; RenderPassDesc rp; rp.color = col; rp.depth = dep; rp.colorLoad = LoadOp::Clear;
+                clr.BeginRenderPass(rp); clr.EndRenderPass(); CHECK(dev->Submit(clr));
+                pass.Begin(view);
+                pass.AddBatch(&q, 1, wpic, ParticleBlend::Alpha);
+                std::vector<std::uint8_t> pic;
+                CHECK(pass.Draw(col, dep) && dev->ReadTexture(col, pic));
+                double sum = 0; int n = 0;
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x)
+                        if (pic.size() >= (std::size_t)W * H * 4 && pic[((std::size_t)y * W + x) * 4] == 255 && pic[((std::size_t)y * W + x) * 4 + 1] == 0) { sum += y; ++n; }
+                return n ? sum / n : -1.0;
+            };
+            const double up = redRow(plain), mirrored = redRow(down);
+            CHECK(up > H * 0.5 && mirrored >= 0.0 && std::fabs(mirrored - (H - 1 - up)) < 1.01);
+        }
         pass.Shutdown();
         dev->Destroy(wpic); dev->Destroy(col); dev->Destroy(dep);
         CHECK(dev->LiveResources() == 0);

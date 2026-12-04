@@ -662,9 +662,16 @@ void TestLauncher(const fs::path& tmp) {
     RUN_SUITE("launcher: library and Play, projects, versions and Verify files, news, settings, downloads");
     const fs::path dir = tmp / "launcher";
     // An exported game (program + Data/game.okayconfig + scene) under games/, as the editor's Build writes one.
+    // The program is named as a Build names it: "Starfall.exe" on Windows (only a .exe is a program there, LibraryScan.hpp),
+    // "Starfall" with the execute bit elsewhere.
     const fs::path game = dir / "games" / "Starfall";
-    Write(game / "Starfall", "MZ");
-    fs::permissions(game / "Starfall", fs::perms::owner_exec, fs::perm_options::add);
+#if defined(_WIN32)
+    const fs::path gameProgram = game / "Starfall.exe";
+#else
+    const fs::path gameProgram = game / "Starfall";
+#endif
+    Write(gameProgram, "MZ");
+    fs::permissions(gameProgram, fs::perms::owner_exec, fs::perm_options::add);
     Write(game / "Data" / "game.okayconfig", "title=Starfall\n");
     Write(game / "Data" / "Main.okayscene", "{}");
     // A project in Projects/.

@@ -195,7 +195,10 @@ int main() {
         int frames = 0, maxCreated = 0, framesCreating = 0;
         double maxMs = 0.0;
         bool sawReading = false, sawCreating = false;
-        while (!scene.IsLoaded(h) && frames < 5000) {
+        // Until loaded or 10 s of wall time, not a frame count: with 2 workers the read is on a job thread, and 5000
+        // near-empty frames passed before it finished on the Windows test machine (as RunFrames above explains).
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!scene.IsLoaded(h) && std::chrono::steady_clock::now() < until) {
             const Scene::LoadPhase ph = scene.GetLoadPhase(h);
             sawReading |= ph == Scene::LoadPhase::Reading;
             sawCreating |= ph == Scene::LoadPhase::Creating;

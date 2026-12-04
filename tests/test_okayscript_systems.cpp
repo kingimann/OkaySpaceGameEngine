@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 #include "okay/Core/ImageWrite.hpp"
+#include "okay/Core/Random.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -11,13 +12,8 @@
 // inputs, and the time of each. In a build without OkayScript systems both paths are the C++ one and the test still
 // checks that. Our own code.
 namespace {
-std::uint64_t g_seed = 0x9E3779B97F4A7C15ull;
-std::uint64_t Next() {  // SplitMix64 (a published mixing function), our own code
-    std::uint64_t z = (g_seed += 0x9E3779B97F4A7C15ull);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
+okay::Random g_random(0x5EEDu);  // a fixed seed: the same inputs every run
+std::uint64_t Next() { return g_random.NextUInt64(); }
 double Seconds(std::chrono::steady_clock::time_point a) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
 }

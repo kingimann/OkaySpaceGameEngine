@@ -205,17 +205,6 @@ void PutChunk(std::vector<std::uint8_t>& out, const char type[4], const std::uin
 
 } // namespace
 
-std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler) {
-    std::uint32_t a = adler & 0xFFFF, b = adler >> 16;
-    while (size > 0) {
-        const std::size_t n = std::min<std::size_t>(size, 5552);   // largest run before the modulo can overflow
-        for (std::size_t i = 0; i < n; ++i) { a += data[i]; b += a; }
-        a %= 65521u; b %= 65521u;
-        data += n; size -= n;
-    }
-    return (b << 16) | a;
-}
-
 std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size) {
     std::vector<std::uint8_t> out;
     if (size == 0) { WriteStored(out, data, 0); return out; }

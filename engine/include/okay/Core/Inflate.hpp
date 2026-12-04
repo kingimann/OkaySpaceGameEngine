@@ -529,17 +529,8 @@ inline bool DynamicBlock(BitReader& br, Output& out, const Options& op, std::str
 inline uint32_t Crc32(const uint8_t* p, size_t n) { return okay::ImageWrite::Crc32(p, n); }
 inline uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }
 
-inline uint32_t Adler32(const uint8_t* p, size_t n) {
-    constexpr uint32_t kMod = 65521;
-    uint32_t a = 1, b = 0;
-    size_t i = 0;
-    while (i < n) {
-        size_t stop = i + 5552 < n ? i + 5552 : n;   // largest run before 32-bit overflow
-        for (; i < stop; ++i) { a += p[i]; b += a; }
-        a %= kMod; b %= kMod;
-    }
-    return (b << 16) | a;
-}
+// Adler-32: the engine's one copy too, okay::ImageWrite::Adler32.
+inline uint32_t Adler32(const uint8_t* p, size_t n) { return okay::ImageWrite::Adler32(p, n); }
 inline uint32_t Adler32(const std::string& s) { return Adler32(reinterpret_cast<const uint8_t*>(s.data()), s.size()); }
 
 inline uint32_t Le32(const uint8_t* p) { return p[0] | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }

@@ -53,8 +53,19 @@ inline std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint
 inline std::uint32_t Crc32(const std::string& s, std::uint32_t crc = 0) {
     return Crc32(reinterpret_cast<const std::uint8_t*>(s.data()), s.size(), crc);
 }
-/// Adler-32 (zlib). Pass a previous result as `adler` to continue.
-std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1);
+/// Adler-32 (zlib, RFC 1950 section 8.2): the engine's one copy (docs/engine/shared_code.md). Pass a previous result as
+/// `adler` to continue. Still C++ only: the OkayScript version (checksum.okay) is 1.24x slower, so it switches once
+/// the compiler closes that gap (rule 2b; docs/status/okayscript_migration.md).
+inline std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1) {
+    std::uint32_t a = adler & 0xFFFFu, b = adler >> 16;
+    while (size > 0) {
+        const std::size_t n = size < 5552 ? size : 5552;   // the longest run before the sums can overflow 32 bits
+        for (std::size_t i = 0; i < n; ++i) { a += data[i]; b += a; }
+        a %= 65521u; b %= 65521u;
+        data += n; size -= n;
+    }
+    return (b << 16) | a;
+}
 /// Raw DEFLATE stream (RFC 1951).
 std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size);
 /// zlib stream (RFC 1950): header + DEFLATE + Adler-32.

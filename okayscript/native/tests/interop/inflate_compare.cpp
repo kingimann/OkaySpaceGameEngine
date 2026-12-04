@@ -1,8 +1,8 @@
 // A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's DEFLATE decoder
 // (okay::inflate in engine/include/okay/Core/Inflate.hpp) against its OkayScript port (okayscript/engine/core/inflate.okay,
 // compiled with `okayscript build --emit obj` and linked here). Inputs: streams from the engine's own encoder
-// (okay::ImageWrite::Deflate and ZlibCompress, dynamic and stored blocks), fixed-Huffman streams written here, gzip
-// members wrapped here (RFC 1952), every one of them also damaged (bits flipped, cut short, a byte added), and random
+// (okay::ImageWrite::Deflate and ZlibCompress, dynamic and stored blocks), stored and fixed-Huffman streams
+// (tests/inflate_streams.hpp), gzip members with optional header fields, every one of them also damaged (bits flipped, cut short, a byte added), and random
 // bytes. Each is decoded with several option sets (strict, lenient, a small cap, stopping at the cap, a size hint):
 // success, the error message, the decoded bytes and the input used must all be the same. With
 // OKAY_INTEROP_TIMING=1 it also times both. Our own code.
@@ -13,6 +13,7 @@
 #define OKAY_OKAYSCRIPT_CALL OKAY_C
 #include "okay/Core/Inflate.hpp"
 #include "../../../../engine/src/Core/ImageWrite.cpp"   // the encoder (header-free part of the engine, no other deps)
+#include "../../../../tests/inflate_streams.hpp"         // stored and fixed-Huffman streams, zlib and gzip wrapping
 
 #include "compare_util.hpp"
 
@@ -23,71 +24,17 @@
 
 namespace {
 
-// A fixed-Huffman stream (RFC 1951 section 3.2.6): literals, and now and then a match copied from earlier output.
-struct BitWriter {
-    std::vector<uint8_t> out;
-    uint32_t acc = 0;
-    int n = 0;
-    void Put(uint32_t v, int bits) {   // least significant bit first
-        for (int i = 0; i < bits; ++i) {
-            acc |= ((v >> i) & 1u) << n;
-            if (++n == 8) { out.push_back(uint8_t(acc)); acc = 0; n = 0; }
-        }
-    }
-    void PutCode(uint32_t code, int bits) {   // Huffman codes go most significant bit first
-        for (int i = bits - 1; i >= 0; --i) Put((code >> i) & 1u, 1);
-    }
-    void Flush() { if (n) { out.push_back(uint8_t(acc)); acc = 0; n = 0; } }
-};
-void FixedSymbol(BitWriter& w, int sym) {
-    if (sym < 144) w.PutCode(0x30 + sym, 8);
-    else if (sym < 256) w.PutCode(0x190 + sym - 144, 9);
-    else if (sym < 280) w.PutCode(sym - 256, 7);
-    else w.PutCode(0xC0 + sym - 280, 8);
-}
-std::vector<uint8_t> FixedStream(InputRandom& rnd, size_t count) {
-    using okay::inflate::detail::kSym;
-    BitWriter w;
-    w.Put(1, 1);   // the last block
-    w.Put(1, 2);   // fixed codes
-    size_t made = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (made > 4 && rnd.Below(3) == 0) {
-            int li = int(rnd.Below(29));
-            uint32_t length = kSym.lenBase[li] + (kSym.lenExtra[li] ? rnd.Below(1u << kSym.lenExtra[li]) : 0);
-            if (li == 28) length = 258;
-            int di = int(rnd.Below(30));
-            uint32_t back = kSym.distBase[di] + (kSym.distExtra[di] ? rnd.Below(1u << kSym.distExtra[di]) : 0);
-            if (back > made && rnd.Below(8)) { di = 0; back = 1; }   // mostly valid; sometimes before the output
-            FixedSymbol(w, 257 + li);
-            if (li != 28) w.Put(length - kSym.lenBase[li], kSym.lenExtra[li]);
-            w.PutCode(uint32_t(di), 5);
-            w.Put(back - kSym.distBase[di], kSym.distExtra[di]);
-            made += length;
-        } else {
-            FixedSymbol(w, int(rnd.Below(256)));
-            ++made;
-        }
-    }
-    FixedSymbol(w, 256);
-    w.Flush();
-    return w.out;
-}
-
-void Le32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i))); }
-
-// A gzip member around a raw stream (RFC 1952), with some of the optional header fields.
-std::vector<uint8_t> GzipWrap(InputRandom& rnd, const std::vector<uint8_t>& raw, const std::vector<uint8_t>& data) {
-    std::vector<uint8_t> g = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
-    uint8_t flg = uint8_t(rnd.Below(32)) & 0x1e;
+// A gzip member (inflate_streams::GzipWrap) given some of the optional header fields of RFC 1952 section 2.3.
+std::vector<uint8_t> GzipWithFields(InputRandom& rnd, const std::vector<uint8_t>& raw, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> g = inflate_streams::GzipWrap(raw, data);
+    const uint8_t flg = uint8_t(rnd.Below(32)) & 0x1e;
+    std::vector<uint8_t> fields;
+    if (flg & 0x04) fields.insert(fields.end(), {3, 0, 'a', 'b', 'c'});
+    if (flg & 0x08) fields.insert(fields.end(), {'n', 'a', 'm', 'e', 0});
+    if (flg & 0x10) fields.insert(fields.end(), {'n', 'o', 't', 'e', 0});
+    if (flg & 0x02) fields.insert(fields.end(), {0x12, 0x34});
     g[3] = flg;
-    if (flg & 0x04) { g.push_back(3); g.push_back(0); g.push_back('a'); g.push_back('b'); g.push_back('c'); }
-    if (flg & 0x08) { for (char c : std::string("name.bin")) g.push_back(uint8_t(c)); g.push_back(0); }
-    if (flg & 0x10) { for (char c : std::string("a comment")) g.push_back(uint8_t(c)); g.push_back(0); }
-    if (flg & 0x02) { g.push_back(0x12); g.push_back(0x34); }
-    g.insert(g.end(), raw.begin(), raw.end());
-    Le32(g, okay::ImageWrite::Crc32(data.data(), data.size()));
-    Le32(g, uint32_t(data.size()));
+    g.insert(g.begin() + 10, fields.begin(), fields.end());
     return g;
 }
 
@@ -153,20 +100,14 @@ int main() {
         size_t n = i % 25 == 0 ? 20000 + rnd.Below(200000) : rnd.Below(3000);
         std::vector<uint8_t> data = MakeData(rnd, n);
         std::vector<uint8_t> raw;
-        if (i % 3 == 2) raw = FixedStream(rnd, 1 + rnd.Below(2000));   // decoded output is what the stream says
-        else raw = okay::ImageWrite::Deflate(data.data(), data.size());
-        std::vector<uint8_t> zlib = {0x78, 0x9C};
-        zlib.insert(zlib.end(), raw.begin(), raw.end());
-        {   // the zlib trailer of whatever the raw stream decodes to (a fixed stream's own bytes)
-            std::vector<uint8_t> dec;
-            size_t used = 0;
-            std::string why;
-            if (okay::inflate::RawCpp(raw.data(), raw.size(), dec, okay::inflate::Options::Lenient(size_t(1) << 31), used, why))
-                data = dec;
-            uint32_t a = okay::ImageWrite::Adler32(data.data(), data.size());
-            for (int k = 3; k >= 0; --k) zlib.push_back(uint8_t(a >> (8 * k)));
+        if (i % 3 == 2) {   // stored and fixed-Huffman blocks; `data` becomes what they decode to
+            inflate_streams::Rng srng{rnd.Next() | 1};
+            raw = inflate_streams::RandomRaw(srng, data, 1 + int(rnd.Below(5)));
+        } else {
+            raw = okay::ImageWrite::Deflate(data.data(), data.size());
         }
-        std::vector<uint8_t> gz = GzipWrap(rnd, raw, data);
+        std::vector<uint8_t> zlib = inflate_streams::ZlibWrap(raw, data);
+        std::vector<uint8_t> gz = GzipWithFields(rnd, raw, data);
         const std::vector<uint8_t>* streams[3] = {&raw, &zlib, &gz};
         for (int kind = 0; kind < 3; ++kind) {
             int set = int(rnd.Below(6));

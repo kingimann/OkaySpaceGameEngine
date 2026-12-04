@@ -117,19 +117,27 @@ def run_one(item, default_timeout, dll_dir):
     e = dict(os.environ); e.update(env)
     e["PATH"] = dll_dir + os.pathsep + os.path.dirname(argv[0]) + os.pathsep + e.get("PATH", "")
     start = time.time()
-    try:
-        p = subprocess.run(argv, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           stdin=subprocess.DEVNULL, timeout=to or default_timeout)
-        ok = (p.returncode == 0) != will_fail
-        if skip_code is not None and p.returncode == skip_code:
-            status = "skipped"   # the test says it cannot run here (no Vulkan driver, no GPU...): ctest's SKIP_RETURN_CODE
-        else:
-            status = "passed" if ok else "failed (exit %d)" % p.returncode
-        text = p.stdout
-    except subprocess.TimeoutExpired as x:
-        status, text = "failed (timeout)", x.stdout or b""
-    except OSError as x:
-        status, text = "failed (could not start: %s)" % x, b""
+    # Output goes to a file, not a pipe: when a test hangs and is killed at its time limit, a pipe's partial output is
+    # lost on Windows (TimeoutExpired.stdout is None there), so install_verify and launcher_versions timed out on
+    # 2026-12-04 with nothing in the log to say where they stopped. A file keeps every line the test wrote.
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.Popen(argv, cwd=cwd, env=e, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        except OSError as x:
+            return name, "failed (could not start: %s)" % x, time.time() - start, ""
+        try:
+            rc = p.wait(timeout=to or default_timeout)
+            ok = (rc == 0) != will_fail
+            if skip_code is not None and rc == skip_code:
+                status = "skipped"   # the test says it cannot run here (no Vulkan driver, no GPU...): ctest's SKIP_RETURN_CODE
+            else:
+                status = "passed" if ok else "failed (exit %d)" % rc
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            status = "failed (timeout)"
+        out.seek(0)
+        text = out.read()
     return name, status, time.time() - start, text.decode("utf-8", "replace")
 
 
@@ -225,8 +233,8 @@ def self_test():
     assert r[1] == "failed (exit 3)", r
     r = run_one(("wf", [py, "-c", "import sys; sys.exit(3)"], d, {}, None, None, True), 10, d)
     assert r[1] == "passed", r
-    r = run_one(("slow", [py, "-c", "import time; time.sleep(5)"], d, {}, 0.5, None, False), 10, d)
-    assert r[1] == "failed (timeout)", r
+    r = run_one(("slow", [py, "-c", "import sys, time; print('got to step 2', flush=True); time.sleep(5)"], d, {}, 0.5, None, False), 10, d)
+    assert r[1] == "failed (timeout)" and "got to step 2" in r[3], r
     # SKIP_RETURN_CODE (ctest's): the test exits with it when it cannot run here (rhi_vulkan with no Vulkan driver on the
     # runner, 2026-12-04, was counted as "failed (exit 77)"). Only that exact code is a skip; any other stays a failure.
     j2 = {"tests": [{"name": "vk", "command": [br + "/tests/t_ok.exe"], "properties": [{"name": "SKIP_RETURN_CODE", "value": 77}]}]}

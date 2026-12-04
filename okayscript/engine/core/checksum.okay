@@ -2,7 +2,7 @@ module engine.core.checksum
 import std.math
 
 // The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
-// 23.3 and 56): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
+// 23.3 and 58): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
 // Adler-32 (okay::inflate::detail::Adler32 in engine/include/okay/Core/Inflate.hpp). Both give the same 32-bit values
 // as the C++ for every input and every running value; okayscript/native/tests/interop/checksum_compare.cpp checks it.
 // Written from the definitions: CRC-32 is ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, start and end

@@ -1,4 +1,4 @@
-// A comparative port (docs/scripting/okayscript_systems_design.md section 56): the engine's Base64
+// A comparative port (docs/scripting/okayscript_systems_design.md section 58): the engine's Base64
 // (engine/include/okay/Core/Base64.hpp, okay::base64) against its OkayScript port (okayscript/engine/core/base64.okay,
 // compiled with `okayscript build --emit obj` and linked here). Encode on random bytes (both alphabets, with and
 // without padding), and the three decoders on the encoder's own text, on that text broken in random ways (a character

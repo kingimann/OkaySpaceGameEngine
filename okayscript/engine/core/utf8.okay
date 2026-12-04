@@ -1,7 +1,7 @@
 module engine.core.utf8
 
 // The engine's UTF-8 helpers (engine/include/okay/Core/Utf8.hpp, namespace okay::utf8) in OkayScript, a comparative
-// port (docs/scripting/okayscript_systems_design.md sections 23.3 and 56): walking code points forwards and backwards,
+// port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58): walking code points forwards and backwards,
 // counting them, cutting text on a code point boundary, checking and repairing it, the width of a character on a grid
 // of cells, and converting to and from UTF-16 and UTF-32. It has no decoder or encoder of its own: it uses std.core's
 // Utf8Decode and Utf8Encode, the one copy in OkayScript (they were changed to read broken bytes the way the engine

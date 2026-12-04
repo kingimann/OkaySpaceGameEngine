@@ -2,7 +2,7 @@ module engine.math.bounds
 import std.math
 
 // The engine's axis-aligned box (engine/include/okay/Math/Bounds.hpp, okay::Bounds, also called okay::AABB) and its ray
-// test in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 23.3 and 56). A box is
+// test in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). A box is
 // a center and extents (half the size); a negative extent means EMPTY (contains nothing, hits nothing, and the first
 // Encapsulate makes it exactly that point). Every function does the same IEEE 754 single-precision operations in the
 // same order as the C++, so the results are bit for bit the same; okayscript/native/tests/interop/bounds_compare.cpp
@@ -13,7 +13,7 @@ import std.math
 //
 // The three-number struct here is only the layout of okay::Vec3 at the C boundary, with the per-component steps this
 // file needs written out: engine.math.vec3 (beside this file) cannot be imported yet, because the compiler looks for
-// `engine.math.vec3` at engine/math/engine/math/vec3.okay (no package root; design note 56 lists it).
+// `engine.math.vec3` at engine/math/engine/math/vec3.okay (no package root; design note 58 lists it).
 
 public const f32 EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 

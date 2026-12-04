@@ -2,7 +2,7 @@ module engine.core.rng
 import std.math
 
 // The engine's deterministic random numbers (engine/include/okay/Core/Rng.hpp, okay::Rng) in OkayScript, a comparative
-// port (docs/scripting/okayscript_systems_design.md sections 23.3 and 56). The generator is PCG32 (M. E. O'Neill,
+// port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). The generator is PCG32 (M. E. O'Neill,
 // "PCG: A Family of Simple Fast Space-Efficient Statistically Good Algorithms for Random Number Generation", 2014: a
 // 64-bit linear congruential step, and its output permuted by an xorshift and a rotation by the top bits): the same
 // sequence on every platform. Streams are forked from the seed and stream (not the position) with the SplitMix64 mixing

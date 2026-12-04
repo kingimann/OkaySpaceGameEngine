@@ -1357,7 +1357,7 @@ void ApplyColorGrade(Raster& r);
 /// What the software renderer takes from Scene::RenderSettings (the part that is cheap on a CPU):
 /// exposure, the tonemap curve (None / ACES / Filmic, and the scene's Tonemap switch), white balance,
 /// saturation, contrast, lift / gamma / gain, the vignette (with its smoothness), bloom and FXAA.
-/// Same maths as the OpenGL "uber" pass (kUberFrag), but on 8-bit colour: the software renderer shades
+/// Same maths as the GPU renderers' "uber" pass (rhi::PostChain, PostChain.cpp), but on 8-bit colour: the software renderer shades
 /// in display space and has no HDR buffer, so the curves act on 0..1 values (the process-wide switches
 /// behave exactly as before). The scene's ambient occlusion (ApplySSAO with the scene's radius and
 /// intensity) and depth of field (ApplySceneDof) are separate passes in RenderMeshes.

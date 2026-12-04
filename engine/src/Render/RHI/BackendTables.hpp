@@ -3,9 +3,12 @@
 // to the backend's own record (GLDevice, D3D11Device). These small helpers are the one copy of the
 // lookups those backends make the same way. Internal to engine/src/Render/RHI. Written by us.
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Texture/Convert.hpp"   // FloatToHalf / HalfToFloat (RGBA16F upload and read-back)
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 namespace okay {
 namespace rhi {
@@ -175,6 +178,149 @@ bool ResizeBackBuffer(SwapMap& swap, TexMap& textures, std::uint32_t id, int wid
     fresh.swapChain = id;
     back = fresh;
     return true;
+}
+
+// ---- What the devices that run ahead share (Direct3D 12, Vulkan) ----
+// Their buffer records have `size`, `dynamic` and `shadow` (a dynamic buffer's CPU copy; its GPU copy lives in the frame's
+// upload ring); their texture records `swapChain`; their pipeline records `desc`.
+
+/// CreateBuffer's dynamic case: the record's size and kind, and for a dynamic buffer its CPU copy (zero, then the initial
+/// data). True when the buffer is dynamic (nothing more to make).
+template <class Rec> bool InitBufferRecord(Rec& b, const BufferDesc& d) {
+    b.size = d.size; b.dynamic = d.dynamic;
+    if (!d.dynamic) return false;
+    b.shadow.assign(d.size, 0);
+    if (d.initialData) std::memcpy(b.shadow.data(), d.initialData, d.size);
+    return true;
+}
+
+/// UpdateBuffer for a device with a ring: a dynamic buffer's CPU copy is changed and the whole buffer written into the ring
+/// (`writeRing(record)`); any other is copied (`copy(record, offset, data, bytes)`). `count(bytes)` counts the upload. Null
+/// when done, "" when a callback failed (it set the error), else the error.
+template <class Map, class WriteRing, class Copy, class Count>
+const char* UpdateRingBuffer(Map& buffers, std::uint32_t id, std::size_t offset, const void* data, std::size_t bytes,
+                             WriteRing writeRing, Copy copy, Count count) {
+    auto* b = UpdateTarget(buffers, id, offset, bytes, data);
+    if (!b) return "UpdateBuffer: bad buffer or range";
+    if (!bytes) return nullptr;
+    if (b->dynamic) {
+        std::memcpy(b->shadow.data() + offset, data, bytes);
+        if (!writeRing(*b)) return "";
+        count(b->size);
+        return nullptr;
+    }
+    if (!copy(*b, offset, data, bytes)) return "";
+    count(bytes);
+    return nullptr;
+}
+
+/// UpdateBufferDiscard for a device with a ring: a fresh ring range (`fresh(record)` makes it, records where it is and returns
+/// its CPU address, null on failure) gets the bytes, and so does the CPU copy; draws recorded before keep reading the range
+/// they were given. `notDynamic` is set (and nothing done) for a buffer that is not dynamic. Null / "" / error as above.
+template <class Map, class Fresh, class Count>
+const char* DiscardRingBuffer(Map& buffers, std::uint32_t id, const void* data, std::size_t bytes, bool& notDynamic, Fresh fresh, Count count) {
+    notDynamic = false;
+    auto* b = DiscardTarget(buffers, id, bytes, data);
+    if (!b) return "UpdateBufferDiscard: bad buffer or size";
+    if (!b->dynamic) { notDynamic = true; return nullptr; }
+    unsigned char* cpu = fresh(*b);
+    if (!cpu) return "UpdateBufferDiscard: upload memory could not be made";
+    if (bytes) { std::memcpy(cpu, data, bytes); std::memcpy(b->shadow.data(), data, bytes); }
+    count(bytes);
+    return nullptr;
+}
+
+/// An off-screen swap chain: a render-target texture made by `make(desc)` (a handle), tagged with the swap chain id `id`.
+template <class SwapMap, class TexMap, class Make>
+SwapChainHandle MakeSwapChain(SwapMap& swap, TexMap& textures, int width, int height, std::uint32_t id, Make make) {
+    TextureDesc td; td.width = width; td.height = height; td.renderTarget = true; td.sampled = true; td.debugName = "back buffer";
+    const TextureHandle t = make(td);
+    if (!t) return {};
+    textures[t.id].swapChain = id;
+    swap[id] = t.id;
+    return SwapChainHandle{id};
+}
+
+/// Release a swap chain and its back buffer (`release(record)` frees the texture's objects).
+template <class SwapMap, class TexMap, class Free> void ReleaseSwapChain(SwapMap& swap, TexMap& textures, std::uint32_t id, Free release) {
+    auto it = swap.find(id);
+    if (it == swap.end()) return;
+    auto t = textures.find(it->second);
+    if (t != textures.end()) { release(t->second); textures.erase(t); }
+    swap.erase(it);
+}
+
+/// What a GPU backend's Submit keeps between commands: the pipeline and its shader, the vertex and index buffers, the
+/// uniforms and the texture slots. Everything set inside a pass ends with it (PassBegins).
+template <class Pipe, class Shader, class Buf> struct SubmitBindings {
+    const Pipe* pipe = nullptr; const Shader* shader = nullptr;
+    Buf* vb[kMaxVertexStreams] = {}; std::uint32_t vbId[kMaxVertexStreams] = {}, vbOffset[kMaxVertexStreams] = {};
+    Buf* ib = nullptr; std::uint32_t ibId = 0; IndexType ibType = IndexType::U16; std::uint32_t ibOffset = 0;
+    const std::uint8_t* uniforms = nullptr; std::uint32_t uniformBytes = 0;
+    std::uint32_t slotTex[kMaxTextureSlots] = {}, slotSampler[kMaxTextureSlots] = {};
+
+    void PassBegins() {
+        pipe = nullptr; shader = nullptr; ib = nullptr; uniforms = nullptr; uniformBytes = 0;
+        for (int k = 0; k < kMaxVertexStreams; ++k) { vb[k] = nullptr; vbOffset[k] = 0; }
+        for (int k = 0; k < kMaxTextureSlots; ++k) slotTex[k] = slotSampler[k] = 0;
+    }
+    /// A VertexBuffer or IndexBuffer command. Null when fine, else the reason.
+    template <class Map> const char* SetBuffer(Map& buffers, const CommandList::Command& cmd) {
+        auto it = buffers.find(cmd.a);
+        const bool vertex = cmd.op == CommandList::Op::VertexBuffer;
+        if (it == buffers.end()) return vertex ? "unknown vertex buffer" : "unknown index buffer";
+        if (vertex) { vb[cmd.c] = &it->second; vbId[cmd.c] = cmd.a; vbOffset[cmd.c] = cmd.b; }
+        else { ib = &it->second; ibId = cmd.a; ibType = (IndexType)cmd.b; ibOffset = cmd.c; }
+        return nullptr;
+    }
+    /// A Texture command (slot a, texture b or 0, sampler c). `canSample(record)`: the texture was made to be sampled.
+    template <class TexMap, class SamplerMap, class CanSample>
+    const char* SetTexture(TexMap& textures, SamplerMap& samplers, const CommandList::Command& cmd, CanSample canSample) {
+        if (cmd.b) {
+            auto it = textures.find(cmd.b);
+            if (it == textures.end() || !samplers.count(cmd.c)) return "unknown texture or sampler";
+            if (!canSample(it->second)) return "texture was not made to be sampled";
+        }
+        slotTex[cmd.a] = cmd.b; slotSampler[cmd.a] = cmd.b ? cmd.c : 0;
+        return nullptr;
+    }
+    /// The Uniforms command's bytes in the list.
+    void SetUniforms(const CommandList& list, const CommandList::Command& cmd) { UniformsOf(list, cmd, uniforms, uniformBytes); }
+    /// A Draw / DrawIndexed command's arguments and every check before it (CheckDraw). Null when fine, else the reason.
+    const char* DrawOf(const CommandList::Command& cmd, DrawArgs& da) const {
+        da = DrawArgsOf(cmd);
+        return CheckDraw(pipe ? &pipe->desc.layout : nullptr, vb, vbOffset, ib, ibOffset, ibType, da);
+    }
+};
+
+// ---- Pixels between the RHI's CPU layout and a GPU texture (Direct3D 11 / 12, Vulkan) ----
+/// Bytes per pixel of the GPU texture of format `f` (RGBA16F is stored as halves).
+inline int GpuBytesPerPixel(Format f) { return f == Format::RGBA8 || f == Format::Depth ? 4 : (f == Format::RGBA16F ? 8 : 16); }
+/// CPU pixels (BytesPerPixel layout) -> GPU rows, tightly packed (RGBA16F becomes halves).
+inline void ToGpu(Format f, const void* src, int w, int h, std::vector<unsigned char>& out) {
+    const std::size_t n = (std::size_t)w * h * 4;
+    if (f == Format::RGBA16F) {
+        out.resize(n * 2);
+        const float* s = static_cast<const float*>(src);
+        std::uint16_t* d = reinterpret_cast<std::uint16_t*>(out.data());
+        for (std::size_t i = 0; i < n; ++i) d[i] = tex::FloatToHalf(s[i]);
+    } else {
+        const std::size_t bytes = n * (f == Format::RGBA32F ? 4 : 1);
+        out.assign(static_cast<const unsigned char*>(src), static_cast<const unsigned char*>(src) + bytes);
+    }
+}
+
+/// One GPU row of `w` pixels -> the CPU layout (RGBA16F halves become floats).
+inline void FromGpuRow(Format f, const unsigned char* src, int w, unsigned char* dst) {
+    if (f == Format::RGBA16F) {
+        for (int i = 0; i < w * 4; ++i) {
+            std::uint16_t hv; std::memcpy(&hv, src + i * 2, 2);
+            const float v = tex::HalfToFloat(hv);
+            std::memcpy(dst + i * 4, &v, 4);
+        }
+    } else {
+        std::memcpy(dst, src, (std::size_t)w * BytesPerPixel(f));
+    }
 }
 
 } // namespace table

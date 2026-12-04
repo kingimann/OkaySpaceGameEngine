@@ -2,14 +2,23 @@
 // device and capabilities, buffer and texture upload and read-back, shader layout checks, command
 // list recording, validation and state transitions, the rasterization rules (every pixel of a tiled
 // surface drawn exactly once, exact coverage of a triangle), blending, write masks, depth, culling,
-// indexed draws, the OkayShader surface path, the bloom pass, resource lifetime, the Direct3D 11 HLSL rules
+// indexed draws, the OkayShader surface path, the bloom pass, the post chain, resource lifetime, the Direct3D 11 HLSL rules
 // (as text: that backend runs only on Windows) and the test scene
 // against its expected picture (tests/golden/rhi/software_scene.png).
 //   OKAY_RHI_WRITE_GOLDEN=1   rewrite the expected picture (then review and commit it)
+//   OKAY_RHI_STAGES_WRITE=1   rewrite platform/xbox_uwp/shaders/rhi_stages.txt, the RHI shader stages of the Xbox shader bundle
+//                             (generated from the engine's RHI programs; this test fails while the committed file is stale)
 //   OKAY_SHOT_DIR=<folder>    also save the scene as rhi_software.png there
 #include "test_framework.hpp"
 #include "rhi_test_scene.hpp"
 #include "okay/Render/RHI/BloomPass.hpp"
+#include "okay/Render/RHI/PostChain.hpp"
+#include "okay/Render/RHI/PixelBlit.hpp"
+#include "okay/Render/D3D11OverlayHlsl.hpp"   // the renderer's bundle text (the Xbox bundle's identity)
+#include "okay/Render/ShaderBundle.hpp"
+#include <fstream>
+#include <iterator>
+#include <map>
 #include "okay/Render/RHI/SurfaceShader.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -91,6 +100,25 @@ struct StandInDevice : Device {
     std::size_t LiveResources() const override { return live; }
     void Release(Kind, std::uint32_t) override { --live; }
 };
+
+// One run of the post chain on a frame given as RGBA8 bytes (rows bottom first) and a flat packed depth image.
+bool PostOnFrame(Device& dev, int W, int H, const std::vector<std::uint8_t>& frame, float flatDepth, const PostChainSettings& s,
+                 std::vector<std::uint8_t>& out, PostChain* keep = nullptr) {
+    const int dw = W / 2, dh = H / 2;
+    std::vector<std::uint8_t> d((std::size_t)dw * dh * 4, 0);
+    const float sc = flatDepth * 255.0f, hi = std::floor(sc);
+    for (std::size_t i = 0; i < d.size(); i += 4) { d[i] = (std::uint8_t)hi; d[i + 1] = (std::uint8_t)std::floor((sc - hi) * 255.0f + 0.5f); d[i + 3] = 255; }
+    TextureDesc fd; fd.width = W; fd.height = H; fd.renderTarget = true; fd.initialData = frame.data();
+    TextureDesc dd; dd.width = dw; dd.height = dh; dd.initialData = d.data();
+    TextureDesc od; od.width = W; od.height = H; od.renderTarget = true;
+    PostFrame pf; pf.w = W; pf.h = H; pf.dw = dw; pf.dh = dh;
+    pf.frame = dev.CreateTexture(fd); pf.depth = dev.CreateTexture(dd); pf.out = dev.CreateTexture(od);
+    PostChain local;
+    PostChain& chain = keep ? *keep : local;
+    const bool ok = pf.frame && pf.depth && pf.out && (chain.Ready() || chain.Init(dev)) && chain.Apply(pf, s) && dev.ReadTexture(pf.out, out);
+    dev.Destroy(pf.frame); dev.Destroy(pf.depth); dev.Destroy(pf.out);
+    return ok;
+}
 
 } // namespace
 
@@ -712,6 +740,131 @@ int main() {
         // rhi_d3d11 draws them on Direct3D 11 (WARP).
         for (const ShaderDesc& sd : {rhitest::ColorShader(), rhitest::TexturedShader(), rhitest::InstancedShader()})
             CHECK(ValidateHlslDesc(sd).empty() && ValidateShaderDesc(sd).empty());
+    }
+
+    // ---- The post chain (rhi::PostChain, round 4) on the Software device ----
+    {
+        std::string err;
+        const std::vector<ShaderDesc>& descs = PostShaderDescs(&err);
+        if (!err.empty()) std::printf("  post shaders: %s\n", err.c_str());
+        CHECK(err.empty() && descs.size() == (std::size_t)kPostProgCount);
+        for (const ShaderDesc& sd : descs) {
+            const std::string a = ValidateShaderDesc(sd), b = ValidateHlslDesc(sd), c = ValidateMslDesc(sd);
+            if (!a.empty() || !b.empty() || !c.empty()) std::printf("  %s: '%s' '%s' '%s'\n", sd.debugName, a.c_str(), b.c_str(), c.c_str());
+            CHECK(a.empty() && b.empty() && c.empty());
+        }
+        auto dev = CreateSoftwareDevice();
+        // Every case runs (and its passes are counted), and nothing is left behind.
+        for (const rhitest::PostCase& pc : rhitest::PostCases()) {
+            std::vector<std::uint8_t> out; std::string e;
+            const bool ran = rhitest::RunPost(*dev, 48, 32, pc.hdr, pc.s, out, &e);
+            if (!ran) std::printf("  post %s: %s\n", pc.name, e.c_str());
+            CHECK(ran && out.size() == (std::size_t)48 * 32 * 4);
+        }
+        CHECK(dev->LiveResources() == 0);
+
+        const int W = 32, H = 16;
+        // A flat colour: ambient occlusion, depth of field and edge smoothing leave it as it was (the uber pass against the
+        // software renderer's C++ of the same maths: test software_scene_post).
+        {
+            const std::vector<std::uint8_t> frame = rhitest::FlatRgba8(W, H, 150, 90, 40);
+            // Ambient occlusion over a flat depth image finds no occluder: the frame stays exactly as it was. All in focus:
+            // the depth of field leaves it as it was too. A flat image has no edge to smooth.
+            PostChainSettings plain;
+            std::vector<std::uint8_t> base, ao, dof, edge;
+            CHECK(PostOnFrame(*dev, W, H, frame, 0.1f, plain, base));
+            PostChainSettings a; a.ao = true; a.aoRadius = 1.0f; a.aoStrength = 1.0f;
+            CHECK(PostOnFrame(*dev, W, H, frame, 0.1f, a, ao));
+            PostChainSettings f; f.dof = true; f.dofFocus = 15.0f; f.dofRange = 10.0f;   // depth 0.1 = 15 units: in focus
+            CHECK(PostOnFrame(*dev, W, H, frame, 0.1f, f, dof));
+            PostChainSettings g; g.edgeSmooth = true;
+            CHECK(PostOnFrame(*dev, W, H, frame, 0.1f, g, edge));
+            CHECK(!base.empty() && ao == base && dof == base && edge == base);
+            // Out of focus (the sky depth, 4 x far away): a flat image blurs to itself, within rounding.
+            std::vector<std::uint8_t> sky;
+            CHECK(PostOnFrame(*dev, W, H, frame, 1.0f, f, sky));
+            CHECK(rhitest::Compare(sky, base, 1).over == 0);
+        }
+        // Bloom: a dark frame stays dark; a bright spot lights the dark pixels around it.
+        {
+            std::vector<std::uint8_t> out;
+            PostChainSettings b; b.bloom = true; b.bloomThreshold = 0.5f; b.bloomIntensity = 1.0f;
+            std::vector<std::uint8_t> dark((std::size_t)W * H * 4, 0);
+            for (std::size_t i = 3; i < dark.size(); i += 4) dark[i] = 255;
+            CHECK(PostOnFrame(*dev, W, H, dark, 1.0f, b, out));
+            CHECK(rhitest::Compare(out, dark, 0).over == 0);   // nothing bright: nothing glows
+            std::vector<std::uint8_t> spot = dark;
+            for (int y = H / 2 - 1; y <= H / 2; ++y) for (int x = W / 2 - 1; x <= W / 2; ++x) for (int k = 0; k < 3; ++k) spot[((std::size_t)y * W + x) * 4 + k] = 255;
+            CHECK(PostOnFrame(*dev, W, H, spot, 1.0f, b, out));
+            const std::size_t beside = ((std::size_t)(H / 2) * W + W / 2 + 3) * 4;   // three pixels right of the spot: dark before
+            CHECK(!out.empty() && out[beside] > 0 && out[beside] < 255);
+        }
+        // Target sets: one per frame size, at most kMaxSizes, the oldest forgotten; Shutdown frees everything.
+        {
+            PostChain keep;
+            std::vector<std::uint8_t> out;
+            for (int k = 0; k < PostChain::kMaxSizes + 2; ++k) {
+                const int w = 8 + 2 * k, h = 8;
+                CHECK(PostOnFrame(*dev, w, h, std::vector<std::uint8_t>((std::size_t)w * h * 4, 128), 1.0f, PostChainSettings{}, out, &keep));
+            }
+            CHECK(keep.TargetSets() == PostChain::kMaxSizes);
+            CHECK(keep.LastPasses() == 1);   // all off: the uber pass alone
+            keep.Shutdown();
+            CHECK(dev->LiveResources() == 0);
+        }
+    }
+
+    // ---- The Xbox shader bundle carries every RHI program's stages (a UWP app cannot compile HLSL) ----
+    {
+        namespace sb = okay::shaderbundle;
+        const std::string text = BundleStagesText();
+        const std::string path = std::string(OKAY_SOURCE_DIR) + "/platform/xbox_uwp/shaders/rhi_stages.txt";
+        if (std::getenv("OKAY_RHI_STAGES_WRITE")) { std::ofstream o(path, std::ios::binary); o << text; CHECK((bool)o); }
+        std::ifstream in(path, std::ios::binary);
+        const std::string committed((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (committed != text) std::printf("  %s is stale: run OKAY_RHI_STAGES_WRITE=1 test_rhi and commit it\n", path.c_str());
+        CHECK(committed == text);
+        std::vector<sb::RhiStage> stages; std::string err;
+        CHECK(sb::ParseRhiStages(text, stages, &err));
+        if (!err.empty()) std::printf("  rhi_stages: %s\n", err.c_str());
+        // A fake bundle (DXBC-looking bytes per entry) built the way okay-shaders builds it, loaded the way the app loads it.
+        std::map<std::string, std::vector<unsigned char>> files;
+        auto fake = [&](const std::string& entry) { std::string b = "DXBC" + entry; files[sb::FileNameFor(entry)].assign(b.begin(), b.end()); };
+        for (const sb::EntryReq& q : sb::Entries()) fake(q.entry);
+        for (const sb::RhiStage& st : stages) fake(st.entry);
+        auto rd = [&](const std::string& n, std::vector<unsigned char>& b) { auto it = files.find(n); if (it == files.end()) return false; b = it->second; return true; };
+        const std::string identity = sb::BundleIdentity(okay::D3D11BundleSourceText(), text);
+        sb::Manifest m; std::vector<std::string> warn;
+        CHECK(sb::BuildManifest(rd, identity.c_str(), m, warn, &err, &stages) && warn.empty());
+        const std::string mt = sb::WriteManifest(m);
+        files["shaders.manifest"].assign(mt.begin(), mt.end());
+        sb::Bundle bundle;
+        CHECK(bundle.Load(rd, identity.c_str(), &err));
+        CHECK(bundle.Count() == sb::Entries().size() + stages.size());
+        // Every stage the RHI's Direct3D 11 device asks for (the name it computes from what it would compile) is found.
+        std::vector<ShaderDesc> descs = PostShaderDescs();
+        descs.push_back(ParticleShaderDesc());
+        descs.push_back(PixelBlitShaderDesc());
+        CHECK(descs.size() == (std::size_t)kPostProgCount + 2);
+        int found = 0;
+        for (const ShaderDesc& d : descs)
+            for (int v = 0; v < 2; ++v) {
+                const std::string entry = sb::RhiStageEntry(std::string(kHlslPrelude) + (v ? d.hlslVertex : d.hlslFragment), v == 1);
+                const bool ok = bundle.Find(entry) != nullptr;
+                if (!ok) std::printf("  %s: %s stage %s not in the bundle\n", d.debugName, v ? "vertex" : "pixel", entry.c_str());
+                found += ok ? 1 : 0;
+            }
+        std::printf("  xbox bundle: %zu RHI stages for %zu programs; %d of %zu lookups found\n", stages.size(), descs.size(), found, descs.size() * 2);
+        CHECK(found == (int)descs.size() * 2);
+        // A bundle built before an RHI shader changed is refused (its source hash covers the stages).
+        sb::Bundle old;
+        CHECK(!old.Load(rd, sb::BundleIdentity(okay::D3D11BundleSourceText(), text + " ").c_str(), &err));
+        // Hostile stages files are refused, not trusted.
+        std::vector<sb::RhiStage> bad;
+        CHECK(!sb::ParseRhiStages("okay-rhi-stages 1\nstage rhi_vs_0000000000000000 vs_4_0 VSMain 99999999 x\nshort\n", bad));
+        CHECK(!sb::ParseRhiStages("okay-rhi-stages 1\nstage rhi_vs_0000000000000000 vs_4_0 VSMain 5 x\nabcde\n", bad));   // name is not the hash
+        CHECK(!sb::ParseRhiStages("okay-rhi-stages 1\nstage ../evil vs_4_0 VSMain 1 x\na\n", bad));
+        CHECK(!sb::ParseRhiStages("", bad) && !sb::ParseRhiStages("okay-rhi-stages 2\n", bad));
     }
 
     TEST_MAIN_RESULT();

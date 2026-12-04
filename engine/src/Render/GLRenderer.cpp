@@ -7,7 +7,6 @@
 #include "okay/Render/SoftwareRenderer.hpp"   // GetCachedTexture: shares the texture cache
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/Atmosphere.hpp"         // sky palette, fog modes, post settings
-#include "okay/Render/PostQualityMath.hpp"   // shared bloom soft knee + AO power (UNVERIFIED on a GPU)
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
 #include "okay/Components/Character.hpp"
@@ -18,6 +17,7 @@
 #include "okay/Render/OkayShader.hpp"     // Custom (.okayshader) surfaces
 
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain
+#include "okay/Render/RHI/PostChain.hpp"   // the scene post chain
 #include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Debug/GpuTimer.hpp"        // the frame's GPU timer scopes (HardwareTimer or a host timer)
@@ -117,6 +117,21 @@ bool GLRenderer::EnsureRhiBloom() {
         m_rhiBloom.reset();
     }
     m_rhiFailed = true;   // not again every frame; Destroy() lets it try again
+    return false;
+}
+
+// The scene's post chain on the RHI (rhi::PostChain), on the same RHI device, made on first use.
+bool GLRenderer::EnsureRhiPost() {
+    if (m_rhiPost) return true;
+    if (m_postFailed) return false;
+    if (!m_rhi) m_rhi = rhi::CreateOpenGLDevice();
+    if (m_rhi) {
+        m_rhiPost.reset(new rhi::PostChain());
+        if (m_rhiPost->Init(*m_rhi)) return true;
+        Log::Error("[gl] RHI post chain: ", m_rhiPost->Error());
+        m_rhiPost.reset();
+    }
+    m_postFailed = true;   // not again every frame; Destroy() lets it try again
     return false;
 }
 
@@ -263,7 +278,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
     // and linear colour out of the mesh shader; with everything off the frame
     // takes the plain RGBA8 path exactly as before.
     const auto& rsTop = scene.renderSettings;
-    const bool chain = PostActive(rsTop) && EnsurePostChain();
+    const bool chain = PostActive(rsTop) && EnsureRhiPost();
     const bool wantHdr = chain && rsTop.tonemap;
     if (!EnsureProgram() || !EnsureTargets(w, h, samples, wantHdr)) return 0;
     const bool hdrOut = chain && m_hdr;   // the mesh shader leaves its colour linear
@@ -843,179 +858,59 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
     g.BlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
     const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
-    // One fullscreen pass: program + source texture on unit 0 -> target FBO.
-    auto quadPass = [&](unsigned int prog, unsigned int fbo, int vw, int vh, unsigned int srcTex, int uSrc) {
-        g.BindFramebuffer(GL_FRAMEBUFFER, fbo);
-        g.Viewport(0, 0, vw, vh);
-        CountedUseProgram(prog);
-        g.ActiveTexture(GL_TEXTURE0);
-        g.BindTexture(GL_TEXTURE_2D, srcTex);
-        if (uSrc >= 0) g.Uniform1i(uSrc, 0);
-    };
-    // AO estimate + one blur round from the linear-depth texture into m_ssaoTexA.
-    auto computeAo = [&](float radius) {
-        g.Disable(GL_DEPTH_TEST);
-        quadPass(m_ssaoProg, m_ssaoFboA, m_ssaoW, m_ssaoH, m_ssaoDepthTex, m_usDepth);
-        g.Uniform2f(m_usTexel, 1.0f / (float)m_ssaoW, 1.0f / (float)m_ssaoH);
-        g.Uniform1f(m_usRadius, radius);
-        g.Uniform1f(m_usFar, kSsaoFar);
-        DrawQuad();
-        quadPass(m_blurProg, m_ssaoFboB, m_ssaoW, m_ssaoH, m_ssaoTexA, m_ublSrc);
-        g.Uniform2f(m_ublDir, 1.0f / (float)m_ssaoW, 0.0f);
-        DrawQuad();
-        quadPass(m_blurProg, m_ssaoFboA, m_ssaoW, m_ssaoH, m_ssaoTexB, m_ublSrc);
-        g.Uniform2f(m_ublDir, 0.0f, 1.0f / (float)m_ssaoH);
-        DrawQuad();
-    };
-    // Multiply the AO onto a target (dst *= src).
-    auto multiplyAo = [&](unsigned int fbo, float strength, float power) {
-        quadPass(m_mulProg, fbo, w, h, m_ssaoTexA, m_umSrc);
-        g.Uniform1f(m_umStrength, strength > 1.0f ? 1.0f : strength);
-        g.Uniform1f(m_umPower, power);
-        g.Enable(GL_BLEND);
-        g.BlendFunc(GL_DST_COLOR, GL_ZERO);
-        DrawQuad();
-        g.Disable(GL_BLEND);
-    };
-
-    const bool useChain = chain && EnsurePostTargets(w, h, m_hdr);
+    // The post-processing passes run on the RHI (rhi::PostChain: one chain, every backend; docs/rendering/rhi.md, step 3)
+    // over this renderer's own textures, wrapped for the frame: the resolve (frame), the half-size linear depth, the
+    // RGBA8 output. Any failure skips the effects (the resolved frame is complete without them).
+    const bool useChain = chain && EnsurePostTargets(w, h);
     PostVignetteHandled() = useChain && rsTop.vignette + rsTop.vignettePulse > 0.0f;
     unsigned int readFbo = m_resolveFbo;
+    rhi::PostFrame pf;
+    auto wrapFrame = [&]() {
+        rhi::TextureDesc td; td.width = w; td.height = h; td.renderTarget = true;
+        td.format = m_hdr ? rhi::Format::RGBA16F : rhi::Format::RGBA8;
+        pf.frame = rhi::WrapGLTexture(*m_rhi, m_resolveTex, td);
+        pf.w = w; pf.h = h; pf.hdr = m_hdr;
+    };
+    auto wrapDepth = [&]() {
+        rhi::TextureDesc td; td.width = m_ssaoW; td.height = m_ssaoH; td.renderTarget = true;
+        pf.depth = rhi::WrapGLTexture(*m_rhi, m_ssaoDepthTex, td);
+        pf.dw = m_ssaoW; pf.dh = m_ssaoH;
+    };
+    auto unwrap = [&]() {   // the wraps only: the textures stay the renderer's
+        m_rhi->Destroy(pf.frame); m_rhi->Destroy(pf.depth); m_rhi->Destroy(pf.out);
+        pf = rhi::PostFrame{};
+        g.Enable(GL_DEPTH_TEST);   // Submit leaves the depth test off
+        g.BindTexture(GL_TEXTURE_2D, 0);
+        g.ClearColor(clearR, clearG, clearB, clearA);     // restore the caller's clear
+        if (m_vao && g.BindVertexArray) g.BindVertexArray(m_vao);
+    };
     if (useChain) {
-        const auto& ps = rsTop.post;
-        g.Disable(GL_BLEND);
-        // 1) Linear depth (half res) for SSAO and depth of field.
-        const bool ssaoOn = ps.ssao || SSAOEnabled();
+        const rhi::PostChainSettings ps = rhi::PostSettingsFor(rsTop, hdrOut);
+        // Linear depth (half size) for ambient occlusion and depth of field.
         bool haveDepth = false;
-        if ((ssaoOn || ps.dof) && EnsureSsaoProgs() && EnsureSsaoTargets(hw, hh)) {
+        if ((ps.ao || ps.dof) && EnsureSsaoProgs() && EnsureSsaoTargets(hw, hh)) {
             DrawLinearDepth(scene, vp, eye, ignore, viewFr);
             haveDepth = true;
         }
-        g.Disable(GL_DEPTH_TEST);
-        if (ssaoOn && haveDepth) {
-            computeAo(ps.ssao ? ps.ssaoRadius : SSAORadius());
-            multiplyAo(m_resolveFbo, ps.ssao ? ps.ssaoIntensity : SSAOStrength(), ps.ssao ? ps.ssaoPower : 1.0f);
-        }
-        // 2) Bloom: bright-pass to half res, blur, down to quarter, blur. Both
-        //    levels are added in the uber pass (a wide soft glow + a tight one).
-        const bool bloomOn = ps.bloom || BloomEnabled();
-        const float bloomThresh = ps.bloom ? ps.bloomThreshold : BloomThreshold();
-        const float bloomIntensity = ps.bloom ? ps.bloomIntensity : BloomIntensity();
-        const float bloomRadius = ps.bloom ? ps.bloomRadius : 1.0f;
-        const int qw = m_bloomW / 2 > 0 ? m_bloomW / 2 : 1, qh = m_bloomH / 2 > 0 ? m_bloomH / 2 : 1;
-        if (bloomOn) {
-            quadPass(m_downProg, m_bloomFboA, m_bloomW, m_bloomH, m_resolveTex, m_udnSrc);
-            g.Uniform2f(m_udnTexel, 1.0f / (float)w, 1.0f / (float)h);
-            g.Uniform1f(m_udnThresh, bloomThresh);
-            g.Uniform1f(m_udnSoft, ps.bloom ? ps.bloomSoftness : 0.0f);
-            g.Uniform1f(m_udnRadius, 1.0f);
-            DrawQuad();
-            for (int it = 0; it < 2; ++it) {
-                quadPass(m_blurProg, m_bloomFboB, m_bloomW, m_bloomH, m_bloomTexA, m_ublSrc);
-                g.Uniform2f(m_ublDir, bloomRadius / (float)m_bloomW, 0.0f);
-                DrawQuad();
-                quadPass(m_blurProg, m_bloomFboA, m_bloomW, m_bloomH, m_bloomTexB, m_ublSrc);
-                g.Uniform2f(m_ublDir, 0.0f, bloomRadius / (float)m_bloomH);
-                DrawQuad();
-            }
-            quadPass(m_downProg, m_bloomFboC, qw, qh, m_bloomTexA, m_udnSrc);
-            g.Uniform2f(m_udnTexel, 1.0f / (float)m_bloomW, 1.0f / (float)m_bloomH);
-            g.Uniform1f(m_udnThresh, 0.0f);
-            g.Uniform1f(m_udnSoft, 0.0f);
-            g.Uniform1f(m_udnRadius, 1.0f);
-            DrawQuad();
-            for (int it = 0; it < 2; ++it) {
-                quadPass(m_blurProg, m_bloomFboD, qw, qh, m_bloomTexC, m_ublSrc);
-                g.Uniform2f(m_ublDir, bloomRadius * 1.5f / (float)qw, 0.0f);
-                DrawQuad();
-                quadPass(m_blurProg, m_bloomFboC, qw, qh, m_bloomTexD, m_ublSrc);
-                g.Uniform2f(m_ublDir, 0.0f, bloomRadius * 1.5f / (float)qh);
-                DrawQuad();
-            }
-        }
-        // 3) Exposure, bloom composite, tonemap, grading, vignette.
-        const bool dofOn = ps.dof && haveDepth;
-        int after = (dofOn ? 1 : 0) + (ps.fxaa ? 1 : 0);
-        int ping = 0;
-        auto nextTarget = [&]() -> unsigned int {   // where the current pass writes
-            if (after == 0) return m_outFbo;
-            --after;
-            return m_pingFbo[ping];
-        };
-        unsigned int cur = m_resolveTex;
-        {
-            unsigned int dst = nextTarget();
-            quadPass(m_uberProg, dst, w, h, cur, m_uuSrc);
-            g.ActiveTexture(GL_TEXTURE1); g.BindTexture(GL_TEXTURE_2D, m_bloomTexA); g.Uniform1i(m_uuBloomA, 1);
-            g.ActiveTexture(GL_TEXTURE2); g.BindTexture(GL_TEXTURE_2D, m_bloomTexC); g.Uniform1i(m_uuBloomC, 2);
-            g.ActiveTexture(GL_TEXTURE0);
-            g.Uniform1f(m_uuExposure, ExposureScale(rsTop));
-            g.Uniform1f(m_uuLinearIn, hdrOut ? 1.0f : 0.0f);
-            g.Uniform1f(m_uuTonemap, (float)ps.tonemap);
-            g.Uniform1f(m_uuBloomOn, bloomOn ? 1.0f : 0.0f);
-            g.Uniform1f(m_uuBloomIntensity, bloomIntensity);
-            g.Uniform1f(m_uuGradeOn, ps.grading ? 1.0f : 0.0f);
-            g.Uniform1f(m_uuTemperature, ps.temperature);
-            g.Uniform1f(m_uuTint, ps.tint);
-            g.Uniform1f(m_uuSaturation, ps.saturation);
-            g.Uniform1f(m_uuContrast, ps.contrast);
-            g.Uniform3f(m_uuLift, ps.lift.x, ps.lift.y, ps.lift.z);
-            g.Uniform3f(m_uuGamma, ps.gamma.x, ps.gamma.y, ps.gamma.z);
-            g.Uniform3f(m_uuGain, ps.gain.x, ps.gain.y, ps.gain.z);
-            g.Uniform1f(m_uuVignette, rsTop.vignette + rsTop.vignettePulse > 1.0f ? 1.0f : rsTop.vignette + rsTop.vignettePulse);
-            g.Uniform1f(m_uuVignetteSmooth, ps.vignetteSmooth);
-            g.Uniform1f(m_uuAspect, (float)w / (float)h);
-            DrawQuad();
-            cur = dst == m_outFbo ? m_outTex : m_pingTex[ping];
-            if (dst != m_outFbo) ping ^= 1;
-        }
-        // 4) Depth of field: a blurred copy (half res, two blur rounds) mixed in
-        //    by the distance from the focus plane.
-        if (dofOn) {
-            quadPass(m_dofCopyProg, m_bloomFboA, m_bloomW, m_bloomH, cur, m_udcSrc);   // premultiplied half-res copy
-            DrawQuad();
-            for (int it = 0; it < 2; ++it) {
-                quadPass(m_dofBlurProg, m_bloomFboB, m_bloomW, m_bloomH, m_bloomTexA, m_udbSrc);
-                g.Uniform2f(m_udbDir, 1.0f / (float)m_bloomW, 0.0f);
-                DrawQuad();
-                quadPass(m_dofBlurProg, m_bloomFboA, m_bloomW, m_bloomH, m_bloomTexB, m_udbSrc);
-                g.Uniform2f(m_udbDir, 0.0f, 1.0f / (float)m_bloomH);
-                DrawQuad();
-            }
-            unsigned int dst = nextTarget();
-            quadPass(m_dofProg, dst, w, h, cur, m_udfSrc);
-            g.ActiveTexture(GL_TEXTURE1); g.BindTexture(GL_TEXTURE_2D, m_bloomTexA); g.Uniform1i(m_udfBlur, 1);
-            g.ActiveTexture(GL_TEXTURE2); g.BindTexture(GL_TEXTURE_2D, m_ssaoDepthTex); g.Uniform1i(m_udfDepth, 2);
-            g.ActiveTexture(GL_TEXTURE0);
-            g.Uniform1f(m_udfFocus, ps.dofFocus);
-            g.Uniform1f(m_udfRange, ps.dofRange);
-            g.Uniform1f(m_udfFar, kSsaoFar);
-            DrawQuad();
-            cur = dst == m_outFbo ? m_outTex : m_pingTex[ping];
-            if (dst != m_outFbo) ping ^= 1;
-        }
-        // 5) Edge smoothing (the scene's fxaa switch) last, on the display image.
-        if (ps.fxaa) {
-            unsigned int dst = nextTarget();
-            quadPass(m_edgeSmoothProg, dst, w, h, cur, m_ufSrc);
-            g.Uniform2f(m_ufTexel, 1.0f / (float)w, 1.0f / (float)h);
-            DrawQuad();
-        }
-        g.Enable(GL_DEPTH_TEST);
-        g.BindTexture(GL_TEXTURE_2D, 0);
-        g.ClearColor(clearR, clearG, clearB, clearA);     // restore the caller's clear
+        wrapFrame();
+        if (haveDepth) wrapDepth();
+        rhi::TextureDesc od; od.width = w; od.height = h; od.renderTarget = true;
+        pf.out = rhi::WrapGLTexture(*m_rhi, m_outTex, od);
+        if (!pf.frame || !pf.out || !m_rhiPost->Apply(pf, ps))
+            Log::Error("[gl] post chain: ", m_rhiPost->Error().empty() ? m_rhi->LastError() : m_rhiPost->Error());
+        unwrap();
         readFbo = m_outFbo;
     } else {
         // SSAO: darken corners/creases/contact points. Re-render opaque geometry at
         // half res as packed linear depth, estimate occlusion from depth differences,
         // blur once, multiply onto the frame. Runs BEFORE bloom (darken, then glow).
-        if (SSAOEnabled() && EnsurePostProgs() && EnsureSsaoProgs() && EnsureSsaoTargets(hw, hh)) {
+        if (SSAOEnabled() && EnsureRhiPost() && EnsureSsaoProgs() && EnsureSsaoTargets(hw, hh)) {
             DrawLinearDepth(scene, vp, eye, ignore, viewFr);
-            computeAo(SSAORadius());
-            multiplyAo(m_resolveFbo, SSAOStrength(), 1.0f);
-            g.Enable(GL_DEPTH_TEST);
-            g.BindTexture(GL_TEXTURE_2D, 0);
-            g.ClearColor(clearR, clearG, clearB, clearA);     // restore the caller's clear
+            wrapFrame();
+            wrapDepth();
+            if (!pf.frame || !pf.depth || !m_rhiPost->ApplyAo(pf, SSAORadius(), SSAOStrength(), 1.0f, kSsaoFar))
+                Log::Error("[gl] ambient occlusion: ", m_rhi->LastError());
+            unwrap();
         }
 
         // Bloom: bright-pass the resolved frame at half res, blur, add back on top, through the RHI
@@ -1127,16 +1022,17 @@ void GLRenderer::DestroyTargets() {
 void GLRenderer::Destroy() {
     FreeHardwareTimer(true);
     m_rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    m_rhiPost.reset();
     m_rhiParticles.reset();
     m_rhi.reset();
     m_rhiFailed = false;
+    m_postFailed = false;
     m_particlesFailed = false;
     for (SizeSet& ps : m_parkedSets) DeleteSizeSet(ps);
     m_parkedSets.clear();
     DestroyTargets();
     if (m_presentFbo) { g.DeleteFramebuffers(1, &m_presentFbo); m_presentFbo = 0; }
     DestroyShadow();
-    DestroyBloom();
     DestroySsao();
     DestroyPostTargets();
     for (auto& kv : m_texCache) if (kv.second) g.DeleteTextures(1, &kv.second);
@@ -1158,17 +1054,8 @@ void GLRenderer::Destroy() {
     if (m_quadVbo) { g.DeleteBuffers(1, &m_quadVbo); m_quadVbo = 0; }
     if (m_vao && g.DeleteVertexArrays) { g.DeleteVertexArrays(1, &m_vao); m_vao = 0; }
     if (m_depthProg) { g.DeleteProgram(m_depthProg); m_depthProg = 0; }
-    if (m_blurProg) { g.DeleteProgram(m_blurProg); m_blurProg = 0; }
     if (m_skyProg) { g.DeleteProgram(m_skyProg); m_skyProg = 0; }
-    if (m_uberProg) { g.DeleteProgram(m_uberProg); m_uberProg = 0; }
-    if (m_edgeSmoothProg) { g.DeleteProgram(m_edgeSmoothProg); m_edgeSmoothProg = 0; }
-    if (m_dofProg) { g.DeleteProgram(m_dofProg); m_dofProg = 0; }
-    if (m_dofCopyProg) { g.DeleteProgram(m_dofCopyProg); m_dofCopyProg = 0; }
-    if (m_dofBlurProg) { g.DeleteProgram(m_dofBlurProg); m_dofBlurProg = 0; }
-    if (m_downProg) { g.DeleteProgram(m_downProg); m_downProg = 0; }
     if (m_ssaoDepthProg) { g.DeleteProgram(m_ssaoDepthProg); m_ssaoDepthProg = 0; }
-    if (m_ssaoProg) { g.DeleteProgram(m_ssaoProg); m_ssaoProg = 0; }
-    if (m_mulProg) { g.DeleteProgram(m_mulProg); m_mulProg = 0; }
     if (m_prog) { g.DeleteProgram(m_prog); m_prog = 0; }
 }
 

@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Render/RHI/PostChain.hpp"   // the GPU renderers' post chain, on the RHI's Software device
+#include "rhi_test_scene.hpp"                // FlatRgba8
 #include <cmath>
 
 using namespace okay;
@@ -218,5 +220,47 @@ int main() {
         SSAOPower() = savedPower;
     }
     SceneLight::Reset();
+    // The GPU renderers' uber pass (rhi::PostChain, here on the RHI's Software device: the CPU program of its OkayShader
+    // source) and ScenePostColor (this renderer's C++ of the same maths) agree on a flat colour: exposure, the clamp of a
+    // display-range frame, white balance, saturation, contrast, lift / gain and gamma; and the vignette's coverage maths.
+    {
+        const int W = 32, H = 16;
+        const std::uint8_t c8[3] = {150, 90, 40};
+        const std::vector<std::uint8_t> frame = rhitest::FlatRgba8(W, H, c8[0], c8[1], c8[2]);
+        rhi::PostChainSettings s; s.exposure = 1.4f; s.grade = true; s.temperature = 0.3f; s.tint = -0.2f; s.saturation = 1.2f; s.contrast = 1.1f;
+        s.lift[1] = 0.05f; s.gain[2] = 0.15f; s.gamma[0] = 0.2f; s.vignette = 0.7f; s.vignetteSmooth = 0.6f;
+        auto dev = rhi::CreateSoftwareDevice();
+        rhi::TextureDesc fd; fd.width = W; fd.height = H; fd.renderTarget = true; fd.initialData = frame.data();
+        rhi::TextureDesc od; od.width = W; od.height = H; od.renderTarget = true;
+        rhi::PostFrame pf; pf.w = W; pf.h = H;
+        pf.frame = dev->CreateTexture(fd); pf.out = dev->CreateTexture(od);
+        std::vector<std::uint8_t> out;
+        {
+            rhi::PostChain chain;
+            CHECK(chain.Init(*dev) && chain.Apply(pf, s) && dev->ReadTexture(pf.out, out));
+        }
+        dev->Destroy(pf.frame); dev->Destroy(pf.out);
+        CHECK(dev->LiveResources() == 0);
+        ScenePostPlan p; p.tonemap = 0; p.exposure = s.exposure; p.grade = true; p.temperature = s.temperature; p.tint = s.tint;
+        p.saturation = s.saturation; p.contrast = s.contrast; p.lift = Vec3{0, 0.05f, 0}; p.gain = Vec3{0, 0, 0.15f}; p.gamma = Vec3{0.2f, 0, 0};
+        p.vignette = s.vignette; p.vignetteSmooth = s.vignetteSmooth;
+        const Vec3 e = ScenePostColor(p, Vec3{c8[0] / 255.0f, c8[1] / 255.0f, c8[2] / 255.0f});
+        const float ev[3] = {e.x, e.y, e.z};
+        int worst = 0, worstA = 0;
+        if (out.size() == frame.size())
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    // RHI rows are bottom first: row y is v = (y + 0.5) / H, as ScenePostVignette's v (the formula is symmetric).
+                    const float vig = ScenePostVignette(p, ((float)x + 0.5f) / W, ((float)y + 0.5f) / H, (float)W / (float)H);
+                    for (int k = 0; k < 3; ++k) {
+                        const float c = ev[k] < 0 ? 0.0f : (ev[k] > 1 ? 1.0f : ev[k]);
+                        const int want = (int)std::lround(c * (1.0f - vig) * 255.0f);   // an opaque pixel: darkened, alpha stays 1
+                        worst = std::max(worst, std::abs((int)out[((std::size_t)y * W + x) * 4 + k] - want));
+                    }
+                    worstA = std::max(worstA, std::abs((int)out[((std::size_t)y * W + x) * 4 + 3] - 255));
+                }
+        std::printf("  post chain uber vs ScenePostColor: worst %d / 255 (alpha %d)\n", worst, worstA);
+        CHECK(out.size() == frame.size() && worst <= 1 && worstA == 0);
+    }
     TEST_MAIN_RESULT();
 }

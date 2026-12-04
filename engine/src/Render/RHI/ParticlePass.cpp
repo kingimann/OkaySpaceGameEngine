@@ -7,6 +7,7 @@
 // ParticleSystem's untextured look: a bright core out to 0.625 of the quad and a halo at a third of the alpha out to
 // its edge, with short smooth edges. Written by us; see ParticlePass.hpp for the sources.
 #include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Render/RHI/SpirvStage.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Math/Mathf.hpp"   // SmoothStep: GLSL smoothstep
 #include "okay/Scene/GameObject.hpp"
@@ -157,6 +158,53 @@ bool ParticleFragCpu(const float* v, const FragmentContext& ctx, float out[4]) {
     return true;
 }
 
+// The same stages in SPIR-V for the Vulkan backend (rhi::SpirvStage). The GLSL's `if`s become selects: both sides are
+// worked out and one is kept, which gives the same values (the side not taken may divide by zero; its result is dropped).
+// Varyings: uv at location 0, corner at 1, colour at 2.
+std::vector<std::uint32_t> ParticleVertSpirv(const ShaderDesc& d) {
+    using spirv::Id;
+    SpirvStage v(spirv::ExecModel::Vertex, d);
+    const Id corner = v.Attr(0, 2), ps = v.Attr(1, 4), sr = v.Attr(2, 4), uv = v.Attr(3, 4), col = v.Attr(4, 4);
+    const Id c = v.Ext(spirv::GlslCos, v.TFloat(), {v.X(sr, 3)}), s = v.Ext(spirv::GlslSin, v.TFloat(), {v.X(sr, 3)});
+    const Id cx = v.X(corner, 0), cy = v.X(corner, 1);
+    const Id kRot = v.Join({v.Sub(v.Mul(cx, c), v.Mul(cy, s)), v.Add(v.Mul(cx, s), v.Mul(cy, c))});
+    const Id dir = v.Swz(sr, {0, 1, 2}), pos = v.Swz(ps, {0, 1, 2});
+    const Id st = v.Ext(spirv::GlslLength, v.TFloat(), {dir});
+    const Id d3 = v.Div(dir, st);
+    const Id side = v.Ext(spirv::GlslCross, v.TVec(3), {d3, v.Sub(v.U("uEye"), pos)});
+    const Id sl = v.Ext(spirv::GlslLength, v.TFloat(), {side});
+    const Id stretch = v.Bin(spirv::OpLogicalAnd, v.Gt(st, v.F(1e-6f)), v.Gt(sl, v.F(1e-6f)));
+    const Id ax = v.Select(stretch, d3, v.U("uRight"));
+    const Id ay = v.Select(stretch, v.Div(side, sl), v.U("uUp"));
+    const Id lx = v.Select(stretch, v.Add(v.F(1.0f), st), v.F(1.0f));
+    const Id k = v.Select(stretch, corner, kRot);
+    const Id wp = v.Add(pos, v.Mul(v.Add(v.Mul(ax, v.Mul(v.X(k, 0), lx)), v.Mul(ay, v.X(k, 1))), v.X(ps, 3)));
+    v.Position(v.MatTimesVec(v.U("uVP"), v.Join({wp, v.F(1.0f)})));
+    const Id t = v.Add(v.Mul(corner, v.F(0.5f)), v.F(0.5f));
+    const Id uvOut = v.Join({v.Ext(spirv::GlslFMix, v.TFloat(), {v.X(uv, 0), v.X(uv, 2), v.X(t, 0)}),
+                             v.Ext(spirv::GlslFMix, v.TFloat(), {v.X(uv, 3), v.X(uv, 1), v.X(t, 1)})});
+    v.Out(0, uvOut);
+    v.Out(1, corner);
+    const Id rgb = v.Swz(col, {0, 1, 2});
+    const Id lin = v.Ext(spirv::GlslPow, v.TVec(3), {v.Ext(spirv::GlslFMax, v.TVec(3), {rgb, v.CVec({0, 0, 0})}), v.CVec({2.2f, 2.2f, 2.2f})});
+    const Id rgbOut = v.Select(v.Gt(v.U("uLinear"), v.F(0.5f)), lin, rgb);
+    v.Out(2, v.Join({rgbOut, v.X(col, 3)}));
+    return v.Finish();
+}
+
+std::vector<std::uint32_t> ParticleFragSpirv(const ShaderDesc& d) {
+    using spirv::Id;
+    SpirvStage f(spirv::ExecModel::Fragment, d);
+    const Id uv = f.In(0, 2), corner = f.In(1, 2), col = f.In(2, 4);
+    const Id r = f.Ext(spirv::GlslLength, f.TFloat(), {corner});
+    const Id core = f.Sub(f.F(1.0f), f.Ext(spirv::GlslSmoothStep, f.TFloat(), {f.F(0.5f), f.F(0.625f), r}));
+    const Id halo = f.Mul(f.Sub(f.F(1.0f), f.Ext(spirv::GlslSmoothStep, f.TFloat(), {f.F(0.85f), f.F(1.0f), r})), f.F(1.0f / 3.0f));
+    const Id puff = f.Join({f.Swz(col, {0, 1, 2}), f.Mul(f.X(col, 3), f.Ext(spirv::GlslFMax, f.TFloat(), {core, halo}))});
+    const Id pic = f.Bin(spirv::OpFMul, col, f.Tex(0, uv));
+    f.Out(0, f.Select(f.Gt(f.U("uShape"), f.F(0.5f)), puff, pic));
+    return f.Finish();
+}
+
 // A sort key that orders back to front with plain integer compares: the depth's float bits made monotonic (negative
 // floats flipped whole, positive ones get the sign bit), inverted so the farthest comes first, then the index (ties
 // keep the given order).
@@ -206,6 +254,7 @@ ShaderDesc ParticleShaderDesc() {
     d.glslVertex = kParticleVertGlsl; d.glslFragment = kParticleFragGlsl;
     d.hlslVertex = kParticleVertHlsl; d.hlslFragment = kParticleFragHlsl;
     d.cpuVertex = &ParticleVertCpu; d.cpuFragment = &ParticleFragCpu; d.cpuVaryings = 8;
+    d.spirvVertex = ParticleVertSpirv(d); d.spirvFragment = ParticleFragSpirv(d);
     return d;
 }
 

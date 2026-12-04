@@ -26,6 +26,10 @@
 // ID3D11DeviceContext) and the RHI design (docs/rendering/rhi.md). UNVERIFIED: compile-checked
 // with MinGW only, not run on Windows yet.
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Render/RHI/PostChain.hpp"     // BundleStagesText: the programs whose HLSL the Xbox bundle carries
+#include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Render/RHI/PixelBlit.hpp"
+#include "okay/Render/ShaderBundle.hpp"
 
 namespace okay {
 namespace rhi {
@@ -33,6 +37,27 @@ namespace rhi {
 const char* const kHlslPrelude =
     "#define OKAY_RHI_D3D 1\n"
     "float4 rhiClip(float4 p) { return float4(p.x, -p.y, (p.z + p.w) * 0.5, p.w); }\n";
+
+std::string BundleStagesText() {
+    std::vector<ShaderDesc> descs = PostShaderDescs();   // the post chain and bloom (kPostBright, kPostBlur, kPostAdd)
+    descs.push_back(ParticleShaderDesc());
+    descs.push_back(PixelBlitShaderDesc());
+    std::vector<shaderbundle::RhiStage> stages;
+    for (const ShaderDesc& d : descs)
+        for (int v = 1; v >= 0; --v) {
+            shaderbundle::RhiStage st;
+            st.text = std::string(kHlslPrelude) + (v ? d.hlslVertex : d.hlslFragment);
+            st.entry = shaderbundle::RhiStageEntry(st.text, v != 0);
+            st.profile = v ? "vs_4_0" : "ps_4_0";
+            st.fxcEntry = v ? "VSMain" : "PSMain";
+            st.name = d.debugName;
+            for (char& c : st.name) if (c == ' ' || c == '\n') c = '_';
+            bool seen = false;
+            for (const shaderbundle::RhiStage& o : stages) seen = seen || o.entry == st.entry;
+            if (!seen) stages.push_back(std::move(st));
+        }
+    return shaderbundle::WriteRhiStages(stages);
+}
 
 } // namespace rhi
 } // namespace okay
@@ -54,6 +79,9 @@ TextureHandle WrapD3D11ShaderView(Device&, void*, int, int) { return {}; }
 #include "okay/Core/Log.hpp"
 #include "BackendTables.hpp"
 #include "D3DShared.hpp"   // HLSL compile, formats, blend / compare mappings, pixel conversions (shared with Direct3D 12)
+#if defined(OKAY_XBOX_UWP)
+#include "okay/Render/D3D11Renderer.hpp"   // BundleShader: the precompiled shader bundle
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -396,19 +424,33 @@ private:
 
 
 ShaderHandle D3D11Device::CreateShader(const ShaderDesc& d) {
-    const std::string problem = d3d::ShaderProblem(d, "Direct3D 11");
+    const std::string problem = d3d::ShaderProblem(d, "Direct3D 11", /*precompiled=*/true);
     if (!problem.empty()) { SetError(problem); return {}; }
-#if defined(OKAY_XBOX_UWP)
-    return {};
-#else
     std::vector<unsigned char> vsCode, psCode;
     std::string e;
+#if defined(OKAY_XBOX_UWP)
+    // No run-time compiler in a UWP app: both stages come precompiled from the shader bundle D3D11Renderer loads (BundleShader),
+    // named by the hash of the exact text CompileStage would compile (kHlslPrelude + the stage; ShaderBundle.hpp, BundleStagesText).
+    auto fromBundle = [&](const std::string& body, bool vertex, std::vector<unsigned char>& out) {
+        const void* p = nullptr; std::size_t n = 0;
+        const std::string entry = shaderbundle::RhiStageEntry(std::string(kHlslPrelude) + body, vertex);
+        if (!D3D11Renderer::BundleShader(entry.c_str(), &p, &n)) { e = "no precompiled stage " + entry + " in the shader bundle"; return false; }
+        out.assign(static_cast<const unsigned char*>(p), static_cast<const unsigned char*>(p) + n);
+        return true;
+    };
+    if (!fromBundle(d.hlslVertex, true, vsCode) || !fromBundle(d.hlslFragment, false, psCode)) {
+        Log::Error("[rhi d3d11] '", d.debugName, "': ", e);
+        SetError(std::string("CreateShader '") + d.debugName + "': not in the shader bundle (see the log)");
+        return {};
+    }
+#else
     if (!CompileStage(d.hlslVertex, "VSMain", "vs_4_0", d.debugName, vsCode, e) ||
         !CompileStage(d.hlslFragment, "PSMain", "ps_4_0", d.debugName, psCode, e)) {
         Log::Error("[rhi d3d11] HLSL '", d.debugName, "': ", e);
         SetError(std::string("CreateShader '") + d.debugName + "': HLSL did not compile (see the log)");
         return {};
     }
+#endif
     DShader s;
     s.vsCode = std::move(vsCode);
     if (FAILED(m_dev->CreateVertexShader(s.vsCode.data(), s.vsCode.size(), nullptr, &s.vs)) ||
@@ -423,7 +465,6 @@ ShaderHandle D3D11Device::CreateShader(const ShaderDesc& d) {
         if (FAILED(m_dev->CreateBuffer(&bd, nullptr, &s.cb))) { s.Release(); SetError("CreateShader: constant buffer failed"); return {}; }
     }
     ShaderHandle h{NextId()}; m_shaders[h.id] = std::move(s); return h;
-#endif
 }
 
 PipelineHandle D3D11Device::CreatePipeline(const PipelineDesc& d) {

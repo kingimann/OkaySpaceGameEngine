@@ -70,6 +70,18 @@ then this file gets updated. Keep this file short and true.
    (`docs/FEATURE_MAP.md`, `docs/SYSTEMS.md`, `docs/feature_map/_index_*.md`, `docs/engine/code_index*`, `docs/try_it.md`;
    `.github/workflows/regen-docs.yml`): committing them made every other open PR conflict. If a branch changed one,
    `bash scripts/precheck.sh --restore-generated` puts main's copy back.
+   One exception: the OkayScript wiki (rule 5b) is a full guide by the owner's request (2026-12-04).
+5b. **The OkayScript wiki is kept current with the language, always.** (Owner, 2026-12-04: "Create and maintain an
+   official GitHub Wiki for OkayScript", "Whenever a language feature, compiler command or standard library function is
+   added, changed or removed, update the corresponding documentation. Make documentation updates a permanent requirement
+   of OkayScript development.") The source is `docs/wiki/okayscript/` (21 pages plus `_Sidebar.md` and `_Footer.md`);
+   `.github/workflows/wiki-sync.yml` publishes it to the GitHub Wiki on every push to main, so the wiki is never edited
+   on GitHub itself. Every change to the compiler (`okayscript/native/src/`), the standard library (`okayscript/std/`) or
+   the commands updates the page that describes it in the same PR, with its status (Implemented, Experimental,
+   Incomplete, Planned) true. Every ```` ```okayscript ```` example is compiled and run with the real compiler by
+   `scripts/wiki_examples.py`; no invented syntax, output or feature. The precheck enforces both
+   (`scripts/check_wiki_current.py`: a language change with no wiki change fails unless a commit says
+   `Wiki-unchanged: <reason>`).
 5a. **Keep `STATUS.md` current.** (Owner, 2026-11-29: "your docs are very confusing as to what needs work ... make it more
    simple and straight forward and keep it updated".) `STATUS.md` at the repo root is the one short page the owner reads:
    what waits on the owner, what works, what is being built, what is not started, third-party code left, known problems.

@@ -58,7 +58,7 @@ Rows may overlap where a small port is part of a larger system; the small row is
 | Core (loop, time, assets, saves, files, utilities) | `engine/src/Core/**`, `engine/include/okay/Core/**` | 44,881 | Not started | - | - | - |
 | Scenes, objects and components | `engine/src/Scene/**`, `engine/include/okay/Scene/**`, `engine/src/Components/**`, `engine/include/okay/Components/**` | 120,135 | Not started | - | - | - |
 | Engine modules (particles, weather, vehicles...) | `engine/src/Modules/**`, `engine/include/okay/Modules/**`, `engine/modules/**` | 915 | Not started | - | - | - |
-| Rendering and graphics | `engine/src/Render/**`, `engine/include/okay/Render/**`, `engine/src/Graphics/**`, `engine/include/okay/Graphics/**`, `engine/src/Texture/**`, `engine/include/okay/Texture/**`, `engine/include/okay/Environment/**` | 78,040 | Missing capability under development | - | Dynamic library loading and calls through function tables (GL, D3D COM) are done (design note 60). SIMD vector types for the software rasterizer are being built (row 22) | - |
+| Rendering and graphics | `engine/src/Render/**`, `engine/include/okay/Render/**`, `engine/src/Graphics/**`, `engine/include/okay/Graphics/**`, `engine/src/Texture/**`, `engine/include/okay/Texture/**`, `engine/include/okay/Environment/**` | 78,040 | Not started | - | Dynamic library loading and calls through function tables (GL, D3D COM) are done (design note 60). SIMD vector types are done too (design note 61). First step: the software rasterizer's triangle loop (`TriangleSpan.hpp`); `raster_bench` already draws the engine's shadow depth raster in `f32x4` with the same checksums at 1.35-1.47x the C++ time, so the compiler gets faster on it before anything switches (rule 2b) | - |
 | Platform layer and windowing | `engine/src/Platform/**`, `engine/include/okay/Platform/**` | 27,059 | Not started | - | Dynamic library loading (design note 60) and C callbacks (design note 41) are done, so nothing blocks it | - |
 | Audio | `engine/src/Audio/**`, `engine/include/okay/Audio/**` | 6,642 | Not started | - | WASAPI COM calls and ALSA through dlopen are possible now (design note 60) | - |
 | Input | `engine/src/Input/**`, `engine/include/okay/Input/**` | 727 | Not started | - | - | - |
@@ -95,7 +95,7 @@ Built in the compiler, runtime or standard library, with tests (design note 23.2
 | Tables computed while compiling | done: a module variable's starting value may be a call | 57 |
 | Arrays over 1 MiB | done: module variables up to 1 GiB | 56 |
 | Dynamic library loading, calls through function tables and COM | done: `std.dylib` in Windows programs and objects and Linux objects (not in static Linux programs); real Windows and ARM64 runs not yet | 60 |
-| SIMD vector types | being built | 23.2 row 22 |
+| SIMD vector types | done: ten 16-byte types, SSE2 on x86-64 and NEON on ARM64; real Windows and ARM64 runs not yet | 61 |
 | `dynamic` values (run-time types) | planned next | 23.2 row 24 |
 | Async code and networking (`std.net`) | planned | 23.2, stage 14 |
 | A panic hook for a host program | done: the engine logs a panic in OkayScript code and flushes its log before the process ends (`engine/src/Core/OkayScriptHost.cpp`); recovering from it is not done | 58 |

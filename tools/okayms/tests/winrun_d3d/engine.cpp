@@ -2,8 +2,8 @@
 // the engine's headers and OkayShader.cpp).
 //   engine.exe compile TAG ROOT   compiles every shader pair the engine compiles at run time and writes PAIR.TAG.vs and
 //                                 PAIR.TAG.ps: the Direct3D 11 renderer's shaders (D3D11Hlsl.hpp with the Xbox overlay
-//                                 pair), the renderer's custom-surface variant for each example .okayshader, the RHI
-//                                 bloom pass, the Direct3D 12 renderer's shader (as written, vs_5_1 / ps_5_1, into
+//                                 pair), the renderer's custom-surface variant for each example .okayshader, the
+//                                 Direct3D 12 renderer's shader (as written, vs_5_1 / ps_5_1, into
 //                                 PAIR.TAG51.*, and as vs_5_0 / ps_5_0 so Direct3D 11 can draw it) and the Xbox
 //                                 triangle. Texts that live in .cpp files are read from ROOT's sources. With TAG "wine"
 //                                 the texts are first changed so Wine 9.0's compiler takes them, without changing what
@@ -104,8 +104,7 @@ std::vector<Pair> Pairs(const std::string& root) {
     add("d3d11_skin", k11, k11, "VSSkin", "PSMain", "vs_4_0", "ps_4_0")->cb0 = kLitMaterial;
     add("d3d11_depth", k11, k11, "VSDepth", "PSAoDepth", "vs_4_0", "ps_4_0");
     add("d3d11_depthskin", k11, k11, "VSDepthSkin", "PSAoDepth", "vs_4_0", "ps_4_0");
-    for (const char* ps : {"PSSky", "PSDown", "PSBlur", "PSUber", "PSEdgeSmooth", "PSAo", "PSAoMul", "PSDof", "PSDofCopy", "PSDofBlur"})
-        add(std::string("d3d11_") + ps, k11, k11, "VSQuad", ps, "vs_4_0", "ps_4_0");
+    add("d3d11_PSSky", k11, k11, "VSQuad", "PSSky", "vs_4_0", "ps_4_0");   // the post chain is rhi::PostChain's (round 4)
     add("d3d11_overlay", k11, k11, "VSOverlay", "PSOverlay", "vs_4_0", "ps_4_0");
     for (const char* n : {"dissolve", "lava", "rim_glow"}) {
         if (root.empty()) {
@@ -126,11 +125,6 @@ std::vector<Pair> Pairs(const std::string& root) {
     }
     const std::string k12 = Literal(ReadFile(root + "/engine/src/Render/D3D12Renderer.cpp"), "kHLSL12");
     add("d3d12_main", k12, k12, "VSMain", "PSMain", "vs_5_0", "ps_5_0")->cb0 = kLitMaterial;
-    const std::string bloom = ReadFile(root + "/engine/src/Render/RHI/BloomPass.cpp");
-    const std::string prelude = Literal(ReadFile(root + "/engine/src/Render/RHI/D3D11Device.cpp"), "kHlslPrelude");
-    for (const char* n : {"Bright", "Blur", "Add"})
-        add(std::string("rhi_") + n, prelude + Literal(bloom, "kFullscreenVertHlsl"), prelude + Literal(bloom, std::string("k") + n + "Hlsl"),
-            "VSMain", "PSMain", "vs_4_0", "ps_4_0")->cb0 = {{0, 0.2f}};  // uThresh, uDir, uStrength
     Pair* x = add("xbox_triangle", ReadFile(root + "/platform/xbox_uwp/app/shaders/tri_vs.hlsl"),
                   ReadFile(root + "/platform/xbox_uwp/app/shaders/tri_ps.hlsl"), "main", "main", "vs_4_0", "ps_4_0");
     x->cb0 = {{0, 0.1f}, {1, -0.05f}, {2, 1.25f}, {3, 0}};  // offset, aspect, pad

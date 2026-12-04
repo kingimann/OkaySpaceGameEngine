@@ -2,6 +2,7 @@
 #include <Okay.hpp>
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Render/SsaoMath.hpp"
+#include "okay/Render/RHI/PostChain.hpp"   // the one source of the passes
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -165,43 +166,37 @@ int main() {
         CHECK(lo >= 0.0f && hi <= 1.0001f && lo < 0.7f);
     }
 
-    // --- shared constants: header, HLSL, GL and D3D11 sources ------------------------
+    // --- shared constants: header and the one shader source --------------------------
     {
-        const std::string hlsl = OKAY_SSAO_HLSL;
-        CHECK(Has(hlsl, "PSAoDepth") && Has(hlsl, "PSAo(") && Has(hlsl, "PSAoMul"));
-        CHECK(Has(hlsl, "k < " + std::to_string(kTaps)));
-        CHECK(Has(hlsl, "* " + std::string(OKAY_SSAO_STR(OKAY_SSAO_GOLDEN))));
-        CHECK(Has(hlsl, "d >= " + std::string(OKAY_SSAO_STR(OKAY_SSAO_BACKGROUND))));
-        CHECK(Has(hlsl, "uP7.x * " + std::string(OKAY_SSAO_STR(OKAY_SSAO_RANGE_SCALE))));
-        CHECK(Has(hlsl, "diffW > " + std::string(OKAY_SSAO_STR(OKAY_SSAO_MIN_DIFF))));
-        CHECK(Has(hlsl, std::string(OKAY_SSAO_STR(OKAY_SSAO_SR_MIN)) + ", " + OKAY_SSAO_STR(OKAY_SSAO_SR_MAX)));
-        CHECK(Has(hlsl, std::string(OKAY_SSAO_STR(OKAY_SSAO_RING_MIN)) + " + " + OKAY_SSAO_STR(OKAY_SSAO_RING_SPAN) + " * float(k) / " + std::to_string(kTaps - 1)));
+        // The estimate and the blur are rhi::PostChain programs (OkayShader, compiled for every backend), built from the
+        // header's constants; neither GPU renderer carries a copy of its own.
+        const std::string ao = okay::rhi::PostSources()[okay::rhi::kPostAo].text;
+        const std::string blur = okay::rhi::PostSources()[okay::rhi::kPostBlur].text;
+        CHECK(Has(ao, "for i in 0.." + std::to_string(kTaps)));
+        CHECK(Has(ao, "i * " + std::string(OKAY_SSAO_STR(OKAY_SSAO_GOLDEN))));
+        CHECK(Has(ao, "d < " + std::string(OKAY_SSAO_STR(OKAY_SSAO_BACKGROUND))));
+        CHECK(Has(ao, "max(d * far, " + std::string(OKAY_SSAO_STR(OKAY_SSAO_MIN_DIST)) + ")"));
+        CHECK(Has(ao, "radius * " + std::string(OKAY_SSAO_STR(OKAY_SSAO_RANGE_SCALE))));
+        CHECK(Has(ao, "diffW > " + std::string(OKAY_SSAO_STR(OKAY_SSAO_MIN_DIFF)) + " && diffW < range"));
+        CHECK(Has(ao, std::string(OKAY_SSAO_STR(OKAY_SSAO_SR_MIN)) + ", " + OKAY_SSAO_STR(OKAY_SSAO_SR_MAX)));
+        CHECK(Has(ao, std::string(OKAY_SSAO_STR(OKAY_SSAO_RING_MIN)) + " + " + OKAY_SSAO_STR(OKAY_SSAO_RING_SPAN) + " * i / " + std::to_string(kTaps - 1)));
+        CHECK(Has(ao, "occ / " + std::to_string(kTaps)));
+        CHECK(Has(blur, "0.227027") && Has(blur, "0.316216") && Has(blur, "0.070270"));
+        CHECK(Has(blur, "1.384615") && Has(blur, "3.230769"));
 
-        // The OpenGL shader and the Direct3D 11 renderer must say the same things.
         std::string here = OKAY_TESTS_DIR "/test_ssao_math.cpp";
         std::string root = here.substr(0, here.find_last_of("/\\") + 1) + "../engine/src/Render/";
         const std::string gl = Slurp(root + "GLRenderer.cpp") + Slurp(root + "GLRendererShaders.cpp") + Slurp(root + "GLRendererPasses.cpp") + Slurp(root + "GLRendererResources.cpp") + Slurp(root + "GLRendererInternal.hpp");   // GLRenderer.cpp is split into four files (pure move)
-        const std::string dx = Slurp(root + "D3D11Renderer.cpp") + Slurp(root + "../../include/okay/Render/D3DPostHLSL.hpp") + Slurp(root + "../../include/okay/Render/D3D11Hlsl.hpp");   // PSBlur lives in the shared post header
+        const std::string dx = Slurp(root + "D3D11Renderer.cpp") + Slurp(root + "../../include/okay/Render/D3D11Hlsl.hpp");
         CHECK(!gl.empty() && !dx.empty());
         if (!gl.empty()) {
             CHECK(Has(gl, "kSsaoFar = 150.0f"));
-            CHECK(Has(gl, "i < 12"));
-            CHECK(Has(gl, "float(i) * 2.618034"));
-            CHECK(Has(gl, "d >= 0.995"));
-            CHECK(Has(gl, "max(d * uFar, 0.5)"));
-            CHECK(Has(gl, "clamp(uRadius / dist, 0.004, 0.12)"));
-            CHECK(Has(gl, "uRadius * 1.6"));
-            CHECK(Has(gl, "diffW > 0.03 && diffW < range"));
-            CHECK(Has(gl, "0.25 + 0.75 * float(i) / 11.0"));
-            CHECK(Has(gl, "occ / 12.0"));
-            CHECK(Has(gl, "0.227027") && Has(gl, "0.316216") && Has(gl, "0.070270"));
-            CHECK(Has(gl, "1.384615") && Has(gl, "3.230769"));
+            CHECK(!Has(gl, "kSsaoFrag") && !Has(gl, "kMulFrag"));               // no copy of its own
+            CHECK(Has(gl, "ApplyAo(pf, SSAORadius(), SSAOStrength(), 1.0f, kSsaoFar)"));   // AO without the chain
         }
         if (!dx.empty()) {
-            CHECK(Has(dx, "0.227027") && Has(dx, "0.316216") && Has(dx, "0.070270"));   // PSBlur, reused for the AO blur
-            CHECK(Has(dx, "1.384615") && Has(dx, "3.230769"));
-            CHECK(Has(dx, "OKAY_SSAO_HLSL"));
-            CHECK(Has(dx, "PSAoDepth") && Has(dx, "PSAoMul"));
+            CHECK(!Has(dx, "OKAY_SSAO_HLSL") && !Has(dx, "PSAoMul"));
+            CHECK(Has(dx, "PSAoDepth"));                                         // the depth image it reads
             CHECK(Has(dx, "ssao::kFar"));
             CHECK(Has(dx, "rsTop.post.ssao || SSAOEnabled()"));   // only when an AO switch is on
         }

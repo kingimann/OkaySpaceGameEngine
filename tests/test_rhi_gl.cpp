@@ -8,12 +8,14 @@
 //       - the OpenGL renderer's Bloom (GLRenderer::RenderToPixels with Bloom on and no post chain)
 //         equals the bloom pass run by the RHI's OpenGL device on the same frame, pixel for pixel
 //       - and the Software device's bloom on that frame within a tolerance
-//   OKAY_SHOT_DIR=<folder>          save rhi_gl.png, rhi_software_ref.png, rhi_bloom_*.png there
+//   * the post chain (rhi::PostChain, round 4): every effect alone and all together, OpenGL against Software
+//     (rhitest::RunPostChecks, the same check the Direct3D tests run)
+//   OKAY_SHOT_DIR=<folder>          save rhi_gl.png, rhi_software_ref.png, rhi_bloom_*.png, rhi_gl_post_*.png there
 //   OKAY_RHI_BLOOM_DUMP=<file>      write the renderer's bloom frame (raw RGBA8)
 //   OKAY_RHI_BLOOM_REF=<file>       compare the renderer's bloom frame with such a file, pixel for pixel
 //                                   (used once to compare the old OpenGL bloom code with the RHI one)
 #include "test_framework.hpp"
-#include "rhi_test_scene.hpp"
+#include "rhi_device_checks.hpp"   // rhi_test_scene.hpp, RunPostChecks
 #include "frame_particle_scene.hpp"
 #include "gl_test_context.hpp"
 #include <Okay.hpp>
@@ -248,6 +250,8 @@ int main() {
         }
         renderer->Destroy();
     }
+
+    rhitest::RunPostChecks(*gl, "OpenGL", "rhi_gl", shots, nullptr);
 
     gl.reset();
     win->DestroyGLContext();

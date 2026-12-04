@@ -14,11 +14,8 @@
 #include "okay/Render/GpuTexture.hpp"         // .dds / compressed import copies: BC blocks uploaded as they are
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/D3D11Layout.hpp"
-#include "okay/Render/PostQualityMath.hpp"   // shared bloom soft knee + AO power (UNVERIFIED on a GPU)
-#include "okay/Render/DofMath.hpp"    // shared depth of field constants + HLSL (UNVERIFIED on a GPU)
 #include "okay/Render/D3D11Hlsl.hpp"   // the HLSL text (moved out of this file, same bytes)
-#include "okay/Render/D3DPostHLSL.hpp"   // shared post-chain HLSL (UNVERIFIED on a GPU)
-#include "okay/Render/SsaoMath.hpp"   // shared SSAO constants + HLSL (UNVERIFIED on a GPU)
+#include "okay/Render/SsaoMath.hpp"   // ssao::kFar: the depth image's range
 #include "okay/Render/Atmosphere.hpp"   // sky palette, fog modes, post settings
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
@@ -28,6 +25,7 @@
 #include "okay/Render/OkayShader.hpp"   // Custom (.okayshader) surfaces
 #include "okay/Render/RHI/BloomPass.hpp"   // Bloom without the post chain, on the RHI (docs/rendering/rhi.md)
 #include "okay/Render/RHI/ParticlePass.hpp"   // particles inside the frame (SetDrawParticles)
+#include "okay/Render/RHI/PostChain.hpp"   // the scene post chain, on the RHI (docs/rendering/rhi.md, step 3)
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Debug/GpuTimer.hpp"          // HardwareTimer: timestamp queries
 #include "okay/Debug/RenderStats.hpp"       // the frame's draws, uploads, constants, read-backs
@@ -87,7 +85,9 @@ bool EnsureBundle() {
         out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         return true;
     };
-    g_bundleOk = g_bundle.Load(rd, D3D11BundleSourceText().c_str(), &g_bundleErr);
+    // The bundle carries the RHI's stages too (rhi::BundleStagesText): its source hash covers both texts.
+    const std::string identity = shaderbundle::BundleIdentity(D3D11BundleSourceText(), rhi::BundleStagesText());
+    g_bundleOk = g_bundle.Load(rd, identity.c_str(), &g_bundleErr);
     if (!g_bundleOk) Log::Error("[d3d11] shader bundle: " + g_bundleErr);
     for (const std::string& w : g_bundle.Warnings()) Log::Warning("[d3d11] shader bundle: " + w);
     return g_bundleOk;
@@ -318,33 +318,32 @@ struct D3D11Renderer::Impl {
     DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM;      // colour format of the live set
     DXGI_FORMAT wantFmt = DXGI_FORMAT_R8G8B8A8_UNORM;  // what the next EnsureTargets should build
     DXGI_FORMAT directFmt = DXGI_FORMAT_R8G8B8A8_UNORM;   // RenderToTexture: the host texture's format
-    // Post chain targets (Atmosphere.hpp PostActive): an RGBA8 output + ping-pong
-    // pair at full res, half- and quarter-res bloom pairs in the frame's format.
+    // Post chain output (Atmosphere.hpp PostActive): a full-res RGBA8 target the read-back takes. The chain's own
+    // intermediate targets (bloom levels, depth of field, ping-pong) belong to rhi::PostChain.
     struct RT {
         ID3D11Texture2D* tex = nullptr; ID3D11RenderTargetView* rtv = nullptr; ID3D11ShaderResourceView* srv = nullptr;
         int w = 0, h = 0;
         void Release() { if (srv) srv->Release(); if (rtv) rtv->Release(); if (tex) tex->Release(); srv = nullptr; rtv = nullptr; tex = nullptr; w = h = 0; }
     };
-    RT out, ping[2], bloom[4];
+    RT out;
     bool MakeRT(RT& t, int W, int H, DXGI_FORMAT f);
     bool EnsurePostTargets();                  // for the live w/h/fmt (parked with the set)
     void ReleasePostTargets();
-    // Post chain / sky pipeline objects, compiled on first use.
+    // Sky pipeline objects, compiled on first use.
     ID3D11VertexShader* vsQuad = nullptr;
-    ID3D11PixelShader *psSky = nullptr, *psDown = nullptr, *psBlur = nullptr, *psUber = nullptr, *psEdgeSmooth = nullptr;
-    // Ambient occlusion (the Ambient Occlusion switch; see SsaoMath.hpp). Own
-    // shaders and half-resolution targets, built on first use, so a failure here
-    // only turns SSAO off. UNVERIFIED on a real GPU.
-    ID3D11PixelShader *psAoDepth = nullptr, *psAo = nullptr, *psAoMul = nullptr, *psDof = nullptr;
-    ID3D11PixelShader *psDofCopy = nullptr, *psDofBlur = nullptr;   // depth of field: premultiplied blurred copy
+    ID3D11PixelShader* psSky = nullptr;
+    // Ambient occlusion and depth of field (SsaoMath.hpp, DofMath.hpp) read a half-resolution linear depth image this
+    // renderer draws (PSAoDepth); the passes that read it are rhi::PostChain's. Built on first use, so a failure here
+    // only turns those two off. UNVERIFIED on a real GPU.
+    ID3D11PixelShader* psAoDepth = nullptr;
     bool ssaoTried = false, ssaoReady = false;
     struct SsaoSet {
         int w = 0, h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
-        RT depth, aoA, aoB, mul;                 // half res: R32F depth, two AO images; full res: lit frame * AO
+        RT depth;                                // half res: R32F depth / far
         ID3D11Texture2D* dsTex = nullptr; ID3D11DepthStencilView* dsv = nullptr;   // half-res depth buffer
         unsigned lastUse = 0;
         void Release() {
-            depth.Release(); aoA.Release(); aoB.Release(); mul.Release();
+            depth.Release();
             if (dsv) dsv->Release(); if (dsTex) dsTex->Release(); dsv = nullptr; dsTex = nullptr; w = h = 0;
         }
     };
@@ -370,7 +369,7 @@ struct D3D11Renderer::Impl {
         ID3D11Texture2D* depthTex = nullptr; ID3D11DepthStencilView* dsv = nullptr;
         ID3D11Texture2D* resolveTex = nullptr; ID3D11ShaderResourceView* resolveSrv = nullptr;
         ID3D11Texture2D* staging = nullptr;
-        RT out, ping[2], bloom[4];
+        RT out;
         unsigned lastUse = 0;
     };
     std::vector<TargetSet> parked;
@@ -444,6 +443,22 @@ struct D3D11Renderer::Impl {
     std::unique_ptr<rhi::Device> rhiDev;
     std::unique_ptr<rhi::BloomPass> rhiBloom;
     bool rhiFailed = false;
+    // The scene post chain (rhi::PostChain) on the same RHI device, made on first use. UNVERIFIED on Windows.
+    std::unique_ptr<rhi::PostChain> rhiPost;
+    bool postChainFailed = false;
+    bool EnsureRhiPost() {
+        if (rhiPost) return true;
+        if (postChainFailed || !dev) return false;
+        if (!rhiDev) rhiDev = rhi::CreateD3D11Device(dev);
+        if (rhiDev) {
+            rhiPost.reset(new rhi::PostChain());
+            if (rhiPost->Init(*rhiDev)) return true;
+            Log::Error("[d3d11] RHI post chain: ", rhiPost->Error());
+            rhiPost.reset();
+        }
+        postChainFailed = true;   // not again every frame
+        return false;
+    }
     // Particles inside the frame (SetDrawParticles): rhi::ParticlePass on rhiDev, made on first use. UNVERIFIED on Windows.
     std::unique_ptr<rhi::ParticlePass> rhiParticles;
     bool drawParticles = false, particlesFailed = false;
@@ -714,8 +729,7 @@ void D3D11Renderer::Impl::ReleaseSet(TargetSet& t) {
     if (t.resolveTex) t.resolveTex->Release();
     if (t.resolveSrv) t.resolveSrv->Release();
     if (t.staging)    t.staging->Release();
-    t.out.Release(); t.ping[0].Release(); t.ping[1].Release();
-    for (RT& b : t.bloom) b.Release();
+    t.out.Release();
     t = TargetSet{};
 }
 
@@ -732,8 +746,7 @@ void D3D11Renderer::Impl::DestroyTargets() {
 }
 
 void D3D11Renderer::Impl::ReleasePostTargets() {
-    out.Release(); ping[0].Release(); ping[1].Release();
-    for (RT& b : bloom) b.Release();
+    out.Release();
 }
 
 bool D3D11Renderer::Impl::MakeRT(RT& t, int W, int H, DXGI_FORMAT f) {
@@ -751,17 +764,12 @@ bool D3D11Renderer::Impl::MakeRT(RT& t, int W, int H, DXGI_FORMAT f) {
 
 bool D3D11Renderer::Impl::EnsurePostTargets() {
     if (out.tex && out.w == w && out.h == h) return true;
-    const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
-    const int qw = w / 4 > 0 ? w / 4 : 1, qh = h / 4 > 0 ? h / 4 : 1;
-    const bool ok = MakeRT(out, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) &&
-                    MakeRT(ping[0], w, h, DXGI_FORMAT_R8G8B8A8_UNORM) && MakeRT(ping[1], w, h, DXGI_FORMAT_R8G8B8A8_UNORM) &&
-                    MakeRT(bloom[0], hw, hh, fmt) && MakeRT(bloom[1], hw, hh, fmt) &&
-                    MakeRT(bloom[2], qw, qh, fmt) && MakeRT(bloom[3], qw, qh, fmt);
+    const bool ok = MakeRT(out, w, h, DXGI_FORMAT_R8G8B8A8_UNORM);
     if (!ok) ReleasePostTargets();
     return ok;
 }
 
-// The fullscreen-pass shaders, the sky / post constants, a clamp sampler and a
+// The sky's fullscreen-pass shaders, the sky / depth constants, a clamp sampler and a
 // depth-off state. Compiled once; a failure leaves the renderer on its plain path.
 bool D3D11Renderer::Impl::EnsurePost() {
     if (postTried) return postReady;
@@ -777,7 +785,7 @@ bool D3D11Renderer::Impl::EnsurePost() {
     bool ok = CompileShader("VSQuad", "vs_4_0", vb) &&
               SUCCEEDED(dev->CreateVertexShader(vb.Ptr(), vb.Size(), nullptr, &vsQuad));
     if (!ok && !vb.error.empty()) Log::Warning("[d3d11] quad shader: " + vb.error);
-    ok = ok && ps("PSSky", psSky) && ps("PSDown", psDown) && ps("PSBlur", psBlur) && ps("PSUber", psUber) && ps("PSEdgeSmooth", psEdgeSmooth);
+    ok = ok && ps("PSSky", psSky);
     if (ok) {
         D3D11_BUFFER_DESC cbd; std::memset(&cbd, 0, sizeof(cbd));
         cbd.ByteWidth = sizeof(PostCB); cbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -801,8 +809,8 @@ bool D3D11Renderer::Impl::EnsurePost() {
     return ok;
 }
 
-// Ambient occlusion shaders (SsaoMath.hpp). Separate from EnsurePost so a compile
-// failure here costs only the SSAO pass, never the sky or the rest of the chain.
+// The linear depth pre-pass of ambient occlusion and depth of field. Separate from EnsurePost so a compile
+// failure here costs only those two, never the sky or the rest of the chain.
 bool D3D11Renderer::Impl::EnsureSsaoShaders() {
     if (ssaoTried) return ssaoReady;
     ssaoTried = true;
@@ -814,17 +822,12 @@ bool D3D11Renderer::Impl::EnsureSsaoShaders() {
         if (!ok && !b.error.empty()) Log::Warning(std::string("[d3d11] ssao shader ") + entry + ": " + b.error);
         return ok;
     };
-    ssaoReady = ps("PSAoDepth", psAoDepth) && ps("PSAo", psAo) && ps("PSAoMul", psAoMul) && vsDepth && layoutDepth;
-    if (ssaoReady && !(ps("PSDof", psDof) && ps("PSDofCopy", psDofCopy) && ps("PSDofBlur", psDofBlur))) {
-        // separate: a depth of field compile failure must not cost ambient occlusion
-        for (ID3D11PixelShader** s : {&psDof, &psDofCopy, &psDofBlur}) if (*s) { (*s)->Release(); *s = nullptr; }
-    }
+    ssaoReady = ps("PSAoDepth", psAoDepth) && vsDepth && layoutDepth;
     if (!ssaoReady) Log::Warning("[d3d11] ambient occlusion unavailable on this device");
     return ssaoReady;
 }
 
-// The AO targets for the live frame size and format: half-res depth (R32F + a depth
-// buffer) and two AO images, plus a full-res copy of the lit frame (*AO).
+// The depth targets for the live frame size and format: half-res depth (R32F + a depth buffer).
 D3D11Renderer::Impl::SsaoSet* D3D11Renderer::Impl::EnsureSsaoSet() {
     for (SsaoSet& s : ssaoSets)
         if (s.w == w && s.h == h && s.fmt == fmt) { s.lastUse = ++targetUse; return &s; }
@@ -836,9 +839,7 @@ D3D11Renderer::Impl::SsaoSet* D3D11Renderer::Impl::EnsureSsaoSet() {
     }
     const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
     SsaoSet s; s.w = w; s.h = h; s.fmt = fmt; s.lastUse = ++targetUse;
-    bool ok = MakeRT(s.depth, hw, hh, DXGI_FORMAT_R32_FLOAT) &&
-              MakeRT(s.aoA, hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM) && MakeRT(s.aoB, hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM) &&
-              MakeRT(s.mul, w, h, fmt);
+    bool ok = MakeRT(s.depth, hw, hh, DXGI_FORMAT_R32_FLOAT);
     if (ok) {
         D3D11_TEXTURE2D_DESC dz; std::memset(&dz, 0, sizeof(dz));
         dz.Width = hw; dz.Height = hh; dz.MipLevels = 1; dz.ArraySize = 1;
@@ -866,9 +867,9 @@ bool D3D11Renderer::Impl::EnsureTargets(int W, int H, int S) {
         t.w = w; t.h = h; t.samples = samples; t.reqSamples = reqSamples; t.fmt = fmt;
         t.colorTex = colorTex; t.rtv = rtv; t.depthTex = depthTex; t.dsv = dsv;
         t.resolveTex = resolveTex; t.resolveSrv = resolveSrv; t.staging = staging; t.lastUse = targetUse;
-        t.out = out; t.ping[0] = ping[0]; t.ping[1] = ping[1]; for (int k = 0; k < 4; ++k) t.bloom[k] = bloom[k];
+        t.out = out;
         colorTex = depthTex = resolveTex = staging = nullptr; rtv = nullptr; dsv = nullptr; resolveSrv = nullptr;
-        out = RT{}; ping[0] = RT{}; ping[1] = RT{}; for (RT& b : bloom) b = RT{};
+        out = RT{};
         parked.push_back(t);
     }
     for (std::size_t i = 0; i < parked.size(); ++i) {
@@ -878,7 +879,7 @@ bool D3D11Renderer::Impl::EnsureTargets(int W, int H, int S) {
         w = t.w; h = t.h; samples = t.samples; reqSamples = t.reqSamples; fmt = t.fmt;
         colorTex = t.colorTex; rtv = t.rtv; depthTex = t.depthTex; dsv = t.dsv;
         resolveTex = t.resolveTex; resolveSrv = t.resolveSrv; staging = t.staging;
-        out = t.out; ping[0] = t.ping[0]; ping[1] = t.ping[1]; for (int k = 0; k < 4; ++k) bloom[k] = t.bloom[k];
+        out = t.out;
         parked.erase(parked.begin() + (std::ptrdiff_t)i);
         return true;
     }
@@ -2012,28 +2013,22 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
     }
     frameMarks.Begin("Post");
 
-    const bool useChain = chain && p->EnsurePostTargets();
+    const bool useChain = chain && p->EnsurePostTargets() && p->EnsureRhiPost();
     PostVignetteHandled() = useChain && rsTop.vignette + rsTop.vignettePulse > 0.0f;
 
     // ---- Ambient occlusion depth pre-pass (UNVERIFIED on a real GPU) -------------
     // Runs only when the post chain is on AND an Ambient Occlusion switch is on
     // (the scene's post.ssao, or the Build Settings / Rendering SSAOEnabled), as on
     // OpenGL. Opaque geometry is drawn again at half resolution as view depth / far
-    // into an R32F target; the chain below estimates, blurs and applies it
-    // (SsaoMath.hpp has the algorithm, shared with the OpenGL renderer's numbers).
-    // Depth of field (post.dof, DofMath.hpp) reads the same depth image, so the
-    // pre-pass also runs when only depth of field is on.
+    // into an R32F target; the RHI post chain below estimates, blurs and applies it.
+    // Depth of field (post.dof) reads the same depth image, so the pre-pass also
+    // runs when only depth of field is on.
     const bool aoWanted = useChain && (rsTop.post.ssao || SSAOEnabled());
     Impl::SsaoSet* aoSet = nullptr;
     if (useChain && (aoWanted || rsTop.post.dof) && p->EnsureSsaoShaders()) aoSet = p->EnsureSsaoSet();
-    const bool aoOn = aoSet && aoWanted;
-    const bool dofOn = aoSet && rsTop.post.dof && p->psDof;
     if (aoSet) {
         const int ahw = w / 2 > 0 ? w / 2 : 1, ahh = h / 2 > 0 ? h / 2 : 1;
-        pc.p7[0] = rsTop.post.ssao ? rsTop.post.ssaoRadius : SSAORadius();
-        pc.p7[1] = ssao::kFar;
-        pc.p7[2] = rsTop.post.ssao ? rsTop.post.ssaoIntensity : SSAOStrength();
-        pc.p7[3] = rsTop.post.ssao ? rsTop.post.ssaoPower : 1.0f;   // read by PSAoMul (PostQualityMath.hpp)
+        pc.p7[1] = ssao::kFar;   // PSAoDepth writes view depth / far
         uploadPc();
         { ID3D11ShaderResourceView* nullsrv[2] = {nullptr, nullptr}; c->PSSetShaderResources(4, 2, nullsrv); }
         c->OMSetRenderTargets(1, &aoSet->depth.rtv, aoSet->dsv);
@@ -2091,100 +2086,27 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         }
     }
     if (useChain) {
-        const auto& ps = rsTop.post;
-        beginQuadPasses();
-        ID3D11ShaderResourceView* nulls[3] = {nullptr, nullptr, nullptr};
-        auto pass = [&](ID3D11PixelShader* shader, ID3D11RenderTargetView* rtv, int vw, int vh,
-                        ID3D11ShaderResourceView* src, ID3D11ShaderResourceView* src1, ID3D11ShaderResourceView* src2) {
-            c->PSSetShaderResources(0, 3, nulls);          // never bound as SRV + RT at once
-            c->OMSetRenderTargets(1, &rtv, nullptr);
-            D3D11_VIEWPORT v; std::memset(&v, 0, sizeof(v));
-            v.Width = (FLOAT)vw; v.Height = (FLOAT)vh; v.MaxDepth = 1.0f;
-            c->RSSetViewports(1, &v);
-            c->PSSetShader(shader, nullptr, 0);
-            ID3D11ShaderResourceView* in[3] = {src, src1, src2};
-            c->PSSetShaderResources(0, 3, in);
-            uploadPc();
-            DrawCounted(c, 3, 0);
-        };
-        // 0) Ambient occlusion: estimate at half res, one gaussian round (horizontal
-        //    then vertical), then lit frame * mix(1, ao, strength) into the AO target
-        //    set. Bloom and the uber pass read that instead of the plain resolve.
-        ID3D11ShaderResourceView* frameSrv = p->resolveSrv;
-        if (aoOn) {
-            const int ahw = aoSet->depth.w, ahh = aoSet->depth.h;
-            pc.texel[0] = 1.0f / (float)ahw; pc.texel[1] = 1.0f / (float)ahh;
-            pass(p->psAo, aoSet->aoA.rtv, ahw, ahh, aoSet->depth.srv, nullptr, nullptr);
-            pc.dir[0] = 1.0f / (float)ahw; pc.dir[1] = 0.0f;
-            pass(p->psBlur, aoSet->aoB.rtv, ahw, ahh, aoSet->aoA.srv, nullptr, nullptr);
-            pc.dir[0] = 0.0f; pc.dir[1] = 1.0f / (float)ahh;
-            pass(p->psBlur, aoSet->aoA.rtv, ahw, ahh, aoSet->aoB.srv, nullptr, nullptr);
-            pass(p->psAoMul, aoSet->mul.rtv, w, h, p->resolveSrv, aoSet->aoA.srv, nullptr);
-            frameSrv = aoSet->mul.srv;
+        // The post chain on the RHI (rhi::PostChain: the same passes and shaders as the OpenGL renderer; docs/rendering/rhi.md,
+        // step 3) over this renderer's textures, wrapped for the frame: the resolve, the half-size depth image and the output
+        // (the host's texture for RenderToTexture, else the RGBA8 target read back below). UNVERIFIED on Windows.
+        const rhi::PostChainSettings ps = rhi::PostSettingsFor(rsTop, hdrOut);
+        rhi::PostFrame pf;
+        rhi::TextureDesc fd; fd.width = w; fd.height = h; fd.renderTarget = true;
+        fd.format = p->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? rhi::Format::RGBA16F : rhi::Format::RGBA8;
+        pf.frame = rhi::WrapD3D11Texture(*p->rhiDev, p->resolveTex, fd);
+        pf.w = w; pf.h = h; pf.hdr = fd.format == rhi::Format::RGBA16F;
+        if (aoSet) {
+            pf.depth = rhi::WrapD3D11ShaderView(*p->rhiDev, aoSet->depth.srv, aoSet->depth.w, aoSet->depth.h);
+            pf.dw = aoSet->depth.w; pf.dh = aoSet->depth.h;
         }
-        // 1) Bloom: bright-pass to half res, blur, down to quarter, blur (the uber pass adds both).
-        const bool bloomOn = ps.bloom || BloomEnabled();
-        const float bloomThresh = ps.bloom ? ps.bloomThreshold : BloomThreshold();
-        const float bloomIntensity = ps.bloom ? ps.bloomIntensity : BloomIntensity();
-        const float bloomRadius = ps.bloom ? ps.bloomRadius : 1.0f;
-        Impl::RT& bA = p->bloom[0]; Impl::RT& bB = p->bloom[1]; Impl::RT& bC = p->bloom[2]; Impl::RT& bD = p->bloom[3];
-        if (bloomOn) {
-            pc.p7[3] = ps.bloom ? ps.bloomSoftness : 0.0f;   // read by PSDown's soft knee (PostQualityMath.hpp)
-            pc.texel[0] = 1.0f / (float)w; pc.texel[1] = 1.0f / (float)h; pc.thresh = bloomThresh; pc.radius = 1.0f;
-            pass(p->psDown, bA.rtv, bA.w, bA.h, frameSrv, nullptr, nullptr);
-            for (int it = 0; it < 2; ++it) {
-                pc.dir[0] = bloomRadius / (float)bA.w; pc.dir[1] = 0.0f;
-                pass(p->psBlur, bB.rtv, bB.w, bB.h, bA.srv, nullptr, nullptr);
-                pc.dir[0] = 0.0f; pc.dir[1] = bloomRadius / (float)bA.h;
-                pass(p->psBlur, bA.rtv, bA.w, bA.h, bB.srv, nullptr, nullptr);
-            }
-            pc.texel[0] = 1.0f / (float)bA.w; pc.texel[1] = 1.0f / (float)bA.h; pc.thresh = 0.0f; pc.radius = 1.0f;
-            pass(p->psDown, bC.rtv, bC.w, bC.h, bA.srv, nullptr, nullptr);
-            for (int it = 0; it < 2; ++it) {
-                pc.dir[0] = bloomRadius * 1.5f / (float)bC.w; pc.dir[1] = 0.0f;
-                pass(p->psBlur, bD.rtv, bD.w, bD.h, bC.srv, nullptr, nullptr);
-                pc.dir[0] = 0.0f; pc.dir[1] = bloomRadius * 1.5f / (float)bC.h;
-                pass(p->psBlur, bC.rtv, bC.w, bC.h, bD.srv, nullptr, nullptr);
-            }
-        }
-        // 2) Exposure, bloom composite, tonemap, grading, vignette -> the output
-        //    (or the ping texture when edge smoothing follows).
         ID3D11RenderTargetView* directRtv = nullptr;
         if (p->directDst) p->dev->CreateRenderTargetView(p->directDst, nullptr, &directRtv);   // may fail: copied below instead
-        ID3D11RenderTargetView* finalRtv = directRtv ? directRtv : p->out.rtv;
-        pc.p0[0] = ExposureScale(rsTop); pc.p0[1] = hdrOut ? 1.0f : 0.0f; pc.p0[2] = (float)ps.tonemap; pc.p0[3] = bloomOn ? 1.0f : 0.0f;
-        pc.p1[0] = bloomIntensity; pc.p1[1] = ps.grading ? 1.0f : 0.0f; pc.p1[2] = ps.temperature; pc.p1[3] = ps.tint;
-        pc.p2[0] = ps.saturation; pc.p2[1] = ps.contrast; pc.p2[2] = rsTop.vignette + rsTop.vignettePulse > 1.0f ? 1.0f : rsTop.vignette + rsTop.vignettePulse; pc.p2[3] = ps.vignetteSmooth;
-        pc.lift[0] = ps.lift.x; pc.lift[1] = ps.lift.y; pc.lift[2] = ps.lift.z; pc.aspect = (float)w / (float)h;
-        pc.gamma[0] = ps.gamma.x; pc.gamma[1] = ps.gamma.y; pc.gamma[2] = ps.gamma.z;
-        pc.gain[0] = ps.gain.x; pc.gain[1] = ps.gain.y; pc.gain[2] = ps.gain.z;
-        const bool toPing = dofOn || ps.fxaa;
-        pass(p->psUber, toPing ? p->ping[0].rtv : finalRtv, w, h, frameSrv, bA.srv, bC.srv);
-        ID3D11ShaderResourceView* cur = p->ping[0].srv;   // the display image so far (when toPing)
-        // 3) Depth of field (DofMath.hpp): a half-res blurred copy of the display image
-        //    (box downsample with no threshold, then two gaussian rounds), mixed in by
-        //    the distance from the focus plane, read from the AO depth image.
-        if (dofOn) {
-            pc.texel[0] = 1.0f / (float)w; pc.texel[1] = 1.0f / (float)h; pc.thresh = 0.0f; pc.radius = 1.0f;
-            pass(p->psDofCopy, bA.rtv, bA.w, bA.h, cur, nullptr, nullptr);   // premultiplied: the sky's alpha 0 survives
-            for (int it = 0; it < 2; ++it) {
-                pc.dir[0] = 1.0f / (float)bA.w; pc.dir[1] = 0.0f;
-                pass(p->psDofBlur, bB.rtv, bB.w, bB.h, bA.srv, nullptr, nullptr);
-                pc.dir[0] = 0.0f; pc.dir[1] = 1.0f / (float)bA.h;
-                pass(p->psDofBlur, bA.rtv, bA.w, bA.h, bB.srv, nullptr, nullptr);
-            }
-            pc.texel[0] = 1.0f / (float)aoSet->depth.w; pc.texel[1] = 1.0f / (float)aoSet->depth.h;
-            pc.p7[0] = ps.dofFocus; pc.p7[1] = ps.dofRange; pc.p7[2] = ssao::kFar;
-            pass(p->psDof, ps.fxaa ? p->ping[1].rtv : finalRtv, w, h, cur, bA.srv, aoSet->depth.srv);
-            cur = p->ping[1].srv;
-        }
-        // 4) Edge smoothing (the scene's fxaa switch) last, on the display image.
-        if (ps.fxaa) {
-            pc.texel[0] = 1.0f / (float)w; pc.texel[1] = 1.0f / (float)h;
-            pass(p->psEdgeSmooth, finalRtv, w, h, cur, nullptr, nullptr);
-        }
-        c->PSSetShaderResources(0, 3, nulls);
-        c->OMSetRenderTargets(0, nullptr, nullptr);
+        rhi::TextureHandle outColor, outDepth;
+        rhi::WrapD3D11Targets(*p->rhiDev, directRtv ? directRtv : p->out.rtv, nullptr, w, h, outColor, outDepth);
+        pf.out = outColor;
+        if (!pf.frame || !pf.out || !p->rhiPost->Apply(pf, ps))
+            Log::Error("[d3d11] post chain: ", p->rhiPost->Error().empty() ? p->rhiDev->LastError() : p->rhiPost->Error());
+        p->rhiDev->Destroy(pf.frame); p->rhiDev->Destroy(pf.depth); p->rhiDev->Destroy(outColor); p->rhiDev->Destroy(outDepth);
         if (directRtv) directRtv->Release();
         if (p->directDst) {
             if (!directRtv) {   // couldn't target the host texture: copy the output (same format only)
@@ -2343,6 +2265,8 @@ void D3D11Renderer::Destroy() {
     for (auto& kv : p->meshVB) if (kv.second.vbuf) kv.second.vbuf->Release();
     p->meshVB.clear();
     p->rhiBloom.reset();   // frees its shaders, quad and targets on the RHI device
+    p->rhiPost.reset();
+    p->postChainFailed = false;
     p->rhiParticles.reset();
     p->particlesFailed = false;
     p->rhiDev.reset();     // drops its references to dev and ctx (released below)
@@ -2355,7 +2279,7 @@ void D3D11Renderer::Destroy() {
     if (p->cookieTex) p->cookieTex->Release();
     if (p->depthOff) p->depthOff->Release();
     if (p->vsQuad) p->vsQuad->Release();
-    for (ID3D11PixelShader* s : {p->psSky, p->psDown, p->psBlur, p->psUber, p->psEdgeSmooth, p->psAoDepth, p->psAo, p->psAoMul, p->psDof, p->psDofCopy, p->psDofBlur}) if (s) s->Release();
+    for (ID3D11PixelShader* s : {p->psSky, p->psAoDepth}) if (s) s->Release();
     for (auto& t : p->ssaoSets) t.Release();
     p->ssaoSets.clear();
     if (p->depthPlanar) p->depthPlanar->Release();

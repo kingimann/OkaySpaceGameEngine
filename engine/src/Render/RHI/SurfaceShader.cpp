@@ -1,6 +1,9 @@
 // OkayShader surfaces as RHI shaders (see SurfaceShader.hpp). Written by us.
 #include "okay/Render/RHI/SurfaceShader.hpp"
 
+#include "okay/Render/RHI/BloomPass.hpp"   // the full-screen vertex stage
+#include "okay/Render/RHI/SpirvStage.hpp"
+
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -75,6 +78,20 @@ std::string SurfaceFragMsl(const oshader::Compiled& c) {
     return o;
 }
 
+// SPIR-V (Vulkan backend): the surface vertex stage, the GLSL's twin. Varyings at locations 0-3 (world position, normal,
+// uv, colour), the order OkayShader's spirvSurface reads them in.
+std::vector<std::uint32_t> SurfaceVertSpirv(const ShaderDesc& d) {
+    SpirvStage v(spirv::ExecModel::Vertex, d);
+    const spirv::Id pos = v.Attr(0, 3), nrm = v.Attr(1, 3), uv = v.Attr(2, 2), col = v.Attr(3, 3);
+    const spirv::Id model = v.U("uModel");
+    v.Out(0, v.Swz(v.MatTimesVec(model, v.Join({pos, v.F(1.0f)})), {0, 1, 2}));
+    v.Out(1, v.Swz(v.MatTimesVec(model, v.Join({nrm, v.F(0.0f)})), {0, 1, 2}));   // mat3(uModel) * aNormal
+    v.Out(2, uv);
+    v.Out(3, col);
+    v.Position(v.MatTimesVec(v.U("uMVP"), v.Join({pos, v.F(1.0f)})));
+    return v.Finish();
+}
+
 struct SurfaceData { std::shared_ptr<const oshader::Compiled> compiled; };
 
 void MulPoint(const float* m, const float* p, float w, float* out) {   // column-major m * (p, w)
@@ -123,6 +140,56 @@ bool SurfaceFrag(const float* v, const FragmentContext& ctx, float out[4]) {
     return true;
 }
 
+// ---- Full-screen passes (ShaderFromPass) ----
+// The surface's fixed inputs for a pass: position 0, view +z, vertex colour 1, normal +y, albedo / emission 0, alpha 1.
+const char* const kPassFragMainGlsl =
+    "varying vec2 vUV;\n"
+    "void main(){\n"
+    "  OkaySurface s = okaySurface(vUV, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(1.0), uOkTime, vec3(0.0), vec3(0.0), 1.0, vec3(0.0, 1.0, 0.0), 0.0, 0.0, 16.0);\n"
+    "  gl_FragColor = vec4(s.albedo + s.emission, s.alpha);\n"
+    "}\n";
+const char* const kPassFragMainHlsl =
+    "float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target {\n"
+    "  OkaySurface s = okaySurface(vUV, float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 1.0), float3(1.0, 1.0, 1.0), uOkTimeV.x,\n"
+    "                              float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0), 1.0, float3(0.0, 1.0, 0.0), 0.0, 0.0, 16.0);\n"
+    "  return float4(s.albedo + s.emission, s.alpha);\n"
+    "}\n";
+
+std::string PassFragMsl(const oshader::Compiled& c) {
+    std::string o = "struct VOut { float4 pos [[position]]; float2 uv; };\n" + c.msl;
+    o += "struct PassU { float4 uOkTimeV;";
+    if (!c.props.empty()) o += " float4 okProps[" + std::to_string(c.props.size()) + "];";
+    o += " };\n";
+    o += "fragment float4 rhiFragment(VOut i [[stage_in]], constant PassU& u [[buffer(0)]]";
+    for (std::size_t t = 0; t < c.textures.size(); ++t)
+        o += ", texture2d<float> okt_" + c.textures[t].name + " [[texture(" + std::to_string(t) + ")]], sampler okS_" +
+             c.textures[t].name + " [[sampler(" + std::to_string(t) + ")]]";
+    o += ") {\n"
+         "  OkaySurface s = okaySurface(i.uv, float3(0.0), float3(0.0, 0.0, 1.0), float3(1.0), u.uOkTimeV.x, float3(0.0), float3(0.0), 1.0, float3(0.0, 1.0, 0.0), 0.0, 0.0, 16.0";
+    if (!c.props.empty()) o += ", u.okProps";
+    for (const oshader::TextureSlot& t : c.textures) o += ", okt_" + t.name + ", okS_" + t.name;
+    o += ");\n"
+         "  return float4(s.albedo + s.emission, s.alpha);\n"
+         "}\n";
+    return o;
+}
+
+bool PassFrag(const float* v, const FragmentContext& ctx, float out[4]) {
+    const SurfaceData& sd = *static_cast<const SurfaceData*>(ctx.userData);
+    const float* u = static_cast<const float*>(ctx.uniforms);
+    oshader::SurfaceIn in;
+    in.uv[0] = v[0]; in.uv[1] = v[1];
+    in.albedo[0] = in.albedo[1] = in.albedo[2] = 0.0f;
+    in.time = u[0];
+    oshader::SurfaceOut so;
+    SampleBridge bridge{&ctx};
+    oshader::RunCpu(*sd.compiled->cpu, in, u + 4, &BridgeSample, &bridge, so);
+    if (so.discard) return false;
+    for (int k = 0; k < 3; ++k) out[k] = so.albedo[k] + so.emission[k];
+    out[3] = so.alpha;
+    return true;
+}
+
 UniformType PropType(oshader::Type t) {
     switch (t) {
         case oshader::Type::Vec2: return UniformType::Vec2;
@@ -154,11 +221,46 @@ bool ShaderFromSurface(const oshader::Compiled& c, ShaderDesc& d, std::string* e
     d.glslFragment = std::string("#version 120\n") + c.glsl + kSurfaceFragMain;
     d.mslVertex = SurfaceVertMsl(c.props.size());
     d.mslFragment = SurfaceFragMsl(c);
+    if (!c.spirvSurface.empty()) {   // compiled with CompileOptions::spirv (the Vulkan device)
+        d.spirvVertex = SurfaceVertSpirv(d);
+        d.spirvFragment = c.spirvSurface;
+    }
     auto data = std::make_shared<SurfaceData>();
     data->compiled = std::make_shared<const oshader::Compiled>(c);
     d.cpuVertex = &SurfaceVert;
     d.cpuFragment = &SurfaceFrag;
     d.cpuVaryings = kVarCount;
+    d.cpuUserData = data.get();
+    d.keepAlive = data;
+    const std::string err = ValidateShaderDesc(d);
+    if (!err.empty()) return fail(err);
+    return true;
+}
+
+bool ShaderFromPass(const oshader::Compiled& c, ShaderDesc& d, std::string* error) {
+    auto fail = [&](const std::string& e) { if (error) *error = e; return false; };
+    if (!c.ok || !c.cpu) return fail("the pass did not compile: " + c.FirstError());
+    if (!c.unlit) return fail("a pass is written as an unlit surface (mode unlit;)");
+    d = ShaderDesc{};
+    d.debugName = "okayshader pass";
+    d.attributes = {"aPos"};
+    d.uniforms = {UniformField{"uOkTime", UniformType::Float, 0}};
+    for (std::size_t i = 0; i < c.props.size(); ++i)
+        d.uniforms.push_back(UniformField{"okp_" + c.props[i].name, PropType(c.props[i].type), 16u + 16u * (std::uint32_t)i});
+    d.uniformBytes = 16u + 16u * (std::uint32_t)c.props.size();
+    for (const oshader::TextureSlot& t : c.textures) d.textures.push_back("okt_" + t.name);
+    d.glslVertex = kFullscreenVertGlsl;
+    d.glslFragment = std::string("#version 120\n") + c.glsl + kPassFragMainGlsl;
+    d.hlslVertex = kFullscreenVertHlsl;
+    d.hlslFragment = c.hlsl + kPassFragMainHlsl;
+    d.mslVertex = kFullscreenVertMsl;
+    d.mslFragment = PassFragMsl(c);
+    if (!c.spirvPass.empty()) { d.spirvVertex = FullscreenVertSpirv(); d.spirvFragment = c.spirvPass; }
+    auto data = std::make_shared<SurfaceData>();
+    data->compiled = std::make_shared<const oshader::Compiled>(c);
+    d.cpuVertex = &FullscreenVertCpu;
+    d.cpuFragment = &PassFrag;
+    d.cpuVaryings = 2;
     d.cpuUserData = data.get();
     d.keepAlive = data;
     const std::string err = ValidateShaderDesc(d);

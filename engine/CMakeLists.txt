@@ -142,6 +142,7 @@ add_library(okay_engine
     src/Render/GLRendererPasses.cpp
     src/Render/GLRendererResources.cpp
     src/Render/OkayShader.cpp
+    src/Render/Spirv.cpp
     # RHI: the rendering hardware interface (docs/rendering/rhi.md)
     src/Render/RHI/RHI.cpp
     src/Render/RHI/SoftwareDevice.cpp
@@ -151,8 +152,11 @@ add_library(okay_engine
     src/Render/RHI/MslCheck.cpp
     src/Render/RHI/SurfaceShader.cpp
     src/Render/RHI/BloomPass.cpp
+    src/Render/RHI/PostChain.cpp
     src/Render/RHI/ParticlePass.cpp
     src/Render/RHI/PixelBlit.cpp
+    src/Render/RHI/SpirvStage.cpp
+    src/Render/RHI/VulkanDevice.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D11Draw2D.cpp
     src/Render/D3D12Renderer.cpp

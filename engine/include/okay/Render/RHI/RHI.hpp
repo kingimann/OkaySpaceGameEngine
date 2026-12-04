@@ -1,8 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // RHI: the engine's rendering hardware interface. One small set of calls that every
-// drawing backend implements (OpenGL, Software, Direct3D 11 and Direct3D 12 today;
-// Vulkan and WebGPU in later rounds), so a rendering feature is written ONCE on top of
+// drawing backend implements (OpenGL, Software, Direct3D 11, Direct3D 12 and Vulkan today;
+// WebGPU in a later round), so a rendering feature is written ONCE on top of
 // it instead of once per renderer. Design, mapping per backend and the migration
 // order: docs/rendering/rhi.md.
 //
@@ -151,6 +151,14 @@ struct ShaderDesc {
     // rhiClip(clipPos) (kMslPrelude: the RHI's OpenGL-style clip space to Metal's). The backend compiles each stage with
     // kMslPrelude in front. Checked on every platform by ValidateMslDesc; never compiled by Apple's compiler here.
     std::string mslVertex, mslFragment;
+    // Vulkan: SPIR-V 1.0 modules (okay/Render/Spirv.hpp), entry point `main` in each. Rules (the Direct3D ones in Vulkan's
+    // words): vertex attribute location i is Input Location i; the uniform block is a Block struct in descriptor set 0 at
+    // binding 0 (explicit Offsets, the same bytes as `uniforms`; a stage may declare only the fields it reads); texture slot
+    // i is a combined image and sampler at set 0, binding 1 + i; the vertex stage writes BuiltIn Position after rhiClip (z
+    // from -w..w to 0..w; y is NOT flipped: Vulkan's y = -1 is framebuffer row 0, the RHI's row 0); varyings match by
+    // Location; the fragment colour is Output Location 0. Written by OkayShader (Compiled::spirvPass / spirvSurface) or by
+    // hand with rhi::SpirvStage (RHI/SpirvStage.hpp). Checked on every platform by ValidateSpirvDesc.
+    std::vector<std::uint32_t> spirvVertex, spirvFragment;
     // Software: the same program as C++ functions.
     CpuVertexFn cpuVertex = nullptr;
     CpuFragmentFn cpuFragment = nullptr;
@@ -178,6 +186,12 @@ std::string CheckMslText(const std::string& text);
 /// [[attribute(i)]] per vertex attribute, [[buffer(0)]], [[texture(i)]] / [[sampler(i)]], every uniform named) and runs
 /// CheckMslText on each stage with kMslPrelude in front. The Metal backend runs it before compiling. Empty when fine.
 std::string ValidateMslDesc(const ShaderDesc& d);
+/// Checks the SPIR-V of a description against the Vulkan rules above: each module passes spirv::Validate (our structural
+/// checker), the vertex stage is a Vertex entry point writing Position whose inputs are the description's attribute
+/// locations, the fragment stage is a Fragment entry point writing location 0 whose inputs the vertex stage writes, and
+/// the resources are set 0, binding 0 (only with a uniform block) and 1 + i (only for declared texture slots). The Vulkan
+/// backend runs it before vkCreateShaderModule. Empty string when fine.
+std::string ValidateSpirvDesc(const ShaderDesc& d);
 
 // ---- Pipelines --------------------------------------------------------------------
 enum class VertexFormat : std::uint8_t { Float1, Float2, Float3, Float4, UNorm8x4 };
@@ -499,8 +513,30 @@ Caps QueryD3D12Caps(void* d3d12Device);
 /// and target formats, shared by pipelines with the same description). 0 on other backends.
 std::size_t D3D12PipelineStates(Device& dev);
 
+/// A Vulkan device (RHI/VulkanDevice.cpp): the Vulkan loader is opened at run time (libvulkan.so.1 / vulkan-1.dll, no
+/// link-time dependency; the declarations are ours, RHI/VulkanApi.hpp), with its own instance and device on the first
+/// physical device that has a graphics queue (a discrete one first). Shaders are the description's SPIR-V
+/// (ShaderDesc::spirvVertex / spirvFragment). It runs framesInFlight (3) frames ahead like the Direct3D 12 device: per
+/// frame slot a command pool, an upload ring and descriptor pools; EndFrame() waits only when the slot it takes next is
+/// still in use (Stats::frameWaits); ReadTexture waits for its copy (Stats::cpuWaits). Null when there is no Vulkan (no
+/// loader, no driver, no device with a graphics queue); `why` then says which. Swap chains are off-screen textures for now.
+/// Not chosen by any renderer yet: the player and editor keep their backends.
+std::unique_ptr<Device> CreateVulkanDevice(std::string* why = nullptr);
+/// Whether a Vulkan device can be made here (makes one and lets it go). `why` as above.
+bool VulkanAvailable(std::string* why = nullptr);
+/// Vulkan only: the VkPipelines the device has made (its cache: one per distinct pipeline description and target formats).
+/// 0 on other backends.
+std::size_t VulkanPipelineCount(Device& dev);
+/// Vulkan only: the blocks of device memory its sub-allocator holds (each one vkAllocateMemory). 0 on other backends.
+std::size_t VulkanMemoryBlocks(Device& dev);
+
 /// The text the Direct3D 11 and 12 backends put before every HLSL stage (defines rhiClip).
 extern const char* const kHlslPrelude;
+/// Every HLSL stage of the engine's own RHI programs (the post chain and bloom, particles, the pixel blit) as the Xbox shader
+/// bundle carries them, precompiled (a UWP app cannot compile HLSL): kHlslPrelude + the stage, one entry per distinct text
+/// (shaderbundle::RhiStageEntry), in ShaderBundle.hpp's RHI stages format (WriteRhiStages). The committed
+/// platform/xbox_uwp/shaders/rhi_stages.txt must equal this text (test `rhi`). The same text on every platform.
+std::string BundleStagesText();
 
 /// The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 hw::RendererInfo ToHardwareInfo(const Caps& caps);

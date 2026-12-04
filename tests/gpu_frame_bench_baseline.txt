@@ -63,3 +63,22 @@ particles100k textureSwitches 1
 particles100k triangles 201968
 particles100k uploadBytes 5200000
 particles100k uploads 1
+# postall / postlite (round 4): the scene post chain; the same counts before and after it moved onto the RHI (rhi::PostChain).
+postall constants 881
+postall draws 628
+postall materialSwitches 10
+postall programSwitches 16
+postall readbacks 1
+postall textureSwitches 1
+postall triangles 7306
+postall uploadBytes 0
+postall uploads 0
+postlite constants 639
+postlite draws 496
+postlite materialSwitches 10
+postlite programSwitches 8
+postlite readbacks 1
+postlite textureSwitches 1
+postlite triangles 5832
+postlite uploadBytes 0
+postlite uploads 0

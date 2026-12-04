@@ -7,7 +7,6 @@
 #include "okay/Render/SoftwareRenderer.hpp"   // GetCachedTexture: shares the texture cache
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/Atmosphere.hpp"         // sky palette, fog modes, post settings
-#include "okay/Render/PostQualityMath.hpp"   // shared bloom soft knee + AO power (UNVERIFIED on a GPU)
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
 #include "okay/Components/Character.hpp"
@@ -26,23 +25,18 @@ namespace okay {
 using namespace gl_render;
 
 void GLRenderer::SwapSizeSet(SizeSet& s) {
-    unsigned int* f[26] = { &m_fbo, &m_colorRb, &m_depthRb, &m_resolveFbo, &m_resolveTex,
-                            &m_bloomFboA, &m_bloomTexA, &m_bloomFboB, &m_bloomTexB,
-                            &m_ssaoDepthFbo, &m_ssaoDepthTex, &m_ssaoDepthRb,
-                            &m_ssaoFboA, &m_ssaoTexA, &m_ssaoFboB, &m_ssaoTexB,
-                            &m_outFbo, &m_outTex, &m_pingFbo[0], &m_pingTex[0], &m_pingFbo[1], &m_pingTex[1],
-                            &m_bloomFboC, &m_bloomTexC, &m_bloomFboD, &m_bloomTexD };
-    for (int i = 0; i < 26; ++i) std::swap(*f[i], s.ids[i]);
+    unsigned int* f[kSizeSetIds] = { &m_fbo, &m_colorRb, &m_depthRb, &m_resolveFbo, &m_resolveTex,
+                                     &m_ssaoDepthFbo, &m_ssaoDepthTex, &m_ssaoDepthRb, &m_outFbo, &m_outTex };
+    for (int i = 0; i < kSizeSetIds; ++i) std::swap(*f[i], s.ids[i]);
     std::swap(m_w, s.w); std::swap(m_h, s.h); std::swap(m_samples, s.samples);
-    std::swap(m_bloomW, s.bloomW); std::swap(m_bloomH, s.bloomH);
     std::swap(m_ssaoW, s.ssaoW); std::swap(m_ssaoH, s.ssaoH);
     std::swap(m_postW, s.postW); std::swap(m_postH, s.postH);
-    std::swap(m_hdr, s.hdr); std::swap(m_postHdr, s.postHdr);
+    std::swap(m_hdr, s.hdr);
 }
 
 void GLRenderer::DeleteSizeSet(SizeSet& s) {
     SwapSizeSet(s);                    // live <- s
-    DestroyTargets(); DestroyBloom(); DestroySsao(); DestroyPostTargets();
+    DestroyTargets(); DestroySsao(); DestroyPostTargets();
     SwapSizeSet(s);                    // live back, s <- emptied
 }
 
@@ -60,7 +54,7 @@ bool GLRenderer::EnsureTargets(int w, int h, int samples, bool hdr) {
     for (std::size_t i = 0; i < m_parkedSets.size(); ++i) {
         SizeSet& ps = m_parkedSets[i];
         if (ps.w != w || ps.h != h || ps.samples != samples || ps.hdr != hdr) continue;
-        DestroyTargets(); DestroyBloom(); DestroySsao(); DestroyPostTargets();   // (already empty)
+        DestroyTargets(); DestroySsao(); DestroyPostTargets();   // (already empty)
         SwapSizeSet(ps);
         m_parkedSets.erase(m_parkedSets.begin() + (std::ptrdiff_t)i);
         return true;

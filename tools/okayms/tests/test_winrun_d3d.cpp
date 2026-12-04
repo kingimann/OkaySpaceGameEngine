@@ -262,8 +262,8 @@ int main(int argc, char** argv) {
             Shell("cd " + kDir + " && " + env + " timeout 600 " + wine + " explorer /desktop=okayms-d3d,640x480 cmd /c \"engine.exe draw " + tag +
                   " > enginedraw." + tag + ".out\" 2>/dev/null");
         const auto o = Pixels(Slurp(kDir + "/enginedraw.own.out")), w = Pixels(Slurp(kDir + "/enginedraw.wine.out"));
-        CHECK(tally, o.size() == 23);
-        CHECK(tally, w.size() == 20);  // all but the three custom surfaces
+        CHECK(tally, o.size() == 11);   // the post chain and the RHI bloom are rhi::PostChain programs since round 4 (not compiled here)
+        CHECK(tally, w.size() == 8);   // all but the three custom surfaces
         int same = 0;
         double worstAll = 0;
         for (const auto& kv : w) {

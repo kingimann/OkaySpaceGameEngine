@@ -279,7 +279,8 @@ try {
     $shaderArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $SourceRoot 'scripts\xbox-compile-shaders.ps1'),
                     '-SourceRoot', $SourceRoot, '-OutDir', (Join-Path $pkg 'Shaders'), '-VsPath', $sdk.visualStudioPath, '-WorkDir', (Join-Path $work 'shaders'))
     Require-Ok (Invoke-Tool 'powershell.exe' $shaderArgs) 'The shader compile'
-    Remove-Item -LiteralPath (Join-Path $pkg 'Shaders\okay3d.hlsl'), (Join-Path $pkg 'Shaders\entries.txt') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $pkg 'Shaders\okay3d.hlsl'), (Join-Path $pkg 'Shaders\entries.txt'), (Join-Path $pkg 'Shaders\rhi_stages.txt') -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path (Join-Path $pkg 'Shaders\rhi_*.hlsl') -Force -ErrorAction SilentlyContinue   # the RHI stages' source texts (the .cso files stay)
 
     # 8. pack with OUR packer (unsigned) and check it
     Step 8 'Packing the .appx with our own packer and checking it'

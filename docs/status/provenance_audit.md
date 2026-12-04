@@ -87,7 +87,9 @@ copied code in this scan; see "Clean" and "Limits".
   project settings, game.okayconfig) and code names such as `FXAAEnabled()` stay (frozen). `tests/test_gl_post_alpha.cpp`
   renders a turned cube on Mesa with the switch off and on. The Direct3D text is only text-checked
   (`tests/test_d3d_post_hlsl.cpp`): UNVERIFIED on a GPU. Not changed: `editor/BuildSettingsModel.hpp` still labels the
-  build setting "FXAA" (Claude 3's file; needs their Agree). Goldens changed: `okayui/tests/golden/editorpanels_post.png`
+  build setting "FXAA" (Claude 3's file; needs their Agree). Since 2026-12-04 the pass lives once, as the OkayShader
+  source "post edge smoothing" in `engine/src/Render/RHI/PostChain.cpp` (rhi::PostChain; the GL and Direct3D copies are
+  gone), with the same constants and the same source note; the guard checks that file. Goldens changed: `okayui/tests/golden/editorpanels_post.png`
   and `editorpanels_post_presets.png` (only the "Anti-aliasing (edge smoothing)" label and A9's "Punchy filmic"
   tone-map entry differ, checked by eye side by side). Guard: `check`.
 - **A4 fixed.** `cmake/okay_version.rc.in` now says "Copyright (c) 2026 OkaySpaceGameEngine. All rights reserved. See
@@ -124,7 +126,9 @@ copied code in this scan; see "Clean" and "Limits".
   interleaved gradient noise (GL, D3D), and the 9-tap gaussian in 5 linear taps, now derived in `SsaoMath.hpp` from the
   binomial row n = 12 and checked against it by `tests/test_post_quality_math.cpp`; the GL / D3D / DoF / bloom blurs
   point there. Guard: `check` refuses one of those constants with no source note within three lines. (The IMA ADPCM
-  table is handled with N1.)
+  table is handled with N1.) Since 2026-12-04 the post chain's Hable and ACES curves and its blurs are written once, in
+  `engine/src/Render/RHI/PostChain.cpp` (the GL `kUberFrag` and `D3DPostHLSL.hpp` copies are deleted), with the same
+  source notes; the guard checks that file.
 
 Counts: **1 clear copy of data (A1)**, **2 probable ports (A2, A3)**, **1 own-licence error (A4)**, **3 third-party
 runtime / notice gaps (A5-A7)**, **2 trademark groups (A8, A9)**, **1 data-note group (A10)**, **1 asset-record group

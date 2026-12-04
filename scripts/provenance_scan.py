@@ -236,7 +236,7 @@ def _licence_statement(t):
 # A10: published shader constants keep a one-line source note (on the line or within the 3 lines above).
 A10_PLACES = [
     ("engine/src/Render/GLRendererShaders.cpp", r"2\.51\*x|A = 0\.15|52\.9829189|\* 0\.227027"),
-    ("engine/include/okay/Render/D3DPostHLSL.hpp", r"A = 0\.15|\* 0\.227027"),
+    ("engine/src/Render/RHI/PostChain.cpp", r"2\.51 \* c|0\.15 \* x2|\* 0\.227027"),
     ("engine/include/okay/Render/D3D11Hlsl.hpp", r"2\.51\*x|52\.9829189"),
     ("engine/include/okay/Render/DofMath.hpp", r"\* 0\.227027"),
     ("engine/include/okay/Render/SsaoMath.hpp", r"OKAY_SSAO_BLUR_W0 0\.227027"),
@@ -273,7 +273,7 @@ def _edge_smoothing(t):
     smoothing" (FXAA is NVIDIA's name). Saved keys stay "fxaa" (frozen). editor/BuildSettingsModel.hpp belongs to
     Claude 3's lane and still says "FXAA" until that lane agrees to the change."""
     bad = []
-    for rel in ("engine/src/Render/GLRendererShaders.cpp", "engine/include/okay/Render/D3DPostHLSL.hpp"):
+    for rel in ("engine/src/Render/GLRendererShaders.cpp", "engine/src/Render/RHI/PostChain.cpp"):
         bad += _grep(t, rel, r"dirReduce|rcpDirMin|rgbA|rgbB|FXAA_|1\.0 / 128\.0|0\.0312")
     for p, rel in files(("editor", "okayui", "shared", "player", "launcher")):
         if not rel.endswith((".cpp", ".hpp", ".h")) or rel == "editor/BuildSettingsModel.hpp" or rel in ("shared/RobotoFont.h", "shared/JetBrainsMonoFont.h"): continue   # font data is base64

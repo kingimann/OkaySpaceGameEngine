@@ -7,7 +7,6 @@
 #include "okay/Render/SoftwareRenderer.hpp"   // GetCachedTexture: shares the texture cache
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/Atmosphere.hpp"         // sky palette, fog modes, post settings
-#include "okay/Render/PostQualityMath.hpp"   // shared bloom soft knee + AO power (UNVERIFIED on a GPU)
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
 #include "okay/Components/Character.hpp"
@@ -365,65 +364,34 @@ void GLRenderer::DestroyShadow() {
     if (m_localFbo) { g.DeleteFramebuffers(1, &m_localFbo); m_localFbo = 0; }
     m_shadowW = m_shadowH = m_localW = m_localH = 0;
 }
-// ---- Full-screen blur (SSAO and the post chain's bloom) ---------------------------
-// Bloom WITHOUT the post chain runs on the RHI (rhi::BloomPass, GLRenderer.cpp).
-bool GLRenderer::EnsurePostProgs() {
-    if (!m_blurProg) {
-        m_blurProg = buildQuadProgram(kBlurFrag);
-        if (!m_blurProg) return false;
-        m_ublSrc = g.GetUniformLocation(m_blurProg, "uSrc");
-        m_ublDir = g.GetUniformLocation(m_blurProg, "uDir");
-    }
-    return EnsureQuad();
-}
-
-void GLRenderer::DestroyBloom() {
-    if (m_bloomTexA) { g.DeleteTextures(1, &m_bloomTexA); m_bloomTexA = 0; }
-    if (m_bloomTexB) { g.DeleteTextures(1, &m_bloomTexB); m_bloomTexB = 0; }
-    if (m_bloomFboA) { g.DeleteFramebuffers(1, &m_bloomFboA); m_bloomFboA = 0; }
-    if (m_bloomFboB) { g.DeleteFramebuffers(1, &m_bloomFboB); m_bloomFboB = 0; }
-    m_bloomW = m_bloomH = 0;
-}
-// ---- SSAO (screen-space ambient occlusion) ----------------------------------
+// ---- SSAO (screen-space ambient occlusion) and depth of field: the depth pre-pass ----------------
 // Corners, crevices and contact points darken: the scene's opaque geometry is
 // re-rendered at half resolution as PACKED LINEAR DEPTH (camera distance / far,
 // 16 bits across the R+G channels of an RGBA8 target — GL2-safe, no float
-// textures needed), a spiral of depth-difference taps estimates occlusion, one
-// gaussian round smooths the noise, and the result multiplies the frame.
+// textures needed). The occlusion estimate, its blur and the multiply run on the
+// RHI (rhi::PostChain), as does the depth of field that reads the same image.
 // Driven by the same SSAOEnabled()/SSAORadius()/SSAOStrength() globals as the
 // software renderer, so the editor's existing AO controls work unchanged.
 bool GLRenderer::EnsureSsaoProgs() {
-    if (m_ssaoDepthProg && m_ssaoProg && m_mulProg) return true;
-    auto build = [&](const char* vsrc, const char* fsrc, unsigned int& prog) -> bool {
-        if (prog) return true;
-        GLuint vs = compile(GL_VERTEX_SHADER, vsrc), fs = compile(GL_FRAGMENT_SHADER, fsrc);
-        if (!vs || !fs) return false;
-        prog = g.CreateProgram();
-        g.AttachShader(prog, vs); g.AttachShader(prog, fs);
-        g.BindAttribLocation(prog, 0, "aPos");
-        g.BindAttribLocation(prog, 5, "aJoints");
-        g.BindAttribLocation(prog, 6, "aWeights");
-        g.LinkProgram(prog);
-        GLint ok = 0; g.GetProgramiv(prog, GL_LINK_STATUS, &ok);
-        g.DeleteShader(vs); g.DeleteShader(fs);
-        if (!ok) { g.DeleteProgram(prog); prog = 0; return false; }
-        return true;
-    };
-    if (!build(kSsaoDepthVert, kSsaoDepthFrag, m_ssaoDepthProg)) return false;
-    if (!build(kQuadVert, kSsaoFrag, m_ssaoProg)) return false;
-    if (!build(kQuadVert, kMulFrag, m_mulProg)) return false;
-    m_usdMVP = g.GetUniformLocation(m_ssaoDepthProg, "uMVP");
-    m_usdSkin = g.GetUniformLocation(m_ssaoDepthProg, "uSkin");
-    m_usdBones = g.GetUniformLocation(m_ssaoDepthProg, "uBones");
-    m_usdModel = g.GetUniformLocation(m_ssaoDepthProg, "uModel");
-    m_usdEye = g.GetUniformLocation(m_ssaoDepthProg, "uEye");
-    m_usdFar = g.GetUniformLocation(m_ssaoDepthProg, "uFar");
-    m_usDepth = g.GetUniformLocation(m_ssaoProg, "uDepth");
-    m_usTexel = g.GetUniformLocation(m_ssaoProg, "uTexel");
-    m_usRadius = g.GetUniformLocation(m_ssaoProg, "uRadius");
-    m_usFar = g.GetUniformLocation(m_ssaoProg, "uFar");
-    m_umSrc = g.GetUniformLocation(m_mulProg, "uSrc");
-    m_umStrength = g.GetUniformLocation(m_mulProg, "uStrength"); m_umPower = g.GetUniformLocation(m_mulProg, "uPower");
+    if (m_ssaoDepthProg) return true;
+    GLuint vs = compile(GL_VERTEX_SHADER, kSsaoDepthVert), fs = compile(GL_FRAGMENT_SHADER, kSsaoDepthFrag);
+    if (!vs || !fs) { if (vs) g.DeleteShader(vs); if (fs) g.DeleteShader(fs); return false; }
+    GLuint prog = g.CreateProgram();
+    g.AttachShader(prog, vs); g.AttachShader(prog, fs);
+    g.BindAttribLocation(prog, 0, "aPos");
+    g.BindAttribLocation(prog, 5, "aJoints");
+    g.BindAttribLocation(prog, 6, "aWeights");
+    g.LinkProgram(prog);
+    GLint ok = 0; g.GetProgramiv(prog, GL_LINK_STATUS, &ok);
+    g.DeleteShader(vs); g.DeleteShader(fs);
+    if (!ok) { g.DeleteProgram(prog); return false; }
+    m_ssaoDepthProg = prog;
+    m_usdMVP = g.GetUniformLocation(prog, "uMVP");
+    m_usdSkin = g.GetUniformLocation(prog, "uSkin");
+    m_usdBones = g.GetUniformLocation(prog, "uBones");
+    m_usdModel = g.GetUniformLocation(prog, "uModel");
+    m_usdEye = g.GetUniformLocation(prog, "uEye");
+    m_usdFar = g.GetUniformLocation(prog, "uFar");
     return true;
 }
 
@@ -452,9 +420,7 @@ bool GLRenderer::EnsureSsaoTargets(int w, int h) {
         g.BindFramebuffer(GL_FRAMEBUFFER, 0);
         return ok;
     };
-    if (!makeColorTarget(m_ssaoDepthFbo, m_ssaoDepthTex, true) ||
-        !makeColorTarget(m_ssaoFboA, m_ssaoTexA, false) ||
-        !makeColorTarget(m_ssaoFboB, m_ssaoTexB, false)) {
+    if (!makeColorTarget(m_ssaoDepthFbo, m_ssaoDepthTex, true)) {
         DestroySsao();
         return false;
     }
@@ -463,21 +429,17 @@ bool GLRenderer::EnsureSsaoTargets(int w, int h) {
 
 void GLRenderer::DestroySsao() {
     if (m_ssaoDepthTex) { g.DeleteTextures(1, &m_ssaoDepthTex); m_ssaoDepthTex = 0; }
-    if (m_ssaoTexA) { g.DeleteTextures(1, &m_ssaoTexA); m_ssaoTexA = 0; }
-    if (m_ssaoTexB) { g.DeleteTextures(1, &m_ssaoTexB); m_ssaoTexB = 0; }
     if (m_ssaoDepthRb) { g.DeleteRenderbuffers(1, &m_ssaoDepthRb); m_ssaoDepthRb = 0; }
     if (m_ssaoDepthFbo) { g.DeleteFramebuffers(1, &m_ssaoDepthFbo); m_ssaoDepthFbo = 0; }
-    if (m_ssaoFboA) { g.DeleteFramebuffers(1, &m_ssaoFboA); m_ssaoFboA = 0; }
-    if (m_ssaoFboB) { g.DeleteFramebuffers(1, &m_ssaoFboB); m_ssaoFboB = 0; }
     m_ssaoW = m_ssaoH = 0;
 }
 // ---- Procedural sky + the scene's post chain ------------------------------------
 // The sky is a fullscreen pass drawn before the meshes (depth off): every pixel
 // unprojects to a world direction, so it follows the camera's rotation and field
 // of view, and its colours come from the sun's height (SkyPaletteFor). The post
-// chain runs when PostActive(): the scene resolves from a float target, then
-// SSAO -> bloom (half + quarter res) -> exposure / tonemap / grading / vignette
-// -> depth of field -> edge smoothing, ending in an RGBA8 texture the host reads back.
+// chain runs when PostActive(): the scene resolves from a float target, then the RHI
+// post chain (rhi::PostChain: SSAO -> bloom -> exposure / tonemap / grading / vignette
+// -> depth of field -> edge smoothing) writes an RGBA8 texture the host reads back.
 bool GLRenderer::EnsureQuad() {
     if (m_quadVbo) return true;
     static const float quad[12] = {-1,-1,  1,-1,  1,1,  -1,-1,  1,1,  -1,1};
@@ -513,79 +475,19 @@ bool GLRenderer::EnsureSkyProgram() {
     return true;
 }
 
-bool GLRenderer::EnsurePostChain() {
-    if (m_uberProg && m_edgeSmoothProg && m_dofProg && m_dofCopyProg && m_dofBlurProg && m_downProg) return true;
-    if (!EnsurePostProgs()) return false;   // the shared blur program + the quad
-    if (!m_uberProg) {
-        m_uberProg = buildQuadProgram(kUberFrag);
-        if (!m_uberProg) return false;
-        auto u = [&](const char* n) { return g.GetUniformLocation(m_uberProg, n); };
-        m_uuSrc = u("uSrc"); m_uuBloomA = u("uBloomA"); m_uuBloomC = u("uBloomC");
-        m_uuExposure = u("uExposure"); m_uuLinearIn = u("uLinearIn"); m_uuTonemap = u("uTonemap");
-        m_uuBloomOn = u("uBloomOn"); m_uuBloomIntensity = u("uBloomIntensity");
-        m_uuGradeOn = u("uGradeOn"); m_uuTemperature = u("uTemperature"); m_uuTint = u("uTint");
-        m_uuSaturation = u("uSaturation"); m_uuContrast = u("uContrast");
-        m_uuLift = u("uLift"); m_uuGamma = u("uGamma"); m_uuGain = u("uGain");
-        m_uuVignette = u("uVignette"); m_uuVignetteSmooth = u("uVignetteSmooth"); m_uuAspect = u("uAspect");
-    }
-    if (!m_edgeSmoothProg) {
-        m_edgeSmoothProg = buildQuadProgram(kEdgeSmoothFrag);
-        if (!m_edgeSmoothProg) return false;
-        m_ufSrc = g.GetUniformLocation(m_edgeSmoothProg, "uSrc"); m_ufTexel = g.GetUniformLocation(m_edgeSmoothProg, "uTexel");
-    }
-    if (!m_dofProg) {
-        m_dofProg = buildQuadProgram(kDofFrag);
-        if (!m_dofProg) return false;
-        auto u = [&](const char* n) { return g.GetUniformLocation(m_dofProg, n); };
-        m_udfSrc = u("uSrc"); m_udfBlur = u("uBlur"); m_udfDepth = u("uDepth");
-        m_udfFocus = u("uFocus"); m_udfRange = u("uRange"); m_udfFar = u("uFar");
-    }
-    if (!m_dofCopyProg) {
-        m_dofCopyProg = buildQuadProgram(kDofCopyFrag);
-        if (!m_dofCopyProg) return false;
-        m_udcSrc = g.GetUniformLocation(m_dofCopyProg, "uSrc");
-    }
-    if (!m_dofBlurProg) {
-        m_dofBlurProg = buildQuadProgram(kDofBlurFrag);
-        if (!m_dofBlurProg) return false;
-        m_udbSrc = g.GetUniformLocation(m_dofBlurProg, "uSrc"); m_udbDir = g.GetUniformLocation(m_dofBlurProg, "uDir");
-    }
-    if (!m_downProg) {
-        m_downProg = buildQuadProgram(kDownFrag);
-        if (!m_downProg) return false;
-        auto u = [&](const char* n) { return g.GetUniformLocation(m_downProg, n); };
-        m_udnSrc = u("uSrc"); m_udnTexel = u("uTexel"); m_udnThresh = u("uThresh"); m_udnRadius = u("uRadius"); m_udnSoft = u("uSoft");
-    }
-    return true;
-}
-
-// The chain's own targets: a full-res RGBA8 output + ping-pong pair, and the
-// bloom pairs (half res, reusing the bloom A/B targets, plus a quarter-res C/D)
-// in the frame's format.
-bool GLRenderer::EnsurePostTargets(int w, int h, bool hdr) {
-    if (m_outFbo && m_postW == w && m_postH == h && m_postHdr == hdr) return true;
+// The chain's output: a full-size RGBA8 texture the host reads back (or blits). The chain's own
+// intermediate targets (bloom levels, depth of field, ping-pong) belong to rhi::PostChain.
+bool GLRenderer::EnsurePostTargets(int w, int h) {
+    if (m_outFbo && m_postW == w && m_postH == h) return true;
     DestroyPostTargets();
-    DestroyBloom();
-    m_postW = w; m_postH = h; m_postHdr = hdr;
-    const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
-    const int qw = w / 4 > 0 ? w / 4 : 1, qh = h / 4 > 0 ? h / 4 : 1;
-    bool ok = makeColorTarget(m_outFbo, m_outTex, w, h, false) &&
-              makeColorTarget(m_pingFbo[0], m_pingTex[0], w, h, false) &&
-              makeColorTarget(m_pingFbo[1], m_pingTex[1], w, h, false) &&
-              makeColorTarget(m_bloomFboA, m_bloomTexA, hw, hh, hdr) &&
-              makeColorTarget(m_bloomFboB, m_bloomTexB, hw, hh, hdr) &&
-              makeColorTarget(m_bloomFboC, m_bloomTexC, qw, qh, hdr) &&
-              makeColorTarget(m_bloomFboD, m_bloomTexD, qw, qh, hdr);
-    if (!ok) { DestroyPostTargets(); DestroyBloom(); return false; }
-    m_bloomW = hw; m_bloomH = hh;
+    if (!makeColorTarget(m_outFbo, m_outTex, w, h, false)) return false;
+    m_postW = w; m_postH = h;
     return true;
 }
 
 void GLRenderer::DestroyPostTargets() {
-    unsigned int* tex[] = {&m_outTex, &m_pingTex[0], &m_pingTex[1], &m_bloomTexC, &m_bloomTexD};
-    unsigned int* fbo[] = {&m_outFbo, &m_pingFbo[0], &m_pingFbo[1], &m_bloomFboC, &m_bloomFboD};
-    for (unsigned int* t : tex) if (*t) { g.DeleteTextures(1, t); *t = 0; }
-    for (unsigned int* f : fbo) if (*f) { g.DeleteFramebuffers(1, f); *f = 0; }
+    if (m_outTex) { g.DeleteTextures(1, &m_outTex); m_outTex = 0; }
+    if (m_outFbo) { g.DeleteFramebuffers(1, &m_outFbo); m_outFbo = 0; }
     m_postW = m_postH = 0;
 }
 

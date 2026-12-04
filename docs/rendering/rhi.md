@@ -6,8 +6,11 @@
 > **Status:** round 2 (2026-11-26, owner: "yes i want a custom one"). The core, the OpenGL, Software and Direct3D 11
 > backends, the OkayShader bridge for unlit surfaces and Bloom without the post chain (OpenGL and Direct3D 11
 > renderers) are in. The Direct3D 11 backend is compile-checked with MinGW only: unverified until it runs on Windows.
-> Round 3 (2026-12-03) added the Direct3D 12 device (compile-checked with MinGW only, unverified). Vulkan and WebGPU are later rounds. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
-> Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb).
+> Round 3 (2026-12-03) added the Direct3D 12 device (compile-checked with MinGW only, unverified). Round 4 (2026-12-04) moved
+> the scene post chain onto the RHI (`rhi::PostChain`, one OkayShader source per effect; see "Round 4"). Round 5 (2026-12-04) added the
+> Vulkan device and our own SPIR-V output (see "Vulkan"; compiled, never run: no Vulkan driver here). WebGPU is a later round. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
+> Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb), `rhi_d3d11` /
+> `rhi_d3d12` (Windows, WARP), `okayshader_spirv` (SPIR-V, headless), `rhi_vulkan` (where a Vulkan driver is installed; skips without one).
 >
 > **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
@@ -81,7 +84,7 @@ the tests check it returns to 0. Destroying a swap chain's back buffer alone doe
 | Direct3D 11 | Round 2, written; unverified | `RHI/D3D11Device.cpp`. Runs on the D3D11 renderer's own `ID3D11Device` and immediate context (it keeps a reference; no second device, no loader: `D3DCompile` from d3dcompiler, already linked). Buffers: default usage, `UpdateSubresource`. Textures: the views their use needs (SRV, RTV, DSV; a sampled depth texture is typeless R24G8); RGBA16F converted to and from halves (`tex::FloatToHalf`). Samplers: state objects. Shaders: VS + PS compiled at `CreateShader` (vs_4_0 / ps_4_0) and one dynamic constant buffer, written with `Map(WRITE_DISCARD)` before a draw when the uniforms changed. Pipeline: input layout + blend, depth-stencil and rasterizer state objects (Direct3D 11 returns the same object for an identical description, so there is no cache of our own). Render pass: `OMSetRenderTargets` + clears; shader inputs of the last pass unbound first. `Submit` saves the context state it touches (input assembler, shaders, b0, t0-t7, s0-s7, targets, blend, depth, rasterizer, viewport) and puts it back. `WrapD3D11Texture` uses a renderer texture. Swap chains are off-screen textures for now (as on Software). Xbox (UWP) has no run-time compiler: `CreateShader` fails there until RHI shaders go into the shader bundle. Compiles with MinGW win32 (rule 21a); not run on Windows yet: `rhi_d3d11` (Windows only, WARP) runs it in the windows-tests workflow. |
 | Direct3D 12 | Round 3, written; unverified | `RHI/D3D12Device.cpp`, see "Direct3D 12" below. Compiles with MinGW; not run on Windows yet: `rhi_d3d12` (Windows only, WARP) runs it in the windows-tests workflow. |
 | Metal | Written 2026-11-30, not compiled (no Mac; owner: iOS is not compiled) | `RHI/MetalDevice.mm` for iOS (`docs/platform/ios.md`). MSL in every `ShaderDesc` (`mslVertex` / `mslFragment`, checked on every platform by `ValidateMslDesc`; OkayShader emits MSL), shared-storage buffers and colour textures, a 3-frame uniform ring (256-byte offsets), one pipeline state per (pipeline, colour format, depth), `rhiClip` flips y like Direct3D (front faces clockwise), the swap chain's back buffer is a texture drawn the right way up into the CAMetalLayer drawable at `Present`. The Apple-free tables (`RHI/MetalTables.hpp`) are tested on Linux (`rhi_metal_tables`). |
-| Vulkan | Round 5 | As Direct3D 12, plus render passes / dynamic rendering, SPIR-V (from our own GLSL-to-SPIR-V or OkayShader emitter, never glslang: rule 19a), memory from our own sub-allocator. Not on the Windows-only plan yet (rule 14). |
+| Vulkan | Round 5, written; unverified | `RHI/VulkanDevice.cpp`, see "Vulkan" below. SPIR-V from OkayShader and `rhi::SpirvStage` (ours, never glslang: rule 19a), our own declarations of the API, memory from our own sub-allocator. Compiled on Linux and with MinGW; never run (no driver here). |
 | WebGPU | Later | Close to Vulkan in shape; WGSL from OkayShader. Only if the web player comes back. |
 
 ## Shaders and OkayShader
@@ -92,10 +95,18 @@ fragment `main`, so one `.okayshader` file draws on OpenGL (its GLSL) and Softwa
 puts the time and each property in their own 16 bytes, the same slots as the HLSL cbuffer OkayShader emits. Lit
 surfaces wait for lighting on the RHI.
 
-OkayShader only describes surfaces, not whole vertex/fragment stages, so the bloom pass still carries its GLSL and its
-C++ twin by hand (in one file, side by side). Round 2 adds **pass shaders** to OkayShader (`stage vertex { }` and
-`stage fragment { }` with the same expression language), so one source gives GLSL, HLSL and the CPU program for every
-pass and the hand-written twins are deleted.
+**Pass shaders (round 4).** A full-screen pass is written as an unlit OkayShader surface that reads `uv` and samples its
+textures; `ShaderFromPass` (`RHI/SurfaceShader.hpp`) puts it on the full-screen quad's vertex stage, so one source gives
+the GLSL, the HLSL, the MSL and the CPU program the Software device runs. `oshader::CompileOptions::rhiRegisters` makes
+the compiler write the HLSL and MSL with the RHI's binding rules (the property cbuffer at `b0`, texture i at `t i` with its
+own sampler at `s i`); GLSL and the CPU program are the same either way. Uniform block: the time at byte 0, property i
+at byte 16 + 16 i. The post chain and the bloom pass use it (`RHI/PostChain.cpp`); their hand-written GLSL / HLSL / MSL /
+C++ twins are deleted. No `stage vertex { }` syntax was needed: every pass so far uses the same quad.
+
+**SPIR-V (round 5).** OkayShader also writes binary SPIR-V (`Compiled::spirvPass`, `spirvSurface`): a whole fragment stage per
+host, because a binary module cannot be pasted together like text. The vertex stages (full-screen quad, surface mesh) and the
+hand-written RHI shaders (particles, pixel blit, the test shaders) are built in C++ with `rhi::SpirvStage`, the twin of their
+GLSL / HLSL / MSL text. See "Vulkan".
 
 The 2D `platform::Painter` (UI) stays separate. It could later sit on the RHI (its OpenGL painter is quads, a texture
 atlas and scissors: a pipeline, a dynamic vertex buffer and `SetViewport`), once the RHI has scissor rects and dynamic
@@ -109,16 +120,19 @@ it), and deletes the replaced per-backend code in the same change.
 | # | Feature | Picture test | State |
 |---|---|---|---|
 | 1 | OpenGL Bloom without the post chain (bright pass, 2 blur rounds, additive composite) | `rhi_gl`: the renderer's frame equals the RHI OpenGL bloom pixel for pixel, and the Software device's bloom within 3/255 | **Done (round 1).** `kBrightFrag`, `kAddFrag`, their programs, uniforms and `EnsureBloomTargets` deleted from `GLRenderer`. Before deleting, the same test run against the old code gave 0 differing pixels. |
-| 2 | Direct3D 11 backend; Bloom without the post chain on it | compare D3D11 against Software on Windows (not run yet) | **Written (round 2), unverified.** The D3D11 renderer had no Bloom without the post chain (View > Lighting "Bloom" did nothing there unless the scene's post chain ran), so there was no copy to delete: it now runs `rhi::BloomPass`, the same pass as OpenGL. Its bloom INSIDE the post chain (`PSDown` / `PSBlur`, half and quarter size, added in the uber pass) is shared HLSL with Direct3D 12 and the twin of the OpenGL chain's; it moves with step 3, for all three at once. |
-| 3 | The rest of the full-screen passes: SSAO blur/multiply, the post chain (downsample, uber, DoF, FXAA) on OpenGL and Direct3D 11 | old vs RHI per pass, exact on the same backend | round 2-3 |
+| 2 | Direct3D 11 backend; Bloom without the post chain on it | compare D3D11 against Software on Windows (not run yet) | **Written (round 2), unverified.** The D3D11 renderer had no Bloom without the post chain (View > Lighting "Bloom" did nothing there unless the scene's post chain ran), so there was no copy to delete: it now runs `rhi::BloomPass`, the same pass as OpenGL. Its bloom inside the post chain moved with step 3. |
+| 3 | The rest of the full-screen passes: SSAO estimate / blur / multiply, the post chain (downsample, uber, DoF, edge smoothing) on OpenGL and Direct3D 11 | each effect OpenGL against Software (`rhi_gl`), and against Direct3D 11 / 12 on WARP (`rhi_d3d11`, `rhi_d3d12`); the OpenGL renderer's frames old against new (`bench_gpu_frame --dump`) | **Done (round 4)** on OpenGL; Direct3D 11 compile-checked only. `rhi::PostChain`; see "Round 4". |
 | 4 | Sky pass (procedural) | old vs RHI per backend; Software against OpenGL within a tolerance | round 3 |
 | 5 | Shadow depth passes (depth-only pipelines, viewport per cascade) | depth atlas compare | round 3 |
 | 6 | Unlit then lit mesh pass (lighting uniforms as a block, then the main shader) | the existing `okayshader_gl` scenes, renderer vs RHI | round 3-4 |
 | 7 | Software renderer onto the RHI Software backend (its own rasterizer then deleted, after its look is matched) | `software_renderer` goldens | round 4 |
 | 8 | Direct3D 12 backend; `D3D12Renderer` deleted | Windows | round 4 |
 
-The Software renderer's own bloom (`ApplyBloom`: 4x box downsample and box blurs) is a different look from the OpenGL
-one; it stays until step 7, when the owner chooses one look (the RHI pass makes both backends draw the same).
+The Software renderer's own post passes (`SoftwareRendererPost.cpp`: bloom as a 4x box downsample and box blurs, a
+G-buffer hemisphere SSAO, its own FXAA) are a different look from the GPU chain, and the RHI's Software device runs the
+chain about 130 times slower than they run (round 4 numbers below); they stay until step 7, when the software renderer
+moves onto the RHI and the owner chooses one look. Its uber maths (`ScenePostColor`) already equals the chain's uber pass
+(test `software_scene_post`).
 
 ## Round 1 status
 
@@ -144,7 +158,7 @@ one; it stays until step 7, when the owner chooses one look (the RHI pass makes 
   `OKAY_XBOX_UWP`); no HLSL was compiled and nothing was drawn. The first Windows run should compare the D3D11 bloom
   against the Software device's, as `rhi_gl` does for OpenGL.
 - Not done: scissor, mip levels and texture copies (nothing moved so far needs them); OkayShader pass shaders (one
-  source for GLSL, HLSL and the CPU program, so the hand-written twins in `BloomPass.cpp` go); HLSL for OkayShader
+  source for GLSL, HLSL and the CPU program, so the hand-written twins in `BloomPass.cpp` go; done in round 4); HLSL for OkayShader
   surfaces (`ShaderFromSurface`: its property cbuffer is at b4 with its own layout, the RHI has one block at b0);
   a real Direct3D 11 swap chain (DXGI, a window).
 
@@ -399,3 +413,193 @@ two full-frame copies through the CPU per frame.
   a Direct3D 12 swap chain and painter (frames are still read back); wrapping the renderer's targets for RHI passes
   (`WrapD3D12*`); depth read-back. Fixed with this round: the toon-band and rim-strength constants were never set on
   Direct3D 12 (their line sat inside a comment), so Toon and Rim materials ignored those settings there.
+
+## Round 4: the post chain on the RHI (2026-12-04, branch `local/render-post`)
+
+Migration step 3. Before, the scene post chain was written four times: GLSL in the OpenGL renderer
+(`GLRendererShaders.cpp` + the passes in `GLRenderer.cpp`), HLSL shared by the Direct3D renderers (`D3DPostHLSL.hpp`,
+`OKAY_SSAO_HLSL` in `SsaoMath.hpp`, `OKAY_DOF_HLSL` in `DofMath.hpp`, `OKAY_BLOOM_KNEE_SRC`), C++ in the software renderer
+(`SoftwareRendererPost.cpp`) and the RHI bloom (`BloomPass.cpp`: GLSL, HLSL, MSL and C++ twins by hand).
+
+| Effect | OpenGL renderer | Direct3D 11 (shared HLSL) | Direct3D 12 | Software renderer | Now |
+|---|---|---|---|---|---|
+| Ambient occlusion: estimate, blur, multiply | `kSsaoFrag`, `kBlurFrag`, `kMulFrag` (blended onto the resolve) | `PSAo`, `PSBlur`, `PSAoMul` (into a separate full-size copy) | none | `ApplySSAO`: G-buffer hemisphere, 3x3 box blur | `post ao`, `post blur`, `post ao apply` |
+| Bloom: bright pass with soft knee + 2x2 downsample, gaussian rounds at half and quarter size | `kDownFrag`, `kBlurFrag` | `PSDown`, `PSBlur` | none | `ApplyBloom`: 4x4 box, 3 box rounds | `post down`, `post blur` |
+| Bloom without the chain | `rhi::BloomPass` | `rhi::BloomPass` | none | `ApplyBloom` | `bloom bright`, `post blur`, `bloom add` |
+| Exposure, bloom composite, tone curve (none / ACES / filmic) + display gamma, grading, vignette ("colour at coverage") | `kUberFrag` | `PSUber` | none | `ApplyScenePost` (same maths, 8-bit) + `ApplyToneMap` / `ApplyColorGrade` (process-wide switches) | `post uber` |
+| Depth of field: premultiplied half-size copy, rgba gaussian, mix by circle of confusion | `kDofCopyFrag`, `kDofBlurFrag`, `kDofFrag` | `PSDofCopy`, `PSDofBlur`, `PSDof` | none | `ApplySceneDof` (binomial 9-tap) | `post dof copy`, `post blur rgba`, `post dof` |
+| Edge smoothing (the scene's "fxaa" switch, provenance audit A3) | `kEdgeSmoothFrag` | `PSEdgeSmooth` | none | `ApplyFXAA` (another algorithm) | `post edge smoothing` |
+
+Fog is part of the mesh shaders and the sky is migration step 4: neither is a post pass. There is no chromatic aberration,
+film grain or lens effect anywhere.
+
+- **One source per effect.** `RHI/PostChain.cpp` holds 11 OkayShader sources (`rhi::PostSources()`); `rhi::ShaderFromPass`
+  turns each into GLSL, HLSL, MSL and the CPU program (see "Shaders and OkayShader"). The constants still come from
+  `SsaoMath.hpp`, `DofMath.hpp` and `PostQualityMath.hpp` (their CPU maths and tests stay). `rhi::PostChain` runs the chain
+  in the OpenGL renderer's order and keeps its intermediate targets (half and quarter size in the frame's format, two
+  full-size RGBA8 ping-pong targets, two depth-size AO targets; one set per frame size, at most 4). `rhi::PostSettingsFor`
+  turns a scene's render settings and the process-wide Bloom / Ambient Occlusion switches into the chain's settings, as
+  both renderers did. `rhi::BloomPass` runs the same programs.
+- **Renderers.** `GLRenderer` wraps its resolve, its half-size packed depth image and its RGBA8 output (`WrapGLTexture`) and
+  calls `PostChain::Apply`, or `ApplyAo` for ambient occlusion without the chain. `D3D11Renderer` wraps its resolve
+  (`WrapD3D11Texture`), its R32F depth image (`WrapD3D11ShaderView`) and the output (`WrapD3D11Targets`: the host's texture
+  for `RenderToTexture`, else its RGBA8 target). Both keep only the depth pre-pass (it draws scene geometry) and the sky.
+  Deleted: the OpenGL renderer's 9 post programs, their uniforms and 16 of its GL target objects (`SizeSet` now parks 10 GL objects,
+  not 26); the Direct3D 11 renderer's 9 post pixel shaders, its bloom, ping and AO targets; `D3DPostHLSL.hpp`,
+  `OKAY_SSAO_HLSL`, `OKAY_DOF_HLSL`, `OKAY_BLOOM_KNEE_SRC`; BloomPass's twins. About 1070 lines removed from the engine
+  (`git diff --numstat`), about 1110 added (PostChain.cpp is 600 lines, most of it the commented sources).
+- **Where the copies disagreed (what was picked).**
+  1. Reading the depth image: OpenGL sampled its packed RG8 depth with a LINEAR filter (blending the high and low bytes of
+     neighbouring depths: wrong depths at every depth edge); Direct3D 11 read the texel (`Load`). Picked: the nearest texel,
+     for ambient occlusion and depth of field. Visible change on OpenGL: AO and depth of field at depth edges (bench scene
+     `postall`: 25 884 of 57 600 pixels differ, 1 504 by more than 4 / 255, at most 40 / 255, mean 0.66 / 255). With a
+     linear sampler the new chain gives the old OpenGL frame exactly (0 pixels differ; checked once, then put back).
+  2. The depth of field's half-size copy: OpenGL took one bilinear tap per half-size texel (an exact 2 x 2 average);
+     Direct3D 11 took four bilinear taps at +-1 full texel (a 4 x 4 average, a wider blur). Picked OpenGL's (it is what the
+     software renderer and DofMath.hpp describe). Visible change on Direct3D 11 (unverified): a slightly sharper blur.
+  3. Applying the occlusion: OpenGL blended it onto the resolve (frame x ao), Direct3D 11 wrote a separate full-size copy.
+     Same maths; picked the blending (one full-size target and pass fewer on Direct3D 11).
+  4. Quarter-size bloom: OpenGL half / 2, Direct3D 11 full / 4 (the same except for some odd sizes). Picked OpenGL's.
+  The Direct3D 11 renderer still runs ambient occlusion only with the chain (OpenGL also without it): unchanged.
+- **The software renderer keeps its own C++ passes** (rule 2b: no measured path slower). `bench_gpu_frame` ("software_post"
+  line, the same effects on the same frame, Mesa machine shared with other work): the software renderer's passes 3.6 ms at
+  320x180 and 14.8 ms at 640x360; the chain on the RHI's Software device 476 ms and 1703 ms (540 ms and 2161 ms with
+  ambient occlusion): about 130 times slower. The Software device runs one interpreted CPU program per pixel per pass, on one
+  thread; it stays the reference picture, not a renderer.
+- **Direct3D 12: not wired.** `D3D12Renderer` has no post chain, and the RHI device cannot run one on its targets yet: it
+  needs a `WrapD3D12Texture` (an existing resource and its current state), the renderer's frame list sent before the RHI's
+  list and its read-back recorded after it (both on one queue: `CreateD3D12Device(dev, queue)`), an RGBA16F scene target
+  with linear output from its mesh shader, and a depth pre-pass. The RHI's Direct3D 12 device runs the chain on its own
+  textures in the `rhi_d3d12` test (WARP, unverified).
+- **Xbox (UWP): the RHI's shaders are in the precompiled shader bundle.** A UWP app cannot compile HLSL, so before this round
+  the RHI bloom and particles were off on Xbox, and moving the post chain would have turned it off too. Now every stage of the
+  RHI's own programs (the 11 post / bloom programs, particles, the pixel blit: 15 distinct stages, the full-screen vertex stage
+  shared) is in the same bundle as the renderer's shaders (`ShaderBundle.hpp`). Each stage is its own small HLSL file (kHlslPrelude
+  + the stage, as the device would compile it), compiled by fxc on its own; its entry is named by the FNV-1a 64 of that text
+  (`shaderbundle::RhiStageEntry`), and the RHI's Direct3D 11 device, built with `OKAY_XBOX_UWP`, computes the same name and takes the
+  bytecode from the renderer's bundle (`D3D11Renderer::BundleShader`). The stage texts come from the engine's code
+  (`rhi::BundleStagesText`) and are committed as `platform/xbox_uwp/shaders/rhi_stages.txt` (a build input, not a doc), which
+  `scripts/xbox-compile-shaders.ps1` hands to `okay-shaders dump`; the `rhi` test fails while that file differs from what the code
+  makes and rewrites it with `OKAY_RHI_STAGES_WRITE=1`. The manifest's source hash covers the renderer's HLSL and the stages file
+  (`BundleIdentity`), so a bundle built before an RHI shader changed is refused, as before for the renderer's HLSL. The bundle has 10
+  renderer entries (the 7 old post entries are gone) plus the 15 RHI stages. Tests: `xbox_uwp_runtime` (the committed file has a
+  pixel stage for each of the 13 programs; okay-shaders' manifest over fake bytecode loads and every stage is found; a bundle made
+  for the renderer's text alone is refused; a stage fxc failed on only warns), `rhi` (the file is current; every stage the device
+  would ask for, for every program, is found in such a bundle; hostile stage files are refused). Run here once: `okay-shaders
+  dump / manifest / verify` over fake bytecode (25 entries, verify OK; a changed stages file is refused), and our own HLSL compiler
+  (okay-winrun's D3DCompile, tools/okaywinrun) compiles all 15 RHI stage files and the 10 renderer entries as written into the
+  package's work folder. Not run: Microsoft's fxc (Windows only), a UWP build, a console: UNVERIFIED.
+- **Tests.** `rhi` (Software: all 11 programs compile and pass the HLSL, MSL and layout checks; every effect runs; a flat
+  frame passes ambient occlusion, depth of field and edge smoothing unchanged; bloom of a dark frame is dark, a bright spot
+  glows; target sets per size, at most 4; nothing leaks), `software_scene_post` (the chain's uber pass on the Software device
+  equals `ScenePostColor` and `ScenePostVignette` within 1 / 255; red when the uber source is broken on purpose: 13 / 255),
+  `rhi_gl` (each effect alone and all together, OpenGL against Software, compared as seen (colour x coverage): largest
+  difference 2 / 255 per effect, 12 / 255 on 3 pixels with everything on; each effect changes the picture), the text tests
+  `d3d_post_hlsl`, `ssao_math`, `dof_math`, `post_quality_math` (the one source, no copy left in either renderer),
+  `gl_post_alpha` and `okayshader_gl` unchanged and passing. Windows only, on WARP: `rhi_d3d11` and `rhi_d3d12` run the
+  same post checks against Software (`RunPostChecks` in `tests/rhi_device_checks.hpp`); `d3d11_renderer` turns every effect
+  on (the frame changes, saturation 0 makes every covered pixel grey, `RenderToTexture` equals `RenderToPixels`).
+  The Direct3D parts were syntax-checked with MinGW (`x86_64-w64-mingw32-g++-win32 -fsyntax-only`, also with
+  `OKAY_XBOX_UWP`), not linked and not run: UNVERIFIED until the windows-tests workflow runs them.
+- **Numbers** (`bench_gpu_frame`, Mesa llvmpipe under Xvfb: a software GL, its "GPU" is the CPU; the machine was shared).
+  Counts per frame did not change for any scene (postall: 628 draws, 881 constants, 16 program switches; postlite: 496,
+  639, 8). Pictures: identical for every scene except `postall` (the depth sampling above). CPU ms, median of 5 runs of 40
+  frames each, old binary and new binary run in turn: postlite 29.6 -> 30.1 (320x180), 43.1 -> 40.9 (640x360); postall
+  34.5 -> 35.6 (320x180), 53.0 -> 51.7 (640x360). The runs of one binary spread by 3 to 7 ms, so no change is measurable.
+- **Not done.** The software renderer on the chain (step 7, see above); Direct3D 12 (above);
+  the okay-ms tool's engine-shader check (`tools/okayms/tests/winrun_d3d`) no longer compiles the post shaders, which are
+  not in a .cpp literal any more (it could read rhi_stages.txt; it needs Wine, which this machine does not have, so it was not
+  run; the WARP tests and the okay-winrun compile above cover them).
+- **Not done.** The software renderer on the chain (step 7, see above); Direct3D 12 (above); RHI shaders in the Xbox
+  bundle; the okay-ms tool's engine-shader check (`tools/okayms/tests/winrun_d3d`) no longer compiles the post shaders,
+  which are not in a .cpp literal any more (the WARP tests compile them instead).
+
+## Vulkan (round 5, 2026-12-04, branch `local/render-vulkan`)
+
+A native Vulkan device for the RHI, our own code end to end: no Khronos header, no loader library linked, no glslang, shaderc
+or SPIRV-Tools (rule 19a). Off unless Vulkan is present, and no renderer picks it yet: the player and the editor keep their
+backends.
+
+- **Declarations** (`RHI/VulkanApi.hpp`, namespace `okay::vk`): only what the device calls, typed by us from the public Vulkan
+  1.0 specification (function names and parameters, structure members in order, enumerant values). Layout checks at compile
+  time: `VkPhysicalDeviceLimits` 504 bytes, `VkPhysicalDeviceProperties` 824, `VkPhysicalDeviceMemoryProperties` 520,
+  `VkGraphicsPipelineCreateInfo` 144, `VkImageMemoryBarrier` 72, `VkBufferImageCopy` 56 (on 64-bit). The properties are read
+  into a buffer with 1 KB to spare, and only the first limits (the 2D image size) are used. Recorded in
+  `docs/status/THIRD_PARTY.md` as interface facts, flagged for the owner like the DirectX facts of rule 24e.
+- **Loader**: `libvulkan.so.1` / `vulkan-1.dll` opened at run time (`dlopen` / `LoadLibrary`), every function from
+  `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr`. `rhi::CreateVulkanDevice(&why)` returns null and says why when there is
+  no loader, no driver (`VK_ERROR_INCOMPATIBLE_DRIVER`), no physical device or no graphics queue; the caller falls back as
+  before. Physical device: a discrete one first, then integrated, virtual, CPU.
+- **SPIR-V** (`Render/Spirv.hpp`, `Render/Spirv.cpp`): `spirv::Module` writes SPIR-V 1.0 (Shader capability, GLSL.std.450,
+  Logical / GLSL450): types and constants made once, `main` written block by block, the sections laid out in the order the
+  specification asks. `spirv::Validate` is our own structural checker, written from the specification's validation rules
+  and the Vulkan shader-interface rules: header, word counts, logical layout, ids below the bound and defined once, values
+  defined before use (stricter than the dominance rule, enough for what we write), types well formed and non-aggregate
+  types not repeated, the operand types of every instruction we write, decorations (Block, Offset at its alignment, no
+  overlap, MatrixStride and ColMajor on matrices, Location on every non-built-in interface variable, DescriptorSet and
+  Binding on resources), entry points and their interface lists, OriginUpperLeft on fragment stages, block structure
+  (labels, terminators, merge instructions just before their branch, one construct per merge block), OpKill and implicit-LOD
+  sampling only in fragment stages. It knows only the instructions we write and refuses anything else.
+  `spirv::Disassemble` prints a module as text.
+- **OkayShader's SPIR-V** (`OkayShader.cpp`, `SpirvEmitter`): the same syntax tree as the text outputs. Locals, loop
+  variables and the surface outputs are Function variables (load / store, no phi); `if` is a structured selection, `for` a
+  structured loop with an int counter (as the GLSL text), `discard` is OpKill (statements after it are not written: never
+  reached). The helpers (`ok_mod`, `ok_smooth`, `ok_norm`, the noise and hash cells) are written inline with the same
+  operations in the same order as the GLSL; `!=` on floats is the unordered compare, the others ordered. Two hosts: the pass
+  (uv at location 0; time at byte 0, property i at 16 + 16 i) and the surface (world, normal, uv, colour at 0-3; time at
+  128, eye at 144, property i at 160 + 16 i, V and N normalised with the GLSL host's fallbacks). Written only when asked
+  (`CompileOptions::spirv`, or `rhiRegisters`, which the post chain uses): the renderers' own compiles stay as fast as before
+  (the `everything` test source: 0.124 ms per compile before, 0.125 ms after without SPIR-V, 0.27 ms with both modules;
+  g++ -O2, best of 5 x 200, a scratch timing, not a gated benchmark).
+- **Binding rules** (`spirv::kRhiSet` and friends): descriptor set 0; the uniform block at binding 0 (a Block struct with the
+  description's offsets; a stage declares only the fields it reads); texture slot i at binding 1 + i, a combined image and
+  sampler; vertex attribute i at input location i; varyings by location; colour at output location 0. `rhi::ValidateSpirvDesc`
+  checks a description against them; the device runs it before `vkCreateShaderModule`.
+- **rhiClip on Vulkan**: z' = (z + w) / 2 (depth 0..1), y NOT flipped: Vulkan's NDC y = -1 is framebuffer row 0, which is the
+  RHI's row 0, so rows, viewports and texture coordinates need no change. Vulkan's polygon area has the opposite sign of
+  OpenGL's for the same coordinates, so the RHI's counter-clockwise front faces are `VK_FRONT_FACE_CLOCKWISE`.
+- **The device** (`RHI/VulkanDevice.cpp`):
+  - Frames in flight: 3 slots, each with a command pool, an upload ring (1 MB pages of host-visible coherent memory, mapped
+    once: uniforms, dynamic buffers, staging; uploads over 4 MB get their own buffer) and descriptor pools (512 sets each,
+    more made when one fills). One command buffer records at a time; `Flush` submits it with a fence from a pool and a
+    serial number. `EndFrame` flushes, takes the next slot and waits only for that slot's last submission (framesInFlight
+    frames ago, `Stats::frameWaits`); `ReadTexture` waits for its own copy (`Stats::cpuWaits` counts both). No full wait per
+    frame.
+  - Binding model: one descriptor set layout and pipeline layout for every pipeline (binding 0 uniform buffer, 1-8 combined
+    image samplers); a draw whose uniforms or textures changed takes a set from the frame's pool; the uniform block is a
+    256-byte-aligned ring range. Empty slots hold a 1x1 zero texture and a nearest / clamp sampler.
+  - Pipelines: one `VkPipeline` per distinct (description, colour format, depth format), cached by those bytes
+    (`rhi::VulkanPipelineCount`); made against a render pass of those formats (compatible with every load-op variant);
+    viewport and scissor dynamic. A vertex input the shader reads but the layout does not give reads (0, 0, 0, 1) from a
+    stride-0 buffer, as OpenGL's default attribute.
+  - Render passes cached per (formats, load ops); framebuffers per (colour, depth) texture pair, dropped with either texture.
+  - States: every image's layout is tracked; recorded transitions, attachments and sampled textures become image barriers
+    (batched, a second change of one image in a batch flushes first) only when the layout changes, attachments once per
+    pass; all before `vkCmdBeginRenderPass`. Buffers: one global barrier after uploads before the next pass (transfer write
+    to vertex, index, uniform, shader reads) and one before an upload that follows draws.
+  - Memory: our own sub-allocator (`RHI/VulkanMemory.hpp`, `rhi::RangeAllocator` per block): 32 MB blocks per memory type,
+    buffers and images in separate blocks (so `bufferImageGranularity` never matters), anything over 16 MB a block of its
+    own. `rhi::VulkanMemoryBlocks` counts the blocks.
+  - Lifetime: `Destroy` keeps a resource for framesInFlight `EndFrame` calls; its Vulkan objects then wait in a list tagged
+    with the serial of the last submission that may use them.
+  - The pixel conversions (RGBA16F as halves) moved from `D3DShared.hpp` to `BackendTables.hpp` (`table::ToGpu`,
+    `table::FromGpuRow`), one copy for the Direct3D and Vulkan devices; so did the ring and submit bookkeeping the Direct3D 12
+    and Vulkan devices share (`table::InitBufferRecord`, `UpdateRingBuffer`, `DiscardRingBuffer`, `MakeSwapChain`,
+    `ReleaseSwapChain`, `SubmitBindings`; Direct3D 12 compile-checked with MinGW only after the move).
+- **Tests.** `okayshader_spirv` (headless): a minimal fragment module word for word, the full-screen vertex stage as text and
+  OkayShader's block structure for `if` + `discard` and for a loop, all worked out by hand from the specification; 15 broken
+  modules each refused for the right reason; every RHI shader (11 post programs, bloom, particles, pixel blit, the 3 test
+  shaders) and every example `.okayshader` (pass and surface hosts) passes the checker and `ValidateSpirvDesc`.
+  `rhi_vulkan` (Linux and Windows): the sub-allocator's bookkeeping on every machine; with a driver, the shared device checks
+  of `rhi_d3d11` / `rhi_d3d12` (upload and read-back, the test scene, instancing, particles and the post chain against
+  Software) and the explicit-device checks now shared with `rhi_d3d12` (`RunExplicitDeviceChecks`: pipeline cache, barriers,
+  the frame ring, a long-lived dynamic buffer), plus 300 small buffers in at most one more memory block. Without a driver
+  it prints `SKIP: no Vulkan: ...` and exits 77.
+- **Unverified: the device itself.** This machine has `libvulkan.so.1` but no installable client driver, so
+  `CreateVulkanDevice` stops at `vkCreateInstance` and `rhi_vulkan` skips; no Vulkan driver or tool was installed (rule 19a).
+  Every line after instance creation, and whether a driver accepts our SPIR-V (our checker is not Khronos's), stays
+  unverified until `rhi_vulkan` runs on a machine with a driver. Compiled with g++ (Linux) and `x86_64-w64-mingw32-g++-win32
+  -fsyntax-only`.
+- **Not done.** A Vulkan swap chain (surface, present) and a painter; a renderer that picks Vulkan; wrapping a renderer's own
+  images; depth read-back; validation layers (a third-party tool: not loaded); SPIR-V for lit surfaces (they are not on the
+  RHI yet); linear filtering of RGBA32F is optional in Vulkan and not checked per device.

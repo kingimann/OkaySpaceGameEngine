@@ -57,29 +57,29 @@ static Files MakeBundle(const char* src, Manifest* mOut = nullptr) {
 static void ShaderTests() {
     const char* src = okay::D3D11BundleSourceText().c_str();
     // every entry the renderer asks for really exists in the HLSL text
-    CHECK(Entries().size() == 17); CHECK(std::string(okay::D3D11BundleSourceText()).find(std::string(okay::D3D11HlslSource())) == 0);   // the renderer text is unchanged and comes first
+    CHECK(Entries().size() == 10); CHECK(std::string(okay::D3D11BundleSourceText()).find(std::string(okay::D3D11HlslSource())) == 0);   // the renderer text is unchanged and comes first
     for (const EntryReq& q : Entries()) CHECK(std::strstr(src, (std::string(q.entry) + "(").c_str()) != nullptr);
     CHECK(Fnv1a64("", 0) == 14695981039346656037ull);              // FNV-1a published test vector
     CHECK(Fnv1a64("a", 1) == 0xaf63dc4c8601ec8cull);
     CHECK(Fnv1a64("foobar", 6) == 0x85944171f73967e8ull);
 
     Files f = MakeBundle(src);
-    { Bundle b; std::string e; CHECK(b.Load(Reader(f), src, &e)); CHECK(b.Count() == 17); CHECK(b.Find("VSMain") && b.Find("PSDof")); CHECK(!b.Find("Nope")); CHECK(b.Warnings().empty()); }
+    { Bundle b; std::string e; CHECK(b.Load(Reader(f), src, &e)); CHECK(b.Count() == 10); CHECK(b.Find("VSMain") && b.Find("PSAoDepth")); CHECK(!b.Find("Nope")); CHECK(b.Warnings().empty()); }
     // the manifest round-trips
-    { Manifest m; std::string e; CHECK(ParseManifest(std::string(f["shaders.manifest"].begin(), f["shaders.manifest"].end()), m, &e)); CHECK(m.records.size() == 17); CHECK(WriteManifest(m) == std::string(f["shaders.manifest"].begin(), f["shaders.manifest"].end())); }
+    { Manifest m; std::string e; CHECK(ParseManifest(std::string(f["shaders.manifest"].begin(), f["shaders.manifest"].end()), m, &e)); CHECK(m.records.size() == 10); CHECK(WriteManifest(m) == std::string(f["shaders.manifest"].begin(), f["shaders.manifest"].end())); }
     // a different HLSL text is refused (stale bytecode)
     { Bundle b; std::string e; CHECK(!b.Load(Reader(f), "changed text", &e)); CHECK(e.find("different HLSL") != std::string::npos); CHECK(b.Count() == 0); }
     // no manifest
     { Files g = f; g.erase("shaders.manifest"); Bundle b; std::string e; CHECK(!b.Load(Reader(g), src, &e)); CHECK(e.find("not found") != std::string::npos); }
     // a flipped byte in a required shader fails; in an optional shader it only warns and the entry is absent
     { Files g = f; g["okay3d_VSMain.cso"][5] ^= 1; Bundle b; std::string e; CHECK(!b.Load(Reader(g), src, &e)); CHECK(e.find("VSMain") != std::string::npos); }
-    { Files g = f; g["okay3d_PSDof.cso"][5] ^= 1; Bundle b; std::string e; CHECK(b.Load(Reader(g), src, &e)); CHECK(!b.Find("PSDof")); CHECK(b.Find("PSAo")); CHECK(b.Warnings().size() == 1); }
+    { Files g = f; g["okay3d_PSAoDepth.cso"][5] ^= 1; Bundle b; std::string e; CHECK(b.Load(Reader(g), src, &e)); CHECK(!b.Find("PSAoDepth")); CHECK(b.Find("PSSky")); CHECK(b.Warnings().size() == 1); }
     { Files g = f; g.erase("okay3d_PSMain.cso"); Bundle b; CHECK(!b.Load(Reader(g), src)); }
     { Files g = f; g.erase("okay3d_VSSkin.cso"); Bundle b; CHECK(b.Load(Reader(g), src)); CHECK(!b.Find("VSSkin")); }
     // not DXBC bytecode
     { Files g; for (const EntryReq& q : Entries()) g[FileNameFor(q.entry)] = Bytes("JUNKJUNK"); Manifest m; std::vector<std::string> w; std::string e; CHECK(!BuildManifest(Reader(g), src, m, w, &e)); }
     // build step: a missing required file refuses, a missing optional one warns
-    { Files g; for (const EntryReq& q : Entries()) g[FileNameFor(q.entry)] = Bytes("DXBCxx"); g.erase("okay3d_PSSky.cso"); Manifest m; std::vector<std::string> w; std::string e; CHECK(BuildManifest(Reader(g), src, m, w, &e)); CHECK(w.size() == 1); CHECK(m.records.size() == 16);
+    { Files g; for (const EntryReq& q : Entries()) g[FileNameFor(q.entry)] = Bytes("DXBCxx"); g.erase("okay3d_PSSky.cso"); Manifest m; std::vector<std::string> w; std::string e; CHECK(BuildManifest(Reader(g), src, m, w, &e)); CHECK(w.size() == 1); CHECK(m.records.size() == 9);
       g.erase("okay3d_VSMain.cso"); CHECK(!BuildManifest(Reader(g), src, m, w, &e)); }
     // hostile manifests
     { Manifest m; std::string e;
@@ -97,6 +97,45 @@ static void ShaderTests() {
     // wrong profile for a known entry
     { Manifest m; std::string e; std::string t = std::string(f["shaders.manifest"].begin(), f["shaders.manifest"].end());
       const std::size_t p = t.find("VSMain vs_4_0"); t.replace(p, 13, "VSMain ps_4_0"); CHECK(ParseManifest(t, m, &e)); CHECK(!CheckCoverage(m).empty()); }
+}
+
+// The RHI's shaders in the bundle (round 4): platform/xbox_uwp/shaders/rhi_stages.txt (generated from the engine's RHI programs and
+// kept current by the engine's `rhi` test) names a stage for every program the post chain, bloom, particles and the pixel blit use;
+// okay-shaders builds them into the same manifest, and the app finds each one (the name the RHI device computes is the stage's hash).
+static void RhiStageTests() {
+#if defined(OKAY_SOURCE_DIR)
+    std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/platform/xbox_uwp/shaders/rhi_stages.txt", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<RhiStage> stages; std::string e;
+    CHECK(ParseRhiStages(text, stages, &e));
+    if (!e.empty()) std::printf("rhi_stages.txt: %s\n", e.c_str());
+    std::set<std::string> pixelNames; int vertexStages = 0;
+    for (const RhiStage& st : stages) { if (st.profile == "ps_4_0") pixelNames.insert(st.name); else ++vertexStages; }
+    for (const char* n : {"post_blur", "post_blur_rgba", "post_ao", "post_ao_apply", "post_down", "post_uber", "post_dof_copy", "post_dof",
+                          "post_edge_smoothing", "bloom_bright", "bloom_add", "particles", "pixel_blit"}) {
+        if (!pixelNames.count(n)) std::printf("rhi_stages.txt has no pixel stage of %s\n", n);
+        CHECK(pixelNames.count(n) == 1);
+    }
+    CHECK(vertexStages >= 2);   // the full-screen quad (shared by every pass) and the particles' camera-facing quads
+    for (const RhiStage& st : stages) CHECK(RhiStageEntry(st.text, st.profile == "vs_4_0") == st.entry && st.text.find("rhiClip") != std::string::npos);
+    // okay-shaders' path: fake .cso files for every entry, the manifest over the renderer text AND the stages, then the app's load.
+    Files f;
+    for (const EntryReq& q : Entries()) f[FileNameFor(q.entry)] = Bytes(std::string("DXBC") + q.entry);
+    for (const RhiStage& st : stages) f[FileNameFor(st.entry)] = Bytes("DXBC" + st.entry);
+    const std::string identity = BundleIdentity(okay::D3D11BundleSourceText(), text);
+    Manifest m; std::vector<std::string> w;
+    CHECK(BuildManifest(Reader(f), identity.c_str(), m, w, &e, &stages)); CHECK(w.empty());
+    CHECK(m.records.size() == Entries().size() + stages.size());
+    const std::string mt = WriteManifest(m); f["shaders.manifest"] = Bytes(mt);
+    { Bundle b; CHECK(b.Load(Reader(f), identity.c_str(), &e)); for (const RhiStage& st : stages) CHECK(b.Find(st.entry) != nullptr); }
+    // the renderer's text alone (a program built before the RHI stages were added) does not accept this bundle
+    { Bundle b; CHECK(!b.Load(Reader(f), okay::D3D11BundleSourceText().c_str(), &e)); }
+    // a stage fxc could not compile only warns; the rest of the bundle loads
+    { Files g = f; g.erase(FileNameFor(stages.empty() ? std::string("x") : stages[0].entry)); Manifest m2; std::vector<std::string> w2;
+      CHECK(BuildManifest(Reader(g), identity.c_str(), m2, w2, &e, &stages)); CHECK(w2.size() == 1); }
+#else
+    std::printf("RhiStageTests: skipped (no OKAY_SOURCE_DIR)\n");
+#endif
 }
 
 using namespace okay::xbox;
@@ -1099,7 +1138,7 @@ static void TextEntryTests() {
 }
 
 int main() {
-    ShaderTests(); DisplayTests(); BuildPlanTests(); LogTests(); SourceRootTests(); RunnerTests(); HostTests(); LifecycleTests(); InputTests(); PadClassTests(); PathTests(); AudioTests(); BackendTests(); AuditTests(); ConfigTests(); RasterTests(); OverlayMathTests(); RecoveryTests(); HttpTests(); OwnHttpTests(); TitleSafeTests(); PadSyncTests(); SuspendTests(); PadPowerTests(); TextEntryTests();
+    ShaderTests(); RhiStageTests(); DisplayTests(); BuildPlanTests(); LogTests(); SourceRootTests(); RunnerTests(); HostTests(); LifecycleTests(); InputTests(); PadClassTests(); PathTests(); AudioTests(); BackendTests(); AuditTests(); ConfigTests(); RasterTests(); OverlayMathTests(); RecoveryTests(); HttpTests(); OwnHttpTests(); TitleSafeTests(); PadSyncTests(); SuspendTests(); PadPowerTests(); TextEntryTests();
     if (g_fail) { std::printf("%d FAILED\n", g_fail); return 1; }
     std::printf("xbox_uwp_runtime: all passed\n");
     return 0;

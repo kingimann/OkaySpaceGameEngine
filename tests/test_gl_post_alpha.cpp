@@ -68,7 +68,7 @@ int main() {
     for (int k = 0; k < 3; ++k)                          // ... and keeps its colour
         CHECK(std::abs(Ch(dof[32 * W + 32], k) - Ch(plain[32 * W + 32], k)) <= 3);
 
-    // Edge smoothing (the scene's "fxaa" switch; our own pass, kEdgeSmoothFrag, provenance audit A3). A turned cube
+    // Edge smoothing (the scene's "fxaa" switch; our own pass, rhi::PostChain's "post edge smoothing", provenance audit A3). A turned cube
     // has slanted, stair-stepped silhouette edges: the pass changes pixels along them, leaves flat areas and the
     // empty background alone, adds no ringing (every value stays inside its neighbourhood's range) and makes the
     // edges less stepped (less total variation).

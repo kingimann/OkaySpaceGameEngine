@@ -86,6 +86,9 @@ struct Inst {
     // OkayScript's borrows end with the call). opt/promote.cpp may then keep the slot's parts in registers between
     // such calls. Without it, only a slot whose address never reaches a call is.
     bool noEscape = false;
+    // An integer Add, Sub, And, Or, Xor or Mul whose result is kept as its low 32 bits, zero-extended (x64 selection
+    // folds "op t, a, b; mov.u32 d, t" into one 32-bit instruction when nothing else reads t).
+    bool low32 = false;
     // Set only inside x64 instruction selection (x64/select.cpp foldAddresses, on its own copy of the function): a Load
     // or Store whose address is a + disp, plus args[0] * scale when scale is above 0 (an x86-64 base + index * scale +
     // displacement operand). The optimizer and the other targets never see them.

@@ -44,6 +44,12 @@ void movImm(Image& im, int dst, std::int64_t v);
 void aluReg(Image& im, int opcode, int dst, int src);
 void aluImm(Image& im, int dst, std::int32_t imm, int ext);
 void imulReg(Image& im, int dst, int src);
+// The same operations on the low 32 bits (no REX.W: Intel SDM vol. 1, 3.4.1.1, a 32-bit result is zero-extended into the
+// whole 64-bit register): dst = (dst op src) mod 2^32, the upper half zero.
+void aluReg32(Image& im, int opcode, int dst, int src);
+void aluImm32(Image& im, int dst, std::int32_t imm, int ext);
+void imulReg32(Image& im, int dst, int src);
+void imulImm32(Image& im, int dst, int src, std::int32_t imm);
 void shiftCl(Image& im, int dst, int ext);
 void unaryF7(Image& im, int dst, int ext);
 void setcc(Image& im, int cc);

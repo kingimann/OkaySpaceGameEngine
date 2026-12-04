@@ -30,6 +30,7 @@ inline constexpr Crc32Table kCrc32Table{};
 #if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
 // CRC-32 in OkayScript (okayscript/engine/core/checksum.okay, built into the engine by cmake/OkayScriptSystems.cmake).
 extern "C" std::uint32_t okay_crc32(const std::uint8_t* data, std::uint64_t size, std::uint32_t crc);
+extern "C" std::uint32_t okay_adler32(const std::uint8_t* data, std::uint64_t size, std::uint32_t adler);
 #endif
 
 /// The C++ CRC-32: the fallback while the OkayScript version is being verified, and the reference the comparison
@@ -53,10 +54,9 @@ inline std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint
 inline std::uint32_t Crc32(const std::string& s, std::uint32_t crc = 0) {
     return Crc32(reinterpret_cast<const std::uint8_t*>(s.data()), s.size(), crc);
 }
-/// Adler-32 (zlib, RFC 1950 section 8.2): the engine's one copy (docs/engine/shared_code.md). Pass a previous result as
-/// `adler` to continue. Still C++ only: the OkayScript version (checksum.okay) is 1.24x slower, so it switches once
-/// the compiler closes that gap (rule 2b; docs/status/okayscript_migration.md).
-inline std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1) {
+/// The C++ Adler-32 (RFC 1950 section 8.2): the fallback while the OkayScript version is being verified, and the
+/// reference the comparison test checks it against.
+inline std::uint32_t Adler32Cpp(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1) {
     std::uint32_t a = adler & 0xFFFFu, b = adler >> 16;
     while (size > 0) {
         const std::size_t n = size < 5552 ? size : 5552;   // the longest run before the sums can overflow 32 bits
@@ -65,6 +65,15 @@ inline std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::ui
         data += n; size -= n;
     }
     return (b << 16) | a;
+}
+/// Adler-32 (zlib): the engine's one copy (docs/engine/shared_code.md). Pass a previous result as `adler` to continue.
+/// The OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_CHECKSUMS), otherwise the C++ one.
+inline std::uint32_t Adler32(const std::uint8_t* data, std::size_t size, std::uint32_t adler = 1) {
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
+    return okay_adler32(data, size, adler);
+#else
+    return Adler32Cpp(data, size, adler);
+#endif
 }
 /// Raw DEFLATE stream (RFC 1951).
 std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size);

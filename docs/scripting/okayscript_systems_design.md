@@ -4611,6 +4611,20 @@ mixing function and FNV-1a as the engine's header describes them; the box and sl
 and general geometry. Every file is our own code, ported from our own C++ (same structure and constants). Possible IP
 conflicts: none found (CellWidth's ranges are the engine's own, written from UAX #11's property as ranges; PCG, SplitMix
 and FNV are published algorithms, not copied code).
+### 59.6 Adler-32 at the C++ speed: 32-bit sums in one instruction (2026-12-04)
+
+Adler-32's inner loop (`a += p[i]; b += a` on `unsigned int` sums) was 9 x64 instructions a byte against g++'s 6: each
+sum was a 64-bit add into a scratch register, then a `mov r32, r32` back to keep the low 32 bits, so every sum's chain
+was two instructions long. OkayCodegen's x64 selection now folds "op t, a, b; mov.u32 d, t" (Add, Sub, And, Or, Xor,
+Mul) into one 32-bit instruction into d when the move follows at once and nothing else reads or sets t
+(`fuseLow32`, `x64/select.cpp`; `Inst::low32`): a 32-bit operation gives the low 32 bits of the 64-bit result and
+zeroes the upper half (Intel SDM vol. 1, 3.4.1.1), which is what the move kept. The loop is now `movzx; add r9d, ebx;
+add r8d, r9d; add; cmp; jb`. Adler-32 over 1 MiB: 0.92-1.05x the C++ time (three runs; was 1.24x), the same output;
+in the engine test over 16 MiB 0.97x. It now runs in the engine like CRC-32 (`Adler32` calls `okay_adler32` under
+`OKAY_OKAYSCRIPT_CHECKSUMS`, the C++ kept as `Adler32Cpp`), checked on 20,000 random buffers. ARM64's selection is separate and
+not changed by this (its Adler-32 speed is not measured: no real ARM64 machine here). bench_check compares ARM64 instruction counts only on this machine (no x64
+counter), so it shows no change; the x64 gain is the timing above.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

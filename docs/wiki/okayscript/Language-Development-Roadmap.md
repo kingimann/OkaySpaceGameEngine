@@ -139,7 +139,7 @@ in priority order. State on 2026-12-04:
 | 21 | Tables computed at compile time | **Done**: a module variable's starting value may be a function call, run while compiling (section 57); methods, `match` and the heap inside it not yet |
 | 22 | SIMD vector types | **Experimental**: ten 16-byte vector types, SSE2 on x86-64 and NEON on ARM64 (section 61; not yet run on real ARM64 or Windows) |
 | 23 | Arrays over 1 MiB, growable byte buffers | **Done**: array types up to 1 GiB; module variables over 1 MiB (section 56); locals and parameters stay under 1 MiB (OS2021); `List<unsigned char>` grows |
-| 24 | `dynamic` values inside module code | **Planned** (the word is refused: OS2011, "a later stage") |
+| 24 | `dynamic` values inside module code | **Done**: std.dynamic (null, bool, long, double, string, list, map), `as` checked while running, `d["key"]`, `d[0]`, operators, `foreach`, JSON both ways (RFC 8259) (section 62); not yet run on real ARM64 or Windows |
 | 25 | Floats in registers, inlining | **Done** |
 
 The 1 MiB limit, as the compiler says it today:

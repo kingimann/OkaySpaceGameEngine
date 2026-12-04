@@ -453,6 +453,10 @@ i32 main() {
 
 ### 2.5 Where the dynamic value fits
 
+(Built differently on 2026-12-04, section 62: a native program has no VM, so `dynamic` is a tagged value written in
+OkayScript in std.dynamic, not the VM's `okayscript::Value`. Passing values across the boundary to the script VM, as
+planned below, is not built yet.)
+
 `dynamic` is the same value the VM uses (`okayscript::Value`), so a module function can take and return script data.
 A script file calls `export`ed module functions; arguments are converted at the boundary (`f32` to a script number,
 `String` to text, a struct to a map) by code the compiler writes for each exported function. A module never sees the
@@ -1954,7 +1958,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 57): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | done (section 61): ten 16-byte vector types with operators, lanes, masks, select, min/max, sqrt, sums, shuffles, loads and stores; SSE2 on x64 and NEON on ARM64 through OkayCodegen's IR; `raster_bench` 1.35 to 1.47x of g++ -O2 |
 | 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 56): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<unsigned char>` is the growable buffer (section 22) |
-| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
+| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | done (section 62): `dynamic` is std.dynamic's tagged value (null, bool, long, double, string, list, map with keys in order), with literals and conversions, `as` checked while running, `d[i]`/`d["key"]`, operators, `foreach`, `print`, and JSON text both ways (`ParseJson` throws `JsonError` with line and column, `ToJson`); a script VM value is not passed across yet (2.5) |
 | 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
 
 ### 23.3 First comparative ports
@@ -4861,3 +4865,102 @@ groups so the ARM64 code is run here.
 encodings), the Arm Architecture Reference Manual A64 Advanced SIMD encoding tables, IEEE 754 for the float results,
 and the engine's own `TriangleSpan.hpp` for the benchmark's C++ side; our own code, no C intrinsic names. Possible IP
 conflicts: none found.
+
+## 62. `dynamic` values and JSON (2026-12-04)
+
+Row 24 of 23.2. Module code can now hold a value whose kind is known only while the program runs, which the engine
+needs for JSON files, dialogue data and Visual Scripting values (docs/status/okayscript_migration.md).
+
+### 62.1 Design
+
+- **A value in the standard library, not in the compiler.** A native program has no VM, so `dynamic` is a struct
+  written in OkayScript in `okayscript/std/dynamic.okay` (module `std.dynamic`): a kind (null, bool, long, double,
+  string, list, map) and 16 bytes for the value (a bool or long, a double, or the address of a heap part). A string's
+  heap part is a `string`; a list's is a `List<dynamic>`; a map's is two lists (keys and values, in the order the keys
+  were added) with a hash index once it has more than 8 keys (linear probing over positions, `HashStr` of the key;
+  built again after a removal). Twenty-four bytes in all; all zero bytes is null, so it starts as zeros and its
+  `Cleanup` of zeros does nothing (the rule for every type that needs cleanup).
+- **Owned like `List` and `string`.** A dynamic needs cleanup, so it moves; its `Cleanup` frees its heap part, which
+  cleans up what it holds (`CleanupAndFree`). There is no hidden sharing: `d.Copy()` makes a new one with the same
+  contents, all the way down. Reading an item gives a place inside its owner (`d["a"]` is a `ref` result), as `List`
+  does; taking it out needs `Copy`, `Pop`, `RemoveAt` (OS2058 says so).
+- **Map order.** Keys keep the order they were added in, so JSON read and written again keeps its order, and printing
+  is the same on every run. Equality of two maps does not depend on order (JSON objects are unordered).
+- **The compiler's part** (Check.cpp, "dynamic values" section; Frontend.cpp; ModuleParser.cpp; Lower.cpp's
+  `foreach`). The module is loaded only for programs that write the word `dynamic` (the parser notes it; Frontend adds
+  `std.dynamic` to std.core's imports, which makes it part of the prelude); others never read it. Then:
+  - a bool, a whole number, a float, a `string_view` or a `string` where a dynamic is wanted becomes one (Require
+    calls `FromBool`, `FromLong`, `FromUnsigned`, `FromDouble`, `FromText`, `FromString`); a literal there is a
+    `long` (or an `unsigned long` past the longs); `x as dynamic` too;
+  - `d as T` calls `AsBool`, `AsLong`, `AsDouble`, `AsString`, or `AsWholeIn(lo, hi) as T` for the narrower integer
+    types (the range of T written by the compiler);
+  - `d[i]` with any whole number calls `Get`/`At` (the index as a `long`), and `d[key]` with a `string_view` or a
+    `string` calls `GetKey`/`AtKey`; the place-changing forms are picked where the place changes, as for `List`;
+  - operators are the struct's methods (section 29): `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`,
+    `Equals`, `Compare`; a plain value on the left of a dynamic (`1 + d`) becomes a dynamic first;
+  - `print(d)` calls `PrintDynamic` (the JSON text);
+  - `foreach (v in d)` and `foreach (i, v in d)` call `LoopItems` (where the items of a list or the values of a map
+    lie, one after another) and `Count`, then walk them like an array's; `i` is the position (a map's key is
+    `d.KeyAt(i)`). The variable walked is frozen inside the loop (changing or moving it is OS2006/OS2057), so the items
+    cannot move under the loop.
+  The calls the checker makes name their function directly (a Name with the module in `qual`), so a program's own
+  function of the same name does not take their place.
+- **Wrong kinds are a panic.** `d as long` on a string, `+` on a bool, a missing key, an index out of range, `<` on
+  two lists: each is a panic with its own message, like an index out of range of a `List` (a bug in the program, not a
+  condition to handle). Every such operation has a check that does not panic (`Kind()`, `IsLong()`, `Has(key)`,
+  `Count()`), so a program that does not trust its data asks first. `==` never panics (different kinds are not equal).
+  Text that comes from outside is different: **`ParseJson` throws `JsonError`** (a typed error, section 35) with the
+  line, the column (in characters) and the reason, because bad input is normal there and must not stop the program.
+- **Numbers.** Two longs give a long (checked for overflow in a debug build, as long arithmetic is); a double on
+  either side gives a double; `+` also joins two strings. `==` and `<` compare a long and a double exactly (the
+  double's whole part, then its fraction), so `9007199254740993 == 9007199254740992.0` is false although converting
+  the long would round it. NaN is never equal and cannot be ordered (a panic).
+- **JSON (RFC 8259).** `ParseJson(text)`: one value with white space around it (section 2); objects, arrays, the
+  literals, strings (section 7: the two-character escapes, `\uXXXX`, UTF-16 surrogate pairs joined into one character,
+  a surrogate without its pair refused because UTF-8 cannot hold it, control characters refused, UTF-8 checked as
+  section 8.1 asks, Unicode table 3-7), numbers (section 6: a whole number that fits a long is a long; one with a
+  fraction or an exponent, or past the longs, is the nearest double, read by std.text's correctly rounded
+  `ParseF64Status`; `-0` is the double -0.0; a number past the doubles is refused). A key written twice in one object
+  is refused (section 4 leaves it open; refusing is the safe choice). Nesting deeper than 512 is refused
+  (`kJsonMaxDepth`): reading, copying, printing and cleaning up go one call deeper per level. `ToJson()`: no spaces,
+  keys in order, `"`, `\` and U+0000 to U+001F escaped, doubles as the shortest text that reads back as the same
+  double (std.text's `AppendF64`), so finite numbers make the round trip exactly; NaN and the infinities, which JSON
+  cannot write, become `null`.
+- **Names** are plain words of our own (rule 19g): `Kind`, `KindName`, `IsNull` ... `IsMap`, `AsBool`, `AsLong`,
+  `AsDouble`, `AsString`, `Count`, `Push`, `Pop`, `RemoveAt`, `Has`, `Set`, `Remove`, `KeyAt`, `Copy`, `ToJson`,
+  `AppendJson`, `ParseJson`, `DescribeJsonError`, `DynamicList()`, `DynamicMap()`, `DynamicKind`, `JsonError`.
+
+### 62.2 Tests (as run, linux-x64 machine, 4 cores, shared with other agents)
+
+- `run/dynamic_basic` (making values, `as`, kinds, lists, maps, `foreach`, `Copy`, building a map from null),
+  `run/dynamic_ops` (every operator, exact long/double comparison, a 100-key map through its index and removals),
+  `run/dynamic_json` (50 JSON texts worked out by hand from RFC 8259, mistakes with their line and column, bytes that are
+  not UTF-8, a round trip), `run/dynamic_json_big` (nesting of exactly 512 read, 513 refused, for arrays and objects;
+  20,000 records, 1.56 MB, read, walked and written back byte for byte the same). Each ends with `LiveBlocks()` 0: no
+  heap block is left, also after errors thrown in the middle of a document.
+- 9 `panic/dynamic_*` (each wrong-kind panic, a missing key, an index, a range, division by zero) and 10
+  `bad/dynamic_*` (what cannot become a dynamic, `as char`, an index of the wrong type, changing or moving the walked
+  value inside `foreach`, moving out of an item, ignoring `ParseJson`'s error, `&`).
+- All of them on linux-x64, linux-arm64 (simulated) and windows-x64 (stand-ins); the whole suite on the three targets.
+- `compare/json_bench`: a 300 KB document of 4,000 records read 30 times, walked and written back, against the engine's
+  own C++ reader and writer (`engine/include/okay/Core/Json.hpp`) with g++ -O2: the same checksums, 1.16 to 1.26 times
+  the C++ time (best of 3 CPU seconds, on a loaded machine). It is in the benchmark check's baseline; no other benchmark
+  changed.
+
+### 62.3 Not done yet
+
+- Passing a dynamic to and from the script VM (2.5): the engine's script hosts still use their own values.
+- `d.name` for a map key (`.` is for methods; `d["name"]` does it).
+- `foreach` gives a map's position, not its key directly (`d.KeyAt(i)`): the key's type would differ between lists and
+  maps, which the compiler cannot know.
+- Converting to `char`, a struct or an array, and from a struct or an enum (OS2002/OS2016): write the fields one by one.
+- Panic messages name the kind found but not the operation's operands (a panic message is a constant; the stack trace
+  names the method).
+- Nesting deeper than 512 made by a program (not read from JSON) is allowed; cleaning up or printing it goes one call
+  deeper per level and can run out of stack (a panic on linux-x64).
+- Pretty-printed JSON (with line breaks) is not written; `ToJson` writes one line.
+
+**Written from** RFC 8259 (JSON grammar, sections 2 to 8), the Unicode Standard's table 3-7 (well-formed UTF-8), RFC
+2781 (UTF-16 surrogate pairs), IEEE 754 (the exact comparison of a long and a double), and this design note; the hash
+index is a textbook open-addressing table. Our own code; the names are our own words. The benchmark's C++ side is the
+engine's own JSON code. Possible IP conflicts: none found.

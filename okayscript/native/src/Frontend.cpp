@@ -155,6 +155,19 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
         std::vector<std::string> chain;
         LoadImports(files, 0, DirectoryOf(path), target, read, chain, build);
         chain.clear();
+        // A program that writes the word `dynamic` gets std.dynamic in the prelude, as std.core's own imports are
+        // (design note 62); other programs never read it.
+        bool dynamic = false;
+        for (const SourceFile& f : files)
+            if (f.tree && f.tree->usesDynamic) dynamic = true;
+        if (dynamic) {
+            ImportDecl im;
+            im.path = "std.dynamic";
+            im.alias = "dynamic";
+            im.line = 1;
+            im.col = 1;
+            files[1].tree->imports.push_back(im);
+        }
         LoadImports(files, 1, DirectoryOf(path), target, read, chain, build);
     } catch (const LoadFailure& f) {
         SetError(r, f.index, f.error);

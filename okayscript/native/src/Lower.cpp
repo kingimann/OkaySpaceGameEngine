@@ -2784,6 +2784,31 @@ private:
             const Type* ct = s.expr->ty;
             Operand coll = Value(*s.expr);
             if (RefersToStorage(*s.expr)) LendForStatement(*s.expr);  // its items are read in place (design note 38)
+            if (s.dynItems >= 0) {
+                // A dynamic list or map (design note 62): std.dynamic's LoopItems gives where its items (a map's values)
+                // are, one after another, and Count how many; the checker keeps the dynamic unchanged in the loop.
+                auto call = [&](int fi) {
+                    Inst in;
+                    in.op = Op::Call;
+                    in.func = P.funcs[static_cast<std::size_t>(fi)].symbol;
+                    in.args.push_back(coll);
+                    in.dst = NewReg();
+                    return R(Emit(in).dst);
+                };
+                Operand base = call(s.dynItems);
+                Operand len = call(s.dynCount);
+                int idx = NewReg();
+                std::string cond, step, end;
+                ForEachHead(s, idx, len, cond, step, end);
+                std::size_t item = static_cast<std::size_t>(s.var);
+                SetVar(item, LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), ct->size))), ct));
+                if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+                LoopBody(*s.loop, end, step);
+                MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+                Jump(cond);
+                StartBlock(end);
+                return;
+            }
             Operand base = coll, len = I(ct->count);
             if (ct->kind == Type::Kind::Slice || ct->kind == Type::Kind::Str) {
                 base = R(Load(coll, 8, true));

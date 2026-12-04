@@ -1,0 +1,1 @@
+bad/dynamic_index_bool.okay:6:13: error OS2002: `[ ]` on a dynamic takes a whole number (an index of a list) or a string_view (a key of a map), found bool

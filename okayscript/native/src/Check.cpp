@@ -763,7 +763,6 @@ private:
         if (n == "double") return f64T;
         if (n == "char") return charT;
         RefuseOldTypeName(n, r.line, r.col);
-        if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
             int ii = n.find('.') == std::string::npos && ms.ifaces.count(n) ? ms.ifaces.at(n) : FindNamed(n, ms, kFindIface, r.line, r.col);
@@ -812,6 +811,8 @@ private:
             instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
+        if (n == "dynamic")  // std.dynamic is loaded when a file writes the word (Frontend.cpp); not found means it was not
+            Fail("OS2001", r.line, r.col, "`dynamic` needs the standard library's std.dynamic, which this build does not have");
         if (n == "String")  // std.text's text type is `string` now; a program's own String was found above
             Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
@@ -3052,9 +3053,29 @@ private:
         }
         case StmtKind::ForEach: {
             const Type* ct = Check(*s.expr, nullptr);
-            if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a string_view, found " + ct->name);
+            const bool dyn = IsDynamic(ct);
+            if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
+                s.dynItems = DynamicMethod(ct, "LoopItems", *s.expr);
+                s.dynCount = DynamicMethod(ct, "Count", *s.expr);
+            } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view or a dynamic, found " + ct->name);
             Consume(*s.expr, false);
+            // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
+            int frozen = -1;
+            if (dyn) {
+                const Expr* root = s.expr.get();
+                while (true) {
+                    if (root->kind == ExprKind::Field && !root->kids.empty()) root = root->kids[0].get();
+                    else if (root->kind == ExprKind::Call && root->fromIndex) root = root->kids[0]->kids[0].get();
+                    else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array)
+                        root = root->kids[0].get();
+                    else break;
+                }
+                if (root->kind == ExprKind::Name && root->var >= 0 && fn->vars[static_cast<std::size_t>(root->var)].frozenAt == 0) {
+                    frozen = root->var;
+                    fn->vars[static_cast<std::size_t>(frozen)].frozenAt = s.line;
+                }
+            }
             std::size_t outer = fn->vars.size();
             scopes.emplace_back();
             if (!s.idxName.empty()) {
@@ -3066,7 +3087,7 @@ private:
             if (s.name == s.idxName)
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
-            s.var = NewVar(s.name, ct == strT ? charT : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            s.var = NewVar(s.name, ct == strT ? charT : dyn ? ct : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
             fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
@@ -3079,6 +3100,7 @@ private:
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
+            if (frozen >= 0) fn->vars[static_cast<std::size_t>(frozen)].frozenAt = 0;
             return;
         }
         case StmtKind::Break:
@@ -3497,7 +3519,8 @@ private:
             Expr& call = const_cast<Expr&>(*root);
             Expr& recv = *call.kids[0]->kids[0];
             const StructInfo& si = P.structs[static_cast<std::size_t>(recv.ty->structId)];
-            auto at = si.methods.find("At");
+            const std::string atName = call.kids[0]->text == "GetKey" ? "AtKey" : "At";  // d["key"] (design note 62)
+            auto at = si.methods.find(atName);
             if (at == si.methods.end())
                 FailAt("OS2006", call, "`[ ]` on " + si.name + " lends its items to be read only (it has no `At` method)");
             FuncInfo& g = P.funcs[static_cast<std::size_t>(at->second)];
@@ -3509,7 +3532,7 @@ private:
             }
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
-            call.kids[0]->text = "At";
+            call.kids[0]->text = atName;
             if (g.lazy && !g.used) g.usedAt = Where(call);
             g.used = true;
             return -1;
@@ -3548,12 +3571,19 @@ private:
             Fail("OS2006", line, col, "`" + vi.name + "` is the copy an `own` lambda keeps: it can be read, not changed (a "
                                       "lambda without `own` borrows it and can change it)");
         if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
+        if (vi.frozenAt)
+            Fail("OS2006", line, col, "`" + vi.name + "` is walked by the `foreach` on line " + std::to_string(vi.frozenAt) +
+                                      ": it cannot be changed inside that loop (its items would move)");
     }
 
     // `from` may be used where `to` is wanted: the same type, a widening of a whole number, or an array where a slice
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (IsDynamic(to)) {  // a value where a dynamic is wanted becomes one (design note 62)
+            ToDynamic(e, from);
+            return;
+        }
         if (to->kind == Type::Kind::CFunc && from->kind == Type::Kind::Func)
             FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
                                     ": only an `export \"C\"` or `extern \"C\"` function has a C address (design note 41)");
@@ -3582,6 +3612,148 @@ private:
             FailAt("OS2062", e, "expected " + to->name + ", found " + from->name + ", which does not implement it" +
                                     (from->kind == Type::Kind::Struct ? " (write `struct " + from->name + " : " + to->name + "`)" : std::string()));
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
+    }
+
+
+    // ---- dynamic values (design note 62). The type `dynamic` is std.dynamic's struct of that name; the language's forms
+    // on it become calls of that module: a value where a dynamic is wanted (FromLong, FromText, ...), `as` both ways,
+    // `d[i]` and `d["key"]`, `print(d)` and `foreach`. Operators are its methods (Plus, Equals, Compare, ...), as on any
+    // struct; a value on the left of one with a dynamic on the right becomes a dynamic first.
+    bool IsDynamic(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->structId < 0) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        return si.name == "dynamic" && si.module == "std.dynamic";
+    }
+    static Expr IntLit(long long v, int line, int col) {
+        Expr n = MakeNode(ExprKind::Int, line, col);
+        n.text = std::to_string(v < 0 ? -(v + 1) : v);
+        if (v >= 0) return n;
+        // -(m) - 1 keeps the smallest long a constant expression of literals that never overflows on the way
+        Expr neg = MakeNode(ExprKind::Unary, line, col);
+        neg.op = "-";
+        neg.kids.push_back(std::make_unique<Expr>(std::move(n)));
+        Expr one = MakeNode(ExprKind::Int, line, col);
+        one.text = "1";
+        Expr sub = MakeNode(ExprKind::Binary, line, col);
+        sub.op = "-";
+        sub.kids.push_back(std::make_unique<Expr>(std::move(neg)));
+        sub.kids.push_back(std::make_unique<Expr>(std::move(one)));
+        sub.parens = true;
+        return sub;
+    }
+    // e, checked already as `from`, becomes the call `func(e)` of std.dynamic, checked.
+    void DynamicCall(Expr& e, const Type* from, const std::string& func) {
+        auto inner = std::make_unique<Expr>(std::move(e));
+        inner->prechecked = true;
+        inner->ty = from;
+        Expr call = MakeNode(ExprKind::Call, inner->line, inner->col);
+        auto callee = std::make_unique<Expr>(MakeNode(ExprKind::Name, inner->line, inner->col));
+        callee->text = func;
+        callee->qual = "std.dynamic";
+        call.kids.push_back(std::move(callee));
+        call.kids.push_back(std::move(inner));
+        e = std::move(call);
+        Check(e, nullptr);
+    }
+    // A bool, a whole number, a float, a string_view or a string where a dynamic is wanted: the dynamic that holds it.
+    void ToDynamic(Expr& e, const Type* from) {
+        const char* func = nullptr;
+        if (from == boolT) func = "FromBool";
+        else if (from->IsInt()) func = from->isSigned ? "FromLong" : "FromUnsigned";
+        else if (from->IsFloat()) func = "FromDouble";
+        else if (from == strT) func = "FromText";
+        else if (from->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(from->structId)].name == "string" &&
+                 P.structs[static_cast<std::size_t>(from->structId)].module == "std.text")
+            func = "FromString";
+        if (!func)
+            FailAt("OS2002", e, "expected dynamic, found " + from->name +
+                                    ": a dynamic is made from a bool, a whole number, a float, a string_view or a string "
+                                    "(lists and maps: DynamicList(), DynamicMap())");
+        DynamicCall(e, from, func);
+    }
+    // `d as T`: the value inside, checked while running (a panic for another kind, or a number T cannot hold).
+    const Type* DynamicCast(Expr& e, const Type* to) {
+        Expr& k = *e.kids[0];
+        std::string method;
+        if (to == boolT) method = "AsBool";
+        else if (to == strT) method = "AsString";
+        else if (to->IsFloat()) method = "AsDouble";
+        else if (to == i64) method = "AsLong";
+        else if (to->IsInt()) method = "AsWholeIn";
+        else
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert dynamic to " + to->name + " with `as`: a dynamic converts to a whole number type, float, "
+                 "double, bool or string_view (Kind() says what it holds)");
+        k.prechecked = true;
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        std::vector<std::unique_ptr<Expr>> args;
+        if (method == "AsWholeIn") {  // the range of the type: a whole number outside it is a panic
+            long long lo = 0, hi = 0x7FFFFFFFFFFFFFFFLL;
+            if (to->isSigned) {
+                lo = -(1LL << (to->size * 8 - 1));
+                hi = (1LL << (to->size * 8 - 1)) - 1;
+            } else if (to->size < 8) {
+                hi = static_cast<long long>((1ULL << (to->size * 8)) - 1);
+            }
+            args.push_back(std::make_unique<Expr>(IntLit(lo, e.line, e.col)));
+            args.push_back(std::make_unique<Expr>(IntLit(hi, e.line, e.col)));
+        }
+        Expr call = MakeNode(ExprKind::Call, e.line, e.col);
+        ToMethodCall(call, std::move(recv), method, std::move(args));
+        if ((method == "AsDouble" && to == f64T) || method == "AsLong" || method == "AsBool" || method == "AsString") {
+            e = std::move(call);
+            return CheckInner(e, nullptr);
+        }
+        e.kids[0] = std::make_unique<Expr>(std::move(call));  // then `as` the narrower type
+        return Cast(e);
+    }
+    // `d[i]` (a list item) and `d["key"]` (a map value): Get/At and GetKey/AtKey of std.dynamic, places to read or
+    // change (Changeable picks At and AtKey where the place is changed).
+    const Type* DynamicIndex(Expr& e, const Type* want) {
+        Expr& ix = *e.kids[1];
+        const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+        ix.ty = it;
+        ix.prechecked = true;
+        std::string method;
+        if (it == strT) {
+            method = "GetKey";
+        } else if (it->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(it->structId)].name == "string" &&
+                   P.structs[static_cast<std::size_t>(it->structId)].module == "std.text") {
+            method = "GetKey";
+            Expr view = MakeNode(ExprKind::Call, ix.line, ix.col);
+            ToMethodCall(view, std::move(e.kids[1]), "AsStr", {});
+            e.kids[1] = std::make_unique<Expr>(std::move(view));
+        } else if (it->IsInt()) {
+            method = "Get";
+            if (it != i64) {  // any whole number is an index: as a long (a negative one is out of range, a panic)
+                Expr cast = MakeNode(ExprKind::Cast, ix.line, ix.col);
+                cast.type = std::make_unique<TypeRef>();
+                cast.type->name = "long";
+                cast.type->line = ix.line;
+                cast.type->col = ix.col;
+                cast.kids.push_back(std::move(e.kids[1]));
+                e.kids[1] = std::make_unique<Expr>(std::move(cast));
+            }
+        } else {
+            FailAt("OS2002", ix, "`[ ]` on a dynamic takes a whole number (an index of a list) or a string_view (a key of a "
+                                 "map), found " + it->name);
+        }
+        e.kids[0]->prechecked = true;
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(e.kids[1]));
+        ToMethodCall(e, std::move(recv), method, std::move(args));
+        e.fromIndex = true;
+        return CheckInner(e, want);
+    }
+    // A method of std.dynamic's struct, marked used (the lowering calls it).
+    int DynamicMethod(const Type* dt, const std::string& name, const Expr& at) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(dt->structId)];
+        int m = si.methods.at(name);
+        FuncInfo& g = P.funcs[static_cast<std::size_t>(m)];
+        if (g.lazy && !g.used) g.usedAt = Where(at);
+        g.used = true;
+        return m;
     }
 
     // On linux-arm64 and windows-x64 a system call is turned into the target's own (Target.hpp): its number must be
@@ -3836,6 +4008,10 @@ private:
         }
         if (IsLiteralConst(e)) {
             if (want && want->IsFloat()) return FloatConstAt(e, want);
+            if (IsDynamic(want)) {  // a literal that becomes a dynamic: a long (or, past the longs, an unsigned long)
+                i128 v = Eval(e, i64);
+                return ConstAt(e, Fits(v, i64) ? i64 : u64);
+            }
             return ConstAt(e, want && want->IsInt() ? want : i32);
         }
         if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
@@ -4163,6 +4339,7 @@ private:
         }
         case ExprKind::Index: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            if (IsDynamic(bt)) return DynamicIndex(e, want);
             if (bt->kind == Type::Kind::Struct) {
                 // x[i] on a struct: x.Get(i), a place to read; Changeable turns it into x.At(i) where it is changed
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
@@ -4342,6 +4519,20 @@ private:
             }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
         }
+        if (!IsAnyLiteral(r) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
+            // a value on the left and a dynamic on the right (`1 + d`, `"a" == d`): the left becomes a dynamic first. The
+            // right side is checked with the hint the code below would give it (it is then prechecked for that code).
+            const Type* hint = want;
+            if (cmp) hint = !IsAnyLiteral(l) && l.ty && (l.ty->IsInt() || l.ty->IsFloat()) ? l.ty : nullptr;
+            const Type* rt = Check(r, hint);
+            r.prechecked = true;
+            if (IsDynamic(rt)) {
+                const Type* lt = Check(l, nullptr);
+                ToDynamic(l, lt);
+                l.prechecked = true;
+                return OperatorCall(e, rt, want);
+            }
+        }
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
@@ -4497,6 +4688,11 @@ private:
                 FailAt("OS2002", callee, "" + A(ft->name) + " cannot be called");
             return CallValue(e, ft);
         }
+        if (callee.kind == ExprKind::Name && !callee.qual.empty()) {  // a call the checker made (design note 62): no lookup
+            const ModScope& owner = ScopeOf(callee.qual);
+            auto fi = owner.funcs.find(callee.text);
+            if (fi != owner.funcs.end()) return CallFunction(e, fi->second, callee, callee.text);
+        }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
             !(fn && fn->isLambda && Capture(callee.text) >= 0) &&
             P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text) &&
@@ -4530,6 +4726,13 @@ private:
                 else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
+                else if (IsDynamic(t)) {  // its JSON text (design note 62)
+                    e.kids[1]->ty = t;
+                    e.kids[1]->prechecked = true;
+                    callee.text = "PrintDynamic";
+                    callee.qual = "std.dynamic";
+                    return Call(e);
+                }
                 else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a string_view, found " + t->name);
                 return voidT;
             }
@@ -4714,6 +4917,9 @@ private:
             if (v.lentToClosure)
                 FailAt("OS2064", e, "`" + e.text + "` is borrowed by the lambda kept on line " + std::to_string(v.lentToClosure) +
                                     ": its value cannot move out while that lambda may still use it");
+            if (v.frozenAt)
+                FailAt("OS2057", e, "`" + e.text + "` is walked by the `foreach` on line " + std::to_string(v.frozenAt) +
+                                        ": its value cannot move out inside that loop");
             if (v.borrowed)
                 FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
                                         (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
@@ -4727,7 +4933,8 @@ private:
         if (e.kind == ExprKind::Name)
             FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
         FailAt("OS2058", e, "" + A(t->name) + " cannot move out of a field, an element or a place a call lends: it stays "
-                            "with its owner (put another value in its place, or call a method that takes it out)");
+                            "with its owner (put another value in its place, or call a method that takes it out" +
+                            std::string(IsDynamic(t) ? "; `.Copy()` makes a new dynamic with the same contents" : "") + ")");
     }
     static bool RawRoot(const Expr& e) { return BehindRawPointer(e); }
     // `return e` in a function with a `ref` result: e must be a place inside a parameter that the caller lent (a
@@ -6068,6 +6275,13 @@ private:
             from = Check(k, nullptr);
         }
         if (from == to) return to;
+        if (IsDynamic(from)) return DynamicCast(e, to);
+        if (IsDynamic(to)) {  // `x as dynamic`: the dynamic that holds x
+            std::unique_ptr<Expr> kid = std::move(e.kids[0]);
+            ToDynamic(*kid, from);
+            e = std::move(*kid);
+            return e.ty;
+        }
         if (from->IsPlainEnum() && to->IsInt()) return to;  // a case's number
         if (to->kind == Type::Kind::Enum)
             Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`: name one of its cases");

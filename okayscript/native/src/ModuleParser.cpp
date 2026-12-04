@@ -43,11 +43,16 @@ public:
                 types_.insert(t_[i + 1].text);
             }
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (std.core)
+        // `dynamic` (design note 62): std.dynamic's type, loaded only for programs that write the word
+        types_.insert("dynamic");
+        for (const Token& tk : t_)
+            if (tk.type == Tok::Ident && tk.text == "dynamic") usesDynamic_ = true;
     }
 
     ModuleFile File(const std::string& path) {
         ModuleFile m;
         m.path = path;
+        m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
         if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
               Peek(1).line == first.line))
@@ -202,6 +207,7 @@ private:
     };
     std::set<std::string> structs_;
     std::set<std::string> types_;
+    bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads std.dynamic)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda

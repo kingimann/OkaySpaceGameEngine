@@ -1,0 +1,98 @@
+module dynamic_basic
+
+// dynamic values (design note 62): made from literals and variables, read back with `as`, Kind() and the Is
+// methods, lists and maps built with Push, `d[i]`, `d["key"]` and Set, foreach over both, Copy, and `print(d)`
+// (its JSON text). Every heap block is given back at the end (LiveBlocks() is 0).
+
+long Sum(dynamic list) {
+    long total = 0
+    foreach (v in list) {
+        total += v as long
+    }
+    return total
+}
+
+void Run() {
+    dynamic n = 5
+    dynamic big = 3000000000
+    dynamic f = 2.5
+    dynamic t = true
+    dynamic s = "héllo"
+    dynamic nothing = dynamic()
+    print(n as long)
+    print(big as long)
+    print(f as double)
+    print(t as bool)
+    print(s as string_view)
+    print(nothing.IsNull())
+    print(n.KindName())
+    print(f.KindName())
+    print(s.KindName())
+    print(nothing.KindName())
+    print(n.Kind() == DynamicKind.Long)
+    print(n.IsNumber() && f.IsNumber() && !s.IsNumber())
+    int small = n as int
+    print(small)
+    float half = f as float
+    print(half)
+    unsigned char b = 200
+    dynamic fromByte = b
+    print(fromByte as unsigned char)
+    string owned = string("moved in")
+    dynamic fromString = owned
+    print(fromString as string_view)
+
+    dynamic list = DynamicList()
+    list.Push(1)
+    list.Push(2)
+    list.Push(40)
+    print(list.Count())
+    print(Sum(list))
+    list[1] = 10
+    print(list[1] as long)
+    int i = 2
+    print(list[i] as long)
+    list[0] += 1
+    print(list[0] as long)
+
+    dynamic map = DynamicMap()
+    map["name"] = "Ann"
+    map["age"] = 37
+    map.Set("tags", DynamicList())
+    map["tags"].Push("a")
+    map["tags"].Push("b")
+    print(map.Count())
+    print(map["name"] as string_view)
+    print(map.Has("age"))
+    print(map.Has("zip"))
+    string key = string("age")
+    print(map[key] as long)
+    foreach (k, v in map) {
+        print(map.KeyAt(k))
+        print(v.KindName())
+    }
+    print(map)
+    dynamic copy = map.Copy()
+    copy["age"] = 38
+    print(copy["age"] as long)
+    print(map["age"] as long)
+    print(copy == map)
+    copy["age"] = 37
+    print(copy == map)
+    print(map.Remove("name"))
+    print(map.Remove("name"))
+    print(map)
+
+    dynamic built = dynamic()
+    built["x"] = 1.5
+    built["y"]["deep"] = false
+    print(built)
+    print(list)
+    dynamic moved = list
+    print(moved.Count())
+}
+
+void main() {
+    Run()
+    print(LiveBlocks())
+}

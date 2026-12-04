@@ -1,1 +1,1 @@
-bad/foreach_over_integer.okay:5:19: error OS2012: `foreach` needs an array, a slice or a string_view, found int
+bad/foreach_over_integer.okay:5:19: error OS2012: `foreach` needs an array, a slice, a string_view or a dynamic, found int

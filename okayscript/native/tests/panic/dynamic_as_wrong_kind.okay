@@ -1,0 +1,10 @@
+module dynamic_as_wrong_kind
+
+// `d as long` checks the kind while running (design note 62): a string is not a whole number.
+
+void main() {
+    dynamic n = 4
+    print(n as long)
+    dynamic s = "four"
+    print(s as long)
+}

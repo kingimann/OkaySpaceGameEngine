@@ -150,6 +150,7 @@ struct VarInfo {
     bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
     bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
     int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
+    int frozenAt = 0;               // walked by a `foreach` over a dynamic (its line): it cannot change in the loop
 };
 
 struct FuncInfo {

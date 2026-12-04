@@ -222,9 +222,9 @@ world
 
 ## foreach
 
-**Status: Implemented** for arrays, slices and `string_view`s; **not** for `List` or `Map`.
+**Status: Implemented** for arrays, slices, `string_view`s and `dynamic` lists and maps; **not** for `List` or `Map`.
 
-`foreach (v in xs) { ... }` walks an array, a slice or a `string_view`. `foreach (i, v in xs)` also names the index (an `unsigned long`).
+`foreach (v in xs) { ... }` walks an array, a slice, a `string_view` or a `dynamic` list or map (a map gives its values in the order the keys were added; [dynamic](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)). `foreach (i, v in xs)` also names the index (an `unsigned long`).
 `var` may be written before the names. The names are read-only (OS2006), and the collection is lent for the whole
 body. `break` and `continue` work as in other loops.
 
@@ -273,7 +273,7 @@ void main() {
 ```
 
 ```text
-main.okay:5:19: error OS2012: `foreach` needs an array, a slice or a string_view, found List<int>
+main.okay:5:19: error OS2012: `foreach` needs an array, a slice, a string_view or a dynamic, found List<int>
         foreach (x in l) {
                       ^
 ```

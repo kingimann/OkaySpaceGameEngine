@@ -1,0 +1,5 @@
+module dynamic_parse_ignored
+
+void main() {
+    dynamic d = ParseJson("[1, 2]")
+}

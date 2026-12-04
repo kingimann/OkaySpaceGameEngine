@@ -1,6 +1,6 @@
 module class_no_zero
 class Part {
-    i64 n
+    long n
 }
 class Machine {
     Part main

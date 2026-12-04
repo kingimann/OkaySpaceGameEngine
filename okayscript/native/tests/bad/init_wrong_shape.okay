@@ -1,8 +1,8 @@
 module m
 
 struct P {
-    i32 x
-    void Init(i32 v) { }
+    int x
+    void Init(int v) { }
 }
 
 void main() {

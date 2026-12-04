@@ -2,20 +2,20 @@ module particles_bench
 import std.math
 
 // Comparative test (section 22, 32): the same work as particles_bench.cpp, same checksums. 20,000 particles (a struct
-// of position, velocity and life, f32) in a List, updated in place 1,500 times: gravity, drag, a floor bounce, and a
+// of position, velocity and life, float) in a List, updated in place 1,500 times: gravity, drag, a floor bounce, and a
 // respawn when life runs out. Our own code.
 
 struct Particle {
-    f32 px
-    f32 py
-    f32 pz
-    f32 vx
-    f32 vy
-    f32 vz
-    f32 life
+    float px
+    float py
+    float pz
+    float vx
+    float vy
+    float vz
+    float life
 
     // one step; true when the particle ran out of life and starts again
-    bool Step(ref this, f32 dt) {
+    bool Step(ref this, float dt) {
         vy = vy - 9.81 * dt
         vx = vx * 0.999
         vz = vz * 0.999
@@ -40,24 +40,24 @@ struct Particle {
 
 void main() {
     List<Particle> ps = List<Particle>()
-    u32 seed = 7
-    for (i32 i = 0; i < 20000; i++) {
+    unsigned int seed = 7
+    for (int i = 0; i < 20000; i++) {
         seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
-        f32 r = (seed >> 8) as f32 * 0.0000000596046448
+        float r = (seed >> 8) as float * 0.0000000596046448
         ps.Push(Particle { px = r * 10.0, py = 5.0, pz = r * -3.0, vx = r - 0.5, vy = r * 4.0, vz = 0.25 - r, life = 1.0 + r * 4.0 })
     }
-    f32 dt = 0.016
-    i32 respawned = 0
-    for (i32 step = 0; step < 1500; step++) {
-        for (u64 i = 0; i < ps.Length(); i++) {
+    float dt = 0.016
+    int respawned = 0
+    for (int step = 0; step < 1500; step++) {
+        for (unsigned long i = 0; i < ps.Length(); i++) {
             if (ps.At(i).Step(dt)) {
                 respawned++
             }
         }
     }
-    f32 sx = 0.0
-    f32 sy = 0.0
-    for (u64 i = 0; i < ps.Length(); i++) {
+    float sx = 0.0
+    float sy = 0.0
+    for (unsigned long i = 0; i < ps.Length(); i++) {
         sx = sx + ps[i].px
         sy = sy + ps[i].py
     }

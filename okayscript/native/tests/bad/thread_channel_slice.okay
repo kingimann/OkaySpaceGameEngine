@@ -2,5 +2,5 @@ module thread_channel_slice
 import std.sync
 
 void main() {
-    var c = sync.Channel<str>(4)
+    var c = sync.Channel<string_view>(4)
 }

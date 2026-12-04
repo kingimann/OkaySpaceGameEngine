@@ -4,7 +4,7 @@ enum Color {
     Red,
 }
 extend Color {
-    i64 Code(this) {
+    long Code(this) {
         return 1
     }
 }

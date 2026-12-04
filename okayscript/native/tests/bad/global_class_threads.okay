@@ -5,12 +5,12 @@ import std.thread
 // that starts threads cannot have them yet.
 
 class Game {
-    i64 score
+    long score
 }
 
 Game? current
 
-i64 Work() {
+long Work() {
     return 1
 }
 

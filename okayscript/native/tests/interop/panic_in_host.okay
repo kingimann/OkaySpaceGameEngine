@@ -3,7 +3,7 @@ module panic_in_host
 // A failed check inside an object linked into a C++ program: the panic message and the check's own position go to
 // standard error, then the process ends with exit code 70 (section 21). There is no trace table in an object, so only
 // one "at" line.
-export "C" i32 okay_index(i32 i) {
-    i32[4] values = [10, 20, 30, 40]
+export "C" int okay_index(int i) {
+    int[4] values = [10, 20, 30, 40]
     return values[i]
 }

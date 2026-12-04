@@ -1,14 +1,14 @@
 module thread_own_values
 import std.thread
 
-// Owned values move into a thread and back out: a String in, its length out; a List in, a bigger List out.
-i64 Length(own String s) {
-    return s.Length() as i64
+// Owned values move into a thread and back out: a string in, its length out; a List in, a bigger List out.
+long Length(own string s) {
+    return s.Length() as long
 }
 
-List<i64> Doubled(own List<i64> l) {
-    List<i64> out = List<i64>()
-    for (u64 i = 0; i < l.Length(); i++) {
+List<long> Doubled(own List<long> l) {
+    List<long> out = List<long>()
+    for (unsigned long i = 0; i < l.Length(); i++) {
         out.Push(l.Get(i) * 2)
     }
     out.Push(999)
@@ -16,16 +16,16 @@ List<i64> Doubled(own List<i64> l) {
 }
 
 void main() {
-    var h = spawn Length(String("hello, threads"))
-    List<i64> l = List<i64>()
+    var h = spawn Length(string("hello, threads"))
+    List<long> l = List<long>()
     l.Push(1)
     l.Push(2)
     l.Push(3)
     var g = spawn Doubled(l)
     print(h.Join())
-    List<i64> r = g.Join()
-    i64 s = 0
-    for (u64 i = 0; i < r.Length(); i++) {
+    List<long> r = g.Join()
+    long s = 0
+    for (unsigned long i = 0; i < r.Length(); i++) {
         s += r.Get(i)
     }
     print(r.Length())

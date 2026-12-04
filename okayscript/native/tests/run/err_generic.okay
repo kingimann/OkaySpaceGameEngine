@@ -4,14 +4,14 @@ module err_generic
 // only the result.
 
 enum LookupError {
-    Missing(i32 index),
+    Missing(int index),
 }
 
-T At<T>(List<T> items, i32 i) throws LookupError {
-    if (i < 0 || i as u64 >= items.Length()) {
+T At<T>(List<T> items, int i) throws LookupError {
+    if (i < 0 || i as unsigned long >= items.Length()) {
         throw LookupError.Missing(i)
     }
-    return items.Get(i as u64)
+    return items.Get(i as unsigned long)
 }
 
 T Bigger<T: Ordered>(own T a, own T b) throws LookupError {
@@ -25,12 +25,12 @@ T Bigger<T: Ordered>(own T a, own T b) throws LookupError {
 }
 
 interface Ordered {
-    i32 Compare(this, Ordered other)
+    int Compare(this, Ordered other)
 }
 
 struct Num : Ordered {
-    i64 v
-    public i32 Compare(this, Ordered other) {
+    long v
+    public int Compare(this, Ordered other) {
         if (other is Num o) {
             if (v < o.v) {
                 return -1
@@ -43,20 +43,20 @@ struct Num : Ordered {
     }
 }
 
-i64 Missing(LookupError e) {
+long Missing(LookupError e) {
     match (e) {
-        Missing(i) => return i as i64
+        Missing(i) => return i as long
     }
 }
 
 void main() {
-    List<i64> nums = List<i64>()
+    List<long> nums = List<long>()
     nums.Push(5)
     nums.Push(8)
-    List<f64> fl = List<f64>()
+    List<double> fl = List<double>()
     fl.Push(2.5)
-    print(At<i64>(nums, 1) catch -1)
-    print(At<i64>(nums, 2) catch -1)
+    print(At<long>(nums, 1) catch -1)
+    print(At<long>(nums, 2) catch -1)
     print(At(fl, 0) catch -1.0)
     print(At(fl, -3) catch -1.0)
     try {

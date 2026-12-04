@@ -3,21 +3,21 @@ module mathx
 public const LIMIT = 100
 
 public struct Point {
-    i32 x
-    i32 y
+    int x
+    int y
 }
 
-public i32 counter = 0
+public int counter = 0
 
-public i32 add(i32 a, i32 b) {
+public int add(int a, int b) {
     return a + b
 }
 
-public i32 square(i32 v) {
+public int square(int v) {
     return v * v
 }
 
-public i32 dist2(Point p) {
+public int dist2(Point p) {
     return p.x * p.x + p.y * p.y
 }
 
@@ -25,10 +25,10 @@ public void bump() {
     counter += 1
 }
 
-public f64 scale(f64 v) {
+public double scale(double v) {
     return v * 2.0
 }
 
-public Point make(i32 x, i32 y) {
+public Point make(int x, int y) {
     return Point { x = x, y = y }
 }

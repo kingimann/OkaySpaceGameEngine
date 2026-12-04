@@ -1,16 +1,16 @@
 module geometry
 
 struct Vec2 {
-    i64 x
-    i64 y
-    i64 LengthSq() { return x * x + y * y }
-    void Scale(ref this, i64 k) { x *= k; y *= k }
+    long x
+    long y
+    long LengthSq() { return x * x + y * y }
+    void Scale(ref this, long k) { x *= k; y *= k }
     Vec2 Plus(Vec2 o) { return Vec2 { x = x + o.x, y = this.y + o.y } }
-    i64 Twice() { return LengthSq() * 2 }
-    Vec2 Moved(own this, i64 d) { x += d; return this }
+    long Twice() { return LengthSq() * 2 }
+    Vec2 Moved(own this, long d) { x += d; return this }
 }
 
-void Bump(ref i64 n, i64 by) { n += by }
+void Bump(ref long n, long by) { n += by }
 
 void main() {
     var a = Vec2 { x = 3, y = 4 }
@@ -26,7 +26,7 @@ void main() {
     var c = a.Moved(5)
     print(c.x)
     print(a.x)
-    i64 n = 1
+    long n = 1
     Bump(ref n, 41)
     print(n)
     Bump(ref arr[0].y, 1)

@@ -1,0 +1,20 @@
+// The type names: one or two words, in declarations, parameters, results, casts, generics and `is`.
+unsigned long Sum(List<unsigned char> xs) {
+    unsigned long total = 0
+    foreach (unsigned char x in xs) total += x
+    return total
+}
+List<unsigned char> bytes = new List<unsigned char>()
+bytes.Add(200)
+bytes.Add(100)
+signed char low = -5
+short s = 30000
+long big = 9000000000L
+float f = 0.5
+double d = 0.25
+string name = "OkayScript"
+string_view part = name
+char c = 'A'
+bool ok = Sum(bytes) == 300
+print(Sum(bytes), low, s, big, f, d, part, c, ok)
+print((unsigned int)7.9, (int)c, (char)233, 3 is unsigned int, part is string_view)

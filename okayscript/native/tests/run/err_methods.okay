@@ -4,18 +4,18 @@ module err_methods
 
 enum StackError {
     Empty,
-    Full(i32 size),
+    Full(int size),
 }
 
 struct Stack<T> {
     List<T> items
-    i32 limit
-    public void Init(ref this, i32 most) {
+    int limit
+    public void Init(ref this, int most) {
         items = List<T>()
         limit = most
     }
     public void Push(ref this, own T v) throws StackError {
-        if (items.Length() >= limit as u64) {
+        if (items.Length() >= limit as unsigned long) {
             throw StackError.Full(limit)
         }
         items.Push(v)
@@ -26,20 +26,20 @@ struct Stack<T> {
         }
         return items.Pop()
     }
-    public u64 Size(this) {
+    public unsigned long Size(this) {
         return items.Length()
     }
 }
 
 struct Account {
-    i64 balance
-    public void Take(ref this, i64 amount) throws StackError {
+    long balance
+    public void Take(ref this, long amount) throws StackError {
         if (amount > balance) {
             throw StackError.Empty
         }
         balance = balance - amount
     }
-    public i64 After(this, i64 amount) throws StackError {
+    public long After(this, long amount) throws StackError {
         if (amount > balance) {
             throw StackError.Empty
         }
@@ -47,8 +47,8 @@ struct Account {
     }
 }
 
-i64 SumAll(ref Stack<i64> s) throws StackError {
-    i64 sum = 0
+long SumAll(ref Stack<long> s) throws StackError {
+    long sum = 0
     while (s.Size() > 0) {
         sum = sum + try s.Pop()
     }
@@ -56,8 +56,8 @@ i64 SumAll(ref Stack<i64> s) throws StackError {
 }
 
 void main() {
-    Stack<i64> s = Stack<i64>(3)
-    for (i64 i = 1; i <= 5; i++) {
+    Stack<long> s = Stack<long>(3)
+    for (long i = 1; i <= 5; i++) {
         try {
             try s.Push(i * 10)
         } catch (StackError e) {
@@ -69,14 +69,14 @@ void main() {
     }
     print(SumAll(ref s) catch -1)    // 60
     print(s.Pop() catch -1)          // -1
-    Stack<String> names = Stack<String>(1)
+    Stack<string> names = Stack<string>(1)
     try {
-        try names.Push(String("first"))
-        try names.Push(String("second"))
+        try names.Push(string("first"))
+        try names.Push(string("second"))
     } catch (StackError e) {
         print("full")
     }
-    String got = names.Pop() catch String("none")
+    string got = names.Pop() catch string("none")
     print(got.AsStr())
     var a = Account { balance = 100 }
     try {

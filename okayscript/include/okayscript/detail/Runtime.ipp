@@ -589,13 +589,14 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
     if (type == "number" || type == "float" || type == "double") return v.IsNumber();
-    if (type == "int" || type == "long") {
+    if (type == "int" || type == "long" || type == "short" || type == "signed char" || type == "unsigned char" ||
+        type == "unsigned short" || type == "unsigned int" || type == "unsigned long") {
         if (detail::IntOf(v)) return true;
         if (!v.IsNumber()) return false;
         const float f = v.AsFloat();
         return f == std::floor(f);
     }
-    if (type == "string" || type == "text") return v.IsString();
+    if (type == "string" || type == "string_view" || type == "text") return v.IsString();
     if (type == "bool") return v.IsBool();
     if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
     if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);

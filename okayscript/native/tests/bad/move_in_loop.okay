@@ -2,13 +2,13 @@ module move_in_loop
 
 // A variable from before a loop whose value moves out in the body would be used moved in the next round.
 
-void Take(own String s) {
+void Take(own string s) {
     print(s.Length())
 }
 
 void main() {
-    String s = String("a")
-    for (i32 i = 0; i < 3; i++) {
+    string s = string("a")
+    for (int i = 0; i < 3; i++) {
         Take(own s)
     }
 }

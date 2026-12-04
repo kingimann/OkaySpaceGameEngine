@@ -1,17 +1,17 @@
 module slicesofslices
 
-i32 sum(i32[] s) {
-    i32 t = 0
-    for (u64 i = 0; i < s.length; i++) { t += s[i] }
+int sum(int[] s) {
+    int t = 0
+    for (unsigned long i = 0; i < s.length; i++) { t += s[i] }
     return t
 }
 
 void main() {
-    i32[10] a
-    for (i32 i = 0; i < 10; i++) { a[i] = i }
-    i32[] s = a[2..9]        // 2 3 4 5 6 7 8
-    i32[] t = s[1..5]        // 3 4 5 6
-    i32[] u = t[2..]         // 5 6
+    int[10] a
+    for (int i = 0; i < 10; i++) { a[i] = i }
+    int[] s = a[2..9]        // 2 3 4 5 6 7 8
+    int[] t = s[1..5]        // 3 4 5 6
+    int[] u = t[2..]         // 5 6
     print(s.length)          // 7
     print(t.length)          // 4
     print(u.length)          // 2
@@ -22,6 +22,6 @@ void main() {
     print(sum(a[2..9][1..5][2..]))   // 5 + 60
     print(sum(s[3..3]))      // an empty slice
     print(s[3..3].length)    // 0
-    i32[] first = a[0..1]
+    int[] first = a[0..1]
     print(first[0])          // 0
 }

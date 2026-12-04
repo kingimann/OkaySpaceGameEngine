@@ -2,9 +2,9 @@ module cfunc_from_plain
 
 // Only a C function (export or extern "C") has an address a C function pointer can hold; an OkayScript function uses
 // this program's own convention (design note 41).
-i64 Twice(i64 x) { return x * 2 }
+long Twice(long x) { return x * 2 }
 
-export "C" i64 run() {
-    extern "C" (i64) => i64 f = Twice
+export "C" long run() {
+    extern "C" (long) => long f = Twice
     unsafe { return f(4) }
 }

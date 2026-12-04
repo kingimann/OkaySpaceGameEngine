@@ -1,7 +1,7 @@
 module operator_index_read_only
 struct Row {
-    i32[2] v
-    ref i32 Get(this, u64 i) { return v[i] }
+    int[2] v
+    ref int Get(this, unsigned long i) { return v[i] }
 }
 void main() {
     Row r = Row { v = [1, 2] }

@@ -4,7 +4,7 @@ module switchsearch
 // must still reach its own case, values between and around the cases the default, for signed, unsigned and narrow
 // types, the extremes included. Each function is checked against the same choice written as a chain of ifs.
 
-i64 Signed(i64 x) {
+long Signed(long x) {
     switch (x) {
     case -9223372036854775807 - 1: return 1
     case -1000: return 2
@@ -19,7 +19,7 @@ i64 Signed(i64 x) {
     }
 }
 
-i64 SignedIfs(i64 x) {
+long SignedIfs(long x) {
     if (x == -9223372036854775807 - 1) { return 1 }
     if (x == -1000) { return 2 }
     if (x == -1) { return 3 }
@@ -32,7 +32,7 @@ i64 SignedIfs(i64 x) {
     return 0
 }
 
-i64 Unsigned(u64 x) {
+long Unsigned(unsigned long x) {
     switch (x) {
     case 0: return 1
     case 5: return 2
@@ -44,7 +44,7 @@ i64 Unsigned(u64 x) {
     return 0
 }
 
-i64 UnsignedIfs(u64 x) {
+long UnsignedIfs(unsigned long x) {
     if (x == 0) { return 1 }
     if (x == 5) { return 2 }
     if (x == 6) { return 3 }
@@ -54,7 +54,7 @@ i64 UnsignedIfs(u64 x) {
     return 0
 }
 
-i64 Small(i8 x) {
+long Small(signed char x) {
     switch (x) {
     case -128: return 1
     case -2: return 2
@@ -66,7 +66,7 @@ i64 Small(i8 x) {
     }
 }
 
-i64 SmallIfs(i8 x) {
+long SmallIfs(signed char x) {
     if (x == -128) { return 1 }
     if (x == -2) { return 2 }
     if (x == 0) { return 3 }
@@ -77,29 +77,29 @@ i64 SmallIfs(i8 x) {
 }
 
 void main() {
-    i64[22] probes = [-9223372036854775807 - 1, -9223372036854775807, -1001, -1000, -999, -2, -1, 0, 1, 2, 3, 4,
+    long[22] probes = [-9223372036854775807 - 1, -9223372036854775807, -1001, -1000, -999, -2, -1, 0, 1, 2, 3, 4,
                       16, 17, 18, 999999, 1000000, 1000001, 9223372036854775806, 9223372036854775807, 100, -100]
-    i64 wrong = 0
-    i64 sum = 0
-    i64 i = 0
+    long wrong = 0
+    long sum = 0
+    long i = 0
     while (i < 22) {
-        i64 p = probes[i]
+        long p = probes[i]
         if (Signed(p) != SignedIfs(p)) { wrong++ }
-        if (Unsigned(p as u64) != UnsignedIfs(p as u64)) { wrong++ }
-        sum = (sum * 7 + Signed(p) + 10 * Unsigned(p as u64)) % 1000000007
+        if (Unsigned(p as unsigned long) != UnsignedIfs(p as unsigned long)) { wrong++ }
+        sum = (sum * 7 + Signed(p) + 10 * Unsigned(p as unsigned long)) % 1000000007
         i++
     }
-    i64 k = -128
+    long k = -128
     while (k < 128) {
-        if (Small(k as i8) != SmallIfs(k as i8)) { wrong++ }
-        sum = sum + Small(k as i8)
+        if (Small(k as signed char) != SmallIfs(k as signed char)) { wrong++ }
+        sum = sum + Small(k as signed char)
         k++
     }
-    i64 u = 0
+    long u = 0
     while (u < 8) {
-        if (Unsigned(u as u64) != UnsignedIfs(u as u64)) { wrong++ }
-        if (Unsigned((u as u64) + 9223372036854775804) != UnsignedIfs((u as u64) + 9223372036854775804)) { wrong++ }
-        if (Unsigned(18446744073709551615 - (u as u64)) != UnsignedIfs(18446744073709551615 - (u as u64))) { wrong++ }
+        if (Unsigned(u as unsigned long) != UnsignedIfs(u as unsigned long)) { wrong++ }
+        if (Unsigned((u as unsigned long) + 9223372036854775804) != UnsignedIfs((u as unsigned long) + 9223372036854775804)) { wrong++ }
+        if (Unsigned(18446744073709551615 - (u as unsigned long)) != UnsignedIfs(18446744073709551615 - (u as unsigned long))) { wrong++ }
         u++
     }
     print(wrong)

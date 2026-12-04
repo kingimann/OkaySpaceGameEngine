@@ -1,12 +1,12 @@
 module thread_spawn_borrow
 import std.thread
 
-i64 Count(ref List<i64> l) {
-    return l.Length() as i64
+long Count(ref List<long> l) {
+    return l.Length() as long
 }
 
 void main() {
-    List<i64> l = List<i64>()
+    List<long> l = List<long>()
     var h = spawn Count(ref l)
     print(h.Join())
 }

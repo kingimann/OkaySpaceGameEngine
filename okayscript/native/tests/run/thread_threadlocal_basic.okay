@@ -2,19 +2,19 @@ module thread_threadlocal_basic
 import std.thread
 
 // Each thread has its own copy of a threadlocal variable, starting from its starting value.
-threadlocal i64 counter = 5
-threadlocal str label = "start"
+threadlocal long counter = 5
+threadlocal string_view label = "start"
 
-i64 Bump(i64 n) {
-    for (i64 i = 0; i < n; i++) {
+long Bump(long n) {
+    for (long i = 0; i < n; i++) {
         counter++
     }
     return counter
 }
 
-i64 LabelLength() {
+long LabelLength() {
     label = "a longer label"
-    return label.Length() as i64
+    return label.Length() as long
 }
 
 void main() {

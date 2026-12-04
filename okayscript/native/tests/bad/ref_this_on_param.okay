@@ -1,7 +1,7 @@
 module m
 
 struct P {
-    i32 x
+    int x
     void Bump(ref this) { x++ }
 }
 

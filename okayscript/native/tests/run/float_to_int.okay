@@ -2,55 +2,55 @@ module float_to_int
 
 // `float as int` truncates toward zero, clamps to the integer's range, and turns nan into 0.
 void main() {
-    f64 a = 3.99
-    f64 b = -3.99
-    print(a as i32)
-    print(b as i32)
-    f64 c = 1e10
-    f64 d = -1e10
-    print(c as i32)
-    print(d as i32)
-    f64 z = 0.0
-    f64 nan = z / z
-    print(nan as i32)
-    print(nan as u64)
-    f64 e = 300.7
-    print(e as u8)
-    f64 f = -5.0
-    print(f as u8)
-    f64 g = 3.0e19
-    print(g as u64)
-    f64 h = 1.5e19
-    print(h as u64)
-    f64 i = 9.3e18
-    print(i as u64)
-    f64 j = 9.99e18
-    print(j as i64)
-    f64 k = -1e19
-    print(k as i64)
-    f64 l = -9.2e18
-    print(l as i64)
-    f32 m = 2.9
-    print(m as i32)
-    f64 n = -0.5
-    print(n as i32)
-    f64 inf = 1.0 / z
-    print(inf as i64)
-    print((-inf) as i64)
-    print(inf as u64)
-    f64 o = 4294967295.5
-    print(o as u32)
-    f64 p = 256.0
-    print(p as u8)
+    double a = 3.99
+    double b = -3.99
+    print(a as int)
+    print(b as int)
+    double c = 1e10
+    double d = -1e10
+    print(c as int)
+    print(d as int)
+    double z = 0.0
+    double nan = z / z
+    print(nan as int)
+    print(nan as unsigned long)
+    double e = 300.7
+    print(e as unsigned char)
+    double f = -5.0
+    print(f as unsigned char)
+    double g = 3.0e19
+    print(g as unsigned long)
+    double h = 1.5e19
+    print(h as unsigned long)
+    double i = 9.3e18
+    print(i as unsigned long)
+    double j = 9.99e18
+    print(j as long)
+    double k = -1e19
+    print(k as long)
+    double l = -9.2e18
+    print(l as long)
+    float m = 2.9
+    print(m as int)
+    double n = -0.5
+    print(n as int)
+    double inf = 1.0 / z
+    print(inf as long)
+    print((-inf) as long)
+    print(inf as unsigned long)
+    double o = 4294967295.5
+    print(o as unsigned int)
+    double p = 256.0
+    print(p as unsigned char)
     // the same values known while compiling
-    print(3.99 as i32)
-    print(-3.99 as i32)
-    print(1e10 as i32)
-    print(-1e10 as i32)
-    print(300.7 as u8)
-    print(-5.0 as u8)
-    print(3.0e19 as u64)
-    print(1.5e19 as u64)
-    print(-1e19 as i64)
-    print(0.5 as i8)
+    print(3.99 as int)
+    print(-3.99 as int)
+    print(1e10 as int)
+    print(-1e10 as int)
+    print(300.7 as unsigned char)
+    print(-5.0 as unsigned char)
+    print(3.0e19 as unsigned long)
+    print(1.5e19 as unsigned long)
+    print(-1e19 as long)
+    print(0.5 as signed char)
 }

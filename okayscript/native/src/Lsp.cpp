@@ -1054,10 +1054,64 @@ private:
         return hit.kind != Hit::None;
     }
 
+    // A primitive type's meaning and size (the same on every target), for hover over its name.
+    static std::string PrimitiveText(const std::string& n) {
+        static const std::map<std::string, std::string> info = {
+            {"signed char", "8-bit signed integer (1 byte, two's complement; a number, not a character)"},
+            {"unsigned char", "8-bit unsigned integer (1 byte; a number, not a character)"},
+            {"short", "16-bit signed integer (2 bytes, two's complement)"},
+            {"unsigned short", "16-bit unsigned integer (2 bytes)"},
+            {"int", "32-bit signed integer (4 bytes, two's complement)"},
+            {"unsigned int", "32-bit unsigned integer (4 bytes)"},
+            {"long", "64-bit signed integer (8 bytes on every target, also Windows; two's complement)"},
+            {"unsigned long", "64-bit unsigned integer (8 bytes on every target)"},
+            {"float", "32-bit IEEE 754 floating point (4 bytes)"},
+            {"double", "64-bit IEEE 754 floating point (8 bytes)"},
+            {"char", "one Unicode scalar value, U+0000..U+10FFFF without surrogates (4 bytes, unsigned)"},
+            {"bool", "true or false (1 byte)"},
+            {"string_view", "borrowed UTF-8 text: a pointer and a length (16 bytes)"},
+            {"string", "owned UTF-8 text that can grow (std.text)"}};
+        auto it = info.find(n);
+        return it == info.end() ? std::string() : it->second;
+    }
+    // Hover over a primitive type's name: one word, or either word of `unsigned int`, `signed char`, ...
+    std::string PrimitiveHover(Document& d, int line0, int ch) {
+        if (!d.isModule) return "null";
+        int line, col;
+        std::string lt;
+        ToSource(d.text, line0, ch, line, col, lt);
+        int ws, we;
+        if (!WordAt(lt, col - 1, ws, we)) return "null";
+        auto wordFrom = [&](int a, int& b) {
+            b = a;
+            while (b < static_cast<int>(lt.size()) && IsWordChar(lt[static_cast<std::size_t>(b)])) ++b;
+            return lt.substr(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a));
+        };
+        int e = we;
+        std::string w = wordFrom(ws, e);
+        std::string name = w;
+        if (w == "signed" || w == "unsigned") {  // the word after it
+            int a = we;
+            while (a < static_cast<int>(lt.size()) && lt[static_cast<std::size_t>(a)] == ' ') ++a;
+            int b;
+            name = w + " " + wordFrom(a, b);
+        } else if (ws > 0) {  // the word before it
+            int a = ws;
+            while (a > 0 && lt[static_cast<std::size_t>(a - 1)] == ' ') --a;
+            int b = a;
+            while (b > 0 && IsWordChar(lt[static_cast<std::size_t>(b - 1)])) --b;
+            std::string prev = lt.substr(static_cast<std::size_t>(b), static_cast<std::size_t>(a - b));
+            if ((prev == "signed" || prev == "unsigned") && a < ws) name = prev + " " + w;
+        }
+        std::string text = PrimitiveText(name);
+        if (text.empty()) return "null";
+        return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + name + "\n```\n" + text) + "}}";
+    }
+
     std::string Hover(Document& d, int line0, int ch) {
         Hit h;
         std::string word;
-        if (!Lookup(d, line0, ch, h, word)) return "null";
+        if (!Lookup(d, line0, ch, h, word)) return PrimitiveHover(d, line0, ch);
         const Program& P = *d.good->program;
         std::string text;
         switch (h.kind) {
@@ -1250,12 +1304,12 @@ private:
                 out.push_back({m.first, 2, f.decl ? Signature(*f.decl, s.name) : m.first});
             }
         } else if (t->kind == Type::Kind::Str) {
-            out.push_back({"length", 10, "u64 length   // bytes"});
-            out.push_back({"find", 2, "i64 find(str t)"});
-            out.push_back({"startsWith", 2, "bool startsWith(str t)"});
-            out.push_back({"endsWith", 2, "bool endsWith(str t)"});
+            out.push_back({"length", 10, "unsigned long length   // bytes"});
+            out.push_back({"find", 2, "long find(string_view t)"});
+            out.push_back({"startsWith", 2, "bool startsWith(string_view t)"});
+            out.push_back({"endsWith", 2, "bool endsWith(string_view t)"});
         } else if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Slice) {
-            out.push_back({"length", 10, "u64 length"});
+            out.push_back({"length", 10, "unsigned long length"});
         }
     }
 
@@ -1344,8 +1398,8 @@ private:
                     std::unique_ptr<ModuleFile> keep;
                     if (const ModuleFile* m = ModuleTree(d, im.path, keep)) AddTree(*m, true, items);
                     if (im.path == "std.math") {  // the compiler's own std.math calls (Check.cpp, kMathSqrt..kWrapMul)
-                        items.push_back({"Sqrt", 3, "f64 Sqrt(f64 x)   // also f32"});
-                        items.push_back({"Floor", 3, "f64 Floor(f64 x)   // also f32"});
+                        items.push_back({"Sqrt", 3, "double Sqrt(double x)   // also float"});
+                        items.push_back({"Floor", 3, "double Floor(double x)   // also float"});
                         for (const char* w : {"WrappingAdd", "WrappingSub", "WrappingMul"})
                             items.push_back({w, 3, std::string("T ") + w + "(T a, T b)   // any integer type; wraps"});
                     }
@@ -1398,15 +1452,16 @@ private:
             for (const ImportDecl& im : core->imports)
                 if (const ModuleFile* m = StdTree(im.path)) AddTree(*m, true, items);
         }
-        items.push_back({"print", 3, "void print(value)   // a number, bool, char or str"});
+        items.push_back({"print", 3, "void print(value)   // a number, bool, char or string_view"});
         static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
                                             "try", "catch", "throw", "throws", "do", "interface", "extend",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});
-        static const char* const types[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
-                                            "bool", "char", "str", "void", "ptr"};
+        static const char* const types[] = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",
+                                            "unsigned int", "unsigned long", "float", "double", "bool", "char",
+                                            "string", "string_view", "void", "ptr"};
         for (const char* t : types) items.push_back({t, 25, "type"});
         return ItemsJson(items, prefix);
     }

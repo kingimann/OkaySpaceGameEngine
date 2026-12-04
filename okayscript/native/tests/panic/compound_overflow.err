@@ -1,2 +1,2 @@
-panic: integer overflow in u8 addition
+panic: integer overflow in unsigned char addition
   at main (panic/compound_overflow.okay:7:7)

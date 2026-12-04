@@ -1,9 +1,9 @@
 module lib
 
 struct Secret {
-    i32 v
+    int v
 }
 
-public i32 make() {
+public int make() {
     return 1
 }

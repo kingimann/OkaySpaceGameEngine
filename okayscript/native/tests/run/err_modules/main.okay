@@ -7,10 +7,10 @@ import store.codes as codes
 
 enum AppError {
     NotThere,
-    Broken(i32 code),
+    Broken(int code),
 }
 
-i64 Price(str item) throws AppError {
+long Price(string_view item) throws AppError {
     try {
         return try store.Get(item)
     } catch (store.StoreError e) {
@@ -21,11 +21,11 @@ i64 Price(str item) throws AppError {
     }
 }
 
-i64 Basket(str a, str b) throws AppError {
+long Basket(string_view a, string_view b) throws AppError {
     return try Price(a) + try Price(b)
 }
 
-void Show(str a, str b) {
+void Show(string_view a, string_view b) {
     try {
         print(try Basket(a, b))
     } catch (AppError e) {

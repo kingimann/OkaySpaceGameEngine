@@ -1,7 +1,7 @@
 module m
 
-i32 Twice(i32 x) { return x * 2 }
+int Twice(int x) { return x * 2 }
 
 void main() {
-    print(Twice<i32>(2))
+    print(Twice<int>(2))
 }

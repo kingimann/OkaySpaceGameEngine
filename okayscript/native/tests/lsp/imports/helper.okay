@@ -1,6 +1,6 @@
 module helper
 
-public i32 Twice(i32 n) {
+public int Twice(int n) {
     bool wrong = n * 2
     return n * 2
 }

@@ -1,1 +1,1 @@
-bad/class_own_this.okay:4:9: error OS2096: a method of the class Node cannot take `own this`: `this` is a reference to the object, which other references may share
+bad/class_own_this.okay:4:10: error OS2096: a method of the class Node cannot take `own this`: `this` is a reference to the object, which other references may share

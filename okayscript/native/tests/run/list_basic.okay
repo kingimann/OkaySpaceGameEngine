@@ -5,14 +5,14 @@ import std.math
 // Sort (introsort: a sorted, a reversed and a pseudo-random list, and many equal values), a List of Strings and a List
 // of Lists (items that need cleanup), checked with sums; then LiveBlocks() is 0.
 
-u64 Next(ref u64 seed) {
+unsigned long Next(ref unsigned long seed) {
     // a linear congruential step (Knuth's MMIX constants), wrapping
     seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
     return seed >> 33
 }
 
-bool Sorted(List<i64> l) {
-    for (u64 i = 1; i < l.Length(); i++) {
+bool Sorted(List<long> l) {
+    for (unsigned long i = 1; i < l.Length(); i++) {
         if (l.Get(i) < l.Get(i - 1)) {
             return false
         }
@@ -20,17 +20,17 @@ bool Sorted(List<i64> l) {
     return true
 }
 
-i64 Total(List<i64> l) {
-    i64 t = 0
-    for (u64 i = 0; i < l.Length(); i++) {
+long Total(List<long> l) {
+    long t = 0
+    for (unsigned long i = 0; i < l.Length(); i++) {
         t += l.Get(i)
     }
     return t
 }
 
 void Work() {
-    List<i64> l = List<i64>()
-    for (i64 i = 0; i < 10; i++) {
+    List<long> l = List<long>()
+    for (long i = 0; i < 10; i++) {
         l.Push(i * i)
     }
     print(l.Length())
@@ -51,18 +51,18 @@ void Work() {
     print(l.Length())
 
     // sorting
-    List<i64> up = List<i64>()
-    List<i64> down = List<i64>()
-    List<i64> mixed = List<i64>()
-    List<i64> same = List<i64>()
-    u64 seed = 42
-    for (i64 i = 0; i < 5000; i++) {
+    List<long> up = List<long>()
+    List<long> down = List<long>()
+    List<long> mixed = List<long>()
+    List<long> same = List<long>()
+    unsigned long seed = 42
+    for (long i = 0; i < 5000; i++) {
         up.Push(i)
         down.Push(5000 - i)
-        mixed.Push((Next(ref seed) % 100000) as i64)
+        mixed.Push((Next(ref seed) % 100000) as long)
         same.Push(i % 3)
     }
-    i64 before = Total(mixed)
+    long before = Total(mixed)
     up.Sort()
     down.Sort()
     mixed.Sort()
@@ -75,7 +75,7 @@ void Work() {
     print(mixed.Get(0))
     print(mixed.Get(4999))
 
-    List<f64> fl = List<f64>()
+    List<double> fl = List<double>()
     fl.Push(2.5)
     fl.Push(-1.25)
     fl.Push(0.5)
@@ -84,20 +84,20 @@ void Work() {
     print(fl.Get(2))
 
     // items that need cleanup
-    List<String> words = List<String>()
-    words.Push(String("alpha"))
-    words.Push(String("beta"))
+    List<string> words = List<string>()
+    words.Push(string("alpha"))
+    words.Push(string("beta"))
     words.At(1).Append("-two")
-    words.Insert(0, String("zero"))
+    words.Insert(0, string("zero"))
     print(words.Get(2).AsStr())
-    String w = words.RemoveAt(0)
+    string w = words.RemoveAt(0)
     print(w.AsStr())
     print(words.Length())
 
-    List<List<i32>> grid = List<List<i32>>()
-    for (i32 r = 0; r < 4; r++) {
-        List<i32> row = List<i32>()
-        for (i32 c = 0; c < 5; c++) {
+    List<List<int>> grid = List<List<int>>()
+    for (int r = 0; r < 4; r++) {
+        List<int> row = List<int>()
+        for (int c = 0; c < 5; c++) {
             row.Push(r * 10 + c)
         }
         grid.Push(row)

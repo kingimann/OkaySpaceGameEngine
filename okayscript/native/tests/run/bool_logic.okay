@@ -1,6 +1,6 @@
 module boollogic
 
-bool noisy(bool v, i32 tag) {
+bool noisy(bool v, int tag) {
     print(tag)
     return v
 }

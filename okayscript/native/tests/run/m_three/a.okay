@@ -1,14 +1,14 @@
 module a
 import b
 
-i32 secret() {
+int secret() {
     return 7
 }
 
-public i32 calc(i32 v) {
+public int calc(int v) {
     return b.twice(v) + b.base()
 }
 
-public i32 reveal() {
+public int reveal() {
     return secret() * 3
 }

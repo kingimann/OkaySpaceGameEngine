@@ -1,13 +1,13 @@
 module extend_duplicate
 // `extend` cannot write a method the struct already has.
 struct P {
-    i64 x
-    i64 Get(this) {
+    long x
+    long Get(this) {
         return x
     }
 }
 extend P {
-    i64 Get(this) {
+    long Get(this) {
         return 0
     }
 }

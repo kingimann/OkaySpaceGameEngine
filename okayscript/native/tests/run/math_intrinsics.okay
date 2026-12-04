@@ -5,25 +5,25 @@ import std.math
 // overflows; the Wrapping functions wrap on purpose.
 void main() {
     print(math.Sqrt(2.0))                    // 1.4142135623730951
-    f32 two = 2.0
-    print(math.Sqrt(two))                    // 1.4142135 (f32)
+    float two = 2.0
+    print(math.Sqrt(two))                    // 1.4142135 (float)
     print(math.Sqrt(-1.0))                   // nan
     print(math.Floor(2.5))                   // 2.0
     print(math.Floor(-2.5))                  // -3.0
-    f32 small = -0.25
+    float small = -0.25
     print(math.Floor(small))                 // -1.0
     print(math.Floor(-0.0))                  // -0.0 (kept)
     print(math.Floor(1e300))                 // 1e300 (already whole)
     print(math.Floor(-4503599627370495.5))   // -4503599627370496.0: just under 2^52, the last values with a fraction
-    u32 a = 0x9E3779B1
+    unsigned int a = 0x9E3779B1
     print(a)                                 // 2654435761
     print(math.WrappingMul(a, 0x85EBCA6B))   // 2654435761 * 2246822507 mod 2^32 = 2444265211
-    print(math.WrappingAdd(255 as u8, 1 as u8))   // 0
-    i8 lo = -128
-    print(math.WrappingSub(lo, 1 as i8))     // 127
-    i32 big = 2147483647
+    print(math.WrappingAdd(255 as unsigned char, 1 as unsigned char))   // 0
+    signed char lo = -128
+    print(math.WrappingSub(lo, 1 as signed char))     // 127
+    int big = 2147483647
     print(math.WrappingAdd(big, 1))          // -2147483648
-    print(math.WrappingMul(0xFFFFFFFFFFFFFFFF, 2 as u64))  // 18446744073709551614
+    print(math.WrappingMul(0xFFFFFFFFFFFFFFFF, 2 as unsigned long))  // 18446744073709551614
     print(0b1011)                            // 11
     print(0xff + 0X10)                       // 271
 }

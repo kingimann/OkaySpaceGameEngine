@@ -1,10 +1,10 @@
 module str_chars
 
 void main() {
-    str s = "aé😀z"
-    u64 count = 0
+    string_view s = "aé😀z"
+    unsigned long count = 0
     foreach (c in s) {
-        print(c as u32)
+        print(c as unsigned int)
         count += 1
     }
     print(count)
@@ -14,7 +14,7 @@ void main() {
     foreach (c in s) {
         print(c)
     }
-    str empty = ""
+    string_view empty = ""
     foreach (c in empty) {
         print(1)
     }

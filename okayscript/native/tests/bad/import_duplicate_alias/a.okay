@@ -1,5 +1,5 @@
 module a
 
-public i32 one() {
+public int one() {
     return 1
 }

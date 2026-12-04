@@ -1,2 +1,2 @@
-panic: integer overflow in i8 addition
+panic: integer overflow in signed char addition
   at main (panic/increment_overflow.okay:7:6)

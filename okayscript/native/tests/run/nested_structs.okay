@@ -1,13 +1,13 @@
 module nested
 
-struct Vec2 { i64 x; i64 y }
+struct Vec2 { long x; long y }
 struct Rect { Vec2 min; Vec2 max }
 
-i64 area(Rect r) {
+long area(Rect r) {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
 }
 
-Rect grow(Rect r, i64 by) {
+Rect grow(Rect r, long by) {
     var g = r
     g.min.x -= by
     g.min.y -= by

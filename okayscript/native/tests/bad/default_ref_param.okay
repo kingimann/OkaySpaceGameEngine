@@ -1,5 +1,5 @@
 module default_ref_param
-void Bump(ref i32 x = 1) {
+void Bump(ref int x = 1) {
     x++
 }
 void main() {

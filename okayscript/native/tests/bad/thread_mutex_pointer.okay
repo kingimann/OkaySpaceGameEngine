@@ -1,7 +1,7 @@
 module thread_mutex_pointer
 import std.sync
 
-sync.Mutex<ptr<u8>> m
+sync.Mutex<ptr<unsigned char>> m
 
 void main() {
 }

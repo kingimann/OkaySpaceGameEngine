@@ -5,8 +5,8 @@ import std.mem
 // struct: fields left out take their starting values, a weak field left out starts empty, and Init is not run.
 
 class Item {
-    String name
-    i64 count = 1
+    string name
+    long count = 1
     Item? next = Optional<Item>.None
     weak Item owner
     void Cleanup(ref this) {
@@ -15,25 +15,25 @@ class Item {
 }
 
 class Box3 {
-    i64 x
-    i64 y
-    i64 z
-    i64 Sum(this) { return x + y + z }
+    long x
+    long y
+    long z
+    long Sum(this) { return x + y + z }
 }
 
 enum Bad {
     No,
 }
 
-i64 Fails(bool bad) throws Bad {
+long Fails(bool bad) throws Bad {
     if (bad) {
         throw Bad.No
     }
     return 5
 }
 
-i64 Make(bool bad) throws Bad {
-    Item it = Item { name = String("temp"), count = try Fails(bad) }  // an error here lets the half-made object go
+long Make(bool bad) throws Bad {
+    Item it = Item { name = string("temp"), count = try Fails(bad) }  // an error here lets the half-made object go
     return it.count
 }
 
@@ -48,9 +48,9 @@ void Try(bool bad) {
 void Run() {
     Box3 b = Box3 { x = 1, y = 2, z = 3 }
     print(b.Sum())                                            // 6
-    Item a = Item { name = String("a") }
+    Item a = Item { name = string("a") }
     print(a.count)                                            // 1: its starting value
-    Item c = Item { name = String("c"), count = 3, next = Optional<Item>.Has(a), owner = a }
+    Item c = Item { name = string("c"), count = 3, next = Optional<Item>.Has(a), owner = a }
     match (c.owner) {
         Has(o) => print(o.name.AsStr())                        // a
         None => print("none")

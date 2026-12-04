@@ -1,17 +1,17 @@
 module sixteen
 
 void main() {
-    i16 a = 32767
+    short a = 32767
     a += 1
     print(a)
-    u16 b = 65535
+    unsigned short b = 65535
     b += 1
     print(b)
-    i16 c = -7
+    short c = -7
     print(c / 2)
     print(c % 2)
     print(c >> 1)
-    u16 d = 65535
+    unsigned short d = 65535
     print(d >> 4)
     print(d / 255)
 }

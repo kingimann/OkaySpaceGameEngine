@@ -1,6 +1,6 @@
 module b19
 
 void main() {
-    str s = "abc"
+    string_view s = "abc"
     s[0] = 65
 }

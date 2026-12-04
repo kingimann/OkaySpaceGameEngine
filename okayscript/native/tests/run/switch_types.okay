@@ -1,9 +1,9 @@
 module switchtypes
 
 const BIG = 200
-const u8 LOW = 7
+const unsigned char LOW = 7
 
-str name(u8 v) {
+string_view name(unsigned char v) {
     switch (v) {
         case LOW: return "low"
         case BIG: return "big"
@@ -13,7 +13,7 @@ str name(u8 v) {
     return "other"
 }
 
-str sign(i64 v) {
+string_view sign(long v) {
     switch (v) {
         case -1: return "minus one"
         case -9223372036854775807 - 1: return "min"

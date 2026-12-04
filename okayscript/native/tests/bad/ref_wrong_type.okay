@@ -1,8 +1,8 @@
 module m
 
-void Inc(ref i64 n) { n++ }
+void Inc(ref long n) { n++ }
 
 void main() {
-    i32 a = 1
+    int a = 1
     Inc(ref a)
 }

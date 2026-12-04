@@ -3,11 +3,11 @@ module move_out_of_field
 // A value that needs cleanup cannot move out of a field: the struct keeps it.
 
 struct Holder {
-    String name
+    string name
 }
 
 void main() {
-    Holder h = Holder{name = String("a")}
-    String n = h.name
+    Holder h = Holder{name = string("a")}
+    string n = h.name
     print(n.Length())
 }

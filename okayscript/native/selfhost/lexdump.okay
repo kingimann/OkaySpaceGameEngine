@@ -10,50 +10,50 @@ import std.fs
 //   lexdump --numbers FILE...                 every line read as a number (std.text's ParseF64Status): status, bits
 // @LIST is a file that lists the files, one per line. The format is the C++ dump's; see lexdump.cpp.
 
-void Hex64(ref String out, u64 v) {
-    str digits = "0123456789abcdef"
-    i64 shift = 60
+void Hex64(ref string out, unsigned long v) {
+    string_view digits = "0123456789abcdef"
+    long shift = 60
     while (shift >= 0) {
-        out.PushByte(digits[((v >> (shift as u64)) & 15)])
+        out.PushByte(digits[((v >> (shift as unsigned long)) & 15)])
         shift = shift - 4
     }
 }
 
 // Printable ASCII as it is, except '"' and '\'; every other byte as \xHH.
-void Quoted(ref String out, str s) {
-    str digits = "0123456789abcdef"
+void Quoted(ref string out, string_view s) {
+    string_view digits = "0123456789abcdef"
     out.PushByte(34)
-    for (u64 i = 0; i < s.length; i++) {
-        u8 c = s[i]
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
         if (c >= 32 && c <= 126 && c != 34 && c != 92) {
             out.PushByte(c)
         } else {
             out.Append("\\x")
-            out.PushByte(digits[(c >> 4) as u64])
-            out.PushByte(digits[(c & 15) as u64])
+            out.PushByte(digits[(c >> 4) as unsigned long])
+            out.PushByte(digits[(c & 15) as unsigned long])
         }
     }
     out.PushByte(34)
 }
 
-u64 F64Bits(f64 v) {
+unsigned long F64Bits(double v) {
     var x = v
-    u64 bits = 0
+    unsigned long bits = 0
     unsafe {
-        bits = (&x as ptr<u64>)[0]
+        bits = (&x as ptr<unsigned long>)[0]
     }
     return bits
 }
 
-void DumpTokens(ref String out, ref List<lexer.Token> toks) {
-    for (u64 i = 0; i < toks.Length(); i++) {
-        out.AppendU64(toks.Get(i).kind as u64)
+void DumpTokens(ref string out, ref List<lexer.Token> toks) {
+    for (unsigned long i = 0; i < toks.Length(); i++) {
+        out.AppendU64(toks.Get(i).kind as unsigned long)
         out.Append(" ")
         out.Append(lexer.TokName(toks.Get(i).kind))
         out.Append(" ")
-        out.AppendI64(toks.Get(i).line as i64)
+        out.AppendI64(toks.Get(i).line as long)
         out.Append(":")
-        out.AppendI64(toks.Get(i).column as i64)
+        out.AppendI64(toks.Get(i).column as long)
         if (toks.Get(i).suffix) {
             out.Append(" s1")
         } else {
@@ -72,9 +72,9 @@ void DumpTokens(ref String out, ref List<lexer.Token> toks) {
 }
 
 // Lex one source; returns the token count (0 after an error) and appends the dump when `dump`.
-u64 LexOne(str src, bool module, bool dump, ref String out) {
+unsigned long LexOne(string_view src, bool module, bool dump, ref string out) {
     List<lexer.Token> toks = List<lexer.Token>()
-    lexer.LexError err = lexer.LexError { code = String(""), message = String(""), line = 0, column = 0 }
+    lexer.LexError err = lexer.LexError { code = string(""), message = string(""), line = 0, column = 0 }
     bool ok = false
     if (module) {
         ok = lexer.LexModule(src, ref toks, ref err)
@@ -90,9 +90,9 @@ u64 LexOne(str src, bool module, bool dump, ref String out) {
                 out.Append(err.code.AsStr())
             }
             out.Append(" ")
-            out.AppendI64(err.line as i64)
+            out.AppendI64(err.line as long)
             out.Append(":")
-            out.AppendI64(err.column as i64)
+            out.AppendI64(err.column as long)
             out.Append(" ")
             Quoted(ref out, err.message.AsStr())
             out.Append("\n")
@@ -105,20 +105,20 @@ u64 LexOne(str src, bool module, bool dump, ref String out) {
     return toks.Length()
 }
 
-void Flush(ref String out) {
+void Flush(ref string out) {
     os.Write(1, out.AsStr())
     out.Clear()
 }
 
 // Each line of `text` as a number: "<status> <bits>" (status 1: not a number, bits 0).
-void DumpNumbers(str text, ref String out) {
-    u64 start = 0
-    for (u64 i = 0; i <= text.length; i++) {
+void DumpNumbers(string_view text, ref string out) {
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= text.length; i++) {
         if (i == text.length || text[i] == 10) {
             if (i > start || i < text.length) {
-                f64 v = 0.0
-                i32 status = ParseF64Status(text[start..i], ref v)
-                out.AppendI64(status as i64)
+                double v = 0.0
+                int status = ParseF64Status(text[start..i], ref v)
+                out.AppendI64(status as long)
                 out.Append(" ")
                 Hex64(ref out, F64Bits(v))
                 out.Append("\n")
@@ -128,21 +128,21 @@ void DumpNumbers(str text, ref String out) {
     }
 }
 
-i32 main() {
-    List<String> args = os.Args()
+int main() {
+    List<string> args = os.Args()
     if (args.Length() < 3) {
         os.Write(2, "usage: lexdump --raw|--module|--numbers [--bench N] FILE... | @LIST\n")
         return 64
     }
-    str mode = args.Get(1).AsStr()
+    string_view mode = args.Get(1).AsStr()
     bool module = mode == "--module"
     bool numbers = mode == "--numbers"
     if (!module && !numbers && mode != "--raw") {
         os.Write(2, "lexdump: the first argument is --raw, --module or --numbers\n")
         return 64
     }
-    u64 first = 2
-    i64 rounds = 0
+    unsigned long first = 2
+    long rounds = 0
     if (args.Get(2).AsStr() == "--bench" && args.Length() >= 4) {
         if (!ParseI64(args.Get(3).AsStr(), ref rounds) || rounds < 1) {
             os.Write(2, "lexdump: --bench needs a count\n")
@@ -151,10 +151,10 @@ i32 main() {
         first = 4
     }
     // the files: the arguments, or the lines of @LIST
-    List<String> files = List<String>()
-    String listText = String("")
-    for (u64 i = first; i < args.Length(); i++) {
-        str a = args.Get(i).AsStr()
+    List<string> files = List<string>()
+    string listText = string("")
+    for (unsigned long i = first; i < args.Length(); i++) {
+        string_view a = args.Get(i).AsStr()
         if (a.length > 1 && a[0] == 64) {
             try {
                 listText = try fs.ReadAll(a[1..a.length])
@@ -164,26 +164,26 @@ i32 main() {
                 os.Write(2, "\n")
                 return 66
             }
-            u64 start = 0
-            str lt = listText.AsStr()
-            for (u64 k = 0; k <= lt.length; k++) {
+            unsigned long start = 0
+            string_view lt = listText.AsStr()
+            for (unsigned long k = 0; k <= lt.length; k++) {
                 if (k == lt.length || lt[k] == 10) {
                     if (k > start) {
-                        files.Push(String(lt[start..k]))
+                        files.Push(string(lt[start..k]))
                     }
                     start = k + 1
                 }
             }
             listText.Clear()
         } else {
-            files.Push(String(a))
+            files.Push(string(a))
         }
     }
     // read them all first (the bench times the lexer, not the disk)
-    List<String> texts = List<String>()
-    for (u64 i = 0; i < files.Length(); i++) {
+    List<string> texts = List<string>()
+    for (unsigned long i = 0; i < files.Length(); i++) {
         try {
-            String text = try fs.ReadAll(files.Get(i).AsStr())
+            string text = try fs.ReadAll(files.Get(i).AsStr())
             texts.Push(text)
         } catch (os.IoError e) {
             os.Write(2, "lexdump: can't read ")
@@ -192,15 +192,15 @@ i32 main() {
             return 66
         }
     }
-    String out = String("")
+    string out = string("")
     if (rounds > 0) {
-        u64 tokens = 0
-        u64 errors = 0
-        for (i64 r = 0; r < rounds; r++) {
+        unsigned long tokens = 0
+        unsigned long errors = 0
+        for (long r = 0; r < rounds; r++) {
             tokens = 0
             errors = 0
-            for (u64 i = 0; i < texts.Length(); i++) {
-                u64 n = LexOne(texts.Get(i).AsStr(), module, false, ref out)
+            for (unsigned long i = 0; i < texts.Length(); i++) {
+                unsigned long n = LexOne(texts.Get(i).AsStr(), module, false, ref out)
                 if (n == 0) {
                     errors++
                 }
@@ -217,7 +217,7 @@ i32 main() {
         Flush(ref out)
         return 0
     }
-    for (u64 i = 0; i < texts.Length(); i++) {
+    for (unsigned long i = 0; i < texts.Length(); i++) {
         out.Append("file ")
         out.Append(files.Get(i).AsStr())
         out.Append("\n")

@@ -2,8 +2,8 @@ module thread_atomic_struct
 import std.sync
 
 struct Pair {
-    i64 a
-    i64 b
+    long a
+    long b
 }
 
 void main() {

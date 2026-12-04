@@ -3,22 +3,22 @@ module shapes
 import std.math
 
 struct Point {
-    i32 x
-    i32 y
+    int x
+    int y
 
-    i32 Sum() {
+    int Sum() {
         return x + y
     }
 }
 
 enum Shape {
     Dot,
-    Box(i32 w, i32 h)
+    Box(int w, int h)
 }
 
-const i32 LIMIT = 40
+const int LIMIT = 40
 
-i32 area(Shape s) {
+int area(Shape s) {
     match (s) {
         Dot => { return 0 }
         Box(w, h) => { return w * h }
@@ -27,18 +27,22 @@ i32 area(Shape s) {
 
 void main() {
     Point p = Point { x = 3, y = 4 }
-    i32 total = p.Sum() + LIMIT
+    int total = p.Sum() + LIMIT
     var b = Shape.Box(2, 5)
     print(total + area(b))
     print(math.PI)
+    unsigned char small = 7
+    string_view label = "ok"
+    print(small)
+    print(label)
 }
 
 class Node {
-    i32 depth
+    int depth
     weak Node up
 }
 
-i32 climb(Node n) {
+int climb(Node n) {
     Node m = n
     return m.depth
 }

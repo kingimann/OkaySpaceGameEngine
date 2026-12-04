@@ -250,14 +250,21 @@ template <class V> void BasicRuntime<V>::WriteMember(const V& target, const std:
 }
 template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V& v) {
     using detail::SafeInt;
-    if (type == "string") return V{v.AsString()};
+    // The type names are the C++-style ones (`unsigned int` is one name); a .okbc file with an old word in a cast has it
+    // renamed when it is read (BytecodeFile.cpp), so only these reach here.
+    if (type == "string" || type == "string_view") return V{v.AsString()};
     if (type == "bool") return V{v.AsBool()};
-    if (type == "char") return v.IsString() ? v : V{std::string(1, (char)SafeInt(v.AsFloat()))};
-    if (type == "float" || type == "double" || type == "decimal") {
+    // char: one Unicode character, as UTF-8 text (a number that is not a character gives U+FFFD).
+    if (type == "char") {
+        if (v.IsString()) return v;
+        const long long cp = (long long)SafeInt(v.AsFloat());
+        return V{detail::Utf8Encode(cp >= 0 && cp <= 0x10FFFF ? (std::uint32_t)cp : 0xFFFDu)};
+    }
+    if (type == "float" || type == "double") {
         if (v.IsString()) { try { return V{std::stof(v.AsString())}; } catch (...) { return V{0.0f}; } }
         return V{v.AsFloat()};
     }
-    if (type == "long" || type == "ulong") {   // a 64-bit whole number where the value type has them (Value::Int)
+    if (type == "long" || type == "unsigned long") {   // a 64-bit whole number where the value type has them (Value::Int)
         if (detail::IntOf(v)) return v;
         if constexpr (detail::HasInt<V>::value) {
             if (v.IsString()) {
@@ -268,11 +275,13 @@ template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V
                 if (end != t.c_str() && errno == 0) return detail::MakeInt<V>((std::int64_t)n);
             }
         }
-        const float lf = v.IsString() && v.AsString().size() == 1 ? (float)(unsigned char)v.AsString()[0] : v.AsFloat();
+        const long ch = v.IsString() ? detail::CharCode(v.AsString()) : -1;
+        const float lf = ch >= 0 ? (float)ch : v.AsFloat();
         return detail::MakeInt<V>(detail::SafeInt64(lf));
     }
     if (const std::int64_t* i = detail::IntOf(v)) return V{(float)*i};   // (int) of a whole number: the engine's int
-    const float f = v.IsString() && v.AsString().size() == 1 ? (float)(unsigned char)v.AsString()[0] : v.AsFloat();
+    const long ch = v.IsString() ? detail::CharCode(v.AsString()) : -1;
+    const float f = ch >= 0 ? (float)ch : v.AsFloat();
     return V{(float)(long long)f};   // integer casts truncate toward zero
 }
 // A lambda value: {"__lambda": id} ("__mod": the module that made it, when not the main program). Made in a body

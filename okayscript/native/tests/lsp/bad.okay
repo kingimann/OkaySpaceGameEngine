@@ -1,6 +1,6 @@
 module broken
 
 void main() {
-    i32 a = 1
+    int a = 1
     print(a + missing)
 }

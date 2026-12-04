@@ -1,6 +1,6 @@
 module m
 
-enum List { Cons(i32 head, List tail), Empty }
+enum List { Cons(int head, List tail), Empty }
 
 void main() {
 }

@@ -4,5 +4,5 @@ T Id<T>(T x) {
     return x
 }
 void main() {
-    (i32) => i32 f = Id
+    (int) => int f = Id
 }

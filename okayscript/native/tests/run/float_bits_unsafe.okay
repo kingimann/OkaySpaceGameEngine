@@ -1,19 +1,19 @@
 module float_bits_unsafe
 
 void main() {
-    f64 one = 1.0
-    f32 fone = 1.0
-    f64 neg = -2.0
-    f64 z = 0.0
-    f64 nz = -z
+    double one = 1.0
+    float fone = 1.0
+    double neg = -2.0
+    double z = 0.0
+    double nz = -z
     unsafe {
-        print((&one as ptr<u64>)[0])
-        print((&fone as ptr<u32>)[0])
-        print((&neg as ptr<u64>)[0])
-        print((&nz as ptr<u64>)[0])
-        u64 bits = 4611686018427387904
-        print((&bits as ptr<f64>)[0])
-        u32 fbits = 1078530011
-        print((&fbits as ptr<f32>)[0])
+        print((&one as ptr<unsigned long>)[0])
+        print((&fone as ptr<unsigned int>)[0])
+        print((&neg as ptr<unsigned long>)[0])
+        print((&nz as ptr<unsigned long>)[0])
+        unsigned long bits = 4611686018427387904
+        print((&bits as ptr<double>)[0])
+        unsigned int fbits = 1078530011
+        print((&fbits as ptr<float>)[0])
     }
 }

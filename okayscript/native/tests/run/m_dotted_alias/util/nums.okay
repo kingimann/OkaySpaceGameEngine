@@ -1,5 +1,5 @@
 module util.nums
 
-public i32 sum3(i32 a, i32 b, i32 c) {
+public int sum3(int a, int b, int c) {
     return a + b + c
 }

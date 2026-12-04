@@ -6,10 +6,10 @@ module typed_errors
 
 enum DivError {
     ByZero,
-    TooBig(i32 limit),
+    TooBig(int limit),
 }
 
-i64 Div(i64 a, i64 b) throws DivError {
+long Div(long a, long b) throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -19,20 +19,20 @@ i64 Div(i64 a, i64 b) throws DivError {
     return a / b
 }
 
-String Describe(i64 a, i64 b) throws DivError {
-    String s = String("quotient ")
+string Describe(long a, long b) throws DivError {
+    string s = string("quotient ")
     s.AppendI64(try Div(a, b))
     return s
 }
 
-export "C" i64 okay_div_or(i64 a, i64 b, i64 fallback) {
+export "C" long okay_div_or(long a, long b, long fallback) {
     return Div(a, b) catch fallback
 }
 
 // 0 when it worked (the quotient in *out), else 1 + the error case (ByZero 1, TooBig 2)
-export "C" i32 okay_div_code(i64 a, i64 b, ptr<i64> out) {
+export "C" int okay_div_code(long a, long b, ptr<long> out) {
     try {
-        i64 q = try Div(a, b)
+        long q = try Div(a, b)
         unsafe {
             *out = q
         }
@@ -46,14 +46,14 @@ export "C" i32 okay_div_code(i64 a, i64 b, ptr<i64> out) {
 }
 
 // the length of the description, or -1; the Strings are cleaned up on both paths
-export "C" i64 okay_describe_length(i64 a, i64 b) {
-    String d = Describe(a, b) catch String("")
+export "C" long okay_describe_length(long a, long b) {
+    string d = Describe(a, b) catch string("")
     if (d.Length() == 0) {
         return -1
     }
-    return d.Length() as i64
+    return d.Length() as long
 }
 
-export "C" i64 okay_live_blocks() {
+export "C" long okay_live_blocks() {
     return LiveBlocks()
 }

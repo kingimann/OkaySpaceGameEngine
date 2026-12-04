@@ -1,6 +1,6 @@
 module deep
 
-i64 sumTo(i64 n) {
+long sumTo(long n) {
     if (n == 0) { return 0 }
     return n + sumTo(n - 1)
 }

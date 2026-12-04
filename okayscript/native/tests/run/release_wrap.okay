@@ -2,22 +2,22 @@ module wrap
 
 // Built with --release: + - * and unary - wrap instead of panicking.
 void main() {
-    i32 a = 2147483647
+    int a = 2147483647
     a = a + 1
     print(a)
-    u8 b = 0
+    unsigned char b = 0
     b = b - 1
     print(b)
-    i64 c = 9223372036854775807
+    long c = 9223372036854775807
     c += 1
     print(c)
-    u64 d = 4294967296
+    unsigned long d = 4294967296
     d = d * d
     print(d)
-    i32 e = -2147483648
+    int e = -2147483648
     print(-e)
-    i16 f = 300
+    short f = 300
     print(f * f)                 // 90000 mod 65536
-    var g = (e as i64) * 2
+    var g = (e as long) * 2
     print(g)
 }

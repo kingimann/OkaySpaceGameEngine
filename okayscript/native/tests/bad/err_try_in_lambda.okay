@@ -5,16 +5,16 @@ enum E {
     Fail,
 }
 
-i32 Get(i32 v) throws E {
+int Get(int v) throws E {
     return v
 }
 
-i32 Apply((i32) => i32 f) {
+int Apply((int) => int f) {
     return f(3)
 }
 
-i32 Outer() throws E {
-    return Apply((i32 v) => try Get(v))
+int Outer() throws E {
+    return Apply((int v) => try Get(v))
 }
 
 void main() {

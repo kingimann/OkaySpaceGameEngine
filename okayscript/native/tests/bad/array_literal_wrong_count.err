@@ -1,1 +1,1 @@
-bad/array_literal_wrong_count.okay:4:16: error OS2002: expected i32[3] (3 values), found 2 values
+bad/array_literal_wrong_count.okay:4:16: error OS2002: expected int[3] (3 values), found 2 values

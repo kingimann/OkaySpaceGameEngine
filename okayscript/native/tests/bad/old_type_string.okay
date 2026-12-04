@@ -1,0 +1,7 @@
+module old_type_string
+
+// String is refused (write string), unless the program has a type of its own by that name
+void main() {
+    String s = string("a")
+    print(s.AsStr())
+}

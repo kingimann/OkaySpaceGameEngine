@@ -27,7 +27,7 @@ About 7,600 lines in `okayscript/` (headers and sources) plus about 2,000 lines 
 | Tokens, lexer | `include/okayscript/Token.hpp`, `src/Lexer.cpp` | 33 + 260 | Tokens with line and column. Keywords such as `class`, `enum`, `struct`, `try` are identifiers the parser checks by text. |
 | Syntax tree | `Ast.hpp`, `src/Ast.cpp` | 375 + 340 | 25 expression kinds, 18 statement kinds. `Dump()` prints an S-expression (`(+ 1 (* 2 3))`). No type nodes: a typed declaration keeps a small "kind" byte. |
 | Parser | `src/Parser.cpp` | 1,547 | C-family syntax: `function f(a)` and C#-style `int f(int a)`, classes (inheritance, statics, properties, operators), enums, events, lambdas, generators, destructuring, `import "file.okay" as name`, try/catch/finally, optional semicolons. |
-| Kinds of variables | `Environment.hpp`, `src/Instantiate.cpp` | 20 + 33 | `int`, `long`, `byte`, `uint` ... all map to one kind `KInt`; `float`, `double`, `decimal` to `KFloat`. The kind is checked and converted **at run time**. |
+| Kinds of variables | `Environment.hpp`, `src/Instantiate.cpp` | 20 + 33 | `int`, `long`, `short`, `unsigned int`, `signed char` ... all map to one kind `KInt`; `float`, `double` to `KFloat`; `string`, `string_view` to `KString` (the old words `i32`, `byte`, `uint`, `decimal` ... are errors since 2026-12-04). The kind is checked and converted **at run time**. |
 | Values | `Value.hpp`, `src/Value.cpp` | 127 + 183 | Dynamic value: 32-bit float numbers (the engine's choice), opt-in 64-bit ints (`123L`), text, Vector3, colour, handle, shared list, shared map. A missing value is 0. |
 | Bytecode compiler | `Bytecode.hpp`, `src/Compile.cpp` | 199 + 897 | Stack-machine code, 73 ops. Operands are numbers and pool indexes only, so chunks can be saved and checked. |
 | Stack machine | `detail/Vm.ipp`, `detail/Runtime.ipp`, `detail/Eval.ipp` | 532 + 994 + 514 | The only way OkayScript runs (the tree walker is deleted). Template over the value type, so the engine runs the same core on its own value. Dynamic scoping; locals in frame slots; name and call caches. |
@@ -206,7 +206,7 @@ attribute   = "@" ident [ "(" args ")" ]                         // @packed, @al
 func        = [ "async" ] [ "unsafe" ] type ident [ generics ] "(" [ params ] ")" [ "throws" [ type ] ] block
             | "void" ident [ generics ] "(" [ params ] ")" [ "throws" [ type ] ] block
 generics    = "<" gparam { "," gparam } ">"
-gparam      = ident [ ":" type { "+" type } ] | "const" type ident  // T: Ordered + Hash; const usize N
+gparam      = ident [ ":" type { "+" type } ] | "const" type ident  // T: Ordered + Hash; const unsigned long N
 params      = param { "," param }
 param       = [ "ref" | "own" ] ( type ident | "this" ) [ "=" expr ]
 struct      = "struct" ident [ generics ] [ ":" types ] "{" { field | func } "}"
@@ -217,11 +217,12 @@ variant     = ident [ "(" type ident { "," type ident } ")" ] [ "=" expr ]
 interface   = "interface" ident [ generics ] [ ":" types ] "{" { signature | func } "}"
 extend      = "extend" type [ ":" types ] "{" { func } "}"
 const       = "const" [ type ] ident "=" expr
-extern      = "extern" string ( signature | "{" { signature } "}" )   // extern "C" i32 puts(ptr<u8> s)
+extern      = "extern" string ( signature | "{" { signature } "}" )   // extern "C" int puts(ptr<unsigned char> s)
 type        = prim | path [ "<" types ">" ] | type "?" | type "[" [ expr ] "]" | "ptr" "<" type ">"
             | "(" types ")" "=>" type | "dynamic"
-prim        = "i8"|"i16"|"i32"|"i64"|"isize"|"u8"|"u16"|"u32"|"u64"|"usize"|"f32"|"f64"|"bool"|"char"|"str"
-            | "int"|"long"|"short"|"byte"|"sbyte"|"uint"|"ulong"|"ushort"|"float"|"double"|"string"  // old words
+prim        = "signed" "char" | "short" | "int" | "long"
+            | "unsigned" ( "char" | "short" | "int" | "long" )
+            | "float" | "double" | "bool" | "char" | "string_view" | "string"   // section 55: every other spelling is OS2100
 block       = "{" { stmt } "}"
 stmt        = decl | "if" "(" expr ")" stmt [ "else" stmt ] | "while" "(" expr ")" stmt
             | "for" "(" [ decl ] ";" [ expr ] ";" [ expr ] ")" stmt | ( "for" | "foreach" ) "(" [ "var" ] ident "in" expr ")" stmt
@@ -398,10 +399,10 @@ i32 main() {
 
 | Group | Types | Notes |
 |---|---|---|
-| Integers | `i8 i16 i32 i64 isize`, `u8 u16 u32 u64 usize` | Two's complement. Old words are aliases: `sbyte`=i8, `short`=i16, `int`=i32, `long`=i64, `byte`=u8, `ushort`=u16, `uint`=u32, `ulong`=u64 (the C#-style sizes OkayScript's type words already name). |
-| Floats | `f32 f64` | IEEE 754. `float`=f32, `double`=f64. No fused multiply-add unless asked (same results everywhere). |
-| Others | `bool` (1 byte, 0 or 1), `char` (a Unicode scalar value, 32 bits), `void` | |
-| Text | `str` (a read-only view of UTF-8 bytes: pointer + length), `String` (owned, growable; `string` is an alias) | Literals are `str`. |
+| Integers | `signed char short int long` (1, 2, 4, 8 bytes), `unsigned char unsigned short unsigned int unsigned long` | Two's complement. The sizes are fixed on every target (`long` is 64-bit also on Windows). Since 2026-12-04 these C++ names are THE names; the earlier `i8`..`i64`, `u8`..`u64`, `isize`, `usize` and the alias words `sbyte byte ushort uint ulong` are refused (OS2100, section 55). |
+| Floats | `float double` | IEEE 754 binary32 and binary64. No fused multiply-add unless asked (same results everywhere). No `long double`. |
+| Others | `bool` (1 byte, 0 or 1), `char` (a Unicode scalar value U+0000..U+10FFFF without surrogates, 32 bits, unsigned), `void` | `signed char`/`unsigned char` are integers, not characters. |
+| Text | `string_view` (a read-only view of UTF-8 bytes: pointer + length), `string` (owned, growable) | Literals are `string_view`. Before 2026-12-04: `str` and `String`. |
 | Arrays | `T[N]` fixed size, a value; `T[]` a slice (view: pointer + length), passed like a borrow | Indexing is bounds-checked. |
 | Optional | `T?` | `none`, `??`, `?.`, `if (x is T v)`. No null anywhere else. |
 | Structs | `struct` | Values. Copyable when every field is copyable and it has no `Cleanup`; otherwise move-only. |
@@ -1060,7 +1061,9 @@ changed none of `okayscript/src`, `okayscript/include` or `okayscript/cli` and p
   Statements end at a newline or `;`; an expression goes on over a line break inside brackets, or when the next line
   starts with a binary operator other than `*`.
 - **Types:** `i8 i16 i32 i64 u8 u16 u32 u64` (`isize`, `usize` are `i64`, `u64` on x86-64), `bool`, `str`, structs,
-  `ptr<T>`. The old words `int long short sbyte byte uint ulong ushort` are aliases (2.1).
+  `ptr<T>`. The old words `int long short sbyte byte uint ulong ushort` are aliases (2.1). (As accepted on
+  2026-12-02. Since 2026-12-04 the names are `signed char short int long`, `unsigned char` ... `unsigned long`,
+  `string_view`, and the short names are refused: section 55.)
 - **Literals:** whole decimal numbers take the type the context needs (`i32` when nothing decides) and must fit it
   (OS2003); with `as`, a literal takes the target type when it fits, else `i64`. `true`, `false`. String literals are
   `str`, with `s.Length()` (`u64`) and `s.Data()` (`ptr<u8>`).
@@ -4399,3 +4402,38 @@ targets and with `--release`. The old `bad/err_owns` is gone: that is allowed no
 With this, typed errors have no gaps left from 35.7.
 
 **Written from** design notes 22 (ownership and cleanup), 35 and 52; our own code. Possible IP conflicts: none found.
+
+## 55. C++-style type names (2026-12-04)
+
+The owner asked for the traditional C++ type names in place of the short ones, with sizes that stay the same on every
+target. What changed:
+
+| Before | Now | Size |
+|---|---|---|
+| `i8` / `u8` | `signed char` / `unsigned char` | 1 byte (integers; they print as numbers) |
+| `i16` / `u16` | `short` / `unsigned short` | 2 bytes |
+| `i32` / `u32` | `int` / `unsigned int` | 4 bytes |
+| `i64`, `isize` / `u64`, `usize` | `long` / `unsigned long` | 8 bytes on every target, also on Windows |
+| `f32` / `f64` | `float` / `double` | 4 / 8 bytes, IEEE 754 binary32 / binary64 |
+| `str` / `String` | `string_view` / `string` | 16 / 24 bytes; text is UTF-8 |
+
+`bool`, `void`, `var` and `char` keep their names. `char` is one Unicode scalar value (U+0000..U+10FFFF without
+surrogates), stored as a 32-bit unsigned value; character literals are `char`s. The alias words `sbyte`, `byte`,
+`ushort`, `uint`, `ulong` are gone. Two-word names are one type everywhere a type can be written (declarations,
+parameters, results, fields, generics, arrays, slices, `ptr<..>`, `as`, C-style casts, function types, `extern "C"`
+signatures, `SizeOf<..>`). Layouts, precision, overflow rules and generated code are unchanged: only the spelling is.
+
+**OS2100** (checker, `okayscript/native/src/Check.cpp`): a type name OkayScript does not have, at its line and column,
+naming what to write. The old names: "`i32` is not a type in OkayScript any more: write `int`". C++ spellings
+OkayScript does not have: "`signed` alone is not a type in OkayScript: write `signed char` (8 bits), or `short`, `int`
+or `long` (they are signed)", "`unsigned` alone ...: write `unsigned int` (or ...)", "`long long` is not a type in
+OkayScript: write `long` (64 bits on every target)", and the same for `long int`, `signed int`, `signed long`,
+`short int`, `unsigned short int`, `unsigned long long`, `long double` (write `double`). Tests:
+`okayscript/native/tests/bad/old_type_*` and `type_*`.
+
+The script VM takes the same names and refuses the old ones (and `decimal`) with the same wording and no code; `.okbc`
+files written before the change load, with their cast words renamed on read (`okayscript/src/Parser.cpp`,
+`BytecodeFile.cpp`). Every OkayScript file in the repository, the standard library, the tests and the wiki were
+rewritten with `scripts/okayscript_migrate_types.py` (code, expected messages, Markdown). Function and method names
+that contain an old type name (`ParseI64`, `AppendF64`, `AsStr`, `HashU64`, `SinF32`, ...) are not renamed: the owner
+decides (listed in the wiki, Standard Library Reference, "Names kept for now").

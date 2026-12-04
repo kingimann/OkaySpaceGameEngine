@@ -1,16 +1,16 @@
 module char_cast_boundaries
 
 void main() {
-    u32 lo = 55295
+    unsigned int lo = 55295
     print(lo as char)
-    u32 hi = 57344
+    unsigned int hi = 57344
     print(hi as char)
-    u32 top = 1114111
+    unsigned int top = 1114111
     print(top as char)
-    u8 b = 200
+    unsigned char b = 200
     print(b as char)
-    print((b as char) as u32)
-    u32 zero = 0
-    print((zero as char) as u32)
+    print((b as char) as unsigned int)
+    unsigned int zero = 0
+    print((zero as char) as unsigned int)
     print(65 as char)
 }

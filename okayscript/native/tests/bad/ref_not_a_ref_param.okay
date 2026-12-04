@@ -1,8 +1,8 @@
 module m
 
-void Show(i32 n) { print(n) }
+void Show(int n) { print(n) }
 
 void main() {
-    i32 a = 1
+    int a = 1
     Show(ref a)
 }

@@ -13,20 +13,20 @@ import std.os as os
 // ---- a whole file at once
 
 // The whole file at `path`.
-public String ReadAll(str path) throws os.IoError {
+public string ReadAll(string_view path) throws os.IoError {
     File f = try Open(path)
-    String out = String("")
+    string out = string("")
     // Room for the whole file at once when its size is known (one block, no copying as it grows; the size is only a
     // hint: a file that grows meanwhile is read to its end all the same), else 4096 bytes to start. Each read fills
     // the room that is left, so a file that fits takes one read, and one more that sees the end.
     var info = Info { size = 0, isDir = false, modifiedNs = 0 }
-    u64 spare = 4096
+    unsigned long spare = 4096
     if (layer.Stat(path, ref info.size, ref info.isDir, ref info.modifiedNs) == 0 && info.size > 0) {
-        spare = (info.size as u64) + 1  // + 1: the read that sees the end asks for at least one byte
+        spare = (info.size as unsigned long) + 1  // + 1: the read that sees the end asks for at least one byte
     }
     out.Reserve(spare)
     while (true) {
-        u64 n = try f.Read(ref out, spare)
+        unsigned long n = try f.Read(ref out, spare)
         if (n == 0) {
             try f.Close()
             return out
@@ -38,19 +38,19 @@ public String ReadAll(str path) throws os.IoError {
     }
 }
 
-void Put(str path, str data, i64 mode) throws os.IoError {
+void Put(string_view path, string_view data, long mode) throws os.IoError {
     File f = try OpenMode(path, mode)
     try f.Write(data)
     try f.Close()
 }
 
 // Write `data` as the whole file at `path` (made if missing, emptied first if there).
-public void WriteAll(str path, str data) throws os.IoError {
+public void WriteAll(string_view path, string_view data) throws os.IoError {
     try Put(path, data, 1)
 }
 
 // Add `data` to the end of the file at `path` (made if missing).
-public void Append(str path, str data) throws os.IoError {
+public void Append(string_view path, string_view data) throws os.IoError {
     try Put(path, data, 2)
 }
 
@@ -58,9 +58,9 @@ public void Append(str path, str data) throws os.IoError {
 
 // An open file: the operating system's descriptor (Linux) or handle (Windows), closed when the File ends (Cleanup)
 // or by Close. `handle` is -1 when nothing is open. Linux descriptors and Windows handles are both whole numbers that
-// are never negative, so one i64 holds either; only std.os.layer knows which it is. Open, Create and OpenAppend make one.
+// are never negative, so one long holds either; only std.os.layer knows which it is. Open, Create and OpenAppend make one.
 public struct File {
-    i64 handle
+    long handle
 
     public void Init(ref this) {
         handle = -1
@@ -69,29 +69,29 @@ public struct File {
         return handle >= 0
     }
     // Up to `max` bytes appended to `out`: how many (0 at the end of the file).
-    public u64 Read(ref this, ref String out, u64 max) throws os.IoError {
+    public unsigned long Read(ref this, ref string out, unsigned long max) throws os.IoError {
         if (handle < 0) {
             throw os.IoError.NotOpen
         }
         out.Reserve(out.Length() + max)
-        i64 n = 0
+        long n = 0
         unsafe {
-            ptr<u8> end = out.AsStr().Data() + out.Length()
+            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
             n = layer.Read(handle, end, max)
             if (n > 0) {
-                out.AppendBytes(end, n as u64)  // the bytes are already in place: this only counts them
+                out.AppendBytes(end, n as unsigned long)  // the bytes are already in place: this only counts them
             }
         }
-        return try os.Checked(n) as u64
+        return try os.Checked(n) as unsigned long
     }
     // All of `data`.
-    public void Write(ref this, str data) throws os.IoError {
+    public void Write(ref this, string_view data) throws os.IoError {
         if (handle < 0) {
             throw os.IoError.NotOpen
         }
-        u64 done = 0
+        unsigned long done = 0
         while (done < data.length) {
-            i64 n = 0
+            long n = 0
             unsafe {
                 n = layer.Write(handle, data.Data() + done, data.length - done)
             }
@@ -99,7 +99,7 @@ public struct File {
             if (n == 0) {
                 throw os.IoError.DeviceFailed
             }
-            done = done + n as u64
+            done = done + n as unsigned long
         }
     }
     // Close it now. Closing a File that is not open does nothing.
@@ -107,7 +107,7 @@ public struct File {
         if (handle < 0) {
             return
         }
-        i64 r = layer.Close(handle)
+        long r = layer.Close(handle)
         handle = -1
         try os.Checked(r)
     }
@@ -119,24 +119,24 @@ public struct File {
     }
 }
 
-File OpenMode(str path, i64 mode) throws os.IoError {
+File OpenMode(string_view path, long mode) throws os.IoError {
     File f = File()
     f.handle = try os.Checked(layer.Open(path, mode))
     return f
 }
 
 // `path` opened to read.
-public File Open(str path) throws os.IoError {
+public File Open(string_view path) throws os.IoError {
     return try OpenMode(path, 0)
 }
 
 // `path` opened to write, made if missing and emptied if there.
-public File Create(str path) throws os.IoError {
+public File Create(string_view path) throws os.IoError {
     return try OpenMode(path, 1)
 }
 
 // `path` opened to add to its end, made if missing.
-public File OpenAppend(str path) throws os.IoError {
+public File OpenAppend(string_view path) throws os.IoError {
     return try OpenMode(path, 2)
 }
 
@@ -145,26 +145,26 @@ public File OpenAppend(str path) throws os.IoError {
 // What a path is: its size in bytes (of a file), whether it is a folder, and when it was last changed (nanoseconds
 // since 1970-01-01 UTC).
 public struct Info {
-    i64 size
+    long size
     bool isDir
-    i64 modifiedNs
+    long modifiedNs
 }
 
 // What is at `path` (NotFound when there is nothing).
-public Info Stat(str path) throws os.IoError {
+public Info Stat(string_view path) throws os.IoError {
     var info = Info { size = 0, isDir = false, modifiedNs = 0 }
     try os.Checked(layer.Stat(path, ref info.size, ref info.isDir, ref info.modifiedNs))
     return info
 }
 
 // Is there a file or folder at `path`?
-public bool Exists(str path) {
+public bool Exists(string_view path) {
     var info = Info { size = 0, isDir = false, modifiedNs = 0 }
     return layer.Stat(path, ref info.size, ref info.isDir, ref info.modifiedNs) == 0
 }
 
 // Is there a folder at `path`?
-public bool IsDir(str path) {
+public bool IsDir(string_view path) {
     var info = Info { size = 0, isDir = false, modifiedNs = 0 }
     return layer.Stat(path, ref info.size, ref info.isDir, ref info.modifiedNs) == 0 && info.isDir
 }
@@ -172,20 +172,20 @@ public bool IsDir(str path) {
 // ---- folders
 
 // Make the folder `path`; its parent must be there (NotFound otherwise), and it must not be (AlreadyExists).
-public void MakeDir(str path) throws os.IoError {
+public void MakeDir(string_view path) throws os.IoError {
     try os.Checked(layer.MakeDir(path))
 }
 
 // Make the folder `path` and every missing folder above it; a folder that is already there is fine.
-public void MakeDirs(str path) throws os.IoError {
+public void MakeDirs(string_view path) throws os.IoError {
     if (IsDir(path)) {
         return
     }
-    str parent = Parent(path)
+    string_view parent = Parent(path)
     if (parent.length > 0 && parent.length < path.length && !IsDir(parent)) {
         try MakeDirs(parent)
     }
-    i64 r = layer.MakeDir(path)
+    long r = layer.MakeDir(path)
     if (r == -17 && IsDir(path)) {
         return  // made meanwhile by someone else
     }
@@ -193,17 +193,17 @@ public void MakeDirs(str path) throws os.IoError {
 }
 
 // Remove the file `path`, or the folder `path` when it is empty (FolderNotEmpty when it is not).
-public void Remove(str path) throws os.IoError {
+public void Remove(string_view path) throws os.IoError {
     try os.Checked(layer.Remove(path))
 }
 
 // Remove `path` and, when it is a folder, everything in it (stops at the first error).
-public void RemoveAll(str path) throws os.IoError {
+public void RemoveAll(string_view path) throws os.IoError {
     Info info = try Stat(path)
     if (info.isDir) {
-        List<String> names = try ListDir(path)
-        for (u64 i = 0; i < names.Length(); i++) {
-            String child = Join(path, names.Get(i).AsStr())
+        List<string> names = try ListDir(path)
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            string child = Join(path, names.Get(i).AsStr())
             try RemoveAll(child.AsStr())
         }
     }
@@ -211,17 +211,17 @@ public void RemoveAll(str path) throws os.IoError {
 }
 
 // Give the file or folder `from` the name `to` (a file already called `to` is replaced).
-public void Rename(str from, str to) throws os.IoError {
+public void Rename(string_view from, string_view to) throws os.IoError {
     try os.Checked(layer.Rename(from, to))
 }
 
 // Is a before b, comparing bytes (so names sort the same on every target)?
-bool Before(str a, str b) {
-    u64 n = a.length
+bool Before(string_view a, string_view b) {
+    unsigned long n = a.length
     if (b.length < n) {
         n = b.length
     }
-    for (u64 i = 0; i < n; i++) {
+    for (unsigned long i = 0; i < n; i++) {
         if (a[i] != b[i]) {
             return a[i] < b[i]
         }
@@ -231,12 +231,12 @@ bool Before(str a, str b) {
 
 // The names in folder `path` (files and folders, not "." and ".."), sorted by their bytes (NotAFolder when `path` is
 // not a folder).
-public List<String> ListDir(str path) throws os.IoError {
-    List<String> names = List<String>()
+public List<string> ListDir(string_view path) throws os.IoError {
+    List<string> names = List<string>()
     try os.Checked(layer.ListDir(path, ref names))
     // insertion sort (folders are short; it keeps the moves to whole Strings, no copies)
-    for (u64 i = 1; i < names.Length(); i++) {
-        u64 j = i
+    for (unsigned long i = 1; i < names.Length(); i++) {
+        unsigned long j = i
         while (j > 0 && Before(names.Get(j).AsStr(), names.Get(j - 1).AsStr())) {
             names.Swap(j, j - 1)
             j--
@@ -248,13 +248,13 @@ public List<String> ListDir(str path) throws os.IoError {
 // ---- paths (text only: nothing is asked of the operating system)
 
 // Does `c` separate folders? '/' on every target, '\' on Windows too.
-public bool IsSeparator(u8 c) {
+public bool IsSeparator(unsigned char c) {
     return layer.IsSeparator(c)
 }
 
 // `a` and `b` with one '/' between them; `b` alone when `a` is empty.
-public String Join(str a, str b) {
-    String out = String(a)
+public string Join(string_view a, string_view b) {
+    string out = string(a)
     if (a.length > 0 && !IsSeparator(a[a.length - 1])) {
         out.PushByte(47)
     }
@@ -263,12 +263,12 @@ public String Join(str a, str b) {
 }
 
 // Where the last name of `path` starts (after the last separator; separators at the end are not counted).
-u64 LastNameAt(str path, ref u64 end) {
+unsigned long LastNameAt(string_view path, ref unsigned long end) {
     end = path.length
     while (end > 1 && IsSeparator(path[end - 1])) {
         end--
     }
-    u64 at = end
+    unsigned long at = end
     while (at > 0 && !IsSeparator(path[at - 1])) {
         at--
     }
@@ -276,17 +276,17 @@ u64 LastNameAt(str path, ref u64 end) {
 }
 
 // The last name of `path`: "c.txt" of "a/b/c.txt", "b" of "a/b/".
-public str FileName(str path) {
-    u64 end = 0
-    u64 at = LastNameAt(path, ref end)
+public string_view FileName(string_view path) {
+    unsigned long end = 0
+    unsigned long at = LastNameAt(path, ref end)
     return path[at..end]
 }
 
 // The folder `path` is in: "a/b" of "a/b/c.txt", "" of "c.txt", "/" of "/c".
-public str Parent(str path) {
-    u64 end = 0
-    u64 at = LastNameAt(path, ref end)
-    u64 k = at
+public string_view Parent(string_view path) {
+    unsigned long end = 0
+    unsigned long at = LastNameAt(path, ref end)
+    unsigned long k = at
     while (k > 0 && IsSeparator(path[k - 1])) {
         k--
     }
@@ -297,9 +297,9 @@ public str Parent(str path) {
 }
 
 // The extension of the last name, with its dot: ".txt" of "a/c.txt", "" of "a/.profile" or "a/b".
-public str Extension(str path) {
-    str name = FileName(path)
-    u64 i = name.length
+public string_view Extension(string_view path) {
+    string_view name = FileName(path)
+    unsigned long i = name.length
     while (i > 1) {
         i--
         if (name[i] == 46) {

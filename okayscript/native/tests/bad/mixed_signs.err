@@ -1,1 +1,1 @@
-bad/mixed_signs.okay:6:15: error OS2012: `+` mixes i32 and u32: convert one side with `as`
+bad/mixed_signs.okay:6:15: error OS2012: `+` mixes int and unsigned int: convert one side with `as`

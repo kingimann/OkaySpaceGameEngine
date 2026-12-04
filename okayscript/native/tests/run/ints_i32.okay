@@ -1,17 +1,17 @@
 module i32test
 
 void main() {
-    i32 m = 2147483647
+    int m = 2147483647
     m += 1
     print(m)
-    i32 n = -7
+    int n = -7
     print(n / 2)
     print(n % 3)
     print(n >> 1)
     print(n << 2)
-    i32 big = 65536
+    int big = 65536
     print(big * big)
     print(big * 32768)
-    i32 low = -2147483648
+    int low = -2147483648
     print(low / 2)    // (low / -1 panics since stage 3a: see panic/min_divided_by_minus_one)
 }

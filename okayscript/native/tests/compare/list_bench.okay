@@ -4,27 +4,27 @@ import std.math
 // Comparative test (section 22): the same work as list_bench.cpp (std::vector and std::sort), same checksums.
 // 1,000,000 pseudo-random numbers pushed, summed, sorted, and a position-weighted sum of the sorted list.
 
-u64 Step(u64 x) {
+unsigned long Step(unsigned long x) {
     return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
 }
 
 void main() {
-    u64 n = 1000000
-    List<i64> l = List<i64>()
-    u64 seed = 3
-    for (u64 i = 0; i < n; i++) {
+    unsigned long n = 1000000
+    List<long> l = List<long>()
+    unsigned long seed = 3
+    for (unsigned long i = 0; i < n; i++) {
         seed = Step(seed)
-        l.Push((seed >> 24) as i64 - 549755813888)
+        l.Push((seed >> 24) as long - 549755813888)
     }
-    i64 total = 0
-    for (u64 i = 0; i < n; i++) {
+    long total = 0
+    for (unsigned long i = 0; i < n; i++) {
         total = math.WrappingAdd(total, l.Get(i))
     }
     print(total)
     l.Sort()
-    u64 weighted = 0
-    for (u64 i = 0; i < n; i++) {
-        weighted = math.WrappingAdd(weighted, math.WrappingMul(l.Get(i) as u64, i + 1))
+    unsigned long weighted = 0
+    for (unsigned long i = 0; i < n; i++) {
+        weighted = math.WrappingAdd(weighted, math.WrappingMul(l.Get(i) as unsigned long, i + 1))
     }
     print(l.Get(0))
     print(l.Get(n - 1))

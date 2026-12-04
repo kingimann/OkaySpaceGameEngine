@@ -6,10 +6,10 @@ enum E {
 }
 
 struct Box {
-    i64 v
+    long v
 }
 
-ref i64 Inside(ref Box b) throws E {
+ref long Inside(ref Box b) throws E {
     return b.v
 }
 

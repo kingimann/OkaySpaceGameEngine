@@ -1,6 +1,6 @@
 module exitcode
 
 // main's result is the process exit code
-i32 main() {
+int main() {
     return 42
 }

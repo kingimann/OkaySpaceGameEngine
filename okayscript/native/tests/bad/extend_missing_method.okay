@@ -1,10 +1,10 @@
 module extend_missing_method
 // An interface added by `extend` still needs all its methods.
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 struct S {
-    i64 x
+    long x
 }
 extend S : Shape {
 }

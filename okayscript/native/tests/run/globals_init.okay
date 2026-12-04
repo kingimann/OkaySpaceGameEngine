@@ -2,19 +2,19 @@ module globalinit
 
 const SIZE = 4
 
-struct Item { str name; i32 price; u8[2] tag }
+struct Item { string_view name; int price; unsigned char[2] tag }
 
-str greeting = "hello"
-i32[SIZE] primes = [2, 3, 5, 7]
+string_view greeting = "hello"
+int[SIZE] primes = [2, 3, 5, 7]
 Item shop = Item { name = "sword", price = 150, tag = [7, 9] }
-i64 limit = SIZE * 1000 - 1
-u16 mask = 65535
-i8 low = -128
+long limit = SIZE * 1000 - 1
+unsigned short mask = 65535
+signed char low = -128
 
 void main() {
     print(greeting)
     print(greeting.Length())     // 5
-    i32 sum = 0
+    int sum = 0
     foreach (p in primes) sum += p
     print(sum)                   // 17
     print(shop.name)

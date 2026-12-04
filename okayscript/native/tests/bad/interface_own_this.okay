@@ -1,14 +1,14 @@
 module interface_own_this
 // An interface method takes `this` or `ref this` (section 29).
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 struct Circle : Shape {
-    f64 r
-    f64 Area(this) { return r }
+    double r
+    double Area(this) { return r }
 }
 struct Rock {
-    i32 w
+    int w
 }
 interface Eat {
     void Done(own this)

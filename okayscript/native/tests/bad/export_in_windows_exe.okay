@@ -2,6 +2,6 @@ module export_in_windows_exe
 
 // A windows-x64 executable has no C caller: `export "C"` is for windows-x64 objects (`--emit obj`, section 33). This
 // file is built for windows-x64 (export_in_windows_exe.flags) on every test pass.
-export "C" i32 okay_one() { return 1 }
+export "C" int okay_one() { return 1 }
 
 void main() {}

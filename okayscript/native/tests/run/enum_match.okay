@@ -3,12 +3,12 @@ module tokens
 enum Color { Red, Green = 5, Blue }
 
 enum Shape {
-    Circle(i64 r),
-    Rect(i64 w, i64 h),
+    Circle(long r),
+    Rect(long w, long h),
     Dot
 }
 
-i64 Area(Shape s) {
+long Area(Shape s) {
     match (s) {
         Circle(r) => return 3 * r * r
         Shape.Rect(w, h) if w == h => return w * w
@@ -17,7 +17,7 @@ i64 Area(Shape s) {
     }
 }
 
-str Name(Color c) {
+string_view Name(Color c) {
     match (c) {
         Red => return "red"
         Color.Green => return "green"
@@ -32,11 +32,11 @@ void main() {
     print(Area(Shape.Dot))
     print(Name(Color.Green))
     print(Name(Color.Blue))
-    print(Color.Blue as i32)
+    print(Color.Blue as int)
     var c = Color.Red
     if (c == Color.Red) print("is red")
     Shape[3] all = [Shape.Dot, Shape.Rect(1, 2), Shape.Circle(1)]
-    i64 sum = 0
+    long sum = 0
     foreach (x in all) sum += Area(x)
     print(sum)
     match (sum) {

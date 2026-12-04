@@ -14,34 +14,34 @@ import std.math as math
 // compared, and removed.
 
 struct Totals {
-    u64 files
-    u64 folders
-    u64 bytes
-    u64 lines
-    u64 words
-    u64 largest
+    unsigned long files
+    unsigned long folders
+    unsigned long bytes
+    unsigned long lines
+    unsigned long words
+    unsigned long largest
 }
 
-bool IsSpace(u8 c) {
+bool IsSpace(unsigned char c) {
     return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
 }
 
-void Hex(ref String out, u64 v) {
-    str digits = "0123456789abcdef"
-    i64 shift = 60
+void Hex(ref string out, unsigned long v) {
+    string_view digits = "0123456789abcdef"
+    long shift = 60
     while (shift >= 0) {
-        out.PushByte(digits[((v >> (shift as u64)) & 15)])
+        out.PushByte(digits[((v >> (shift as unsigned long)) & 15)])
         shift = shift - 4
     }
 }
 
-void Walk(str dir, str shown, ref Totals t, ref String largest) throws os.IoError {
-    List<String> names = try fs.ListDir(dir)
+void Walk(string_view dir, string_view shown, ref Totals t, ref string largest) throws os.IoError {
+    List<string> names = try fs.ListDir(dir)
     t.folders++
-    for (u64 i = 0; i < names.Length(); i++) {
-        str name = names.Get(i).AsStr()
-        String path = fs.Join(dir, name)
-        String rel = String("")
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        string_view name = names.Get(i).AsStr()
+        string path = fs.Join(dir, name)
+        string rel = string("")
         if (shown.length > 0) {
             rel.Append(shown)
             rel.Append("/")
@@ -54,14 +54,14 @@ void Walk(str dir, str shown, ref Totals t, ref String largest) throws os.IoErro
             }
             continue
         }
-        String data = try fs.ReadAll(path.AsStr())
-        str d = data.AsStr()
-        u64 lines = 0
-        u64 words = 0
+        string data = try fs.ReadAll(path.AsStr())
+        string_view d = data.AsStr()
+        unsigned long lines = 0
+        unsigned long words = 0
         bool inWord = false
-        u64 hash = 14695981039346656037
-        for (u64 k = 0; k < d.length; k++) {
-            u8 c = d[k]
+        unsigned long hash = 14695981039346656037
+        for (unsigned long k = 0; k < d.length; k++) {
+            unsigned char c = d[k]
             if (c == 10) {
                 lines++
             }
@@ -71,14 +71,14 @@ void Walk(str dir, str shown, ref Totals t, ref String largest) throws os.IoErro
                 inWord = true
                 words++
             }
-            hash = math.WrappingMul(hash ^ (c as u64), 1099511628211)
+            hash = math.WrappingMul(hash ^ (c as unsigned long), 1099511628211)
         }
         if (d.length == 0) {
             hash = 0
         } else if (hash == 0) {
             hash = 1
         }
-        String line = String(rel.AsStr())
+        string line = string(rel.AsStr())
         line.Append(" ")
         line.AppendI64(info.size)
         line.Append(" ")
@@ -101,7 +101,7 @@ void Walk(str dir, str shown, ref Totals t, ref String largest) throws os.IoErro
 }
 
 void main() {
-    List<String> args = os.Args()
+    List<string> args = os.Args()
     if (args.Length() != 3) {
         os.Write(2, "usage: fs_walk ROOT SCRATCH\n")
         os.Exit(64)
@@ -116,11 +116,11 @@ void main() {
     }
 }
 
-void Run(ref List<String> args) throws os.IoError {
+void Run(ref List<string> args) throws os.IoError {
     var t = Totals { files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0 }
-    String largest = String("")
+    string largest = string("")
     try Walk(args.Get(1).AsStr(), "", ref t, ref largest)
-    String sum = String("files ")
+    string sum = string("files ")
     sum.AppendU64(t.files)
     sum.Append(" folders ")
     sum.AppendU64(t.folders)
@@ -133,15 +133,15 @@ void Run(ref List<String> args) throws os.IoError {
     print(sum.AsStr())
 
     // the copy, in 64 KiB pieces through two open Files
-    String copy = fs.Join(args.Get(2).AsStr(), "fs_walk_copy.tmp")
-    u64 copied = 0
+    string copy = fs.Join(args.Get(2).AsStr(), "fs_walk_copy.tmp")
+    unsigned long copied = 0
     {
         fs.File from = try fs.Open(largest.AsStr())
         fs.File to = try fs.Create(copy.AsStr())
-        String piece = String("")
+        string piece = string("")
         while (true) {
             piece.Clear()
-            u64 n = try from.Read(ref piece, 65536)
+            unsigned long n = try from.Read(ref piece, 65536)
             if (n == 0) {
                 break
             }
@@ -149,9 +149,9 @@ void Run(ref List<String> args) throws os.IoError {
             copied = copied + n
         }
     }
-    String a = try fs.ReadAll(largest.AsStr())
-    String b = try fs.ReadAll(copy.AsStr())
-    String done = String("copy ")
+    string a = try fs.ReadAll(largest.AsStr())
+    string b = try fs.ReadAll(copy.AsStr())
+    string done = string("copy ")
     done.AppendU64(copied)
     if (a.Equals(b)) {
         done.Append(" bytes, same")

@@ -6,7 +6,7 @@ T Max<T>(T a, T b) {
 }
 
 void main() {
-    i32 x = 1
-    i64 y = 2
+    int x = 1
+    long y = 2
     print(Max(x, y))
 }

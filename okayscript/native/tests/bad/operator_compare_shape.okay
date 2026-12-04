@@ -1,6 +1,6 @@
 module operator_compare_shape
 struct P {
-    i32 x
+    int x
     bool Compare(this, P o) { return x < o.x }
 }
 void main() {

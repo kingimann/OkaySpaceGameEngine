@@ -1,7 +1,7 @@
 module varargs_not_extern
 
 // `...` is only for a C function declared with extern "C" (design note 40).
-i32 Sum(i32 first, ...) {
+int Sum(int first, ...) {
     return first
 }
 

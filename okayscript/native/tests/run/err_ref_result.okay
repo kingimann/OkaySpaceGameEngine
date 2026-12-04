@@ -4,16 +4,16 @@ import std.collections
 // A `ref` result with an error (design note 53): the place comes back in the first result register and the error in
 // the second, so `try` and `try { } catch` work on it and the place can be changed through.
 enum Lookup {
-    Missing(i64 id),
+    Missing(long id),
 }
 
 struct Unit {
-    i64 id
-    i64 hp
+    long id
+    long hp
 }
 
-ref Unit Find(ref List<Unit> units, i64 id) throws Lookup {
-    for (u64 i = 0; i < units.Length(); i++) {
+ref Unit Find(ref List<Unit> units, long id) throws Lookup {
+    for (unsigned long i = 0; i < units.Length(); i++) {
         if (units.Get(i).id == id) {
             return units.At(i)
         }
@@ -23,17 +23,17 @@ ref Unit Find(ref List<Unit> units, i64 id) throws Lookup {
 
 // The same with an error over 8 bytes (design note 52): the slot comes after the arguments.
 enum Wide {
-    Out(i64 index, i64 length, i64 extra),
+    Out(long index, long length, long extra),
 }
 
-ref i64 Slot(ref List<i64> xs, u64 i) throws Wide {
+ref long Slot(ref List<long> xs, unsigned long i) throws Wide {
     if (i >= xs.Length()) {
-        throw Wide.Out(i as i64, xs.Length() as i64, 7)
+        throw Wide.Out(i as long, xs.Length() as long, 7)
     }
     return xs.At(i)
 }
 
-void Hit(ref List<Unit> units, i64 id, i64 damage) throws Lookup {
+void Hit(ref List<Unit> units, long id, long damage) throws Lookup {
     (try Find(ref units, id)).hp -= damage
 }
 
@@ -63,7 +63,7 @@ void main() {
     } catch (Lookup e) {
         print(-1)                             // -1
     }
-    List<i64> xs = List<i64>()
+    List<long> xs = List<long>()
     xs.Push(5)
     xs.Push(6)
     try {

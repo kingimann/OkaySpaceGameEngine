@@ -5,26 +5,26 @@ import std.math
 // pseudo-random keys set, all looked up, 1,000,000 keys looked up that are not there, every second key removed, all
 // looked up again.
 
-u64 Step(u64 x) {
+unsigned long Step(unsigned long x) {
     // a linear congruential step (Knuth's MMIX constants), wrapping
     return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
 }
 
 void main() {
-    u64 n = 1000000
-    Map<u64, u64> m = Map<u64, u64>()
-    u64 seed = 1
-    for (u64 i = 0; i < n; i++) {
+    unsigned long n = 1000000
+    Map<unsigned long, unsigned long> m = Map<unsigned long, unsigned long>()
+    unsigned long seed = 1
+    for (unsigned long i = 0; i < n; i++) {
         seed = Step(seed)
         m.Set(seed >> 20, i)
     }
     print(m.Length())
-    u64 sum = 0
-    u64 found = 0
+    unsigned long sum = 0
+    unsigned long found = 0
     seed = 1
-    for (u64 i = 0; i < n; i++) {
+    for (unsigned long i = 0; i < n; i++) {
         seed = Step(seed)
-        u64 k = seed >> 20
+        unsigned long k = seed >> 20
         if (m.Has(k)) {
             found++
             sum = math.WrappingAdd(sum, m.Get(k))
@@ -32,9 +32,9 @@ void main() {
     }
     print(found)
     print(sum)
-    u64 misses = 0
-    u64 other = 7
-    for (u64 i = 0; i < n; i++) {
+    unsigned long misses = 0
+    unsigned long other = 7
+    for (unsigned long i = 0; i < n; i++) {
         other = Step(other)
         if (!m.Has((other >> 20) | 17592186044416)) {
             misses++
@@ -42,8 +42,8 @@ void main() {
     }
     print(misses)
     seed = 1
-    u64 removed = 0
-    for (u64 i = 0; i < n; i++) {
+    unsigned long removed = 0
+    for (unsigned long i = 0; i < n; i++) {
         seed = Step(seed)
         if (i % 2 == 0 && m.Remove(seed >> 20)) {
             removed++
@@ -53,9 +53,9 @@ void main() {
     print(m.Length())
     sum = 0
     seed = 1
-    for (u64 i = 0; i < n; i++) {
+    for (unsigned long i = 0; i < n; i++) {
         seed = Step(seed)
-        u64 k = seed >> 20
+        unsigned long k = seed >> 20
         if (m.Has(k)) {
             sum = math.WrappingAdd(sum, m.Get(k))
         }

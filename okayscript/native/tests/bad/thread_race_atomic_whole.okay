@@ -3,10 +3,10 @@ import std.thread
 import std.sync
 
 // An Atomic is shared safely through its methods; assigning the whole Atomic is a plain write, and a race.
-sync.Atomic<i64> hits
+sync.Atomic<long> hits
 
 void Reset() {
-    hits = sync.Atomic<i64>(0)
+    hits = sync.Atomic<long>(0)
 }
 
 void main() {

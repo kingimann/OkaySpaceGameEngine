@@ -1,5 +1,5 @@
 module lexbad
 
 void main() {
-    i32 x = 5 ` 3
+    int x = 5 ` 3
 }

@@ -7,8 +7,8 @@ import std.thread
 // reference into a strong one (an atomic compare-and-swap on the count) while the object is alive, and gets None
 // after the last strong reference has gone. Copies made on several threads at once keep the count exact.
 shareable class Config {
-    i64 level
-    void Init(ref this, i64 l) {
+    long level
+    void Init(ref this, long l) {
         level = l
     }
 }
@@ -18,7 +18,7 @@ shareable class Watcher {
     void Init(ref this, Config c) {
         target = c
     }
-    i64 Look() {
+    long Look() {
         match (target) {
             Has(c) => return c.level
             None => return -1
@@ -27,18 +27,18 @@ shareable class Watcher {
     }
 }
 
-i64 Copies(own Config c, i64 n) {
-    i64 sum = 0
-    for (i64 i = 0; i < n; i++) {
+long Copies(own Config c, long n) {
+    long sum = 0
+    for (long i = 0; i < n; i++) {
         Config k = c                 // one atomic add and one atomic subtract
         sum += k.level
     }
     return sum
 }
 
-i64 LookMany(own Watcher w, i64 n) {
-    i64 sum = 0
-    for (i64 i = 0; i < n; i++) {
+long LookMany(own Watcher w, long n) {
+    long sum = 0
+    for (long i = 0; i < n; i++) {
         sum += w.Look()
     }
     return sum

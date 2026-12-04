@@ -1,0 +1,1 @@
+range_loop.okay:6:10: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)

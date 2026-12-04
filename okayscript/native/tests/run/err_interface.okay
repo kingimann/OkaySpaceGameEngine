@@ -5,14 +5,14 @@ import std.mem
 // and `try`, `catch` and `try { } catch` work on it; a default body may throw too.
 enum ReadError {
     Done,
-    Bad(i32 at),
+    Bad(int at),
 }
 
 interface Source {
-    i64 Next(ref this) throws ReadError
-    i64 Sum(ref this, i64 count) throws ReadError {
-        i64 total = 0
-        for (i64 i = 0; i < count; i++) {
+    long Next(ref this) throws ReadError
+    long Sum(ref this, long count) throws ReadError {
+        long total = 0
+        for (long i = 0; i < count; i++) {
             total += try Next()
         }
         return total
@@ -20,9 +20,9 @@ interface Source {
 }
 
 struct Count : Source {
-    i64 n
-    i64 limit
-    i64 Next(ref this) throws ReadError {
+    long n
+    long limit
+    long Next(ref this) throws ReadError {
         if (n >= limit) {
             throw ReadError.Done
         }
@@ -32,26 +32,26 @@ struct Count : Source {
 }
 
 struct Picky : Source {
-    i64 at
-    i64 Next(ref this) throws ReadError {
+    long at
+    long Next(ref this) throws ReadError {
         at += 1
         if (at == 3) {
-            throw ReadError.Bad(at as i32)
+            throw ReadError.Bad(at as int)
         }
         return at * 10
     }
 }
 
 class Fixed : Source {
-    f64 unused
-    i64 Next(ref this) throws ReadError {
+    double unused
+    long Next(ref this) throws ReadError {
         return 7
     }
 }
 
-i64 Drain(ref Source s) throws ReadError {
-    i64 total = 0
-    for (i64 i = 0; i < 100; i++) {
+long Drain(ref Source s) throws ReadError {
+    long total = 0
+    for (long i = 0; i < 100; i++) {
         total += try s.Next()
     }
     return total
@@ -59,7 +59,7 @@ i64 Drain(ref Source s) throws ReadError {
 
 void Report(ref Source s) {
     try {
-        i64 t = try Drain(ref s)
+        long t = try Drain(ref s)
         print(t)
     } catch (ReadError e) {
         match (e) {

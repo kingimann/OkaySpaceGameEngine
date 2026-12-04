@@ -1,1 +1,1 @@
-bad/err_func_value.okay:18:17: error OS2002: expected (i32) => i32, found (i32) => i32 throws E
+bad/err_func_value.okay:18:17: error OS2002: expected (int) => int, found (int) => int throws E

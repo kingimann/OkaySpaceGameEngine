@@ -1,2 +1,2 @@
-panic: integer overflow in u8 subtraction
+panic: integer overflow in unsigned char subtraction
   at main (panic/sub_underflow_unsigned.okay:6:13)

@@ -1,11 +1,11 @@
 module dowhilemoved
 
-void Keep(own String s) {
+void Keep(own string s) {
 }
 
 void main() {
-    String s = String("x")
-    i32 i = 0
+    string s = string("x")
+    int i = 0
     do {
         Keep(s)
         i++

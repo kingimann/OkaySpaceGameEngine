@@ -5,7 +5,7 @@ enum E {
     Fail,
 }
 
-export "C" i32 okay_get(i32 v) throws E {
+export "C" int okay_get(int v) throws E {
     if (v < 0) {
         throw E.Fail
     }

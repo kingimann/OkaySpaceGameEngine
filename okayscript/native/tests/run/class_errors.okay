@@ -5,12 +5,12 @@ import std.mem
 // the error path, objects that were half made are cleaned up, and `catch` gives a fresh object when the call fails.
 enum Oops {
     Bad,
-    Worse(i32 code),
+    Worse(int code),
 }
 
 class Res {
-    i64 id
-    void Init(ref this, i64 i) {
+    long id
+    void Init(ref this, long i) {
         id = i
     }
     void Cleanup(ref this) {
@@ -27,15 +27,15 @@ class Holder {
     }
 }
 
-Holder MakeHolder(i64 k) throws Oops {
+Holder MakeHolder(long k) throws Oops {
     Res a = Res(k)
     if (k > 50) {
-        throw Oops.Worse(k as i32)  // a is let go
+        throw Oops.Worse(k as int)  // a is let go
     }
     return Holder(a, Res(k + 1))
 }
 
-Res Make(i64 k) throws Oops {
+Res Make(long k) throws Oops {
     Res r = Res(k)
     Res copy = r
     if (k > 2) {
@@ -44,7 +44,7 @@ Res Make(i64 k) throws Oops {
     return r
 }
 
-Res Twice(i64 k) throws Oops {
+Res Twice(long k) throws Oops {
     Res a = try Make(k)
     Res b = try Make(k + 1)  // fails for k = 2: a is let go
     print(b.id)
@@ -52,7 +52,7 @@ Res Twice(i64 k) throws Oops {
 }
 
 void Run() {
-    for (i64 k = 1; k < 4; k++) {
+    for (long k = 1; k < 4; k++) {
         Res m = Make(k) catch Res(90 + k)
         print(m.id * 10)
     }

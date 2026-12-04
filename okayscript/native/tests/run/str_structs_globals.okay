@@ -1,13 +1,13 @@
 module str_structs_globals
 
-str greeting = "hello"
+string_view greeting = "hello"
 
 struct Named {
-    str name
-    u64 id
+    string_view name
+    unsigned long id
 }
 
-str pick(Named n) {
+string_view pick(Named n) {
     return n.name
 }
 
@@ -20,7 +20,7 @@ void main() {
     print(greeting)
     print(pick(n))
     print(pick(n)[1..])
-    str[2] pair = ["left", "right"]
+    string_view[2] pair = ["left", "right"]
     print(pair[1])
     print(pair[0].length)
 }

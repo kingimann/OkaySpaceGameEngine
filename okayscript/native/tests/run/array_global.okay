@@ -1,13 +1,13 @@
 module arrglobal
 
-i32[5] scores
-u8[3] grid = [1, 2, 3]
-i32[2][2] cells
+int[5] scores
+unsigned char[3] grid = [1, 2, 3]
+int[2][2] cells
 
-void add(i32 slot, i32 amount) { scores[slot] += amount }
+void add(int slot, int amount) { scores[slot] += amount }
 
-i32 best() {
-    i32 m = scores[0]
+int best() {
+    int m = scores[0]
     foreach (s in scores) {
         if (s > m) { m = s }
     }
@@ -24,7 +24,7 @@ void main() {
     cells[1][0] = 8
     cells[0][1] = cells[1][0] * 2
     print(cells[0][1])     // 16
-    i32[5] saved = scores
+    int[5] saved = scores
     scores[3] = 0
     print(saved[3])        // 42
     print(best())          // 5

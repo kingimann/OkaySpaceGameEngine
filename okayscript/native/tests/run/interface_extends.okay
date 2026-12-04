@@ -4,49 +4,49 @@ import std.mem
 // An interface that extends another (design note 2.3): a Solid has Shape's methods and its own; a Solid value can be
 // used where a Shape is wanted, and a struct that implements Solid implements Shape too.
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"
     }
 }
 
 interface Solid : Shape {
-    f64 Volume(this)
-    f64 Density(this) {
+    double Volume(this)
+    double Density(this) {
         return Volume() / Area()        // a default may call the base interface's methods
     }
 }
 
 interface Labeled : Solid {
-    str Label(this) {
+    string_view Label(this) {
         return Name()
     }
 }
 
 struct Cube : Labeled {
-    f64 s
-    f64 Area(this) {
+    double s
+    double Area(this) {
         return 6.0 * s * s
     }
-    f64 Volume(this) {
+    double Volume(this) {
         return s * s * s
     }
-    str Name(this) {
+    string_view Name(this) {
         return "cube"
     }
 }
 
 struct Flat : Shape {
-    f64 Area(this) {
+    double Area(this) {
         return 1.0
     }
 }
 
-f64 AreaOf(Shape s) {
+double AreaOf(Shape s) {
     return s.Area()
 }
 
-f64 Heavy<T: Solid>(T x) {
+double Heavy<T: Solid>(T x) {
     return x.Density() + x.Area()       // a constraint by Solid reaches Shape's methods
 }
 
@@ -71,8 +71,8 @@ void Run() {
     all.Push(Flat {})
     all.Push(c)
     all.Push(lb)
-    f64 t = 0.0
-    for (u64 i = 0; i < all.Length(); i++) {
+    double t = 0.0
+    for (unsigned long i = 0; i < all.Length(); i++) {
         t = t + all.Get(i).Area()
     }
     print(t)                            // 1 + 24 + 6

@@ -11,35 +11,35 @@ import std.math
 // Ported from our own C++ (same structure and constants); no outside source. Our own code.
 
 // okay::NoiseType: Perlin, Simplex, Value.
-public const i32 PERLIN = 0
-public const i32 SIMPLEX = 1
-public const i32 VALUE = 2
+public const int PERLIN = 0
+public const int SIMPLEX = 1
+public const int VALUE = 2
 
 // okay::FractalParams and okay::WorleyResult, laid out as in C++.
 public struct FractalParams {
-    i32 octaves
-    f32 lacunarity
-    f32 gain
+    int octaves
+    float lacunarity
+    float gain
 }
 
 public struct WorleyResult {
-    f32 f1
-    f32 f2
-    f32 id
+    float f1
+    float f2
+    float id
 }
 
 // The gradients of Perlin noise (G2, G3), two and three numbers per row.
-f32[16] grad2 = [1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, -1.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0]
-f32[36] grad3 = [1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0,
+float[16] grad2 = [1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, -1.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0]
+float[36] grad3 = [1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0,
                  1.0, 0.0, -1.0, -1.0, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0]
 
 // 2^-24: a 24-bit integer to [0, 1).
-const f32 INV_2_24 = 0.000000059604644775390625
+const float INV_2_24 = 0.000000059604644775390625
 
-// ---- the lattice hash (NoiseField::Hash): u32 arithmetic that wraps on purpose
-public u32 Hash(u32 seed, i32 x, i32 y, i32 z) {
-    u32 h = math.WrappingMul(seed, 0x9E3779B1) ^ math.WrappingMul(x as u32, 0x85EBCA6B) ^
-            math.WrappingMul(y as u32, 0xC2B2AE35) ^ math.WrappingMul(z as u32, 0x27D4EB2F)
+// ---- the lattice hash (NoiseField::Hash): unsigned int arithmetic that wraps on purpose
+public unsigned int Hash(unsigned int seed, int x, int y, int z) {
+    unsigned int h = math.WrappingMul(seed, 0x9E3779B1) ^ math.WrappingMul(x as unsigned int, 0x85EBCA6B) ^
+            math.WrappingMul(y as unsigned int, 0xC2B2AE35) ^ math.WrappingMul(z as unsigned int, 0x27D4EB2F)
     h = h ^ (h >> 15)
     h = math.WrappingMul(h, 0x2C1B3C6D)
     h = h ^ (h >> 12)
@@ -48,112 +48,112 @@ public u32 Hash(u32 seed, i32 x, i32 y, i32 z) {
     return h
 }
 
-public f32 Hash01(u32 seed, i32 x, i32 y, i32 z) { return ((Hash(seed, x, y, z) >> 8) as f32) * INV_2_24 }
+public float Hash01(unsigned int seed, int x, int y, int z) { return ((Hash(seed, x, y, z) >> 8) as float) * INV_2_24 }
 
-i32 FloorI(f32 v) { return math.Floor(v) as i32 }
-f32 Fade(f32 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
-f32 Lerp(f32 a, f32 b, f32 t) { return a + (b - a) * t }
-f32 Clamp1(f32 v) {
+int FloorI(float v) { return math.Floor(v) as int }
+float Fade(float t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+float Lerp(float a, float b, float t) { return a + (b - a) * t }
+float Clamp1(float v) {
     if (v < -1.0) { return -1.0 }
     if (v > 1.0) { return 1.0 }
     return v
 }
-f32 U(u32 h) { return ((h >> 8) as f32) * INV_2_24 }
-f32 V(u32 seed, i32 x, i32 y, i32 z) { return Hash01(seed, x, y, z) * 2.0 - 1.0 }
+float U(unsigned int h) { return ((h >> 8) as float) * INV_2_24 }
+float V(unsigned int seed, int x, int y, int z) { return Hash01(seed, x, y, z) * 2.0 - 1.0 }
 
-f32 G2(u32 h, f32 x, f32 y) {
-    u32 r = (h & 7) * 2
+float G2(unsigned int h, float x, float y) {
+    unsigned int r = (h & 7) * 2
     return grad2[r] * x + grad2[r + 1] * y
 }
-f32 G3(u32 h, f32 x, f32 y, f32 z) {
-    u32 r = ((h >> 3) % 12) * 3
+float G3(unsigned int h, float x, float y, float z) {
+    unsigned int r = ((h >> 3) % 12) * 3
     return grad3[r] * x + grad3[r + 1] * y + grad3[r + 2] * z
 }
 
 // ---- value noise
-public f32 Value2(u32 seed, f32 x, f32 y) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    f32 fx = Fade(x - xi as f32)
-    f32 fy = Fade(y - yi as f32)
-    f32 a = V(seed, xi, yi, 0)
-    f32 b = V(seed, xi + 1, yi, 0)
-    f32 c = V(seed, xi, yi + 1, 0)
-    f32 d = V(seed, xi + 1, yi + 1, 0)
+public float Value2(unsigned int seed, float x, float y) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    float fx = Fade(x - xi as float)
+    float fy = Fade(y - yi as float)
+    float a = V(seed, xi, yi, 0)
+    float b = V(seed, xi + 1, yi, 0)
+    float c = V(seed, xi, yi + 1, 0)
+    float d = V(seed, xi + 1, yi + 1, 0)
     return Lerp(Lerp(a, b, fx), Lerp(c, d, fx), fy)
 }
 
-public f32 Value3(u32 seed, f32 x, f32 y, f32 z) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    i32 zi = FloorI(z)
-    f32 fx = Fade(x - xi as f32)
-    f32 fy = Fade(y - yi as f32)
-    f32 fz = Fade(z - zi as f32)
-    f32[2] l = [0.0, 0.0]
-    for (i32 k = 0; k < 2; k++) {
-        f32 a = V(seed, xi, yi, zi + k)
-        f32 b = V(seed, xi + 1, yi, zi + k)
-        f32 c = V(seed, xi, yi + 1, zi + k)
-        f32 d = V(seed, xi + 1, yi + 1, zi + k)
+public float Value3(unsigned int seed, float x, float y, float z) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    int zi = FloorI(z)
+    float fx = Fade(x - xi as float)
+    float fy = Fade(y - yi as float)
+    float fz = Fade(z - zi as float)
+    float[2] l = [0.0, 0.0]
+    for (int k = 0; k < 2; k++) {
+        float a = V(seed, xi, yi, zi + k)
+        float b = V(seed, xi + 1, yi, zi + k)
+        float c = V(seed, xi, yi + 1, zi + k)
+        float d = V(seed, xi + 1, yi + 1, zi + k)
         l[k] = Lerp(Lerp(a, b, fx), Lerp(c, d, fx), fy)
     }
     return Lerp(l[0], l[1], fz)
 }
 
 // ---- gradient (Perlin) noise
-public f32 Perlin2(u32 seed, f32 x, f32 y) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    f32 xf = x - xi as f32
-    f32 yf = y - yi as f32
-    f32 u = Fade(xf)
-    f32 v = Fade(yf)
-    f32 n00 = G2(Hash(seed, xi, yi, 0), xf, yf)
-    f32 n10 = G2(Hash(seed, xi + 1, yi, 0), xf - 1.0, yf)
-    f32 n01 = G2(Hash(seed, xi, yi + 1, 0), xf, yf - 1.0)
-    f32 n11 = G2(Hash(seed, xi + 1, yi + 1, 0), xf - 1.0, yf - 1.0)
+public float Perlin2(unsigned int seed, float x, float y) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    float xf = x - xi as float
+    float yf = y - yi as float
+    float u = Fade(xf)
+    float v = Fade(yf)
+    float n00 = G2(Hash(seed, xi, yi, 0), xf, yf)
+    float n10 = G2(Hash(seed, xi + 1, yi, 0), xf - 1.0, yf)
+    float n01 = G2(Hash(seed, xi, yi + 1, 0), xf, yf - 1.0)
+    float n11 = G2(Hash(seed, xi + 1, yi + 1, 0), xf - 1.0, yf - 1.0)
     return Clamp1(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v))
 }
 
-public f32 Perlin3(u32 seed, f32 x, f32 y, f32 z) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    i32 zi = FloorI(z)
-    f32 xf = x - xi as f32
-    f32 yf = y - yi as f32
-    f32 zf = z - zi as f32
-    f32 u = Fade(xf)
-    f32 v = Fade(yf)
-    f32 w = Fade(zf)
-    f32[8] n = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  // n[dz * 4 + dy * 2 + dx]
-    for (i32 dz = 0; dz < 2; dz++) {
-        for (i32 dy = 0; dy < 2; dy++) {
-            for (i32 dx = 0; dx < 2; dx++) {
-                n[dz * 4 + dy * 2 + dx] = G3(Hash(seed, xi + dx, yi + dy, zi + dz), xf - dx as f32, yf - dy as f32,
-                                             zf - dz as f32)
+public float Perlin3(unsigned int seed, float x, float y, float z) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    int zi = FloorI(z)
+    float xf = x - xi as float
+    float yf = y - yi as float
+    float zf = z - zi as float
+    float u = Fade(xf)
+    float v = Fade(yf)
+    float w = Fade(zf)
+    float[8] n = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  // n[dz * 4 + dy * 2 + dx]
+    for (int dz = 0; dz < 2; dz++) {
+        for (int dy = 0; dy < 2; dy++) {
+            for (int dx = 0; dx < 2; dx++) {
+                n[dz * 4 + dy * 2 + dx] = G3(Hash(seed, xi + dx, yi + dy, zi + dz), xf - dx as float, yf - dy as float,
+                                             zf - dz as float)
             }
         }
     }
-    f32 x00 = Lerp(n[0], n[1], u)
-    f32 x10 = Lerp(n[2], n[3], u)
-    f32 x01 = Lerp(n[4], n[5], u)
-    f32 x11 = Lerp(n[6], n[7], u)
+    float x00 = Lerp(n[0], n[1], u)
+    float x10 = Lerp(n[2], n[3], u)
+    float x01 = Lerp(n[4], n[5], u)
+    float x11 = Lerp(n[6], n[7], u)
     return Clamp1(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w))
 }
 
 // ---- simplex-lattice noise (NoiseField::SimplexLattice<D> and SimplexGrad; the header explains the numbers)
-f32 SimplexGrad(u32 h, f32 d0, f32 d1, f32 d2, i32 dims) {
+float SimplexGrad(unsigned int h, float d0, float d1, float d2, int dims) {
     if (dims == 2) {
         bool wide = ((h >> 7) & 1) != 0
-        f32 gx = 0.98078528
-        f32 gy = 0.19509032
+        float gx = 0.98078528
+        float gy = 0.19509032
         if (wide) {
             gx = 0.83146961
             gy = 0.55557023
         }
         if (((h >> 6) & 1) != 0) {
-            f32 t = gx
+            float t = gx
             gx = gy
             gy = t
         }
@@ -161,76 +161,76 @@ f32 SimplexGrad(u32 h, f32 d0, f32 d1, f32 d2, i32 dims) {
         if (((h >> 5) & 1) != 0) { gy = -gy }
         return gx * d0 + gy * d1
     }
-    u32 k = (h >> 4) % 12
-    f32[3] g = [0.0, 0.52573111, 0.85065081]
+    unsigned int k = (h >> 4) % 12
+    float[3] g = [0.0, 0.52573111, 0.85065081]
     if ((k & 1) != 0) { g[1] = -0.52573111 }
     if ((k & 2) != 0) { g[2] = -0.85065081 }
-    i32 shift = (k >> 2) as i32
+    int shift = (k >> 2) as int
     return g[(3 - shift) % 3] * d0 + g[(4 - shift) % 3] * d1 + g[(5 - shift) % 3] * d2
 }
 
-f32 SimplexLattice(u32 seed, f32[3] p, i32 dims, f32 scale) {
-    f32 root = 2.0
+float SimplexLattice(unsigned int seed, float[3] p, int dims, float scale) {
+    float root = 2.0
     if (dims == 2) { root = 1.7320508 }
-    f32 skew = (root - 1.0) / dims as f32
-    f32 unskew = (1.0 - 1.0 / root) / dims as f32
-    f32 sum = 0.0
-    for (i32 a = 0; a < dims; a++) { sum += p[a] }
-    i32[3] cell = [0, 0, 0]
-    i32[3] rank = [0, 0, 0]
-    f32[3] frac = [0.0, 0.0, 0.0]
-    f32[3] off = [0.0, 0.0, 0.0]
-    i32 cellSum = 0
-    for (i32 a = 0; a < dims; a++) {
+    float skew = (root - 1.0) / dims as float
+    float unskew = (1.0 - 1.0 / root) / dims as float
+    float sum = 0.0
+    for (int a = 0; a < dims; a++) { sum += p[a] }
+    int[3] cell = [0, 0, 0]
+    int[3] rank = [0, 0, 0]
+    float[3] frac = [0.0, 0.0, 0.0]
+    float[3] off = [0.0, 0.0, 0.0]
+    int cellSum = 0
+    for (int a = 0; a < dims; a++) {
         cell[a] = FloorI(p[a] + sum * skew)
-        frac[a] = p[a] + sum * skew - cell[a] as f32
+        frac[a] = p[a] + sum * skew - cell[a] as float
         cellSum += cell[a]
     }
-    for (i32 a = 0; a < dims; a++) { off[a] = p[a] - cell[a] as f32 + cellSum as f32 * unskew }
+    for (int a = 0; a < dims; a++) { off[a] = p[a] - cell[a] as float + cellSum as float * unskew }
     // The axis with the largest fractional part steps first (ties: the lower axis first).
-    for (i32 a = 0; a < dims; a++) {
+    for (int a = 0; a < dims; a++) {
         rank[a] = 0
-        for (i32 b = 0; b < dims; b++) {
+        for (int b = 0; b < dims; b++) {
             if (frac[b] > frac[a] || (frac[b] == frac[a] && b < a)) { rank[a] += 1 }
         }
     }
-    f32 total = 0.0
-    for (i32 c = 0; c <= dims; c++) {  // corner c has taken c steps
-        i32[3] at = [0, 0, 0]
-        f32[3] d = [0.0, 0.0, 0.0]
-        f32 len2 = 0.0
-        for (i32 a = 0; a < dims; a++) {
-            i32 step = 0
+    float total = 0.0
+    for (int c = 0; c <= dims; c++) {  // corner c has taken c steps
+        int[3] at = [0, 0, 0]
+        float[3] d = [0.0, 0.0, 0.0]
+        float len2 = 0.0
+        for (int a = 0; a < dims; a++) {
+            int step = 0
             if (rank[a] < c) { step = 1 }
             at[a] = cell[a] + step
-            d[a] = off[a] - step as f32 + c as f32 * unskew
+            d[a] = off[a] - step as float + c as float * unskew
             len2 += d[a] * d[a]
         }
-        f32 w = 0.5 - len2
+        float w = 0.5 - len2
         if (w <= 0.0) { continue }
         total += w * w * w * SimplexGrad(Hash(seed, at[0], at[1], at[2]), d[0], d[1], d[2], dims)
     }
     return Clamp1(total * scale)
 }
 
-public f32 Simplex2(u32 seed, f32 x, f32 y) { return SimplexLattice(seed, [x, y, 0.0], 2, 33.0) }
-public f32 Simplex3(u32 seed, f32 x, f32 y, f32 z) { return SimplexLattice(seed, [x, y, z], 3, 41.0) }
+public float Simplex2(unsigned int seed, float x, float y) { return SimplexLattice(seed, [x, y, 0.0], 2, 33.0) }
+public float Simplex3(unsigned int seed, float x, float y, float z) { return SimplexLattice(seed, [x, y, z], 3, 41.0) }
 
 // ---- Worley / cellular
-public WorleyResult Worley2(u32 seed, f32 x, f32 y, f32 jitter) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    f32 f1 = 1e30
-    f32 f2 = 1e30
-    u32 best = 0
-    for (i32 dy = -1; dy <= 1; dy++) {
-        for (i32 dx = -1; dx <= 1; dx++) {
-            i32 cx = xi + dx
-            i32 cy = yi + dy
-            u32 h = Hash(seed, cx, cy, 0x51ED)
-            f32 px = cx as f32 + 0.5 + (U(h) - 0.5) * jitter
-            f32 py = cy as f32 + 0.5 + (U(math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)) - 0.5) * jitter
-            f32 d = (x - px) * (x - px) + (y - py) * (y - py)
+public WorleyResult Worley2(unsigned int seed, float x, float y, float jitter) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    float f1 = 1e30
+    float f2 = 1e30
+    unsigned int best = 0
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int cx = xi + dx
+            int cy = yi + dy
+            unsigned int h = Hash(seed, cx, cy, 0x51ED)
+            float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
+            float py = cy as float + 0.5 + (U(math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)) - 0.5) * jitter
+            float d = (x - px) * (x - px) + (y - py) * (y - py)
             if (d < f1) {
                 f2 = f1
                 f1 = d
@@ -243,26 +243,26 @@ public WorleyResult Worley2(u32 seed, f32 x, f32 y, f32 jitter) {
     return WorleyResult { f1 = math.Sqrt(f1), f2 = math.Sqrt(f2), id = U(best ^ 0xA5A5A5A5) }
 }
 
-public WorleyResult Worley3(u32 seed, f32 x, f32 y, f32 z, f32 jitter) {
-    i32 xi = FloorI(x)
-    i32 yi = FloorI(y)
-    i32 zi = FloorI(z)
-    f32 f1 = 1e30
-    f32 f2 = 1e30
-    u32 best = 0
-    for (i32 dz = -1; dz <= 1; dz++) {
-        for (i32 dy = -1; dy <= 1; dy++) {
-            for (i32 dx = -1; dx <= 1; dx++) {
-                i32 cx = xi + dx
-                i32 cy = yi + dy
-                i32 cz = zi + dz
-                u32 h = Hash(seed, cx, cy, cz)
-                u32 h2 = math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)
-                u32 h3 = math.WrappingAdd(math.WrappingMul(h2, 0x9E3779B1), 0x7F4A7C15)
-                f32 px = cx as f32 + 0.5 + (U(h) - 0.5) * jitter
-                f32 py = cy as f32 + 0.5 + (U(h2) - 0.5) * jitter
-                f32 pz = cz as f32 + 0.5 + (U(h3) - 0.5) * jitter
-                f32 d = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz)
+public WorleyResult Worley3(unsigned int seed, float x, float y, float z, float jitter) {
+    int xi = FloorI(x)
+    int yi = FloorI(y)
+    int zi = FloorI(z)
+    float f1 = 1e30
+    float f2 = 1e30
+    unsigned int best = 0
+    for (int dz = -1; dz <= 1; dz++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = xi + dx
+                int cy = yi + dy
+                int cz = zi + dz
+                unsigned int h = Hash(seed, cx, cy, cz)
+                unsigned int h2 = math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)
+                unsigned int h3 = math.WrappingAdd(math.WrappingMul(h2, 0x9E3779B1), 0x7F4A7C15)
+                float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
+                float py = cy as float + 0.5 + (U(h2) - 0.5) * jitter
+                float pz = cz as float + 0.5 + (U(h3) - 0.5) * jitter
+                float d = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz)
                 if (d < f1) {
                     f2 = f1
                     f1 = d
@@ -277,50 +277,50 @@ public WorleyResult Worley3(u32 seed, f32 x, f32 y, f32 z, f32 jitter) {
 }
 
 // ---- selectable basis and layering (mode 0 fBm, 1 ridged, 2 turbulence)
-public f32 Sample2(u32 seed, i32 kind, f32 x, f32 y) {
+public float Sample2(unsigned int seed, int kind, float x, float y) {
     if (kind == PERLIN) { return Perlin2(seed, x, y) }
     if (kind == SIMPLEX) { return Simplex2(seed, x, y) }
     return Value2(seed, x, y)
 }
-public f32 Sample3(u32 seed, i32 kind, f32 x, f32 y, f32 z) {
+public float Sample3(unsigned int seed, int kind, float x, float y, float z) {
     if (kind == PERLIN) { return Perlin3(seed, x, y, z) }
     if (kind == SIMPLEX) { return Simplex3(seed, x, y, z) }
     return Value3(seed, x, y, z)
 }
 
-f32 Abs(f32 n) {
+float Abs(float n) {
     if (n < 0.0) { return -n }
     return n
 }
-f32 Clamp01(f32 v) {
+float Clamp01(float v) {
     if (v < 0.0) { return 0.0 }
     if (v > 1.0) { return 1.0 }
     return v
 }
 // One octave's value; `weight` is the ridged mode's running weight.
-unsafe f32 Combine(f32 n, i32 mode, ptr<f32> weight) {
+unsafe float Combine(float n, int mode, ptr<float> weight) {
     if (mode == 0) { return n }
     if (mode == 2) { return Abs(n) }
-    f32 s = 1.0 - Abs(n)  // ridged: the crest is at the zero crossing
+    float s = 1.0 - Abs(n)  // ridged: the crest is at the zero crossing
     s *= s
-    f32 out = s * weight[0]
+    float out = s * weight[0]
     weight[0] = Clamp01(out * 2.0)
     return out
 }
-i32 Octaves(FractalParams p) {
+int Octaves(FractalParams p) {
     if (p.octaves < 1) { return 1 }
     if (p.octaves > 16) { return 16 }
     return p.octaves
 }
-public f32 Layer2(u32 seed, i32 kind, f32 x, f32 y, FractalParams p, i32 mode) {
-    f32 sum = 0.0
-    f32 amp = 1.0
-    f32 norm = 0.0
-    f32 freq = 1.0
-    f32 weight = 1.0
-    i32 oct = Octaves(p)
-    for (i32 o = 0; o < oct; o++) {
-        f32 off = o as f32 * 17.37  // keeps octaves from lining up on the lattice origin
+public float Layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) {
+    float sum = 0.0
+    float amp = 1.0
+    float norm = 0.0
+    float freq = 1.0
+    float weight = 1.0
+    int oct = Octaves(p)
+    for (int o = 0; o < oct; o++) {
+        float off = o as float * 17.37  // keeps octaves from lining up on the lattice origin
         unsafe { sum += Combine(Sample2(seed, kind, x * freq + off, y * freq - off), mode, &weight) * amp }
         norm += amp
         amp *= p.gain
@@ -329,15 +329,15 @@ public f32 Layer2(u32 seed, i32 kind, f32 x, f32 y, FractalParams p, i32 mode) {
     if (norm > 0.0) { return sum / norm }
     return 0.0
 }
-public f32 Layer3(u32 seed, i32 kind, f32 x, f32 y, f32 z, FractalParams p, i32 mode) {
-    f32 sum = 0.0
-    f32 amp = 1.0
-    f32 norm = 0.0
-    f32 freq = 1.0
-    f32 weight = 1.0
-    i32 oct = Octaves(p)
-    for (i32 o = 0; o < oct; o++) {
-        f32 off = o as f32 * 17.37
+public float Layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) {
+    float sum = 0.0
+    float amp = 1.0
+    float norm = 0.0
+    float freq = 1.0
+    float weight = 1.0
+    int oct = Octaves(p)
+    for (int o = 0; o < oct; o++) {
+        float off = o as float * 17.37
         unsafe { sum += Combine(Sample3(seed, kind, x * freq + off, y * freq - off, z * freq + off * 0.5), mode, &weight) * amp }
         norm += amp
         amp *= p.gain
@@ -348,19 +348,19 @@ public f32 Layer3(u32 seed, i32 kind, f32 x, f32 y, f32 z, FractalParams p, i32 
 }
 
 // ---- the C interface (section 21): what a C or C++ program links against
-export "C" u32 okay_noise_hash(u32 seed, i32 x, i32 y, i32 z) { return Hash(seed, x, y, z) }
-export "C" f32 okay_noise_value2(u32 seed, f32 x, f32 y) { return Value2(seed, x, y) }
-export "C" f32 okay_noise_value3(u32 seed, f32 x, f32 y, f32 z) { return Value3(seed, x, y, z) }
-export "C" f32 okay_noise_perlin2(u32 seed, f32 x, f32 y) { return Perlin2(seed, x, y) }
-export "C" f32 okay_noise_perlin3(u32 seed, f32 x, f32 y, f32 z) { return Perlin3(seed, x, y, z) }
-export "C" f32 okay_noise_simplex2(u32 seed, f32 x, f32 y) { return Simplex2(seed, x, y) }
-export "C" f32 okay_noise_simplex3(u32 seed, f32 x, f32 y, f32 z) { return Simplex3(seed, x, y, z) }
-export "C" WorleyResult okay_noise_worley2(u32 seed, f32 x, f32 y, f32 jitter) { return Worley2(seed, x, y, jitter) }
-export "C" WorleyResult okay_noise_worley3(u32 seed, f32 x, f32 y, f32 z, f32 jitter) { return Worley3(seed, x, y, z, jitter) }
+export "C" unsigned int okay_noise_hash(unsigned int seed, int x, int y, int z) { return Hash(seed, x, y, z) }
+export "C" float okay_noise_value2(unsigned int seed, float x, float y) { return Value2(seed, x, y) }
+export "C" float okay_noise_value3(unsigned int seed, float x, float y, float z) { return Value3(seed, x, y, z) }
+export "C" float okay_noise_perlin2(unsigned int seed, float x, float y) { return Perlin2(seed, x, y) }
+export "C" float okay_noise_perlin3(unsigned int seed, float x, float y, float z) { return Perlin3(seed, x, y, z) }
+export "C" float okay_noise_simplex2(unsigned int seed, float x, float y) { return Simplex2(seed, x, y) }
+export "C" float okay_noise_simplex3(unsigned int seed, float x, float y, float z) { return Simplex3(seed, x, y, z) }
+export "C" WorleyResult okay_noise_worley2(unsigned int seed, float x, float y, float jitter) { return Worley2(seed, x, y, jitter) }
+export "C" WorleyResult okay_noise_worley3(unsigned int seed, float x, float y, float z, float jitter) { return Worley3(seed, x, y, z, jitter) }
 // mode: 0 fBm (Fbm2/Fbm3), 1 ridged (Ridged2/3), 2 turbulence (Turbulence2/3); kind: PERLIN, SIMPLEX, VALUE.
-export "C" f32 okay_noise_layer2(u32 seed, i32 kind, f32 x, f32 y, FractalParams p, i32 mode) {
+export "C" float okay_noise_layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) {
     return Layer2(seed, kind, x, y, p, mode)
 }
-export "C" f32 okay_noise_layer3(u32 seed, i32 kind, f32 x, f32 y, f32 z, FractalParams p, i32 mode) {
+export "C" float okay_noise_layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) {
     return Layer3(seed, kind, x, y, z, p, mode)
 }

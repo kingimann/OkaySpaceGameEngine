@@ -42,7 +42,7 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
-        for (const char* w : {"List", "Map", "Box", "String", "Optional"}) types_.insert(w);  // the standard library's (std.core)
+        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (std.core)
     }
 
     ModuleFile File(const std::string& path) {
@@ -265,7 +265,7 @@ private:
     }
 
     // ---- types
-    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `i32[3][2]` is
+    // `T`, `ptr<T>`, and after either any number of `[N]` (a fixed array) or `[]` (a slice). As in C, `int[3][2]` is
     // 3 arrays of 2: the written sizes read left to right from the outside in, so `a[i][j]` has i < 3 and j < 2.
     std::unique_ptr<TypeRef> Type(bool dims = true) {
         Deeper deeper(*this);
@@ -648,7 +648,7 @@ private:
         if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
         if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
         if (!Is(Tok::LParen)) {
-            // A module-level variable: `i32 count = 0`, `var total = 5`, or `i32[8] cells` (zero until set).
+            // A module-level variable: `int count = 0`, `var total = 5`, or `int[8] cells` (zero until set).
             if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
@@ -867,8 +867,8 @@ private:
         }
     }
     bool StartsDeclaration() const {
-        if (StartsCFuncType()) return true;  // `extern "C" (i32) => i32 f = ...` (design note 41)
-        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(i32) => i32 f = ...`
+        if (StartsCFuncType()) return true;  // `extern "C" (int) => int f = ...` (design note 41)
+        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(int) => int f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
@@ -1417,11 +1417,15 @@ private:
         return l;
     }
 
+    // The primitive type names (a multi-word one is one token, MergeTypeWords), and the old names, so `(int)x` still
+    // reads as a cast and gets the message that names the new spelling (OS2100).
     static bool IsPrimitiveWord(const std::string& w) {
         static const std::set<std::string> words = {
-            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool", "f32", "f64", "char",
-            "int", "long", "short", "sbyte", "byte", "uint", "ulong", "ushort", "float", "double"};
-        return words.count(w) != 0;
+            "signed char", "short", "int", "long", "unsigned char", "unsigned short", "unsigned int", "unsigned long",
+            "float", "double", "bool", "char",
+            "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64",
+            "sbyte", "byte", "uint", "ulong", "ushort"};
+        return words.count(w) != 0 || w.find(' ') != std::string::npos;
     }
 
     ExprP Unary() {
@@ -1454,7 +1458,7 @@ private:
             e->kids.push_back(Unary());
             return e;
         }
-        // (i64)x: the C-style cast, for the primitive type words only (design note 1.3).
+        // (long)x: the C-style cast, for the primitive type words only (design note 1.3).
         if (Is(Tok::LParen) && Peek(1).type == Tok::Ident && IsPrimitiveWord(Peek(1).text) &&
             Peek(2).type == Tok::RParen) {
             Next();
@@ -1636,7 +1640,7 @@ private:
             if (dot != std::string::npos && Is(Tok::LBrace) && Peek().line == at.line &&
                 std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])))
                 return StructLiteral(at);
-            // `Max<i64>(..)`, `List<i32>()`, `Pair<i32, str> { .. }`: a generic's type arguments, if what follows the
+            // `Max<long>(..)`, `List<int>()`, `Pair<int, string_view> { .. }`: a generic's type arguments, if what follows the
             // `>` is a call or a struct literal (otherwise `<` was a comparison)
             std::vector<std::unique_ptr<TypeRef>> targs;
             if (Is(Tok::Lt) && Peek().line == at.line) {
@@ -1649,7 +1653,7 @@ private:
                     ok = false;
                 }
                 bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head);
-                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<i64>.Nothing`
+                bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<long>.Nothing`
                 if (!ok || !(Is(Tok::LParen) || lit || member)) {
                     pos_ = savePos;
                     depth_ = saveDepth;
@@ -1906,7 +1910,7 @@ std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
                         Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
                                                                std::to_string(base) + " digit");
                     v = v * base + static_cast<unsigned>(d);
-                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in u64");
+                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in unsigned long");
                 }
                 std::string dec;
                 std::uint64_t u = static_cast<std::uint64_t>(v);
@@ -1979,8 +1983,37 @@ std::vector<Token> Lex(const std::string& source) {
 
 std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 
+// The C++-style type names of more than one word (`signed char`, `unsigned char`, `unsigned short`, `unsigned int`,
+// `unsigned long`) become one name token, "unsigned int", so they are one type everywhere a type can be written:
+// declarations, parameters, generics, arrays, `ptr<..>`, casts and function types. The words must stand side by side on
+// one line. Other runs of these words (`long long`, `short int`, `long double`, `signed int`, `unsigned unsigned`)
+// become one token too, so the checker can refuse them with a message that names what to write (OS2100); `signed` or
+// `unsigned` alone stays a word of its own and is refused there as well.
+static void MergeTypeWords(std::vector<Token>& toks) {
+    auto first = [](const std::string& w) { return w == "signed" || w == "unsigned" || w == "long" || w == "short"; };
+    auto next = [](const std::string& w) {
+        return w == "char" || w == "short" || w == "int" || w == "long" || w == "double" || w == "float" ||
+               w == "signed" || w == "unsigned";
+    };
+    std::vector<Token> out;
+    out.reserve(toks.size());
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        Token tk = toks[i];
+        if (tk.type == Tok::Ident && first(tk.text)) {
+            while (i + 1 < toks.size() && toks[i + 1].type == Tok::Ident && toks[i + 1].line == tk.line &&
+                   next(toks[i + 1].text)) {
+                tk.text += " " + toks[i + 1].text;
+                ++i;
+            }
+        }
+        out.push_back(std::move(tk));
+    }
+    toks.swap(out);
+}
+
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
     std::vector<Token> toks = Lex(source);
+    MergeTypeWords(toks);
     Parser p(toks, build);
     return p.File(path);
 }

@@ -641,8 +641,8 @@ std::vector<Diagnostic> BasicLint(const std::string& language, const std::string
     auto member = [&](std::size_t i) { return i > 0 && (isPunct(i - 1, ".") || isPunct(i - 1, ":")); };
     auto assigned = [&](std::size_t i) { return isPunct(i + 1, "=") && !isPunct(i + 2, "=") && !isPunct(i + 2, ">"); };
     // A word that can stand before a declared name: a type (any non-keyword name, or a built-in type keyword) or a modifier.
-    static const std::unordered_set<std::string> typeKw = {"var", "int", "float", "double", "bool", "string", "char", "long",
-        "object", "const", "static", "public", "private", "protected", "readonly", "let", "out", "ref", "params", "void"};
+    static const std::unordered_set<std::string> typeKw = {"var", "int", "float", "double", "bool", "string", "string_view", "char", "long",
+        "short", "signed", "unsigned", "object", "const", "static", "public", "private", "protected", "readonly", "let", "out", "ref", "params", "void"};
     auto typeWord = [&](const std::string& w) { return !IsKeyword(language, w) || typeKw.count(w) != 0; };
     // Declarations: assignments, locals, parameters, loop variables, typed declarations.
     for (std::size_t i = 0; i < t.size(); ++i) {

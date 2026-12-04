@@ -5,13 +5,13 @@ import std.mem
 // what a pointer argument costs. A borrowed reference that is kept (stored, returned, captured) is counted then.
 // `own` parameters take a reference over; `return local` moves the local's reference out.
 class Vec {
-    f64 x
-    f64 y
-    void Init(ref this, f64 a, f64 b) {
+    double x
+    double y
+    void Init(ref this, double a, double b) {
         x = a
         y = b
     }
-    f64 Dot(Vec o) {
+    double Dot(Vec o) {
         return x * o.x + y * o.y
     }
     void Cleanup(ref this) {
@@ -29,7 +29,7 @@ class Bag {
     }
 }
 
-f64 Len2(Vec v) {
+double Len2(Vec v) {
     return v.Dot(v)              // the same object borrowed twice
 }
 
@@ -53,8 +53,8 @@ void Run() {
     bag.Take(own b)              // b's reference goes to the bag
     print(bag.items.Length())    // 3
     print(mem.LiveObjects())     // 3: a, the fresh Vec and the bag
-    f64 s = 0.0
-    for (i64 i = 0; i < 1000; i++) {
+    double s = 0.0
+    for (long i = 0; i < 1000; i++) {
         s = s + Len2(a)          // no counting in the loop
     }
     print(s)

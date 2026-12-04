@@ -2,6 +2,7 @@
 // layout is described in docs/scripting/okayscript_bytecode.md. All numbers are little-endian.
 #include "okayscript/BytecodeFile.hpp"
 #include "okayscript/Bytecode.hpp"
+#include "okayscript/Environment.hpp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/Verify.hpp"
 #include <algorithm>
@@ -460,12 +461,21 @@ private:
             for (Instr& ins : c.code) {
                 const unsigned op = in.U8(), tok = in.U8();
                 if (op >= (unsigned)Op::Count) in.Bad("unknown op " + std::to_string(op));
-                if (tok > (unsigned)Tok::Arrow) in.Bad("unknown token " + std::to_string(tok));
+                if (tok > (unsigned)Tok::Is) in.Bad("unknown token " + std::to_string(tok));
                 ins.op = (Op)op;
                 ins.tok = (Tok)tok;
                 ins.a = in.I32(); ins.b = in.I32(); ins.c = in.I32(); ins.d = in.I32(); ins.k = in.I32();
                 ins.f = in.F32();
             }
+            // A cast compiled before 2026-12-04 may name an old type word (`(uint)x`, `(ulong)x`, `(decimal)x`): it
+            // runs as the same cast under the new name, so such a file loads and runs as before (language version 2
+            // is unchanged; the source compiler refuses the old words).
+            for (Instr& ins : c.code)
+                if (ins.op == Op::Cast && ins.k >= 0 && (std::size_t)ins.k < c.strings.size())
+                    if (const char* now = RemovedTypeWord(c.strings[(std::size_t)ins.k])) {
+                        ins.k = (int)c.strings.size();
+                        c.strings.push_back(now);
+                    }
             c.caches.resize(caches);   // run-time caches start empty
             c.calls.resize(calls);
             instructions += ncode;

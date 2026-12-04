@@ -7,7 +7,7 @@ module std.os.cmdline
 // uses them, and so do the kernel32 stand-ins of the tests. Our own code, written from Microsoft's documentation
 // "Parsing C command-line arguments" (the rules of the Microsoft C runtime since 2008) and CreateProcessW's page.
 
-bool IsBlank(u8 c) {
+bool IsBlank(unsigned char c) {
     return c == 32 || c == 9  // space, tab
 }
 
@@ -18,12 +18,12 @@ bool IsBlank(u8 c) {
 // - inside a quoted part, "" gives one " and the part goes on;
 // - other backslashes are themselves.
 // "" alone is an empty argument.
-public List<String> Split(str line) {
-    List<String> out = List<String>()
-    u64 i = 0
-    u64 n = line.length
+public List<string> Split(string_view line) {
+    List<string> out = List<string>()
+    unsigned long i = 0
+    unsigned long n = line.length
     // the program
-    String first = String("")
+    string first = string("")
     if (n > 0 && line[0] == 34) {
         i = 1
         while (i < n && line[i] != 34) {
@@ -47,18 +47,18 @@ public List<String> Split(str line) {
         if (i >= n) {
             break
         }
-        String arg = String("")
+        string arg = string("")
         bool quoted = false
         while (i < n) {
-            u8 c = line[i]
+            unsigned char c = line[i]
             if (c == 92) {  // backslashes: count them, then see what follows
-                u64 slashes = 0
+                unsigned long slashes = 0
                 while (i < n && line[i] == 92) {
                     slashes++
                     i++
                 }
                 if (i < n && line[i] == 34) {
-                    for (u64 k = 0; k < slashes / 2; k++) {
+                    for (unsigned long k = 0; k < slashes / 2; k++) {
                         arg.PushByte(92)
                     }
                     if (slashes % 2 == 1) {
@@ -67,7 +67,7 @@ public List<String> Split(str line) {
                     }
                     // an even count: the " is handled as a quote below
                 } else {
-                    for (u64 k = 0; k < slashes; k++) {
+                    for (unsigned long k = 0; k < slashes; k++) {
                         arg.PushByte(92)
                     }
                 }
@@ -96,10 +96,10 @@ public List<String> Split(str line) {
 
 // Append `arg` to `line` so that Split gives it back as one argument: as it is when it has no space, tab, newline,
 // vertical tab or ", else in quotes with each " and the backslashes before it (and those at the end) escaped.
-public void AppendArgument(ref String line, str arg) {
+public void AppendArgument(ref string line, string_view arg) {
     bool plain = arg.length > 0
-    for (u64 i = 0; i < arg.length; i++) {
-        u8 c = arg[i]
+    for (unsigned long i = 0; i < arg.length; i++) {
+        unsigned char c = arg[i]
         if (c == 32 || c == 9 || c == 10 || c == 11 || c == 34) {
             plain = false
         }
@@ -109,26 +109,26 @@ public void AppendArgument(ref String line, str arg) {
         return
     }
     line.PushByte(34)
-    u64 i = 0
+    unsigned long i = 0
     while (i < arg.length) {
-        u64 slashes = 0
+        unsigned long slashes = 0
         while (i < arg.length && arg[i] == 92) {
             slashes++
             i++
         }
         if (i == arg.length) {
-            for (u64 k = 0; k < slashes * 2; k++) {  // before the closing quote: each one doubled
+            for (unsigned long k = 0; k < slashes * 2; k++) {  // before the closing quote: each one doubled
                 line.PushByte(92)
             }
             break
         }
         if (arg[i] == 34) {
-            for (u64 k = 0; k < slashes * 2 + 1; k++) {
+            for (unsigned long k = 0; k < slashes * 2 + 1; k++) {
                 line.PushByte(92)
             }
             line.PushByte(34)
         } else {
-            for (u64 k = 0; k < slashes; k++) {
+            for (unsigned long k = 0; k < slashes; k++) {
                 line.PushByte(92)
             }
             line.PushByte(arg[i])
@@ -140,10 +140,10 @@ public void AppendArgument(ref String line, str arg) {
 
 // The command line of `program` and `args`: the program in quotes when it has a space or a tab (its rule has no
 // escapes, so a program name cannot hold a "), then each argument after a space.
-public String Join(str program, List<String> args) {
-    String line = String("")
+public string Join(string_view program, List<string> args) {
+    string line = string("")
     bool blank = false
-    for (u64 i = 0; i < program.length; i++) {
+    for (unsigned long i = 0; i < program.length; i++) {
         if (IsBlank(program[i])) {
             blank = true
         }
@@ -155,7 +155,7 @@ public String Join(str program, List<String> args) {
     } else {
         line.Append(program)
     }
-    for (u64 i = 0; i < args.Length(); i++) {
+    for (unsigned long i = 0; i < args.Length(); i++) {
         line.PushByte(32)
         AppendArgument(ref line, args.Get(i).AsStr())
     }

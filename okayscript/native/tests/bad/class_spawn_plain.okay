@@ -1,9 +1,9 @@
 module class_spawn_plain
 import std.thread
 class Node {
-    i64 v
+    long v
 }
-i64 Read(own Node n) {
+long Read(own Node n) {
     return n.v
 }
 void main() {

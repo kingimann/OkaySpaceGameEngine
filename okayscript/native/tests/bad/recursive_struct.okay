@@ -1,7 +1,7 @@
 module selfref
 
 struct Node {
-    i32 value
+    int value
     Node next
 }
 

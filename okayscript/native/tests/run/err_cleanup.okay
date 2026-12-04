@@ -9,42 +9,42 @@ enum Err {
 }
 
 struct Tag {
-    i64 id
+    long id
     public void Cleanup(ref this) {
-        String line = String("cleanup ")
+        string line = string("cleanup ")
         line.AppendI64(id)
         print(line.AsStr())
     }
 }
 
-Tag MakeTag(i64 id) {
+Tag MakeTag(long id) {
     return Tag { id = id }
 }
 
-i64 Use(Tag t, i64 v) throws Err {
+long Use(Tag t, long v) throws Err {
     if (v < 0) {
         throw Err.Fail
     }
     return t.id + v
 }
 
-i64 Inner(i64 v) throws Err {
+long Inner(long v) throws Err {
     Tag a = MakeTag(1)
-    String s = String("heap text that needs a block")
-    List<String> list = List<String>()
-    list.Push(String("one"))
-    list.Push(String("two"))
+    string s = string("heap text that needs a block")
+    List<string> list = List<string>()
+    list.Push(string("one"))
+    list.Push(string("two"))
     {
         Tag b = MakeTag(2)
-        i64 r = try Use(MakeTag(3), v)  // the temporary Tag 3 is lent; it ends after the statement or on the error
+        long r = try Use(MakeTag(3), v)  // the temporary Tag 3 is lent; it ends after the statement or on the error
         print(r)
     }
     return v + a.id
 }
 
-i64 Outer(i64 v) throws Err {
+long Outer(long v) throws Err {
     Tag c = MakeTag(4)
-    for (i64 i = 0; i < 3; i++) {
+    for (long i = 0; i < 3; i++) {
         Tag d = MakeTag(10 + i)
         if (i == 1) {
             return try Inner(v)

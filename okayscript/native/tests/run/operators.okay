@@ -3,36 +3,36 @@ module operators
 // Equals (== and !=), Compare (< <= > >=), and Get / At for `x[i]` (At where the place is changed).
 
 struct V2 {
-    f32 x
-    f32 y
+    float x
+    float y
     V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
     V2 Minus(this, V2 o) { return V2 { x = x - o.x, y = y - o.y } }
-    V2 Times(this, f32 s) { return V2 { x = x * s, y = y * s } }
-    V2 Divide(this, f32 s) { return V2 { x = x / s, y = y / s } }
+    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
+    V2 Divide(this, float s) { return V2 { x = x / s, y = y / s } }
     V2 Negate(this) { return V2 { x = -x, y = -y } }
     bool Equals(this, V2 o) { return x == o.x && y == o.y }
 }
 
 // A whole number of cents, ordered by Compare.
 struct Money {
-    i64 cents
-    i32 Compare(this, Money o) {
+    long cents
+    int Compare(this, Money o) {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
     }
-    Money Remainder(this, i64 n) { return Money { cents = cents % n } }
+    Money Remainder(this, long n) { return Money { cents = cents % n } }
 }
 
 // Three numbers with [ ] to read and to change.
 struct Triple {
-    i32[3] v
-    ref i32 Get(this, u64 i) { return v[i] }
-    ref i32 At(ref this, u64 i) { return v[i] }
+    int[3] v
+    ref int Get(this, unsigned long i) { return v[i] }
+    ref int At(ref this, unsigned long i) { return v[i] }
 }
 
-i32 Order(Money a, Money b) {
-    i32 n = 0
+int Order(Money a, Money b) {
+    int n = 0
     if (a < b) n = n + 1
     if (a <= b) n = n + 10
     if (a > b) n = n + 100
@@ -65,7 +65,7 @@ void main() {
     t[1] = 20                         // At
     t[2] += 5                         // At, read and written
     print(t[0] + t[1] + t[2])         // Get: 1 + 20 + 8
-    List<i32> list = List<i32>()
+    List<int> list = List<int>()
     list.Push(4)
     list.Push(9)
     list[0] = list[1] * 2             // List has Get and At: 18

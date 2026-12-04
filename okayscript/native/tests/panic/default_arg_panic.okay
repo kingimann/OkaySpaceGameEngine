@@ -1,8 +1,8 @@
 module default_arg_panic
 // A default argument value is worked out at the call that leaves it out.
-i32 zero = 0
+int zero = 0
 
-i32 Ratio(i32 a, i32 b = 10 / zero) {
+int Ratio(int a, int b = 10 / zero) {
     return a + b
 }
 

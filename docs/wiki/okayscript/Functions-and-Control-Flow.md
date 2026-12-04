@@ -47,21 +47,21 @@ void Name(T1 a) { ... }         returns nothing
 ```okayscript run
 module recursion
 
-i64 Factorial(i64 n) {
+long Factorial(long n) {
     if (n <= 1) {
         return 1
     }
     return n * Factorial(n - 1)
 }
 
-bool IsEven(u32 n) {
+bool IsEven(unsigned int n) {
     if (n == 0) {
         return true
     }
     return IsOdd(n - 1)
 }
 
-bool IsOdd(u32 n) {
+bool IsOdd(unsigned int n) {
     if (n == 0) {
         return false
     }
@@ -92,37 +92,37 @@ How a parameter receives its argument is written on the parameter, and for `ref`
 | `own T x` | `F(a)` or `F(own a)` | **take**: the value moves into the function (a number or other plain value is copied); after a move the caller cannot use `a` until it is set again (OS2059) |
 
 - Writing `ref` at the call is required for a `ref` parameter, and refused for others (OS2048).
-- A `ref` argument must have exactly the parameter's type (`ref i32` does not take an `i64`: OS2002).
+- A `ref` argument must have exactly the parameter's type (`ref int` does not take a `long`: OS2002).
 - One call cannot lend the same value to be changed twice (`Swap(ref a, ref a)` is OS2049). Different elements or
   fields are fine (`Swap(ref c[0], ref c[3])`).
-- Moves only matter for values that need cleanup (`String`, `List`, structs that hold them, ...); see
+- Moves only matter for values that need cleanup (`string`, `List`, structs that hold them, ...); see
   [Memory Management](Memory-Management).
 
 ```okayscript run
 module modes
 
-void Bump(ref i32 n) {
+void Bump(ref int n) {
     n += 1
 }
 
-void Swap(ref i32 a, ref i32 b) {
-    i32 t = a
+void Swap(ref int a, ref int b) {
+    int t = a
     a = b
     b = t
 }
 
-void Keep(own String s) {
+void Keep(own string s) {
     print(s.AsStr())
 }
 
 void main() {
-    i32 x = 5
+    int x = 5
     Bump(ref x)
     print(x)
-    i32[4] c = [1, 2, 3, 4]
+    int[4] c = [1, 2, 3, 4]
     Swap(ref c[0], ref c[3])
     print(c[0])
-    String s = String("moved away")
+    string s = string("moved away")
     Keep(own s)
 }
 ```
@@ -138,12 +138,12 @@ Forgetting `ref`:
 ```okayscript error=OS2048
 module noref
 
-void Inc(ref i32 n) {
+void Inc(ref int n) {
     n += 1
 }
 
 void main() {
-    i32 x = 1
+    int x = 1
     Inc(x)
 }
 ```
@@ -168,7 +168,7 @@ Status: **Implemented**.
 ```okayscript run
 module defaults
 
-i32 Add(i32 a, i32 b = 10, i32 c = 100) {
+int Add(int a, int b = 10, int c = 100) {
     return a + b + c
 }
 
@@ -193,13 +193,13 @@ Status: **Implemented**.
   function with a result, is OS2017.
 - A function with a result must return on every path: if its end can be reached, it is OS2008. A path that ends in
   `panic(..)`, an endless loop with no `break`, or a `match` whose every arm returns, counts as not reaching the end.
-- A result can be any type: a number, a struct (copied out), a `String` or `List` (moved out), an enum, a `T?`.
+- A result can be any type: a number, a struct (copied out), a `string` or `List` (moved out), an enum, a `T?`.
   Returning a slice is **Planned** (OS2011, "stage 5: borrows").
 
 ```okayscript error=OS2008
 module noreturn
 
-i32 Sign(i32 v) {
+int Sign(int v) {
     if (v > 0) {
         return 1
     } else if (v < 0) {
@@ -214,7 +214,7 @@ void main() {
 
 ```text
 noreturn.okay:3:5: error OS2008: `Sign` can reach its end without returning a value
-    i32 Sign(i32 v) {
+    int Sign(int v) {
         ^
 ```
 
@@ -233,10 +233,10 @@ variable (OS2061).
 module refresult
 
 struct Grid {
-    i32[4] cells
+    int[4] cells
 }
 
-ref i32 Cell(ref Grid g, u64 i) {
+ref int Cell(ref Grid g, unsigned long i) {
     return g.cells[i]
 }
 
@@ -262,7 +262,7 @@ Status: **Implemented**.
 it is used with (monomorphization), so a generic call costs the same as a normal one.
 
 - Type arguments are worked out from the arguments and from where the result goes (`Biggest(3, 9)` is
-  `Biggest<i32>`), or written out: `Biggest<f64>(2.5, 1.0)`. When they cannot be worked out: OS2053.
+  `Biggest<int>`), or written out: `Biggest<double>(2.5, 1.0)`. When they cannot be worked out: OS2053.
 - A body is checked for each copy; an operation the type does not support is an error at that use
   (`>` on `bool` in `Max<bool>`: OS2012).
 - **Constraints** `T: Shape` or `T: Shape + Named` say which interfaces a type argument must implement; then the body
@@ -281,11 +281,11 @@ T Biggest<T>(T a, T b) {
 }
 
 interface Named {
-    str Name(this)
+    string_view Name(this)
 }
 
 struct Cat : Named {
-    str Name(this) { return "cat" }
+    string_view Name(this) { return "cat" }
 }
 
 void Greet<T: Named>(T who) {
@@ -294,7 +294,7 @@ void Greet<T: Named>(T who) {
 
 void main() {
     print(Biggest(3, 9))
-    print(Biggest<f64>(2.5, 1.0))
+    print(Biggest<double>(2.5, 1.0))
     print(Biggest('a', 'q'))
     Greet(Cat())
 }
@@ -326,29 +326,29 @@ Status: **Implemented**.
 ```okayscript run
 module lambdas
 
-i32 Apply((i32) => i32 f, i32 v) {
+int Apply((int) => int f, int v) {
     return f(v)
 }
 
-i32 Double(i32 v) {
+int Double(int v) {
     return v * 2
 }
 
-(i32) => i32 MakeAdder(i32 k) {
-    return own (i32 v) => v + k
+(int) => int MakeAdder(int k) {
+    return own (int v) => v + k
 }
 
 void main() {
     print(Apply(Double, 4))
     print(Apply((v) => v * v, 5))
-    i32 total = 0
-    var addTo = (i32 v) => { total += v }
+    int total = 0
+    var addTo = (int v) => { total += v }
     addTo(4)
     addTo(6)
     print(total)
     var add5 = MakeAdder(5)
     print(add5(1))
-    List<i32> list = List<i32>()
+    List<int> list = List<int>()
     list.Push(3)
     list.Push(1)
     list.Push(2)
@@ -370,8 +370,8 @@ Keeping a borrowing lambda too long:
 ```okayscript error=OS2064
 module escape
 
-(i32) => i32 Bad(i32 k) {
-    return (i32 v) => v + k
+(int) => int Bad(int k) {
+    return (int v) => v + k
 }
 
 void main() {
@@ -381,7 +381,7 @@ void main() {
 
 ```text
 escape.okay:4:12: error OS2064: this lambda borrows `k`: it can only be passed to a parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)
-        return (i32 v) => v + k
+        return (int v) => v + k
                ^
 ```
 
@@ -396,7 +396,7 @@ optional for a single statement; `else if` chains work.
 module ifs
 
 void main() {
-    i32 a = 5
+    int a = 5
     if (a > 3) print("big") else print("small")
     if (a > 9) {
         print(1)
@@ -430,15 +430,15 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
 module loops
 
 void main() {
-    for (i32 i = 0; i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
         print(i)
     }
-    i32 k = 10
+    int k = 10
     while (k > 1) {
         k = k / 2
     }
     print(k)
-    i32 n = 0
+    int n = 0
     for (;;) {
         n += 3
         if (n > 10) {
@@ -474,9 +474,9 @@ Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, 
 module dowhile
 
 // Count the digits of a number: 0 has one digit, so the body must run at least once.
-i64 Digits(i64 v) {
-    i64 n = v
-    i64 count = 0
+long Digits(long v) {
+    long n = v
+    long count = 0
     do {
         count += 1
         n = n / 10
@@ -489,20 +489,20 @@ void main() {
     print(Digits(12345))
 
     // The body runs once even though the condition is false from the start.
-    i32 a = 10
+    int a = 10
     do {
         print(a)
         a += 1
     } while (a < 5)
 
     // A body without braces ends at `while`.
-    i32 m = 0
+    int m = 0
     do m += 7 while (m < 20)
     print(m)
 
     // continue goes to the condition; break leaves the loop.
-    i32 j = 0
-    i32 odd = 0
+    int j = 0
+    int odd = 0
     do {
         j++
         if (j % 2 == 0) {
@@ -531,7 +531,7 @@ Forgetting the `while` part:
 module nowhile
 
 void main() {
-    i32 a = 0
+    int a = 0
     do {
         a += 1
     }
@@ -547,10 +547,10 @@ nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `
 
 ## foreach
 
-Status: **Implemented** for arrays, slices and `str`. **Incomplete**: `foreach` over `List`, `Map` or other
-structs is refused (OS2012); use an index loop (`for (u64 i = 0; i < list.Length(); i++)`).
+Status: **Implemented** for arrays, slices and `string_view`. **Incomplete**: `foreach` over `List`, `Map` or other
+structs is refused (OS2012); use an index loop (`for (unsigned long i = 0; i < list.Length(); i++)`).
 
-- `foreach (x in e)` gives each item; `foreach (i, x in e)` also its index (a `u64`; for a `str` the byte offset of
+- `foreach (x in e)` gives each item; `foreach (i, x in e)` also its index (an `unsigned long`; for a `string_view` the byte offset of
   each character). `var` may be written before either name.
 - The names are read-only (OS2006). An item that needs cleanup is only lent: it cannot be moved out (OS2057).
 - An array literal can be the collection: `foreach (v in [7, 8]) print(v)`.
@@ -559,8 +559,8 @@ structs is refused (OS2012); use an index loop (`for (u64 i = 0; i < list.Length
 module foreachs
 
 void main() {
-    i32[4] a = [3, 1, 4, 1]
-    i32 sum = 0
+    int[4] a = [3, 1, 4, 1]
+    int sum = 0
     foreach (v in a) {
         sum += v
     }
@@ -600,7 +600,7 @@ There are no labels: to leave two loops, use a `bool` or a function with `return
 module breaks
 
 void main() {
-    i32 k = 0
+    int k = 0
     while (true) {
         k++
         if (k == 2) {
@@ -635,7 +635,7 @@ switch (value) {
 }
 ```
 
-- The value is an integer, a `char` or a plain enum (a `bool`, float or `str` is OS2012; use `match` for those).
+- The value is an integer, a `char` or a plain enum (a `bool`, float or `string_view` is OS2012; use `match` for those).
 - `case` values are constants (OS2020), each used once (OS2025), and at most one `default` (OS2025).
 - **No fall-through**: each case runs only its own statements and leaves the `switch`. A case needs at least one
   statement (OS2026); write `case 1, 2:` to share one body, and `{}` for a case that does nothing.
@@ -644,10 +644,10 @@ switch (value) {
 ```okayscript run
 module switches
 
-enum Dir : u8 { North, East, South, West }
+enum Dir : unsigned char { North, East, South, West }
 
 void main() {
-    for (i32 v = 1; v <= 4; v++) {
+    for (int v = 1; v <= 4; v++) {
         switch (v) {
             case 1, 2:
                 print("small")
@@ -694,7 +694,7 @@ match (value) {
 ```
 
 - `match` is a statement (it does not give a value). The value can be an enum (plain or with data), an integer, a
-  `char`, a `bool` or a `str`.
+  `char`, a `bool` or a `string_view`.
 - Arms are tried from the top; the first whose pattern fits (and whose `if` guard is true) runs. An arm ends at a line
   break, `;` or `,`; its body is one statement or a `{ }` block.
 - Patterns: `_` (anything), a name (takes the value: `n => print(n)`), a literal (`0`, `-1`, `'a'`, `"yes"`,
@@ -709,12 +709,12 @@ match (value) {
 module matching
 
 enum Shape {
-    Circle(f64 r),
-    Rect(f64 w, f64 h),
+    Circle(double r),
+    Rect(double w, double h),
     Dot
 }
 
-f64 Area(Shape s) {
+double Area(Shape s) {
     match (s) {
         Circle(r) => return 3.0 * r * r
         Rect(w, h) if w == h => return w * w
@@ -723,7 +723,7 @@ f64 Area(Shape s) {
     }
 }
 
-void Describe(i32 n) {
+void Describe(int n) {
     match (n) {
         0 => print("zero")
         1 => print("one")
@@ -808,13 +808,13 @@ module whens
 
 // At the top of a file: whole items for one target.
 when os == windows {
-    const i64 kSep = 92                  // '\'
-    str OsName() {
+    const long kSep = 92                  // '\'
+    string_view OsName() {
         return "windows"
     }
 } else when os == linux {
-    const i64 kSep = 47                  // '/'
-    str OsName() {
+    const long kSep = 47                  // '/'
+    string_view OsName() {
         return "linux"
     }
 }
@@ -890,9 +890,9 @@ A function that can fail says so with `throws E`, where `E` is an **error enum**
 
 Rules:
 
-- `E` is an enum, plain or with data. A plain enum with a 64-bit base (`enum E : i64`) is refused (OS2093: give it 32
+- `E` is an enum, plain or with data. A plain enum with a 64-bit base (`enum E : long`) is refused (OS2093: give it 32
   bits or fewer); any other type is refused too (OS2093: "an error type is an enum whose cases say what went wrong").
-  The cases may carry any data, of any size, and may own something (a `String`, a `Box`). An error of up to 8 bytes
+  The cases may carry any data, of any size, and may own something (a `string`, a `Box`). An error of up to 8 bytes
   that owns nothing comes back in a register; a larger one, or one that owns something, is written into a slot the
   caller gives (no heap, no tables, no unwinding; design note sections 52 and 54).
 - A call of a function that throws must have `try` or `catch` (OS2090: "the error cannot be ignored"). `try` on a call
@@ -904,7 +904,7 @@ Rules:
   block (OS2090).
 - **What may throw** (each since 2026-12-03/04, design note sections 49 to 54): ordinary functions and methods;
   interface methods (the struct's method that implements one must say the same `throws E`, or neither throws:
-  OS2095); function values and lambdas whose type says so (`(i64) => i64 throws E`; a lambda made for a plain
+  OS2095); function values and lambdas whose type says so (`(long) => long throws E`; a lambda made for a plain
   function type that uses `throw` or `try` is OS2091); functions with a `ref` result; and `main` (see below).
 - **What cannot throw** (OS2095): `export "C"` functions and `extern "C"` declarations (C sees no error of ours), C
   function pointers, `Init` (write a function that makes the value and throws), `Cleanup` (it runs on every way out),
@@ -919,28 +919,28 @@ module errors
 
 enum ParseError {
     Empty,
-    BadChar(i32 at)
+    BadChar(int at)
 }
 
-i64 ParseDec(str s) throws ParseError {
+long ParseDec(string_view s) throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
-    i64 v = 0
+    long v = 0
     foreach (i, c in s) {
         if (c < '0' || c > '9') {
-            throw ParseError.BadChar(i as i32)
+            throw ParseError.BadChar(i as int)
         }
-        v = v * 10 + ((c as u32) - 48) as i64
+        v = v * 10 + ((c as unsigned int) - 48) as long
     }
     return v
 }
 
-i64 Sum(str a, str b) throws ParseError {
+long Sum(string_view a, string_view b) throws ParseError {
     return try ParseDec(a) + try ParseDec(b)
 }
 
-void Show(str s) {
+void Show(string_view s) {
     print(ParseDec(s) catch -1)
     try {
         print(try Sum(s, "1"))
@@ -975,7 +975,7 @@ module ignored
 
 enum E { Bad }
 
-i32 Get(i32 v) throws E {
+int Get(int v) throws E {
     if (v < 0) {
         throw E.Bad
     }
@@ -1004,18 +1004,18 @@ import std.mem
 // An error with a lot of data (24 bytes here) and one that owns a String: both are allowed.
 enum ParseError {
     Empty,
-    At(i64 line, i64 col),
-    Named(String what),
+    At(long line, long col),
+    Named(string what),
 }
 
 // An interface method that throws: its implementations must say the same.
 interface Source {
-    i64 Read(this, i64 i) throws ParseError
+    long Read(this, long i) throws ParseError
 }
 
 struct Table : Source {
-    i64 size
-    i64 Read(this, i64 i) throws ParseError {
+    long size
+    long Read(this, long i) throws ParseError {
         if (i >= size) {
             throw ParseError.At(i, 7)
         }
@@ -1023,14 +1023,14 @@ struct Table : Source {
     }
 }
 
-i64 Pull(Source s, i64 i) throws ParseError {
+long Pull(Source s, long i) throws ParseError {
     return try s.Read(i)
 }
 
 // A `ref` result with an error: the place can be changed through `try`.
-ref i64 Slot(ref List<i64> xs, u64 i) throws ParseError {
+ref long Slot(ref List<long> xs, unsigned long i) throws ParseError {
     if (i >= xs.Length()) {
-        throw ParseError.Named(String("no such slot"))
+        throw ParseError.Named(string("no such slot"))
     }
     return xs.At(i)
 }
@@ -1053,7 +1053,7 @@ void main() {
     }
 
     // A lambda that throws: its type says `throws ParseError`.
-    (i64) => i64 throws ParseError half = (v) => {
+    (long) => long throws ParseError half = (v) => {
         if (v % 2 != 0) {
             throw ParseError.Empty
         }
@@ -1062,7 +1062,7 @@ void main() {
     print(half(10) catch -1)
     print(half(7) catch -1)
 
-    List<i64> xs = List<i64>()
+    List<long> xs = List<long>()
     xs.Push(5)
     try {
         try Slot(ref xs, 0) += 10
@@ -1085,7 +1085,7 @@ no such slot
 
 ### A main that throws
 
-`void main() throws E` and `i32 main() throws E` are allowed. When an error leaves `main`, the cleanups a `return`
+`void main() throws E` and `int main() throws E` are allowed. When an error leaves `main`, the cleanups a `return`
 would run happen first, then the program writes the error's case and the place it left from on standard error and
 ends with exit code **1** (a panic ends with 70). A `main` that throws and does not fail ends as any `main` does.
 
@@ -1094,12 +1094,12 @@ module mainthrows
 
 enum LoadError {
     Missing,
-    TooBig(i32 size),
+    TooBig(int size),
 }
 
-i64 Load(i64 n) throws LoadError {
+long Load(long n) throws LoadError {
     if (n > 3) {
-        throw LoadError.TooBig(n as i32)
+        throw LoadError.TooBig(n as int)
     }
     return n * 10
 }
@@ -1135,12 +1135,12 @@ caught. `panic("message")` makes one by hand (the message must be a string liter
 ```okayscript panic
 module trace
 
-i32 Pick(i32[3] a, i32 i) {
+int Pick(int[3] a, int i) {
     return a[i]
 }
 
 void main() {
-    i32[3] a = [1, 2, 3]
+    int[3] a = [1, 2, 3]
     print(Pick(a, 1))
     print(Pick(a, 7))
 }
@@ -1169,12 +1169,12 @@ pointer operations are allowed without another block. Use it for functions that 
 ```okayscript run
 module unsafefn
 
-unsafe i32 Peek(ptr<i32> p) {
+unsafe int Peek(ptr<int> p) {
     return *p
 }
 
 void main() {
-    i32 x = 7
+    int x = 7
     unsafe {
         print(Peek(&x))
     }

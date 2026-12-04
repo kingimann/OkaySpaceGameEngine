@@ -21,6 +21,8 @@
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+# NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
+# skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
 # its expected files are NAME/main.out, main.code, main.err and main.flags. The files beside main.okay are only read when
 # main.okay imports them.
@@ -66,6 +68,11 @@ programs() {
   done
 }
 
+# Whether $1 is for this target (its .targets file lists it, or it has none).
+for_target() {
+  [[ ! -f "$1.targets" ]] || grep -qx "$TARGET" "$1.targets"
+}
+
 # Build $base.okay and run it; leaves the exit code in $code, and a problem text in $problem.
 build_and_run() {
   local base="$1"
@@ -108,8 +115,10 @@ build_and_run() {
 
 pass=0
 fail=0
+skipped=0
 for base in $(programs run); do
   name="${base#run/}"
+  if ! for_target "$base"; then skipped=$((skipped + 1)); continue; fi
   if ! build_and_run "$base"; then
     echo "FAIL run/$name: $problem"
     fail=$((fail + 1)); failed+=("run/$name"); continue
@@ -130,6 +139,7 @@ pass=0
 fail=0
 for base in $(programs panic); do
   name="${base#panic/}"
+  if ! for_target "$base"; then skipped=$((skipped + 1)); continue; fi
   if ! build_and_run "$base"; then
     echo "FAIL panic/$name: $problem"
     fail=$((fail + 1)); failed+=("panic/$name"); continue
@@ -182,6 +192,7 @@ done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
+(( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
 if (( run_fail + panic_fail + fail > 0 )); then
   exit 1
 fi

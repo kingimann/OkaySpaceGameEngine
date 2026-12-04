@@ -1,6 +1,6 @@
 module m
 
-enum Shape { Circle(i32 r), Dot }
+enum Shape { Circle(int r), Dot }
 
 void main() {
     var s = Shape.Dot

@@ -3,10 +3,10 @@ import std.thread
 import std.sync
 
 // A Handle that ends without Join waits for its thread there: after the statement or the block, the work is done.
-sync.Atomic<i64> done
+sync.Atomic<long> done
 
-void Work(i64 n) {
-    for (i64 i = 0; i < n; i++) {
+void Work(long n) {
+    for (long i = 0; i < n; i++) {
         done.Add(1, sync.Order.Relaxed)
     }
 }

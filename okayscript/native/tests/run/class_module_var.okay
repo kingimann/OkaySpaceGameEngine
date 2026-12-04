@@ -6,10 +6,10 @@ import std.mem
 // alive while a statement uses it, even if the code the statement runs replaces the variable.
 
 class Game {
-    i64 score
-    String name
-    void Init(ref this, str n) {
-        name = String(n)
+    long score
+    string name
+    void Init(ref this, string_view n) {
+        name = string(n)
     }
     void Restart(ref this) {
         current = Optional<Game>.Has(Game("next"))  // replaces the object this method runs on
@@ -23,7 +23,7 @@ class Game {
 
 Game? current
 
-i64 Score() {
+long Score() {
     match (current) {
         Has(g) => return g.score
         None => return -1

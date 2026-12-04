@@ -163,7 +163,7 @@
     },
     "types": {
       "name": "support.type.primitive.okayscript",
-      "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|str|void|ptr)\\b"
+      "match": "\\b(?:(?:signed|unsigned)\\s+char|unsigned\\s+(?:short|int|long)|short|int|long|float|double|bool|char|string_view|string|void|ptr)\\b"
     },
     "declarations": {
       "patterns": [

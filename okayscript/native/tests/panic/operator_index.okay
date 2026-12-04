@@ -1,7 +1,7 @@
 module operator_index
 // `list[i]` is list.Get(i): its bounds check panics inside Get.
 void main() {
-    List<i32> list = List<i32>()
+    List<int> list = List<int>()
     list.Push(1)
     print(list[0])
     print(list[1])

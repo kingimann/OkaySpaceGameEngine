@@ -3,7 +3,7 @@ module panic_call
 // panic("message") ends the program with that message and the frames (section 22); a function may end with it
 // instead of a return.
 
-i32 Pick(i32 n) {
+int Pick(int n) {
     if (n < 3) {
         return n
     }

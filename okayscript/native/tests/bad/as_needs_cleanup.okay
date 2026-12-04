@@ -1,13 +1,13 @@
 module as_needs_cleanup
 // `as` copies the struct out, so it is only for structs without cleanup (section 29).
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 struct Tag : Shape {
-    String s
-    f64 Area(this) { return 1.0 }
+    string s
+    double Area(this) { return 1.0 }
 }
 void main() {
-    Shape x = Tag { s = String("a") }
+    Shape x = Tag { s = string("a") }
     Tag? t = x as Tag
 }

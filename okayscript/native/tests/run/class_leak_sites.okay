@@ -5,11 +5,11 @@ import std.mem
 // strong references, made at two places, and objects that end normally (not listed).
 
 class Node {
-    i64 id
+    long id
     Node? next
 }
 
-void Pair(i64 a, i64 b) {
+void Pair(long a, long b) {
     var x = Node { id = a, next = Optional<Node>.None }
     var y = Node { id = b, next = Optional<Node>.None }
     x.next = Optional<Node>.Has(y)

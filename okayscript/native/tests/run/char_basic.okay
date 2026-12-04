@@ -10,15 +10,15 @@ void main() {
     print('\u{48}')
     print('\\')
     print('\'')
-    print(a as u32)
-    print('é' as u32)
-    print('\u{1F600}' as u32)
-    u32 code = 955
+    print(a as unsigned int)
+    print('é' as unsigned int)
+    print('\u{1F600}' as unsigned int)
+    unsigned int code = 955
     print(code as char)
     print(a == 'a')
     print(a != 'b')
     print(a < 'b')
     print('b' <= a)
     print('é' > 'z')
-    print('\0' as u32)
+    print('\0' as unsigned int)
 }

@@ -6,9 +6,9 @@ import std.mem
 // the end every object and block has come back.
 
 class Link {
-    i64 id
+    long id
     Link? next
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
 }
@@ -16,10 +16,10 @@ class Link {
 // The order is the one nested calls gave: an object's Cleanup, then each object it let go with all of theirs, first
 // field first.
 class Node {
-    i64 id
+    long id
     Node? left
     Node? right
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Cleanup(ref this) {
@@ -29,12 +29,12 @@ class Node {
 
 enum Tree {
     Leaf,
-    Fork(i64 id, Box<Tree> left, Box<Tree> right),
+    Fork(long id, Box<Tree> left, Box<Tree> right),
 }
 
 struct Loud {
-    i64 id
-    void Init(ref this, i64 i) {
+    long id
+    void Init(ref this, long i) {
         id = i
     }
     void Cleanup(ref this) {
@@ -62,12 +62,12 @@ void BoxOrder() {
 
 enum List {
     End,
-    Cell(i64 value, Box<List> rest),
+    Cell(long value, Box<List> rest),
 }
 
-i64 ClassChain(i64 n) {
+long ClassChain(long n) {
     Link head = Link(0)
-    i64 i = 1
+    long i = 1
     while (i < n) {
         Link l = Link(i)
         l.next = Optional<Link>.Has(head)
@@ -77,9 +77,9 @@ i64 ClassChain(i64 n) {
     return mem.LiveObjects()
 }
 
-i64 BoxChain(i64 n) {
+long BoxChain(long n) {
     List l = List.End
-    i64 i = 0
+    long i = 0
     while (i < n) {
         l = List.Cell(i, Box<List>(l))
         i = i + 1

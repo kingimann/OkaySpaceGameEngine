@@ -5,35 +5,35 @@ import std.math
 
 // A histogram of 400000 pseudo-random values in 16 buckets, made by 6 threads into Atomics, and once more on the
 // main thread alone: the two must be the same, bucket for bucket.
-sync.Atomic<i64>[16] buckets
+sync.Atomic<long>[16] buckets
 
-u64 Value(u64 i) {
-    u64 x = math.WrappingMul(i + 1, 6364136223846793005)
+unsigned long Value(unsigned long i) {
+    unsigned long x = math.WrappingMul(i + 1, 6364136223846793005)
     x = x ^ (x >> 29)
     x = math.WrappingMul(x, 1442695040888963407)
     return x >> 60
 }
 
 struct HistJob {
-    u8 unused
+    unsigned char unused
 
-    void Run(this, u64 first, u64 end) {
-        for (u64 i = first; i < end; i++) {
+    void Run(this, unsigned long first, unsigned long end) {
+        for (unsigned long i = first; i < end; i++) {
             buckets[Value(i)].Add(1, sync.Order.Relaxed)
         }
     }
 }
 
 void main() {
-    thread.ParallelFor(sync.Shared<HistJob>(HistJob()), 400000 as u64, 6 as u64)
-    i64[16] alone
-    for (u64 i = 0; i < 400000; i++) {
+    thread.ParallelFor(sync.Shared<HistJob>(HistJob()), 400000 as unsigned long, 6 as unsigned long)
+    long[16] alone
+    for (unsigned long i = 0; i < 400000; i++) {
         alone[Value(i)] += 1
     }
-    i64 same = 0
-    i64 all = 0
-    for (u64 b = 0; b < 16; b++) {
-        i64 v = buckets[b].Load(sync.Order.SeqCst)
+    long same = 0
+    long all = 0
+    for (unsigned long b = 0; b < 16; b++) {
+        long v = buckets[b].Load(sync.Order.SeqCst)
         all += v
         if (v == alone[b]) {
             same++

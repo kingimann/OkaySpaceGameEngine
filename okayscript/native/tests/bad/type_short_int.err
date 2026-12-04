@@ -1,0 +1,1 @@
+bad/type_short_int.okay:5:5: error OS2100: `short int` is not a type in OkayScript: write `short`

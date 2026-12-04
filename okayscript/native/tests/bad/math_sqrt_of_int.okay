@@ -2,6 +2,6 @@ module math_sqrt_of_int
 import std.math
 
 void main() {
-    i32 n = 16
+    int n = 16
     print(math.Sqrt(n))
 }

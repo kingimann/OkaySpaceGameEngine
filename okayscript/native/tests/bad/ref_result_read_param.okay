@@ -3,11 +3,11 @@ module ref_result_read_param
 // A function with a `ref` parameter hands out places that may be changed: it cannot hand out one of a read parameter.
 
 struct Pair {
-    i32 a
-    i32 b
+    int a
+    int b
 }
 
-ref i32 Pick(ref Pair p, Pair q) {
+ref int Pick(ref Pair p, Pair q) {
     return q.a
 }
 

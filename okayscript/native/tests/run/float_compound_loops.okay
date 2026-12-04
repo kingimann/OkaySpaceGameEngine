@@ -1,7 +1,7 @@
 module float_compound_loops
 
 void main() {
-    f64 x = 1.0
+    double x = 1.0
     x += 0.5
     print(x)
     x -= 0.25
@@ -10,26 +10,26 @@ void main() {
     print(x)
     x /= 8.0
     print(x)
-    f64 zero = 0.0
-    f64 inf = 1.0 / zero
-    f64 y = 1.0
-    i32 n = 0
+    double zero = 0.0
+    double inf = 1.0 / zero
+    double y = 1.0
+    int n = 0
     while (y * 2.0 != inf) {
         y *= 2.0
         n++
     }
     print(n)
     print(y)
-    f64 t = 1.0
-    i32 steps = 0
+    double t = 1.0
+    int steps = 0
     while (t > 0.0) {
         t /= 2.0
         steps++
     }
     print(steps)
     print(t)
-    f32 f = 1.0
-    i32 k = 0
+    float f = 1.0
+    int k = 0
     while (f > 0.0) {
         f /= 2.0
         k++

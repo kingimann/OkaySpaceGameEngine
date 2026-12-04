@@ -1,11 +1,11 @@
 module thread_threads_object
 import std.thread
 
-i64 F() {
+long F() {
     return 1
 }
 
-public i64 Run() {
+public long Run() {
     var h = spawn F()
     return h.Join()
 }

@@ -4,27 +4,27 @@ module main_throws
 // from, values are cleaned up first, and the program ends with exit code 1.
 enum LoadError {
     Missing,
-    TooBig(i32 size),
+    TooBig(int size),
 }
 
 struct Note {
-    i64 id
+    long id
     void Cleanup(ref this) {
         print(id)
     }
 }
 
-i64 Load(i64 n) throws LoadError {
+long Load(long n) throws LoadError {
     if (n > 3) {
-        throw LoadError.TooBig(n as i32)
+        throw LoadError.TooBig(n as int)
     }
     return n * 10
 }
 
 void main() throws LoadError {
     Note a = Note { id = 1 }
-    i64 v = Load(2) catch 0
+    long v = Load(2) catch 0
     print(v)
-    i64 w = try Load(5)
+    long w = try Load(5)
     print(w + a.id)
 }

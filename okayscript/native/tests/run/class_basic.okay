@@ -4,16 +4,16 @@ import std.mem
 // Classes (design note 38): an object on the heap with a reference count. Copying a reference adds one, a reference
 // that ends takes one, and at zero Cleanup runs and the block is freed. Fields and methods work as for structs.
 class Counter {
-    i64 id
-    i64 hits = 10
+    long id
+    long hits = 10
 
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Hit(ref this) {
         hits += 1
     }
-    i64 Hits() {
+    long Hits() {
         return hits
     }
     void Cleanup(ref this) {

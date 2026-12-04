@@ -1,6 +1,6 @@
 module boolvalues
 
-struct Flags { bool a; bool b; u8 n }
+struct Flags { bool a; bool b; unsigned char n }
 
 bool both(Flags f) { return f.a && f.b }
 

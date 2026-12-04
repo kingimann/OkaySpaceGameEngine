@@ -1,6 +1,6 @@
 module thread_threadlocal_const
 
-threadlocal const i64 kLimit = 5
+threadlocal const long kLimit = 5
 
 void main() {
 }

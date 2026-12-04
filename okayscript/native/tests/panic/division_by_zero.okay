@@ -1,8 +1,8 @@
 module p6
 
 void main() {
-    i32 a = 10
-    i32 b = 0
+    int a = 10
+    int b = 0
     print(a)
     print(a / b)
 }

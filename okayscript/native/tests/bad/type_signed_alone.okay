@@ -1,0 +1,7 @@
+module type_signed_alone
+
+// `signed` alone is not a type: OkayScript has `signed char`, and short, int and long are signed
+void main() {
+    signed x = 5
+    print(x)
+}

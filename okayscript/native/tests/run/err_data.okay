@@ -5,47 +5,47 @@ module err_data
 
 enum ParseError {
     Empty,
-    BadChar(i32 at),
-    TooBig(i32 digits),
+    BadChar(int at),
+    TooBig(int digits),
 }
 
-i64 ParseDec(str s) throws ParseError {
+long ParseDec(string_view s) throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
     if (s.length > 9) {
-        throw ParseError.TooBig(s.length as i32)
+        throw ParseError.TooBig(s.length as int)
     }
-    i64 v = 0
-    for (u64 i = 0; i < s.length; i++) {
-        u8 c = s[i]
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
         if (c < 48 || c > 57) {
-            throw ParseError.BadChar(i as i32)
+            throw ParseError.BadChar(i as int)
         }
-        v = v * 10 + (c - 48) as i64
+        v = v * 10 + (c - 48) as long
     }
     return v
 }
 
-i64 AddAll(str a, str b, str c) throws ParseError {
+long AddAll(string_view a, string_view b, string_view c) throws ParseError {
     return try ParseDec(a) + try ParseDec(b) + try ParseDec(c)
 }
 
-void Report(str a, str b, str c) {
+void Report(string_view a, string_view b, string_view c) {
     try {
         print(try AddAll(a, b, c))
     } catch (ParseError e) {
         match (e) {
             Empty => print("empty")
             BadChar(at) => {
-                String line = String("bad char at ")
-                line.AppendI64(at as i64)
+                string line = string("bad char at ")
+                line.AppendI64(at as long)
                 print(line.AsStr())
             }
             TooBig(n) if n > 12 => print("far too big")
             TooBig(n) => {
-                String line = String("too big: ")
-                line.AppendI64(n as i64)
+                string line = string("too big: ")
+                line.AppendI64(n as long)
                 line.Append(" digits")
                 print(line.AsStr())
             }

@@ -8,10 +8,10 @@ import std.math
 // left is counted and walked.
 
 class Node {
-    i64 value
+    long value
     weak Node parent
     List<Node> children
-    void Init(ref this, i64 v) {
+    void Init(ref this, long v) {
         value = v
     }
 }
@@ -20,13 +20,13 @@ struct Ref {
     weak Node to
 }
 
-u64 Step(u64 x) {
+unsigned long Step(unsigned long x) {
     return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
 }
 
-i64 Walk(Node n, i64 depth) {
-    i64 s = n.value * depth
-    for (u64 i = 0; i < n.children.Length(); i++) {
+long Walk(Node n, long depth) {
+    long s = n.value * depth
+    for (unsigned long i = 0; i < n.children.Length(); i++) {
         s += Walk(n.children.Get(i), depth + 1)
     }
     return s
@@ -52,7 +52,7 @@ bool Above(Node a, Node b) {
 void Detach(Node n) {
     match (n.parent) {
         Has(p) => {
-            for (u64 i = 0; i < p.children.Length(); i++) {
+            for (unsigned long i = 0; i < p.children.Length(); i++) {
                 if (p.children.Get(i) == n) {
                     Node gone = p.children.RemoveAt(i)
                     gone.parent = Optional<Node>.None
@@ -65,17 +65,17 @@ void Detach(Node n) {
 }
 
 void main() {
-    u64 n = 100000
-    u64 seed = 7
+    unsigned long n = 100000
+    unsigned long seed = 7
     Node root = Node(0)
     List<Ref> all = List<Ref>()
     all.Push(Ref { to = root })
-    for (u64 i = 1; i < n; i++) {
+    for (unsigned long i = 1; i < n; i++) {
         seed = Step(seed)
         Node? p = all.Get((seed >> 33) % i).to
         match (p) {
             Has(parent) => {
-                Node c = Node(i as i64)
+                Node c = Node(i as long)
                 c.parent = parent
                 parent.children.Push(c)
                 all.Push(Ref { to = c })
@@ -84,12 +84,12 @@ void main() {
         }
     }
     print(Walk(root, 1))
-    i64 moved = 0
-    for (u64 k = 0; k < n / 2; k++) {
+    long moved = 0
+    for (unsigned long k = 0; k < n / 2; k++) {
         seed = Step(seed)
-        u64 ai = 1 + (seed >> 33) % (n - 1)
+        unsigned long ai = 1 + (seed >> 33) % (n - 1)
         seed = Step(seed)
-        u64 bi = (seed >> 33) % n
+        unsigned long bi = (seed >> 33) % n
         match (all.Get(ai).to) {
             Has(a) => {
                 match (all.Get(bi).to) {
@@ -109,16 +109,16 @@ void main() {
     }
     print(moved)
     print(Walk(root, 1))
-    for (u64 k = 0; k < n / 10; k++) {
+    for (unsigned long k = 0; k < n / 10; k++) {
         seed = Step(seed)
-        u64 di = 1 + (seed >> 33) % (n - 1)
+        unsigned long di = 1 + (seed >> 33) % (n - 1)
         match (all.Get(di).to) {
             Has(d) => Detach(d)
             None => {}
         }
     }
-    i64 alive = 0
-    for (u64 i = 0; i < n; i++) {
+    long alive = 0
+    for (unsigned long i = 0; i < n; i++) {
         match (all.Get(i).to) {
             Has(x) => alive += 1
             None => {}

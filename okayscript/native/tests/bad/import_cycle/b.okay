@@ -1,6 +1,6 @@
 module b
 import c
 
-public i32 two() {
+public int two() {
     return c.three() - 1
 }

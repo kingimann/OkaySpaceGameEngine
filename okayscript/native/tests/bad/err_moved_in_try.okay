@@ -6,7 +6,7 @@ enum E {
     Fail,
 }
 
-void Keep(own String s) {
+void Keep(own string s) {
     print(s.AsStr())
 }
 
@@ -15,7 +15,7 @@ void Check() throws E {
 }
 
 void main() {
-    String s = String("text")
+    string s = string("text")
     try {
         Keep(s)
         try Check()

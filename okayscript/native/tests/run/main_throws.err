@@ -1,2 +1,2 @@
 error: `main` ended with the error LoadError.TooBig
-  at run/main_throws.okay:28:17
+  at run/main_throws.okay:28:18

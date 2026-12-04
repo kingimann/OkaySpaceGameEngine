@@ -29,16 +29,16 @@ T Sum<T>(T[] xs) {
 }
 
 struct Counter {
-    i32 n
-    void Init(ref this, i32 start) { n = start }
+    int n
+    void Init(ref this, int start) { n = start }
 }
 
 void main() {
     print(Max(3, 7))
-    print(Max<i64>(10, -2))
+    print(Max<long>(10, -2))
     print(Max(2.5, 1.5))
     print(Max('a', 'z'))
-    var p = Pair<i32, str> { first = 1, second = "one" }
+    var p = Pair<int, string_view> { first = 1, second = "one" }
     print(p.Second())
     p.SetFirst(5)
     print(p.first)
@@ -46,17 +46,17 @@ void main() {
     print(q.second)
     print(q.first)
     print(Or(Maybe.Some(42), 0))
-    print(Or(Maybe<i64>.Nothing, 9))
-    Maybe<u8> m = Maybe.Nothing
-    print(Or(m, 3 as u8))
-    i64[4] a = [1, 2, 3, 4]
+    print(Or(Maybe<long>.Nothing, 9))
+    Maybe<unsigned char> m = Maybe.Nothing
+    print(Or(m, 3 as unsigned char))
+    long[4] a = [1, 2, 3, 4]
     print(Sum(a))
-    f64[2] b = [0.5, 0.25]
+    double[2] b = [0.5, 0.25]
     print(Sum(b))
-    print(SizeOf<Pair<i32, str>>())
+    print(SizeOf<Pair<int, string_view>>())
     var c = Counter(41)
     print(c.n + 1)
-    var z = Pair<i64, i64>()
+    var z = Pair<long, long>()
     print(z.first + z.second)
-    print(i32())
+    print(int())
 }

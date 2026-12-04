@@ -2236,7 +2236,14 @@ private:
                 Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
             return;
         }
-        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a string_view, a C function, or a struct or array of them");
+        if (t->simd && e.builtin == kVecMake && e.made == t) {  // T(), T(x), T(l0, ..): constant lanes (design note 61)
+            const std::size_t n = e.kids.size() - 1;
+            for (long long i = 0; i < t->count && n > 0; ++i)
+                Flatten(*e.kids[n == 1 ? 1 : static_cast<std::size_t>(i) + 1], t->elem,
+                        off + static_cast<int>(i) * t->elem->size, out);
+            return;  // T(): zeros, as everything not listed
+        }
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a string_view, a C function, a vector made of constants, or a struct or array of them");
     }
 
     // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name

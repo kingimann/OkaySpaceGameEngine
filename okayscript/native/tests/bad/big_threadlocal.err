@@ -1,1 +1,1 @@
-bad/big_threadlocal.okay:4:25: error OS2021: `scratch` takes 2097152 bytes: a threadlocal variable is at most 1 MiB (each thread has its own copy)
+bad/big_threadlocal.okay:4:36: error OS2021: `scratch` takes 2097152 bytes: a threadlocal variable is at most 1 MiB (each thread has its own copy)

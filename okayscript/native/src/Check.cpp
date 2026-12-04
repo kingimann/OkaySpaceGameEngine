@@ -319,8 +319,11 @@ struct ModScope {
     std::map<std::string, std::string> imports;  // alias -> module path
 };
 
-// The most bytes one array type may hold: an array lives in a stack frame or in the executable's data.
+// The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
+// small. A module variable may be larger (design note 55): one over this lives in memory the program maps at start.
 constexpr long long kMaxArrayBytes = 1 << 20;
+// The most bytes one type may take (an array type, a struct): 1 GiB.
+constexpr long long kMaxTypeBytes = 1 << 30;
 // A class object's header (design note 38): the strong count (8 bytes), the weak count (4), the busy word (4).
 constexpr int kObjectHeader = 16;
 
@@ -399,6 +402,13 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
+        if (P.usesMappedGlobals) {  // design note 55: main maps the memory of module variables over 1 MiB with OsMap
+            ModScope& memScope = ScopeOf("std.mem");
+            auto it = memScope.funcs.find("OsMap");
+            if (it == memScope.funcs.end()) Fail("OS2001", 1, 1, "std.mem has no OsMap");
+            P.preludeFn["OsMap"] = it->second;
+            P.funcs[static_cast<std::size_t>(it->second)].used = true;
+        }
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
         // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
         for (bool again = true; again;) {
@@ -718,8 +728,8 @@ private:
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
             i128 per = el->size > 0 ? el->size : 1;
-            if (n > kMaxArrayBytes || n * per > kMaxArrayBytes)
-                FailAt("OS2021", *r.size, "an array of " + Dec(n) + " " + el->name + " is too large (the limit is 1 MiB)");
+            if (n > kMaxTypeBytes || n * per > kMaxTypeBytes)
+                FailAt("OS2021", *r.size, "an array of " + Dec(n) + " " + el->name + " is too large (the limit is 1 GiB)");
             return ArrayOf(el, static_cast<long long>(n));
         }
         if (r.kind == TypeRef::Kind::Ptr) {
@@ -2054,6 +2064,14 @@ private:
         c.isFloat = c.type->IsFloat();
     }
 
+    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 55).
+    void StackFits(const Type* t, int line, int col, const std::string& what) {
+        if (t && t->size > kMaxArrayBytes)
+            Fail("OS2021", line, col,
+                 what + " takes " + std::to_string(t->size) + " bytes, too many for the stack (the limit is 1 MiB): make "
+                 "it a module variable or a List, or lend it with `ref`");
+    }
+
     void EnsureGlobal(int idx) {
         GlobalInfo& g = P.globals[static_cast<std::size_t>(idx)];
         if (g.state == 2) return;
@@ -2076,6 +2094,20 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (t->size > kMaxArrayBytes) {  // design note 55: in memory mapped when the program starts
+                    auto refuse = [&](const std::string& why) {
+                        Fail("OS2021", g.decl->line, g.decl->col,
+                             "`" + g.name + "` takes " + std::to_string(t->size) + " bytes: " + why);
+                    };
+                    if (d.isThreadLocal) refuse("a threadlocal variable is at most 1 MiB (each thread has its own copy)");
+                    if (P.objectMode)
+                        refuse("a module variable over 1 MiB is not done yet in an object for a C or C++ program "
+                               "(--emit obj): it is mapped by the program's own start");
+                    if (d.init) refuse("a module variable over 1 MiB starts as zeros: give it no starting value");
+                    if (NeedsCleanup(t)) refuse("a module variable over 1 MiB cannot hold values that need cleanup");
+                    g.mapped = true;
+                    P.usesMappedGlobals = true;
+                }
                 if (d.isThreadLocal && P.objectMode)
                     Fail("OS2087", g.decl->line, g.decl->col,
                          "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
@@ -2316,6 +2348,8 @@ private:
             if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
+            if (static_cast<long long>(offset) + ft->size > kMaxTypeBytes)
+                Fail("OS2021", fd.line, fd.col, "`" + si.name + "` would take more than 1 GiB with `" + fd.name + "`");
             offset += ft->size;
             if (ft->align > align) align = ft->align;
         }
@@ -2525,6 +2559,8 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        if (f.decl->result && !f.decl->refResult)
+            StackFits(f.result, f.decl->result->line, f.decl->result->col, "the result of `" + f.decl->name + "`");
         if (f.decl->result && f.module != "std.sync")
             GuardStays(f.result, "the result of `" + f.decl->name + "`", f.decl->result->line, f.decl->result->col);
         f.refResult = f.decl->refResult;
@@ -2562,6 +2598,7 @@ private:
                                                           P.structs[static_cast<std::size_t>(f.methodOf)].name);
             }
             const Type* t = Resolve(*p.type, ms);
+            if (p.mode != ParamMode::Ref) StackFits(t, p.type->line, p.type->col, "parameter `" + p.name + "`");
             if (f.cAbi) NeedCType(t, p.type->line, p.type->col);
             if (p.def && p.mode == ParamMode::Ref)
                 FailAt("OS2066", *p.def, "a `ref` parameter cannot have a default value: it lends a place the caller has");
@@ -2700,7 +2737,8 @@ private:
         e.kids.push_back(std::move(self));
         return true;
     }
-    int NewVar(const std::string& name, const Type* t, int line, bool readOnly) {
+    int NewVar(const std::string& name, const Type* t, int line, bool readOnly, int col = 1) {
+        StackFits(t, line, col, "`" + name + "`");
         VarInfo v;
         v.name = name;
         v.type = t;
@@ -2802,7 +2840,7 @@ private:
                          "an array of " + t->elem->name + " without a value would start as zeros, but " + why);
             }
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
-            s.var = NewVar(s.name, t, s.nameLine, false);
+            s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);

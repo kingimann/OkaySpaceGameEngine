@@ -540,6 +540,14 @@ public:
         // the handler up; once, here, so no other call pays for it).
         if (MainEntry() && P.preludeFn.count("StackGuardStart"))
             CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
+        // Module variables over 1 MiB (design note 55): zeroed memory from the OS before anything uses them.
+        if (MainEntry() && P.usesMappedGlobals)
+            for (const GlobalInfo& g : P.globals) {
+                if (!g.mapped) continue;
+                const std::int64_t bytes = (static_cast<std::int64_t>(g.type->size) + 4095) / 4096 * 4096;
+                Operand at = CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("OsMap"))].symbol, {I(bytes)}, true);
+                Store(R(SymAddr(g.symbol)), at, 8);
+            }
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         byValReg_.assign(F.vars.size(), -1);
@@ -3404,7 +3412,11 @@ private:
             if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
                 // a `threadlocal` variable: in this thread's block, after its header (design note 30)
                 return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
-            if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
+            if (e.global >= 0) {
+                const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
+                if (g.mapped) return R(Load(R(SymAddr(g.symbol)), 8, true));  // its memory, mapped by main (note 55)
+                return R(SymAddr(g.symbol));
+            }
             if (byValReg_[static_cast<std::size_t>(e.var)] >= 0) return ParamWord(static_cast<std::size_t>(e.var));
             return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
@@ -4084,7 +4096,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         g.name = gi.symbol;
         g.rodata = false;
         g.localSym = true;
-        g.size = gi.type->size > 0 ? gi.type->size : 1;
+        g.size = gi.mapped ? 8 : gi.type->size > 0 ? gi.type->size : 1;  // mapped: the address main maps (note 55)
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {
             if (!it.code.empty()) {

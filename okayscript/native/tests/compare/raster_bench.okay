@@ -1,0 +1,213 @@
+module raster_bench
+import std.math
+
+// Comparative test (section 22, 32; design note 56): the same work as raster_bench.cpp, same checksums. The engine's
+// shadow depth raster (engine/include/okay/Render/TriangleSpan.hpp: TriangleRows and RasterDepthTriangle) written in
+// OkayScript: the row spans in f64, then four texels at a time with f32x4 and i32x4, then the scalar tail. Every lane
+// does the scalar loop's float operations in the same order, so the depth bits equal the C++ ones. Our own code.
+
+f32[65536] depthBuf
+
+f64 MaxD(f64 a, f64 b) {  // std::max: b when a < b
+    if (a < b) { return b }
+    return a
+}
+f64 MinD(f64 a, f64 b) {  // std::min: b when b < a
+    if (b < a) { return b }
+    return a
+}
+f64 AbsD(f64 a) {
+    if (a < 0.0) { return -a }
+    return a
+}
+f32 MinF(f32 a, f32 b) {
+    if (b < a) { return b }
+    return a
+}
+f32 MaxF(f32 a, f32 b) {
+    if (a < b) { return b }
+    return a
+}
+
+// For one triangle and one pixel row, the columns outside which no texel can pass the edge tests, widened by a bound
+// on the float rounding of those tests (TriangleSpan.hpp explains the bound).
+struct TriangleRows {
+    bool valid
+    f64[3] x
+    f64[3] y
+    f64 sgn
+    f64 absInv
+    f64 edgeMin
+    f64 uMax
+    f64 slope0
+    f64 slope1
+
+    bool Setup(ref this, f32[3] sx, f32[3] sy, f32 inv, f32 edgeMinF, i32 minx, i32 maxx) {
+        valid = false
+        for (i32 k = 0; k < 3; k++) {
+            if (!(AbsD(sx[k] as f64) < 10000000.0) || !(AbsD(sy[k] as f64) < 10000000.0)) { return false }
+            x[k] = sx[k] as f64
+            y[k] = sy[k] as f64
+        }
+        f64 ai = AbsD(inv as f64)
+        if (!(ai > 1.0e-20) || !(ai < 1000000000000.0) || !(edgeMinF <= 0.0) || !(edgeMinF > -1.0)) { return false }
+        sgn = -1.0
+        if (inv > 0.0) { sgn = 1.0 }
+        absInv = ai
+        edgeMin = edgeMinF as f64
+        f64 c0 = minx as f64 + 0.5
+        f64 c1 = maxx as f64 + 0.5
+        uMax = 0.0
+        for (i32 k = 0; k < 3; k++) { uMax = MaxD(uMax, MaxD(AbsD(x[k] - c0), AbsD(x[k] - c1))) }
+        slope0 = y[1] - y[2]
+        slope1 = y[2] - y[0]
+        valid = true
+        return true
+    }
+
+    void Row(this, i32 row, ref i32 xa, ref i32 xb) {
+        if (!valid) { return }
+        f64 py = row as f64 + 0.5
+        f64 v0 = y[0] - py
+        f64 v1 = y[1] - py
+        f64 v2 = y[2] - py
+        f64 a0 = x[1] * v2 - x[2] * v1
+        f64 a1 = x[2] * v0 - x[0] * v2
+        f64 vMax = MaxD(AbsD(v0), MaxD(AbsD(v1), AbsD(v2)))
+        f64 errE = (1.0 / 524288.0) * uMax * vMax
+        f64 errW = 0.000001 + 8.0 * errE * absInv
+        f64 thr = 1.001 * edgeMin / absInv
+        f64 lo = -math.INF
+        f64 hi = math.INF
+        bool empty = false
+        f64 A = sgn * a0
+        f64 B = sgn * slope0
+        f64 C = thr - errE - A
+        if (B > 0.0) { lo = MaxD(lo, C / B) } else if (B < 0.0) { hi = MinD(hi, C / B) } else if (C > 0.0) { empty = true }
+        A = sgn * a1
+        B = sgn * slope1
+        C = thr - errE - A
+        if (B > 0.0) { lo = MaxD(lo, C / B) } else if (B < 0.0) { hi = MinD(hi, C / B) } else if (C > 0.0) { empty = true }
+        f64 A2 = sgn * (a0 + a1)
+        f64 B2 = sgn * (slope0 + slope1)
+        f64 R = (1.0 - edgeMin + errW) / absInv - A2
+        if (B2 > 0.0) { hi = MinD(hi, R / B2) } else if (B2 < 0.0) { lo = MaxD(lo, R / B2) } else if (R < 0.0) { empty = true }
+        if (empty) {
+            xb = xa - 1
+            return
+        }
+        f64 fa = MaxD(xa as f64, math.Floor(lo - 1.5))
+        f64 fb = MinD(xb as f64, math.Ceil(hi + 0.5))
+        if (!(fa <= fb)) {
+            xb = xa - 1
+            return
+        }
+        xa = fa as i32
+        xb = fb as i32
+    }
+}
+
+void RasterDepthTriangle(f32[] depth, i32 S, f32[3] sx, f32[3] sy, f32[3] sz) {
+    i32 minx = math.Floor(MinF(sx[0], MinF(sx[1], sx[2]))) as i32
+    i32 maxx = math.Ceil(MaxF(sx[0], MaxF(sx[1], sx[2])) as f64) as i32
+    i32 miny = math.Floor(MinF(sy[0], MinF(sy[1], sy[2]))) as i32
+    i32 maxy = math.Ceil(MaxF(sy[0], MaxF(sy[1], sy[2])) as f64) as i32
+    if (minx < 0) { minx = 0 }
+    if (miny < 0) { miny = 0 }
+    if (maxx >= S) { maxx = S - 1 }
+    if (maxy >= S) { maxy = S - 1 }
+    f32 area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
+    if (area == 0.0) { return }
+    f32 inv = 1.0 / area
+    TriangleRows rows = TriangleRows()
+    bool narrow = (maxx - minx) >= 24 && (maxy - miny) >= 8 && rows.Setup(sx, sy, inv, 0.0, minx, maxx)
+    f32x4 vX0 = f32x4(sx[0])
+    f32x4 vX1 = f32x4(sx[1])
+    f32x4 vX2 = f32x4(sx[2])
+    f32x4 vS0 = f32x4(sz[0])
+    f32x4 vS1 = f32x4(sz[1])
+    f32x4 vS2 = f32x4(sz[2])
+    f32x4 vInv = f32x4(inv)
+    f32x4 vHalf = f32x4(0.5)
+    f32x4 vOne = f32x4(1.0)
+    f32x4 vZero = f32x4()
+    i32x4 vLane = i32x4(0, 1, 2, 3)
+    for (i32 row = miny; row <= maxy; row++) {
+        i32 xa = minx
+        i32 xb = maxx
+        if (narrow) { rows.Row(row, ref xa, ref xb) }
+        f32 py = row as f32 + 0.5
+        f32 dy0 = sy[0] - py
+        f32 dy1 = sy[1] - py
+        f32 dy2 = sy[2] - py
+        i32 base = row * S
+        i32 x = xa
+        f32x4 vDy0 = f32x4(dy0)
+        f32x4 vDy1 = f32x4(dy1)
+        f32x4 vDy2 = f32x4(dy2)
+        while (x + 3 <= xb) {
+            f32x4 px = (i32x4(x) + vLane).ToF32x4() + vHalf  // x + 0.5 in each lane
+            f32x4 ex1 = vX1 - px
+            f32x4 ex2 = vX2 - px
+            f32x4 ex0 = vX0 - px
+            f32x4 w0 = (ex1 * vDy2 - ex2 * vDy1) * vInv
+            f32x4 w1 = (ex2 * vDy0 - ex0 * vDy2) * vInv
+            f32x4 w2 = vOne - w0 - w1
+            // the scalar test `w0 < 0 || w1 < 0 || w2 < 0` skips a texel: a lane passes when none is below 0
+            i32x4 fail = w0.Less(vZero) | w1.Less(vZero) | w2.Less(vZero)
+            f32x4 z = w0 * vS0 + w1 * vS1 + w2 * vS2
+            f32x4 old = f32x4.Load(depth, base + x)
+            i32x4 write = z.Less(old).AndNot(fail)  // covered and nearer
+            write.Select(z, old).Store(depth, base + x)
+            x += 4
+        }
+        while (x <= xb) {
+            f32 px = x as f32 + 0.5
+            f32 w0 = ((sx[1] - px) * dy2 - (sx[2] - px) * dy1) * inv
+            f32 w1 = ((sx[2] - px) * dy0 - (sx[0] - px) * dy2) * inv
+            f32 w2 = 1.0 - w0 - w1
+            if (!(w0 < 0.0 || w1 < 0.0 || w2 < 0.0)) {
+                f32 z = w0 * sz[0] + w1 * sz[1] + w2 * sz[2]
+                if (z < depth[base + x]) { depth[base + x] = z }
+            }
+            x += 1
+        }
+    }
+}
+
+void main() {
+    i32 S = 256
+    u32 seed = 12345
+    u64 sum = 0
+    i32 covered = 0
+    f32[3] sx
+    f32[3] sy
+    f32[3] sz
+    for (i32 round = 0; round < 60; round++) {
+        for (i32 i = 0; i < S * S; i++) { depthBuf[i] = 1.0 }
+        for (i32 t = 0; t < 20000; t++) {
+            f32 size = 12.0
+            if (t % 8 == 0) { size = 160.0 }
+            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            f32 cx = (seed >> 8) as f32 * 0.0000000596046448 * 256.0
+            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            f32 cy = (seed >> 8) as f32 * 0.0000000596046448 * 256.0
+            for (i32 k = 0; k < 3; k++) {
+                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                sx[k] = cx + ((seed >> 8) as f32 * 0.0000000596046448 - 0.5) * size
+                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                sy[k] = cy + ((seed >> 8) as f32 * 0.0000000596046448 - 0.5) * size
+                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                sz[k] = (seed >> 8) as f32 * 0.0000000596046448
+            }
+            RasterDepthTriangle(depthBuf, S, sx, sy, sz)
+        }
+        covered = 0
+        for (i32 i = 0; i < S * S; i++) {
+            sum = math.WrappingAdd(sum, math.BitsF32(depthBuf[i]) as u64)
+            if (depthBuf[i] < 1.0) { covered++ }
+        }
+    }
+    print(sum)
+    print(covered)
+}

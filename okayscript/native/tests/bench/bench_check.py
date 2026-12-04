@@ -50,6 +50,7 @@ SCALE = {
     "matmul_bench": [("rep < 30;", "rep < 2;")],
     "noise_bench": [("j < 1024;", "j < 64;")],
     "particles_bench": [("step < 1500;", "step < 100;")],
+    "raster_bench": [("round < 60;", "round < 1;"), ("t < 20000;", "t < 2000;")],
     "scene_bench": [("unsigned long n = 100000", "unsigned long n = 10000")],
     "string_bench": [("i < 200000;", "i < 20000;"), ("i < 300000;", "i < 30000;")],
     "thread_sum": [("unsigned long n = 200000000", "unsigned long n = 4000000")],

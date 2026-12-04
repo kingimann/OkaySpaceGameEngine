@@ -9,6 +9,7 @@ map_bench 159271885 -
 matmul_bench 497499556 -
 noise_bench 190901968 -
 particles_bench 208428772 -
+raster_bench 41882342 -
 scene_bench 40086839 -
 string_bench 91905404 -
 thread_sum 292182275 -

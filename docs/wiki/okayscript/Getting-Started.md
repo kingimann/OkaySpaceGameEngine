@@ -1,0 +1,314 @@
+# Getting Started
+
+This page takes you from a fresh checkout of the repository to a running OkayScript program. It shows how to build
+the `okayscript` command, write a first program, check it, build it into an executable, run it, and build it for the
+other two targets (Linux on ARM64 and Windows on x86-64). Everything here was run on a Linux x86-64 machine while
+this page was written.
+
+Contents
+
+- [What you need](#what-you-need)
+- [Build the compiler](#build-the-compiler)
+- [The first program](#the-first-program)
+- [check, build and run](#check-build-and-run)
+- [What a mistake looks like](#what-a-mistake-looks-like)
+- [Targets](#targets)
+- [Arguments and exit codes](#arguments-and-exit-codes)
+- [Several files](#several-files)
+- [Module files and script files](#module-files-and-script-files)
+- [Editor support](#editor-support)
+- [Next steps](#next-steps)
+
+## What you need
+
+Status: **Implemented** (building the compiler on Linux x86-64). **Experimental**: the Windows build of the compiler.
+
+- A Linux machine (x86-64) with `bash` and a C++17 compiler (`g++`). The compiler is built by a plain shell script,
+  not CMake. It is outside the engine's CMake build, CI checks and releases.
+- About 300 MB of free disk space for the build folder (`okayscript/native/build/` was 262 MB here).
+- To build `okayscript.exe` for Windows: the MinGW cross-compiler `x86_64-w64-mingw32-g++`. The Windows test builds
+  of the engine (`.github/workflows/dev-build.yml`) carry `Tools/okayscript.exe`; running it on Windows is
+  unverified here.
+
+## Build the compiler
+
+From the root of the repository:
+
+```text
+JOBS=2 bash okayscript/native/build.sh
+```
+
+`JOBS` is how many C++ files are compiled at once (default 2). When it ends it prints
+`built .../okayscript/native/build/okayscript`. That one file is the whole tool: the native compiler, the
+standard library (built into it as text) and the script VM. It needs no other files at run time.
+
+Other forms of the same script:
+
+| Command | What it does |
+|---|---|
+| `bash okayscript/native/build.sh` | builds `okayscript/native/build/okayscript` and the test helpers |
+| `bash okayscript/native/build.sh --test` | then runs the full exit test on all three targets (a long run) |
+| `SAN=1 bash okayscript/native/build.sh --test` | the same with AddressSanitizer and UBSan, into `build-san/` |
+| `bash okayscript/native/build.sh --windows` | cross-compiles `build-win/okayscript.exe` with MinGW |
+
+A rebuild only recompiles the C++ files that changed. To use the command by its name, add the folder to your `PATH`
+or call it with its full path. The rest of this page writes plain `okayscript`.
+
+## The first program
+
+A module file starts with `module` and a name. `main` is where the program starts.
+
+```okayscript run
+module hello
+
+void main() {
+    print("Hello, world!")
+}
+```
+
+```output
+Hello, world!
+```
+
+- `module hello` names the module. It must be the first thing in the file (comments may come before it).
+- `void main()` takes nothing. It returns nothing (exit code 0) or an `i32` (the exit code).
+- `print(x)` writes one number, `bool`, `char` or `str` and then a newline. `print()` writes only a newline.
+
+A slightly bigger program with a function, a loop and a variable:
+
+```okayscript run
+module squares
+
+i32 Square(i32 n) {
+    return n * n
+}
+
+void main() {
+    i32 total = 0
+    for (i32 i = 1; i <= 4; i++) {
+        print(Square(i))
+        total += Square(i)
+    }
+    print(total)
+}
+```
+
+```output
+1
+4
+9
+16
+30
+```
+
+## check, build and run
+
+| Command | What it does |
+|---|---|
+| `okayscript check file.okay` | reads and type-checks the program and every file it imports. Writes nothing. Exit code 0 when it is correct, 2 when it has a mistake. |
+| `okayscript build file.okay` | compiles to an executable next to the source: `file` on Linux targets, `file.exe` for windows-x64. `-o name` picks the name. |
+| `okayscript run file.okay [args...]` | builds into a private temporary file, runs it with the arguments, deletes it, and ends with the program's own exit code. Options for `run` (`--release`, `--no-opt`) go **before** the file name: everything after it is passed to the program. |
+| `okayscript build file.okay --release` | the same, with integer overflow wrapping instead of panicking and more optimization (inlining). |
+
+So, for `hello.okay`:
+
+```text
+$ okayscript check hello.okay
+$ okayscript run hello.okay
+Hello, world!
+$ okayscript build hello.okay -o hello
+$ ./hello
+Hello, world!
+```
+
+The executable is a static program: it does not need OkayScript, a C library or anything else installed to run.
+Every option is on [Compiler Commands and Options](Compiler-Commands-and-Options).
+
+## What a mistake looks like
+
+The compiler stops at the first mistake. It prints the file, line and column, an error code, a short message, the
+source line and a caret under the column, and ends with exit code 2.
+
+```okayscript error=OS2002
+module oops
+
+void main() {
+    i32 count = true
+}
+```
+
+```text
+oops.okay:4:17: error OS2002: expected i32, found bool
+        i32 count = true
+                    ^
+```
+
+The codes are explained on [Common Errors and Solutions](Common-Errors-and-Solutions). A mistake found while the
+program runs (an index out of range, an integer overflow, a division by zero) is a *panic*: the program prints
+`panic: ...` and where it happened, and ends with exit code 70.
+
+```okayscript panic
+module bounds
+
+void main() {
+    i32[3] a = [1, 2, 3]
+    i32 i = 5
+    print(a[i])
+}
+```
+
+```text
+panic: index out of bounds (index 5, length 3)
+  at main (bounds.okay:6:12)
+```
+
+## Targets
+
+Status: **Implemented** for linux-x64. **Experimental** for linux-arm64 and windows-x64: every test program is run
+for them in our ARM64 simulator and through Linux stand-ins for `kernel32.dll`, and a selection of about 34 programs
+is run on real Windows and ARM64 machines by the `okaycodegen-run` workflow.
+
+| Target | What `build` writes |
+|---|---|
+| `linux-x64` (the default on Linux) | a static x86-64 Linux ELF executable |
+| `linux-arm64` | a static AArch64 Linux ELF executable |
+| `windows-x64` (the default for `okayscript.exe` on Windows) | a Windows x64 console program (`.exe`) that imports only `kernel32.dll` |
+
+```text
+$ okayscript build hello.okay --target windows-x64        # writes hello.exe
+$ okayscript build hello.okay --target linux-arm64 -o hello-arm64
+$ okayscript check hello.okay --target windows-x64        # checks with that target's rules
+```
+
+`run` only runs programs for the machine it is on; for another target, `build` it and copy it there. A few things
+differ per target (raw system calls, `export "C"` executables); [Platform Compatibility](Platform-Compatibility) lists
+them.
+
+## Arguments and exit codes
+
+`main` can return an `i32`: that number is the program's exit code.
+
+```okayscript run exit=3
+module three
+
+i32 main() {
+    print("leaving with 3")
+    return 3
+}
+```
+
+```output
+leaving with 3
+```
+
+Command-line arguments come from `std.os`. `os.Args()` gives a `List<String>`; item 0 is the program's own path.
+
+```okayscript run
+module args
+import std.os
+
+void main() {
+    List<String> a = os.Args()
+    print(a.Length())
+}
+```
+
+```output
+1
+```
+
+A run with arguments (shown as text, because the example checker passes none). `args2.okay` is the program above
+with the `print` line replaced by
+`for (u64 i = 1; i < a.Length(); i++) { print(a[i].AsStr()) }`, which skips item 0:
+
+```text
+$ okayscript run args2.okay one "two words"
+one
+two words
+```
+
+`foreach` does not work on a `List` (only on arrays, slices and `str`); use an index loop as above.
+
+## Several files
+
+`import name` reads `name.okay` beside the importing file (then beside the main file, then the standard library).
+Only names marked `public` can be used from another module, written `module.Name`.
+
+```okayscript file=geo.okay
+module geo
+
+public struct Point {
+    i32 x
+    i32 y
+}
+
+public i32 Dist(Point a, Point b) {
+    return Abs(a.x - b.x) + Abs(a.y - b.y)
+}
+
+i32 Abs(i32 v) {
+    if (v < 0) {
+        return -v
+    }
+    return v
+}
+```
+
+```okayscript run
+module main
+import geo
+
+void main() {
+    var p = geo.Point { x = 1, y = 2 }
+    var q = geo.Point { x = 4, y = 6 }
+    print(geo.Dist(p, q))
+}
+```
+
+```output
+7
+```
+
+Build the main file only (`okayscript build main.okay`); the compiler finds the others through `import`. The rules are
+on [Language Reference](Language-Reference#modules-and-imports).
+
+## Module files and script files
+
+The same `okayscript` command has a second mode. A `.okay` file **without** a `module` line is a *script file*: plain
+`okayscript file.okay` runs it on the OkayScript virtual machine, the dynamic scripting mode the engine uses for game
+scripts (numbers are 32-bit floats there, variables hold any value, `function` declares a function).
+
+```okayscript vm
+var x = 2
+function twice(v) { return v * 2 }
+print(twice(x) + 1)
+print("hi " + "there")
+```
+
+```output
+5
+hi there
+```
+
+The two modes do not mix: `okayscript file.okay` on a module file gives a VM parse error, and `okayscript build` on a
+script file gives `error OS1003: a module file starts with \`module name\``. This wiki documents module files; the
+script mode is described in `docs/scripting/okayscript.md`.
+
+## Editor support
+
+Status: **Implemented** (`okayscript lsp`); **Experimental** (the VS Code extension).
+
+`okayscript lsp` is a language server (the Language Server Protocol, which editors use to show errors, hovers and "go to
+definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Details are on
+[Compiler Commands and Options](Compiler-Commands-and-Options).
+
+## Next steps
+
+- [Language Reference](Language-Reference): every rule of the language in one place.
+- [Data Types and Variables](Data-Types-and-Variables) and [Functions and Control Flow](Functions-and-Control-Flow).
+- [Working Code Examples](Working-Code-Examples): complete programs.
+- [Common Errors and Solutions](Common-Errors-and-Solutions) when the compiler says no.
+
+Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output
+names), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
+`okayscript/std/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.

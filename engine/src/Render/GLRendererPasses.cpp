@@ -125,13 +125,13 @@ bool GLRenderer::EnsureProgram() {
     m_uAmbGround = g.GetUniformLocation(m_prog, "uAmbGround");
     // The two shadow samplers are sampler2DShadow: give them their own texture
     // units up front so they never alias a sampler2D unit (a draw-time error).
-    g.UseProgram(m_prog);
+    CountedUseProgram(m_prog);
     g.Uniform1i(m_uShadowTex, 4);
     g.Uniform1i(m_uLocalTex, 5);
     g.Uniform1i(m_uMrTex, 6);
     g.Uniform1i(m_uEmisTex, 7);
     if (m_uCookieTex >= 0) g.Uniform1i(m_uCookieTex, 8);   // light masks
-    g.UseProgram(0);
+    CountedUseProgram(0);
     g.GenBuffers(1, &m_vbo);
     // A core-profile context refuses to draw without a bound VAO (and some drivers
     // crash on the attempt). Create one when available; on a compatibility context
@@ -205,7 +205,7 @@ GLRenderer::CustomGL* GLRenderer::EnsureCustomProgram(const std::string& path) {
     cp.uTime = g.GetUniformLocation(cp.prog, "uOkTime");
     for (const oshader::Property& pr : c->props) cp.uProps.push_back(g.GetUniformLocation(cp.prog, ("okp_" + pr.name).c_str()));
     cp.texCount = (int)c->textures.size();
-    g.UseProgram(cp.prog);
+    CountedUseProgram(cp.prog);
     for (int i = 0; i < cp.texCount; ++i) {
         const GLint l = g.GetUniformLocation(cp.prog, ("okt_" + c->textures[(std::size_t)i].name).c_str());
         if (l >= 0) g.Uniform1i(l, oshader::kFirstTextureUnit + i);
@@ -233,7 +233,7 @@ GLRenderer::CustomGL* GLRenderer::EnsureCustomProgram(const std::string& path) {
             if (cc.from >= 0 && cc.to >= 0) cp.frameCopies.push_back(cc);
         }
     }
-    g.UseProgram(m_prog);
+    CountedUseProgram(m_prog);
     return &cp;
 }
 
@@ -245,7 +245,7 @@ void GLRenderer::SwapObjectLocations(CustomGL& cp) {
 }
 
 void GLRenderer::BeginCustom(CustomGL& cp, const MeshRenderer& mr) {
-    g.UseProgram(cp.prog);
+    CountedUseProgram(cp.prog);
     if (cp.syncedFrame != m_frame) {   // the frame's lights, shadows, fog and sky, from the main program
         cp.syncedFrame = m_frame;
         for (const CustomGL::Copy& c : cp.frameCopies) {
@@ -302,7 +302,7 @@ void GLRenderer::BeginCustom(CustomGL& cp, const MeshRenderer& mr) {
 
 void GLRenderer::EndCustom(CustomGL& cp) {
     SwapObjectLocations(cp);   // the main program's locations back
-    g.UseProgram(m_prog);
+    CountedUseProgram(m_prog);
 }
 
 bool GLRenderer::EnsureDepthProgram() {
@@ -483,7 +483,7 @@ bool GLRenderer::EnsureQuad() {
     static const float quad[12] = {-1,-1,  1,-1,  1,1,  -1,-1,  1,1,  -1,1};
     g.GenBuffers(1, &m_quadVbo);
     g.BindBuffer(GL_ARRAY_BUFFER, m_quadVbo);
-    g.BufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    CountedBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
     return m_quadVbo != 0;
 }
 
@@ -494,7 +494,7 @@ void GLRenderer::DrawQuad() {
     g.DisableVertexAttribArray(1); g.DisableVertexAttribArray(2);
     g.DisableVertexAttribArray(3); g.DisableVertexAttribArray(4);
     g.DisableVertexAttribArray(5); g.DisableVertexAttribArray(6);
-    g.DrawArrays(GL_TRIANGLES, 0, 6);
+    CountedDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
 bool GLRenderer::EnsureSkyProgram() {

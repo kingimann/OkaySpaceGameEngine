@@ -14,13 +14,14 @@ std::uint64_t GpuFrameStats::EstimateTextureBytes(int width, int height, int byt
 }
 
 std::string GpuFrameStats::ToText() const {
-    char buf[320];
+    char buf[480];
     std::snprintf(buf, sizeof(buf),
                   "Frame %llu: %u draw calls, %llu tris, %llu verts, %llu instances; switches: material %u, shader %u, texture %u, target %u; "
-                  "textures ~%s, meshes ~%s, gpu %.3f ms",
+                  "uploads %u (%s), read-backs %u (%s), constants %u; textures ~%s, meshes ~%s, gpu %.3f ms",
                   (unsigned long long)frame, drawCalls, (unsigned long long)triangles, (unsigned long long)vertices,
                   (unsigned long long)instances, materialSwitches, shaderSwitches, textureSwitches, renderTargetSwitches,
-                  FormatBytes((long long)textureBytes).c_str(), FormatBytes((long long)meshBytes).c_str(), gpuMs);
+                  bufferUploads, FormatBytes((long long)uploadBytes).c_str(), readbacks, FormatBytes((long long)readbackBytes).c_str(),
+                  uniformSets, FormatBytes((long long)textureBytes).c_str(), FormatBytes((long long)meshBytes).c_str(), gpuMs);
     return buf;
 }
 
@@ -30,6 +31,9 @@ std::string GpuFrameStats::ToJson() const {
         + ",\"vertices\":" + std::to_string(vertices) + ",\"instances\":" + std::to_string(instances)
         + ",\"materialSwitches\":" + std::to_string(materialSwitches) + ",\"shaderSwitches\":" + std::to_string(shaderSwitches)
         + ",\"textureSwitches\":" + std::to_string(textureSwitches) + ",\"renderTargetSwitches\":" + std::to_string(renderTargetSwitches)
+        + ",\"bufferUploads\":" + std::to_string(bufferUploads) + ",\"uploadBytes\":" + std::to_string(uploadBytes)
+        + ",\"readbacks\":" + std::to_string(readbacks) + ",\"readbackBytes\":" + std::to_string(readbackBytes)
+        + ",\"uniformSets\":" + std::to_string(uniformSets)
         + ",\"textureBytes\":" + std::to_string(textureBytes) + ",\"meshBytes\":" + std::to_string(meshBytes) + ",\"gpuMs\":";
     AppendNum(out, gpuMs);
     out += '}';
@@ -46,6 +50,7 @@ RenderStatsCollector& RenderStatsCollector::Global() {
 void RenderStatsCollector::BeginFrame() {
     m_draws = 0; m_dispatches = 0; m_matSw = 0; m_shaderSw = 0; m_texSw = 0; m_rtSw = 0;
     m_tris = 0; m_verts = 0; m_inst = 0;
+    m_uploads = 0; m_readbacks = 0; m_uniforms = 0; m_uploadBytes = 0; m_readbackBytes = 0;
     m_boundMat = kNone; m_boundShader = kNone; m_boundTex = kNone; m_boundRt = kNone;
     m_gpuMs = 0.0;
     m_frame.fetch_add(1, std::memory_order_relaxed);
@@ -63,6 +68,11 @@ GpuFrameStats RenderStatsCollector::Current() const {
     s.shaderSwitches = m_shaderSw.load(std::memory_order_relaxed);
     s.textureSwitches = m_texSw.load(std::memory_order_relaxed);
     s.renderTargetSwitches = m_rtSw.load(std::memory_order_relaxed);
+    s.bufferUploads = m_uploads.load(std::memory_order_relaxed);
+    s.uploadBytes = m_uploadBytes.load(std::memory_order_relaxed);
+    s.readbacks = m_readbacks.load(std::memory_order_relaxed);
+    s.readbackBytes = m_readbackBytes.load(std::memory_order_relaxed);
+    s.uniformSets = m_uniforms.load(std::memory_order_relaxed);
     s.textureBytes = m_texBytes.load(std::memory_order_relaxed);
     s.meshBytes = m_meshBytes.load(std::memory_order_relaxed);
     s.gpuMs = m_gpuMs.load(std::memory_order_relaxed);
@@ -83,6 +93,16 @@ void RenderStatsCollector::DrawCall(std::uint64_t triangles, std::uint64_t verti
     m_verts.fetch_add(vertices * (instances ? instances : 1), std::memory_order_relaxed);
     m_inst.fetch_add(instances, std::memory_order_relaxed);
 }
+
+void RenderStatsCollector::Upload(std::uint64_t bytes) {
+    m_uploads.fetch_add(1, std::memory_order_relaxed);
+    m_uploadBytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+void RenderStatsCollector::Readback(std::uint64_t bytes) {
+    m_readbacks.fetch_add(1, std::memory_order_relaxed);
+    m_readbackBytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+void RenderStatsCollector::UniformSets(std::uint32_t n) { m_uniforms.fetch_add(n, std::memory_order_relaxed); }
 
 void RenderStatsCollector::Dispatch() { m_dispatches.fetch_add(1, std::memory_order_relaxed); }
 

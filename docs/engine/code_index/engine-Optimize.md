@@ -2,7 +2,7 @@
 
 # Code index: engine-Optimize
 
-Back to the [code index](../code_index.md). 8 headers, 69 names.
+Back to the [code index](../code_index.md). 8 headers, 70 names.
 
 ## `engine/include/okay/Optimize/BatchPlanner.hpp`
 
@@ -14,9 +14,10 @@ Back to the [code index](../code_index.md). 8 headers, 69 names.
 - `BatchStats` struct, line 83
 - `BatchPlan` struct, line 94
 - `PlanBatches` function, line 99
-- `MergeInput` struct, line 102: A mesh plus the transform to bake in.
-- `MergeResult` struct, line 107
-- `MergeStaticMeshes` function, line 118: Combine meshes into one with every transform baked in. Normals follow the inverse transpose,
+- `DrawOrder` function, line 105: The order to submit single draw items in, as indices into 'items', by the same rules PlanBatches orders its
+- `MergeInput` struct, line 108: A mesh plus the transform to bake in.
+- `MergeResult` struct, line 113
+- `MergeStaticMeshes` function, line 124: Combine meshes into one with every transform baked in. Normals follow the inverse transpose,
 
 ## `engine/include/okay/Optimize/LodGroup.hpp`
 

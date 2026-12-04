@@ -2,8 +2,8 @@
 // Per-frame render statistics (feature map 23.1): draw calls, triangles, state
 // switches and a texture memory estimate. Renderers feed a RenderStatsCollector
 // through a handful of one-line calls; the debug overlay and the editor read the
-// result. No renderer is modified by this file: add the calls where noted in
-// docs/engine/debug_tools.md.
+// result. GLRenderer, D3D11Renderer and the RHI devices make these calls; other
+// renderers add them where noted in docs/engine/debug_tools.md.
 //
 //     RenderStatsCollector& rs = RenderStatsCollector::Global();
 //     rs.BeginFrame();
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "okay/Debug/DebugUtil.hpp"
+#include "okay/Debug/GpuTimer.hpp"
 
 namespace okay {
 
@@ -40,6 +41,11 @@ struct GpuFrameStats {
     std::uint32_t renderTargetSwitches = 0;
     std::uint64_t textureBytes = 0;         // estimated GPU texture memory in use
     std::uint64_t meshBytes = 0;            // estimated vertex/index buffer memory in use
+    std::uint32_t bufferUploads = 0;        // vertex/index/uniform buffer uploads (glBufferData, Map/UpdateSubresource)
+    std::uint64_t uploadBytes = 0;          // bytes those uploads sent to the GPU
+    std::uint32_t readbacks = 0;            // GPU -> CPU copies (glReadPixels, a staging Map for reading)
+    std::uint64_t readbackBytes = 0;
+    std::uint32_t uniformSets = 0;          // per-draw constants set (glUniform* calls, constant buffer writes)
     double gpuMs = 0.0;                     // from a GpuTimer, 0 if none reported
 
     /// Rough size of a texture: w*h*bytesPerPixel*layers, +1/3 for a mip chain.
@@ -80,6 +86,10 @@ public:
     void TextureDestroyed(std::uint64_t bytes);
     void MeshCreated(std::uint64_t bytes);
     void MeshDestroyed(std::uint64_t bytes);
+    /// Per-frame traffic: one buffer upload of `bytes`, one read-back of `bytes`, `n` constants set.
+    void Upload(std::uint64_t bytes);
+    void Readback(std::uint64_t bytes);
+    void UniformSets(std::uint32_t n = 1);
     /// GPU time of the frame in progress (from a GpuTimer).
     void SetGpuMs(double ms) { m_gpuMs.store(ms, std::memory_order_relaxed); }
 
@@ -103,7 +113,8 @@ private:
     }
 
     std::atomic<std::uint32_t> m_draws{0}, m_dispatches{0}, m_matSw{0}, m_shaderSw{0}, m_texSw{0}, m_rtSw{0};
-    std::atomic<std::uint64_t> m_tris{0}, m_verts{0}, m_inst{0};
+    std::atomic<std::uint32_t> m_uploads{0}, m_readbacks{0}, m_uniforms{0};
+    std::atomic<std::uint64_t> m_tris{0}, m_verts{0}, m_inst{0}, m_uploadBytes{0}, m_readbackBytes{0};
     std::atomic<std::uint64_t> m_boundMat{kNone}, m_boundShader{kNone}, m_boundTex{kNone}, m_boundRt{kNone};
     std::atomic<std::uint64_t> m_texBytes{0}, m_meshBytes{0};
     std::atomic<double> m_gpuMs{0.0};
@@ -114,6 +125,26 @@ private:
     std::vector<GpuFrameStats> m_hist;
     std::size_t m_head = 0;
     std::size_t m_cap = 240;
+};
+
+/// One rendered frame, start to end, for a renderer's RenderToPixels: begins and ends the frame on the global
+/// collector and on the active GPU timer (if any), and opens a timer scope per pass with Begin/End.
+class RenderFrameMarks {
+public:
+    RenderFrameMarks() : m_timer(ActiveGpuTimer()) {
+        RenderStatsCollector::Global().BeginFrame();
+        if (m_timer) m_timer->BeginFrame();
+    }
+    ~RenderFrameMarks() {
+        if (m_timer) m_timer->EndFrame();
+        RenderStatsCollector::Global().EndFrame();
+    }
+    RenderFrameMarks(const RenderFrameMarks&) = delete;
+    RenderFrameMarks& operator=(const RenderFrameMarks&) = delete;
+    void Begin(const char* pass) const { if (m_timer) m_timer->BeginScope(pass); }
+    void End() const { if (m_timer) m_timer->EndScope(); }
+private:
+    GpuTimer* m_timer;
 };
 
 } // namespace okay

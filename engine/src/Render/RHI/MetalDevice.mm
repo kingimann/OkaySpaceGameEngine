@@ -396,11 +396,13 @@ public:
                     break;
                 }
                 case CommandList::Op::Draw:
+                    if (c.d > 1) return fail("instanced draws are not in the Metal backend yet (Caps::instancing false)");
                     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:c.b vertexCount:c.a];
                     ++m_stats.draws; m_stats.trianglesIn += c.a / 3;
                     break;
                 case CommandList::Op::DrawIndexed: {
                     if (!indexBuf) return fail("DrawIndexed without an index buffer");
+                    if (c.d > 1) return fail("instanced draws are not in the Metal backend yet (Caps::instancing false)");
                     const NSUInteger off = indexOffset + (NSUInteger)c.b * IndexBytes(indexType);
                     const MTLIndexType it = ToIndex(indexType) == IndexM::UInt16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
                     [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:c.a indexType:it indexBuffer:indexBuf
@@ -548,6 +550,7 @@ Caps QueryMetalCaps(void* mtlDevice) {
     c.depthTextures = true;
     c.indexU32 = true;
     c.drawBaseVertex = true;
+    c.instancing = false;   // per-instance streams and instance counts are not written for Metal yet (refused at the draw)
     c.needsBarriers = false;
     c.framesInFlight = kFramesInFlight;
     return c;

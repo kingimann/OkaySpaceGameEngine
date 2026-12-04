@@ -57,6 +57,24 @@ void CountChanges(const std::vector<DrawState>& seq, StateChanges& out) {
     }
 }
 
+// The submit order rules, shared by PlanBatches (batches) and DrawOrder (single items). `first` is the input index
+// that breaks ties, so equal keys keep their input order.
+struct OrderKey { std::uint64_t state = 0; int material = 0; int mesh = 0; float dist2 = 0.0f; int first = 0; };
+bool OpaqueBefore(const OrderKey& a, const OrderKey& b) {
+    if (a.state != b.state) return a.state < b.state;
+    if (a.material != b.material) return a.material < b.material;
+    if (a.mesh != b.mesh) return a.mesh < b.mesh;
+    if (a.dist2 != b.dist2) return a.dist2 < b.dist2;   // front to back: nearer surfaces hide the work behind them
+    return a.first < b.first;
+}
+bool BlendedBefore(const OrderKey& a, const OrderKey& b) {
+    if (a.dist2 != b.dist2) return a.dist2 > b.dist2;   // back to front: each blend lands on what is behind it
+    return a.first < b.first;
+}
+OrderKey KeyOf(const Batch& b, const Vec3& cam) {
+    return OrderKey{b.stateKey, b.materialId, b.meshId, (b.bounds.center - cam).SqrMagnitude(), b.items.front()};
+}
+
 float Cost(const StateChanges& c, const BatchOptions& o) {
     return c.shader * o.shaderChangeCost + c.material * o.materialChangeCost + c.mesh * o.meshChangeCost;
 }
@@ -143,21 +161,10 @@ BatchPlan PlanBatches(const std::vector<DrawItem>& items, const BatchOptions& op
         flush();
     }
 
-    auto dist2 = [&](const Batch& b) { const Vec3 d = b.bounds.center - opt.cameraPosition; return d.SqrMagnitude(); };
-    std::sort(opaque.begin(), opaque.end(), [&](const Batch& a, const Batch& b) {
-        if (a.stateKey != b.stateKey) return a.stateKey < b.stateKey;
-        if (a.materialId != b.materialId) return a.materialId < b.materialId;
-        if (a.meshId != b.meshId) return a.meshId < b.meshId;
-        const float da = dist2(a), db = dist2(b);
-        if (da != db) return da < db;
-        return a.items.front() < b.items.front();
-    });
+    const Vec3 cam = opt.cameraPosition;
+    std::sort(opaque.begin(), opaque.end(), [&](const Batch& a, const Batch& b) { return OpaqueBefore(KeyOf(a, cam), KeyOf(b, cam)); });
     for (int i : transparentItems) blended.push_back(MakeBatch(BatchKind::Single, {i}, items));
-    std::sort(blended.begin(), blended.end(), [&](const Batch& a, const Batch& b) {
-        const float da = dist2(a), db = dist2(b);
-        if (da != db) return da > db;                       // back to front
-        return a.items.front() < b.items.front();
-    });
+    std::sort(blended.begin(), blended.end(), [&](const Batch& a, const Batch& b) { return BlendedBefore(KeyOf(a, cam), KeyOf(b, cam)); });
     plan.batches = std::move(opaque);
     for (Batch& b : blended) plan.batches.push_back(std::move(b));
 
@@ -180,6 +187,22 @@ BatchPlan PlanBatches(const std::vector<DrawItem>& items, const BatchOptions& op
     st.costBefore = Cost(st.changesBefore, opt);
     st.costAfter = Cost(st.changesAfter, opt);
     return plan;
+}
+
+std::vector<int> DrawOrder(const std::vector<DrawItem>& items, const Vec3& cameraPosition, bool keepOpaqueOrder) {
+    std::vector<OrderKey> opaque, blended;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const DrawItem& it = items[static_cast<std::size_t>(i)];
+        const OrderKey k{it.stateKey, it.materialId, it.meshId, (it.bounds.center - cameraPosition).SqrMagnitude(), i};
+        (it.transparent ? blended : opaque).push_back(k);
+    }
+    if (!keepOpaqueOrder) std::sort(opaque.begin(), opaque.end(), OpaqueBefore);
+    std::sort(blended.begin(), blended.end(), BlendedBefore);
+    std::vector<int> order;
+    order.reserve(items.size());
+    for (const OrderKey& k : opaque) order.push_back(k.first);
+    for (const OrderKey& k : blended) order.push_back(k.first);
+    return order;
 }
 
 MergeResult MergeStaticMeshes(const std::vector<MergeInput>& inputs) {

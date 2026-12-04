@@ -331,8 +331,8 @@ graph length, a fixed or automatic graph top and the target line (default 60 fps
 
 ## Not covered here
 
-- No renderer calls the hooks yet: the GPU timer, render stats and frame debugger
-  hooks are documented, not wired. Nothing feeds the Profiler automatically either:
+- The OpenGL and Direct3D 11 renderers and the RHI feed the GPU timer and render stats
+  (docs/rendering/rhi.md "Upgrade round"); the frame debugger hooks are not wired. Nothing feeds the Profiler automatically:
   `RenderStatsCollector::ApplyToProfiler` and `Prof().Gpu(ms)` are explicit calls.
 - No editor windows: this is the data layer for them.
 - `FrameHistory`'s tree comes from the Profiler's merged buckets (see above).

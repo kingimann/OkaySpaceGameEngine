@@ -8,12 +8,18 @@
 //             (3.0 / GLSL 1.30 when that is all there is) on the window's own GL context (GLX on X11, WGL on
 //             Win32), or OpenGL ES 3.0 on WebGL 2 in the browser (the web player's painter). Entry points come from
 //             Backend::GLProcAddress, so there is no link-time GL.
+//   direct3d11 (own backend, Windows; CreateD3D11Painter below, engine/src/Platform/D3D11Painter.cpp) draws with Direct3D 11
+//             (okay::D3D11Draw2D) and presents through a DXGI flip-model swap chain (okay::D3D11SwapChain). Its device can be
+//             shared with the Direct3D 11 scene renderer, which then draws the 3D frame straight into a painter texture.
 //
 // It extends okay::ui2d::Painter (the primitive set the in-game UI pass already draws through: colour
 // state, rects, lines, clip, textures, copies, triangle geometry) with what an app needs around that:
 // the output size, clear, the draw blend mode, texture creation and upload, present and vsync.
 //
-// The OpenGL painter is the desktop default (shared/OwnPainter.hpp), the software one the fallback when a window has no GL.
+// The GPU painters' API-independent part is TrianglePainter (engine/src/Platform/TrianglePainter.hpp): the Direct3D 11 painter is
+// built on it; the OpenGL painter still has its own copy and moves onto it next (docs/rendering/rhi.md, "Presentation").
+// The OpenGL painter is the desktop default (shared/OwnPainter.hpp), the software one the fallback when a window has no GL; on
+// Windows the player and the editor take the Direct3D 11 painter first when Direct3D 11 draws their 3D.
 // See docs/platform/platform_layer.md.
 #include "okay/Platform/Platform.hpp"
 #include "okay/UI/UIPainter.hpp"
@@ -26,7 +32,7 @@
 
 namespace okay::platform {
 
-enum class PainterKind { Software, OpenGL };
+enum class PainterKind { Software, OpenGL, Direct3D11 };
 enum class BlendMode { None, Blend };      // None writes the colour as it is; Blend is source-over
 enum class ScaleMode { Nearest, Linear };
 
@@ -66,7 +72,7 @@ public:
     ~Painter() override = default;
 
     virtual PainterKind Kind() const = 0;
-    const char* Name() const { return Kind() == PainterKind::OpenGL ? "opengl" : "software"; }
+    const char* Name() const { return Kind() == PainterKind::OpenGL ? "opengl" : Kind() == PainterKind::Direct3D11 ? "direct3d11" : "software"; }
 
     /// Size of the render target in pixels (the drawable size of the window).
     virtual void OutputSize(int* w, int* h) = 0;
@@ -104,6 +110,35 @@ public:
     /// a Vertex array and calls Geometry, so every painter has it.
     virtual void GeometryRaw(ui2d::Tex t, const float* xy, int xyStride, const std::uint8_t* rgba, int rgbaStride, const float* uv, int uvStride,
                              int numVerts, const void* indices, int numIndices, int indexSize);
+
+    // ---- sharing textures with another OpenGL context (the 3D renderer's), so its frame is shown without a CPU copy ------
+    // The renderer's context is made with GLAttributes::shareWith = GLShareWindow(). Each frame: fence = GLFence(); the renderer
+    // waits for it, draws into GLTextureName(t) and makes its own fence; GLTextureWritten(t, itsFence). Textures and fences are
+    // shared objects (OpenGL 3.3 core specification, appendix D); the fences keep the two contexts in order on the GPU, so
+    // neither side waits on the CPU. Painters without OpenGL return null / 0 and the host reads the pixels back as before.
+    /// The window whose GL context another context may share with; null = this painter has no GL context.
+    virtual Window* GLShareWindow() { return nullptr; }
+    /// The GL texture name behind `t` (0 = none, or not a texture of this painter).
+    virtual unsigned GLTextureName(ui2d::Tex t) { (void)t; return 0; }
+    /// Send everything queued so far and return a GL fence after it (a GLsync the other context waits on with glWaitSync and
+    /// then deletes); null when the context has no fences (OpenGL 3.0 without ARB_sync): the commands were still flushed.
+    virtual void* GLFence() { return nullptr; }
+    /// Another context drew into `t`; `fence` (its GLsync, or null when that context finished with glFinish) is waited on by
+    /// the GPU before this painter's next draw that reads `t`, then deleted. Counts as a texture change (PainterTextureChanges).
+    virtual void GLTextureWritten(ui2d::Tex t, void* fence) { (void)t; (void)fence; }
+
+    // ---- sharing one Direct3D 11 device with the 3D renderer, so its frame is shown without a CPU copy ------------------
+    // The Direct3D 11 painter's device is handed to D3D11Renderer::InitShared. Each frame: tex = D3D11Texture(t) (everything the
+    // painter queued is drawn first, so a draw that read last frame's picture comes before the renderer overwrites it);
+    // D3D11Renderer::RenderToTexture(..., tex); D3D11TextureWritten(t). Both draw on the device's one immediate context, so the
+    // GPU keeps them in order with no fence. Painters without Direct3D 11 return null and the host reads the pixels back as before.
+    /// The ID3D11Device* this painter draws with (no reference added); null = not a Direct3D 11 painter.
+    virtual void* D3D11Device() { return nullptr; }
+    /// The ID3D11Texture2D* behind `t` (R8G8B8A8_UNORM, one sample, no reference added, valid while `t` lives), after drawing what
+    /// was queued; null when `t` is not a texture of this painter, is the current render target, or the painter is not Direct3D 11.
+    virtual void* D3D11Texture(ui2d::Tex t) { (void)t; return nullptr; }
+    /// Another user of the device drew into `t`: counts as a texture change (PainterTextureChanges).
+    virtual void D3D11TextureWritten(ui2d::Tex t) { (void)t; }
 
     // ---- the frame --------------------------------------------------------------------------
     /// Show what was drawn. Software: copies the frame buffer to the window, then (with SetVSync(true))
@@ -162,5 +197,17 @@ struct PainterDesc {
 /// within GPU rounding. In the browser the context is WebGL 2 (OpenGL ES 3.0, GLSL ES 3.00 shaders). Null (and `err`) for a
 /// window without a GL pixel format, or a GL older than 3.0 (ES 3.0).
 std::unique_ptr<Painter> CreateGLPainter(Window& w, Backend& b, const PainterDesc& d = PainterDesc(), std::string* err = nullptr);
+
+/// direct3d11 (own code, Windows): a Direct3D 11 painter on a window of the own backend made WITHOUT WindowDesc::opengl (a window
+/// that carries a GL pixel format is not given a flip-model swap chain). It makes its own device (hardware, feature level 11.0,
+/// 10.1 or 10.0) and a DXGI flip-model swap chain on the window's HWND (D3D11SwapChain, two R8G8B8A8 buffers, resized with the
+/// window). Pixels and rules are the software painter's, as for the OpenGL painter (TrianglePainter). Null (and `err`) off Windows,
+/// without a Direct3D 11 device, or when the swap chain or the 2D shader cannot be made. UNVERIFIED on Windows until the
+/// windows-tests workflow runs `d3d11_painter`.
+std::unique_ptr<Painter> CreateD3D11Painter(Window& w, const PainterDesc& d = PainterDesc(), std::string* err = nullptr);
+/// The Direct3D 11 painter with no window: the "window" is an offscreen w x h texture (ReadPixels reads it; Present only sends the
+/// commands). `warp` = Microsoft's software rasteriser (D3D_DRIVER_TYPE_WARP, part of Windows), so tests run on machines with no
+/// graphics card. Null (and `err`) off Windows or when the device cannot be made.
+std::unique_ptr<Painter> CreateD3D11PainterOffscreen(int w, int h, bool warp, std::string* err = nullptr);
 
 } // namespace okay::platform

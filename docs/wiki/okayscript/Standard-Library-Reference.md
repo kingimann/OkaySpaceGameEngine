@@ -1,0 +1,792 @@
+# Standard Library Reference
+
+This page lists every public type, function, method and constant of the OkayScript standard library for compiled
+module files: the files in `okayscript/std/` (`core`, `mem`, `collections`, `text`, `math`, `os`, `fs`, `sync`,
+`thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
+and the low-level module `std.arch.linux_x64`. For each it gives the signature, what it does, how it fails (an error
+value you must handle, or a panic that stops the program), and on which targets it works. Examples are compiled and
+run by the wiki checker.
+
+The standard library is written in OkayScript itself and compiled into every program from source; it needs no C
+library. The list was made from the source files (every line that starts with `public`), so nothing is left out; the
+`Sources` section at the end says where each part lives.
+
+## Contents
+
+- [How to read this page](#how-to-read-this-page)
+- [Built-in functions (compiler intrinsics)](#built-in-functions-compiler-intrinsics)
+- [str methods](#str-methods)
+- [std.core (prelude)](#stdcore-prelude)
+- [std.mem (prelude)](#stdmem-prelude)
+- [std.collections (prelude)](#stdcollections-prelude)
+- [std.text (prelude)](#stdtext-prelude)
+- [std.math](#stdmath)
+- [std.os](#stdos)
+- [std.fs](#stdfs)
+- [std.sync](#stdsync)
+- [std.thread](#stdthread)
+- [std.os.cmdline](#stdoscmdline)
+- [std.os.layer (internal)](#stdoslayer-internal)
+- [std.arch.linux_x64 (low level)](#stdarchlinux_x64-low-level)
+- [Not in the library](#not-in-the-library)
+- [Sources](#sources)
+
+## How to read this page
+
+- **Prelude** modules (`std.core`, `std.mem`, `std.collections`, `std.text`) are part of every program: their public
+  names work without an `import` (`print`, `List`, `String`, `LiveBlocks`). They can also be imported to use the module
+  name (`import std.mem` then `mem.LiveObjects()`).
+- Other modules need `import std.math` (and so on); their names are then written `math.Sqrt`, `fs.ReadAll`. `import
+  std.os.cmdline as cl` gives a module a shorter name.
+- **Targets.** Unless a row says otherwise, a function is **Implemented on all three targets**: linux-x64,
+  linux-arm64 and windows-x64. How each was run: linux-x64 natively here; linux-arm64 in the project's own ARM64
+  simulator; windows-x64 with Linux stand-ins of the kernel32 functions (the same machine code, the Windows calls
+  replaced). Real Windows and real ARM64 Linux runs are done by the `okaycodegen-run` GitHub workflow; results there
+  are reported in the design note, not checked by this page.
+- **`throws os.IoError`** means the call can fail with an error value: write `try` before it to pass the error on, or
+  `catch` to handle it (see [Functions and Control Flow](Functions-and-Control-Flow)). Ignoring it is refused (OS2090).
+- **Panics** stop the program with a message and a stack trace and exit code 70 (see
+  [Memory Management](Memory-Management#what-panics)).
+- **Internal** names are public only so that other standard-library modules or the compiler can call them; do not call
+  them from your own code. They are listed so the list is complete.
+
+## Built-in functions (compiler intrinsics)
+
+These are handled by the compiler itself; they are not in any `.okay` file. **Implemented** on all three targets.
+
+| Function | What it does | Errors and panics |
+|---|---|---|
+| `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `str`. `print()` writes only a newline. A `String` is printed with `print(s.AsStr())`. | anything else is OS2002 |
+| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `str` literal only (OS2002). A function may end with it instead of `return`. | always panics |
+| `SizeOf<T>()` | the size of `T` in bytes (a `u64` constant) | |
+| `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
+| `Hash(x)` | a `u64` hash of a whole number, `bool`, `char`, plain enum or `str` (std.collections' `HashU64` / `HashStr`), or `x.Hash()` for a struct | OS2002 for other types |
+| `Equal(a, b)` | `a == b`, or `a.Equals(b)` for a struct | |
+| `CheckIndex(u64 i, u64 n)` | panics with `index out of bounds (index i, length n)` unless `i < n` | panic |
+| `CleanupAt(p)` | **unsafe**: runs the cleanup of the value `p` points at | OS2009 outside `unsafe` |
+| `CleanupAndFree(p, size)` | **unsafe**: `CleanupAt(p)`, then `Free` of its block (how `Box` ends) | OS2009 outside `unsafe` |
+| `math.Sqrt(x)` | square root of an `f32` or `f64`, correctly rounded (one CPU instruction) | OS2002 for an integer |
+| `math.Floor(x)` | the largest whole number not above `x` (`f32` or `f64`; -0.0, NaN and infinities are returned unchanged) | |
+| `math.WrappingAdd(a, b)`, `math.WrappingSub(a, b)`, `math.WrappingMul(a, b)` | `a + b`, `a - b`, `a * b` cut to the type's width (two's complement wrap), also in debug builds where `+ - *` panic on overflow. Both values must have one integer type (OS2012). | |
+
+The three `math.` intrinsics need `import std.math`.
+
+```okayscript run
+module main
+import std.math
+
+struct Pair {
+    i32 a
+    i64 b
+}
+
+void main() {
+    print(42)
+    print(-7)
+    print(2.5)
+    print(0.1 + 0.2)
+    print('é')
+    print(true)
+    print("text")
+    print()
+    print(SizeOf<Pair>())
+    print(NeedsCleanup<List<i32>>())
+    print(math.Sqrt(2.0))
+    print(math.Floor(-2.5))
+    u8 x = 250
+    print(math.WrappingAdd(x, 10 as u8))
+    print(math.WrappingMul(4000000000 as u64, 5000000000 as u64))
+}
+```
+
+```output
+42
+-7
+2.5
+0.30000000000000004
+é
+true
+text
+
+16
+true
+1.4142135623730951
+-3.0
+4
+1553255926290448384
+```
+
+## str methods
+
+A `str` is read-only UTF-8 text (a pointer and a byte count). **Implemented** on all three targets.
+
+| Member | What it does |
+|---|---|
+| `s.length`, `s.Length()` | the number of bytes (`u64`) |
+| `s[i]` | the byte at `i` (`u8`); panic past the end |
+| `s[a..b]`, `s[a..]`, `s[..b]` | a `str` of bytes a to b; panics if the range is outside the text or cuts a UTF-8 character |
+| `s.find(t)` | the byte offset of the first `t` in `s` (`i64`), or -1; an empty `t` is found at 0 |
+| `s.startsWith(t)`, `s.endsWith(t)` | `bool` |
+| `s == t`, `s != t` | byte-for-byte equality (`<` and `>` are refused, OS2012) |
+| `foreach (c in s)` | each `char`, decoded from UTF-8 |
+| `s.Data()` | the address of the first byte (`ptr<u8>`), for `unsafe` code and C interop |
+
+## std.core (prelude)
+
+File: `okayscript/std/core.okay`. What `print` calls, number formatting, `Optional<T>`, and helpers the compiler uses.
+Everything works on all three targets.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Optional<T>` | `public enum Optional<T> { None, Has(T value) }` | a value that may be missing; written `T?`. See [Structures and Objects](Structures-and-Objects#optional-values). |
+| `PrintI64` | `void PrintI64(i64 v)` | writes a signed number and a newline (what `print` calls) |
+| `PrintU64` | `void PrintU64(u64 v)` | writes an unsigned number and a newline |
+| `PrintF64` | `void PrintF64(f64 v)` | writes the shortest text that reads back as `v`, and a newline |
+| `PrintF32` | `void PrintF32(f32 v)` | the same for an `f32` |
+| `PrintBool` | `void PrintBool(bool b)` | `true` or `false` and a newline |
+| `PrintChar` | `void PrintChar(char ch)` | the character as UTF-8 and a newline |
+| `PrintStr` | `void PrintStr(str s)` | the text and a newline, in one system call when the system takes it all |
+| `PrintNewline` | `void PrintNewline()` | a newline |
+| `WriteAll` | `unsafe void WriteAll(i64 fd, ptr<u8> p, u64 len)` | writes `len` bytes to file descriptor `fd` (1 output, 2 error), repeating until all are out; stops silently on an error |
+| `FormatF64` | `unsafe u64 FormatF64(f64 v, ptr<u8> out)` | writes the shortest text of `v` (without a newline) into `out` (room for 64 bytes); returns its length |
+| `Utf8Encode` | `unsafe u64 Utf8Encode(u32 cp, ptr<u8> out)` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
+| `Utf8Decode` | `u64 Utf8Decode(ptr<u8> p, u64 left, ptr<u32> out)` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. |
+| `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `bool StrEq(str a, str b)` and so on | what `==`, `find`, `startsWith`, `endsWith` on `str` call |
+| `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing and `ParseF64` |
+| `PanicSite` | `void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c)` | **internal**: what a failed check calls to print its panic |
+| `ClassLeakCheck` | `void ClassLeakCheck(ptr<u64> sites)` | **internal**: the debug leak report at the end of `main` |
+
+## std.mem (prelude)
+
+File: `okayscript/std/mem.okay`. The heap allocator, `Box<T>`, and the live counts. All three targets (memory from
+`mmap`/`munmap` on Linux, `VirtualAlloc`/`VirtualFree` on Windows). Details and examples:
+[Memory Management](Memory-Management#the-heap-stdmem).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Alloc` | `unsafe ptr<u8> Alloc(u64 size)` | `size` bytes (at least 1), 16-byte aligned, not cleared | panic `out of memory` |
+| `Free` | `unsafe void Free(ptr<u8> p, u64 size)` | gives back a block with the size it was made with; null does nothing | wrong use is undefined |
+| `Realloc` | `unsafe ptr<u8> Realloc(ptr<u8> p, u64 oldSize, u64 newSize)` | resizes: the same block when both sizes are in one size class, else a copy | panic `out of memory` |
+| `CopyBytes` | `unsafe void CopyBytes(ptr<u8> to, ptr<u8> from, u64 n)` | copies `n` bytes (not overlapping) | |
+| `MoveBytes` | `unsafe void MoveBytes(ptr<u8> to, ptr<u8> from, u64 n)` | copies `n` bytes (may overlap) | |
+| `LiveBlocks` | `i64 LiveBlocks()` | blocks handed out and not freed | |
+| `LiveObjects` | `i64 LiveObjects()` | class objects alive (debug builds; 0 in release builds) | |
+| `ShareHeap` | `unsafe void ShareHeap()` | **internal**: called before the first thread starts; from then on the heap takes a lock | |
+| `Box<T>` | `public struct Box<T>` | one `T` on the heap with one owner | |
+| `Box<T>(value)` | `void Init(ref this, own T value)` | makes a Box holding `value` | panic `out of memory` |
+| `Get` | `ref T Get(this)` | the T, to read, inside one statement | |
+| `At` | `ref T At(ref this)` | the T, to change, inside one statement | |
+| `Take` | `T Take(own this)` | moves the T out; the Box ends | |
+
+## std.collections (prelude)
+
+File: `okayscript/std/collections.okay`. `List<T>`, `Map<K, V>`, hashing and sorting. All three targets. Every member
+with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `HashU64` | `u64 HashU64(u64 x)` | mixes 64 bits (shifts, xors, two odd multiplications; a bijection) | |
+| `HashStr` | `u64 HashStr(str s)` | hashes the bytes of a str | |
+| `List<T>` | `public struct List<T>` | growable array; `List<T>()` is empty | |
+| `Length` | `u64 Length(this)` | item count | |
+| `Reserve` | `void Reserve(ref this, u64 need)` | room for at least `need` items | `out of memory` |
+| `Push` | `void Push(ref this, own T value)` | adds at the end | `out of memory` |
+| `Pop` | `T Pop(ref this)` | takes the last item out | `Pop on an empty List` |
+| `At` | `ref T At(ref this, u64 i)` | item i to change; `list[i] = v` | `index out of bounds` |
+| `Get` | `ref T Get(this, u64 i)` | item i to read; `list[i]` | `index out of bounds` |
+| `Insert` | `void Insert(ref this, u64 i, own T value)` | inserts at i (0 to Length()) | `index out of bounds` |
+| `RemoveAt` | `T RemoveAt(ref this, u64 i)` | takes item i out | `index out of bounds` |
+| `Clear` | `void Clear(ref this)` | cleans up every item; keeps the room | |
+| `Swap` | `void Swap(ref this, u64 i, u64 j)` | swaps two items | `index out of bounds` |
+| `Sort` | `void Sort(ref this)` | ascending by `<` (introsort, not stable) | |
+| `SortBy` | `void SortBy(ref this, (T, T) => bool before)` | in the order `before` gives (not stable) | |
+| `Map<K, V>` | `public struct Map<K, V>` | hash table; `Map<K, V>()` is empty | |
+| `Length` | `u64 Length(this)` | key count | |
+| `Has` | `bool Has(this, K key)` | is the key there | |
+| `Get` | `ref V Get(this, K key)` | the value to read; `map[key]` | `the Map has no such key` |
+| `At` | `ref V At(ref this, K key)` | the value to change; `map[key] = v` (the key must be there) | `the Map has no such key` |
+| `Set` | `void Set(ref this, own K key, own V value)` | adds or replaces | `out of memory` |
+| `Remove` | `bool Remove(ref this, K key)` | removes; `false` when missing | |
+| `Slots` | `u64 Slots(this)` | the slot count, to walk every entry | |
+| `Filled` | `bool Filled(this, u64 slot)` | does slot hold an entry | `index out of bounds` |
+| `KeyAt` | `ref K KeyAt(this, u64 slot)` | key in a filled slot | `this slot of the Map is empty` |
+| `ValueAt` | `ref V ValueAt(ref this, u64 slot)` | value in a filled slot | `this slot of the Map is empty` |
+
+## std.text (prelude)
+
+File: `okayscript/std/text.okay`. `String`, number parsing and UTF-16. All three targets. `string` is another name for
+the type (`string s = String("a")`); the value is made with `String(...)`.
+
+A `String` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes). A `str` taken from it (`AsStr`, `Slice`) points into
+its bytes and is good only while the String exists and is not changed; the compiler does not check that yet.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `String(s)` | `void Init(ref this, str s)` | a String holding a copy of `s` | `out of memory` |
+| `Length` | `u64 Length(this)` | the number of bytes | |
+| `Reserve` | `void Reserve(ref this, u64 need)` | room for at least `need` bytes | |
+| `Append` | `void Append(ref this, str s)` | adds text | |
+| `Push` | `void Push(ref this, char c)` | adds one character as UTF-8 | |
+| `PushByte` | `void PushByte(ref this, u8 b)` | adds one byte (may make the text invalid UTF-8) | |
+| `AppendI64`, `AppendU64` | `void AppendI64(ref this, i64 v)` | adds a whole number in decimal | |
+| `AppendF64` | `void AppendF64(ref this, f64 v)` | adds the shortest text that reads back as `v` (as `print` shows it) | |
+| `AppendBytes` | `unsafe void AppendBytes(ref this, ptr<u8> p, u64 n)` | adds `n` bytes from `p` | |
+| `AppendUtf16` (method) | `unsafe void AppendUtf16(ref this, ptr<u16> p, u64 n)` | adds `n` UTF-16 code units as UTF-8; a lone surrogate becomes U+FFFD | |
+| `AsStr` | `str AsStr(this)` | the text as a `str` (points into the String) | |
+| `Slice` | `str Slice(this, u64 from, u64 to)` | bytes `from..to` as a `str` | panic if outside the text |
+| `Clear` | `void Clear(ref this)` | empties it; keeps the room | |
+| `Equals` | `bool Equals(this, String other)` | same bytes | |
+| `Hash` | `u64 Hash(this)` | `HashStr` of the bytes (so `Map<String, V>` works) | |
+| `ParseI64` | `bool ParseI64(str s, ref i64 out)` | an optional `+`/`-` and digits 0-9 into `out`; `false` (out unchanged) if not a number or it does not fit | |
+| `ParseF64` | `bool ParseF64(str s, ref f64 out)` | a decimal number (optional sign, digits, optional `.` and digits, optional `e`/`E` exponent) into `out`, correctly rounded (ties to even); `false` if not a number | |
+| `ParseF64Status` | `i32 ParseF64Status(str s, ref f64 out)` | `ParseF64` that says what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or a tiny inexact result) | |
+| `AppendUtf16` (function) | `bool AppendUtf16(ref List<u16> out, str s)` | appends the UTF-16 units of `s` to `out`; `false` at the first invalid UTF-8 byte | |
+
+`ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
+are.
+
+```okayscript run
+module main
+
+void main() {
+    String s = String("x = ")
+    s.AppendI64(-12)
+    s.Append(", y = ")
+    s.AppendF64(0.1)
+    s.Push('!')
+    print(s.AsStr())
+    print(s.Length())
+    print(s.Slice(0, 1))
+
+    i64 n = 0
+    print(ParseI64("-9223372036854775808", ref n))
+    print(n)
+    print(ParseI64("12a", ref n))
+    print(ParseI64("9223372036854775808", ref n))
+    f64 f = 0.0
+    print(ParseF64("2.5e-3", ref f))
+    print(f)
+    print(ParseF64Status("1e400", ref f))
+    print(f)
+    print(ParseF64(" 1", ref f))
+}
+```
+
+```output
+x = -12, y = 0.1!
+17
+x
+true
+-9223372036854775808
+false
+false
+true
+0.0025
+2
+inf
+false
+```
+
+## std.math
+
+File: `okayscript/std/math.okay`; `import std.math`. Floating-point functions written in OkayScript from IEEE 754-2019
+and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
+C defines them). All three targets.
+
+**Names.** f64 functions have the plain name; f32 functions end in `F32` (there is no function overloading). The
+intrinsics `Sqrt` and `Floor` take either width ([above](#built-in-functions-compiler-intrinsics)).
+
+**Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
+table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `Fmod`, `Abs`, `Min`, `Max`,
+`Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
+rounded in nearly every case. Results can differ from the C library's in the last bit; they are the same on every
+target.
+
+| Name | Signature (f64; the F32 form takes and gives f32) | What it does |
+|---|---|---|
+| `PI`, `TAU`, `E` | `const f64` | π, 2π, e (`PI_F32`, `TAU_F32`, `E_F32` for f32) |
+| `INF`, `NAN` | `const f64` | positive infinity, a quiet NaN (`INF_F32`, `NAN_F32`) |
+| `Bits`, `FromBits` | `u64 Bits(f64 v)`, `f64 FromBits(u64 v)` | the IEEE 754 bits of a float, and back (`BitsF32` / `FromBitsF32` with `u32`) |
+| `IsNan`, `IsInf`, `IsFinite` / `IsNanF32`, `IsInfF32`, `IsFiniteF32` | `bool IsNan(f64 x)` | NaN? infinite? neither NaN nor infinite? |
+| `Abs` / `AbsF32` | `f64 Abs(f64 x)` | absolute value (also clears the sign of -0 and NaN) |
+| `CopySign` / `CopySignF32` | `f64 CopySign(f64 x, f64 s)` | `x` with the sign of `s` |
+| `Min`, `Max` / `MinF32`, `MaxF32` | `f64 Min(f64 a, f64 b)` | IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0 |
+| `Clamp` / `ClampF32` | `f64 Clamp(f64 x, f64 lo, f64 hi)` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
+| `Trunc`, `Ceil` / `TruncF32`, `CeilF32` | `f64 Trunc(f64 x)` | round toward zero / up |
+| `Round` / `RoundF32` | `f64 Round(f64 x)` | nearest whole number, halves away from zero (as C's `round`) |
+| `Fmod` / `FmodF32` | `f64 Fmod(f64 x, f64 y)` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
+| `Hypot` / `HypotF32` | `f64 Hypot(f64 x, f64 y)` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
+| `Sin`, `Cos`, `Tan` / `SinF32`, `CosF32`, `TanF32` | `f64 Sin(f64 x)` | radians; exact argument reduction for every size of `x` |
+| `Asin`, `Acos`, `Atan` / `AsinF32`, `AcosF32`, `AtanF32` | `f64 Asin(f64 x)` | inverse functions; NaN outside [-1, 1] for Asin and Acos |
+| `Atan2` / `Atan2F32` | `f64 Atan2(f64 y, f64 x)` | the angle of (x, y) in (-π, π] |
+| `Exp`, `Exp2` / `ExpF32`, `Exp2F32` | `f64 Exp(f64 x)` | eˣ, 2ˣ |
+| `Log`, `Log2`, `Log10` / `LogF32`, `Log2F32`, `Log10F32` | `f64 Log(f64 x)` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
+| `Pow` / `PowF32` | `f64 Pow(f64 x, f64 y)` | xʸ with every special case of ISO C Annex F.10.4.4 |
+
+Nothing in std.math panics or throws. Integer helpers (absolute value, min and max of integers) are not in std.math:
+write them, or use a generic `Max<T>` ([Structures and Objects](Structures-and-Objects#generics)).
+
+```okayscript run
+module main
+import std.math
+
+void main() {
+    print(math.Sin(math.PI / 6.0))
+    print(math.Pow(2.0, 10.0))
+    print(math.Pow(-8.0, 1.0 / 3.0))
+    print(math.Log10(1000.0))
+    print(math.Atan2(1.0, -1.0))
+    print(math.Round(-2.5))
+    print(math.Fmod(-7.0, 3.0))
+    print(math.Min(math.NAN, 1.0))
+    print(math.IsNan(0.0 / 0.0))
+    print(math.Hypot(3.0, 4.0))
+    print(math.SinF32(1.0 as f32))
+    print(math.Bits(1.0))
+}
+```
+
+```output
+0.49999999999999994
+1024.0
+nan
+3.0
+2.356194490192345
+-3.0
+-1.0
+1.0
+true
+5.0
+0.84147096
+4607182418800017408
+```
+
+## std.os
+
+File: `okayscript/std/os.okay`; `import std.os`. The process: arguments, environment, clocks, sleeping, exiting,
+running other programs, the current folder, the CPU count, and the error type `IoError` that `std.os` and `std.fs`
+use. All three targets; the work is done by `std.os.layer` (one file per system).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Args` | `List<String> Args()` | the program's arguments: `[0]` the program as started, then each argument. Linux: the bytes the system gave. Windows: the command line split by Microsoft's rules. **Empty in an object** (`--emit obj`) on Linux. | |
+| `Write` | `void Write(i64 fd, str text)` | writes all of `text` to descriptor `fd` (1 output, 2 error), no newline | errors are ignored |
+| `Env` | `bool Env(str name, ref String out)` | appends the value of environment variable `name` to `out`; `false` if not set. Names: exact on Linux, any case on Windows. | |
+| `EnvList` | `List<String> EnvList()` | every variable as `"NAME=value"` (Windows' hidden `=C:` entries left out) | |
+| `MonotonicNs` | `i64 MonotonicNs()` | nanoseconds on a clock that never goes back (for measuring time) | |
+| `UnixTimeNs` | `i64 UnixTimeNs()` | the wall clock: nanoseconds since 1970-01-01 00:00:00 UTC | |
+| `SleepMs` | `void SleepMs(i64 ms)` | waits `ms` milliseconds (0 or less: returns at once) | |
+| `Exit` | `void Exit(i32 code)` | ends the program now with `code` (0 to 255 on Linux). **Nothing is cleaned up** (no `Cleanup`, no leak report); output already written is kept (writes are not buffered). | |
+| `Run` | `i64 Run(str program, List<String> args) throws IoError` | runs a program, waits, returns its exit code (128 + the signal number if a signal ended it, Linux). A name without `/` is looked up in `PATH` (Linux); Windows searches as `CreateProcessW` documents and adds `.exe`. | `NotFound`, other IoErrors |
+| `RunCapture` | `i64 RunCapture(str program, List<String> args, ref String output) throws IoError` | like `Run`, and appends what the program writes to its standard output to `output` | same |
+| `CurrentDir` | `String CurrentDir() throws IoError` | the current folder, a full path | IoError |
+| `CpuCount` | `i64 CpuCount()` | how many CPUs this program may run on (at least 1) | |
+| `CommandLine` | `String CommandLine(str program, List<String> args)` | the Windows command line `Run` would use (quotes added as needed) | |
+| `IoError` | `public enum IoError` | what went wrong (cases below) | |
+| `ErrorText` | `str ErrorText(IoError e)` | the error in words | |
+| `ErrorFromNumber` | `IoError ErrorFromNumber(i64 number)` | the IoError of a negative Linux error number | |
+| `Checked` | `i64 Checked(i64 result) throws IoError` | a layer result: the number when 0 or more, else its error | IoError |
+
+`IoError` cases and their `ErrorText`: `NotFound` "no such file or folder", `NotAllowed` "permission denied",
+`AlreadyExists` "already there", `NotAFolder` "not a folder", `IsAFolder` "a folder", `FolderNotEmpty` "folder not
+empty", `InUse` "in use", `InvalidArgument` "invalid argument" (for example a path with a 0 byte), `NameTooLong` "name
+too long", `NotOpen` "not an open file", `NotAProgram` "not a program that can be run", `OtherDrive` "on another drive
+or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooManyOpen` "too many open files",
+`PipeClosed` "the other end of the pipe is closed", `DeviceFailed` "input/output error", and `Other(i32 number)`
+"error" (any other Linux error number). Windows error codes are turned into these first.
+
+```okayscript run
+module main
+import std.os
+
+void main() {
+    List<String> args = os.Args()
+    print(args.Length())
+    String dir = String("")
+    print(os.Env("OKAY_TEST_DIR", ref dir))
+    print(os.Env("SURELY_NOT_SET_12345", ref dir))
+    i64 t0 = os.MonotonicNs()
+    os.SleepMs(20)
+    i64 waited = os.MonotonicNs() - t0
+    print(waited >= 20000000)
+    print(os.UnixTimeNs() > 1700000000000000000)
+    print(os.CpuCount() >= 1)
+    String here = os.CurrentDir() catch String("?")
+    print(here.Length() > 0)
+    os.Write(1, "no newline, ")
+    os.Write(1, "then one\n")
+    print(os.ErrorText(os.IoError.NotFound))
+}
+```
+
+```output
+1
+true
+false
+true
+true
+true
+true
+no newline, then one
+no such file or folder
+```
+
+Running another program (`Run`, `RunCapture`) is shown as a compiled-only example, because the wiki checker does not
+start other programs:
+
+```okayscript check
+module main
+import std.os
+
+void main() {
+    List<String> args = List<String>()
+    args.Push(String("-n"))
+    args.Push(String("hello"))
+    String out = String("")
+    try {
+        i64 code = try os.RunCapture("echo", args, ref out)
+        print(code)
+        print(out.AsStr())
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+}
+```
+
+## std.fs
+
+File: `okayscript/std/fs.okay`; `import std.fs` (and `import std.os` to name `os.IoError`). Files and folders. All three
+targets. Paths are UTF-8 text; `/` separates folders on every target and Windows also takes `\`; a relative path is
+from the current folder.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `ReadAll` | `String ReadAll(str path) throws os.IoError` | the whole file | `NotFound`, `IsAFolder`, ... |
+| `WriteAll` | `void WriteAll(str path, str data) throws os.IoError` | writes `data` as the whole file (made if missing, emptied if there) | `NotFound` (missing folder), ... |
+| `Append` | `void Append(str path, str data) throws os.IoError` | adds `data` at the end (made if missing) | IoError |
+| `File` | `public struct File` | an open file; closed by `Close` or when it ends (its `Cleanup`) | |
+| `Open` | `File Open(str path) throws os.IoError` | opens to read | IoError |
+| `Create` | `File Create(str path) throws os.IoError` | opens to write; made if missing, emptied if there | IoError |
+| `OpenAppend` | `File OpenAppend(str path) throws os.IoError` | opens to add at the end; made if missing | IoError |
+| `File.IsOpen` | `bool IsOpen(this)` | is it open | |
+| `File.Read` | `u64 Read(ref this, ref String out, u64 max) throws os.IoError` | appends up to `max` bytes to `out`; returns how many (0 at the end) | `NotOpen` after Close |
+| `File.Write` | `void Write(ref this, str data) throws os.IoError` | writes all of `data` | IoError |
+| `File.Close` | `void Close(ref this) throws os.IoError` | closes now; closing a closed File does nothing | IoError |
+| `File.Init` | `void Init(ref this)` | **internal**: a closed File (`fs.File()`); use `Open`, `Create`, `OpenAppend` | |
+| `Info` | `struct Info { i64 size; bool isDir; i64 modifiedNs }` | what a path is: size in bytes, folder or not, last change (ns since 1970 UTC) | |
+| `Stat` | `Info Stat(str path) throws os.IoError` | the Info of `path` (follows symbolic links) | `NotFound` |
+| `Exists` | `bool Exists(str path)` | is there a file or folder | |
+| `IsDir` | `bool IsDir(str path)` | is there a folder | |
+| `MakeDir` | `void MakeDir(str path) throws os.IoError` | makes one folder; its parent must exist | `NotFound`, `AlreadyExists` |
+| `MakeDirs` | `void MakeDirs(str path) throws os.IoError` | makes the folder and every missing parent; an existing folder is fine | IoError |
+| `Remove` | `void Remove(str path) throws os.IoError` | removes a file, or an empty folder | `FolderNotEmpty`, `NotFound` |
+| `RemoveAll` | `void RemoveAll(str path) throws os.IoError` | removes a file or a folder with everything in it (stops at the first error) | IoError |
+| `Rename` | `void Rename(str from, str to) throws os.IoError` | renames; a file already called `to` is replaced | `OtherDrive`, ... |
+| `ListDir` | `List<String> ListDir(str path) throws os.IoError` | the names in a folder (not `.` and `..`), sorted by their bytes | `NotAFolder`, `NotFound` |
+| `IsSeparator` | `bool IsSeparator(u8 c)` | `/`, and on Windows also `\` | |
+| `Join` | `String Join(str a, str b)` | `a` and `b` with one `/` between; `b` alone when `a` is empty | |
+| `FileName` | `str FileName(str path)` | the last name: `"c.txt"` of `"a/b/c.txt"`, `"b"` of `"a/b/"` | |
+| `Parent` | `str Parent(str path)` | the folder part: `"a/b"` of `"a/b/c.txt"`, `""` of `"c.txt"`, `"/"` of `"/c"` | |
+| `Extension` | `str Extension(str path)` | the last name's extension with its dot: `".gz"` of `"a.tar.gz"`, `""` of `".profile"` | |
+
+`Join`, `FileName`, `Parent` and `Extension` only look at the text; they do not touch the disk.
+
+```okayscript run
+module main
+import std.os
+import std.fs
+
+void main() {
+    String base = String("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    String dir = fs.Join(base.AsStr(), "notes")
+    String file = fs.Join(dir.AsStr(), "today.txt")
+    try {
+        try fs.MakeDirs(dir.AsStr())
+        try fs.WriteAll(file.AsStr(), "first line\n")
+        try fs.Append(file.AsStr(), "second line\n")
+        String text = try fs.ReadAll(file.AsStr())
+        os.Write(1, text.AsStr())
+        fs.Info info = try fs.Stat(file.AsStr())
+        print(info.size)
+        List<String> names = try fs.ListDir(dir.AsStr())
+        print(names[0].AsStr())
+        try fs.ReadAll(fs.Join(dir.AsStr(), "missing.txt").AsStr())
+        print("not reached")
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+    print(fs.FileName(file.AsStr()))
+    print(fs.Extension(file.AsStr()))
+    try {
+        try fs.RemoveAll(dir.AsStr())
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+    print(fs.Exists(dir.AsStr()))
+}
+```
+
+```output
+first line
+second line
+23
+today.txt
+no such file or folder
+today.txt
+.txt
+false
+```
+
+Reading a file in pieces with an open `File`:
+
+```okayscript run
+module main
+import std.os
+import std.fs
+
+void main() {
+    String base = String("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    String path = fs.Join(base.AsStr(), "numbers.txt")
+    try {
+        fs.File f = try fs.Create(path.AsStr())
+        for (i64 i = 0; i < 100; i++) {
+            String piece = String("")
+            piece.AppendI64(i)
+            piece.Append(",")
+            try f.Write(piece.AsStr())
+        }
+        try f.Close()
+        fs.File g = try fs.Open(path.AsStr())
+        String all = String("")
+        i64 reads = 0
+        while (try g.Read(ref all, 64) > 0) {
+            reads++
+        }
+        print(reads)
+        print(all.Length())
+        print(all.Slice(0, 10))
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+}
+```
+
+```output
+5
+290
+0,1,2,3,4,
+```
+
+## std.sync
+
+File: `okayscript/std/sync.okay`; `import std.sync`. Tools to share data between threads. All three targets (locks
+wait with `futex` on Linux, with SRW locks and condition variables on Windows). Rules and examples:
+[Multithreading and Async](Multithreading-and-Async).
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `Order` | `enum Order { Relaxed, Acquire, Release, AcqRel, SeqCst }` | memory orders (C11's meanings); each operation does at least what it asks | |
+| `Fence` | `void Fence(Order order)` | a memory fence | |
+| `Atomic<T>` | `public struct Atomic<T>` | one whole number (1, 2, 4 or 8 bytes), `bool`, `char`, plain enum or raw pointer that threads change without a lock (OS2086 for other types) | |
+| `Atomic<T>(start)` | `void Init(ref this, T start)` | | |
+| `Load` | `T Load(this, Order order)` | reads | with `Release` or `AcqRel` |
+| `Store` | `void Store(this, T v, Order order)` | writes | with `Acquire` or `AcqRel` |
+| `Exchange` | `T Exchange(this, T v, Order order)` | writes `v`, returns the value before | |
+| `CompareExchange` | `T CompareExchange(this, T expected, T desired, Order order)` | if the value is `expected` it becomes `desired`; returns the value before | |
+| `Add`, `Sub` | `T Add(this, T v, Order order)` | adds (subtracts), wrapping; returns the value before | |
+| `And`, `Or`, `Xor` | `T And(this, T v, Order order)` | bitwise; returns the value before | |
+| `Mutex<T>` | `public struct Mutex<T>` | a lock with the data inside it | |
+| `Mutex<T>(value)` | `void Init(ref this, own T value)` | | |
+| `Lock` | `Guard<T> Lock(this)` | waits for the lock; holds it until the Guard ends | |
+| `Guard<T>` | `public struct Guard<T>` | access while the lock is held; cannot leave the function that locked (OS2088) | |
+| `Guard.At` | `ref T At(ref this)` | the data, to change, inside one statement | |
+| `Guard.Get` | `ref T Get(this)` | the data, to read, inside one statement | |
+| `Guard.Init` | `void Init(ref this, ptr<T> d, ptr<u32> l)` | **internal** (what `Lock` calls) | |
+| `Channel<T>` | `public struct Channel<T>` | a bounded queue between threads (many senders, many receivers) | |
+| `Channel<T>(capacity)` | `void Init(ref this, u64 capacity)` | | `a Channel needs room for at least 1 item` |
+| `Send` | `bool Send(this, own T value)` | waits while full; `false` (and the value cleaned up) after `Close` | |
+| `Receive` | `bool Receive(this, ref T out)` | waits while empty; the next item into `out`; `false` once closed and empty | |
+| `Close` | `void Close(this)` | no more sends; receivers get the items left, then `false` | |
+| `Shared<T>` | `public shareable class Shared<T>` | one T on the heap read by many threads; ends with its last owner | |
+| `Shared<T>(v)` | `void Init(ref this, own T v)` | | |
+| `Clone` | `Shared<T> Clone(this)` | another owner (an atomic count) | |
+| `Get` | `ref T Get(this)` | the T, to read only (changing it through `Get` is OS2006) | |
+
+## std.thread
+
+File: `okayscript/std/thread.okay`; `import std.thread` (required to use `spawn`, OS2080). All three targets (Linux
+`clone` with a 1 MiB stack and a 1 MiB guard; Windows `CreateThread`). Not in objects (`--emit obj`, OS2087).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `spawn F(args)` | (language) | starts `F(args)` on a new thread; gives a `thread.Handle<R>` |
+| `Handle<T>` | `public struct Handle<T>` | a running thread. If it ends without `Join`, its Cleanup waits for the thread. |
+| `Join` | `T Join(own this)` | waits for the thread; its function's result (`thread.NoResult` for a `void` function) |
+| `Number` | `u64 Number(this)` | the thread's number: 1 for the first started, 2 for the next... |
+| `NoResult` | `public struct NoResult` | what `Join` gives for a function without a result |
+| `Current` | `u64 Current()` | the number of the thread running this (0 on the main thread) |
+| `ParallelFor<J>` | `void ParallelFor<J>(sync.Shared<J> job, u64 count, u64 parts)` | runs `job.Get().Run(first, end)` over 0..count cut into `parts` nearly equal ranges, each on its own thread; returns when all are done. `J` needs a method `void Run(this, u64 first, u64 end)`. |
+| `SpawnBlock`, `SpawnStart`, `ThreadEnter`, `ThreadLeave` | `unsafe` | **internal**: what the compiler's `spawn` calls |
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+i64 SumRange(i64 from, i64 to) {
+    i64 s = 0
+    for (i64 i = from; i < to; i++) {
+        s += i
+    }
+    return s
+}
+
+void main() {
+    var a = spawn SumRange(0, 500000)
+    var b = spawn SumRange(500000, 1000000)
+    print(a.Number())
+    print(b.Number())
+    print(a.Join() + b.Join())
+    print(thread.Current())
+}
+```
+
+```output
+1
+2
+499999500000
+0
+```
+
+## std.os.cmdline
+
+File: `okayscript/std/os/cmdline.okay`; `import std.os.cmdline`. Windows command-line text: how a command line is split
+into arguments and how arguments are quoted. Pure text functions, so they work (and are tested) on all three targets;
+`std.os` uses them on Windows.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Split` | `List<String> Split(str line)` | the arguments of a command line, program first. The program ends at the first space or tab, or is quoted. Then: 2n backslashes and `"` give n backslashes and start or end a quoted part; 2n+1 backslashes and `"` give n backslashes and a `"`; `""` inside a quoted part gives one `"`; other backslashes are themselves; `""` alone is an empty argument. |
+| `AppendArgument` | `void AppendArgument(ref String line, str arg)` | appends `arg` quoted so that `Split` gives it back as one argument |
+| `Join` | `String Join(str program, List<String> args)` | the command line of `program` and `args` |
+
+```okayscript run
+module main
+import std.os.cmdline as cl
+
+void main() {
+    List<String> parts = cl.Split("prog.exe one \"two three\" a\\\\\\\"b \"\"")
+    for (u64 i = 0; i < parts.Length(); i++) {
+        print(parts[i].AsStr())
+    }
+    List<String> args = List<String>()
+    args.Push(String("has space"))
+    args.Push(String("plain"))
+    print(cl.Join("my tool", args).AsStr())
+}
+```
+
+```output
+prog.exe
+one
+two three
+a\"b
+
+"my tool" "has space" plain
+```
+
+## std.os.layer (internal)
+
+Files: `okayscript/std/os/linux.okay` (Linux system calls) and `okayscript/std/os/windows.okay` (kernel32.dll); both
+are the module `std.os.layer`, and the compiler picks the file for the target. `std.os` and `std.fs` are written on it;
+use those instead. Each function returns 0 or a count when it works and a negative Linux error number when it fails
+(Windows codes are turned into those).
+
+| Function | Linux | Windows |
+|---|---|---|
+| `IsSeparator(u8)` | `/` | `/` and `\` |
+| `Args()` | the start code's argc/argv | `GetCommandLineW` and `cmdline.Split` |
+| `Environment()`, `Env(name, ref out)` | the start code's environment | `GetEnvironmentStringsW`, `GetEnvironmentVariableW` |
+| `MonotonicNs()`, `UnixTimeNs()` | `clock_gettime` | `QueryPerformanceCounter`, `GetSystemTimePreciseAsFileTime` |
+| `SleepMs(ms)` | `nanosleep` | `Sleep` |
+| `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
+| `CurrentDir(ref out)` | `getcwd` | `GetCurrentDirectoryW` |
+| `Open(path, mode)`, `Read`, `Write`, `Close` | `openat`, `read`, `write`, `close` | `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` |
+| `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
+| `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
+| `Run(program, args, capture, ref output)` | `pipe2`, `clone`, `dup3`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
+
+## std.arch.linux_x64 (low level)
+
+`import std.arch.linux_x64 as sys` gives direct system calls. It is built into the compiler (no `.okay` file).
+Everything in it needs `unsafe`. It is how `std.core` and `std.os.layer` reach the operating system; ordinary programs
+use `std.os` and `std.fs`.
+
+- `sys.Syscall0(n)` to `sys.Syscall6(n, a, b, c, d, e, f)`: a system call with 0 to 6 `i64` arguments; returns the
+  result (`i64`, a negative error number on failure).
+- Call-number constants with the Linux x86-64 names: `READ`, `WRITE`, `OPEN`, `CLOSE`, `OPENAT`, `WRITEV`, `GETPID`,
+  `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD`, `MPROTECT`, `GETDENTS64`, `STATX`, `MKDIRAT`,
+  `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
+  `EXECVE`, `WAIT4`.
+- **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
+  turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
+  `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32
+  (OS2031 for the others).
+- Also: `ProcessArgs` (argc and argv; not on Windows, OS2031), and the **internal** thread and atomic intrinsics
+  (`AtomicLoad`, `AtomicStore`, `AtomicStoreRelease`, `AtomicExchange`, `AtomicCompareExchange`, `AtomicAdd`,
+  `AtomicFence`, `SpinHint`, `ThreadPointer`, `SetThreadPointer`, `StartThread`, `EndThread`, `OnWindows`,
+  `ThreadLocalImage`, `ThreadLocalSize`, `ThreadsUsed`), `FramePointer` and `TraceTable` that `std.sync`,
+  `std.thread` and the panic code use.
+
+```okayscript run
+module main
+import std.arch.linux_x64 as sys
+
+void main() {
+    str text = "written by a system call\n"
+    unsafe {
+        i64 n = sys.Syscall3(sys.WRITE, 1, text.Data() as i64, text.Length() as i64)
+        print(n)
+        print(sys.Syscall3(sys.WRITE, 99, text.Data() as i64, 1))
+    }
+}
+```
+
+```output
+written by a system call
+25
+-9
+```
+
+## Not in the library
+
+Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
+
+- `std.io` (buffered readers and writers), `std.net` (sockets), `std.async` (see
+  [Multithreading and Async](Multithreading-and-Async#async-and-await)), `std.time` (dates, calendars and time zones),
+  `std.json`, regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
+- Formatting with placeholders (`"{} items"`): build text with `String.Append...` instead.
+- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
+- Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
+  `math.Wrapping*` cover wrapping on purpose.
+- Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
+  tables such as Unicode's, CLAUDE.md rule 19a).
+
+## Sources
+
+- `okayscript/std/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `math.okay`, `os.okay`, `fs.okay`,
+  `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
+  and its code.
+- `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
+  `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `str` methods and `std.arch.linux_x64`;
+  `okayscript/native/src/Target.cpp` (the system-call table).
+- Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (std.math), 28 (std.os, std.fs), 30
+  (std.sync, std.thread), 35 (IoError), 43 (f32 math).
+- Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
+  `thread_*`, `parse_f64_exact`), `okayscript/native/tests/math/` (the comparison with the C library).

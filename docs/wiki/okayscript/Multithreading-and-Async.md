@@ -1,0 +1,738 @@
+# Multithreading and Async
+
+Compiled OkayScript programs can run code on several threads at once. `spawn F(args)` starts a function on a new
+thread and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
+`std.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
+can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise. There is
+**no `async`/`await`** in the language today: it is planned for a later stage, and the compiler refuses the words.
+
+Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64 for executables. They are not available in
+objects for C or C++ programs (`--emit obj`). This page is about module files (`okayscript build`); the script VM
+(`okayscript file.okay`) has no threads.
+
+## Contents
+
+- [Starting a thread: spawn and Join](#starting-a-thread-spawn-and-join)
+- [What may go to a thread: Transferable and Shareable](#what-may-go-to-a-thread-transferable-and-shareable)
+- [Atomics](#atomics)
+- [Mutex](#mutex)
+- [Channel](#channel)
+- [Shared](#shared)
+- [ParallelFor](#parallelfor)
+- [Thread-local variables](#thread-local-variables)
+- [Shareable classes](#shareable-classes)
+- [Data races on module variables](#data-races-on-module-variables)
+- [Panics in threads](#panics-in-threads)
+- [What the compiler refuses (OS2080 to OS2088)](#what-the-compiler-refuses-os2080-to-os2088)
+- [How it works and what it costs](#how-it-works-and-what-it-costs)
+- [async and await](#async-and-await)
+- [Not done yet](#not-done-yet)
+- [Sources](#sources)
+
+## Starting a thread: spawn and Join
+
+**Status: Implemented** on all three targets.
+
+- `spawn F(args)` runs the function `F` on a new thread. It needs `import std.thread` (OS2080).
+- It gives a `thread.Handle<R>`, where `R` is `F`'s result type. `h.Join()` waits until the thread ends and gives the
+  result; a `void` function gives `thread.NoResult`. `Join` takes the handle (`own`), so a thread is joined once.
+- A handle that ends without `Join` **waits for its thread** at that point, so a thread never outlives the values it
+  was given. `spawn Work(1)` written as a statement starts the thread and waits for it at the end of the statement.
+- `h.Number()` is the thread's number (1 for the first thread started, 2 for the next); `thread.Current()` is the
+  number of the thread that runs it (0 for `main`).
+- `spawn` takes a call of a named function of the program, possibly generic. Spawning a method (OS2080: write a
+  function that takes the value with `own`), a lambda or a function value (OS2080) is not done yet.
+- The arguments are **moved** into the thread. Each must be Transferable (next section). A `ref` parameter, or a read
+  parameter of a type that needs cleanup, cannot be lent to a thread (OS2081): give the thread its own value with
+  `own`, or share it through `std.sync`.
+- The function a thread starts cannot throw an error (OS2095): catch errors inside it.
+
+```okayscript run
+module main
+import std.thread
+
+i64 SumRange(i64 from, i64 to) {
+    i64 s = 0
+    for (i64 i = from; i < to; i++) {
+        s += i
+    }
+    return s
+}
+
+String Greeting(own String name, i64 times) {
+    String out = String("")
+    for (i64 i = 0; i < times; i++) {
+        out.Append("hi ")
+    }
+    out.Append(name.AsStr())
+    return out
+}
+
+void Work(i32 n) {
+    print(n)
+}
+
+void main() {
+    var a = spawn SumRange(0, 500000)
+    var b = spawn SumRange(500000, 1000000)
+    print(a.Join() + b.Join())
+    var g = spawn Greeting(String("Ann"), 2)
+    print(g.Number())
+    String text = g.Join()
+    print(text.AsStr())
+    spawn Work(7)          // the handle ends here: this waits for the thread
+    print("after Work")
+    print(thread.Current())
+}
+```
+
+```output
+499999500000
+3
+hi hi Ann
+7
+after Work
+0
+```
+
+Two threads that both print can interleave their lines in any order. The examples on this page print only from one
+thread at a time, so their output is the same on every run.
+
+## What may go to a thread: Transferable and Shareable
+
+**Status: Implemented** (compile-time checks).
+
+The compiler works out two properties of every type from its fields:
+
+- **Transferable**: may be **moved** to another thread (a `spawn` argument, an item sent through a `Channel`, the data
+  in a `Mutex`). Numbers, `bool`, `char`, enums, `str` **literals**, arrays and structs of Transferable values,
+  `String`, `List`, `Map` and `Box` of Transferable values, the `std.sync` types, and `shareable class` references.
+  **Not** Transferable: raw pointers (`ptr<T>`), a `str` that is not a literal (it may point into a String that ends),
+  and ordinary `class` references (their count is not atomic).
+- **Shareable**: may be **read by several threads at once** (what a `Shared<T>` holds, the fields of a
+  `shareable class`). `Atomic`, `Mutex`, `Channel`, `Shared`, shareable classes, and immutable plain data.
+
+A `spawn` argument that is not Transferable is OS2082; the contents of `Mutex<T>` and `Channel<T>` must be
+Transferable (OS2082); what `Shared<T>` holds must be Shareable (OS2083).
+
+```okayscript error=OS2082
+module main
+import std.thread
+
+i64 Len(str s) {
+    return s.Length() as i64
+}
+
+void main() {
+    String text = String("hello")
+    var h = spawn Len(text.AsStr())
+    print(h.Join())
+}
+```
+
+```text
+main.okay:10:23: error OS2082: a str cannot go to another thread (`s` of Len): a str may point into a String that ends while the thread runs (send a String, or a str literal)
+        var h = spawn Len(text.AsStr())
+                          ^
+```
+
+## Atomics
+
+**Status: Implemented** on all three targets.
+
+`sync.Atomic<T>` is one value that threads read and change without a lock, with single CPU instructions. `T` is a
+whole number of 1, 2, 4 or 8 bytes, `bool`, `char`, a plain enum or a raw pointer (OS2086 otherwise; use a `Mutex`).
+
+| Method | What it does |
+|---|---|
+| `sync.Atomic<T>(start)` | makes one |
+| `Load(order)` | reads (`Release` and `AcqRel` panic) |
+| `Store(v, order)` | writes (`Acquire` and `AcqRel` panic) |
+| `Exchange(v, order)` | writes `v`; gives the value before |
+| `CompareExchange(expected, desired, order)` | if the value is `expected`, it becomes `desired`; gives the value before |
+| `Add(v, order)`, `Sub(v, order)` | wrapping add/subtract; gives the value before |
+| `And(v, order)`, `Or(v, order)`, `Xor(v, order)` | bitwise; gives the value before |
+
+`sync.Order` is the memory order, with the meanings of C11 and C++11: `Relaxed` (only this value is atomic),
+`Acquire` (later reads and writes stay after this load), `Release` (earlier reads and writes stay before this store),
+`AcqRel`, `SeqCst` (one order that every thread agrees on). Every operation does at least what its order asks; the
+read-modify-write operations are always sequentially consistent. `sync.Fence(order)` is a fence on its own.
+
+An `Atomic` is changed through a read borrow (its methods take `this`), so it can sit in a module variable that every
+thread uses, in a struct inside `Shared`, or in a `shareable class`.
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+sync.Atomic<i64> hits
+sync.Atomic<bool> ready
+
+void Count(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        hits.Add(1, sync.Order.Relaxed)
+    }
+}
+
+void main() {
+    var a = spawn Count(100000)
+    var b = spawn Count(100000)
+    var c = spawn Count(100000)
+    Count(100000)
+    a.Join()
+    b.Join()
+    c.Join()
+    print(hits.Load(sync.Order.SeqCst))
+    print(ready.CompareExchange(false, true, sync.Order.SeqCst))
+    print(ready.Load(sync.Order.Acquire))
+    print(hits.Exchange(0, sync.Order.SeqCst))
+    print(hits.Load(sync.Order.Relaxed))
+}
+```
+
+```output
+400000
+false
+true
+400000
+0
+```
+
+## Mutex
+
+**Status: Implemented** on all three targets.
+
+`sync.Mutex<T>` holds its data **inside** the lock, so the data cannot be reached without locking. `m.Lock()` waits
+until no other thread holds the lock and gives a `sync.Guard<T>`; `g.At()` changes the data and `g.Get()` reads it
+(each inside one statement). The lock is let go when the Guard ends (its `Cleanup`): at the end of its block, or
+earlier if the Guard is put in a smaller `{ }` block.
+
+A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
+A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<i64>`); a `Mutex<List<T>>` is shared
+through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+sync.Mutex<i64> total
+
+void Add(i64 n, i64 step) {
+    for (i64 i = 0; i < n; i++) {
+        var g = total.Lock()
+        g.At() += step
+    }
+}
+
+i64 Collect(own sync.Shared<sync.Mutex<List<i64>>> seen, i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        var g = seen.Get().Lock()
+        g.At().Push(i)
+    }
+    var g = seen.Get().Lock()
+    return g.Get().Length() as i64
+}
+
+void main() {
+    var a = spawn Add(50000, 1)
+    var b = spawn Add(50000, 2)
+    Add(50000, 3)
+    a.Join()
+    b.Join()
+    {
+        var g = total.Lock()
+        print(g.Get())
+    }
+    var seen = sync.Shared<sync.Mutex<List<i64>>>(sync.Mutex<List<i64>>(List<i64>()))
+    var c = spawn Collect(seen.Clone(), 1000)
+    var d = spawn Collect(seen.Clone(), 1000)
+    i64 most = c.Join()
+    i64 other = d.Join()
+    if (other > most) {
+        most = other               // the thread that finished last saw all 2000 items
+    }
+    var g = seen.Get().Lock()
+    print(g.Get().Length())
+    print(most)
+}
+```
+
+```output
+300000
+2000
+2000
+```
+
+Locks are a 32-bit word with three states (free, held, held with waiters); a thread that waits sleeps in the
+operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There are no timed waits, no
+read-write locks and no recursive locking: locking a Mutex twice on one thread waits forever.
+
+## Channel
+
+**Status: Implemented** on all three targets.
+
+`sync.Channel<T>(capacity)` is a bounded queue between threads, for any number of senders and receivers.
+
+- `Send(value)` waits while the channel is full; it gives `false` (and cleans the value up) after `Close`.
+- `Receive(ref out)` waits while the channel is empty, then moves the next item into `out` (cleaning up `out`'s old
+  value); it gives `false` once the channel is closed and empty.
+- `Close()` ends sending; receivers still get the items left. Items still in a channel when it ends are cleaned up.
+- A capacity of 0 panics (`a Channel needs room for at least 1 item`).
+
+Threads reach one channel through a `sync.Shared<sync.Channel<T>>` (each thread gets a `Clone()`), or through a field
+of a `shareable class`.
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+void Produce(own sync.Shared<sync.Channel<String>> ch, i64 n) {
+    for (i64 i = 1; i <= n; i++) {
+        String s = String("item ")
+        s.AppendI64(i)
+        ch.Get().Send(s)
+    }
+    ch.Get().Close()
+}
+
+i64 Consume(own sync.Shared<sync.Channel<String>> ch) {
+    i64 bytes = 0
+    String got = String("")
+    while (ch.Get().Receive(ref got)) {
+        bytes += got.Length() as i64
+    }
+    return bytes
+}
+
+void main() {
+    var ch = sync.Shared<sync.Channel<String>>(sync.Channel<String>(4))
+    var c = spawn Consume(ch.Clone())
+    var p = spawn Produce(ch.Clone(), 100)
+    p.Join()
+    print(c.Join())
+}
+```
+
+```output
+692
+```
+
+## Shared
+
+**Status: Implemented** on all three targets.
+
+`sync.Shared<T>(value)` puts one value on the heap for several threads to **read**. It is a generic `shareable class`:
+`Clone()` (or a copy) is another owner, counted atomically, and the value ends with its last owner. `Get()` lends the
+value to read only; changing it through `Get()` is refused (OS2006). Change things only through what it holds (an
+`Atomic`, a `Mutex`, a `Channel`). What it holds must be Shareable (OS2083).
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+i64 SumPart(own sync.Shared<List<i64>> data, u64 first, u64 end) {
+    i64 s = 0
+    for (u64 i = first; i < end; i++) {
+        s += data.Get().Get(i)
+    }
+    return s
+}
+
+void main() {
+    List<i64> l = List<i64>()
+    for (i64 i = 0; i < 100000; i++) {
+        l.Push(i * 3)
+    }
+    var data = sync.Shared<List<i64>>(l)
+    var a = spawn SumPart(data.Clone(), 0, 50000)
+    var b = spawn SumPart(data.Clone(), 50000, 100000)
+    print(a.Join() + b.Join())
+}
+```
+
+```output
+14999850000
+```
+
+```okayscript error=OS2006
+module main
+import std.sync
+
+void main() {
+    var data = sync.Shared<List<i64>>(List<i64>())
+    data.Get().Push(5)
+}
+```
+
+```text
+main.okay:6:5: error OS2006: `Shared<List<i64>>.Get` lends this place to be read only (it has no `ref` parameter)
+        data.Get().Push(5)
+        ^
+```
+
+## ParallelFor
+
+**Status: Implemented** on all three targets.
+
+`thread.ParallelFor(job, count, parts)` cuts the range 0..count into `parts` ranges of nearly equal length, runs
+`job.Get().Run(first, end)` for each on its own thread, and returns when all are done. `job` is a
+`sync.Shared<J>`, where `J` is a struct with a method `void Run(this, u64 first, u64 end)`. Every thread reads the
+job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` of 0 counts as 1, and more parts than
+items are cut down to `count`. A form that takes a lambda is not done yet.
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+struct SumJob {
+    sync.Atomic<i64> total
+
+    void Run(this, u64 first, u64 end) {
+        i64 s = 0
+        for (u64 i = first; i < end; i++) {
+            s += i as i64
+        }
+        total.Add(s, sync.Order.Relaxed)
+    }
+}
+
+void main() {
+    var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<i64>(0) })
+    thread.ParallelFor(job.Clone(), 1000000 as u64, 8 as u64)
+    print(job.Get().total.Load(sync.Order.SeqCst))
+}
+```
+
+```output
+499999500000
+```
+
+## Thread-local variables
+
+**Status: Implemented** on all three targets (executables only).
+
+`threadlocal T name = value` is a module variable with one copy per thread. Each thread's copy starts from the
+starting value, whatever other threads did to theirs. A threadlocal cannot hold a value that needs cleanup (OS2085:
+nothing would clean it up when the thread ends) and cannot be `const` (OS2085).
+
+```okayscript run
+module main
+import std.thread
+
+threadlocal i64 counter = 5
+
+i64 Bump(i64 n) {
+    for (i64 i = 0; i < n; i++) {
+        counter++
+    }
+    return counter
+}
+
+void main() {
+    counter = 100
+    var a = spawn Bump(1000)
+    var b = spawn Bump(2000)
+    print(a.Join())
+    print(b.Join())
+    print(counter)
+}
+```
+
+```output
+1005
+2005
+100
+```
+
+## Shareable classes
+
+**Status: Implemented** on all three targets.
+
+An ordinary `class` counts its references with plain (non-atomic) operations, so its objects cannot go to another
+thread (OS2082, OS2083). A `shareable class` counts with atomic operations and may: as a `spawn` argument, through a
+`Channel`, inside a `Mutex` or `Shared`. In exchange:
+
+- every field must be Shareable (OS2097): numbers, `Atomic`, `Mutex`, `Channel`, `Shared`, other shareable classes;
+- fields are set only in `Init` and by starting values, then only read (OS2098); what changes goes through an `Atomic`
+  or `Mutex` field.
+
+```okayscript run
+module main
+import std.thread
+import std.sync
+
+shareable class Stats {
+    sync.Atomic<i64> hits
+    sync.Mutex<List<i64>> seen
+    i64 limit
+
+    void Init(ref this, i64 l) {
+        limit = l
+        hits = sync.Atomic<i64>(0)
+        seen = sync.Mutex<List<i64>>(List<i64>())
+    }
+    void Record(i64 v) {
+        if (v < limit) {
+            hits.Add(1, sync.Order.Relaxed)
+            var g = seen.Lock()
+            g.At().Push(v)
+        }
+    }
+}
+
+i64 Work(own Stats stats, i64 from, i64 to) {
+    i64 sum = 0
+    for (i64 i = from; i < to; i++) {
+        stats.Record(i)
+        sum += i
+    }
+    return sum
+}
+
+void main() {
+    Stats stats = Stats(1500)
+    var h1 = spawn Work(stats, 0, 1000)
+    var h2 = spawn Work(stats, 1000, 2000)
+    print(h1.Join() + h2.Join())
+    print(stats.hits.Load(sync.Order.SeqCst))
+    var g = stats.seen.Lock()
+    print(g.Get().Length())
+}
+```
+
+```output
+1999000
+1500
+1500
+```
+
+```okayscript error=OS2098
+module main
+
+shareable class Config {
+    i64 level
+
+    void Raise(ref this) {
+        level += 1
+    }
+}
+
+void main() {
+    Config c = Config { level = 1 }
+    c.Raise()
+}
+```
+
+```text
+main.okay:7:9: error OS2098: `level` is a field of the shareable class Config: it is set by Init and then only read, as several threads may read it at once (keep what changes in an Atomic or a Mutex field)
+            level += 1
+            ^
+```
+
+## Data races on module variables
+
+**Status: Implemented** (compile-time check, OS2084).
+
+The checker follows every function a spawned function can call. A module variable used there outside `unsafe` is
+refused unless it is `threadlocal` or synchronized (an `Atomic`, a `Mutex`, a `Channel`, or arrays and structs of
+them), and a synchronized one may not be assigned as a whole (only through its methods).
+
+```okayscript error=OS2084
+module main
+import std.thread
+
+i64 counter
+
+void Bump() {
+    counter++
+}
+
+void main() {
+    var h = spawn Bump()
+    h.Join()
+}
+```
+
+```text
+main.okay:7:5: error OS2084: `counter` is a module variable that every thread shares, and `Bump` runs on the thread `spawn Bump` starts (main.okay:11) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value
+        counter++
+        ^
+```
+
+Two gaps the walk does not cover yet: calls through function values and interface values, and the implicit `Cleanup`
+calls. `unsafe` code is trusted.
+
+## Panics in threads
+
+**Status: Implemented** on all three targets.
+
+A panic on any thread prints `panic in thread N: message` and that thread's stack trace (it stops at the thread's
+entry function), then ends the **whole process** with exit code 70. If a second thread panics at the same time, it
+waits, so the two traces are never mixed. A panic is not passed to `Join`; there is no way to catch it.
+
+```okayscript panic
+module main
+import std.thread
+
+i64 Divide(i64 a, i64 b) {
+    return a / b
+}
+
+i64 Worker(i64 n) {
+    return Divide(100, n)
+}
+
+void main() {
+    var h = spawn Worker(0)
+    print(h.Join())
+}
+```
+
+```text
+panic in thread 1: division by zero
+  at main.Divide (main.okay:5:14)
+  at main.Worker (main.okay:9:12)
+```
+
+A thread that recurses past its 1 MiB stack ends the process with a segmentation fault (exit status 139 on Linux),
+with no message.
+
+## What the compiler refuses (OS2080 to OS2088)
+
+| Code | Meaning | Start of the message |
+|---|---|---|
+| OS2080 | `spawn` misused: no `import std.thread`, not a call, a method, a lambda | "spawn needs import std.thread (its Handle is the value of a spawn)" |
+| OS2081 | a value lent to a thread (`ref`, or a read parameter of a type that needs cleanup) | "spawn cannot lend l to another thread (ref parameter of Count)" |
+| OS2082 | not Transferable (a raw pointer, a non-literal `str`, a plain class) as a `spawn` argument or in a `Mutex`/`Channel` | "a ptr<i64> cannot go to another thread" |
+| OS2083 | not Shareable inside `Shared<T>` | "Shared<Node>: several threads read what it holds at once, and a Node cannot be shared" |
+| OS2084 | a data race on a module variable | "counter is a module variable that every thread shares" |
+| OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a String" |
+| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<String>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
+| OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
+| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<i64>" |
+
+(The real messages put names in backticks; they are left out here.)
+
+Related codes: OS2095 (the spawned function throws), OS2097 and OS2098 (shareable class fields), OS2060 (a module
+variable holding a class reference in a program with threads). The full first line of each refusal is in the
+repository's `okayscript/native/tests/bad/thread_*.err` and `class_*.err` files.
+
+```okayscript error=OS2080
+module main
+
+void Work() {
+}
+
+void main() {
+    var h = spawn Work()
+}
+```
+
+```text
+main.okay:7:19: error OS2080: `spawn` needs `import std.thread` (its Handle is the value of a spawn)
+        var h = spawn Work()
+                      ^
+```
+
+```okayscript error=OS2086
+module main
+import std.sync
+
+sync.Atomic<f64> level
+
+void main() {
+}
+```
+
+```text
+main.okay:4:1: error OS2086: Atomic<f64>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)
+    sync.Atomic<f64> level
+    ^
+```
+
+## How it works and what it costs
+
+- **Starting a thread.** Linux: a 1 MiB stack from `mmap` with a 1 MiB no-access guard below it, then the `clone`
+  system call. Windows: `CreateThread` (Windows gives the stack and guard page). No C library and no pthreads.
+- **Thread-local storage.** Each thread has one block that holds its `threadlocal` variables, reached through the
+  thread pointer (`fs` on x86-64 Linux, `TPIDR_EL0` on ARM64, a TLS slot on Windows).
+- **Atomics** are single instructions (`lock xadd`, `lock cmpxchg`, `xchg`, `mfence` on x86-64; `LDAR`, `STLR`,
+  `LDAXR`/`STLXR` loops and `DMB ISH` on ARM64).
+- **The heap** takes a spin lock once a program has started a thread. **A program that starts no thread pays nothing**:
+  the compiler knows the whole program and removes the locking code (design note 30.4 measured the same instruction
+  counts as before threads existed).
+- **Tests.** 16 thread programs were run 1,000 times each on linux-x64, on windows-x64 with Linux stand-ins of the
+  Windows calls (real threads), and on linux-arm64 in the project's simulator with 1,000 different interleavings: 0
+  failures (design note 30.5). The simulator interleaves threads but does not model the reordering of a weakly ordered
+  ARM machine, so the ARM64 barriers are checked against the Arm manual, not on hardware here. Real Windows and real
+  ARM64 runs are done by the `okaycodegen-run` workflow.
+
+## async and await
+
+**Status: Planned** (stage 14 of the design note, "Async and networking"). Not in the compiler.
+
+`async` and `await` are reserved: the parser refuses them with OS2011.
+
+```okayscript error=OS2011
+module main
+
+async void Load() {
+}
+
+void main() {
+}
+```
+
+```text
+main.okay:3:1: error OS2011: `async` is not in the language yet (a later stage)
+    async void Load() {
+    ^
+```
+
+What the design note (`docs/scripting/okayscript_systems_design.md`, section 5 and stage 14 of section 11) plans,
+none of which exists today:
+
+```text
+Planned, not built:
+- an `async` function compiled into a state machine (a struct holding its live locals and a state
+  number, and a Poll function that runs to the next `await`);
+- `await` only inside `async` functions;
+- std.async: an executor (one thread first, then a thread pool), timers, and I/O through epoll on
+  Linux and I/O completion ports on Windows;
+- a task is cancelled by dropping it; the Transferable rule applies when a task moves between threads;
+- exit test: an echo server and client pass 1,000 round trips, timers fire in order.
+```
+
+Until then, use threads and channels for work that waits: a thread per blocking job, results sent back through a
+`Channel` or returned by `Join`.
+
+The script VM (`okayscript file.okay`) has generators and engine coroutines (`yield`); those are a VM feature, not
+compiled OkayScript (see [Getting Started](Getting-Started)).
+
+## Not done yet
+
+- `spawn` of a method, a lambda or a function value (design note 30.7).
+- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
+- Thread-local variables that need cleanup; threads in `--emit obj` objects.
+- A message when a thread runs off its stack.
+- A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
+- Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
+  same function, is not caught (design note 30.6).
+- The race walk does not follow calls through function values or interface values.
+- `async`/`await` and `std.async` (above).
+
+## Sources
+
+- Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
+  (threads as built), 38 (shareable classes).
+- Standard library: `okayscript/std/thread.okay`, `okayscript/std/sync.okay`.
+- Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
+  `okayscript/native/src/ModuleParser.cpp` (`async`/`await` refused), `okayscript/native/src/Lower.cpp` (thread entry,
+  thread pointer).
+- Tests: `okayscript/native/tests/run/thread_*.okay`, `class_threads.okay`, `class_shared_weak.okay`,
+  `tests/panic/thread_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test).

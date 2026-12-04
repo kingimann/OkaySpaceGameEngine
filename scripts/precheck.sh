@@ -30,6 +30,9 @@
 #      on the checked-out branch you push, which is what the hook does)
 #   4c. a change to okayscript/native, okayscript/std or tools/okaycodegen makes the benchmark set run more than 2%
 #       more instructions than okayscript/native/tests/bench/baseline.txt (bench_check.py; CLAUDE.md rule 2b)
+#   4d. the OkayScript wiki (CLAUDE.md rule 5b): a change to the compiler, std or commands without a wiki change or a
+#       "Wiki-unchanged:" commit line (check_wiki_current.py); and, when the wiki or the language changed, an example in
+#       docs/wiki/okayscript/ that no longer compiles or gives other output (wiki_examples.py)
 #   5. copies between open branches (collision_check --branch, offline, so no GitHub call)
 #   6. with --build (or OKAY_PRECHECK_BUILD): a changed .cpp file does not compile (-fsyntax-only, using its own
 #      command from compile_commands.json, one file at a time, so it fits in little memory)
@@ -161,6 +164,27 @@ if echo "$changed" | grep -qE '^(okayscript/native/|okayscript/std/|tools/okayco
     grep -E 'SLOWER|no baseline|bench_check:' /tmp/precheck_bench.$$ | head -12 | sed 's/^/        /'
   fi
   rm -f /tmp/precheck_bench.$$
+fi
+
+# 4d. the OkayScript wiki moves with the language (CLAUDE.md rule 5b), and its examples still compile and give their output
+if [ -f scripts/check_wiki_current.py ]; then
+  if python3 -I scripts/check_wiki_current.py --base "$base" --head "$head" >/tmp/precheck_wiki.$$ 2>&1; then
+    ok "OkayScript wiki in step with the language (check_wiki_current.py)"
+  else
+    fail "OkayScript wiki not updated:"; sed 's/^/        /' /tmp/precheck_wiki.$$ | head -14
+  fi
+  if echo "$changed" | grep -qE '^(docs/wiki/okayscript/|okayscript/native/|okayscript/std/|scripts/wiki_examples.py)' && [ -d docs/wiki/okayscript ]; then
+    if [ ! -x okayscript/native/build/okayscript ]; then
+      bjobs=$( [ -f scripts/ci_jobs.sh ] && bash scripts/ci_jobs.sh 2 2>/dev/null || echo 1 )
+      JOBS="$bjobs" bash okayscript/native/build.sh >/tmp/precheck_wiki.$$ 2>&1 || true
+    fi
+    if python3 -I scripts/wiki_examples.py >/tmp/precheck_wiki.$$ 2>&1; then
+      ok "$(tail -1 /tmp/precheck_wiki.$$)"
+    else
+      fail "OkayScript wiki examples (python3 scripts/wiki_examples.py):"; grep -E '^FAIL|wiki_examples:' /tmp/precheck_wiki.$$ | head -12 | sed 's/^/        /'
+    fi
+  fi
+  rm -f /tmp/precheck_wiki.$$
 fi
 
 # 5. copies between open branches (offline: the local remote refs, no GitHub call)

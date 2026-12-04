@@ -15,12 +15,12 @@ import std.math
 // file needs written out: engine.math.vec3 (beside this file) cannot be imported yet, because the compiler looks for
 // `engine.math.vec3` at engine/math/engine/math/vec3.okay (no package root; design note 59 lists it).
 
-public const f32 EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
+public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 
 public struct Vec3 {
-    f32 x
-    f32 y
-    f32 z
+    float x
+    float y
+    float z
 }
 
 // okay::Ray: origin + direction * t, t >= 0.
@@ -31,26 +31,26 @@ public struct Ray {
 
 // okay::Mat4: 16 floats, column after column (element (column, row) is m[column * 4 + row]).
 public struct Mat4 {
-    f32[16] m
+    float[16] m
 }
 
 // Mathf's Min, Max and Clamp: `a < b ? a : b`, so a NaN goes the same way as in C++.
-f32 MinF(f32 a, f32 b) {
+float MinF(float a, float b) {
     if (a < b) { return a }
     return b
 }
-f32 MaxF(f32 a, f32 b) {
+float MaxF(float a, float b) {
     if (a > b) { return a }
     return b
 }
-f32 Clamp(f32 v, f32 lo, f32 hi) {
+float Clamp(float v, float lo, float hi) {
     if (v < lo) { return lo }
     if (v > hi) { return hi }
     return v
 }
 
-Vec3 V(f32 x, f32 y, f32 z) { return Vec3 { x = x, y = y, z = z } }
-f32 Axis(Vec3 v, i32 i) {
+Vec3 V(float x, float y, float z) { return Vec3 { x = x, y = y, z = z } }
+float Axis(Vec3 v, int i) {
     if (i == 0) { return v.x }
     if (i == 1) { return v.y }
     return v.z
@@ -110,7 +110,7 @@ public struct Bounds {
         EncapsulatePoint(b.Max())
     }
     // Grow by `amount` on every side; shrinking past zero size makes it empty. Empty stays empty.
-    public void Expand(ref this, f32 amount) {
+    public void Expand(ref this, float amount) {
         if (IsEmpty()) { return }
         extents = V(extents.x + amount, extents.y + amount, extents.z + amount)
         if (IsEmpty()) { Clear() }
@@ -130,41 +130,41 @@ public struct Bounds {
         return V(Clamp(p.x, mn.x, mx.x), Clamp(p.y, mn.y, mx.y), Clamp(p.z, mn.z, mx.z))
     }
     // Squared distance from `p` to the box (0 inside). Empty: infinity.
-    public f32 SqrDistance(this, Vec3 p) {
+    public float SqrDistance(this, Vec3 p) {
         if (IsEmpty()) { return math.INF_F32 }
         Vec3 c = ClosestPoint(p)
-        f32 dx = p.x - c.x
-        f32 dy = p.y - c.y
-        f32 dz = p.z - c.z
+        float dx = p.x - c.x
+        float dy = p.y - c.y
+        float dz = p.z - c.z
         return dx * dx + dy * dy + dz * dz
     }
 
     // Ray against box. On a hit `distance` is where the ray enters (0 when it starts inside); `maxDistance` limits
     // the search. The direction is normalised first, as in C++ (a zero direction never hits).
-    public bool Raycast(this, Ray ray, ref f32 distance, f32 maxDistance = math.INF_F32) {
+    public bool Raycast(this, Ray ray, ref float distance, float maxDistance = math.INF_F32) {
         if (IsEmpty()) { return false }
         Vec3 dir = ray.direction
-        f32 len = math.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)  // Vec3::Normalized
+        float len = math.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)  // Vec3::Normalized
         Vec3 d = V(0.0, 0.0, 0.0)
         if (len > EPSILON) { d = V(dir.x / len, dir.y / len, dir.z / len) }
         if (d.x * d.x + d.y * d.y + d.z * d.z < 0.5) { return false }  // zero direction
         Vec3 mn = Min()
         Vec3 mx = Max()
-        f32 tmin = 0.0
-        f32 tmax = maxDistance
-        for (i32 i = 0; i < 3; i++) {
-            f32 o = Axis(ray.origin, i)
-            f32 di = Axis(d, i)
-            f32 lo = Axis(mn, i)
-            f32 hi = Axis(mx, i)
+        float tmin = 0.0
+        float tmax = maxDistance
+        for (int i = 0; i < 3; i++) {
+            float o = Axis(ray.origin, i)
+            float di = Axis(d, i)
+            float lo = Axis(mn, i)
+            float hi = Axis(mx, i)
             if (math.AbsF32(di) < 0.000000000001) {  // parallel to this slab: inside it or a miss
                 if (o < lo || o > hi) { return false }
                 continue
             }
-            f32 t1 = (lo - o) / di
-            f32 t2 = (hi - o) / di
+            float t1 = (lo - o) / di
+            float t2 = (hi - o) / di
             if (t1 > t2) {
-                f32 t = t1
+                float t = t1
                 t1 = t2
                 t2 = t
             }
@@ -181,10 +181,10 @@ public struct Bounds {
     public Bounds Transform(this, ref Mat4 m) {
         Bounds r = Empty()
         if (IsEmpty()) { return r }
-        for (i32 i = 0; i < 8; i++) {
-            f32 ex = -extents.x
-            f32 ey = -extents.y
-            f32 ez = -extents.z
+        for (int i = 0; i < 8; i++) {
+            float ex = -extents.x
+            float ey = -extents.y
+            float ez = -extents.z
             if ((i & 1) != 0) { ex = extents.x }
             if ((i & 2) != 0) { ey = extents.y }
             if ((i & 4) != 0) { ez = extents.z }
@@ -209,12 +209,12 @@ public Bounds FromMinMax(Vec3 mn, Vec3 mx) {
 
 // Mat4::MultiplyPoint: the point with w = 1 times the matrix, then the divide by w (unless w is 1 or about 0).
 public Vec3 MultiplyPoint(ref Mat4 a, Vec3 p) {
-    f32 x = a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z + a.m[12] * 1.0
-    f32 y = a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13] * 1.0
-    f32 z = a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z + a.m[14] * 1.0
-    f32 w = a.m[3] * p.x + a.m[7] * p.y + a.m[11] * p.z + a.m[15] * 1.0
+    float x = a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z + a.m[12] * 1.0
+    float y = a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13] * 1.0
+    float z = a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z + a.m[14] * 1.0
+    float w = a.m[3] * p.x + a.m[7] * p.y + a.m[11] * p.z + a.m[15] * 1.0
     if (math.AbsF32(w) > EPSILON && w != 1.0) {
-        f32 s = 1.0 / w
+        float s = 1.0 / w
         return V(x * s, y * s, z * s)
     }
     return V(x, y, z)
@@ -234,16 +234,16 @@ export "C" void okay_bounds_encapsulate_point(ptr<Bounds> b, Vec3 p) {
 export "C" void okay_bounds_encapsulate(ptr<Bounds> b, Bounds o) {
     unsafe { b[0].Encapsulate(o) }
 }
-export "C" void okay_bounds_expand(ptr<Bounds> b, f32 amount) {
+export "C" void okay_bounds_expand(ptr<Bounds> b, float amount) {
     unsafe { b[0].Expand(amount) }
 }
 export "C" void okay_bounds_expand_by(ptr<Bounds> b, Vec3 amount) {
     unsafe { b[0].ExpandBy(amount) }
 }
 export "C" Vec3 okay_bounds_closest_point(Bounds b, Vec3 p) { return b.ClosestPoint(p) }
-export "C" f32 okay_bounds_sqr_distance(Bounds b, Vec3 p) { return b.SqrDistance(p) }
-export "C" bool okay_bounds_raycast(Bounds b, Ray ray, ptr<f32> distance, f32 maxDistance) {
-    f32 d = 0.0
+export "C" float okay_bounds_sqr_distance(Bounds b, Vec3 p) { return b.SqrDistance(p) }
+export "C" bool okay_bounds_raycast(Bounds b, Ray ray, ptr<float> distance, float maxDistance) {
+    float d = 0.0
     bool hit = b.Raycast(ray, ref d, maxDistance)
     if (hit) {
         unsafe { distance[0] = d }
@@ -255,13 +255,13 @@ export "C" Bounds okay_bounds_transform(Bounds b, ptr<Mat4> m) {
 }
 // A loop on the OkayScript side, for the timing: `n` rays against `count` boxes, the number of hits and the summed
 // distances (the C++ test runs the same loop).
-export "C" f32 okay_bounds_ray_bench(ptr<Bounds> boxes, ptr<Ray> rays, i32 count, i32 rounds) {
-    f32 sum = 0.0
-    for (i32 r = 0; r < rounds; r++) {
-        for (i32 i = 0; i < count; i++) {
-            f32 d = 0.0
+export "C" float okay_bounds_ray_bench(ptr<Bounds> boxes, ptr<Ray> rays, int count, int rounds) {
+    float sum = 0.0
+    for (int r = 0; r < rounds; r++) {
+        for (int i = 0; i < count; i++) {
+            float d = 0.0
             unsafe {
-                if (boxes[i as u64].Raycast(rays[i as u64], ref d)) { sum += d + 1.0 }
+                if (boxes[i as unsigned long].Raycast(rays[i as unsigned long], ref d)) { sum += d + 1.0 }
             }
         }
     }

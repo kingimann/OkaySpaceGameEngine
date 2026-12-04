@@ -12,13 +12,13 @@ import std.math
 // The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Made on
 // the first call (the language has no values computed while compiling yet); every call makes the same table, so two
 // threads that both make it write the same numbers.
-u32[256] crcTable
+unsigned int[256] crcTable
 bool crcReady = false
 
 void MakeCrcTable() {
-    for (u32 n = 0; n < 256; n++) {
-        u32 c = n
-        for (i32 k = 0; k < 8; k++) {
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
             if ((c & 1) != 0) {
                 c = 0xEDB88320 ^ (c >> 1)
             } else {
@@ -31,19 +31,19 @@ void MakeCrcTable() {
 }
 
 // CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
-public unsafe u32 Crc32(ptr<u8> p, u64 n, u32 crc = 0) {
+public unsafe unsigned int Crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc = 0) {
     if (!crcReady) {
         MakeCrcTable()
     }
-    u32 c = crc ^ 0xFFFFFFFF
-    for (u64 i = 0; i < n; i++) {
-        c = crcTable[((c ^ (p[i] as u32)) & 255) as u64] ^ (c >> 8)
+    unsigned int c = crc ^ 0xFFFFFFFF
+    for (unsigned long i = 0; i < n; i++) {
+        c = crcTable[((c ^ (p[i] as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
     }
     return c ^ 0xFFFFFFFF
 }
 
 // The same over the bytes of a str.
-public u32 Crc32Str(str s, u32 crc = 0) {
+public unsigned int Crc32Str(string_view s, unsigned int crc = 0) {
     unsafe {
         return Crc32(s.Data(), s.length, crc)
     }
@@ -52,17 +52,17 @@ public u32 Crc32Str(str s, u32 crc = 0) {
 // Adler-32 of `n` bytes at `p`. `adler` is a result from before (1 to start: the first sum begins at 1, the second at
 // 0). The sums are reduced every 5552 bytes: the most bytes of 255 that the second sum takes before it could pass
 // 2^32 (RFC 1950 leaves the reduction schedule to the writer; any schedule gives the same result).
-public unsafe u32 Adler32(ptr<u8> p, u64 n, u32 adler = 1) {
-    u32 a = adler & 0xFFFF
-    u32 b = adler >> 16
-    u64 i = 0
+public unsafe unsigned int Adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler = 1) {
+    unsigned int a = adler & 0xFFFF
+    unsigned int b = adler >> 16
+    unsigned long i = 0
     while (i < n) {
-        u64 stop = n
+        unsigned long stop = n
         if (n - i > 5552) {
             stop = i + 5552
         }
         while (i < stop) {
-            a += p[i] as u32
+            a += p[i] as unsigned int
             b += a
             i++
         }
@@ -72,19 +72,19 @@ public unsafe u32 Adler32(ptr<u8> p, u64 n, u32 adler = 1) {
     return (b << 16) | a
 }
 
-public u32 Adler32Str(str s, u32 adler = 1) {
+public unsigned int Adler32Str(string_view s, unsigned int adler = 1) {
     unsafe {
         return Adler32(s.Data(), s.length, adler)
     }
 }
 
 // ---- the C interface (section 21): what a C or C++ program links against
-export "C" u32 okay_crc32(ptr<u8> p, u64 n, u32 crc) {
+export "C" unsigned int okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) {
     unsafe {
         return Crc32(p, n, crc)
     }
 }
-export "C" u32 okay_adler32(ptr<u8> p, u64 n, u32 adler) {
+export "C" unsigned int okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) {
     unsafe {
         return Adler32(p, n, adler)
     }

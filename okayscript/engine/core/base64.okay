@@ -9,12 +9,12 @@ module engine.core.base64
 // that every function gives the same bytes and the same answer as the C++ on random inputs. Our own code. The C++
 // header stays the engine's code until the owner decides to switch.
 
-public const i32 STANDARD = 0
-public const i32 URL = 1
+public const int STANDARD = 0
+public const int URL = 1
 
 // The value 0..63 of the character `c` in the alphabet, or -1 when it is not one of its characters.
-public i32 Value(u8 c, i32 alphabet) {
-    i32 v = c as i32
+public int Value(unsigned char c, int alphabet) {
+    int v = c as int
     if (v >= 65 && v <= 90) { return v - 65 }         // A-Z
     if (v >= 97 && v <= 122) { return v - 97 + 26 }   // a-z
     if (v >= 48 && v <= 57) { return v - 48 + 52 }    // 0-9
@@ -29,53 +29,53 @@ public i32 Value(u8 c, i32 alphabet) {
 }
 
 // The 64 characters of an alphabet, in value order.
-public str Chars(i32 alphabet) {
+public string_view Chars(int alphabet) {
     if (alphabet == URL) { return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
     return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
 
 // The value of each byte (-1: not in the alphabet), one table per alphabet, made on first use.
-i8[256] stdTable
-i8[256] urlTable
+signed char[256] stdTable
+signed char[256] urlTable
 bool tablesReady = false
 
 void MakeTables() {
-    for (u32 c = 0; c < 256; c++) {
-        stdTable[c] = Value(c as u8, STANDARD) as i8
-        urlTable[c] = Value(c as u8, URL) as i8
+    for (unsigned int c = 0; c < 256; c++) {
+        stdTable[c] = Value(c as unsigned char, STANDARD) as signed char
+        urlTable[c] = Value(c as unsigned char, URL) as signed char
     }
     tablesReady = true
 }
 
 // How many characters Encode writes for `n` bytes.
-public u64 EncodedLength(u64 n, bool pad) {
+public unsigned long EncodedLength(unsigned long n, bool pad) {
     if (pad) { return (n + 2) / 3 * 4 }
     return n / 3 * 4 + (n % 3 * 4 + 2) / 3
 }
 
 // Encode `n` bytes at `p` into `out` (room for EncodedLength(n, pad) bytes); returns how many were written.
-public unsafe u64 Encode(ptr<u8> p, u64 n, ptr<u8> out, i32 alphabet = STANDARD, bool pad = true) {
-    ptr<u8> k = Chars(alphabet).Data()
-    u64 w = 0
-    u64 i = 0
+public unsafe unsigned long Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD, bool pad = true) {
+    ptr<unsigned char> k = Chars(alphabet).Data()
+    unsigned long w = 0
+    unsigned long i = 0
     while (i + 2 < n) {
-        u32 v = ((p[i] as u32) << 16) | ((p[i + 1] as u32) << 8) | (p[i + 2] as u32)
-        out[w] = k[((v >> 18) & 63) as u64]
-        out[w + 1] = k[((v >> 12) & 63) as u64]
-        out[w + 2] = k[((v >> 6) & 63) as u64]
-        out[w + 3] = k[(v & 63) as u64]
+        unsigned int v = ((p[i] as unsigned int) << 16) | ((p[i + 1] as unsigned int) << 8) | (p[i + 2] as unsigned int)
+        out[w] = k[((v >> 18) & 63) as unsigned long]
+        out[w + 1] = k[((v >> 12) & 63) as unsigned long]
+        out[w + 2] = k[((v >> 6) & 63) as unsigned long]
+        out[w + 3] = k[(v & 63) as unsigned long]
         w += 4
         i += 3
     }
-    u64 rest = n - i
+    unsigned long rest = n - i
     if (rest == 0) { return w }
-    u32 v = (p[i] as u32) << 16
-    if (rest == 2) { v = v | ((p[i + 1] as u32) << 8) }
-    out[w] = k[((v >> 18) & 63) as u64]
-    out[w + 1] = k[((v >> 12) & 63) as u64]
+    unsigned int v = (p[i] as unsigned int) << 16
+    if (rest == 2) { v = v | ((p[i + 1] as unsigned int) << 8) }
+    out[w] = k[((v >> 18) & 63) as unsigned long]
+    out[w + 1] = k[((v >> 12) & 63) as unsigned long]
     w += 2
     if (rest == 2) {
-        out[w] = k[((v >> 6) & 63) as u64]
+        out[w] = k[((v >> 6) & 63) as unsigned long]
         w += 1
     }
     if (pad) {
@@ -88,47 +88,47 @@ public unsafe u64 Encode(ptr<u8> p, u64 n, ptr<u8> out, i32 alphabet = STANDARD,
 }
 
 // The most bytes a decoder writes for `n` characters.
-public u64 DecodedLimit(u64 n) { return n / 4 * 3 + 3 }
+public unsigned long DecodedLimit(unsigned long n) { return n / 4 * 3 + 3 }
 
 // Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(n) bytes) and
 // returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
-public unsafe u64 DecodeLenient(ptr<u8> text, u64 n, ptr<u8> out, i32 alphabet = STANDARD) {
+public unsafe unsigned long DecodeLenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD) {
     if (!tablesReady) {
         MakeTables()
     }
-    ptr<i8> tab = &stdTable[0]
+    ptr<signed char> tab = &stdTable[0]
     if (alphabet == URL) {
         tab = &urlTable[0]
     }
-    u64 w = 0
-    u64 i = 0
-    u32 acc = 0
-    i32 bits = 0
+    unsigned long w = 0
+    unsigned long i = 0
+    unsigned int acc = 0
+    int bits = 0
     while (i < n) {
         if (bits == 0) {
             while (n - i >= 4) {
-                i32 c0 = tab[text[i] as u64] as i32
-                i32 c1 = tab[text[i + 1] as u64] as i32
-                i32 c2 = tab[text[i + 2] as u64] as i32
-                i32 c3 = tab[text[i + 3] as u64] as i32
+                int c0 = tab[text[i] as unsigned long] as int
+                int c1 = tab[text[i + 1] as unsigned long] as int
+                int c2 = tab[text[i + 2] as unsigned long] as int
+                int c3 = tab[text[i + 3] as unsigned long] as int
                 if ((c0 | c1 | c2 | c3) < 0) { break }
-                u32 v = ((c0 as u32) << 18) | ((c1 as u32) << 12) | ((c2 as u32) << 6) | (c3 as u32)
-                out[w] = (v >> 16) as u8
-                out[w + 1] = ((v >> 8) & 255) as u8
-                out[w + 2] = (v & 255) as u8
+                unsigned int v = ((c0 as unsigned int) << 18) | ((c1 as unsigned int) << 12) | ((c2 as unsigned int) << 6) | (c3 as unsigned int)
+                out[w] = (v >> 16) as unsigned char
+                out[w + 1] = ((v >> 8) & 255) as unsigned char
+                out[w + 2] = (v & 255) as unsigned char
                 w += 3
                 i += 4
             }
             if (i >= n) { break }
         }
-        i32 v = tab[text[i] as u64] as i32
+        int v = tab[text[i] as unsigned long] as int
         i += 1
         if (v < 0) { continue }
-        acc = ((acc << 6) | (v as u32)) & 0xFFFFFF
+        acc = ((acc << 6) | (v as unsigned int)) & 0xFFFFFF
         bits += 6
         if (bits >= 8) {
             bits -= 8
-            out[w] = ((acc >> (bits as u32)) & 255) as u8
+            out[w] = ((acc >> (bits as unsigned int)) & 255) as unsigned char
             w += 1
         }
     }
@@ -138,14 +138,14 @@ public unsafe u64 DecodeLenient(ptr<u8> text, u64 n, ptr<u8> out, i32 alphabet =
 // Strict decode of padded text: only alphabet characters, then at most two '=' at the very end, the length a multiple
 // of 4. Writes into `out` (room for DecodedLimit(n) bytes) and the count into `written`; false on any broken rule (the
 // bytes written so far are then in `out`, as the C++ leaves them in its vector).
-public unsafe bool DecodePadded(ptr<u8> text, u64 n, ptr<u8> out, ref u64 written, i32 alphabet = STANDARD) {
+public unsafe bool DecodePadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = STANDARD) {
     written = 0
-    u32 acc = 0
-    i32 have = 0
-    i32 pad = 0
-    for (u64 i = 0; i < n; i++) {
-        u8 c = text[i]
-        i32 v = 0
+    unsigned int acc = 0
+    int have = 0
+    int pad = 0
+    for (unsigned long i = 0; i < n; i++) {
+        unsigned char c = text[i]
+        int v = 0
         if (c == 61) {
             pad += 1
         } else {
@@ -154,17 +154,17 @@ public unsafe bool DecodePadded(ptr<u8> text, u64 n, ptr<u8> out, ref u64 writte
             if (v < 0) { return false }
         }
         if (pad > 2) { return false }
-        acc = (acc << 6) | (v as u32)
+        acc = (acc << 6) | (v as unsigned int)
         have += 1
         if (have == 4) {
-            out[written] = ((acc >> 16) & 255) as u8
+            out[written] = ((acc >> 16) & 255) as unsigned char
             written += 1
             if (pad < 2) {
-                out[written] = ((acc >> 8) & 255) as u8
+                out[written] = ((acc >> 8) & 255) as unsigned char
                 written += 1
             }
             if (pad < 1) {
-                out[written] = (acc & 255) as u8
+                out[written] = (acc & 255) as unsigned char
                 written += 1
             }
             have = 0
@@ -176,42 +176,42 @@ public unsafe bool DecodePadded(ptr<u8> text, u64 n, ptr<u8> out, ref u64 writte
 
 // Strict decode of unpadded text: no '=', no stray character, a length that is not 1 more than a multiple of 4, and
 // the unused low bits of the last character zero (so each byte string has one spelling). As DecodePadded otherwise.
-public unsafe bool DecodeUnpadded(ptr<u8> text, u64 n, ptr<u8> out, ref u64 written, i32 alphabet = URL) {
+public unsafe bool DecodeUnpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = URL) {
     written = 0
     if (n % 4 == 1) { return false }
-    u32 acc = 0
-    u32 bits = 0
-    for (u64 i = 0; i < n; i++) {
-        i32 v = Value(text[i], alphabet)
+    unsigned int acc = 0
+    unsigned int bits = 0
+    for (unsigned long i = 0; i < n; i++) {
+        int v = Value(text[i], alphabet)
         if (v < 0) { return false }
-        acc = (acc << 6) | (v as u32)
+        acc = (acc << 6) | (v as unsigned int)
         bits += 6
         if (bits >= 8) {
             bits -= 8
-            out[written] = ((acc >> bits) & 255) as u8
+            out[written] = ((acc >> bits) & 255) as unsigned char
             written += 1
         }
     }
-    return (acc & (((1 as u32) << bits) - 1)) == 0  // the leftover bits must be zero
+    return (acc & (((1 as unsigned int) << bits) - 1)) == 0  // the leftover bits must be zero
 }
 
 // ---- the C interface (section 21). `alphabet`: 0 standard, 1 URL.
-export "C" u64 okay_base64_encode(ptr<u8> p, u64 n, ptr<u8> out, i32 alphabet, bool pad) {
+export "C" unsigned long okay_base64_encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet, bool pad) {
     unsafe {
         return Encode(p, n, out, alphabet, pad)
     }
 }
-export "C" u64 okay_base64_decode_lenient(ptr<u8> text, u64 n, ptr<u8> out, i32 alphabet) {
+export "C" unsigned long okay_base64_decode_lenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet) {
     unsafe {
         return DecodeLenient(text, n, out, alphabet)
     }
 }
-export "C" bool okay_base64_decode_padded(ptr<u8> text, u64 n, ptr<u8> out, ptr<u64> written, i32 alphabet) {
+export "C" bool okay_base64_decode_padded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) {
     unsafe {
         return DecodePadded(text, n, out, ref written[0], alphabet)
     }
 }
-export "C" bool okay_base64_decode_unpadded(ptr<u8> text, u64 n, ptr<u8> out, ptr<u64> written, i32 alphabet) {
+export "C" bool okay_base64_decode_unpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) {
     unsafe {
         return DecodeUnpadded(text, n, out, ref written[0], alphabet)
     }

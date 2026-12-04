@@ -4,6 +4,7 @@
 // truncated input fails with an error string.
 #include "okay/Core/ImageDecode.hpp"
 #include "okay/Core/Inflate.hpp"
+#include "okay/Core/PngFilter.hpp"
 #include "ImageDecodeInternal.hpp"
 
 #include <algorithm>
@@ -194,29 +195,7 @@ bool DecodePng(const std::uint8_t* data, std::size_t size, int& W, int& H, std::
             std::uint8_t* f = raw.data() + off;
             const int ft = f[0];
             std::uint8_t* cur = f + 1;
-            switch (ft) {
-                case 0: break;
-                case 1: for (std::size_t i = bytesPP; i < stride; ++i) cur[i] = static_cast<std::uint8_t>(cur[i] + cur[i - bytesPP]); break;
-                case 2: for (std::size_t i = 0; i < stride; ++i) cur[i] = static_cast<std::uint8_t>(cur[i] + prev[i]); break;
-                case 3:
-                    for (std::size_t i = 0; i < stride; ++i) {
-                        const int a = i >= static_cast<std::size_t>(bytesPP) ? cur[i - bytesPP] : 0;
-                        cur[i] = static_cast<std::uint8_t>(cur[i] + ((a + prev[i]) >> 1));
-                    }
-                    break;
-                case 4:
-                    for (std::size_t i = 0; i < stride; ++i) {
-                        const int a = i >= static_cast<std::size_t>(bytesPP) ? cur[i - bytesPP] : 0;
-                        const int b = prev[i];
-                        const int c = i >= static_cast<std::size_t>(bytesPP) ? prev[i - bytesPP] : 0;
-                        const int p = a + b - c;
-                        const int pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
-                        const int pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
-                        cur[i] = static_cast<std::uint8_t>(cur[i] + pr);
-                    }
-                    break;
-                default: return Fail(err, "bad PNG filter type");
-            }
+            if (!png::UnfilterRow(ft, cur, prev, stride, static_cast<std::size_t>(bytesPP))) return Fail(err, "bad PNG filter type");
             // Expand this scanline to RGBA.
             std::uint8_t* dst = outp + (static_cast<std::size_t>(y0) + static_cast<std::size_t>(row) * dy) * in.w * 4 + static_cast<std::size_t>(x0) * 4;
             const std::size_t dstep = static_cast<std::size_t>(dx) * 4;

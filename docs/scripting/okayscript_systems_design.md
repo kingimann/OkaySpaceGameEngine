@@ -4692,18 +4692,21 @@ quiet-machine timings.
 **Written from**: RFC 1951 and our own C++. Huffman's construction with two queues is a textbook method (J. van
 Leeuwen, 1976). Our own code. Possible IP conflicts: none found.
 
-### 59.9 PNG row filters: same bytes, not yet the speed (2026-12-04)
+### 59.9 PNG row filtering: same bytes, not yet the speed (2026-12-04)
 
-`okayscript/engine/core/png_filter.okay` ports the PNG writer's filter choice (`FilterRowsCpp`, split out of
-`EncodePNG`; `FilterRows` dispatches under `OKAY_OKAYSCRIPT_PNG_FILTER`): per row the filter of PNG specification
-section 9 (None, Sub, Up, Average, Paeth) with the smallest sum of signed residuals, the first on a tie. It sums the
-five in one pass and writes the winner in a second, so it needs no memory. The same rows and the same PNG files as the
-C++ on 1,500 images (`interop/png_filter_compare.cpp`, linux-x64 and the windows stand-ins), but 2.3x the C++ time
-with `--release`: g++ -O2 vectorizes the C++'s five candidate loops. It is not in the engine build (rule 2b). What it
-needs from the language, recorded for section 61: vector `Load`/`Store` through a `ptr` in `unsafe` code (today an
-array or a slice only, and a `ptr` cannot be made a slice), and widening `u8x16` lanes to `u16x8`/`i16x8` (the
-average and Paeth need 9-bit sums). **Written from**: the PNG specification (ISO/IEC 15948, section 9) and our own C++.
-Our own code. Possible IP conflicts: none found.
+PNG filtering got one home first: `engine/include/okay/Core/PngFilter.hpp` (`okay::png`) holds the writer's filter
+choice (`FilterRowsCpp`, moved out of `EncodePNG`) and the reader's unfiltering (`UnfilterRowCpp`, moved out of the PNG
+decoder), with one Paeth predictor where each file had its own. `FilterRows` and `UnfilterRow` dispatch to
+`okayscript/engine/core/png_filter.okay` under `OKAY_OKAYSCRIPT_PNG_FILTER`. The port sums the five candidate filters
+in one pass and writes the winner in a second (no memory of its own), and undoes Up 8 bytes at a time in a 64-bit
+word (each byte's own sum, no carry between them). `interop/png_filter_compare.cpp`: the same rows and PNG files on
+1,500 images, the same unfiltered rows for every filter number 0-5 on random rows, and the image back after both, on
+linux-x64 and the windows stand-ins. Not in the engine build (rule 2b): with `--release` the filter choice is 2.1x the
+C++ and unfiltering 1.4x (Average) to 7.5x (Sub), because g++ -O2 vectorizes these byte loops. What it needs from the
+language, for section 61: vector `Load`/`Store` through a `ptr` in `unsafe` code (today an array or a slice only, and a
+`ptr` cannot be made a slice), widening `u8x16` lanes to 16 bits (the average and Paeth need 9-bit sums), and
+branch-free selects for scalar code like Paeth. **Written from**: the PNG specification (ISO/IEC 15948, section 9)
+and our own C++. Our own code. Possible IP conflicts: none found.
 
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 

@@ -1,14 +1,16 @@
 module engine.core.png_filter
 
-// The PNG writer's row filters in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
-// 59) of the filtering in okay::ImageWrite::EncodePNG (engine/src/Core/ImageWrite.cpp): each row gets whichever of the
-// five filters of the PNG specification (section 9: None, Sub, Up, Average, Paeth) gives the smallest sum of its
-// bytes read as signed numbers and made positive, the first one on a tie. It writes the same filtered rows as the C++;
-// okayscript/native/tests/interop/png_filter_compare.cpp checks that. Written from the PNG specification (ISO/IEC 15948,
+// PNG row filtering in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 59) of
+// okay::png (engine/include/okay/Core/PngFilter.hpp), both directions: the writer's filter choice (okay_png_filter: each
+// row gets whichever of the five filters of the PNG specification, section 9: None, Sub, Up, Average, Paeth, gives the
+// smallest sum of its bytes read as signed numbers and made positive, the first one on a tie) and the reader's
+// unfiltering (okay_png_unfilter). The same bytes as the C++; okayscript/native/tests/interop/png_filter_compare.cpp
+// checks that. Written from the PNG specification (ISO/IEC 15948,
 // W3C PNG second edition, section 9) and our own C++. Our own code.
 //
 // The C++ keeps the five filtered copies of a row and then picks one; this sums the five in one pass and writes the
-// chosen filter in a second, so it needs no memory of its own.
+// chosen filter in a second, so it needs no memory of its own. Unfiltering adds 8 bytes at a time for Up (each byte's
+// own sum, no carry between them); the other filters depend on the byte before and go one byte at a time.
 
 // |v| of a filtered byte read as a signed 8-bit number.
 unsigned long Weight(unsigned long r) {
@@ -127,5 +129,65 @@ export "C" void okay_png_filter(ptr<unsigned char> pixels, unsigned long stride,
                 dst[i + 1] = Filtered(best, cur[i] as unsigned long, a, b, c) as unsigned char
             }
         }
+    }
+}
+
+// Undo filter `ft` on the row at `cur` (`stride` bytes, `bpp` bytes a pixel, at least 1), given the row above already
+// undone at `prev` (zeros for the first row). False for a filter number above 4 (the row is left as it was).
+export "C" bool okay_png_unfilter(int ft, ptr<unsigned char> cur, ptr<unsigned char> prev, unsigned long stride, unsigned long bpp) {
+    unsafe {
+        if (ft == 0) {
+            return true
+        }
+        if (ft == 1) {
+            for (unsigned long i = bpp; i < stride; i++) {
+                cur[i] = ((cur[i] as unsigned long + cur[i - bpp] as unsigned long) & 255) as unsigned char
+            }
+            return true
+        }
+        if (ft == 2) {
+            unsigned long i = 0
+            while (i + 8 <= stride) {   // 8 lanes at once: each byte's own sum, no carry between them
+                unsigned long x = ((cur + i) as ptr<unsigned long>)[0]
+                unsigned long y = ((prev + i) as ptr<unsigned long>)[0]
+                unsigned long low = (x & 0x7F7F7F7F7F7F7F7F) + (y & 0x7F7F7F7F7F7F7F7F)
+                ((cur + i) as ptr<unsigned long>)[0] = low ^ ((x ^ y) & 0x8080808080808080)
+                i += 8
+            }
+            while (i < stride) {
+                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
+                i++
+            }
+            return true
+        }
+        if (ft == 3) {
+            unsigned long n = bpp
+            if (n > stride) {
+                n = stride
+            }
+            for (unsigned long i = 0; i < n; i++) {
+                cur[i] = ((cur[i] as unsigned long + (prev[i] as unsigned long >> 1)) & 255) as unsigned char
+            }
+            for (unsigned long i = n; i < stride; i++) {
+                unsigned long a = cur[i - bpp] as unsigned long
+                cur[i] = ((cur[i] as unsigned long + ((a + prev[i] as unsigned long) >> 1)) & 255) as unsigned char
+            }
+            return true
+        }
+        if (ft == 4) {
+            unsigned long n = bpp
+            if (n > stride) {
+                n = stride
+            }
+            for (unsigned long i = 0; i < n; i++) {   // no left pixel: a = c = 0, so Paeth picks b
+                cur[i] = ((cur[i] as unsigned long + prev[i] as unsigned long) & 255) as unsigned char
+            }
+            for (unsigned long i = n; i < stride; i++) {
+                unsigned long p = Paeth(cur[i - bpp] as unsigned long, prev[i] as unsigned long, prev[i - bpp] as unsigned long)
+                cur[i] = ((cur[i] as unsigned long + p) & 255) as unsigned char
+            }
+            return true
+        }
+        return false
     }
 }

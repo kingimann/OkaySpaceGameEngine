@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 59 headers, 552 names.
+Back to the [code index](../code_index.md). 64 headers, 662 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -69,8 +69,8 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 ## `engine/include/okay/Render/D3D11Hlsl.hpp`
 
-- `D3D11HlslSource` function, line 14
-- `D3D11Hlsl2DSource` function, line 498: The 2D shader of D3D11Draw2D (the Direct3D 11 painter and OkayUI's Direct3D 11 render backend): positions in pixels of the
+- `D3D11HlslSource` function, line 10
+- `D3D11Hlsl2DSource` function, line 493: The 2D shader of D3D11Draw2D (the Direct3D 11 painter and OkayUI's Direct3D 11 render backend): positions in pixels of the
 
 ## `engine/include/okay/Render/D3D11OverlayHlsl.hpp`
 
@@ -91,9 +91,9 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 ## `engine/include/okay/Render/DofMath.hpp`
 
-- `Distance` function, line 55: World distance for a normalised depth 'dn' (sky counts as 4 x far).
-- `Coc` function, line 60: Circle of confusion, 0 (sharp) .. 1 (fully blurred), for world distance 'd'.
-- `Mix` function, line 67: The final mix for one channel.
+- `Distance` function, line 50: World distance for a normalised depth 'dn' (sky counts as 4 x far).
+- `Coc` function, line 55: Circle of confusion, 0 (sharp) .. 1 (fully blurred), for world distance 'd'.
+- `Mix` function, line 62: The final mix for one channel.
 
 ## `engine/include/okay/Render/DxfReader.hpp`
 
@@ -386,32 +386,33 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
-- `Type` enum, line 46
-- `TypeName` function, line 47
-- `Width` function, line 48
-- `Diagnostic` struct, line 51: One problem in a source file, with its 1-based line and column.
-- `Property` struct, line 59: A declared property: a value the material sets (shown in the Inspector).
-- `TextureSlot` struct, line 70: A declared texture: sampled with sample(name, uv). The material can name a
-- `Compiled` struct, line 78: The result of compiling one source text.
-- `Compile` function, line 108: Compile a source. Never throws; hostile input gives errors, not crashes.
-- `SurfaceIn` struct, line 119
-- `SurfaceOut` struct, line 132
-- `CpuInstructionCount` function, line 144: The CPU program's size (instructions), for tests.
-- `ResolveProperties` function, line 151: 4 floats per property, defaults first, then the values in 'text'.
-- `ResolveTexture` function, line 153: The picture for texture slot i (the material's, else the default, else "").
-- `GetParam` function, line 155: Read / write one value in the text (n = number of floats).
-- `SetParam` function, line 156
-- `GetTextParam` function, line 157
-- `SetTextParam` function, line 158
-- `ShaderFile` struct, line 166: Compiled shader of a file, cached. The file is checked again for changes at
-- `LoadShaderFile` function, line 171
-- `ClearShaderFileCache` function, line 173: Forget every cached file (tests; the editor after a project switch).
+- `Type` enum, line 48
+- `TypeName` function, line 49
+- `Width` function, line 50
+- `Diagnostic` struct, line 53: One problem in a source file, with its 1-based line and column.
+- `Property` struct, line 61: A declared property: a value the material sets (shown in the Inspector).
+- `TextureSlot` struct, line 72: A declared texture: sampled with sample(name, uv). The material can name a
+- `Compiled` struct, line 80: The result of compiling one source text.
+- `Compile` function, line 120: Compile a source. Never throws; hostile input gives errors, not crashes.
+- `CompileOptions` struct, line 123: How the text is laid out for its host.
+- `SurfaceIn` struct, line 143
+- `SurfaceOut` struct, line 156
+- `CpuInstructionCount` function, line 168: The CPU program's size (instructions), for tests.
+- `ResolveProperties` function, line 175: 4 floats per property, defaults first, then the values in 'text'.
+- `ResolveTexture` function, line 177: The picture for texture slot i (the material's, else the default, else "").
+- `GetParam` function, line 179: Read / write one value in the text (n = number of floats).
+- `SetParam` function, line 180
+- `GetTextParam` function, line 181
+- `SetTextParam` function, line 182
+- `ShaderFile` struct, line 190: Compiled shader of a file, cached. The file is checked again for changes at
+- `LoadShaderFile` function, line 195
+- `ClearShaderFileCache` function, line 197: Forget every cached file (tests; the editor after a project switch).
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 
-- `BloomGain` function, line 36: Scale (0..1) applied to a pixel of luma 'l' by the bloom bright-pass.
-- `AoCurve` function, line 48: The occlusion actually applied: ao ^ power (power 1 returns ao unchanged).
-- `ApplyPowered` function, line 54: colour *= ApplyPowered(ao, strength, power); strength is capped at 1 like ssao::Apply.
+- `BloomGain` function, line 33: Scale (0..1) applied to a pixel of luma 'l' by the bloom bright-pass.
+- `AoCurve` function, line 45: The occlusion actually applied: ao ^ power (power 1 returns ao unchanged).
+- `ApplyPowered` function, line 51: colour *= ApplyPowered(ao, strength, power); strength is capped at 1 like ssao::Apply.
 
 ## `engine/include/okay/Render/ProcTexture.hpp`
 
@@ -420,9 +421,10 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 ## `engine/include/okay/Render/RHI/BloomPass.hpp`
 
-- `FullscreenVertCpu` function, line 27
-- `BloomPassShaderDescs` function, line 31: The pass's three shaders (bright, blur, add) as descriptions, for every backend: what Init makes. Also lets the
-- `BloomPass` class, line 33
+- `FullscreenVertCpu` function, line 26
+- `FullscreenVertSpirv` function, line 28: The same stage as SPIR-V for the Vulkan backend (built once with rhi::SpirvStage; varying uv at location 0).
+- `BloomPassShaderDescs` function, line 32: The pass's three shaders (bright, blur, add) as descriptions, for every backend: what Init makes. Also lets the
+- `BloomPass` class, line 34
 
 ## `engine/include/okay/Render/RHI/MetalDevice.hpp`
 
@@ -442,6 +444,21 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 
 - `PixelBlitShaderDesc` function, line 21: The copy shader as a description (what Init makes; lets the text checks run anywhere).
 - `PixelBlit` class, line 23
+
+## `engine/include/okay/Render/RHI/PostChain.hpp`
+
+- `PostChainSettings` struct, line 39: What the chain does this frame. Everything off / neutral by default.
+- `PostFrame` struct, line 63: The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).
+- `PostProg` enum, line 74: Indices of the passes' programs, in PostSources() order. kBright and kAdd are BloomPass's (the glow without the
+- `PostSource` struct, line 78: One effect's OkayShader source (name, text); PostSources()[i] is program i.
+- `PostSources` function, line 79
+- `PostShaderDescs` function, line 83: Every program as a shader description for every backend, in PostProg order, compiled once per process. Lets the
+- `PostProgramProps` function, line 85: Property names of program 'prog' in uniform order (property i at byte 16 + 16 i; bytes 0..15 hold the time).
+- `PostUniforms` struct, line 87: The uniform block of one draw of a pass program, filled by property name.
+- `PostPipelineDesc` function, line 98: Pipeline description of a pass program (the full-screen quad layout; 'blend' as the pass needs).
+- `PostBind` struct, line 103: A texture a pass reads, with a linear sampler or (nearest) a nearest-texel one (depth images).
+- `PostChain` class, line 105
+- `PostSettingsFor` function, line 160: Build the chain's settings from a scene's render settings and the process-wide switches (the View > Lighting
 
 ## `engine/include/okay/Render/RHI/RHI.hpp`
 
@@ -463,51 +480,141 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 - `UniformField` struct, line 104: One field of a shader's uniform block. Offsets follow the 16-byte rule of HLSL
 - `FragmentContext` struct, line 111: What a CPU (Software backend) fragment function sees.
 - `ShaderDesc` struct, line 132
-- `ValidateShaderDesc` function, line 163: Checks a description for mistakes every backend would make (layout overlaps,
-- `ValidateHlslDesc` function, line 167: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
-- `CheckMslText` function, line 176: A structural check of MSL text (ours, from the MSL specification's grammar; not Apple's compiler): comments and
-- `ValidateMslDesc` function, line 180: Checks the MSL of a description against the Metal rules above (entry points, rhiClip, [[stage_in]] with one
-- `VertexFormat` enum, line 183: ---- Pipelines --------------------------------------------------------------------
-- `VertexFormatBytes` function, line 184
-- `InputRate` enum, line 189: Vertex streams: each attribute is read from one stream (a vertex buffer bound with SetVertexStream). A
-- `VertexStream` struct, line 190
-- `VertexAttribute` struct, line 195
-- `VertexLayout` struct, line 201
-- `BlendFactor` enum, line 212
-- `BlendState` struct, line 216
-- `CompareOp` enum, line 228
-- `DepthState` struct, line 229
-- `CullMode` enum, line 233
-- `Topology` enum, line 234
-- `PipelineDesc` struct, line 236
-- `ValidatePipelineDesc` function, line 248: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
-- `LoadOp` enum, line 251: ---- Render passes ------------------------------------------------------------------
-- `RenderPassDesc` struct, line 252
-- `ResourceState` enum, line 262: The state a texture is in, for the backends that need barriers between uses
-- `IndexType` enum, line 265: ---- Command lists ------------------------------------------------------------------
-- `CommandList` class, line 267
-- `Caps` struct, line 325: ---- Capabilities -------------------------------------------------------------------
-- `Stats` struct, line 345
-- `Device` class, line 357: ---- Device ------------------------------------------------------------------------
-- `CreateSoftwareDevice` function, line 437: A CPU device: rasterizes the command lists itself. Always available; the reference
-- `GLDeviceOptions` struct, line 439
-- `CreateOpenGLDevice` function, line 449: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
-- `QueryOpenGLCaps` function, line 452: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
-- `WrapGLTexture` function, line 455: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
-- `AbandonGLDevice` function, line 465: OpenGL only: the context is gone (or not current) and the device is being thrown away;
-- `CreateD3D11Device` function, line 472: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
-- `QueryD3D11Caps` function, line 475: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
-- `WrapD3D11Texture` function, line 478: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
-- `WrapD3D11Targets` function, line 482: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
-- `WrapD3D11ShaderView` function, line 486: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
-- `CreateD3D12Device` function, line 494: A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). 'commandQueue'
-- `QueryD3D12Caps` function, line 497: The caps a Direct3D 12 device on 'd3d12Device' has (what CreateD3D12Device fills). A default (Software) Caps on
-- `D3D12PipelineStates` function, line 500: Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
-- `ToHardwareInfo` function, line 506: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+- `ValidateShaderDesc` function, line 171: Checks a description for mistakes every backend would make (layout overlaps,
+- `ValidateHlslDesc` function, line 175: Checks the HLSL of a description against the Direct3D 11 rules above (entry points, rhiClip,
+- `CheckMslText` function, line 184: A structural check of MSL text (ours, from the MSL specification's grammar; not Apple's compiler): comments and
+- `ValidateMslDesc` function, line 188: Checks the MSL of a description against the Metal rules above (entry points, rhiClip, [[stage_in]] with one
+- `ValidateSpirvDesc` function, line 194: Checks the SPIR-V of a description against the Vulkan rules above: each module passes spirv::Validate (our structural
+- `VertexFormat` enum, line 197: ---- Pipelines --------------------------------------------------------------------
+- `VertexFormatBytes` function, line 198
+- `InputRate` enum, line 203: Vertex streams: each attribute is read from one stream (a vertex buffer bound with SetVertexStream). A
+- `VertexStream` struct, line 204
+- `VertexAttribute` struct, line 209
+- `VertexLayout` struct, line 215
+- `BlendFactor` enum, line 226
+- `BlendState` struct, line 230
+- `CompareOp` enum, line 242
+- `DepthState` struct, line 243
+- `CullMode` enum, line 247
+- `Topology` enum, line 248
+- `PipelineDesc` struct, line 250
+- `ValidatePipelineDesc` function, line 262: Checks a pipeline's vertex layout (locations in range and not repeated, each attribute inside
+- `LoadOp` enum, line 265: ---- Render passes ------------------------------------------------------------------
+- `RenderPassDesc` struct, line 266
+- `ResourceState` enum, line 276: The state a texture is in, for the backends that need barriers between uses
+- `IndexType` enum, line 279: ---- Command lists ------------------------------------------------------------------
+- `CommandList` class, line 281
+- `Caps` struct, line 339: ---- Capabilities -------------------------------------------------------------------
+- `Stats` struct, line 359
+- `Device` class, line 371: ---- Device ------------------------------------------------------------------------
+- `CreateSoftwareDevice` function, line 451: A CPU device: rasterizes the command lists itself. Always available; the reference
+- `GLDeviceOptions` struct, line 453
+- `CreateOpenGLDevice` function, line 463: An OpenGL device on the CURRENT context. Needs GLRenderer::LoadGL() to have
+- `QueryOpenGLCaps` function, line 466: The caps an OpenGL device on the CURRENT context has (what CreateOpenGLDevice fills), without making a device or
+- `WrapGLTexture` function, line 469: OpenGL only: use an existing GL texture (made by other code) as an RHI texture. The
+- `AbandonGLDevice` function, line 479: OpenGL only: the context is gone (or not current) and the device is being thrown away;
+- `CreateD3D11Device` function, line 486: A Direct3D 11 device on an EXISTING ID3D11Device (passed as void* so this header needs no
+- `QueryD3D11Caps` function, line 489: The caps a Direct3D 11 device on 'd3d11Device' has (what CreateD3D11Device fills), without making an RHI device.
+- `WrapD3D11Texture` function, line 492: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
+- `WrapD3D11Targets` function, line 496: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
+- `WrapD3D11ShaderView` function, line 500: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
+- `CreateD3D12Device` function, line 508: A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). 'commandQueue'
+- `QueryD3D12Caps` function, line 511: The caps a Direct3D 12 device on 'd3d12Device' has (what CreateD3D12Device fills). A default (Software) Caps on
+- `D3D12PipelineStates` function, line 514: Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
+- `CreateVulkanDevice` function, line 524: A Vulkan device (RHI/VulkanDevice.cpp): the Vulkan loader is opened at run time (libvulkan.so.1 / vulkan-1.dll, no
+- `VulkanAvailable` function, line 526: Whether a Vulkan device can be made here (makes one and lets it go). 'why' as above.
+- `VulkanPipelineCount` function, line 529: Vulkan only: the VkPipelines the device has made (its cache: one per distinct pipeline description and target formats).
+- `VulkanMemoryBlocks` function, line 531: Vulkan only: the blocks of device memory its sub-allocator holds (each one vkAllocateMemory). 0 on other backends.
+- `BundleStagesText` function, line 539: Every HLSL stage of the engine's own RHI programs (the post chain and bloom, particles, the pixel blit) as the Xbox shader
+- `ToHardwareInfo` function, line 542: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+
+## `engine/include/okay/Render/RHI/SpirvStage.hpp`
+
+- `SpirvStage` class, line 29
 
 ## `engine/include/okay/Render/RHI/SurfaceShader.hpp`
 
-- `ShaderFromSurface` function, line 31: Build the RHI shader description of an unlit surface. False (and 'error' set) when the
+- `ShaderFromSurface` function, line 32: Build the RHI shader description of an unlit surface. False (and 'error' set) when the
+- `ShaderFromPass` function, line 40: A full-screen PASS written as an unlit surface (post-processing: PostChain.cpp). The surface reads 'uv' (0..1
+
+## `engine/include/okay/Render/RHI/VulkanApi.hpp`
+
+- `ApplicationInfo` struct, line 141
+- `InstanceCreateInfo` struct, line 146
+- `Extent2D` struct, line 152
+- `Extent3D` struct, line 153
+- `Offset2D` struct, line 154
+- `Offset3D` struct, line 155
+- `Rect2D` struct, line 156
+- `PhysicalDeviceLimits` struct, line 158
+- `PhysicalDeviceSparseProperties` struct, line 200
+- `PhysicalDeviceProperties` struct, line 204
+- `QueueFamilyProperties` struct, line 211
+- `MemoryType` struct, line 212
+- `MemoryHeap` struct, line 213
+- `PhysicalDeviceMemoryProperties` struct, line 214
+- `FormatProperties` struct, line 218
+- `DeviceQueueCreateInfo` struct, line 220
+- `DeviceCreateInfo` struct, line 224
+- `SubmitInfo` struct, line 231
+- `MemoryAllocateInfo` struct, line 237
+- `MappedMemoryRange` struct, line 238
+- `MemoryRequirements` struct, line 239
+- `FenceCreateInfo` struct, line 240
+- `BufferCreateInfo` struct, line 241
+- `ImageCreateInfo` struct, line 246
+- `ComponentMapping` struct, line 253
+- `ImageSubresourceRange` struct, line 254
+- `ImageViewCreateInfo` struct, line 255
+- `ShaderModuleCreateInfo` struct, line 259
+- `PipelineShaderStageCreateInfo` struct, line 263
+- `VertexInputBindingDescription` struct, line 267
+- `VertexInputAttributeDescription` struct, line 268
+- `PipelineVertexInputStateCreateInfo` struct, line 269
+- `PipelineInputAssemblyStateCreateInfo` struct, line 274
+- `Viewport` struct, line 278
+- `PipelineViewportStateCreateInfo` struct, line 279
+- `PipelineRasterizationStateCreateInfo` struct, line 283
+- `PipelineMultisampleStateCreateInfo` struct, line 289
+- `StencilOpState` struct, line 294
+- `PipelineDepthStencilStateCreateInfo` struct, line 295
+- `PipelineColorBlendAttachmentState` struct, line 301
+- `PipelineColorBlendStateCreateInfo` struct, line 305
+- `PipelineDynamicStateCreateInfo` struct, line 310
+- `GraphicsPipelineCreateInfo` struct, line 314
+- `PipelineLayoutCreateInfo` struct, line 329
+- `SamplerCreateInfo` struct, line 334
+- `DescriptorSetLayoutBinding` struct, line 341
+- `DescriptorSetLayoutCreateInfo` struct, line 345
+- `DescriptorPoolSize` struct, line 349
+- `DescriptorPoolCreateInfo` struct, line 350
+- `DescriptorSetAllocateInfo` struct, line 354
+- `DescriptorImageInfo` struct, line 358
+- `DescriptorBufferInfo` struct, line 359
+- `WriteDescriptorSet` struct, line 360
+- `FramebufferCreateInfo` struct, line 366
+- `AttachmentDescription` struct, line 371
+- `AttachmentReference` struct, line 376
+- `SubpassDescription` struct, line 377
+- `RenderPassCreateInfo` struct, line 384
+- `CommandPoolCreateInfo` struct, line 390
+- `CommandBufferAllocateInfo` struct, line 391
+- `CommandBufferBeginInfo` struct, line 395
+- `ClearColorValue` union, line 396
+- `ClearDepthStencilValue` struct, line 397
+- `ClearValue` union, line 398
+- `RenderPassBeginInfo` struct, line 399
+- `BufferCopy` struct, line 404
+- `ImageSubresourceLayers` struct, line 405
+- `BufferImageCopy` struct, line 406
+- `GlobalBarrier` struct, line 410
+- `BufferMemoryBarrier` struct, line 412
+- `ImageMemoryBarrier` struct, line 417
+- `Functions` struct, line 517: The loaded entry points. Global ones come from the loader's vkGetInstanceProcAddr with a null instance, instance ones
+
+## `engine/include/okay/Render/RHI/VulkanMemory.hpp`
+
+- `RangeAllocator` class, line 22
 
 ## `engine/include/okay/Render/RenderContributions.hpp`
 
@@ -645,16 +752,34 @@ Back to the [code index](../code_index.md). 59 headers, 552 names.
 - `ApplyFXAA` function, line 1479: Cheap post-process anti-aliasing: where local contrast is high (a geometry
 - `ReducedRenderScope` class, line 1508: While alive, the software renderer makes a cheaper picture: the process-wide passes that cost the most and add little to a
 
+## `engine/include/okay/Render/Spirv.hpp`
+
+- `ExecModel` enum, line 46: ---- Enumerants used here (SPIR-V specification, section 3) ----
+- `StorageClass` enum, line 47
+- `Decoration` enum, line 48
+- `BuiltIn` enum, line 52
+- `Capability` enum, line 53
+- `ExecMode` enum, line 54
+- `Op` enum, line 57: ---- Opcodes (section 3.32; only the ones this code writes or checks) ----
+- `Glsl` enum, line 80: GLSL.std.450 extended instructions (the GLSL.std.450 specification's numbers).
+- `OpcodeName` function, line 94: The name of an opcode ("OpTypeFloat"), or "" for one this code does not know.
+- `MemberType` enum, line 98: ---- The builder ----
+- `BlockMember` struct, line 99
+- `Module` class, line 105
+- `ModuleInfo` struct, line 221: ---- Checking ----
+- `Validate` function, line 230: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
+- `Disassemble` function, line 232: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
+
 ## `engine/include/okay/Render/SsaoMath.hpp`
 
-- `ScreenRadius` function, line 80: The tap radius on screen, in uv units, for a pixel at normalised depth 'd'
-- `TapOffset` function, line 88: Offset (uv) of tap 'i' for screen radius 'sr'. 'aspect' = texelX / texelY, so
-- `TapOcclusion` function, line 98: Occlusion (0..1) one tap adds: 'd' is the pixel's depth, 'ds' the tap's, both
-- `AoAt` function, line 108: Ambient light left (1 = open, lower = occluded) at uv (u, v). 'depthAt(u, v)'
-- `Apply` function, line 122: The final multiply: colour *= Apply(ao, strength). Strength is capped at 1.
-- `Grid` struct, line 129: A w*h float image with clamp-to-edge bilinear sampling at texel centres, the
-- `Estimate` function, line 155: Step 2 on the CPU: AO for every texel of a depth image (normalised depth).
-- `Blur` function, line 166: Step 3 on the CPU: one gaussian pass along (dx, dy) = (1, 0) or (0, 1).
+- `ScreenRadius` function, line 77: The tap radius on screen, in uv units, for a pixel at normalised depth 'd'
+- `TapOffset` function, line 85: Offset (uv) of tap 'i' for screen radius 'sr'. 'aspect' = texelX / texelY, so
+- `TapOcclusion` function, line 95: Occlusion (0..1) one tap adds: 'd' is the pixel's depth, 'ds' the tap's, both
+- `AoAt` function, line 105: Ambient light left (1 = open, lower = occluded) at uv (u, v). 'depthAt(u, v)'
+- `Apply` function, line 119: The final multiply: colour *= Apply(ao, strength). Strength is capped at 1.
+- `Grid` struct, line 126: A w*h float image with clamp-to-edge bilinear sampling at texel centres, the
+- `Estimate` function, line 152: Step 2 on the CPU: AO for every texel of a depth image (normalised depth).
+- `Blur` function, line 163: Step 3 on the CPU: one gaussian pass along (dx, dy) = (1, 0) or (0, 1).
 
 ## `engine/include/okay/Render/SurfaceRaycast.hpp`
 

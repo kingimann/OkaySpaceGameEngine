@@ -1,1 +1,1 @@
-bad/err_try_in_lambda.okay:17:33: error OS2091: `Get` gives an error E, but nothing here takes it: a lambda cannot throw: handle it here with `catch` or a `try` block
+bad/err_try_in_lambda.okay:17:33: error OS2091: `Get` gives an error E, but nothing here takes it: this lambda does not throw (it throws only where a function type `(..) => R throws E` is wanted): handle it here with `catch` or a `try` block

@@ -1,0 +1,91 @@
+module err_interface
+import std.mem
+
+// Interface methods that throw (design note 49): the error comes back through the vtable call like a direct call's,
+// and `try`, `catch` and `try { } catch` work on it; a default body may throw too.
+enum ReadError {
+    Done,
+    Bad(i32 at),
+}
+
+interface Source {
+    i64 Next(ref this) throws ReadError
+    i64 Sum(ref this, i64 count) throws ReadError {
+        i64 total = 0
+        for (i64 i = 0; i < count; i++) {
+            total += try Next()
+        }
+        return total
+    }
+}
+
+struct Count : Source {
+    i64 n
+    i64 limit
+    i64 Next(ref this) throws ReadError {
+        if (n >= limit) {
+            throw ReadError.Done
+        }
+        n += 1
+        return n
+    }
+}
+
+struct Picky : Source {
+    i64 at
+    i64 Next(ref this) throws ReadError {
+        at += 1
+        if (at == 3) {
+            throw ReadError.Bad(at as i32)
+        }
+        return at * 10
+    }
+}
+
+class Fixed : Source {
+    f64 unused
+    i64 Next(ref this) throws ReadError {
+        return 7
+    }
+}
+
+i64 Drain(ref Source s) throws ReadError {
+    i64 total = 0
+    for (i64 i = 0; i < 100; i++) {
+        total += try s.Next()
+    }
+    return total
+}
+
+void Report(ref Source s) {
+    try {
+        i64 t = try Drain(ref s)
+        print(t)
+    } catch (ReadError e) {
+        match (e) {
+            Done => print("done")
+            Bad(at) => print(at)
+        }
+    }
+}
+
+void Run() {
+    Source a = Count { n = 0, limit = 3 }
+    print(a.Next() catch -1)                  // 1
+    print(a.Next() catch -1)                  // 2
+    print(a.Next() catch -1)                  // 3
+    print(a.Next() catch -1)                  // -1: Done
+    Source b = Picky { at = 0 }
+    Report(ref b)                             // 3: Bad(3)
+    Source c = Count { n = 0, limit = 4 }
+    print(c.Sum(4) catch -1)                  // the default: 1 + 2 + 3 + 4
+    print(c.Sum(1) catch -1)                  // -1: Done
+    Source d = Fixed()
+    print(d.Sum(3) catch -1)                  // 21
+    Count direct = Count { n = 0, limit = 2 }
+    print(direct.Sum(2) catch -1)             // the default called on the struct: 3
+}
+
+void main() {
+    Run()
+}

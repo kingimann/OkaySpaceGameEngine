@@ -1,0 +1,1 @@
+bad/err_func_value_ignored.okay:7:11: error OS2090: `f` can fail with E, and the error cannot be ignored: write `try f(..)` to pass it on, or `f(..) catch value` to use a value instead

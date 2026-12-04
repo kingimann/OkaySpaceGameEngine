@@ -1,0 +1,11 @@
+module generic_interface_wrong_type
+// A struct implementing Source<i64> must take an i64, not another type.
+interface Source<T> {
+    bool Next(ref this, ref T out)
+}
+struct Bad : Source<i64> {
+    bool Next(ref this, ref i32 out) {
+        return false
+    }
+}
+void main() {}

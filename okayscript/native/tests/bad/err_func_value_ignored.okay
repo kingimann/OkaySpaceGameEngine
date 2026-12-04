@@ -1,0 +1,9 @@
+module err_func_value_ignored
+// A call through a throwing function value must say what happens to the error (OS2090).
+enum E {
+    Fail,
+}
+void Use((i64) => i64 throws E f) {
+    print(f(1))
+}
+void main() {}

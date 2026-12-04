@@ -1,0 +1,153 @@
+module err_big
+
+// Errors over 8 bytes (design note 52): the caller passes a slot for the error, the callee writes it there. Every way
+// an error moves is checked: passed on through calls, caught with a value, caught in a `try` block (also a nested
+// one), through an interface method, a function value, a lambda, and a closure that captures.
+enum ParseError {
+    Empty,
+    At(i64 line, i64 col),
+    Range(i64 low, i64 high, i64 got),
+}
+
+i64 Digit(i64 v, i64 pos) throws ParseError {
+    if (v < 0) {
+        throw ParseError.At(7, pos)
+    }
+    if (v > 9) {
+        throw ParseError.Range(0, 9, v)
+    }
+    return v
+}
+
+i64 Two(i64 a, i64 b) throws ParseError {
+    i64 x = try Digit(a, 1)
+    i64 y = try Digit(b, 2)
+    return x * 10 + y
+}
+
+i64 Deep(i64 n, i64 a) throws ParseError {
+    if (n == 0) {
+        if (a == 0) {
+            throw ParseError.Empty
+        }
+        return try Two(a, a)
+    }
+    return 1 + try Deep(n - 1, a)
+}
+
+// A float result comes back through memory when the function throws (design note 35); a struct result too: both
+// with the error slot after them.
+f64 Ratio(f64 a, f64 b, i64 c, i64 d, i64 e, i64 f, i64 g) throws ParseError {
+    if (b == 0.0) {
+        throw ParseError.Range(c + d, e + f, g)
+    }
+    return a / b
+}
+
+struct Pair {
+    i64 a
+    i64 b
+    i64 c
+}
+
+Pair MakePair(i64 v) throws ParseError {
+    i64 d = try Digit(v, 3)
+    return Pair { a = d, b = d * 2, c = d * 3 }
+}
+
+void Show(ParseError e) {
+    match (e) {
+        Empty => print("empty")
+        At(line, col) => print(line * 100 + col)
+        Range(low, high, got) => print(low + high * 10 + got * 1000)
+    }
+}
+
+void Report(i64 a, i64 b) {
+    try {
+        i64 v = try Two(a, b)
+        print(v)
+    } catch (ParseError e) {
+        Show(e)
+    }
+}
+
+interface Reader {
+    i64 Read(ref this) throws ParseError
+}
+
+struct Fixed : Reader {
+    i64 v
+    i64 Read(ref this) throws ParseError {
+        return try Digit(v, 9)
+    }
+}
+
+i64 One(i64 v) throws ParseError {
+    return try Digit(v, 4)
+}
+
+i64 Apply((i64) => i64 throws ParseError f, i64 v) throws ParseError {
+    return try f(v)
+}
+
+void main() {
+    print(Two(1, 2) catch -1)                 // 12
+    print(Two(1, -1) catch -1)                // -1
+    Report(3, 4)                              // 34
+    Report(-1, 4)                             // 701: At(7, 1)
+    Report(3, 12)                             // 12090: Range(0, 9, 12)
+    print(Deep(5, 4) catch -1)                // 49
+    try {
+        print(try Deep(6, 0))
+    } catch (ParseError e) {
+        Show(e)                               // empty
+    }
+    try {
+        try {
+            print(try Deep(3, 11))
+        } catch (ParseError inner) {
+            Show(inner)                       // 11090
+            throw ParseError.At(1, 2)
+        }
+    } catch (ParseError outer) {
+        Show(outer)                           // 102
+    }
+    Reader r = Fixed { v = 5 }
+    print(r.Read() catch -1)                  // 5
+    Reader bad = Fixed { v = 50 }
+    try {
+        print(try bad.Read())
+    } catch (ParseError e) {
+        Show(e)                               // 50090
+    }
+    print(Apply(One, 8) catch -1)             // a named function as a value: 8
+    try {
+        print(try Apply(One, -3))
+    } catch (ParseError e) {
+        Show(e)                               // 704
+    }
+    i64 limit = 3
+    (i64) => i64 throws ParseError capped = (v) => {
+        if (v > limit) {
+            throw ParseError.Range(0, limit, v)
+        }
+        return v
+    }
+    print(Apply(capped, 2) catch -1)          // 2
+    try {
+        print(try Apply(capped, 4))
+    } catch (ParseError e) {
+        Show(e)                               // 4030
+    }
+    print(Ratio(3.0, 2.0, 1, 2, 3, 4, 5) catch -1.0)   // 1.5
+    try {
+        print(try Ratio(3.0, 0.0, 1, 2, 3, 4, 5))
+    } catch (ParseError e) {
+        Show(e)                               // 5073
+    }
+    Pair p = MakePair(4) catch Pair { a = 0, b = 0, c = 0 }
+    print(p.a + p.b + p.c)                    // 24
+    Pair q = MakePair(40) catch Pair { a = 1, b = 2, c = 3 }
+    print(q.a + q.b + q.c)                    // 6
+}

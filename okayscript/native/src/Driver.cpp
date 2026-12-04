@@ -98,8 +98,9 @@ void Report(const std::string& path, const std::string& source, const CompileErr
 
 // Read, parse and check one program through the one front end (Frontend.hpp): 0, or the exit code after reporting
 // the mistake. `r` keeps the sources the Program points into.
-int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r) {
-    r = CheckSource(input, source, target, objectMode);
+int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r,
+                  bool release = false) {
+    r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release);
     if (r.status == 70) {
         std::cerr << "okayscript: " << r.message << "\n";
         return 70;
@@ -181,7 +182,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         return 66;
     }
     FrontendResult r;
-    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r);
+    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release);
     if (rc != 0) return rc;
     std::unique_ptr<Program> p = std::move(r.program);
     moduleNames.clear();

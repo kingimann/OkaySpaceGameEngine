@@ -1,0 +1,78 @@
+module err_ref_result
+import std.collections
+
+// A `ref` result with an error (design note 53): the place comes back in the first result register and the error in
+// the second, so `try` and `try { } catch` work on it and the place can be changed through.
+enum Lookup {
+    Missing(i64 id),
+}
+
+struct Unit {
+    i64 id
+    i64 hp
+}
+
+ref Unit Find(ref List<Unit> units, i64 id) throws Lookup {
+    for (u64 i = 0; i < units.Length(); i++) {
+        if (units.Get(i).id == id) {
+            return units.At(i)
+        }
+    }
+    throw Lookup.Missing(id)
+}
+
+// The same with an error over 8 bytes (design note 52): the slot comes after the arguments.
+enum Wide {
+    Out(i64 index, i64 length, i64 extra),
+}
+
+ref i64 Slot(ref List<i64> xs, u64 i) throws Wide {
+    if (i >= xs.Length()) {
+        throw Wide.Out(i as i64, xs.Length() as i64, 7)
+    }
+    return xs.At(i)
+}
+
+void Hit(ref List<Unit> units, i64 id, i64 damage) throws Lookup {
+    (try Find(ref units, id)).hp -= damage
+}
+
+void main() {
+    List<Unit> units = List<Unit>()
+    units.Push(Unit { id = 1, hp = 100 })
+    units.Push(Unit { id = 2, hp = 50 })
+    try {
+        try Hit(ref units, 2, 15)
+    } catch (Lookup e) {
+        print("not reached")
+    }
+    try {
+        try Hit(ref units, 1, 30)
+        try Hit(ref units, 9, 30)
+        print("not reached")
+    } catch (Lookup e) {
+        match (e) {
+            Missing(id) => print(id)          // 9
+        }
+    }
+    print(units.Get(0).hp)                    // 70
+    print(units.Get(1).hp)                    // 35
+    try {
+        print((try Find(ref units, 2)).hp)    // 35
+        print((try Find(ref units, 3)).hp)
+    } catch (Lookup e) {
+        print(-1)                             // -1
+    }
+    List<i64> xs = List<i64>()
+    xs.Push(5)
+    xs.Push(6)
+    try {
+        try Slot(ref xs, 1) += 10
+        print(xs.Get(1))                      // 16
+        try Slot(ref xs, 4) += 1
+    } catch (Wide w) {
+        match (w) {
+            Out(index, length, extra) => print(index * 100 + length * 10 + extra)  // 427
+        }
+    }
+}

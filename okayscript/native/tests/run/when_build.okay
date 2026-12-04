@@ -1,0 +1,57 @@
+module when_build
+
+// `when` (design notes 23.4 and 48): a choice made while compiling from the build constants os, arch, release and
+// debug. Only the chosen branch is kept, so the others may name things that exist only on another target.
+when os == windows {
+    str OsName() {
+        return "windows"
+    }
+    const i64 kSep = 92                  // '\'
+} else when os == linux {
+    str OsName() {
+        return "linux"
+    }
+    const i64 kSep = 47                  // '/'
+}
+
+when arch == arm64 {
+    str ArchName() {
+        return "arm64"
+    }
+} else {
+    str ArchName() {
+        return "x64"
+    }
+}
+
+when os == windows && arch == arm64 {
+    void Impossible() {
+        NotDefinedAnywhere()             // never checked: no target is windows on arm64 yet
+    }
+}
+
+void main() {
+    print(OsName())
+    print(ArchName())
+    print(kSep)
+    when debug {
+        print("debug build")
+    } else {
+        print("release build")
+    }
+    when !(os == linux) || arch != x64 {
+        print("not plain linux x64")
+    }
+    i32 n = 0
+    when release {
+        n = 1
+    } else when os == linux {
+        n = 2
+    } else {
+        n = 3
+    }
+    print(n)
+    when os == windows && arch == arm64 {
+        print(NameThatDoesNotExist)      // not taken on any target: not checked
+    }
+}

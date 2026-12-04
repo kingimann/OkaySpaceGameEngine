@@ -1,7 +1,7 @@
 module err_interface
 
-// A method that throws cannot implement an interface method (a call through the interface value could not pass the
-// error): OS2095.
+// A method that throws cannot implement an interface method that does not (the caller would not read the error):
+// OS2095. They must say the same (design note 49).
 enum E {
     Fail,
 }

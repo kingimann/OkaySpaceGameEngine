@@ -1,0 +1,1 @@
+bad/err_interface_ignored.okay:13:11: error OS2090: `Source.Next` can fail with E, and the error cannot be ignored: write `try Next(..)` to pass it on, or `Next(..) catch value` to use a value instead

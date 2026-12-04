@@ -1,0 +1,1 @@
+bad/err_lambda_plain_throws.okay:8:9: error OS2091: `throw` gives an error E, but nothing here takes it: this lambda does not throw (it throws only where a function type `(..) => R throws E` is wanted): handle it here with `catch` or a `try` block

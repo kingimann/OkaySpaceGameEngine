@@ -1,0 +1,1 @@
+bad/generic_implements_missing.okay:6:17: error OS2063: Box<i32> does not have `Count`, which Sized needs

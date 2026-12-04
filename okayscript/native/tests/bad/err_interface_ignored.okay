@@ -1,0 +1,16 @@
+module err_interface_ignored
+
+// A call through an interface value that can fail must say what happens to the error (OS2090).
+enum E {
+    Fail,
+}
+
+interface Source {
+    i64 Next(ref this) throws E
+}
+
+void Use(ref Source s) {
+    print(s.Next())
+}
+
+void main() {}

@@ -1,0 +1,1 @@
+bad/err_cfunc_throws.okay:6:34: error OS2095: a C function pointer cannot throw: C returns no error of ours

@@ -1,0 +1,13 @@
+module interface_shape_to_solid
+// A Shape value is not a Solid: only the other way round.
+interface Shape {
+    f64 Area(this)
+}
+interface Solid : Shape {
+    f64 Volume(this)
+}
+void Use(Solid s) {}
+void Pass(Shape s) {
+    Use(s)
+}
+void main() {}

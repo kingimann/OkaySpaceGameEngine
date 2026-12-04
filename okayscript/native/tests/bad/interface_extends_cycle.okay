@@ -1,0 +1,9 @@
+module interface_extends_cycle
+// An interface cannot extend itself, directly or through others.
+interface A : B {
+    i64 F(this)
+}
+interface B : A {
+    i64 G(this)
+}
+void main() {}

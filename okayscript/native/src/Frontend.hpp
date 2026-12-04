@@ -43,8 +43,9 @@ struct FrontendResult {
 // Parse and check `source` (the text of the program file `path`) with everything it imports, as `okayscript check`
 // does. `read` reads imported files (beside the importing file, then beside the program, then the standard library
 // inside the compiler).
+// `release`: an `okayscript build --release` (the `release` build constant of `when`, design note 48).
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read = ReadFileFromDisk);
+                           const ReadSource& read = ReadFileFromDisk, bool release = false);
 
 // The folder part of a path, with its last '/' or '\' ("" when none).
 std::string DirectoryOf(const std::string& path);

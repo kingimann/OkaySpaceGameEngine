@@ -976,6 +976,24 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
     }
 }
 
+// An error left `main` (design note 51): say which one and where it left, then end the program with exit code 1. The
+// compiler calls this from `main` with a run-time check record ([0] and [1] the error's name, such as `E.Fail`,
+// [2] and [3] the file, [4] the line and [5] the column of the `throw` or `try` it left from).
+public void MainError(ptr<u64> site) {
+    unsafe {
+        ErrStr("error: `main` ended with the error ")
+        WriteAll(2, site[0] as ptr<u8>, site[1])
+        ErrStr("\n  at ")
+        WriteAll(2, site[2] as ptr<u8>, site[3])
+        ErrStr(":")
+        ErrNumber(site[4] as i64, true)
+        ErrStr(":")
+        ErrNumber(site[5] as i64, true)
+        ErrStr("\n")
+        sys.Syscall1(sys.EXIT_GROUP, 1)
+    }
+}
+
 // ---- T? (design note 2.1, section 29): a value that may be missing. `x as Circle` on an interface value gives one.
 public enum Optional<T> {
     None,

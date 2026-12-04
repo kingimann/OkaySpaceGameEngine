@@ -1,0 +1,2 @@
+error: `main` ended with the error Failure.Loud
+  at run/main_throws_big.okay:19:15

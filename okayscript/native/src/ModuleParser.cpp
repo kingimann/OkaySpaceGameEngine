@@ -26,15 +26,13 @@ using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
 const char* LaterStage(const std::string& word) {
-    if (word == "do") return "stage 3";
-    if (word == "extend") return "stage 4, its interface part";
     if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
 
 class Parser {
 public:
-    explicit Parser(const std::vector<Token>& toks) : t_(toks) {
+    Parser(const std::vector<Token>& toks, const BuildConstants& build) : t_(toks), build_(build) {
         // Struct names, so `Name {` can be read as a struct literal; struct and enum names, so `Name<` can be read as
         // the start of a type.
         for (std::size_t i = 0; i + 1 < t_.size(); ++i)
@@ -74,12 +72,109 @@ public:
             EndOfStatement();
             m.imports.push_back(std::move(im));
         }
-        while (Peek().type != Tok::End) Item(m);
+        while (Peek().type != Tok::End) TopItem(m);
         return m;
+    }
+
+    // ---- `when` (design note 23.4, 48): a choice made while compiling, from the build constants. Every branch is
+    // parsed (so each is at least well formed); only the chosen one is kept, so the others may name what exists only
+    // on another target.
+    bool AtWhen() const {
+        return IsWord("when") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::Not || Peek(1).type == Tok::LParen);
+    }
+    // or := and ('||' and)*; and := not ('&&' not)*; not := '!' not | '(' or ')' | release | debug | name (== | !=) value
+    bool WhenOr() {
+        bool v = WhenAnd();
+        while (Is(Tok::Or)) {
+            Next();
+            bool r = WhenAnd();
+            v = v || r;
+        }
+        return v;
+    }
+    bool WhenAnd() {
+        bool v = WhenNot();
+        while (Is(Tok::And)) {
+            Next();
+            bool r = WhenNot();
+            v = v && r;
+        }
+        return v;
+    }
+    bool WhenNot() {
+        if (Is(Tok::Not)) {
+            Next();
+            return !WhenNot();
+        }
+        if (Is(Tok::LParen)) {
+            Next();
+            bool v = WhenOr();
+            Expect(Tok::RParen);
+            return v;
+        }
+        const Token& name = Peek();
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release` or `debug`)");
+        Next();
+        if (name.text == "release") return build_.release;
+        if (name.text == "debug") return !build_.release;
+        const bool isOs = name.text == "os";
+        if (!isOs && name.text != "arch")
+            Fail("OS2099", name.line, name.column,
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`");
+        if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
+        const bool eq = Is(Tok::Eq);
+        Next();
+        const Token& value = Peek();
+        if (value.type != Tok::Ident) Expected("a value of `" + name.text + "`");
+        Next();
+        const bool known = isOs ? (value.text == "linux" || value.text == "windows") : (value.text == "x64" || value.text == "arm64");
+        if (!known)
+            Fail("OS2099", value.line, value.column,
+                 "`" + value.text + "` is not a value of `" + name.text + "` (" +
+                     (isOs ? std::string("linux or windows") : std::string("x64 or arm64")) + ")");
+        const bool same = value.text == (isOs ? build_.os : build_.arch);
+        return eq ? same : !same;
+    }
+    // Reads `when c { A } else when d { B } else { C }`, calling branch(chosen) for each block in turn; exactly one
+    // call (or none, with no else) gets chosen = true.
+    template <class Branch>
+    void WhenChain(Branch branch) {
+        bool taken = false;
+        for (;;) {
+            Next();  // when
+            ++depth_;
+            bool c = WhenOr();
+            --depth_;
+            branch(c && !taken);
+            taken = taken || c;
+            if (!Is(Tok::Else)) return;
+            Next();
+            if (AtWhen()) continue;
+            branch(!taken);
+            return;
+        }
+    }
+    void TopItem(ModuleFile& m) {
+        if (!AtWhen()) {
+            Item(m);
+            return;
+        }
+        WhenChain([&](bool chosen) {
+            ModuleFile skipped;
+            ModuleFile& into = chosen ? m : skipped;
+            Expect(Tok::LBrace);
+            while (!Is(Tok::RBrace)) {
+                if (Is(Tok::End)) Expected("'}'");
+                if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
+                TopItem(into);
+            }
+            Next();
+        });
     }
 
 private:
     const std::vector<Token>& t_;
+    BuildConstants build_;
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
     // How deep the parse is right now: one for every expression, unary operator, statement, type or pattern being read
@@ -107,6 +202,7 @@ private:
     std::set<std::string> structs_;
     std::set<std::string> types_;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
+    bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
 
     const Token& Peek(int o = 0) const {
@@ -155,6 +251,7 @@ private:
         }
         if (Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Else) || AtLineStart()) return;  // `if (c) a() else b()`
         if (inArm_ && Is(Tok::Comma)) return;
+        if (doBody_ && Is(Tok::While)) return;  // `do x++ while (c)`
         Expected("the end of the statement");
     }
     void CheckLaterStage(const Token& tk) {
@@ -199,6 +296,11 @@ private:
             Next();
             if (IsWord("void")) Next();
             else ty->elem = Type(dims);
+            if (IsWord("throws") && !AtLineStart()) {  // `(T) => R throws E` (design note 50)
+                const Token& w = Next();
+                if (cFunc) Fail("OS2095", w.line, w.column, "a C function pointer cannot throw: C returns no error of ours");
+                ty->error = Type(false);
+            }
             return ty;
         }
         if (!Is(Tok::Ident)) Expected("a type");
@@ -352,15 +454,16 @@ private:
         Expect(Tok::RParen);
         if (IsWord("throws") && !AtLineStart()) {  // `throws E` (design note 35)
             const Token& w = Next();
-            if (bodyless || f.cExtern)
-                Fail("OS2095", w.line, w.column,
-                     bodyless ? "an interface method cannot throw: a call through an interface value cannot pass an error"
-                              : "an `extern \"C\"` function cannot throw: C returns no error of ours");
+            if (f.cExtern)
+                Fail("OS2095", w.line, w.column, "an `extern \"C\"` function cannot throw: C returns no error of ours");
             if (!Is(Tok::Ident)) Expected("the error type after `throws` (an enum: `throws IoError`)");
             f.errorType = Type(false);
         }
-        if (bodyless) {  // an interface method: what implements it has the body
-            if (Is(Tok::LBrace)) Fail("OS2063", Peek().line, Peek().column, "an interface method has no body: the structs that implement it have one");
+        if (bodyless) {  // an interface method: what implements it has the body, or this one is its default (design note 2.3)
+            if (Is(Tok::LBrace)) {
+                f.body = Block();
+                return;
+            }
             EndOfStatement();
             return;
         }
@@ -483,6 +586,11 @@ private:
             Interface(m, isPublic);
             return;
         }
+        if (IsWord("extend") && Peek(1).type == Tok::Ident) {
+            if (isPublic) Fail("OS1002", Peek().line, Peek().column, "`public` goes with the methods inside `extend`, not with `extend`");
+            Extend(m);
+            return;
+        }
         if (IsWord("unsafe")) {
             Next();
             isUnsafe = true;
@@ -598,8 +706,18 @@ private:
         d.line = Peek().line;
         d.col = Peek().column;
         d.name = ExpectPlainIdent("an interface name");
-        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a generic interface is not in the language yet");
-        if (Is(Tok::Colon)) Fail("OS2011", Peek().line, Peek().column, "an interface that extends another is not in the language yet");
+        if (Is(Tok::Lt)) {  // `interface Container<T>`
+            d.typeParams = TypeParams();
+            for (const TypeParam& tp : d.typeParams)
+                if (!tp.constraints.empty())
+                    Fail("OS2011", tp.line, tp.col, "a constraint on an interface's type parameter is not in the language yet");
+        }
+        if (Is(Tok::Colon)) {  // the interface it extends
+            Next();
+            d.base = std::shared_ptr<TypeRef>(Type(false).release());
+            if (Is(Tok::Comma))
+                Fail("OS2011", Peek().line, Peek().column, "an interface that extends more than one other is not in the language yet");
+        }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
@@ -609,6 +727,43 @@ private:
         }
         Next();
         m.interfaces.push_back(std::move(d));
+    }
+
+    // The word w, if it is next: read it and say so.
+    bool TakeWord(const char* w) {
+        if (!IsWord(w)) return false;
+        Next();
+        return true;
+    }
+    // `: I, J` after a struct's or an `extend`'s name: the interfaces it implements (none without the colon).
+    std::vector<std::shared_ptr<TypeRef>> Implemented() {
+        std::vector<std::shared_ptr<TypeRef>> out;
+        if (!Is(Tok::Colon)) return out;
+        Next();
+        for (;;) {
+            out.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        return out;
+    }
+
+    // extend Name [: I, J] { methods }
+    void Extend(ModuleFile& m) {
+        Next();  // extend
+        ExtendDecl d;
+        d.line = Peek().line;
+        d.col = Peek().column;
+        d.target = Type(false);
+        d.implements = Implemented();
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            const bool memberPublic = TakeWord("public");
+            d.methods.push_back(Method(memberPublic, TakeWord("unsafe"), false));
+        }
+        Next();
+        m.extends.push_back(std::move(d));
     }
 
     void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
@@ -621,14 +776,7 @@ private:
         s.col = Peek().column;
         s.name = ExpectPlainIdent(isClass ? "a class name" : "a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
-        if (Is(Tok::Colon)) {  // the interfaces it implements
-            Next();
-            for (;;) {
-                s.implements.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
-                if (!Is(Tok::Comma)) break;
-                Next();
-            }
-        }
+        s.implements = Implemented();
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
@@ -829,6 +977,15 @@ private:
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
+        if (AtWhen()) {  // the chosen block, as a block of its own (its names end with it); an empty one if none is chosen
+            StmtP kept = NewStmt(StmtKind::Block, at);
+            WhenChain([&](bool chosen) {
+                if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+                StmtP b = Block();
+                if (chosen) kept = std::move(b);
+            });
+            return kept;
+        }
         if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
             Next();
             StmtP s = Block();
@@ -861,6 +1018,24 @@ private:
             --depth_;
             Expect(Tok::RParen);
             s->loop = Statement();
+            return s;
+        }
+        if (IsWord("do") && (Peek(1).type == Tok::LBrace || Peek(1).type == Tok::Ident)) {
+            // do <statement> while (condition): the body runs first, then the condition decides whether it runs again.
+            StmtP s = NewStmt(StmtKind::DoWhile, at);
+            Next();
+            bool outerDo = doBody_;
+            doBody_ = !Is(Tok::LBrace);
+            s->loop = Statement();
+            doBody_ = outerDo;
+            if (!Is(Tok::While)) Expected("`while (condition)` after the body of `do`");
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            s->expr = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            EndOfStatement();
             return s;
         }
         if (Is(Tok::For)) return ForStatement(at);
@@ -1804,9 +1979,9 @@ std::vector<Token> Lex(const std::string& source) {
 
 std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 
-ModuleFile ParseModule(const std::string& source, const std::string& path) {
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
     std::vector<Token> toks = Lex(source);
-    Parser p(toks);
+    Parser p(toks, build);
     return p.File(path);
 }
 

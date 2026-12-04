@@ -1,1 +1,1 @@
-bad/err_func_value.okay:17:17: error OS2095: `Get` cannot be used as a value: it throws E, and a call through a function value cannot pass an error (wrap a call in a lambda that catches it)
+bad/err_func_value.okay:18:17: error OS2002: expected (i32) => i32, found (i32) => i32 throws E

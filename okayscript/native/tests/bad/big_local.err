@@ -1,0 +1,1 @@
+bad/big_local.okay:5:17: error OS2021: `scratch` takes 2097152 bytes, too many for the stack (the limit is 1 MiB): make it a module variable or a List, or lend it with `ref`

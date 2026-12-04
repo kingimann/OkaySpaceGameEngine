@@ -1227,7 +1227,8 @@ section 19. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not
   statements, then leaves the switch; an empty case is an error (OS2026) and `case 1, 2:` shares a body. Duplicate
   values or two `default`s are OS2025. Lowered as a chain of compares (no jump table).
 - **Arrays `T[N]`** (values; dims are C-style: `i32[3][2]` is 3 arrays of 2), literals `[a, b]`, copy on assignment,
-  at most 1 MiB per array type (OS2021). **Slices `T[]`** (16 bytes: pointer and length) are views made from an array
+  at most 1 MiB per array type (OS2021; since section 55 up to 1 GiB, over 1 MiB only as a module variable).
+  **Slices `T[]`** (16 bytes: pointer and length) are views made from an array
   or a range `a[lo..hi]`, `a[..hi]`, `a[lo..]`, `a[..]`; `.length` is `u64`. Slices may only be locals and parameters;
   as a field, element, module variable or result they are OS2011 (stage 5, borrows). **`foreach (x in e)`** and
   `foreach (i, x in e)` over arrays and slices; the names are read-only.
@@ -1949,7 +1950,7 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
 | 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
-| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
+| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 55): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<u8>` is the growable buffer (section 22) |
 | 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
 | 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
 
@@ -4399,3 +4400,29 @@ targets and with `--release`. The old `bad/err_owns` is gone: that is allowed no
 With this, typed errors have no gaps left from 35.7.
 
 **Written from** design notes 22 (ownership and cleanup), 35 and 52; our own code. Possible IP conflicts: none found.
+
+## 55. Arrays over 1 MiB (2026-12-04)
+
+Row 23 of 23.2. An array type (and a struct) may now take up to 1 GiB; before, 1 MiB was the limit of every array
+type. Where such a value may live:
+
+- **Module variables over 1 MiB** live in memory the program maps when it starts: the data item is one 8-byte word,
+  and `main` fills it with zeroed pages from std.mem's `OsMap` (mmap on Linux, VirtualAlloc on Windows, through the
+  one table of OS calls) before anything else runs. Every use loads that address first (one load, then the same code
+  as for any module variable). So a program with `u8[16777216] buffer` is about 190 KB, not 16 MiB, on all three
+  targets. Such a variable starts as zeros and takes no starting value; it cannot be `threadlocal` (each thread would
+  need its own copy) or hold values that need cleanup, and it is not done yet in `--emit obj` objects (the host's
+  program has no start of ours to map it): each is refused with OS2021.
+- **Locals, parameters and results** stay at most 1 MiB, as they live on the stack (OS2021 names the variable and
+  says what to do instead: a module variable, a List, or lending with `ref`, which passes only the address). A `ref`
+  parameter of a large array type is allowed.
+- Array literals stay at most 1 MiB (they are built on the stack).
+
+Growable byte buffers, the other half of row 23, are `List<u8>` (section 22).
+
+Tests: `run/big_global.okay` (a 16 MiB buffer, a 2.4 MB table passed with `ref`, a struct with a 4 MiB array; reads,
+writes and the starting zeros) on all three targets and with `--release`; `bad/big_local`, `bad/big_param`,
+`bad/big_global_init`, `bad/big_threadlocal`.
+
+**Written from** the mmap(2) and VirtualAlloc behaviour std.mem already uses (design note 22); our own code. Possible IP
+conflicts: none found.

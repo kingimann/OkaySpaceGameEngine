@@ -1,0 +1,47 @@
+module big_global
+
+// Module variables over 1 MiB (design note 55): they live in zeroed memory the program maps when it starts, so the
+// executable stays small; they start as zeros and are read and changed like any module variable.
+u8[16777216] buffer             // 16 MiB
+i64[300000] table               // 2.4 MB
+
+struct Grid {
+    i32 width
+    i32 height
+    f32[1048576] cells          // 4 MiB inside a struct
+}
+
+Grid grid
+
+// A large array lent with `ref`: only its address is passed.
+i64 Sum(ref i64[300000] t, i64 count) {
+    i64 total = 0
+    for (i64 i = 0; i < count; i++) {
+        total += t[i]
+    }
+    return total
+}
+
+void main() {
+    print(buffer[16777215])                   // 0: it starts as zeros
+    for (i64 i = 0; i < 16777216; i += 4096) {
+        buffer[i] = (i / 4096) as u8
+    }
+    buffer[16777215] = 7
+    i64 check = 0
+    for (i64 i = 0; i < 16777216; i += 4096) {
+        check += buffer[i] as i64
+    }
+    print(check)                              // 0 + 1 + ... + 255, 16 times: 522240
+    print(buffer[16777215])                   // 7
+    for (i64 i = 0; i < 300000; i++) {
+        table[i] = i * 3
+    }
+    print(Sum(ref table, 300000))             // 3 * (299999 * 300000 / 2) = 134999550000
+    grid.width = 1024
+    grid.height = 1024
+    grid.cells[1048575] = 2.5
+    grid.cells[0] = 0.5
+    print(grid.cells[0] + grid.cells[1048575] + (grid.width * grid.height) as f32)   // 1048579
+    print(buffer.length + table.length)       // 17077216
+}

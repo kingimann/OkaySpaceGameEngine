@@ -1692,7 +1692,7 @@ private:
                 if (!Leaves(fi.type, off + fi.offset, out)) return false;
             return out.size() <= 8;
         case Type::Kind::Array:
-            if (t->simd) {  // a vector: one 16-byte part, copied with one vector load and store (design note 56)
+            if (t->simd) {  // a vector: one 16-byte part, copied with one vector load and store (design note 61)
                 out.push_back({off, 16});
                 return out.size() <= 8;
             }
@@ -3525,7 +3525,7 @@ private:
         return Arith(op, a, b, e.ty, e.line, e.col);
     }
 
-    // ---- SIMD vectors (design note 56). A vector value is, like an array, the address of its 16 bytes; an operation
+    // ---- SIMD vectors (design note 61). A vector value is, like an array, the address of its 16 bytes; an operation
     // reads its operands with one vector load each, works in vector registers (OkayCodegen's Op::Vec) and writes its
     // result to a new 16-byte slot. opt/promote.cpp keeps such slots in vector registers, so a chain of operations
     // stays in registers.

@@ -1,6 +1,6 @@
 #pragma once
 // AArch64 selection of OkayCodegen's vector instructions (Inst::Op::Vec, docs/scripting/okayscript_systems_design.md
-// section 56) with Advanced SIMD (NEON), which every ARM64 CPU has. arm64/select.cpp calls emitVector for each one and
+// section 61) with Advanced SIMD (NEON), which every ARM64 CPU has. arm64/select.cpp calls emitVector for each one and
 // describes the function's registers and frame through VecEnv. Encodings from the Arm Architecture Reference Manual for
 // A-profile, the A64 Advanced SIMD encoding tables (three same, two-register miscellaneous, across lanes, copy, shift by
 // immediate, table lookup) and the instruction pages; our own code.

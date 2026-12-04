@@ -337,7 +337,7 @@ void copyInvariantsIntoLoops(Function& f) {
             mv.a = Operand::vreg(pr.second);
             mv.extra = 8;
             if (pr.second < static_cast<int>(vec.size()) && vec[static_cast<std::size_t>(pr.second)]) {
-                mv.op = Inst::Op::Vec;  // a vector (design note 56): copied whole
+                mv.op = Inst::Op::Vec;  // a vector (design note 61): copied whole
                 mv.vop = Inst::VecOp::Mov;
                 mv.extra = 4;
             }

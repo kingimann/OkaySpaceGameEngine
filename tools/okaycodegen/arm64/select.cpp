@@ -28,7 +28,7 @@ namespace {
 const int kPhys[] = {X19, X20, X21, X22, X23, X9, X10, X11, X12, X13, X14};
 const RegHomes* curHomes = nullptr;
 std::vector<JumpTable> curTables;
-// Vector values (design note 56): the 16-byte slot of each one ([x29 + curVecSlot[v]], 0 for a value that is not a vector).
+// Vector values (design note 61): the 16-byte slot of each one ([x29 + curVecSlot[v]], 0 for a value that is not a vector).
 std::vector<int> curVecSlot;  // the jump tables of the function being selected (obj/image.hpp)
 
 int homeOf(int v) {
@@ -478,7 +478,7 @@ bool isFloatOp(const Inst& in) {
     }
 }
 
-// A vector instruction (design note 56): arm64/vector.cpp, told where this function keeps its values.
+// A vector instruction (design note 61): arm64/vector.cpp, told where this function keeps its values.
 void emitVec(Image& im, const Inst& in) {
     VecEnv env;
     env.vHome = [](int v) { return fpHome(v); };

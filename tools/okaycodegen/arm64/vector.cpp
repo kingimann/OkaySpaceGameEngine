@@ -1,6 +1,6 @@
-// AArch64 Advanced SIMD selection of the vector instructions (design note 56); see arm64/vector.hpp. Almost every
+// AArch64 Advanced SIMD selection of the vector instructions (design note 61); see arm64/vector.hpp. Almost every
 // operation is one NEON instruction on the 128-bit registers. The exceptions: Min and Max of float lanes are a compare
-// and a bitwise select (FMIN/FMAX give NaN for a NaN, design note 56 wants b, as x86-64's MINPS does); Min, Max and
+// and a bitwise select (FMIN/FMAX give NaN for a NaN, design note 61 wants b, as x86-64's MINPS does); Min, Max and
 // Mul of 64-bit integer lanes, which NEON has no instruction for, are a compare and select, or the two lanes through
 // the general registers.
 #include "arm64/vector.hpp"

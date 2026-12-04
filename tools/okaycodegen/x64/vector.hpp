@@ -1,6 +1,6 @@
 #pragma once
 // x86-64 selection of OkayCodegen's vector instructions (Inst::Op::Vec, docs/scripting/okayscript_systems_design.md
-// section 56) with SSE2 only, the baseline every x86-64 CPU has (Linux and Windows alike). x64/select.cpp calls
+// section 61) with SSE2 only, the baseline every x86-64 CPU has (Linux and Windows alike). x64/select.cpp calls
 // emitVector for each one and describes the function's registers and frame through VecEnv. Encodings from the Intel 64
 // and IA-32 Architectures Software Developer's Manual, vol. 2 (the instruction pages of MOVUPS, PADDx, PCMPxx, PSHUFD,
 // SHUFPS, CVTDQ2PS and the rest); the instruction sequences for what SSE2 has no single instruction for (32-bit

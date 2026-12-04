@@ -106,7 +106,7 @@ struct Expr {
     // one to the object's count); `weakField` a Field that reads a `weak` field (its value is `T?`).
     bool retain = false;
     bool weakField = false;
-    // SIMD vectors (design note 56), filled by the checker: the operation of a kVecOp (a VecOpCode, Check.hpp) and the
+    // SIMD vectors (design note 61), filled by the checker: the operation of a kVecOp (a VecOpCode, Check.hpp) and the
     // lane numbers of a Shuffle.
     int vecOp = 0;
     std::vector<int> vecPick;

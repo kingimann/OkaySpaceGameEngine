@@ -2,20 +2,20 @@ module simd_float
 
 import std.math
 
-// f32x4 and f64x2 (design note 56): every operation, printed as a mix of the lanes' bits (h = h * 1000003 + bits,
-// as u64, wrapping). The expected lines are the IEEE 754 results rounded to nearest, lane by lane; Min is
+// f32x4 and f64x2 (design note 61): every operation, printed as a mix of the lanes' bits (h = h * 1000003 + bits,
+// as unsigned long, wrapping). The expected lines are the IEEE 754 results rounded to nearest, lane by lane; Min is
 // (a < b ? a : b) and Max (a > b ? a : b), so a NaN or equal lanes give b. NaN results are tested with Equal on
 // themselves (their bits differ between machines), and the integer conversions saturate (NaN gives 0).
 
-u64 Mix32(i32x4 v) {
-    u64 h = 0
-    for (i32 i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as u64) }
+unsigned long Mix32(i32x4 v) {
+    unsigned long h = 0
+    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
     return h
 }
 
-u64 Mix64(i64x2 v) {
-    u64 h = 0
-    for (i32 i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as u64) }
+unsigned long Mix64(i64x2 v) {
+    unsigned long h = 0
+    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
     return h
 }
 
@@ -39,7 +39,7 @@ void Floats() {
     print(Mix32(a.Greater(b)))
     print(Mix32(a.GreaterOrEqual(b)))
     print(Mix32(i32x4.FromBits(a.Less(b).Select(a, b))))
-    f32 sa = a.Sum()
+    float sa = a.Sum()
     print(i32x4.FromBits(f32x4(sa))[0])
     print(Mix32(i32x4.FromBits(a.Shuffle(3, 2, 1, 0))))
     print(Mix32(i32x4.FromBits(a.Shuffle(0, 0, 2, 2))))
@@ -76,7 +76,7 @@ void Floats2() {
     print(Mix32(a.Greater(b)))
     print(Mix32(a.GreaterOrEqual(b)))
     print(Mix32(i32x4.FromBits(a.Less(b).Select(a, b))))
-    f32 sa = a.Sum()
+    float sa = a.Sum()
     print(i32x4.FromBits(f32x4(sa))[0])
     print(Mix32(i32x4.FromBits(a.Shuffle(3, 2, 1, 0))))
     print(Mix32(i32x4.FromBits(a.Shuffle(0, 0, 2, 2))))
@@ -113,7 +113,7 @@ void Doubles() {
     print(Mix64(a.Greater(b)))
     print(Mix64(a.GreaterOrEqual(b)))
     print(Mix64(i64x2.FromBits(a.Less(b).Select(a, b))))
-    f64 sa = a.Sum()
+    double sa = a.Sum()
     print(i64x2.FromBits(f64x2(sa))[0])
     print(Mix64(i64x2.FromBits(a.Shuffle(1, 0))))
     print(Mix64(i64x2.FromBits(a.Shuffle(1, 0))))
@@ -150,7 +150,7 @@ void Doubles2() {
     print(Mix64(a.Greater(b)))
     print(Mix64(a.GreaterOrEqual(b)))
     print(Mix64(i64x2.FromBits(a.Less(b).Select(a, b))))
-    f64 sa = a.Sum()
+    double sa = a.Sum()
     print(i64x2.FromBits(f64x2(sa))[0])
     print(Mix64(i64x2.FromBits(a.Shuffle(1, 0))))
     print(Mix64(i64x2.FromBits(a.Shuffle(1, 0))))
@@ -168,8 +168,8 @@ void Doubles2() {
 }
 
 void NaNs() {
-    f32 z = 0.0
-    f32 nan = z / z
+    float z = 0.0
+    float nan = z / z
     f32x4 a = f32x4(nan, 1.0, 2.0, nan)
     f32x4 b = f32x4(1.0, nan, 3.0, nan)
     f32x4 lo = a.Min(b)  // b where a lane is NaN: 1, NaN, 2, NaN
@@ -184,7 +184,7 @@ void NaNs() {
     print(Mix32(a.GreaterOrEqual(b)))
     print(a == a)
     print(a != a)
-    f64 zd = 0.0
+    double zd = 0.0
     f64x2 c = f64x2(zd / zd, -4.0)
     print(Mix64(c.Equal(c)))
     print(Mix64(c.Min(f64x2(1.0)).Equal(f64x2(1.0, -4.0))))  // NaN gives b: 1.0; -4.0 < 1.0
@@ -196,8 +196,8 @@ void NaNs() {
 }
 
 void Conversions() {
-    f32 z = 0.0
-    f32 nan = z / z
+    float z = 0.0
+    float nan = z / z
     i32x4 i = i32x4(16777217, -16777217, 2147483647, (-2147483647 - 1))
     print(Mix32(i32x4.FromBits(i.ToF32x4())))
     u32x4 u = u32x4(4294967295, 16777217, 2147483648, 16777219)
@@ -208,7 +208,7 @@ void Conversions() {
     print(Mix32(g.ToI32x4()))
     i64x2 j = i64x2(9007199254740993, (-9223372036854775807 - 1))
     print(Mix64(i64x2.FromBits(j.ToF64x2())))
-    f64 zd = 0.0
+    double zd = 0.0
     f64x2 d = f64x2(1e19, -1e19)
     print(Mix64(d.ToI64x2()))
     f64x2 e = f64x2(zd / zd, -2.5)
@@ -216,7 +216,7 @@ void Conversions() {
     f64x2 h = f64x2(9223372036854775808.0, 9.2e18)
     print(Mix64(h.ToI64x2()))
     u8x16 bytes = u8x16.FromBits(i32x4(1, 2, 3, -1))
-    print(bytes[0] as u32 + bytes[4] + bytes[15])  // 1 + 2 + 255
+    print(bytes[0] as unsigned int + bytes[4] + bytes[15])  // 1 + 2 + 255
 }
 
 void main() {

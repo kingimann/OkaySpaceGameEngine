@@ -51,7 +51,7 @@ struct Inst {
         // A jump through a table (ends a block): to labels[a] when a, read as an unsigned 64-bit number, is below
         // labels.size(), else to label (the default). The front end moves the index to start at 0 first.
         Switch,
-        // A SIMD vector operation (design note 56): `vop` says which (VecOp below). A vector is 16 bytes in one register
+        // A SIMD vector operation (design note 61): `vop` says which (VecOp below). A vector is 16 bytes in one register
         // of the float class; `extra` is the lane width in bytes (1, 2, 4 or 8), `fp` says the lanes are floats and `uns`
         // that integer lanes are unsigned.
         Vec
@@ -92,7 +92,7 @@ struct Inst {
     int scale = 0;
     int disp = 0;
     SrcPos pos;
-    // Op::Vec (design note 56): the operation, a lane number (Extract, Insert) and the lanes a Shuffle picks.
+    // Op::Vec (design note 61): the operation, a lane number (Extract, Insert) and the lanes a Shuffle picks.
     enum class VecOp {
         Load,      // dst = the 16 bytes at address a (any alignment)
         Store,     // the 16 bytes at address a = vector b
@@ -120,7 +120,7 @@ struct Inst {
     std::vector<int> pick;
 };
 
-// Op::Vec helpers (design note 56). vecResult: the instruction's dst is a vector (not a scalar). forVecOperands: calls
+// Op::Vec helpers (design note 61). vecResult: the instruction's dst is a vector (not a scalar). forVecOperands: calls
 // fn(Operand&) with each operand that is read as a vector (a scalar operand, such as an address, a lane value or a shift
 // count, is not one). vectorRegs: the registers of f that hold vectors (1), from every instruction that writes or reads
 // one as a vector; the allocator gives them float-class homes that keep all 16 bytes, and the selectors spill them
@@ -261,7 +261,7 @@ struct FloatPool {
     int callee = 0;  // float homes that survive a call
     int caller = 0;  // float homes that a call destroys
     // Whether a callee-saved float home keeps all 16 bytes across a call (Microsoft x64: xmm6-xmm15), so a vector value
-    // (design note 56) may live there across calls; AAPCS64 keeps only the low 64 bits of v8-v15.
+    // (design note 61) may live there across calls; AAPCS64 keeps only the low 64 bits of v8-v15.
     bool calleeKeepsVectors = true;
 };
 struct RegHomes {

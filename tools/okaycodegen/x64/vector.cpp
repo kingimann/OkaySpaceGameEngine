@@ -1,8 +1,8 @@
-// x86-64 SSE2 selection of the vector instructions (design note 56); see x64/vector.hpp. Every form here is SSE2: an
+// x86-64 SSE2 selection of the vector instructions (design note 61); see x64/vector.hpp. Every form here is SSE2: an
 // operation SSE2 has no instruction for is a short sequence of SSE2 instructions (a 32-bit multiply from PMULUDQ, an
 // unsigned compare from a signed one on numbers with the top bit flipped) or, where even that does not exist (8-bit
 // shifts and multiplies, 64-bit multiplies, compares, minimum and maximum, the 64-bit float conversions), one lane after
-// another through the general registers ("the lane path"): the same results, slower. Design note 56 lists which.
+// another through the general registers ("the lane path"): the same results, slower. Design note 61 lists which.
 #include "x64/vector.hpp"
 
 #include "x64/encode.hpp"

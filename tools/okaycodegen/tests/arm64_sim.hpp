@@ -4,7 +4,7 @@
 // arm64/linux_elf.hpp and runs it, so the programs the back end emits can be executed without
 // ARM64 hardware. It decodes only the instructions the back end emits (the A64 families of the
 // Arm Architecture Reference Manual: data processing immediate and register, loads and stores,
-// branches, scalar floating point, the Advanced SIMD vector forms of design note 56, SVC) and answers the Linux arm64 system calls exit (93),
+// branches, scalar floating point, the Advanced SIMD vector forms of design note 61, SVC) and answers the Linux arm64 system calls exit (93),
 // exit_group (94), write (64) and writev (66, an array of { base, length }), getpid (172) with Machine::pid and gettid
 // (178) with the thread's own number (the first thread's is the pid); a caller may answer more (Machine::hook; arm64_host.hpp passes files, sockets and processes on to the
 // host). Signals the program sends itself are modelled here as Linux delivers them (signal(7), sigaction(2)): kill
@@ -330,7 +330,7 @@ private:
     void loadStore(std::uint32_t w);
     void loadStorePair(std::uint32_t w);
     void floatOp(std::uint32_t w);
-    bool simdOp(std::uint32_t w);  // the Advanced SIMD (NEON) instructions of design note 56; false: not one of them
+    bool simdOp(std::uint32_t w);  // the Advanced SIMD (NEON) instructions of design note 61; false: not one of them
 };
 
 inline void Machine::syscall() {
@@ -1026,7 +1026,7 @@ inline void Machine::step() {
         setX(rd, tpidr_, true);
     } else if ((w & 0xFFFFFFE0u) == 0xD51BD040u) {  // MSR TPIDR_EL0, Xt
         tpidr_ = getX(rd, true);
-    } else if (simdOp(w)) {  // Advanced SIMD (design note 56)
+    } else if (simdOp(w)) {  // Advanced SIMD (design note 61)
     } else if (((w >> 23) & 0x3F) == 0x22) {  // add/subtract immediate
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1, sh = (w >> 22) & 1;
         std::uint64_t imm = static_cast<std::uint64_t>((w >> 10) & 0xFFF) << (sh ? 12 : 0);

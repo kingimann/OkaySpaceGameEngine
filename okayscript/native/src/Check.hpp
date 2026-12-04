@@ -32,7 +32,7 @@ struct Type {
     bool isSigned = false;
     const Type* elem = nullptr;  // Ptr, Array, Slice
     long long count = 0;         // Array: the number of elements
-    // Array: a SIMD vector type (design note 56): f32x4, f64x2, i8x16, u8x16, i16x8, u16x8, i32x4, u32x4, i64x2, u64x2.
+    // Array: a SIMD vector type (design note 61): f32x4, f64x2, i8x16, u8x16, i16x8, u16x8, i32x4, u32x4, i64x2, u64x2.
     // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
     // methods that work on all lanes at once.
     bool simd = false;
@@ -295,7 +295,7 @@ enum Builtin {
     kIfaceCall = 42,    // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
     // Classes (design note 38)
     kClassSame = 50,    // a == b, a != b on references to class objects with no Equals method: the same object
-    // SIMD vectors (design note 56); Expr::made is the vector type
+    // SIMD vectors (design note 61); Expr::made is the vector type
     kVecMake = 60,      // T(), T(x), T(l0, l1, ..): zeros, every lane x, or the lanes
     kVecLoad = 61,      // T.Load(src, i): lanes src[i] .. src[i + n - 1] of an array or slice (bounds checked)
     kVecStore = 62,     // v.Store(dst, i): the lanes into dst[i] .. dst[i + n - 1]
@@ -303,7 +303,7 @@ enum Builtin {
     kVecFromBits = 64   // T.FromBits(v): the same 16 bytes seen as T
 };
 
-// The vector operations of kVecOp (design note 56). Binary operators and methods take the receiver (or left side) and
+// The vector operations of kVecOp (design note 61). Binary operators and methods take the receiver (or left side) and
 // one more vector; Select takes the mask as receiver and two vectors; Shuffle and ShuffleWith their lane numbers in
 // Expr::vecPick.
 enum VecOpCode {

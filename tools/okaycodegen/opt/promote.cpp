@@ -142,7 +142,7 @@ void promoteLocals(Function& f) {
                 continue;
             }
             if (in.op == Inst::Op::Vec && (in.vop == Inst::VecOp::Load || in.vop == Inst::VecOp::Store)) {
-                // a vector (design note 56): a 16-byte field, kept in one vector register
+                // a vector (design note 61): a 16-byte field, kept in one vector register
                 if (const Derived* d = derivedOf(in.a)) access(*d, 16);
                 if (const Derived* d = derivedOf(in.b)) slots[static_cast<std::size_t>(d->slot)].bad = true;
                 continue;
@@ -254,7 +254,7 @@ void promoteLocals(Function& f) {
         out.reserve(b.code.size());
         for (Inst& in : b.code) {
             if ((vecLoad(in) || vecStore(in)) && ok(derivedOf(in.a))) {
-                // design note 56: the field's vector register instead of the 16 bytes
+                // design note 61: the field's vector register instead of the 16 bytes
                 const Derived* d = derivedOf(in.a);
                 const int field = fieldReg[static_cast<std::size_t>(d->slot)].at(d->off);
                 Inst mv = in;
@@ -320,7 +320,7 @@ void promoteLocals(Function& f) {
                         ld.extra = fw.second;
                         ld.uns = true;
                         ld.pos = in.pos;
-                        if (fw.second == 16) {  // a vector field (design note 56)
+                        if (fw.second == 16) {  // a vector field (design note 61)
                             st.op = ld.op = Inst::Op::Vec;
                             st.vop = Inst::VecOp::Store;
                             ld.vop = Inst::VecOp::Load;

@@ -23,7 +23,7 @@ namespace {
 const int kPhys[] = {Rbx, R12, R13, R14, R15, Rsi, Rdi, R8, R9, R10, R11};
 const RegHomes* curHomes = nullptr;
 Target curTarget = Target::SysV;
-// Vector values (design note 56): the 16-byte slot of each one ([rbp + curVecSlot[v]], 0 for a value that is not a
+// Vector values (design note 61): the 16-byte slot of each one ([rbp + curVecSlot[v]], 0 for a value that is not a
 // vector), and the 64 bytes of scratch memory one vector instruction may use.
 std::vector<int> curVecSlot;
 int curVecScratch = 0;
@@ -785,7 +785,7 @@ bool unsignedMagic(std::uint64_t d, DivMagic& out) {
     return true;
 }
 
-// A vector instruction (design note 56): x64/vector.cpp, told where this function keeps its values.
+// A vector instruction (design note 61): x64/vector.cpp, told where this function keeps its values.
 void emitVec(Image& im, const Inst& in) {
     VecEnv env;
     env.xmmHome = [](int v) { return fpHome(v); };

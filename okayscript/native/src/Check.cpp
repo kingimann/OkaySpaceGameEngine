@@ -4266,7 +4266,7 @@ private:
         if (e.op == "-") {
             const Type* t = Check(k, want);
             if (t->IsFloat()) return t;
-            if (t->simd) {  // every lane negated (design note 56)
+            if (t->simd) {  // every lane negated (design note 61)
                 if (!VecFloat(t) && !t->elem->isSigned)
                     Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float vector, found " + t->name);
                 Consume(k, false);
@@ -4984,7 +4984,7 @@ private:
         return true;
     }
     // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
-    // ---- SIMD vectors (design note 56). A vector type is a 16-byte array of 2 to 16 lanes (Type::simd) with operators
+    // ---- SIMD vectors (design note 61). A vector type is a 16-byte array of 2 to 16 lanes (Type::simd) with operators
     // and methods that work on every lane at once; the lowering turns them into OkayCodegen's vector instructions.
     std::map<std::string, const Type*> vecTypes_;
     // The vector type named `n` (f32x4, i32x4, ...), or null when `n` names none.

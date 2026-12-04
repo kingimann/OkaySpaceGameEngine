@@ -287,7 +287,7 @@ void floatUses(const Inst& in, Fn fn) {
     };
     for (const Operand& x : in.fpArgs) reg(x);
     if (in.fpB) reg(in.b);
-    if (in.op == Inst::Op::Vec) {  // design note 56: vectors live in float registers, as do float lane values
+    if (in.op == Inst::Op::Vec) {  // design note 61: vectors live in float registers, as do float lane values
         forVecOperands(in, reg);
         if (vecResult(in) && in.dst >= 0) fn(in.dst);
         if (in.fp) {
@@ -403,7 +403,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
         isFloat[static_cast<std::size_t>(r)] = 1;
     }
     isFloat.resize(static_cast<std::size_t>(nregs), 0);
-    std::vector<char> isVec = vectorRegs(f);  // design note 56: 16-byte values in float registers
+    std::vector<char> isVec = vectorRegs(f);  // design note 61: 16-byte values in float registers
     isVec.resize(static_cast<std::size_t>(nregs), 0);
     if (setjmp) pool = FloatPool();
     const int nb = static_cast<int>(f.blocks.size());

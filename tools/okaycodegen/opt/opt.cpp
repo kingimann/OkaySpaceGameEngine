@@ -99,7 +99,7 @@ bool understood(const Function& f) {
 }
 
 bool pureOp(const Inst& in) {
-    // A vector operation (design note 56) only writes its register and cannot fault, except a load (it may) and a store.
+    // A vector operation (design note 61) only writes its register and cannot fault, except a load (it may) and a store.
     if (in.op == Inst::Op::Vec) return in.vop != Inst::VecOp::Load && in.vop != Inst::VecOp::Store;
     switch (in.op) {
     case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And:

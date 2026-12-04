@@ -22,7 +22,7 @@ Contents
 - **Our own language and compiler.** The lexer, parser, type checker, lowering, optimizer, machine-code writers and
   linkers are all written in this repository (`okayscript/`, `okayscript/native/`, `tools/okaycodegen/`). No code was
   taken from another compiler.
-- **Type-first, C-family syntax.** `i32 Add(i32 a, i32 b) { return a + b }`. Semicolons are optional. Types are known
+- **Type-first, C-family syntax.** `int Add(int a, int b) { return a + b }`. Semicolons are optional. Types are known
   at compile time; there is no `null` (an optional value is `T?`).
 - **Memory without a garbage collector.** Values have one owner and are cleaned up when their owner ends (a
   `Cleanup` method runs by itself). Parameters say whether they read (`T x`), change (`ref T x`) or take (`own T x`)
@@ -62,8 +62,8 @@ is also run on real Windows x64 and real ARM64 Linux machines by the `okaycodege
 
 | Area | What you get | Page |
 |---|---|---|
-| Numbers | `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `char` (a Unicode character) | [Data Types and Variables](Data-Types-and-Variables) |
-| Text | `str` (a borrowed UTF-8 view), `String` (owned, growable) | [Data Types and Variables](Data-Types-and-Variables) |
+| Numbers | `signed char`, `short`, `int`, `long` and `unsigned char` ... `unsigned long` (C++ names, sizes fixed on every target: `long` is 64-bit), `float`, `double`, `bool`, `char` (a Unicode character) | [Data Types and Variables](Data-Types-and-Variables) |
+| Text | `string_view` (a borrowed UTF-8 view), `string` (owned, growable) | [Data Types and Variables](Data-Types-and-Variables) |
 | Control flow | `if`, `while`, `for`, `do`-`while`, `foreach`, `switch` (no fall-through), `match` (checked to cover every case), `break`, `continue`; `when` blocks chosen while compiling (per OS, CPU, release/debug) | [Functions and Control Flow](Functions-and-Control-Flow) |
 | Functions | default argument values, `ref`/`own` parameters, `ref` results, generics, lambdas and closures | [Functions and Control Flow](Functions-and-Control-Flow) |
 | Types you define | `struct` (values), `enum` (plain or with data), `interface` (with default bodies, a base, type parameters), `extend`, `class` (reference-counted), operators as methods | [Structures and Objects](Structures-and-Objects) |

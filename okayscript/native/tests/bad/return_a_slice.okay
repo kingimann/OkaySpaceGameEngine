@@ -1,6 +1,6 @@
 module b14
 
-i32[] first(i32[] s) {
+int[] first(int[] s) {
     return s
 }
 

@@ -5,26 +5,26 @@ import std.math
 // compiler's lexer is) over 2 MB of generated source text: identifiers, numbers, strings, line comments and one-
 // and two-character operators, counted by kind with a hash of every identifier. Our own code.
 
-bool IsIdStart(u8 c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
-bool IsDigit(u8 c) { return c >= 48 && c <= 57 }
+bool IsIdStart(unsigned char c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+bool IsDigit(unsigned char c) { return c >= 48 && c <= 57 }
 
 void main() {
     // the source: pieces picked by a pseudo-random sequence
-    List<u8> src = List<u8>()
-    u64 seed = 99
+    List<unsigned char> src = List<unsigned char>()
+    unsigned long seed = 99
     while (src.Length() < 2000000) {
         seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
-        u64 r = seed >> 33
-        u64 kind = r % 8
+        unsigned long r = seed >> 33
+        unsigned long kind = r % 8
         if (kind < 3) {
-            u64 len = 1 + r / 8 % 9
-            for (u64 i = 0; i < len; i++) {
-                src.Push((97 + (r >> (i % 20)) % 26) as u8)
+            unsigned long len = 1 + r / 8 % 9
+            for (unsigned long i = 0; i < len; i++) {
+                src.Push((97 + (r >> (i % 20)) % 26) as unsigned char)
             }
         } else if (kind == 3) {
-            u64 v = r % 100000
+            unsigned long v = r % 100000
             while (true) {
-                src.Push((48 + v % 10) as u8)
+                src.Push((48 + v % 10) as unsigned char)
                 v = v / 10
                 if (v == 0) {
                     break
@@ -32,8 +32,8 @@ void main() {
             }
         } else if (kind == 4) {
             src.Push(34)
-            for (u64 i = 0; i < r % 12; i++) {
-                src.Push(32 + ((r >> i) % 2) as u8 * 65)
+            for (unsigned long i = 0; i < r % 12; i++) {
+                src.Push(32 + ((r >> i) % 2) as unsigned char * 65)
             }
             src.Push(34)
         } else if (kind == 5) {
@@ -43,7 +43,7 @@ void main() {
             src.Push(120)
             src.Push(10)
         } else if (kind == 6) {
-            u64 o = r % 6
+            unsigned long o = r % 6
             if (o == 0) {
                 src.Push(61)
                 src.Push(61)
@@ -65,26 +65,26 @@ void main() {
             src.Push(10)
         }
     }
-    u64 n = src.Length()
-    u64 ids = 0
-    u64 nums = 0
-    u64 strs = 0
-    u64 ops = 0
-    u64 lines = 1
-    u64 idHash = 0
-    for (i32 rep = 0; rep < 10; rep++) {
-        u64 i = 0
+    unsigned long n = src.Length()
+    unsigned long ids = 0
+    unsigned long nums = 0
+    unsigned long strs = 0
+    unsigned long ops = 0
+    unsigned long lines = 1
+    unsigned long idHash = 0
+    for (int rep = 0; rep < 10; rep++) {
+        unsigned long i = 0
         while (i < n) {
-            u8 c = src[i]
+            unsigned char c = src[i]
             if (c == 32) {
                 i++
             } else if (c == 10) {
                 lines++
                 i++
             } else if (IsIdStart(c)) {
-                u64 h = 5381
+                unsigned long h = 5381
                 while (i < n && (IsIdStart(src[i]) || IsDigit(src[i]))) {
-                    h = math.WrappingAdd(math.WrappingMul(h, 33), src[i] as u64)
+                    h = math.WrappingAdd(math.WrappingMul(h, 33), src[i] as unsigned long)
                     i++
                 }
                 idHash = math.WrappingAdd(math.WrappingMul(idHash, 3), h)

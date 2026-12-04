@@ -1,7 +1,7 @@
 module pf2
 
-u64 down(u64 n) {
-    u64 zero = n - n
+unsigned long down(unsigned long n) {
+    unsigned long zero = n - n
     if (n == 0) {
         return 1 / zero
     }

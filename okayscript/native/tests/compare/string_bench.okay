@@ -3,27 +3,27 @@ import std.math
 import std.text
 
 // Comparative test (section 22, 32): the same work as string_bench.cpp, same checksums. A log line built 200,000
-// times from text and numbers in a String that is cleared and reused (as a game's HUD or log code does), then a hash
-// of its bytes and its length; and one long String grown to about 3 MB. Our own code.
+// times from text and numbers in a string that is cleared and reused (as a game's HUD or log code does), then a hash
+// of its bytes and its length; and one long string grown to about 3 MB. Our own code.
 
-u64 Fnv(str s) {
-    u64 h = 14695981039346656037
-    for (u64 i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as u64), 1099511628211)
+unsigned long Fnv(string_view s) {
+    unsigned long h = 14695981039346656037
+    for (unsigned long i = 0; i < s.length; i++) {
+        h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
     }
     return h
 }
 
 void main() {
-    String line = String("")
-    u64 total = 0
-    u64 mix = 0
-    for (u64 i = 0; i < 200000; i++) {
+    string line = string("")
+    unsigned long total = 0
+    unsigned long mix = 0
+    for (unsigned long i = 0; i < 200000; i++) {
         line.Clear()
         line.Append("frame ")
         line.AppendU64(i)
         line.Append(" hp=")
-        line.AppendI64((i * 7919 % 2001) as i64 - 1000)
+        line.AppendI64((i * 7919 % 2001) as long - 1000)
         line.Append(" pos=")
         line.AppendU64(i * 31 % 1024)
         line.PushByte(44)
@@ -33,8 +33,8 @@ void main() {
     }
     print(total)
     print(mix)
-    String big = String("")
-    for (u64 i = 0; i < 300000; i++) {
+    string big = string("")
+    for (unsigned long i = 0; i < 300000; i++) {
         big.AppendU64(i * 2654435761 % 1000000007)
         big.PushByte(32)
     }

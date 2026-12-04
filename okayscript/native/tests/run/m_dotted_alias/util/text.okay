@@ -1,11 +1,11 @@
 module util.text
 
-public str greet() {
+public string_view greet() {
     return "hi there"
 }
 
-public u64 chars(str s) {
-    u64 n = 0
+public unsigned long chars(string_view s) {
+    unsigned long n = 0
     foreach (c in s) {
         n += 1
     }

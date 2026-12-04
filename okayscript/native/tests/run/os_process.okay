@@ -8,10 +8,10 @@ import std.os
 // fork and execve and hand the child that exact line).
 
 void main() {
-    List<String> args = os.Args()
+    List<string> args = os.Args()
     if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
-        String line = String("child got")
-        for (u64 i = 2; i < args.Length(); i++) {
+        string line = string("child got")
+        for (unsigned long i = 2; i < args.Length(); i++) {
             line.Append(" [")
             line.Append(args.Get(i).AsStr())
             line.Append("]")
@@ -19,23 +19,23 @@ void main() {
         print(line.AsStr())
         os.Exit(7)
     }
-    List<String> childArgs = List<String>()
-    childArgs.Push(String("child"))
-    childArgs.Push(String("two words"))
-    childArgs.Push(String(""))
-    childArgs.Push(String("q\"uote"))
-    childArgs.Push(String("back\\slash\\"))
-    childArgs.Push(String("tab\there"))
-    childArgs.Push(String("\u{e9}t\u{e9}"))
-    String out = String("")
-    i64 code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out) catch -1
+    List<string> childArgs = List<string>()
+    childArgs.Push(string("child"))
+    childArgs.Push(string("two words"))
+    childArgs.Push(string(""))
+    childArgs.Push(string("q\"uote"))
+    childArgs.Push(string("back\\slash\\"))
+    childArgs.Push(string("tab\there"))
+    childArgs.Push(string("\u{e9}t\u{e9}"))
+    string out = string("")
+    long code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out) catch -1
     print(code)
     os.Write(1, out.AsStr())
-    List<String> plain = List<String>()
-    plain.Push(String("child"))
-    plain.Push(String("not captured"))
+    List<string> plain = List<string>()
+    plain.Push(string("child"))
+    plain.Push(string("not captured"))
     print(os.Run(args.Get(0).AsStr(), plain) catch -1)
-    String none = String("")
+    string none = string("")
     try {
         try os.RunCapture("okay-no-such-program-here", plain, ref none)
         print("not reached")

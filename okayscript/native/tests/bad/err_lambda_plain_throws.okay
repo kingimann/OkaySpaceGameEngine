@@ -4,7 +4,7 @@ enum E {
     Fail,
 }
 void main() {
-    (i64) => i64 f = (i64 v) => {
+    (long) => long f = (long v) => {
         throw E.Fail
     }
 }

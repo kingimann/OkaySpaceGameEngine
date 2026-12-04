@@ -1,0 +1,1 @@
+bad/type_long_double.okay:5:5: error OS2100: `long double` is not a type in OkayScript: write `double` (64-bit IEEE 754, the widest floating point type)

@@ -106,7 +106,7 @@ inside it). It reads the module grammar (summary in [Language Reference](Languag
 
 - A module file starts with `module name` on its first line (`OS1003` otherwise). A file without it is a VM script.
 - Before parsing, the parser collects every `struct`, `class`, `enum` and `interface` name, so `Name {` can be read as
-  a struct literal and `Name<` as the start of a type. `List`, `Map`, `Box`, `String`, `Optional` are known names.
+  a struct literal and `Name<` as the start of a type. `List`, `Map`, `Box`, `string`, `Optional` are known names.
 - Statements end at a newline or `;`. An expression continues over a line break inside brackets, or when the next line
   starts with a binary operator (other than `*`).
 - Words of later stages are refused with OS2011 and the stage that brings them (`async`, `await`; `dynamic` and
@@ -169,9 +169,9 @@ How values are kept (`Lower.hpp`):
 
 - Integers, `bool` and pointers are one 64-bit virtual register, kept sign-extended (signed types) or zero-extended
   (unsigned) from their width; after `+ - * <<` the result is cut back to the width.
-- Structs and `str` live in memory (an IR *local*, a stack slot) and are handled by address. A struct argument is the
+- Structs and `string_view` live in memory (an IR *local*, a stack slot) and are handled by address. A struct argument is the
   address of a copy the caller made (or of the caller's value when it is only lent); a struct result is written
-  through a hidden first argument. `str` is 16 bytes: the address of the bytes, then the length.
+  through a hidden first argument. `string_view` is 16 bytes: the address of the bytes, then the length.
 - A local whose address is taken (`&x`) lives in memory.
 
 What lowering adds that the source does not show:
@@ -179,7 +179,7 @@ What lowering adds that the source does not show:
 | Added | When |
 |---|---|
 | Overflow checks on `+ - *` and unary `-` (branch to a call of `std.core.PanicSite`) | debug builds only (`LowerOptions::overflowChecks`) |
-| Bounds checks, division by zero, `MIN / -1`, shift width, `f64 as i64` range | always |
+| Bounds checks, division by zero, `MIN / -1`, shift width, `double as long` range | always |
 | `Cleanup` calls at scope end, overwrite, `break`, `return`; drop flags for moves on some paths | always |
 | The second result register for `throws` functions, and the branches after each `try` | when a function throws |
 | Reference count increments and decrements for `class` values (atomic for `shareable class`) | when classes are used |
@@ -284,12 +284,12 @@ shows the caller's name with the inlined code's position. The same program, buil
 ```okayscript panic
 module tr
 
-i64 Pick(i64[4] xs, i64 i) {
+long Pick(long[4] xs, long i) {
     return xs[i]
 }
 
 void main() {
-    i64[4] xs = [1, 2, 3, 4]
+    long[4] xs = [1, 2, 3, 4]
     print(Pick(xs, 2))
     print(Pick(xs, 9))
 }
@@ -361,6 +361,39 @@ print(total)
 ```output
 55
 ```
+
+### Type names in scripts
+
+**Status: Implemented** (since 2026-12-04). Script files take the same type names as module files, one or two words:
+`signed char`, `short`, `int`, `long`, `unsigned char` ... `unsigned long`, `float`, `double`, `bool`, `char`,
+`string`, `string_view`, in typed declarations, parameters, results, fields, casts (`(unsigned int)x`), generics
+(`List<unsigned char>`), `new` and `is`. In a script the type is checked and converted at run time (all integer
+types share one kind of value, so sizes are not enforced the way the native compiler does).
+
+```okayscript vm
+unsigned char small = 200
+long big = 9000000000L
+string name = "Okay"
+print(small + 1, big, name, (unsigned int)7.9)
+```
+
+```output
+201 9000000000 Okay 7
+```
+
+The old names (`i8` ... `u64`, `f32`, `f64`, `str`, `String`, `isize`, `usize`, `sbyte`, `byte`, `ushort`, `uint`,
+`ulong`, `decimal`) and C++ spellings OkayScript does not have (`unsigned` alone, `long long`, `short int`,
+`long double`) are refused at their line and column with the same wording as the native compiler's OS2100, without
+the code (script errors have no codes); the command exits with 2. A script with `i32 total = count * 2` on line 2
+gave:
+
+```text
+vo.okay:2:1: `i32` is not a type in OkayScript any more: write `int`
+```
+
+`.okbc` files written before the change still load: the old cast words in them are renamed when the file is read.
+Sources: `okayscript/src/Parser.cpp`, `okayscript/src/BytecodeFile.cpp`, the tests `okayscript/tests/test_errors.cpp`,
+`test_bytecode.cpp`, `tests/okayscript_cli/type_names.okay` and `old_type_name.okay`.
 
 ## Self-hosting: the compiler in OkayScript
 

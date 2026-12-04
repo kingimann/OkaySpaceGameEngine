@@ -1,8 +1,8 @@
 module err_catch_value
 
 // `F(..) catch value` (design note 35): the call's result when it works, the value when it fails. For results of
-// every kind the language keeps in a register or in memory: integers of each width, bool, char, plain enums, str,
-// String (owned: the value given instead is moved in), structs and arrays. Ends with LiveBlocks() = 0.
+// every kind the language keeps in a register or in memory: integers of each width, bool, char, plain enums, string_view,
+// string (owned: the value given instead is moved in), structs and arrays. Ends with LiveBlocks() = 0.
 
 enum Oops {
     No,
@@ -15,17 +15,17 @@ enum Color {
 }
 
 struct Pair {
-    i32 a
-    i64 b
+    int a
+    long b
 }
 
-i8 SmallI8(bool fail) throws Oops {
+signed char SmallI8(bool fail) throws Oops {
     if (fail) {
         throw Oops.No
     }
     return -100
 }
-u16 SmallU16(bool fail) throws Oops {
+unsigned short SmallU16(bool fail) throws Oops {
     if (fail) {
         throw Oops.No
     }
@@ -49,14 +49,14 @@ Color Pick(bool fail) throws Oops {
     }
     return Color.Blue
 }
-str Word(bool fail) throws Oops {
+string_view Word(bool fail) throws Oops {
     if (fail) {
         throw Oops.No
     }
     return "word"
 }
-String Text(bool fail) throws Oops {
-    String s = String("owned ")
+string Text(bool fail) throws Oops {
+    string s = string("owned ")
     s.Append("text")
     if (fail) {
         throw Oops.No
@@ -69,7 +69,7 @@ Pair MakePair(bool fail) throws Oops {
     }
     return Pair { a = 7, b = 70000000000 }
 }
-i32[3] Three(bool fail) throws Oops {
+int[3] Three(bool fail) throws Oops {
     if (fail) {
         throw Oops.No
     }
@@ -90,12 +90,12 @@ void main() {
     print(Word(false) catch "default")
     print(Word(true) catch "default")
     {  // the owned Strings end with this block, before LiveBlocks counts
-        String t1 = Text(false) catch String("given instead")
-        String t2 = Text(true) catch String("given instead")
+        string t1 = Text(false) catch string("given instead")
+        string t2 = Text(true) catch string("given instead")
         print(t1.AsStr())
         print(t2.AsStr())
-        String keep = String("moved in")
-        String t3 = Text(true) catch keep
+        string keep = string("moved in")
+        string t3 = Text(true) catch keep
         print(t3.AsStr())
         Pair p = MakePair(false) catch Pair { a = 0, b = 0 }
         Pair q = MakePair(true) catch Pair { a = -1, b = -2 }
@@ -103,13 +103,13 @@ void main() {
         print(p.b)
         print(q.a)
         print(q.b)
-        i32[3] x = Three(false) catch [0, 0, 0]
-        i32[3] y = Three(true) catch [9, 9, 9]
+        int[3] x = Three(false) catch [0, 0, 0]
+        int[3] y = Three(true) catch [9, 9, 9]
         print(x[0] + x[1] + x[2])
         print(y[0] + y[1] + y[2])
         // as an argument, and inside arithmetic
-        print((SmallU16(true) catch 40) as i64 + (SmallI8(false) catch 0) as i64)
-        print((Text(true) catch String("temporary")).Length())
+        print((SmallU16(true) catch 40) as long + (SmallI8(false) catch 0) as long)
+        print((Text(true) catch string("temporary")).Length())
     }
     print(LiveBlocks())
 }

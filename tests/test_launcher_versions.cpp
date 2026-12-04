@@ -44,12 +44,18 @@ struct TempDir {
         fs::remove_all(path, ec);
         fs::create_directories(path, ec);
     }
+    // Through okaylongpath's walks, never std::filesystem's: on Windows (MinGW) directory_iterator, recursive_directory_iterator
+    // and remove_all list a folder past MAX_PATH as if it were another folder (see LongPathForm.hpp, "folders"), so walking the
+    // stage 8 block's 300-character install never ended and the test was killed after 300 s on the Windows test machine.
     ~TempDir() {
         std::error_code ec;
-        const fs::path sys = okaylongpath::SysPath(path);
-        fs::permissions(sys, fs::perms::all, ec);
-        for (fs::recursive_directory_iterator it(sys, ec), end; !ec && it != end; it.increment(ec)) fs::permissions(it->path(), fs::perms::all, ec);
-        fs::remove_all(sys, ec);
+        fs::permissions(okaylongpath::SysPath(path), fs::perms::all, ec);
+        okaylongpath::WalkTree(path, [](const okaylongpath::DirEntry& e) {
+            std::error_code pe;
+            if (!e.link) fs::permissions(okaylongpath::SysPath(e.path), fs::perms::all, pe);
+            return true;
+        }, ec);
+        okaylongpath::RemoveAll(path, ec);
     }
 };
 
@@ -85,27 +91,28 @@ bool Has(const std::string& hay, const std::string& needle) { return hay.find(ne
 std::map<std::string, std::string> Snapshot(const fs::path& root) {
     std::map<std::string, std::string> out;
     std::error_code ec;
-    const fs::path sys = okaylongpath::SysPath(root);
-    for (fs::recursive_directory_iterator it(sys, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string rel = fs::relative(it->path(), sys, ec).generic_string();
-        std::error_code e2;
-        out[rel] = it->is_directory(e2) ? "<dir>" : Sha(Get(it->path()));
-    }
+    okaylongpath::WalkTree(root, [&](const okaylongpath::DirEntry& e) {
+        out[e.path.lexically_relative(root).generic_string()] = e.directory ? "<dir>" : Sha(Get(e.path));
+        return true;
+    }, ec);
     return out;
 }
+// (These walks go through okaylongpath too, for the same reason as TempDir's.)
 bool NoScratch(const fs::path& launcherDir) {
     std::error_code ec;
-    for (fs::directory_iterator it(okaylongpath::SysPath(okayver::VersionsDir(launcherDir)), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string n = it->path().filename().string();
+    std::vector<okaylongpath::DirEntry> entries;
+    okaylongpath::ListDir(okayver::VersionsDir(launcherDir), entries, ec);
+    for (const okaylongpath::DirEntry& e : entries) {
+        const std::string n = e.path.filename().string();
         if (n.rfind(".partial-", 0) == 0 || n.rfind(".removing-", 0) == 0) return false;
     }
     return true;
 }
 bool NoPartFiles(const fs::path& root) {
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(okaylongpath::SysPath(root), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().extension() == ".part") return false;
-    return true;
+    bool none = true;
+    okaylongpath::WalkTree(root, [&](const okaylongpath::DirEntry& e) { if (e.path.extension() == ".part") none = false; return none; }, ec);
+    return none;
 }
 
 // ---- a fake release ------------------------------------------------------------------------------------------------------
@@ -240,6 +247,7 @@ int main() {
     RUN_SUITE("launcher_versions");
 
     // ---- the shared comparison replaces the launcher's own --------------------------------------------------------------------
+    TEST_STEP("the shared comparison replaces the launcher's own");
     {
         // Every value the launcher compares: published versions (VERSION.txt, LTS.txt: digits and dots), the compiled version, and "dev".
         const std::vector<std::string> shapes = {"2.855.0", "2.855", "2", "2.9.0", "2.10.0", "2.850.1", "2.850.10", "2.850.2", "1.5.0", "1.05", "0.0.0", "10.0.1",
@@ -260,6 +268,7 @@ int main() {
     }
 
     // ---- versions.json ---------------------------------------------------------------------------------------------------------
+    TEST_STEP("versions.json");
     {
         const std::string json = IndexJson({EntryJson("2.850.1", "lts", true), EntryJson("2.856.0", "latest", true), EntryJson("2.855.0", "latest", false)}, "2.856.0", "2.850.1");
         const Index idx = ParseIndex(json);
@@ -344,6 +353,7 @@ int main() {
     }
 
     // ---- no versions.json: VERSION.txt / LTS.txt ------------------------------------------------------------------------------
+    TEST_STEP("no versions.json: VERSION.txt / LTS.txt");
     {
         CHECK(ParseVersionTxt("2.856.0\n") == "2.856.0" && ParseVersionTxt("  2.850.1 \r\n") == "2.850.1" && ParseVersionTxt("\n\n2.856\n") == "2.856.0" &&
               ParseVersionTxt("\xEF\xBB\xBF" "2.856.0") == "2.856.0");
@@ -366,6 +376,7 @@ int main() {
     }
 
     // ---- finding out what exists (versions.json, then the small text files) ------------------------------------------------------------
+    TEST_STEP("finding out what exists (versions.json, then the small text files)");
     {
         const std::string json = IndexJson({EntryJson("2.856.0", "latest", true), EntryJson("2.850.1", "lts", true)}, "2.856.0", "2.850.1");
         std::map<std::string, std::string> web;
@@ -430,6 +441,7 @@ int main() {
     }
 
     // ---- the one place updates come from: the releases bucket, never GitHub (owner decision 2026-11-20) --------------------------
+    TEST_STEP("the one place updates come from: the releases bucket, never GitHub (owner decision 2026-11-20)");
     {
         const std::string B = "https://abc123.supabase.co/storage/v1/object/public/releases/";
         CHECK(ReleasesBucketBase("", "https://abc123.supabase.co") == B && ReleasesBucketBase("", "https://abc123.supabase.co///") == B);
@@ -467,6 +479,7 @@ int main() {
     }
 
     // ---- where a download comes from ------------------------------------------------------------------------------------------
+    TEST_STEP("where a download comes from");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -516,6 +529,7 @@ int main() {
     }
 
     // ---- installing: the good path, and the folder layout ---------------------------------------------------------------------
+    TEST_STEP("installing: the good path, and the folder layout");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -573,6 +587,7 @@ int main() {
     }
 
     // ---- installing: checksums, sizes, sources --------------------------------------------------------------------------------
+    TEST_STEP("installing: checksums, sizes, sources");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -628,6 +643,7 @@ int main() {
     }
 
     // ---- installing: cancel -----------------------------------------------------------------------------------------------------
+    TEST_STEP("installing: cancel");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -657,6 +673,7 @@ int main() {
     }
 
     // ---- installing: a full disk, and a failure at every step ---------------------------------------------------------------------
+    TEST_STEP("installing: a full disk, and a failure at every step");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -731,6 +748,7 @@ int main() {
     }
 
     // ---- installing without a checksum is never possible -------------------------------------------------------------------------
+    TEST_STEP("installing without a checksum is never possible");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -755,6 +773,7 @@ int main() {
     }
 
     // ---- stage 8, follow-up 15: an install folder of more than 300 characters: Versions install, list, remove, self-update ---------
+    TEST_STEP("stage 8, follow-up 15: an install folder of more than 300 characters: Versions install, list, remove, self-update");
     {
         TempDir t;
         const fs::path deep = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
@@ -785,6 +804,7 @@ int main() {
     }
 
     // ---- removing ----------------------------------------------------------------------------------------------------------------
+    TEST_STEP("removing");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -860,6 +880,7 @@ int main() {
     }
 
     // ---- keeping the current editor when the launcher updates ---------------------------------------------------------------------
+    TEST_STEP("keeping the current editor when the launcher updates");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.855.0");
@@ -942,6 +963,7 @@ int main() {
     }
 
     // ---- pruning: Keep previous versions: N ---------------------------------------------------------------------------------------
+    TEST_STEP("pruning: Keep previous versions: N");
     {
         auto Inst = [](const char* v, const char* source) { Installed i; i.version = v; i.source = source; return i; };
         const std::vector<Installed> all = {Inst("2.855.0", "kept"), Inst("2.854.0", "kept"), Inst("2.853.0", "kept"), Inst("2.852.0", "kept"),
@@ -987,6 +1009,7 @@ int main() {
     }
 
     // ---- the channel ---------------------------------------------------------------------------------------------------------------
+    TEST_STEP("the channel");
     {
         using K = ChannelDecision;
         CHECK(ParseChannel("lts") == Channel::Lts && ParseChannel(" LTS\n") == Channel::Lts && ParseChannel("latest") == Channel::Latest && ParseChannel("") == Channel::Latest && ParseChannel("banana") == Channel::Latest);
@@ -1056,6 +1079,7 @@ int main() {
     }
 
     // ---- projects: the badge, "Open with", and what a plain Open starts ----------------------------------------------------------------
+    TEST_STEP("projects: the badge, \"Open with\", and what a plain Open starts");
     {
         ProjectBadge b = BadgeFor("2.850.1", "2.855.0");
         CHECK(b.version == "v2.850.1" && b.text == "older: v2.850.x" && b.tone == ProjectBadge::Older && Has(b.tip, "2.850.1"));
@@ -1123,6 +1147,7 @@ int main() {
     }
 
     // ---- the project folder is never written -----------------------------------------------------------------------------------------
+    TEST_STEP("the project folder is never written");
     {
         TempDir t;
         const fs::path proj = t.path / "My Project \xC3\xA4";
@@ -1151,6 +1176,7 @@ int main() {
     }
 
     // ---- `--versions` on the command line, and the hand-off to the running launcher ---------------------------------------------------
+    TEST_STEP("`--versions` on the command line, and the hand-off to the running launcher");
     {
         CHECK(!ParseLauncherArgs({}).versions && !ParseLauncherArgs({"--launcher", "123"}).versions);
         LauncherArgs a = ParseLauncherArgs({"--versions", "2.850.1"});
@@ -1197,6 +1223,7 @@ int main() {
     }
 
     // ---- words -------------------------------------------------------------------------------------------------------------------------
+    TEST_STEP("words");
     {
         CHECK(HumanSize(0) == "0 B" && HumanSize(1023) == "1023 B" && HumanSize(1024) == "1 KB" && HumanSize(1536) == "1 KB" && HumanSize(kMiB) == "1.0 MB" &&
               HumanSize(41 * kMiB + 300 * 1024) == "41.3 MB" && HumanSize(2048 * kMiB) == "2.0 GB" && HumanSize(~0ull).find("GB") != std::string::npos);
@@ -1257,6 +1284,7 @@ int main() {
 #endif
 
     // ---- the self-updater (launcher/UpdaterCore.hpp): a fake server, every failure mode, the install is never touched ----------
+    TEST_STEP("the self-updater (launcher/UpdaterCore.hpp): a fake server, every failure mode, the install is never touched");
     RUN_SUITE("updater requires checksums and fails loudly");
     {
         TempDir t;
@@ -1354,6 +1382,7 @@ int main() {
     }
 
     // ---- the Versions page: the request banner and test builds in "Available to install" ----------------------------------------------
+    TEST_STEP("the Versions page: the request banner and test builds in \"Available to install\"");
     {
         // The banner (owner, 2026-11-25): a test build v2.903.8.114 was running and a request for a v2.903.x project said "The editor needs
         // v2.903.x ... Install v2.903.8 below." The running editor IS of that line, so it opens those projects: nothing to install.
@@ -1528,6 +1557,7 @@ int main() {
     }
 
     // ---- which version a program really is (owner, 2026-11-25: "the launcher is on 115 but the editor is on 114") ------------------------
+    TEST_STEP("which version a program really is (owner, 2026-11-25: \"the launcher is on 115 but the editor is on 114\")");
     {
         // A version resource's String block as cmake/okay_version.rc.in makes it: wLength, wValueLength, wType = 1, "ProductVersion" + 0 in UTF-16LE,
         // padding to 4 bytes, the value + 0 in UTF-16LE.
@@ -1574,6 +1604,7 @@ int main() {
     }
 
     // ---- "Skip this version" and "a test build can be ahead of a release" (owner, 2026-11-26) ----------------------------------------------
+    TEST_STEP("\"Skip this version\" and \"a test build can be ahead of a release\" (owner, 2026-11-26)");
     RUN_SUITE("skip a version, and a release behind a test build");
     {
         // launcher.cfg: the skipped version goes round, normalized; a default launcher.cfg is unchanged; junk is not a version.
@@ -1658,6 +1689,7 @@ int main() {
     }
 
     // ---- the Browser, Script Editor and Visual Script programs (owner, 2026-11-28: "Browser is not installed") ---------------------------
+    TEST_STEP("the Browser, Script Editor and Visual Script programs (owner, 2026-11-28: \"Browser is not installed\")");
     // Updates and the Versions page install them when the version list has them with a checksum; an older list without them is no error.
     {
         // OkayConsole.exe (the launcher's Console mode, owner 2026-11-30: "OkayConsole is missing") is the fourth, by the same rules.
@@ -1803,6 +1835,7 @@ int main() {
     }
 
     // ---- installing through OkayInstaller's core: the record, a crash at every point, the next start's recovery -------------------
+    TEST_STEP("installing through OkayInstaller's core: the record, a crash at every point, the next start's recovery");
     {
         TempDir t;
         const fs::path launcher = MakeLauncher(t.path, "2.856.0");
@@ -1939,6 +1972,7 @@ int main() {
     }
 
     // ---- a test build's list names its installer and its file list (2026-11-30): both are read, and neither is ever installed as a program ----
+    TEST_STEP("a test build's list names its installer and its file list (2026-11-30): both are read, and neither is ever installed as a program");
     {
         const std::string ver = "2.904.0.540";
         std::string entry = EntryJson(ver, "", true);
@@ -1958,6 +1992,7 @@ int main() {
     }
 
     // ---- the Versions page, each installed version and each available one (owner, 2026-11-30: "upgrade verify files and version to work better") ----
+    TEST_STEP("the Versions page, each installed version and each available one (owner, 2026-11-30: \"upgrade verify files and version to work better\")");
     {
         // Last used: written when the launcher starts that version's editor, read back with the list; a dot-file, so Verify files never lists it as extra.
         TempDir t;

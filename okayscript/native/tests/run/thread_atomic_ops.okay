@@ -3,24 +3,24 @@ import std.thread
 import std.sync
 
 // Compare-exchange, exchange, and/or/xor and narrow widths: a maximum kept with a CAS loop by 4 threads, a flag
-// handed over with Exchange, bit sets with Or, and an i8 and u16 that wrap.
-sync.Atomic<i64> best
-sync.Atomic<u32> bits
-sync.Atomic<i8> small
-sync.Atomic<u16> mid
+// handed over with Exchange, bit sets with Or, and a signed char and unsigned short that wrap.
+sync.Atomic<long> best
+sync.Atomic<unsigned int> bits
+sync.Atomic<signed char> small
+sync.Atomic<unsigned short> mid
 
-void Offer(i64 first, i64 n) {
-    for (i64 i = first; i < first + n; i++) {
-        i64 v = (i * 7919) % 100003
-        i64 cur = best.Load(sync.Order.Relaxed)
+void Offer(long first, long n) {
+    for (long i = first; i < first + n; i++) {
+        long v = (i * 7919) % 100003
+        long cur = best.Load(sync.Order.Relaxed)
         while (v > cur) {
-            i64 seen = best.CompareExchange(cur, v, sync.Order.SeqCst)
+            long seen = best.CompareExchange(cur, v, sync.Order.SeqCst)
             if (seen == cur) {
                 break
             }
             cur = seen
         }
-        bits.Or((1 << ((i % 32) as u32)) as u32, sync.Order.Relaxed)
+        bits.Or((1 << ((i % 32) as unsigned int)) as unsigned int, sync.Order.Relaxed)
         small.Add(1, sync.Order.Relaxed)
         mid.Sub(1, sync.Order.Relaxed)
     }

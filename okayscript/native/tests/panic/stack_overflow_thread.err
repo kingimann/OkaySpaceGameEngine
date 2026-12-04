@@ -1,0 +1,4 @@
+panic in thread 1: stack overflow: the calls went too deep (does a function call itself without end?)
+  at stack_overflow_thread.Deeper (panic/stack_overflow_thread.okay:7:21)
+  ...
+  at stack_overflow_thread.Worker (panic/stack_overflow_thread.okay:11:12)

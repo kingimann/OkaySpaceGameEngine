@@ -5,8 +5,8 @@ import std.collections
 // Class references in a List, a Map, an Optional, a Box and an array (design note 38): each container slot holds one
 // count, a slot that is overwritten or removed lets its object go, and a container that ends lets every object go.
 class Item {
-    i64 id
-    void Init(ref this, i64 i) {
+    long id
+    void Init(ref this, long i) {
         id = i
     }
     void Cleanup(ref this) {
@@ -16,18 +16,18 @@ class Item {
 
 struct Slot {
     Item? item
-    i64 n
+    long n
 }
 
 void Run() {
     List<Item> list = List<Item>()
-    for (i64 i = 1; i <= 3; i++) {
+    for (long i = 1; i <= 3; i++) {
         list.Push(Item(i))
     }
     Item keep = list.Get(1)        // a second reference to item 2
     list.At(1) = Item(4)           // the list lets its 2 go; keep still holds it
     print(keep.id)                 // 2
-    Map<i64, Item> map = Map<i64, Item>()
+    Map<long, Item> map = Map<long, Item>()
     map.Set(10, keep)
     map.Set(20, Item(5))
     map.Set(20, Item(6))           // 5 ends

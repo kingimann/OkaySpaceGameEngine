@@ -6,10 +6,10 @@ import std.math
 // pseudo-random bytes, 40 times, each time with one byte changed. Our own code.
 
 void main() {
-    u32[256] table
-    for (u32 n = 0; n < 256; n++) {
-        u32 c = n
-        for (i32 k = 0; k < 8; k++) {
+    unsigned int[256] table
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
             if ((c & 1) != 0) {
                 c = 3988292384 ^ (c >> 1)
             } else {
@@ -18,22 +18,22 @@ void main() {
         }
         table[n] = c
     }
-    u64 size = 1048576
-    List<u8> buf = List<u8>()
-    u64 seed = 12345
-    for (u64 i = 0; i < size; i++) {
+    unsigned long size = 1048576
+    List<unsigned char> buf = List<unsigned char>()
+    unsigned long seed = 12345
+    for (unsigned long i = 0; i < size; i++) {
         seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
-        buf.Push((seed >> 56) as u8)
+        buf.Push((seed >> 56) as unsigned char)
     }
-    u32 all = 0
-    for (u64 round = 0; round < 40; round++) {
-        buf[round * 977 % size] = (round & 255) as u8
-        u32 crc = 4294967295
-        for (u64 i = 0; i < size; i++) {
-            crc = table[((crc ^ (buf[i] as u32)) & 255) as u64] ^ (crc >> 8)
+    unsigned int all = 0
+    for (unsigned long round = 0; round < 40; round++) {
+        buf[round * 977 % size] = (round & 255) as unsigned char
+        unsigned int crc = 4294967295
+        for (unsigned long i = 0; i < size; i++) {
+            crc = table[((crc ^ (buf[i] as unsigned int)) & 255) as unsigned long] ^ (crc >> 8)
         }
         crc = crc ^ 4294967295
-        all = all ^ math.WrappingAdd(crc, round as u32)
+        all = all ^ math.WrappingAdd(crc, round as unsigned int)
     }
     print(all)
 }

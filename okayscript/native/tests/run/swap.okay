@@ -1,14 +1,14 @@
 module swap
 
-unsafe void swap(ptr<i64> a, ptr<i64> b) {
-    i64 t = *a
+unsafe void swap(ptr<long> a, ptr<long> b) {
+    long t = *a
     *a = *b
     *b = t
 }
 
 void main() {
-    i64 x = 1
-    i64 y = 2
+    long x = 1
+    long y = 2
     unsafe { swap(&x, &y) }
     print(x)
     print(y)

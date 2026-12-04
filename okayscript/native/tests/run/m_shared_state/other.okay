@@ -6,6 +6,6 @@ public void bump_twice() {
     tally.bump()
 }
 
-public i32 read() {
+public int read() {
     return tally.count * 10
 }

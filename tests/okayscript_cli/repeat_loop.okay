@@ -1,0 +1,5 @@
+// `repeat N { }` is planned, not in the language yet. It used to be read as three statements (`repeat`, `3` and a
+// block), so the block ran once without a word; now it is refused at the word.
+repeat 3 {
+    print(1)
+}

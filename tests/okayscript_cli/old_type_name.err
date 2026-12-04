@@ -1,0 +1,1 @@
+old_type_name.okay:5:1: `decimal` is not a type in OkayScript any more: write `double`

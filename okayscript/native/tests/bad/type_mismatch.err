@@ -1,1 +1,1 @@
-bad/type_mismatch.okay:4:13: error OS2002: expected i32, found bool
+bad/type_mismatch.okay:4:13: error OS2002: expected int, found bool

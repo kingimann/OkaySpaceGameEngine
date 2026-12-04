@@ -1,19 +1,19 @@
 module float_many_args
 
-f64 sum10(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, f64 j) {
+double sum10(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) {
     return a + b + c + d + e + f + g + h + i + j
 }
 
-f64 alternate(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, f64 j) {
+double alternate(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) {
     return a - b + c - d + e - f + g - h + i - j
 }
 
-i64 ints_and_floats(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, i32 h, f64 x, f32 y, f64 z) {
-    i64 whole = (a + b + c + d + e + f + g + h) as i64
-    return whole * 1000 + ((x + (y as f64) + z) as i64)
+long ints_and_floats(int a, int b, int c, int d, int e, int f, int g, int h, double x, float y, double z) {
+    long whole = (a + b + c + d + e + f + g + h) as long
+    return whole * 1000 + ((x + (y as double) + z) as long)
 }
 
-f32 last(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f, f32 g, f32 h, f32 i, f32 j, f32 k) {
+float last(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k) {
     return k - a
 }
 

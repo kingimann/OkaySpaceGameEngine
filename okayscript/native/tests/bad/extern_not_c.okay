@@ -1,7 +1,7 @@
 module extern_not_c
 
 extern "Rust" {
-    i32 puts(ptr<u8> s)
+    int puts(ptr<unsigned char> s)
 }
 
 void main() {}

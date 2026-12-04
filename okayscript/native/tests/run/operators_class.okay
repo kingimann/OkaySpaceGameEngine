@@ -6,20 +6,20 @@ import std.mem
 // operands and the results made on the way (`a + b + c`) are counted and cleaned up, so nothing is left at the end.
 
 class Vec {
-    i64 x
-    i64 y
-    void Init(ref this, i64 a, i64 b) {
+    long x
+    long y
+    void Init(ref this, long a, long b) {
         x = a
         y = b
     }
     Vec Plus(this, Vec o) { return Vec(x + o.x, y + o.y) }
     Vec Minus(this, Vec o) { return Vec(x - o.x, y - o.y) }
-    Vec Times(this, i64 k) { return Vec(x * k, y * k) }
+    Vec Times(this, long k) { return Vec(x * k, y * k) }
     Vec Negate(this) { return Vec(-x, -y) }
     bool Equals(this, Vec o) { return x == o.x && y == o.y }
-    i32 Compare(this, Vec o) {
-        i64 a = x * x + y * y
-        i64 b = o.x * o.x + o.y * o.y
+    int Compare(this, Vec o) {
+        long a = x * x + y * y
+        long b = o.x * o.x + o.y * o.y
         if (a < b) return -1
         if (a > b) return 1
         return 0
@@ -27,9 +27,9 @@ class Vec {
 }
 
 class Name {
-    String text
-    void Init(ref this, str s) {
-        text = String(s)
+    string text
+    void Init(ref this, string_view s) {
+        text = string(s)
     }
     bool Equals(this, Name o) {
         return text.Length() == o.text.Length()
@@ -37,14 +37,14 @@ class Name {
 }
 
 class Plain {
-    i64 v
+    long v
 }
 
 // A struct that owns heap memory: `+` joins two texts into a new one.
 struct Text {
-    String s
-    void Init(ref this, str t) {
-        s = String(t)
+    string s
+    void Init(ref this, string_view t) {
+        s = string(t)
     }
     Text Plus(this, Text o) {
         Text r = Text("")

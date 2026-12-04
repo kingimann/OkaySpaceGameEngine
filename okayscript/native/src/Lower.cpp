@@ -476,7 +476,9 @@ public:
 
     Function Run() {
         f_.name = F.symbol;
-        f_.localSym = opt_.objectFile && !F.cAbi;  // an object exports only its `export "C"` functions
+        // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
+        // its own copy, as of every other std function)
+        f_.localSym = opt_.objectFile && (!F.cAbi || F.module.compare(0, 4, "std.") == 0);
         // OkayScript has no volatile, and another thread's writes are seen only through std.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
@@ -534,6 +536,10 @@ public:
         // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
         // area already holding the starting values) becomes the thread pointer before anything else runs.
         if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
+        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (std.core's StackGuardStart sets
+        // the handler up; once, here, so no other call pays for it).
+        if (MainEntry() && P.preludeFn.count("StackGuardStart"))
+            CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         byValReg_.assign(F.vars.size(), -1);
@@ -725,7 +731,7 @@ private:
         return R(got);
     }
     // The start of a C entry (System V, Microsoft x64 or AAPCS64): `count` float parameter registers, each read with its
-    // piece's width (movss for an f32; 8 for a struct's eightbyte; an HFA member's own width), then the entry block.
+    // piece's width (movss for a float; 8 for a struct's eightbyte; an HFA member's own width), then the entry block.
     std::vector<int> CEntryStart(int count) {
         std::vector<int> fpRegs(static_cast<std::size_t>(count), -1);
         for (int& r : fpRegs) {
@@ -923,7 +929,7 @@ private:
         return true;
     }
     // The types a C call passes: the named parameters, then (a C function with `...`, design note 40) each further
-    // argument's type after C's promotions (the checker widened an f32 to f64; a narrower whole number is in its
+    // argument's type after C's promotions (the checker widened a float to double; a narrower whole number is in its
     // register extended, and the callee reads an int).
     static std::vector<const Type*> CParams(const Expr& e, const FuncInfo& g) {
         std::vector<const Type*> ps = g.params;
@@ -1175,7 +1181,7 @@ private:
         return CScalarResult(in, rt);
     }
     // math.Floor: the largest whole number not above v, as IEEE 754's roundToIntegralTowardNegative. A value whose
-    // magnitude is 2^23 (f32) or 2^52 (f64) or more is already whole, and NaN stays NaN: both are returned as they
+    // magnitude is 2^23 (float) or 2^52 (double) or more is already whole, and NaN stays NaN: both are returned as they
     // are; so is zero (keeping -0.0). Otherwise truncate toward zero through a 64-bit integer (exact in that range)
     // and step down by one when that went up (a negative value with a fraction).
     Operand Floor(Operand v, int w) {
@@ -1508,7 +1514,7 @@ private:
     Operand FCompare(Op op, Operand a, Operand b, int w) { return FBin(op, a, b, w); }
     static const Type* EffectiveType(const Expr& e) { return e.convTo ? e.convTo : e.ty; }
 
-    // An integer (already as a 64-bit register) to a float of type `to`. A u64 above 2^63 does not fit the signed
+    // An integer (already as a 64-bit register) to a float of type `to`. An unsigned long above 2^63 does not fit the signed
     // instruction: halve it (keeping the lowest bit so the rounding stays right), convert, and double the result.
     Operand IntToFloat(Operand v, const Type* from, const Type* to) {
         int w = to->size;
@@ -1540,8 +1546,8 @@ private:
                                    : (bits == 64 ? -1 : (std::int64_t{1} << bits) - 1);
         int res = NewReg();
         if (sgn && bits == 64) {
-            // i64: convert first. The conversion instruction gives the exact answer for every value in range (CVTTSD2SI,
-            // Intel SDM vol. 2; FCVTZS, Arm ARM) and the bits of i64's lowest value for a NaN or a value out of range
+            // long: convert first. The conversion instruction gives the exact answer for every value in range (CVTTSD2SI,
+            // Intel SDM vol. 2; FCVTZS, Arm ARM) and the bits of long's lowest value for a NaN or a value out of range
             // on x86-64 ("integer indefinite"); AArch64 saturates and gives 0 for a NaN, the answers wanted. So only
             // that one value needs the tests (a NaN, too high, too low, or exactly -2^63), and the common path is one
             // conversion, a compare and a branch. When the value is known to be a small whole number the optimizer's
@@ -3164,7 +3170,7 @@ private:
         if (e.dropAfter) owned_.push_back(Owned{v, e.ty, -1});  // a new value only lent: cleaned up after its statement
         if (e.moveFrom && flagOf_[static_cast<std::size_t>(e.var)] >= 0)
             Store(R(flagOf_[static_cast<std::size_t>(e.var)]), I(0), 8);  // the value moved out: its variable has none
-        if (e.convTo && !e.isConst) v = FCvt(v, e.ty->size, e.convTo->size);  // f32 used as f64
+        if (e.convTo && !e.isConst) v = FCvt(v, e.ty->size, e.convTo->size);  // float used as double
         if (e.boxTo) return ToIface(e, v);
         if (!e.toSlice) return v;
         int tmp = Local(16);
@@ -3301,7 +3307,7 @@ private:
                 return n;
             }
             if (to->IsChar() && from->IsInt() && from->size == 4 && !IsImm(v)) {
-                // u32 as char: only a Unicode scalar value (not above 0x10FFFF, not a surrogate) is a char
+                // unsigned int as char: only a Unicode scalar value (not above 0x10FFFF, not a surrogate) is a char
                 int tooBig = Bin(Op::Cgt, v, I(0x10FFFF), true);
                 int low = Bin(Op::Cge, v, I(0xD800), true);
                 int high = Bin(Op::Cle, v, I(0xDFFF), true);

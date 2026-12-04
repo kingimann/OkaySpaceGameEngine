@@ -1,1 +1,1 @@
-bad/float_modulo.okay:5:13: error OS2012: `%` needs integers, found f64
+bad/float_modulo.okay:5:13: error OS2012: `%` needs integers, found double

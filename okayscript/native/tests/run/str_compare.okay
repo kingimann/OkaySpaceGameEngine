@@ -1,9 +1,9 @@
 module str_compare
 
 void main() {
-    str a = "apple"
-    str b = "apple"
-    str c = "apply"
+    string_view a = "apple"
+    string_view b = "apple"
+    string_view c = "apply"
     print(a == b)
     print(a == c)
     print(a != c)
@@ -13,6 +13,6 @@ void main() {
     print(a[0..3] == "app")
     print("héllo" == "héllo")
     print(a == c[0..4])
-    str e = "x"[0..0]
+    string_view e = "x"[0..0]
     print(e == "")
 }

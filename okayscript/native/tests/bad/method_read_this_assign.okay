@@ -1,8 +1,8 @@
 module m
 
 struct P {
-    i32 x
-    void Set(i32 v) { x = v }
+    int x
+    void Set(int v) { x = v }
 }
 
 void main() {

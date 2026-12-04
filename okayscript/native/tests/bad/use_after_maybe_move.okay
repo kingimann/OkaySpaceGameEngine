@@ -2,12 +2,12 @@ module use_after_maybe_move
 
 // A move on one path of an `if` is enough: afterwards the variable may have no value.
 
-void Take(own String s) {
+void Take(own string s) {
     print(s.Length())
 }
 
 void main() {
-    String s = String("a")
+    string s = string("a")
     if (s.Length() > 0) {
         Take(own s)
     }

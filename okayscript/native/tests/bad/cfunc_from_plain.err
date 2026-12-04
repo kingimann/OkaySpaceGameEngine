@@ -1,1 +1,1 @@
-bad/cfunc_from_plain.okay:8:33: error OS2002: expected extern "C" (i64) => i64, found (i64) => i64: only an `export "C"` or `extern "C"` function has a C address (design note 41)
+bad/cfunc_from_plain.okay:8:35: error OS2002: expected extern "C" (long) => long, found (long) => long: only an `export "C"` or `extern "C"` function has a C address (design note 41)

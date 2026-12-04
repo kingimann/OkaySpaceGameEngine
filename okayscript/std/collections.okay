@@ -11,23 +11,23 @@ import std.math
 // 2^64 divided by the golden ratio, made odd: multiplying by an odd number is a bijection on 64-bit values, and this
 // one spreads neighbouring keys far apart. Worked out exactly with integers (tests/run/collections_hash.okay checks
 // the mix of a few values).
-const u64 kSpread = 0x9E3779B97F4A7C15
+const unsigned long kSpread = 0x9E3779B97F4A7C15
 
 // A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
 // around two multiplications by kSpread.
-public u64 HashU64(u64 x) {
-    u64 h = x ^ (x >> 31)
+public unsigned long HashU64(unsigned long x) {
+    unsigned long h = x ^ (x >> 31)
     h = math.WrappingMul(h, kSpread)
     h = h ^ (h >> 29)
     h = math.WrappingMul(h, kSpread)
     return h ^ (h >> 32)
 }
 
-// The bytes of a str, one at a time into a running value, then mixed.
-public u64 HashStr(str s) {
-    u64 h = math.WrappingMul(s.length, kSpread)
-    for (u64 i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as u64), kSpread)
+// The bytes of a string_view, one at a time into a running value, then mixed.
+public unsigned long HashStr(string_view s) {
+    unsigned long h = math.WrappingMul(s.length, kSpread)
+    for (unsigned long i = 0; i < s.length; i++) {
+        h = math.WrappingMul(h ^ (s[i] as unsigned long), kSpread)
         h = h ^ (h >> 27)
     }
     return HashU64(h)
@@ -37,18 +37,18 @@ public u64 HashStr(str s) {
 // count items at `items`, room for `room`; grows by doubling (at least 4).
 public struct List<T> {
     ptr<T> items
-    u64 count
-    u64 room
+    unsigned long count
+    unsigned long room
 
-    public u64 Length(this) {
+    public unsigned long Length(this) {
         return count
     }
     // Make room for at least `need` items in all.
-    public void Reserve(ref this, u64 need) {
+    public void Reserve(ref this, unsigned long need) {
         if (need <= room) {
             return
         }
-        u64 next = room * 2
+        unsigned long next = room * 2
         if (next < 4) {
             next = 4
         }
@@ -56,7 +56,7 @@ public struct List<T> {
             next = need
         }
         unsafe {
-            items = Realloc(items as ptr<u8>, room * SizeOf<T>(), next * SizeOf<T>()) as ptr<T>
+            items = Realloc(items as ptr<unsigned char>, room * SizeOf<T>(), next * SizeOf<T>()) as ptr<T>
         }
         room = next
     }
@@ -79,36 +79,36 @@ public struct List<T> {
             return items[count]
         }
     }
-    public ref T At(ref this, u64 i) {
+    public ref T At(ref this, unsigned long i) {
         CheckIndex(i, count)
         unsafe {
             return items[i]
         }
     }
-    public ref T Get(this, u64 i) {
+    public ref T Get(this, unsigned long i) {
         CheckIndex(i, count)
         unsafe {
             return items[i]
         }
     }
     // Put `value` in at index i (0 to Length()), moving the items from i on up by one.
-    public void Insert(ref this, u64 i, own T value) {
+    public void Insert(ref this, unsigned long i, own T value) {
         CheckIndex(i, count + 1)
         if (count == room) {
             Reserve(count + 1)
         }
         unsafe {
-            MoveBytes((items + i + 1) as ptr<u8>, (items + i) as ptr<u8>, (count - i) * SizeOf<T>())
+            MoveBytes((items + i + 1) as ptr<unsigned char>, (items + i) as ptr<unsigned char>, (count - i) * SizeOf<T>())
             items[i] = value
         }
         count++
     }
     // The item at index i, taken out; the items after it move down by one.
-    public T RemoveAt(ref this, u64 i) {
+    public T RemoveAt(ref this, unsigned long i) {
         CheckIndex(i, count)
         unsafe {
             T value = items[i]
-            MoveBytes((items + i) as ptr<u8>, (items + i + 1) as ptr<u8>, (count - i - 1) * SizeOf<T>())
+            MoveBytes((items + i) as ptr<unsigned char>, (items + i + 1) as ptr<unsigned char>, (count - i - 1) * SizeOf<T>())
             count--
             return value
         }
@@ -116,7 +116,7 @@ public struct List<T> {
     // Clean up every item; the room stays.
     public void Clear(ref this) {
         if (NeedsCleanup<T>()) {
-            for (u64 i = 0; i < count; i++) {
+            for (unsigned long i = 0; i < count; i++) {
                 unsafe {
                     CleanupAt(items + i)
                 }
@@ -124,7 +124,7 @@ public struct List<T> {
         }
         count = 0
     }
-    public void Swap(ref this, u64 i, u64 j) {
+    public void Swap(ref this, unsigned long i, unsigned long j) {
         CheckIndex(i, count)
         CheckIndex(j, count)
         unsafe {
@@ -151,7 +151,7 @@ public struct List<T> {
     void Cleanup(ref this) {
         Clear()
         unsafe {
-            Free(items as ptr<u8>, room * SizeOf<T>())
+            Free(items as ptr<unsigned char>, room * SizeOf<T>())
             items = 0 as ptr<T>
         }
         room = 0
@@ -162,7 +162,7 @@ public struct List<T> {
 // The order is a type parameter, so each instance compares directly: NaturalOrder by `<` (no call at all once
 // inlined), OrderByFunction through the caller's function value.
 struct NaturalOrder<T> {
-    u8 unused
+    unsigned char unused
     bool Before(this, T a, T b) {
         return a < b
     }
@@ -177,9 +177,9 @@ struct OrderByFunction<T> {
 }
 
 // Twice the number of halvings of n: the depth at which introsort gives up on quicksort.
-u64 SortDepth(u64 count) {
-    u64 depth = 0
-    u64 n = count
+unsigned long SortDepth(unsigned long count) {
+    unsigned long depth = 0
+    unsigned long n = count
     while (n > 1) {
         n = n / 2
         depth = depth + 2
@@ -190,10 +190,10 @@ u64 SortDepth(u64 count) {
 // Introsort (a textbook algorithm): quicksort with the median of three as the pivot, insertion sort for short runs,
 // and heapsort when the quicksort goes too deep, so it is O(n log n) for every input. Sorts the n items at `first`.
 // The loops walk pointers rather than indices (one add per step instead of a multiply and add per item reached).
-unsafe void SortItems<T, O>(ptr<T> first0, u64 n0, u64 depth0, O order) {
+unsafe void SortItems<T, O>(ptr<T> first0, unsigned long n0, unsigned long depth0, O order) {
     ptr<T> first = first0
-    u64 n = n0
-    u64 depth = depth0
+    unsigned long n = n0
+    unsigned long depth = depth0
     while (n > 16) {
         if (depth == 0) {
             HeapSortItems(first, n, order)
@@ -230,8 +230,8 @@ unsafe void SortItems<T, O>(ptr<T> first0, u64 n0, u64 depth0, O order) {
             SwapAt(i, j)
         }
         SwapAt(first, j)
-        u64 left = ((j as u64) - (first as u64)) / SizeOf<T>()  // items before the pivot
-        u64 right = n - left - 1
+        unsigned long left = ((j as unsigned long) - (first as unsigned long)) / SizeOf<T>()  // items before the pivot
+        unsigned long right = n - left - 1
         // the smaller side by recursion, the larger by the loop: the stack stays O(log n)
         if (left < right) {
             SortItems(first, left, depth, order)
@@ -268,24 +268,24 @@ unsafe void SwapAt<T>(ptr<T> x, ptr<T> y) {
     y[0] = t
 }
 
-unsafe void HeapSortItems<T, O>(ptr<T> a, u64 n, O order) {
-    u64 start = n / 2
+unsafe void HeapSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
+    unsigned long start = n / 2
     while (start > 0) {
         start--
         SiftDownItems(a, start, n, order)
     }
-    u64 end = n
+    unsigned long end = n
     while (end > 1) {
         end--
         SwapAt(a, a + end)
-        SiftDownItems(a, 0 as u64, end, order)
+        SiftDownItems(a, 0 as unsigned long, end, order)
     }
 }
 
-unsafe void SiftDownItems<T, O>(ptr<T> a, u64 at, u64 n, O order) {
-    u64 root = at
+unsafe void SiftDownItems<T, O>(ptr<T> a, unsigned long at, unsigned long n, O order) {
+    unsigned long root = at
     while (root * 2 + 1 < n) {
-        u64 child = root * 2 + 1
+        unsigned long child = root * 2 + 1
         if (child + 1 < n && order.Before(a[child], a[child + 1])) {
             child++
         }
@@ -302,23 +302,23 @@ unsafe void SiftDownItems<T, O>(ptr<T> a, u64 at, u64 n, O order) {
 // removed (2, a marker that keeps later keys of the same probe run findable). It grows (to twice the room, or the same
 // room to drop the markers) before full and removed slots pass three quarters.
 public struct Map<K, V> {
-    ptr<u8> state
+    ptr<unsigned char> state
     ptr<K> keys
     ptr<V> vals
-    u64 count
-    u64 used
-    u64 room
+    unsigned long count
+    unsigned long used
+    unsigned long room
 
-    public u64 Length(this) {
+    public unsigned long Length(this) {
         return count
     }
     // The slot that holds `key`, or room when there is none.
-    u64 Find(this, K key) {
+    unsigned long Find(this, K key) {
         if (room == 0) {
             return room
         }
-        u64 mask = room - 1
-        u64 i = Hash(key) & mask
+        unsigned long mask = room - 1
+        unsigned long i = Hash(key) & mask
         unsafe {
             while (state[i] != 0) {
                 if (state[i] == 1 && Equal(keys[i], key)) {
@@ -334,7 +334,7 @@ public struct Map<K, V> {
     }
     // The value of `key`, to read or to change; a panic when the Map has no such key (ask Has first).
     public ref V Get(this, K key) {
-        u64 i = Find(key)
+        unsigned long i = Find(key)
         if (i == room) {
             panic("the Map has no such key")
         }
@@ -343,7 +343,7 @@ public struct Map<K, V> {
         }
     }
     public ref V At(ref this, K key) {
-        u64 i = Find(key)
+        unsigned long i = Find(key)
         if (i == room) {
             panic("the Map has no such key")
         }
@@ -356,9 +356,9 @@ public struct Map<K, V> {
         if ((used + 1) * 4 > room * 3) {
             Grow()
         }
-        u64 mask = room - 1
-        u64 i = Hash(key) & mask
-        u64 free = room
+        unsigned long mask = room - 1
+        unsigned long i = Hash(key) & mask
+        unsigned long free = room
         unsafe {
             while (state[i] != 0) {
                 if (state[i] == 1 && Equal(keys[i], key)) {
@@ -383,7 +383,7 @@ public struct Map<K, V> {
     }
     // Remove `key` and clean up its key and value; false when the Map has no such key.
     public bool Remove(ref this, K key) {
-        u64 i = Find(key)
+        unsigned long i = Find(key)
         if (i == room) {
             return false
         }
@@ -396,16 +396,16 @@ public struct Map<K, V> {
         return true
     }
     // The slots, to go through everything: for s from 0 to Slots(), the full ones (Filled(s)) hold KeyAt(s), ValueAt(s).
-    public u64 Slots(this) {
+    public unsigned long Slots(this) {
         return room
     }
-    public bool Filled(this, u64 slot) {
+    public bool Filled(this, unsigned long slot) {
         CheckIndex(slot, room)
         unsafe {
             return state[slot] == 1
         }
     }
-    public ref K KeyAt(this, u64 slot) {
+    public ref K KeyAt(this, unsigned long slot) {
         CheckIndex(slot, room)
         unsafe {
             if (state[slot] != 1) {
@@ -414,7 +414,7 @@ public struct Map<K, V> {
             return keys[slot]
         }
     }
-    public ref V ValueAt(ref this, u64 slot) {
+    public ref V ValueAt(ref this, unsigned long slot) {
         CheckIndex(slot, room)
         unsafe {
             if (state[slot] != 1) {
@@ -424,7 +424,7 @@ public struct Map<K, V> {
         }
     }
     void Grow(ref this) {
-        u64 next = room * 2
+        unsigned long next = room * 2
         if (next < 8) {
             next = 8
         }
@@ -432,22 +432,22 @@ public struct Map<K, V> {
             next = room  // mostly removed markers: the same room, without them
         }
         unsafe {
-            ptr<u8> oldState = state
+            ptr<unsigned char> oldState = state
             ptr<K> oldKeys = keys
             ptr<V> oldVals = vals
-            u64 oldRoom = room
+            unsigned long oldRoom = room
             state = Alloc(next)
             keys = Alloc(next * SizeOf<K>()) as ptr<K>
             vals = Alloc(next * SizeOf<V>()) as ptr<V>
-            for (u64 z = 0; z < next; z++) {
+            for (unsigned long z = 0; z < next; z++) {
                 state[z] = 0
             }
             room = next
             used = count
-            u64 mask = next - 1
-            for (u64 s = 0; s < oldRoom; s++) {
+            unsigned long mask = next - 1
+            for (unsigned long s = 0; s < oldRoom; s++) {
                 if (oldState[s] == 1) {
-                    u64 i = Hash(oldKeys[s]) & mask
+                    unsigned long i = Hash(oldKeys[s]) & mask
                     while (state[i] != 0) {
                         i = (i + 1) & mask
                     }
@@ -457,22 +457,22 @@ public struct Map<K, V> {
                 }
             }
             Free(oldState, oldRoom)
-            Free(oldKeys as ptr<u8>, oldRoom * SizeOf<K>())
-            Free(oldVals as ptr<u8>, oldRoom * SizeOf<V>())
+            Free(oldKeys as ptr<unsigned char>, oldRoom * SizeOf<K>())
+            Free(oldVals as ptr<unsigned char>, oldRoom * SizeOf<V>())
         }
     }
     void Cleanup(ref this) {
         unsafe {
-            for (u64 s = 0; s < room; s++) {
+            for (unsigned long s = 0; s < room; s++) {
                 if (state[s] == 1) {
                     CleanupAt(keys + s)
                     CleanupAt(vals + s)
                 }
             }
             Free(state, room)
-            Free(keys as ptr<u8>, room * SizeOf<K>())
-            Free(vals as ptr<u8>, room * SizeOf<V>())
-            state = 0 as ptr<u8>
+            Free(keys as ptr<unsigned char>, room * SizeOf<K>())
+            Free(vals as ptr<unsigned char>, room * SizeOf<V>())
+            state = 0 as ptr<unsigned char>
             keys = 0 as ptr<K>
             vals = 0 as ptr<V>
         }

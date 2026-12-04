@@ -1,7 +1,7 @@
 module signs
 
 void main() {
-    i32 a = 1
-    u32 b = 2
+    int a = 1
+    unsigned int b = 2
     var c = a + b
 }

@@ -1,33 +1,33 @@
 module lib
 
 public struct Vec {
-    f32 x
-    f32 y
+    float x
+    float y
 }
 
-public str first(str s) {
-    return s[0..s.find(" ") as u64]
+public string_view first(string_view s) {
+    return s[0..s.find(" ") as unsigned long]
 }
 
 public char upper(char c) {
     if (c >= 'a' && c <= 'z') {
-        return ((c as u32) - 32) as char
+        return ((c as unsigned int) - 32) as char
     }
     return c
 }
 
-public f32 avg(f32 a, f32 b) {
+public float avg(float a, float b) {
     return (a + b) / 2.0
 }
 
-public Vec make(f32 x, f32 y) {
+public Vec make(float x, float y) {
     return Vec { x = x, y = y }
 }
 
-public u64 length_of(str s) {
+public unsigned long length_of(string_view s) {
     return s.length
 }
 
-public bool starts_with_h(str s) {
+public bool starts_with_h(string_view s) {
     return s.startsWith("h")
 }

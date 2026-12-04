@@ -118,17 +118,17 @@ public void Fence(Order order) {
 
 // ---- waiting on a 32-bit word (futex)
 // Sleep while *w == value (it may also come back early; callers check again).
-unsafe void WaitWord(ptr<u32> w, u32 value) {
-    sys.Syscall6(sys.FUTEX, w as i64, 128, value as i64, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
+unsafe void WaitWord(ptr<unsigned int> w, unsigned int value) {
+    sys.Syscall6(sys.FUTEX, w as long, 128, value as long, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
 }
 // Wake up to `count` threads sleeping on w.
-unsafe void WakeWord(ptr<u32> w, i64 count) {
-    sys.Syscall6(sys.FUTEX, w as i64, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
+unsafe void WakeWord(ptr<unsigned int> w, long count) {
+    sys.Syscall6(sys.FUTEX, w as long, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
 }
 
 // A lock word: 0 free, 1 held, 2 held and someone may be waiting. Taking it: 0 to 1 when free; else mark it 2 and
 // sleep while it stays 2. Giving it back: set 0, and wake one sleeper if it was 2.
-unsafe void LockWord(ptr<u32> w) {
+unsafe void LockWord(ptr<unsigned int> w) {
     if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
         return
     }
@@ -136,19 +136,19 @@ unsafe void LockWord(ptr<u32> w) {
         WaitWord(w, 2)
     }
 }
-unsafe void UnlockWord(ptr<u32> w) {
+unsafe void UnlockWord(ptr<unsigned int> w) {
     if (sys.AtomicExchange(w, 0) == 2) {
         WakeWord(w, 1)
     }
 }
 // A notice (a condition variable): a counter that waiters read under the lock, then sleep on while it is unchanged.
-unsafe void Notify(ptr<u32> n) {
+unsafe void Notify(ptr<unsigned int> n) {
     sys.AtomicAdd(n, 1)
     WakeWord(n, 2147483647)
 }
 // Wait for the next Notify of n; `lock` is let go while waiting and held again after.
-unsafe void AwaitNotice(ptr<u32> n, ptr<u32> lock) {
-    u32 seen = sys.AtomicLoad(n)
+unsafe void AwaitNotice(ptr<unsigned int> n, ptr<unsigned int> lock) {
+    unsigned int seen = sys.AtomicLoad(n)
     UnlockWord(lock)
     WaitWord(n, seen)
     LockWord(lock)
@@ -156,7 +156,7 @@ unsafe void AwaitNotice(ptr<u32> n, ptr<u32> lock) {
 
 // ---- Mutex<T>: the data lives inside the lock (design note 5); Lock() gives a Guard, the only way to reach it.
 public struct Mutex<T> {
-    u32 state
+    unsigned int state
     T data
 
     public void Init(ref this, own T value) {
@@ -174,9 +174,9 @@ public struct Mutex<T> {
 // Access to a Mutex's data while its lock is held; the lock is let go when the Guard ends (its Cleanup).
 public struct Guard<T> {
     ptr<T> data
-    ptr<u32> lock
+    ptr<unsigned int> lock
 
-    public void Init(ref this, ptr<T> d, ptr<u32> l) {
+    public void Init(ref this, ptr<T> d, ptr<unsigned int> l) {
         data = d
         lock = l
     }
@@ -193,9 +193,9 @@ public struct Guard<T> {
     }
     void Cleanup(ref this) {
         unsafe {
-            if (lock as u64 != 0) {
+            if (lock as unsigned long != 0) {
                 UnlockWord(lock)
-                lock = 0 as ptr<u32>
+                lock = 0 as ptr<unsigned int>
             }
         }
     }
@@ -204,16 +204,16 @@ public struct Guard<T> {
 // ---- Channel<T>: a bounded queue between threads. Send waits while it is full, Receive while it is empty; after
 // Close, Send gives false (the value is cleaned up) and Receive gives the items left, then false.
 public struct Channel<T> {
-    u32 lock
-    u32 notEmpty  // notices: an item came in, or the channel closed
-    u32 notFull   // an item went out, or the channel closed
-    u32 closed
+    unsigned int lock
+    unsigned int notEmpty  // notices: an item came in, or the channel closed
+    unsigned int notFull   // an item went out, or the channel closed
+    unsigned int closed
     ptr<T> items
-    u64 room
-    u64 head
-    u64 count
+    unsigned long room
+    unsigned long head
+    unsigned long count
 
-    public void Init(ref this, u64 capacity) {
+    public void Init(ref this, unsigned long capacity) {
         if (capacity == 0) {
             panic("a Channel needs room for at least 1 item")
         }
@@ -232,9 +232,9 @@ public struct Channel<T> {
                 UnlockWord(&lock)
                 return false
             }
-            u64 at = (head + count) % room
+            unsigned long at = (head + count) % room
             items[at] = value
-            ptr<u64> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+            ptr<unsigned long> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
             *c = count + 1
             Notify(&notEmpty)
             UnlockWord(&lock)
@@ -253,8 +253,8 @@ public struct Channel<T> {
                 return false
             }
             out = items[head]
-            ptr<u64> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
-            ptr<u64> c = &count
+            ptr<unsigned long> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+            ptr<unsigned long> c = &count
             *h = (head + 1) % room
             *c = count - 1
             Notify(&notFull)
@@ -265,7 +265,7 @@ public struct Channel<T> {
     public void Close(this) {
         unsafe {
             LockWord(&lock)
-            ptr<u32> cl = &closed
+            ptr<unsigned int> cl = &closed
             *cl = 1
             Notify(&notEmpty)
             Notify(&notFull)
@@ -274,13 +274,13 @@ public struct Channel<T> {
     }
     void Cleanup(ref this) {
         unsafe {
-            if (items as u64 != 0) {
+            if (items as unsigned long != 0) {
                 while (count > 0) {
                     CleanupAt(items + head)
                     head = (head + 1) % room
                     count--
                 }
-                mem.Free(items as ptr<u8>, room * SizeOf<T>())
+                mem.Free(items as ptr<unsigned char>, room * SizeOf<T>())
                 items = 0 as ptr<T>
             }
         }

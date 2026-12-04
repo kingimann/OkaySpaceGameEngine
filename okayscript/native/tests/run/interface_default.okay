@@ -4,47 +4,47 @@ import std.mem
 // Interface methods with default bodies (design note 2.3): a struct or class that does not write the method gets the
 // default, which sees only the interface's own methods. A struct that writes it keeps its own.
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"
     }
-    f64 Double(this) {
+    double Double(this) {
         return Area() * 2.0              // another interface method, called on its own
     }
     void Describe(this) {
         print(this.Name())
         print(this.Area())
     }
-    void Grow(ref this, f64 by) {
+    void Grow(ref this, double by) {
         // a default that changes nothing: a shape that cannot grow
     }
 }
 
 struct Square : Shape {
-    f64 side
-    f64 Area(this) {
+    double side
+    double Area(this) {
         return side * side
     }
-    str Name(this) {
+    string_view Name(this) {
         return "square"
     }
-    void Grow(ref this, f64 by) {
+    void Grow(ref this, double by) {
         side = side + by
     }
 }
 
 struct Dot : Shape {
-    f64 Area(this) {
+    double Area(this) {
         return 0.0
     }
 }
 
 class Circle : Shape {
-    f64 r
-    void Init(ref this, f64 r0) {
+    double r
+    void Init(ref this, double r0) {
         r = r0
     }
-    f64 Area(this) {
+    double Area(this) {
         return 3.0 * r * r
     }
 }
@@ -54,7 +54,7 @@ void Show(Shape s) {
     print(s.Double())
 }
 
-f64 TwiceOf<T: Shape>(T s) {
+double TwiceOf<T: Shape>(T s) {
     return s.Double()                    // static dispatch reaches the default too
 }
 
@@ -76,8 +76,8 @@ void Run() {
     all.Push(Square { side = 1.0 })
     all.Push(Dot {})
     all.Push(Circle(2.0))
-    f64 total = 0.0
-    for (u64 i = 0; i < all.Length(); i++) {
+    double total = 0.0
+    for (unsigned long i = 0; i < all.Length(); i++) {
         total = total + all.Get(i).Double()
     }
     print(total)                         // 2 + 0 + 24

@@ -1,0 +1,125 @@
+module typenames
+
+// OkayScript's C++-style type names (owner, 2026-12-04), each one in every place a type can be written: variables,
+// parameters, results, fields, generics, arrays, slices, ptr<..>, casts (`as` and the C-style `(T)x`), function types,
+// construction calls `T()`, and SizeOf<T>() (across the C boundary: interop/cfunc.okay). The sizes are
+// the same on every target: signed char and unsigned char 1 byte, short 2, int 4, long 8 (also on Windows), float 4,
+// double 8, char 4, bool 1. Expected output worked out by hand.
+
+struct Mixed {
+    signed char a
+    unsigned char b
+    short c
+    unsigned short d
+    int e
+    unsigned int f
+    long g
+    unsigned long h
+    float i
+    double j
+    char k
+    bool l
+}
+
+long twice(int x) { return x * 2 }
+unsigned long widen(unsigned int x) { return x as unsigned long }
+unsigned char low(unsigned short x) { return (x & 255) as unsigned char }
+
+T Pick<T>(bool first, T a, T b) {
+    if (first) { return a }
+    return b
+}
+
+void main() {
+    int i = -3
+    long l = 9000000000
+    unsigned char b = 255
+    signed char sb = -100
+    short s = -32000
+    unsigned short us = 65000
+    unsigned int u = 4000000000
+    unsigned long ul = 18000000000000000000
+    float f = 1.5
+    double d = 2.25
+    print(twice(i))
+    print(l)
+    print(b)
+    print(sb)
+    print(s)
+    print(us)
+    print(u)
+    print(ul)
+    print(f)
+    print(d)
+
+    // sizes, the same on every target
+    print(SizeOf<signed char>())
+    print(SizeOf<unsigned char>())
+    print(SizeOf<short>())
+    print(SizeOf<unsigned short>())
+    print(SizeOf<int>())
+    print(SizeOf<unsigned int>())
+    print(SizeOf<long>())
+    print(SizeOf<unsigned long>())
+    print(SizeOf<float>())
+    print(SizeOf<double>())
+    print(SizeOf<char>())
+    print(SizeOf<bool>())
+    print(SizeOf<Mixed>())  // 1+1+2+2+4+4+8+8+4+8+4+1 = 47, laid out with alignment: 56
+
+    // arrays, slices and pointers of multi-word types
+    unsigned char[4] bytes = [1, 2, 3, 250]
+    unsigned char[] view = bytes[1..3]
+    unsigned long sum = 0
+    foreach (x in bytes) sum += x as unsigned long
+    print(sum)                   // 256
+    print(view[0] + view[1])     // 5
+    unsigned int[2][3] grid
+    grid[1][2] = 7
+    print(grid[1][2])
+    unsafe {
+        ptr<unsigned short> p = &us
+        print(p[0])              // 65000
+    }
+
+    // generics
+    List<unsigned char> list = List<unsigned char>()
+    list.Push(200)
+    list.Push(55)
+    print((list.Get(0) as int) + (list.Get(1) as int))   // 255
+    Map<unsigned long, signed char> m = Map<unsigned long, signed char>()
+    m.Set(5, -7)
+    print(m.Get(5))
+    print(Pick<unsigned short>(false, 1, 2))
+    print(Pick(true, 'x', 'y'))
+
+    // casts: `as`, and the C-style cast with one or two words
+    print(-1 as unsigned int)                 // 4294967295
+    print(300 as unsigned char)               // 44
+    print((unsigned long)u + 1)               // 4000000001
+    print((signed char)b)                     // -1
+    print((double)f * 2.0)                    // 3.0
+    print(widen(u))
+    print(low(65000))                         // 232
+
+    // construction calls make a zero
+    print(unsigned int())
+    print(signed char())
+
+    // function types
+    (unsigned char, unsigned char) => unsigned int join = (unsigned char x, unsigned char y) => (x as unsigned int) * 256 + y
+    print(join(1, 2))                          // 258
+
+    // a struct with every type
+    Mixed mx = Mixed { a = -1, b = 1, c = -2, d = 2, e = -3, f = 3, g = -4, h = 4, i = 0.5, j = 0.25, k = 'z', l = true }
+    print(mx.a + (mx.b as signed char))
+    print(mx.h)
+    print(mx.k)
+
+    // string (owned, std.text) and string_view (borrowed)
+    string_view sv = "view"
+    string owned = string(sv)
+    owned.Append("ed")
+    print(owned.AsStr())
+    print(sv.length)
+}

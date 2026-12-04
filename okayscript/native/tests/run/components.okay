@@ -4,63 +4,63 @@ module components
 import std.mem
 
 interface Component {
-    void Update(ref this, f32 dt)
-    i32 Order(this)
-    str Name(this)
+    void Update(ref this, float dt)
+    int Order(this)
+    string_view Name(this)
 }
 struct Mover : Component {
-    f32 pos
-    f32 speed
-    void Update(ref this, f32 dt) { pos = pos + speed * dt }
-    i32 Order(this) { return pos as i32 }
-    str Name(this) { return "mover" }
+    float pos
+    float speed
+    void Update(ref this, float dt) { pos = pos + speed * dt }
+    int Order(this) { return pos as int }
+    string_view Name(this) { return "mover" }
 }
 struct Timer : Component {
-    f32 left
-    String label
-    void Update(ref this, f32 dt) {
+    float left
+    string label
+    void Update(ref this, float dt) {
         left = left - dt
         if (left < 0.0) {
             left = 0.0
         }
     }
-    i32 Order(this) { return (left * 10.0) as i32 }
-    str Name(this) { return "timer" }
+    int Order(this) { return (left * 10.0) as int }
+    string_view Name(this) { return "timer" }
 }
 struct World {
     List<Component> parts
-    (str, i32) => void report
-    void Frame(ref this, f32 dt) {
-        for (u64 i = 0; i < parts.Length(); i++) {
+    (string_view, int) => void report
+    void Frame(ref this, float dt) {
+        for (unsigned long i = 0; i < parts.Length(); i++) {
             parts.At(i).Update(dt)
         }
     }
     void Report(this) {
-        for (u64 i = 0; i < parts.Length(); i++) {
+        for (unsigned long i = 0; i < parts.Length(); i++) {
             report(parts[i].Name(), parts[i].Order())
         }
     }
 }
-void Show(str name, i32 order) {
+void Show(string_view name, int order) {
     print(name)
     print(order)
 }
 void main() {
     World w = World { parts = List<Component>(), report = Show }
     w.parts.Push(Mover { pos = 0.0, speed = 3.0 })
-    w.parts.Push(Timer { left = 2.0, label = String("t1") })
+    w.parts.Push(Timer { left = 2.0, label = string("t1") })
     w.parts.Push(Mover { pos = 10.0, speed = -2.0 })
-    w.parts.Push(Timer { left = 0.5, label = String("t2") })
-    for (i32 f = 0; f < 3; f++) {
+    w.parts.Push(Timer { left = 0.5, label = string("t2") })
+    for (int f = 0; f < 3; f++) {
         w.Frame(0.5)
     }
-    i32 direction = -1  // chosen at run time: largest order first
+    int direction = -1  // chosen at run time: largest order first
     w.parts.SortBy((a, b) => a.Order() * direction < b.Order() * direction)
     w.Report()
     // a counting reporter: an `own` lambda that keeps a copy of `prefix`
-    String prefix = String("seen ")
-    w.report = own (str name, i32 order) => {
-        print(prefix.Length() as i32 + order)
+    string prefix = string("seen ")
+    w.report = own (string_view name, int order) => {
+        print(prefix.Length() as int + order)
     }
     w.Report()
     print(mem.LiveBlocks())

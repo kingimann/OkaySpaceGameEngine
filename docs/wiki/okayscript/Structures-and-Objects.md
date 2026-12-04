@@ -46,13 +46,13 @@ has a [starting value](#field-starting-values) (OS2010 otherwise). Fields are re
 module main
 
 struct Vec2 {
-    f64 x
-    f64 y
+    double x
+    double y
 }
 
 struct Rect { Vec2 min; Vec2 max }
 
-f64 Area(Rect r) {
+double Area(Rect r) {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
 }
 
@@ -80,8 +80,8 @@ A struct literal must set every field that has no starting value:
 module main
 
 struct Vec2 {
-    f64 x
-    f64 y
+    double x
+    double y
 }
 
 void main() {
@@ -98,9 +98,9 @@ main.okay:9:14: error OS2010: field `y` of Vec2 is not set (and has no starting 
 Rules:
 
 - A struct cannot contain itself directly (OS2018); use a `Box<T>`, a `List<T>` or a class for recursive data.
-- A struct field cannot be a slice (`T[]`, OS2011) or a borrow; it can be an array (`i32[4]`), another struct, an enum,
-  a `str`, a raw pointer, a function value, a `String`, a `List`, a `Box`, an interface value or a class reference.
-- A struct that holds a value that needs cleanup (a `String`, a `List`...) needs cleanup itself, so it **moves**
+- A struct field cannot be a slice (`T[]`, OS2011) or a borrow; it can be an array (`int[4]`), another struct, an enum,
+  a `string_view`, a raw pointer, a function value, a `string`, a `List`, a `Box`, an interface value or a class reference.
+- A struct that holds a value that needs cleanup (a `string`, a `List`...) needs cleanup itself, so it **moves**
   instead of being copied (see [Memory Management](Memory-Management#moves)).
 - Structs are compared with `==` only if they have an `Equals` method ([Operators](#operators)).
 
@@ -108,7 +108,7 @@ Rules:
 
 **Status: Implemented.**
 
-A field may have a starting value: `i32 hp = 100`. It is used by `T()`, by `T(args)` (before `Init` runs), by a struct
+A field may have a starting value: `int hp = 100`. It is used by `T()`, by `T(args)` (before `Init` runs), by a struct
 literal that leaves the field out, and by arrays and module variables that start without a value. The value is worked
 out where it is needed, in the struct's own module, so it may name that module's constants.
 
@@ -118,11 +118,11 @@ module main
 const BASE = 40
 
 struct Stats {
-    i32 hp = BASE + 60
-    f32 speed = 2.5
+    int hp = BASE + 60
+    float speed = 2.5
     bool alive = true
-    str name = "nobody"
-    i64 kills
+    string_view name = "nobody"
+    long kills
 }
 
 void main() {
@@ -147,7 +147,7 @@ nobody
 100
 ```
 
-In `T()`, arrays and module variables, a field without a starting value starts as zeros (0, `false`, an empty `str`,
+In `T()`, arrays and module variables, a field without a starting value starts as zeros (0, `false`, an empty `string_view`,
 a null pointer), when its type allows zeros. A struct literal must still name it.
 
 ## Methods
@@ -172,14 +172,14 @@ write `ref`.
 module main
 
 struct Counter {
-    i32 hits
-    i32 misses
+    int hits
+    int misses
 
     void Hit(ref this) { hits++ }
-    void Miss(ref this, i32 n) {
+    void Miss(ref this, int n) {
         misses += n
     }
-    i32 Total() { return hits + misses }
+    int Total() { return hits + misses }
     Counter Reset(own this) {
         return Counter { hits = 0, misses = 0 }
     }
@@ -212,7 +212,7 @@ void main() {
 module main
 
 struct Counter {
-    i32 hits
+    int hits
     void Hit(this) { hits++ }
 }
 
@@ -245,21 +245,21 @@ are refused (OS2004); give them different names, or use [default argument values
 - A struct literal (`T { ... }`) does not run `Init`; it must set every field that has no starting value (OS2010),
   even one that could be zero.
 - `Init` cannot throw an error (OS2095): write a function that makes the value and throws.
-- For built-in types, `i32()` is 0, `bool()` is `false`, and so on.
+- For built-in types, `int()` is 0, `bool()` is `false`, and so on.
 
 ```okayscript run
 module main
 
 struct Account {
-    str owner
-    i64 cents = 0
-    i32 version = 1
+    string_view owner
+    long cents = 0
+    int version = 1
 
-    void Init(ref this, str who, i64 start) {
+    void Init(ref this, string_view who, long start) {
         owner = who
         cents = start
     }
-    void Deposit(ref this, i64 amount) {
+    void Deposit(ref this, long amount) {
         cents += amount
     }
 }
@@ -270,7 +270,7 @@ void main() {
     print(a.owner)
     print(a.cents)
     print(a.version)
-    print(i32())
+    print(int())
 }
 ```
 
@@ -285,7 +285,7 @@ Ann
 module main
 
 struct P {
-    i32 x
+    int x
 }
 
 void main() {
@@ -321,25 +321,25 @@ size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whethe
 module main
 
 struct Mixed {
-    u8 a
-    i64 b
+    unsigned char a
+    long b
     bool c
-    i16 d
-    u32 e
+    short d
+    unsigned int e
 }
 
 void main() {
     var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
     unsafe {
-        u64 base = &m as u64
-        print((&m.b as u64) - base)
-        print((&m.c as u64) - base)
-        print((&m.d as u64) - base)
-        print((&m.e as u64) - base)
+        unsigned long base = &m as unsigned long
+        print((&m.b as unsigned long) - base)
+        print((&m.c as unsigned long) - base)
+        print((&m.d as unsigned long) - base)
+        print((&m.e as unsigned long) - base)
     }
     print(SizeOf<Mixed>())
     print(NeedsCleanup<Mixed>())
-    print(NeedsCleanup<String>())
+    print(NeedsCleanup<string>())
 }
 ```
 
@@ -354,7 +354,7 @@ true
 ```
 
 A struct's layout is the C layout for structs of numbers, bools and pointers, which is what
-[Native Library Interoperability](Native-Library-Interoperability) relies on. An array field (`i32[3]`) is laid out
+[Native Library Interoperability](Native-Library-Interoperability) relies on. An array field (`int[3]`) is laid out
 inline. One array type may hold at most 1 MiB.
 
 ## Enums
@@ -362,11 +362,11 @@ inline. One array type may hold at most 1 MiB.
 **Status: Implemented.**
 
 A plain enum names a set of whole-number cases. Cases count up from 0, or from a value given with `=`. The number type
-under it is chosen by the compiler, or written after a colon (`enum Small : u8`). A value that does not fit the type is
+under it is chosen by the compiler, or written after a colon (`enum Small : unsigned char`). A value that does not fit the type is
 OS2003.
 
 - A case is written `Color.Red`; inside `match` and `case` the enum name may be left out.
-- `==` and `!=` compare plain enums. `as` turns one into a whole number (`Color.Blue as i32`); the other way is refused
+- `==` and `!=` compare plain enums. `as` turns one into a whole number (`Color.Blue as int`); the other way is refused
   (OS2016): name a case.
 - `switch` works on plain enums (see [Functions and Control Flow](Functions-and-Control-Flow)).
 - A plain enum can start as zeros only if one case is 0 (OS2054 otherwise).
@@ -376,9 +376,9 @@ module main
 
 enum Color { Red, Green = 5, Blue }
 
-enum Small : u8 { A, B, C = 200 }
+enum Small : unsigned char { A, B, C = 200 }
 
-str Name(Color c) {
+string_view Name(Color c) {
     switch (c) {
         case Color.Red: return "red"
         case Color.Green: return "green"
@@ -389,8 +389,8 @@ str Name(Color c) {
 void main() {
     Color c = Color.Blue
     print(Name(c))
-    print(c as i32)
-    print(Small.C as u8)
+    print(c as int)
+    print(Small.C as unsigned char)
     print(c == Color.Blue)
     print(SizeOf<Small>())
 }
@@ -408,7 +408,7 @@ true
 
 **Status: Implemented.**
 
-A case may carry values: `Circle(f64 r)`. Such an enum is laid out as the tag (which case it is) followed by room for
+A case may carry values: `Circle(double r)`. Such an enum is laid out as the tag (which case it is) followed by room for
 the largest case. Values are made with `Shape.Circle(2.0)`; a case with data must be given its values (OS2005). Enums
 with data cannot be compared with `==` (OS2012): use `match`. An enum that holds a value that needs cleanup needs
 cleanup itself. A recursive enum goes through `Box<T>` (see [Memory Management](Memory-Management#box)).
@@ -420,7 +420,7 @@ Generic enums work the same way: `enum Maybe<T> { Some(T value), Nothing }`.
 **Status: Implemented.**
 
 `match (value) { pattern => result ... }` picks the first arm whose pattern fits. It works on enums (plain, with data,
-generic), whole numbers, chars, bools and strs. An arm's right side is one statement or a `{ }` block.
+generic), whole numbers, chars, bools and `string_view`s. An arm's right side is one statement or a `{ }` block.
 
 Patterns:
 
@@ -435,19 +435,19 @@ Patterns:
 
 The checker proves two things:
 
-- **Every value has an arm** (OS2050, which names the missing cases). A match on numbers or strs needs `_`.
+- **Every value has an arm** (OS2050, which names the missing cases). A match on numbers or `string_view`s needs `_`.
 - **Every arm can be reached** (OS2051).
 
 ```okayscript run
 module main
 
 enum Shape {
-    Circle(i64 r),
-    Rect(i64 w, i64 h),
+    Circle(long r),
+    Rect(long w, long h),
     Dot
 }
 
-i64 Area(Shape s) {
+long Area(Shape s) {
     match (s) {
         Circle(r) => return 3 * r * r
         Rect(w, h) if w == h => return w * w
@@ -458,7 +458,7 @@ i64 Area(Shape s) {
 
 void main() {
     Shape[4] all = [Shape.Circle(2), Shape.Rect(3, 3), Shape.Rect(2, 5), Shape.Dot]
-    i64 sum = 0
+    long sum = 0
     foreach (s in all) {
         sum += Area(s)
     }
@@ -467,7 +467,7 @@ void main() {
         31 => print("thirty-one")
         _ => print("something else")
     }
-    str word = "beta"
+    string_view word = "beta"
     match (word) {
         "alpha" => print(1)
         "beta" => {
@@ -490,12 +490,12 @@ found beta
 module main
 
 enum Shape {
-    Circle(i64 r),
-    Rect(i64 w, i64 h),
+    Circle(long r),
+    Rect(long w, long h),
     Dot
 }
 
-i64 Area(Shape s) {
+long Area(Shape s) {
     match (s) {
         Circle(r) => return r
         Dot => return 0
@@ -528,16 +528,16 @@ may be missing, `weak` fields and `as` all use it.
 ```okayscript run
 module main
 
-i32? Find(i32[] xs, i32 want) {
-    for (u64 i = 0; i < xs.length; i++) {
+int? Find(int[] xs, int want) {
+    for (unsigned long i = 0; i < xs.length; i++) {
         if (xs[i] == want) {
-            return Optional<i32>.Has(i as i32)
+            return Optional<int>.Has(i as int)
         }
     }
-    return Optional<i32>.None
+    return Optional<int>.None
 }
 
-void Show(i32? r) {
+void Show(int? r) {
     match (r) {
         Has(i) => print(i)
         None => print("missing")
@@ -545,7 +545,7 @@ void Show(i32? r) {
 }
 
 void main() {
-    i32[4] xs = [5, 6, 7, 8]
+    int[4] xs = [5, 6, 7, 8]
     Show(Find(xs, 7))
     Show(Find(xs, 9))
 }
@@ -566,7 +566,7 @@ compiler (stage 4 of the design note lists them); `??` is refused by the parser 
 A function, struct or enum can take type parameters in `< >`. The compiler makes one copy per distinct list of type
 arguments ("monomorphization"), so a generic costs nothing at run time. Type arguments are worked out from the
 arguments, from the type the value goes to, and from `Init`'s parameters; write them when they cannot be
-(`Zero<i32>()`, OS2053 otherwise). A wrong number of type arguments is OS2056.
+(`Zero<int>()`, OS2053 otherwise). A wrong number of type arguments is OS2056.
 
 Each copy is checked on its own: `Max<T>` that uses `>` works for numbers and chars, and `Max<bool>` is refused at the
 call that makes it (OS2012, naming the copy). To check a generic once, against a set of methods, give it a
@@ -610,16 +610,16 @@ T Sum<T>(T[] xs) {
 
 void main() {
     print(Max(3, 7))
-    print(Max<i64>(10, -2))
+    print(Max<long>(10, -2))
     print(Max('a', 'z'))
-    var p = Pair<i32, str> { first = 1, second = "one" }
+    var p = Pair<int, string_view> { first = 1, second = "one" }
     var q = p.Swapped()
     print(q.first)
     print(Or(Maybe.Some(42), 0))
-    print(Or(Maybe<i64>.Nothing, 9))
-    f64[2] b = [0.5, 0.25]
+    print(Or(Maybe<long>.Nothing, 9))
+    double[2] b = [0.5, 0.25]
     print(Sum(b))
-    print(SizeOf<Pair<i32, str>>())
+    print(SizeOf<Pair<int, string_view>>())
 }
 ```
 
@@ -656,30 +656,30 @@ only looked at, with no heap block.
 module main
 
 interface Shape {
-    f64 Area(this)
-    void Grow(ref this, f64 by)
+    double Area(this)
+    void Grow(ref this, double by)
 }
 
 interface Named {
-    str Name(this)
+    string_view Name(this)
 }
 
 struct Circle : Shape, Named {
-    f64 r
-    f64 Area(this) { return 3.0 * r * r }
-    void Grow(ref this, f64 by) { r = r + by }
-    str Name(this) { return "circle" }
+    double r
+    double Area(this) { return 3.0 * r * r }
+    void Grow(ref this, double by) { r = r + by }
+    string_view Name(this) { return "circle" }
 }
 
 struct Square : Shape {
-    f64 side
-    f64 Area(this) { return side * side }
-    void Grow(ref this, f64 by) { side = side + by }
+    double side
+    double Area(this) { return side * side }
+    void Grow(ref this, double by) { side = side + by }
 }
 
-f64 Total(List<Shape> shapes) {
-    f64 t = 0.0
-    for (u64 i = 0; i < shapes.Length(); i++) {
+double Total(List<Shape> shapes) {
+    double t = 0.0
+    for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes[i].Area()
     }
     return t
@@ -711,7 +711,7 @@ void main() {
 Rules and limits:
 
 - Interface methods take `this` or `ref this`, never `own this` (OS2063), and cannot return a `ref` place (OS2063).
-- An interface method may throw (`f64 Area(this) throws E`); the struct's method that implements it must say the same
+- An interface method may throw (`double Area(this) throws E`); the struct's method that implements it must say the same
   `throws E`, or neither throws (OS2095). See [typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - An interface value has no zero, so a struct holding one cannot be made with `T()` (OS2054).
 - A struct that does not say `: Shape` (or get it through [`extend`](#extend-adding-methods-and-interfaces-to-a-type))
@@ -734,27 +734,27 @@ gets the default; one that writes it keeps its own.
 module defaults
 
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"                   // a default body
     }
-    f64 Double(this) {
+    double Double(this) {
         return Area() * 2.0              // a default may call the interface's other methods
     }
 }
 
 struct Square : Shape {
-    f64 side
-    f64 Area(this) {
+    double side
+    double Area(this) {
         return side * side
     }
-    str Name(this) {
+    string_view Name(this) {
         return "square"                  // writes its own: the default is not used
     }
 }
 
 struct Dot : Shape {
-    f64 Area(this) {
+    double Area(this) {
         return 0.0
     }                                    // takes both defaults
 }
@@ -786,13 +786,13 @@ A default that reads a field of the struct:
 module defaultfield
 
 interface Named {
-    str Name(this) {
+    string_view Name(this) {
         return this.label
     }
 }
 
 struct Tag : Named {
-    str label
+    string_view label
 }
 
 void main() {
@@ -807,7 +807,7 @@ defaultfield.okay:5:21: error OS2063: a default body of Named sees only Named's 
                         ^
 ```
 
-Fix: add a method to the interface (`str Label(this)`) and call it from the default.
+Fix: add a method to the interface (`string_view Label(this)`) and call it from the default.
 
 ### Interfaces that extend another
 
@@ -824,31 +824,31 @@ Shape too, and a type parameter `T: Solid` has Shape's methods. Chains are fine 
 module bases
 
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 
 interface Solid : Shape {
-    f64 Volume(this)
-    f64 Density(this) {
+    double Volume(this)
+    double Density(this) {
         return Volume() / Area()         // a default may use the base interface's methods
     }
 }
 
 struct Cube : Solid {
-    f64 s
-    f64 Area(this) {
+    double s
+    double Area(this) {
         return 6.0 * s * s
     }
-    f64 Volume(this) {
+    double Volume(this) {
         return s * s * s
     }
 }
 
-f64 AreaOf(Shape x) {
+double AreaOf(Shape x) {
     return x.Area()
 }
 
-f64 Heavy<T: Solid>(T x) {
+double Heavy<T: Solid>(T x) {
     return x.Density() + x.Area()        // a constraint by Solid has Shape's methods too
 }
 
@@ -873,12 +873,12 @@ void main() {
 ### Generic interfaces and generic structs that implement one
 
 - **Generic interfaces**: `interface Source<T>`, `interface Keyed<K, V>`, `interface Sink<T> : Source<T>`. Each list
-  of type arguments is an interface of its own (`Source<i64>` and `Source<str>` are different interfaces). A struct
-  implements one instance (`struct Range : Source<i64>`); a constraint can name one (`S: Source<i64>`, or
+  of type arguments is an interface of its own (`Source<long>` and `Source<string_view>` are different interfaces). A struct
+  implements one instance (`struct Range : Source<long>`); a constraint can name one (`S: Source<long>`, or
   `M: Keyed<K, V>` using the generic's other type parameters). The name without its type arguments is OS2056. A
   constraint on the interface's own type parameter (`interface Box<T: Shape>`) is OS2011.
-- **A generic struct that implements an interface**: `struct Stack<T> : Sized`. Each instance (`Stack<i64>`,
-  `Stack<str>`) implements it, and a default body works for instances too. An instance that lacks a method the
+- **A generic struct that implements an interface**: `struct Stack<T> : Sized`. Each instance (`Stack<long>`,
+  `Stack<string_view>`) implements it, and a default body works for instances too. An instance that lacks a method the
   interface needs is refused where it is first used (OS2063, naming the instance).
 
 ```okayscript run
@@ -890,16 +890,16 @@ interface Source<T> {
 }
 
 interface Sized {
-    u64 Count(this)
+    unsigned long Count(this)
     bool Empty(this) {
         return Count() == 0
     }
 }
 
-struct Range : Source<i64> {
-    i64 at
-    i64 end
-    bool Next(ref this, ref i64 out) {
+struct Range : Source<long> {
+    long at
+    long end
+    bool Next(ref this, ref long out) {
         if (at >= end) {
             return false
         }
@@ -909,20 +909,20 @@ struct Range : Source<i64> {
     }
 }
 
-// A generic struct that implements an interface: each instance (Stack<i64>, Stack<str>) implements it.
+// A generic struct that implements an interface: each instance (Stack<long>, Stack<str>) implements it.
 struct Stack<T> : Sized {
     List<T> items
     void Push(ref this, T v) {
         items.Push(v)
     }
-    u64 Count(this) {
+    unsigned long Count(this) {
         return items.Length()
     }
 }
 
-i64 SumAll<S: Source<i64>>(ref S src) {
-    i64 total = 0
-    i64 v = 0
+long SumAll<S: Source<long>>(ref S src) {
+    long total = 0
+    long v = 0
     while (src.Next(ref v)) {
         total += v
     }
@@ -933,12 +933,12 @@ void main() {
     Range r = Range { at = 1, end = 5 }
     print(SumAll<Range>(ref r))
     List<Sized> all = List<Sized>()
-    Stack<i64> a = Stack<i64>()
+    Stack<long> a = Stack<long>()
     a.Push(4)
     a.Push(5)
     all.Push(a)
-    all.Push(Stack<str>())
-    for (u64 i = 0; i < all.Length(); i++) {
+    all.Push(Stack<string_view>())
+    for (unsigned long i = 0; i < all.Length(); i++) {
         print(all.Get(i).Count())
         print(all.Get(i).Empty())
     }
@@ -966,36 +966,36 @@ Constraints work on generic functions and generic structs.
 module main
 
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 
 interface Named {
-    str Name(this)
+    string_view Name(this)
 }
 
 struct Circle : Shape, Named {
-    f64 r
-    f64 Area(this) { return 3.0 * r * r }
-    str Name(this) { return "circle" }
+    double r
+    double Area(this) { return 3.0 * r * r }
+    string_view Name(this) { return "circle" }
 }
 
 struct Square : Shape {
-    f64 side
-    f64 Area(this) { return side * side }
+    double side
+    double Area(this) { return side * side }
 }
 
-f64 AreaOf<T: Shape>(T s) {
+double AreaOf<T: Shape>(T s) {
     return s.Area()
 }
 
-str Describe<T: Shape + Named>(T s) {
+string_view Describe<T: Shape + Named>(T s) {
     return s.Name()
 }
 
 struct Pair<T: Shape> {
     T a
     T b
-    f64 Sum(this) { return a.Area() + b.Area() }
+    double Sum(this) { return a.Area() + b.Area() }
 }
 
 void main() {
@@ -1018,14 +1018,14 @@ circle
 module main
 
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 
 struct Rock {
-    f64 weight
+    double weight
 }
 
-f64 AreaOf<T: Shape>(T s) {
+double AreaOf<T: Shape>(T s) {
     return s.Area()
 }
 
@@ -1035,9 +1035,9 @@ void main() {
 ```
 
 ```text
-main.okay:11:15: error OS2062: Rock does not implement Shape, which AreaOf needs of `T` (used at main.okay:16:11)
-    f64 AreaOf<T: Shape>(T s) {
-                  ^
+main.okay:11:18: error OS2062: Rock does not implement Shape, which AreaOf needs of `T` (used at main.okay:16:11)
+    double AreaOf<T: Shape>(T s) {
+                     ^
 ```
 
 ## extend: adding methods and interfaces to a type
@@ -1067,9 +1067,9 @@ module geometry
 
 // A library's type, written without knowing the interface the program gives it.
 public struct Rect {
-    public f64 w
-    public f64 h
-    public f64 Area(this) {
+    public double w
+    public double h
+    public double Area(this) {
         return w * h
     }
 }
@@ -1081,18 +1081,18 @@ import std.mem
 import geometry
 
 interface Shape {
-    f64 Area(this)
-    str Name(this) {
+    double Area(this)
+    string_view Name(this) {
         return "shape"
     }
 }
 
 // Give the library's Rect this program's interface, and a new method.
 extend geometry.Rect : Shape {
-    str Name(this) {
+    string_view Name(this) {
         return "rect"
     }
-    f64 Perimeter(this) {
+    double Perimeter(this) {
         return 2.0 * (w + h)
     }
 }
@@ -1130,7 +1130,7 @@ rect
 module extendbad
 
 struct P {
-    i64 x
+    long x
 }
 
 extend P {
@@ -1162,17 +1162,17 @@ On an interface value:
 module main
 
 interface Shape {
-    f64 Area(this)
+    double Area(this)
 }
 
 struct Circle : Shape {
-    f64 r
-    f64 Area(this) { return 3.0 * r * r }
+    double r
+    double Area(this) { return 3.0 * r * r }
 }
 
 struct Label : Shape {
-    String text
-    f64 Area(this) { return 0.0 }
+    string text
+    double Area(this) { return 0.0 }
 }
 
 void Look(Shape s) {
@@ -1188,7 +1188,7 @@ void Look(Shape s) {
 
 void main() {
     Shape one = Circle { r = 2.0 }
-    Shape two = Label { text = String("hello") }
+    Shape two = Label { text = string("hello") }
     print(one is Circle)
     print(two is Circle)
     Look(one)
@@ -1225,25 +1225,25 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 | `x[i] = v`, `x[i] += v` | `At` | `ref T At(ref this, I i)` |
 
 `a += b` means `a = a + b` (the same for the other compound operators). The other operand may be of another type
-(`V2 Times(this, f32 s)` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
+(`V2 Times(this, float s)` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
 `List` and `Map` have `Get` and `At`, so `list[i]` and `map[key] = v` work.
 
 ```okayscript run
 module main
 
 struct V2 {
-    f32 x
-    f32 y
+    float x
+    float y
     V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
     V2 Minus(this, V2 o) { return V2 { x = x - o.x, y = y - o.y } }
-    V2 Times(this, f32 s) { return V2 { x = x * s, y = y * s } }
+    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
     V2 Negate(this) { return V2 { x = -x, y = -y } }
     bool Equals(this, V2 o) { return x == o.x && y == o.y }
 }
 
 struct Money {
-    i64 cents
-    i32 Compare(this, Money o) {
+    long cents
+    int Compare(this, Money o) {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
@@ -1251,9 +1251,9 @@ struct Money {
 }
 
 struct Triple {
-    i32[3] v
-    ref i32 Get(this, u64 i) { return v[i] }
-    ref i32 At(ref this, u64 i) { return v[i] }
+    int[3] v
+    ref int Get(this, unsigned long i) { return v[i] }
+    ref int At(ref this, unsigned long i) { return v[i] }
 }
 
 void main() {
@@ -1320,20 +1320,20 @@ starting value; a `weak` field left out starts empty).
 module main
 
 interface Describes {
-    str Kind(this)
+    string_view Kind(this)
 }
 
 class Account : Describes {
-    str owner
-    i64 cents
+    string_view owner
+    long cents
 
-    void Init(ref this, str who) {
+    void Init(ref this, string_view who) {
         owner = who
     }
-    void Deposit(ref this, i64 amount) {
+    void Deposit(ref this, long amount) {
         cents += amount
     }
-    str Kind(this) { return "account" }
+    string_view Kind(this) { return "account" }
 }
 
 void PayInterest(Account a) {
@@ -1384,16 +1384,16 @@ interfaces, functions, constants and module variables.
 module geo
 
 public struct Vec2 {
-    f64 x
-    f64 y
-    f64 Length2(this) { return x * x + y * y }
+    double x
+    double y
+    double Length2(this) { return x * x + y * y }
 }
 
-public Vec2 Make(f64 x, f64 y) {
+public Vec2 Make(double x, double y) {
     return Vec2 { x = x, y = y }
 }
 
-f64 Helper() {
+double Helper() {
     return 1.0
 }
 ```
@@ -1416,7 +1416,7 @@ void main() {
 
 Fields and methods of a public struct can be used from any module whether or not they are marked `public` (the
 compiler accepts the word on them, but does not check it today). The prelude's public names (`print`, `List`, `Map`,
-`String`, `Box`, `Optional`, `LiveBlocks` and the rest of `std.core`, `std.mem`, `std.collections` and `std.text`)
+`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `std.core`, `std.mem`, `std.collections` and `std.text`)
 are usable everywhere without an import or a module name.
 
 ## Not done yet

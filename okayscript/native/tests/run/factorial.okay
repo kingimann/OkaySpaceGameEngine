@@ -1,11 +1,11 @@
 module factorial
 
-i64 fact(i64 n) {
+long fact(long n) {
     if (n <= 1) { return 1 }
     return n * fact(n - 1)
 }
 
-u64 factU(u64 n) {
+unsigned long factU(unsigned long n) {
     if (n == 0) { return 1 }
     return n * factU(n - 1)
 }

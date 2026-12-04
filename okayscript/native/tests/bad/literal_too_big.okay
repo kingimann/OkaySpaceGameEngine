@@ -1,5 +1,5 @@
 module toobig
 
 void main() {
-    u8 b = 256
+    unsigned char b = 256
 }

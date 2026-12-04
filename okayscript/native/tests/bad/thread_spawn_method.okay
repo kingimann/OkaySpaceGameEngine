@@ -2,6 +2,6 @@ module thread_spawn_method
 import std.thread
 
 void main() {
-    List<i64> l = List<i64>()
+    List<long> l = List<long>()
     var h = spawn l.Length()
 }

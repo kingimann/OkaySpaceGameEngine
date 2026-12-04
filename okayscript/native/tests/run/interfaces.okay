@@ -7,69 +7,69 @@ module interfaces
 import std.mem
 
 interface Shape {
-    f64 Area(this)
-    void Grow(ref this, f64 by)
+    double Area(this)
+    void Grow(ref this, double by)
 }
 interface Named {
-    str Name(this)
+    string_view Name(this)
 }
 struct Circle : Shape, Named {
-    f64 r
-    f64 Area(this) { return 3.0 * r * r }
-    void Grow(ref this, f64 by) { r = r + by }
-    str Name(this) { return "circle" }
+    double r
+    double Area(this) { return 3.0 * r * r }
+    void Grow(ref this, double by) { r = r + by }
+    string_view Name(this) { return "circle" }
 }
 struct Square : Shape {
-    f64 side
-    String label
-    f64 Area(this) { return side * side }
-    void Grow(ref this, f64 by) { side = side + by }
+    double side
+    string label
+    double Area(this) { return side * side }
+    void Grow(ref this, double by) { side = side + by }
 }
-f64 Total(List<Shape> shapes) {
-    f64 t = 0.0
-    for (u64 i = 0; i < shapes.Length(); i++) {
+double Total(List<Shape> shapes) {
+    double t = 0.0
+    for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes[i].Area()
     }
     return t
 }
 // static dispatch: one compiled copy per type, each with a direct call
-f64 AreaOf<T: Shape>(T s) {
+double AreaOf<T: Shape>(T s) {
     return s.Area()
 }
-str Describe<T: Shape + Named>(T s) {
+string_view Describe<T: Shape + Named>(T s) {
     return s.Name()
 }
 // a generic struct whose type parameter must implement Shape
 struct Pair<T: Shape> {
     T a
     T b
-    f64 Sum(this) { return a.Area() + b.Area() }
+    double Sum(this) { return a.Area() + b.Area() }
 }
-f64 Look(Shape s) {
+double Look(Shape s) {
     return s.Area()
 }
 Shape Make(bool round) {
     if (round) {
         return Circle { r = 1.0 }
     }
-    return Square { side = 3.0, label = String("made") }
+    return Square { side = 3.0, label = string("made") }
 }
 void main() {
     List<Shape> shapes = List<Shape>()
     shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Square { side = 2.0, label = String("sq") })
+    shapes.Push(Square { side = 2.0, label = string("sq") })
     print(Total(shapes))
     shapes.At(0).Grow(1.0)
     print(Total(shapes))
     print(AreaOf(Circle { r = 2.0 }))
-    print(AreaOf(Square { side = 1.5, label = String("x") }))
+    print(AreaOf(Square { side = 1.5, label = string("x") }))
     print(Describe(Circle { r = 1.0 }))
     Pair<Circle> p = Pair<Circle> { a = Circle { r = 1.0 }, b = Circle { r = 2.0 } }
     print(p.Sum())
     Circle c = Circle { r = 3.0 }
     print(Look(c))  // lent: c stays c's
     print(c.r)
-    Shape one = Square { side = 5.0, label = String("five") }
+    Shape one = Square { side = 5.0, label = string("five") }
     print(one is Square)
     print(one is Circle)
     if (one is Square q) {
@@ -88,8 +88,8 @@ void main() {
     one.Grow(1.0)
     print(one.Area())
     print(Make(true).Area() + Make(false).Area())
-    one = Make(true)  // the old Square (and its String) is cleaned up
+    one = Make(true)  // the old Square (and its string) is cleaned up
     print(one.Area())
-    // still alive: shapes' buffer, its 2 boxes and the String in one, the box in `one`
+    // still alive: shapes' buffer, its 2 boxes and the string in one, the box in `one`
     print(mem.LiveBlocks())
 }

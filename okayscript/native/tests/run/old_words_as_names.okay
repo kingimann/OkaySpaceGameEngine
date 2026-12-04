@@ -1,0 +1,13 @@
+module old_words_as_names
+
+// The old type words are no longer types (OS2100 where a type is written), so a program may use them as its own
+// names: a struct String, a variable byte.
+
+struct String { int n }
+
+void main() {
+    String s = String { n = 4 }
+    print(s.n)
+    long byte = 3
+    print(byte)
+}

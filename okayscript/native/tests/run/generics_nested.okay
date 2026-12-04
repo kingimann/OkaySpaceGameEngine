@@ -8,8 +8,8 @@ struct Cell<T> {
 
 struct Grid<T> {
     Cell<T>[3] cells
-    T At(i32 i) { return cells[i].value }
-    void Put(ref this, i32 i, T v) { cells[i] = cells[i].With(v) }
+    T At(int i) { return cells[i].value }
+    void Put(ref this, int i, T v) { cells[i] = cells[i].With(v) }
 }
 
 T Pick<T>(bool first, T a, T b) {
@@ -19,18 +19,18 @@ T Pick<T>(bool first, T a, T b) {
 
 T PickTwice<T>(T a, T b) { return Pick(false, Pick(true, a, b), b) }
 
-i64 Depth<T>(T x, i64 n) {
+long Depth<T>(T x, long n) {
     if (n == 0) return 0
     return 1 + Depth(x, n - 1)
 }
 
 void main() {
-    print(Pick(true, 1, 2))               // i32
-    print(Pick(false, 1 as i64, 2))       // i64
+    print(Pick(true, 1, 2))               // int
+    print(Pick(false, 1 as long, 2))       // long
     print(Pick(true, 'x', 'y'))           // char
-    print(Pick(false, "a", "b"))          // str
-    print(Pick(true, 1.5 as f32, 2.5))    // f32
-    var g = Grid<i16>()
+    print(Pick(false, "a", "b"))          // string_view
+    print(Pick(true, 1.5 as float, 2.5))    // float
+    var g = Grid<short>()
     g.Put(1, 300)
     g.Put(2, -5)
     print(g.At(1) + g.At(2))              // 295

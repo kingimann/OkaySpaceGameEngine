@@ -1,8 +1,8 @@
 module ps2
 
 void main() {
-    str s = "aé"
+    string_view s = "aé"
     print(s[0..1])
-    u64 cut = 2
+    unsigned long cut = 2
     print(s[0..cut])
 }

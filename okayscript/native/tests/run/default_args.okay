@@ -6,18 +6,18 @@ module default_args
 const LIMIT = 9
 
 struct Vec2 {
-    f32 x
-    f32 y
-    void Init(ref this, f32 ax = 1.0, f32 ay = 2.0) {
+    float x
+    float y
+    void Init(ref this, float ax = 1.0, float ay = 2.0) {
         x = ax
         y = ay
     }
-    f32 Sum(this, f32 scale = 1.0) {
+    float Sum(this, float scale = 1.0) {
         return (x + y) * scale
     }
 }
 
-i32 Clamp(i32 v, i32 lo = 0, i32 hi = LIMIT) {
+int Clamp(int v, int lo = 0, int hi = LIMIT) {
     if (v < lo) return lo
     if (v > hi) return hi
     return v
@@ -28,8 +28,8 @@ T Pick<T>(T a, T b, bool second = false) {
     return a
 }
 
-String Label(str text = "none", own String suffix = String("!")) {
-    String s = String(text)
+string Label(string_view text = "none", own string suffix = string("!")) {
+    string s = string(text)
     s.Append(suffix.AsStr())
     return s
 }
@@ -49,6 +49,6 @@ void main() {
     print(b.Sum(2.0))          // 14
     print(Label().AsStr())
     print(Label("hi").AsStr())
-    print(Label("hi", String("?")).AsStr())
+    print(Label("hi", string("?")).AsStr())
     print(LiveBlocks())        // 0
 }

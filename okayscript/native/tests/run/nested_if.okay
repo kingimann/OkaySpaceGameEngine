@@ -1,6 +1,6 @@
 module nestedif
 
-i32 classify(i32 n) {
+int classify(int n) {
     if (n < 0) {
         if (n < -3) {
             return 1

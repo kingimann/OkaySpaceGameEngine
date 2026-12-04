@@ -6,7 +6,7 @@ public enum StoreError {
     Failed(codes.Code why),
 }
 
-public i64 Get(str item) throws StoreError {
+public long Get(string_view item) throws StoreError {
     if (item == "apple") {
         return 3
     }

@@ -1,0 +1,5 @@
+module old_type_str
+
+// str is refused (write string_view); here in a parameter
+int Len(str s) { return s.length as int }
+void main() { print(Len("abc")) }

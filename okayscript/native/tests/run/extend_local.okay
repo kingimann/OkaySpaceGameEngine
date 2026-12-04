@@ -6,8 +6,8 @@ interface Printable {
 }
 
 struct Point {
-    i64 x
-    i64 y
+    long x
+    long y
 }
 
 extend Point : Printable {
@@ -15,16 +15,16 @@ extend Point : Printable {
         print(x)
         print(y)
     }
-    i64 Sum(this) {
+    long Sum(this) {
         return x + y
     }
-    void Move(ref this, i64 dx) {
+    void Move(ref this, long dx) {
         x += dx
     }
 }
 
 extend Point {
-    i64 Twice(this) {
+    long Twice(this) {
         return Sum() * 2                   // a method from the other `extend`
     }
 }

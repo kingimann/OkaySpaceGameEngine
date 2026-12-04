@@ -1,17 +1,17 @@
 module widening
 
-i64 twice(i64 v) { return v * 2 }
+long twice(long v) { return v * 2 }
 
 void main() {
-    i8 a = -5
-    i32 b = 1000
+    signed char a = -5
+    int b = 1000
     print(a + b)
-    u8 c = 200
-    u64 d = 1
+    unsigned char c = 200
+    unsigned long d = 1
     print(c + d)
-    i16 e = a
+    short e = a
     print(e)
     print(twice(a))
-    u32 f = c
+    unsigned int f = c
     print(f * 1000)
 }

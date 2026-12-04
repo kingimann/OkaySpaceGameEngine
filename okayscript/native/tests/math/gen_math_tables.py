@@ -287,7 +287,7 @@ def make():
     consts += [("PI_F32_VALUE", float(round_to_bits(PI, 24))), ("TAU_F32_VALUE", float(round_to_bits(2 * PI, 24))),
                ("E_F32_VALUE", float(round_to_bits(e_exact, 24)))]
     for n, v in consts:
-        out.append("const f64 %s = %s" % (n, lit(v)))
+        out.append("const double %s = %s" % (n, lit(v)))
 
     # 2/pi, 1280 bits after the binary point, as 40 words of 32 bits
     words = 40
@@ -296,7 +296,7 @@ def make():
     w = [(bits >> (32 * (words - 1 - i))) & 0xFFFFFFFF for i in range(words)]
     out.append("")
     out.append("// The bits of 2/pi after the binary point, 32 to a word, most significant first (Payne-Hanek reduction).")
-    out.append("u64[%d] TWO_OVER_PI = [%s]" % (words, wrap([str(x) for x in w])))
+    out.append("unsigned long[%d] TWO_OVER_PI = [%s]" % (words, wrap([str(x) for x in w])))
 
     # exp table 2^(j/64)
     hi, lo = [], []
@@ -307,8 +307,8 @@ def make():
         lo.append(l)
     out.append("")
     out.append("// 2^(j/64) for j = 0..63 as hi + lo.")
-    out.append("f64[64] EXP_T_HI = [%s]" % wrap([lit(x) for x in hi]))
-    out.append("f64[64] EXP_T_LO = [%s]" % wrap([lit(x) for x in lo]))
+    out.append("double[64] EXP_T_HI = [%s]" % wrap([lit(x) for x in hi]))
+    out.append("double[64] EXP_T_LO = [%s]" % wrap([lit(x) for x in lo]))
 
     # log table: interval j of the significand m in [1, 2) is [1 + j/128, 1 + (j+1)/128); from j = 53 on, m/2 is used
     invc, lhi, llo = [], [], []
@@ -330,9 +330,9 @@ def make():
     out.append("")
     out.append("// log: for interval j (top 7 bits of the significand), 1/c rounded, and log(c') = -log(invc) as hi + lo with hi")
     out.append("// a multiple of 2^-42. Intervals %d..126 use m/2; 0 and 127 use 1 (x near 1 is reduced exactly)." % LOG_HALF_FROM)
-    out.append("f64[128] LOG_INVC = [%s]" % wrap([lit(x) for x in invc]))
-    out.append("f64[128] LOG_C_HI = [%s]" % wrap([lit(x) for x in lhi]))
-    out.append("f64[128] LOG_C_LO = [%s]" % wrap([lit(x) for x in llo]))
+    out.append("double[128] LOG_INVC = [%s]" % wrap([lit(x) for x in invc]))
+    out.append("double[128] LOG_C_HI = [%s]" % wrap([lit(x) for x in lhi]))
+    out.append("double[128] LOG_C_LO = [%s]" % wrap([lit(x) for x in llo]))
 
     # atan(j/8)
     ahi, alo = [], []
@@ -343,8 +343,8 @@ def make():
         alo.append(l)
     out.append("")
     out.append("// atan(j/8) for j = 0..8 as hi + lo.")
-    out.append("f64[9] ATAN_C_HI = [%s]" % wrap([lit(x) for x in ahi]))
-    out.append("f64[9] ATAN_C_LO = [%s]" % wrap([lit(x) for x in alo]))
+    out.append("double[9] ATAN_C_HI = [%s]" % wrap([lit(x) for x in ahi]))
+    out.append("double[9] ATAN_C_LO = [%s]" % wrap([lit(x) for x in alo]))
 
     # polynomials
     out.append("")
@@ -368,7 +368,7 @@ def make():
     for name, (c, err) in polys:
         out.append("// %s: %d coefficients, weighted error after rounding 2^%.1f" % (name, len(c), log2_of(err)))
         for i, x in enumerate(c):
-            out.append("const f64 %s_C%d = %s" % (name, i, lit(x)))
+            out.append("const double %s_C%d = %s" % (name, i, lit(x)))
     return "\n".join(out) + "\n"
 
 

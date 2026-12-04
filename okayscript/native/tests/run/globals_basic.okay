@@ -1,12 +1,12 @@
 module globals
 
-struct Pos { i32 x; i32 y }
+struct Pos { int x; int y }
 
-i32 counter
-i64 big = 3000000000
+int counter
+long big = 3000000000
 bool ready = true
 var title = 7
-u8 level = 250
+unsigned char level = 250
 Pos spot = Pos { x = 3, y = -4 }
 
 void tick() {
@@ -14,7 +14,7 @@ void tick() {
     level += 1
 }
 
-i32 next() {
+int next() {
     counter += 10
     return counter
 }

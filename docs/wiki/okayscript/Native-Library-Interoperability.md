@@ -56,8 +56,8 @@ program, and is the same file that is built as an object in the next section:
 module geometry
 
 struct Vec2 {
-    f64 x
-    f64 y
+    double x
+    double y
 }
 
 struct Box2 {
@@ -65,7 +65,7 @@ struct Box2 {
     Vec2 max
 }
 
-export "C" f64 okay_box_area(Box2 b) {
+export "C" double okay_box_area(Box2 b) {
     return (b.max.x - b.min.x) * (b.max.y - b.min.y)
 }
 
@@ -74,10 +74,10 @@ export "C" Vec2 okay_box_center(Box2 b) {
 }
 
 // sums n numbers at `values`; C passes a pointer and a count (an OkayScript slice cannot cross)
-export "C" i64 okay_sum(ptr<i64> values, u64 n) {
-    i64 total = 0
+export "C" long okay_sum(ptr<long> values, unsigned long n) {
+    long total = 0
     unsafe {
-        for (u64 i = 0; i < n; i++) {
+        for (unsigned long i = 0; i < n; i++) {
             total += values[i]
         }
     }
@@ -85,10 +85,10 @@ export "C" i64 okay_sum(ptr<i64> values, u64 n) {
 }
 
 // calls a function C gives it, once per number
-export "C" i64 okay_map_sum(ptr<i64> values, u64 n, extern "C" (i64) => i64 f) {
-    i64 total = 0
+export "C" long okay_map_sum(ptr<long> values, unsigned long n, extern "C" (long) => long f) {
+    long total = 0
     unsafe {
-        for (u64 i = 0; i < n; i++) {
+        for (unsigned long i = 0; i < n; i++) {
             total += f(values[i])
         }
     }
@@ -99,7 +99,7 @@ void main() {
     Box2 b = Box2 { min = Vec2 { x = 1.0, y = 1.0 }, max = Vec2 { x = 4.0, y = 3.0 } }
     print(okay_box_area(b))
     print(okay_box_center(b).x)
-    i64[4] v = [1, 2, 3, 4]
+    long[4] v = [1, 2, 3, 4]
     unsafe {
         print(okay_sum(&v[0], 4))
     }
@@ -170,7 +170,7 @@ linked here but not run (there is no Windows machine here).
 **Status: Implemented** in objects (all three targets). Refused in executables (OS2040).
 
 `extern "C"` declares C functions that the C or C++ program defines; they have no body. Several go in one block
-(`extern "C" { ... }`), or one per line (`extern "C" i32 f(i32 x)`). Only `"C"` is accepted (OS2040 for anything
+(`extern "C" { ... }`), or one per line (`extern "C" int f(int x)`). Only `"C"` is accepted (OS2040 for anything
 else). **Calling one needs `unsafe`** (OS2009): C's code is not checked.
 
 Because an executable made by `okayscript build` links no C library, an `extern "C"` declaration is refused there:
@@ -179,7 +179,7 @@ Because an executable made by `okayscript build` links no C library, an `extern 
 module main
 
 extern "C" {
-    i64 host_random(i64 below)
+    long host_random(long below)
 }
 
 void main() {
@@ -190,9 +190,9 @@ void main() {
 ```
 
 ```text
-main.okay:4:9: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
-        i64 host_random(i64 below)
-            ^
+main.okay:4:10: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
+        long host_random(long below)
+             ^
 ```
 
 So the OkayScript side of a program that calls C is built as an object file (`--emit obj`; the wiki checker builds it
@@ -205,25 +205,25 @@ for C:
 module plugin
 
 extern "C" {
-    void host_log(ptr<u8> text, u64 length)
-    i64 host_random(i64 below)
-    i32 printf(ptr<u8> format, ...)
+    void host_log(ptr<unsigned char> text, unsigned long length)
+    long host_random(long below)
+    int printf(ptr<unsigned char> format, ...)
 }
 
 enum ParseError { Empty, NotANumber }
 
-i64 ParseCount(str s) throws ParseError {
+long ParseCount(string_view s) throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
-    i64 n = 0
+    long n = 0
     if (!ParseI64(s, ref n)) {
         throw ParseError.NotANumber
     }
     return n
 }
 
-void Log(str s) {
+void Log(string_view s) {
     unsafe {
         host_log(s.Data(), s.Length())
     }
@@ -231,15 +231,15 @@ void Log(str s) {
 
 // C cannot see an OkayScript error: catch it here and give C a number.
 // 0 when it worked (the result in *out), 1 for Empty, 2 for NotANumber.
-export "C" i32 okay_roll(ptr<u8> text, u64 length, ptr<i64> out) {
-    String s = String("")
+export "C" int okay_roll(ptr<unsigned char> text, unsigned long length, ptr<long> out) {
+    string s = string("")
     unsafe {
         s.AppendBytes(text, length)
     }
     try {
-        i64 count = try ParseCount(s.AsStr())
-        i64 total = 0
-        for (i64 i = 0; i < count; i++) {
+        long count = try ParseCount(s.AsStr())
+        long total = 0
+        for (long i = 0; i < count; i++) {
             unsafe {
                 total += host_random(6) + 1
             }
@@ -257,8 +257,8 @@ export "C" i32 okay_roll(ptr<u8> text, u64 length, ptr<i64> out) {
     }
 }
 
-export "C" void okay_report(i32 code, f64 ratio) {
-    String format = String("code %d, ratio %.2f\n")
+export "C" void okay_report(int code, double ratio) {
+    string format = string("code %d, ratio %.2f\n")
     format.PushByte(0)
     unsafe {
         printf(format.AsStr().Data(), code, ratio)
@@ -319,22 +319,23 @@ The repository test that runs the same kind of pair on every run of the test sui
 
 | OkayScript | C | Notes |
 |---|---|---|
-| `i8` `i16` `i32` `i64`, `u8` ... `u64` | `int8_t` ... `uint64_t` | narrow values are extended again on entry and after a call (the conventions leave upper bits undefined) |
-| `f32`, `f64` | `float`, `double` | |
+| `signed char`, `short`, `int`, `long` | `int8_t`, `int16_t`, `int32_t`, `int64_t` | narrow values are extended again on entry and after a call (the conventions leave upper bits undefined) |
+| `unsigned char`, `unsigned short`, `unsigned int`, `unsigned long` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | **`long` is 64-bit on every target**: on Windows it is C's `long long` / `int64_t`, not C's `long` (32-bit there) |
+| `float`, `double` | `float`, `double` | |
 | `bool` | `bool` | one byte |
 | `ptr<T>` | `T*` | no checking at all |
 | a struct of the above (arrays allowed **inside** a struct) | the same struct | C layout; passed and returned by value as the convention says (registers, or memory for large ones) |
 | `extern "C" (T, U) => R` | `R (*)(T, U)` | a C function pointer; [below](#c-function-pointers-and-callbacks) |
 
-Refused (OS2041): `str`, slices, `char` (pass a `u32`), arrays as parameters, enums, `String`, `List` and other
+Refused (OS2041): `string_view`, slices, `char` (pass an `unsigned int`), arrays as parameters, enums, `string`, `List` and other
 values that need cleanup, class references ("C does not keep the object's count"), function values and lambdas
 ("a closure carries its captures"), and structs that hold any of these.
 
 ```okayscript error=OS2041
 module main
 
-export "C" i64 okay_length(str s) {
-    return s.Length() as i64
+export "C" long okay_length(string_view s) {
+    return s.Length() as long
 }
 
 void main() {
@@ -342,23 +343,23 @@ void main() {
 ```
 
 ```text
-main.okay:3:28: error OS2041: str cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> and a length; a char is a u32)
-    export "C" i64 okay_length(str s) {
-                               ^
+main.okay:3:29: error OS2041: string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)
+    export "C" long okay_length(string_view s) {
+                                ^
 ```
 
 ## Strings, arrays and memory across the boundary
 
-- **Text** crosses as a pointer and a byte count: `okay_f(ptr<u8> text, u64 length)`. On the OkayScript side, make a
-  `String` from it with `s.AppendBytes(text, length)` (unsafe), or give C a `str`'s bytes with `s.Data()` and
+- **Text** crosses as a pointer and a byte count: `okay_f(ptr<unsigned char> text, unsigned long length)`. On the OkayScript side, make a
+  `string` from it with `s.AppendBytes(text, length)` (unsafe), or give C a `string_view`'s bytes with `s.Data()` and
   `s.Length()`. OkayScript text is **not** followed by a 0 byte; for C functions that need one (`printf`), build a
-  `String` and `PushByte(0)` as in the example above.
+  `string` and `PushByte(0)` as in the example above.
 - **Arrays** cross as a pointer to the first element and a count (`&items[0]`, `items.length`).
 - **Who frees what.** Memory from OkayScript's heap (`std.mem`) must be freed by OkayScript, and memory from C's
   `malloc` by C. Each OkayScript object linked into a program carries its own copy of the standard library, including
   its own heap; two objects must not free each other's blocks either.
 - A pointer C keeps after the call must point at memory that outlives it: never at an OkayScript local, a temporary
-  `String`, or the inside of a `List` that may grow.
+  `string`, or the inside of a `List` that may grow.
 
 ## C function pointers and callbacks
 
@@ -369,32 +370,32 @@ The type `extern "C" (T, U) => R` is the address of a function with the C callin
 - It is made **only** from the name of an `export "C"` or `extern "C"` function. A plain OkayScript function or a
   lambda cannot be one (OS2002: they use OkayScript's own convention and may carry captures).
 - It can be a parameter or result of `export "C"`/`extern "C"` functions, a local, a struct field or a module variable
-  (`extern "C" (f64, i32) => f64 saved = okay_scale_twice`).
+  (`extern "C" (double, int) => double saved = okay_scale_twice`).
 - **Calling one needs `unsafe`** (OS2009). There is no null check: a null pointer from C crashes, as in C.
 - Its parameters and result are numbers, bools, pointers or other C function pointers; structs are not done yet
   (OS2041). It has no zero value and no `==`.
 - OkayScript closures cannot be given to C. The usual C pattern of a function plus a `void* user` pointer can be
-  written by hand with an `export "C"` function and a `ptr<u8>`.
+  written by hand with an `export "C"` function and a `ptr<unsigned char>`.
 
 ```okayscript run
 module main
 
-export "C" i64 okay_twice(i64 x) {
+export "C" long okay_twice(long x) {
     return x * 2
 }
 
-export "C" i64 okay_square(i64 x) {
+export "C" long okay_square(long x) {
     return x * x
 }
 
 struct Step {
-    i64 bias
-    extern "C" (i64) => i64 f
+    long bias
+    extern "C" (long) => long f
 }
 
-extern "C" (i64) => i64 chosen = okay_square
+extern "C" (long) => long chosen = okay_square
 
-i64 Apply(extern "C" (i64) => i64 f, i64 x) {
+long Apply(extern "C" (long) => long f, long x) {
     unsafe {
         return f(x)
     }
@@ -419,29 +420,29 @@ void main() {
 ```okayscript error=OS2002
 module main
 
-i64 Plain(i64 x) {
+long Plain(long x) {
     return x + 1
 }
 
 void main() {
-    extern "C" (i64) => i64 f = Plain
+    extern "C" (long) => long f = Plain
 }
 ```
 
 ```text
-main.okay:8:33: error OS2002: expected extern "C" (i64) => i64, found (i64) => i64: only an `export "C"` or `extern "C"` function has a C address (design note 41)
-        extern "C" (i64) => i64 f = Plain
-                                    ^
+main.okay:8:35: error OS2002: expected extern "C" (long) => long, found (long) => long: only an `export "C"` or `extern "C"` function has a C address (design note 41)
+        extern "C" (long) => long f = Plain
+                                      ^
 ```
 
 ## C functions with ...
 
 **Status: Implemented** (calls only; design note section 40).
 
-An `extern "C"` declaration may end with `...` (`i32 printf(ptr<u8> format, ...)`). A call passes any number of
-further arguments, with C's default argument promotions: an `f32` goes as a `double`; a whole number, `bool` or
-`char` narrower than 32 bits goes as an `int`; a whole-number literal as an `i32` if it fits, else an `i64`. Further
-arguments may be numbers, bools, chars, plain enums and pointers; a struct, `str`, slice, class or closure is refused
+An `extern "C"` declaration may end with `...` (`int printf(ptr<unsigned char> format, ...)`). A call passes any number of
+further arguments, with C's default argument promotions: a `float` goes as a `double`; a whole number, `bool` or
+`char` narrower than 32 bits goes as an `int`; a whole-number literal as an `int` if it fits, else a `long`. Further
+arguments may be numbers, bools, chars, plain enums and pointers; a struct, `string_view`, slice, class or closure is refused
 (OS2040). Fewer arguments than the named parameters is OS2005. `...` on a function that is not `extern "C"` is OS2040.
 
 Per target: linux-x64 puts further arguments where named ones of their type would go and sets `al` to the number of
@@ -462,7 +463,7 @@ module main
 
 enum E { Bad }
 
-export "C" i64 okay_get(i64 x) throws E {
+export "C" long okay_get(long x) throws E {
     if (x < 0) {
         throw E.Bad
     }
@@ -474,9 +475,9 @@ void main() {
 ```
 
 ```text
-main.okay:5:39: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)
-    export "C" i64 okay_get(i64 x) throws E {
-                                          ^
+main.okay:5:41: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)
+    export "C" long okay_get(long x) throws E {
+                                            ^
 ```
 
 **Panics** inside an object end the whole process (next section). There is no way for the host to catch one.
@@ -553,8 +554,8 @@ sum 15, squares 55
 
 | Code | Refusal |
 |---|---|
-| OS2040 | `extern "C"` in an executable; `export "C"`/`extern "C"` in a linux-arm64 or windows-x64 executable; a language other than `"C"`; `extern`/`export` on a struct, constant or variable; a body on an `extern` function; a generic `export "C"` function; `...` outside `extern "C"`, or a struct, `str` or class as a `...` argument |
-| OS2041 | a type that cannot cross (`str`, slice, `char`, array parameter, enum, class, function value, a struct holding them); a struct in a C function pointer's signature |
+| OS2040 | `extern "C"` in an executable; `export "C"`/`extern "C"` in a linux-arm64 or windows-x64 executable; a language other than `"C"`; `extern`/`export` on a struct, constant or variable; a body on an `extern` function; a generic `export "C"` function; `...` outside `extern "C"`, or a struct, `string_view` or class as a `...` argument |
+| OS2041 | a type that cannot cross (`string_view`, slice, `char`, array parameter, enum, class, function value, a struct holding them); a struct in a C function pointer's signature |
 | OS2042 | one C name defined twice (in two modules of one program) |
 | OS2002 | a plain function or lambda where a C function pointer is wanted |
 | OS2009 | calling an `extern "C"` function or a C function pointer outside `unsafe` |

@@ -4,10 +4,10 @@ import std.mem
 // Reference cycles (design note 38): there is no cycle collector. Two objects that hold each other strongly stay alive
 // until one link is cut by hand; a `weak` back link makes no cycle at all.
 class Person {
-    i64 id
+    long id
     Person? friend
     weak Person boss
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Cleanup(ref this) {

@@ -1,12 +1,12 @@
 module arrptr
 
 void main() {
-    i32[4] a = [10, 20, 30, 40]
+    int[4] a = [10, 20, 30, 40]
     unsafe {
-        ptr<i32> p = &a[0]
+        ptr<int> p = &a[0]
         print(p[2])       // 30
         p[3] = 99
-        ptr<i32> q = p + 1
+        ptr<int> q = p + 1
         print(*q)         // 20
     }
     print(a[3])           // 99

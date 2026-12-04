@@ -5,20 +5,20 @@ import std.math
 // Comparative test (design note 30): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values, in
 // 4 threads that each return their part (a List: the sum, then the buckets), joined and added up on the main thread.
 // thread_sum.cpp does the same with std::thread. Checksums: the sum and the buckets weighted by their index.
-u64 Value(u64 i) {
-    u64 x = math.WrappingMul(i ^ 0x9E3779B97F4A7C15, 0xD1B54A32D192ED03)
+unsigned long Value(unsigned long i) {
+    unsigned long x = math.WrappingMul(i ^ 0x9E3779B97F4A7C15, 0xD1B54A32D192ED03)
     x = x ^ (x >> 31)
     return x
 }
 
-List<u64> Part(u64 first, u64 end) {
-    List<u64> out = List<u64>()
-    for (u64 b = 0; b < 257; b++) {
+List<unsigned long> Part(unsigned long first, unsigned long end) {
+    List<unsigned long> out = List<unsigned long>()
+    for (unsigned long b = 0; b < 257; b++) {
         out.Push(0)
     }
-    u64 sum = 0
-    for (u64 i = first; i < end; i++) {
-        u64 v = Value(i)
+    unsigned long sum = 0
+    for (unsigned long i = first; i < end; i++) {
+        unsigned long v = Value(i)
         sum = sum + (v & 0xFFFF)
         out.At(1 + (v >> 56)) += 1
     }
@@ -27,19 +27,19 @@ List<u64> Part(u64 first, u64 end) {
 }
 
 void main() {
-    u64 n = 200000000
-    u64 parts = 4
-    List<thread.Handle<List<u64>>> hs = List<thread.Handle<List<u64>>>()
-    for (u64 p = 0; p < parts; p++) {
+    unsigned long n = 200000000
+    unsigned long parts = 4
+    List<thread.Handle<List<unsigned long>>> hs = List<thread.Handle<List<unsigned long>>>()
+    for (unsigned long p = 0; p < parts; p++) {
         hs.Push(spawn Part(n * p / parts, n * (p + 1) / parts))
     }
-    u64 sum = 0
-    u64 weighted = 0
-    u64 count = 0
+    unsigned long sum = 0
+    unsigned long weighted = 0
+    unsigned long count = 0
     while (hs.Length() > 0) {
-        List<u64> r = hs.Pop().Join()
+        List<unsigned long> r = hs.Pop().Join()
         sum = sum + r.Get(0)
-        for (u64 b = 0; b < 256; b++) {
+        for (unsigned long b = 0; b < 256; b++) {
             weighted = weighted + b * r.Get(1 + b)
             count = count + r.Get(1 + b)
         }

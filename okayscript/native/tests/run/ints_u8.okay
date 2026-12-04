@@ -1,14 +1,14 @@
 module u8test
 
 void main() {
-    u8 x = 250
+    unsigned char x = 250
     x = x + 10
     print(x)
-    u8 y = 200
+    unsigned char y = 200
     print(y / 3)
     print(y % 7)
     print(y >> 3)
     print(y << 1)
-    u8 z = 3
+    unsigned char z = 3
     print(z - 5)
 }

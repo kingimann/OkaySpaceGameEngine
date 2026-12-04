@@ -1,0 +1,1 @@
+bad/old_type_float.okay:6:16: error OS2100: `f64` is not a type in OkayScript any more: write `double`

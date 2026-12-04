@@ -1,0 +1,1 @@
+bad/type_signed_alone.okay:5:5: error OS2100: `signed` alone is not a type in OkayScript: write `signed char` (8 bits), or `short`, `int` or `long` (they are signed)

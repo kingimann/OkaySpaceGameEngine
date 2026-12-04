@@ -1,6 +1,6 @@
 module b24
 
-i32 f(i32 n) {
+int f(int n) {
     while (true) {
         if (n > 0) { break }
     }

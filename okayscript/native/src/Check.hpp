@@ -40,7 +40,7 @@ struct Type {
     bool shareable = false;      // a `shareable class`: atomic counts, fields fixed after Init
     int enumId = -1;             // Enum
     bool payload = false;        // Enum: some case carries data (then it is kept in memory: a tag, then the data)
-    std::string name;            // as messages print it: i32, ptr<u8>, Vec2, List<i32>, (i32, i32) => bool
+    std::string name;            // as messages print it: int, ptr<unsigned char>, Vec2, List<int>, (int, int) => bool
     // Func (section 29): a function value, 16 bytes {code, env}. Its parameters are read only; env is 0 or points at
     // the closure's captures, whose first word is the function that cleans them up (0: nothing to clean up).
     std::vector<const Type*> fparams;
@@ -56,7 +56,7 @@ struct Type {
     mutable int inits = -1;      // worked out on first use: 1 when a new value has field starting values to set
 
     bool IsInt() const { return kind == Kind::Int; }
-    bool IsFloat() const { return kind == Kind::Float; }  // f32 or f64: size 4 or 8, held as its IEEE 754 bits
+    bool IsFloat() const { return kind == Kind::Float; }  // float or double: size 4 or 8, held as its IEEE 754 bits
     bool IsChar() const { return kind == Kind::Char; }    // a Unicode scalar value in 32 bits
     // Kept in memory and handled by address (copied as bytes): structs, arrays, and str and slices (a pointer and a
     // length, 16 bytes).
@@ -161,7 +161,7 @@ struct FuncInfo {
     std::vector<ParamMode> modes;  // per parameter
     int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
     int defaultOf = -1;            // a method made from an interface's default body: the interface (sees only its methods)
-    std::string display;           // as messages print it: f, Vec2.Length, Max<i32>
+    std::string display;           // as messages print it: f, Vec2.Length, Max<int>
     // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type
     // arguments makes one instance with its own copy of the declaration, checked and lowered like any function.
     bool isGeneric = false;
@@ -266,13 +266,13 @@ enum Builtin {
     // Stage 4 and 5 (design note section 22)
     kMake = 20,         // `T()` or `T(args)`: a struct's zero value, then its Init method when it has one
     kEnumMake = 21,     // `E.Case(..)` or `E.Case`: an enum value with data (Expr::variant)
-    kSizeOf = 22,       // SizeOf<T>(): the bytes a T takes, a u64 constant
+    kSizeOf = 22,       // SizeOf<T>(): the bytes a T takes, an unsigned long constant
     kCleanupAt = 23,    // CleanupAt(p): in `unsafe`, run the cleanup of the value p points at
     kNeedsCleanup = 24, // NeedsCleanup<T>(): a bool constant
-    kHash = 25,         // Hash(x): a u64 from an integer, bool, char or str (std.core's HashU64 / HashStr)
+    kHash = 25,         // Hash(x): an unsigned long from an integer, bool, char or str (std.core's HashU64 / HashStr)
     kPanic = 26,        // panic("message"): the message must be a literal
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
-    // std.math intrinsics (section 21): math.Sqrt and math.Floor of f32/f64; math.WrappingAdd, WrappingSub and
+    // std.math intrinsics (section 21): math.Sqrt and math.Floor of float/double; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
     kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
     // Threads (design note 30): std.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.

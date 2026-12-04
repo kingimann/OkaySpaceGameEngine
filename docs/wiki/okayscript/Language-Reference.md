@@ -88,9 +88,9 @@ Status: **Implemented**.
 ```okayscript run
 module lines
 
-i32 Add(i32 a, i32 b) { return a + b; }
+int Add(int a, int b) { return a + b; }
 
-void main() { i32 x = 1; i32 y = 2; print(Add(x, y)); x = x
+void main() { int x = 1; int y = 2; print(Add(x, y)); x = x
     + 10
     print(x)
     print(Add(
@@ -112,11 +112,11 @@ Status: **Implemented**.
 - A name starts with a letter or `_` and goes on with letters, digits and `_` (ASCII only). Names are case-sensitive.
 - `a.b.c` is read as a name and fields: a module alias, then a member (`geo.Point`), or a value and its fields
   (`p.pos.x`).
-- A local name cannot be declared twice in one function, also not in an inner block (`i32 x` inside a block that
+- A local name cannot be declared twice in one function, also not in an inner block (`int x` inside a block that
   already sees an `x` is OS2004: there is no shadowing). A local cannot reuse the name of a module constant or
   variable (OS2004), and a method's local cannot reuse a field name (OS2004).
 - The names in the [keyword](#keywords) table that the lexer reserves cannot be used as names. The other keywords
-  are only special where they are expected, and can be used as names (`i32 match = 1` compiles), but that is
+  are only special where they are expected, and can be used as names (`int match = 1` compiles), but that is
   confusing and best avoided.
 - Usual style in the standard library and the tests: `PascalCase` for types, functions and methods (`List`, `Push`),
   `camelCase` for locals and fields, `UPPER_CASE` for constants. The compiler does not enforce a style.
@@ -132,9 +132,11 @@ Words with a meaning in module files:
 | Word | Use |
 |---|---|
 | `module` | first line: the module's name |
-| `import`, `as` | `import a.b as c`; `as` also converts (`x as i64`) |
+| `import`, `as` | `import a.b as c`; `as` also converts (`x as long`) |
 | `public` | makes a top-level name usable from other modules |
 | `void` | a function that returns nothing |
+| `bool`, `char`, `short`, `int`, `long`, `float`, `double`, `signed`, `unsigned` | built-in type names (C++ spelling, fixed sizes: [Types](#types)); `signed` and `unsigned` only start a two-word name (`signed char`, `unsigned int`, ...) |
+| `string_view`, `string` | the text view type and the standard text type ([Types](#types)) |
 | `var` | a local or module variable whose type comes from its value |
 | `const` | a constant (module level or local) |
 | `struct`, `class`, `shareable` | value types; reference-counted classes; `shareable class` for threads |
@@ -146,7 +148,7 @@ Words with a meaning in module files:
 | `ptr` | `ptr<T>`, a raw pointer type |
 | `if`, `else`, `while`, `for`, `do`, `foreach`, `in`, `break`, `continue`, `return` | control flow (`do` is the [do-while loop](Functions-and-Control-Flow#do-while)) |
 | `switch`, `case`, `default` | `switch` on integers, chars and plain enums |
-| `match` | pattern matching on enums, numbers, chars, bools and strs |
+| `match` | pattern matching on enums, numbers, chars, bools and `string_view`s |
 | `is` | `x is T`, `if (x is T name)` on interface values |
 | `throws`, `throw`, `try`, `catch` | typed errors |
 | `spawn` | `spawn F(args)` runs F on a new thread |
@@ -176,15 +178,15 @@ Status: **Implemented**.
 - There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
   "a number suffix is not in the language").
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
-  parameter's type, or the other operand's type (`u8 a ...; a + 1000` makes `1000` a `u8`, which does not fit:
-  OS2003). When nothing decides, it is `i32` (`var a = 5` is an `i32`; `var a = 3000000000` is OS2003).
-- The value must fit the type it takes, or it is OS2003 (`256 does not fit in u8`).
-- `-5` is unary minus applied to `5`; `-9223372036854775808` is accepted as an `i64`.
+  parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
+  OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).
+- The value must fit the type it takes, or it is OS2003 (`256 does not fit in unsigned char`).
+- `-5` is unary minus applied to `5`; `-9223372036854775808` is accepted as a `long`.
 
 ### Floating-point numbers
 
-`1.5`, `0.25`, `.5`, `2e10`, `1.5e-7`, `3E+2`. A literal with `.` or an exponent is a float. It takes `f64` unless the
-place it goes to is `f32`. An `f32` literal that does not fit is OS2003 (`3.5e38 does not fit in f32`).
+`1.5`, `0.25`, `.5`, `2e10`, `1.5e-7`, `3E+2`. A literal with `.` or an exponent is a float. It takes `double` unless the
+place it goes to is `float`. A `float` literal that does not fit is OS2003 (`3.5e38 does not fit in float`).
 
 ### Booleans
 
@@ -212,7 +214,7 @@ Escapes in normal strings and character literals:
 | `\\`, `\"`, `\'` | backslash, double quote, single quote |
 | `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
 
-Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `str`.
+Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `string_view`.
 Interpolated strings (`$"n = {n}"`) are **Planned** (OS2011).
 
 ```okayscript run
@@ -249,13 +251,13 @@ Status: **Implemented**. [Data Types and Variables](Data-Types-and-Variables) ex
 
 | Type | Written | Size |
 |---|---|---|
-| signed integers | `i8 i16 i32 i64` | 1, 2, 4, 8 bytes |
-| unsigned integers | `u8 u16 u32 u64` | 1, 2, 4, 8 bytes |
-| pointer-sized | `isize`, `usize` | the same as `i64`, `u64` |
-| floats | `f32 f64` | 4, 8 bytes (IEEE 754) |
+| signed integers | `signed char`, `short`, `int`, `long` | 1, 2, 4, 8 bytes |
+| unsigned integers | `unsigned char`, `unsigned short`, `unsigned int`, `unsigned long` | 1, 2, 4, 8 bytes |
+| sizes and indexes | `unsigned long` (lengths), `long` | 8 bytes (every target is 64-bit) |
+| floats | `float`, `double` | 4, 8 bytes (IEEE 754 binary32, binary64) |
 | `bool` | `true`/`false` | 1 byte |
-| `char` | a Unicode scalar value | 4 bytes |
-| `str` | a borrowed UTF-8 text view (pointer and length) | 16 bytes |
+| `char` | one Unicode scalar value (U+0000 to U+10FFFF, no surrogates), unsigned | 4 bytes |
+| `string_view` | a borrowed UTF-8 text view (pointer and length) | 16 bytes |
 | fixed array | `T[N]`, `T[N][M]` | N elements, stored inline |
 | slice | `T[]` | a view: pointer and length, 16 bytes |
 | raw pointer | `ptr<T>` | 8 bytes |
@@ -263,10 +265,28 @@ Status: **Implemented**. [Data Types and Variables](Data-Types-and-Variables) ex
 | function value | `(T, U) => R`, `() => void` | 16 bytes |
 | C function pointer | `extern "C" (T, U) => R` | 8 bytes |
 | user types | `struct`, `class`, `enum`, `interface`, and generic ones `Name<T>` | |
-| standard library | `String`, `List<T>`, `Map<K, V>`, `Box<T>`, `Optional<T>` | always available |
+| standard library | `string`, `List<T>`, `Map<K, V>`, `Box<T>`, `Optional<T>` | always available |
 
-Old names that still work (aliases): `int`=`i32`, `long`=`i64`, `short`=`i16`, `sbyte`=`i8`, `byte`=`u8`,
-`uint`=`u32`, `ulong`=`u64`, `ushort`=`u16`, `float`=`f32`, `double`=`f64`, `string`=`String`.
+The sizes are guaranteed and the same on every target (linux-x64, linux-arm64, windows-x64); unlike C++, `long` is
+64-bit on Windows too. A two-word name (`unsigned long`, `signed char`, ...) is one type everywhere a type can be
+written: `List<unsigned char>`, `unsigned int[4]`, `ptr<unsigned char>`, `x as unsigned long`, `(unsigned char)x`,
+`SizeOf<unsigned short>()`, in `extern "C"` signatures and function types. `signed char` and `unsigned char` are
+integers (they print as numbers); text is UTF-8 and one character is a `char`.
+
+OkayScript has exactly these names (since 2026-12-04, before which the types were written `i8` ... `i64`, `u8` ...
+`u64`, `isize`, `usize`, `f32`, `f64`, `str` and `String`). Refused with **OS2100**, naming what to write:
+
+| Written | Refused because | Write |
+|---|---|---|
+| `i32`, `u8`, `f64`, `str`, `String`, `usize`, ... | the names before 2026-12-04 | the new name the message gives (`int`, `unsigned char`, `double`, `string_view`, `string`, `unsigned long`) |
+| `byte`, `sbyte`, `ushort`, `uint`, `ulong` | old alias words | `unsigned char`, `signed char`, `unsigned short`, `unsigned int`, `unsigned long` |
+| `signed` or `unsigned` alone | not a full name | `signed char`, `short`, `int`, `long`, or `unsigned int` (...) |
+| `long long`, `long int`, `signed long`, `unsigned long long` | C++ spellings of the 64-bit type | `long` or `unsigned long` |
+| `short int`, `signed int`, `unsigned short int` | C++ spellings with an extra word | `short`, `int`, `unsigned short` |
+| `long double` | no wider float | `double` |
+
+A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
+the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
 `void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Planned** (OS2011).
 
@@ -294,18 +314,18 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 | 13 | `\|\|` | logical or (the right side runs only if the left is false) |
 
 Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `~` (bitwise not; write `x ^ -1` for a signed
-integer, `x ^ 0xFFFFFFFF` for a `u32`), `??`, `?.`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
-`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as i64` is
-`a * (2 as i64)`.
+integer, `x ^ 0xFFFFFFFF` for an `unsigned int`), `??`, `?.`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
+`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
+`a * (2 as long)`.
 
 Rules for the operands:
 
 - **Arithmetic** `+ - * /` need two numbers of the same kind. Two integers of the same signedness widen to the wider
-  type (`i8 + i32` is `i32`). Signed with unsigned, or an integer with a float, is OS2012 ("convert one side with
-  `as`"). `%` and the bit operators need integers. `-x` needs a signed integer or a float. `f32` widens to `f64` by
+  type (`signed char + int` is `int`). Signed with unsigned, or an integer with a float, is OS2012 ("convert one side with
+  `as`"). `%` and the bit operators need integers. `-x` needs a signed integer or a float. `float` widens to `double` by
   itself.
-- **Comparisons** work on numbers of one kind, `char` with `char`, `bool` with `bool` (`==`, `!=`), `str` with `str`
-  (`==`, `!=` only; `<` on `str` is OS2012), plain enums (`==`, `!=`), and pointers. A comparison gives `bool`;
+- **Comparisons** work on numbers of one kind, `char` with `char`, `bool` with `bool` (`==`, `!=`), `string_view` with `string_view`
+  (`==`, `!=` only; `<` on `string_view` is OS2012), plain enums (`==`, `!=`), and pointers. A comparison gives `bool`;
   `a < b < c` is OS2012.
 - **Logical** `&& || !` need `bool` (`if (n)` with an integer is OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
@@ -332,7 +352,7 @@ void main() {
     print(-7 % 3)
     print(1 << 4)
     print(-16 >> 2)
-    u32 x = 0xF0
+    unsigned int x = 0xF0
     print(x & 0x3C)
     print(x | 1)
     print(x ^ 0xFF)
@@ -360,41 +380,41 @@ true
 
 Status: **Implemented**.
 
-`x as T` converts explicitly; `(T)x` does the same for the primitive type words only (`(i64)y`). Nothing converts by
-itself except: an integer widening to a wider integer of the same signedness, and `f32` widening to `f64`.
+`x as T` converts explicitly; `(T)x` does the same for the primitive type words only (`(long)y`). Nothing converts by
+itself except: an integer widening to a wider integer of the same signedness, and `float` widening to `double`.
 
 | From | To | Rule |
 |---|---|---|
-| integer or `bool` | integer | keeps the low bits (two's complement): `300 as u8` is `44`, `-1 as u32` is `4294967295`; `true` is 1 |
+| integer or `bool` | integer | keeps the low bits (two's complement): `300 as unsigned char` is `44`, `-1 as unsigned int` is `4294967295`; `true` is 1 |
 | float | integer | truncates toward zero; out-of-range values saturate to the type's limit; NaN gives 0 |
 | integer or float | float | nearest value |
-| `u32`, `u8` | `char` | a `u32` that is not a valid character panics (`invalid character value`); a constant is OS2003 |
-| `char` | `u32` | the code point |
-| `char` | other integer, or other integer to `char` | OS2016: "go through u32 first" |
+| `unsigned int`, `unsigned char` | `char` | an `unsigned int` that is not a valid character panics (`invalid character value`); a constant is OS2003 |
+| `char` | `unsigned int` | the code point |
+| `char` | other integer, or other integer to `char` | OS2016: "go through unsigned int first" |
 | plain enum | integer | the case's number |
 | integer | enum | OS2016: "name one of its cases" |
 | pointer | integer, integer to pointer, pointer to pointer | only inside `unsafe` (OS2009) |
 | interface value | a struct `S` | gives `S?` (see [Structures and Objects](Structures-and-Objects)) |
-| anything else | | OS2016 (`cannot convert i32 to bool with \`as\``) |
+| anything else | | OS2016 (`cannot convert int to bool with \`as\``) |
 
-A literal converted with `as` takes the target type when it fits (`-1 as u64`).
+A literal converted with `as` takes the target type when it fits (`-1 as unsigned long`).
 
 ```okayscript run
 module casts
 
 void main() {
-    i32 x = 300
-    print(x as u8)
-    print(x as i8)
-    print(-1 as u32)
-    print(true as i32)
-    f64 f = -3.7
-    print(f as i32)
-    print(1e300 as i32)
+    int x = 300
+    print(x as unsigned char)
+    print(x as signed char)
+    print(-1 as unsigned int)
+    print(true as int)
+    double f = -3.7
+    print(f as int)
+    print(1e300 as int)
     print(65 as char)
-    print('é' as u32)
-    i32 y = 200
-    print((i64)y * 3)
+    print('é' as unsigned int)
+    int y = 200
+    print((long)y * 3)
 }
 ```
 
@@ -425,11 +445,11 @@ Status: **Implemented** unless marked.
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
 | `while` | `while (cond) stmt` | |
 | `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
-| `foreach` | `foreach (x in e)`, `foreach (i, x in e)` | over arrays, slices and `str` (characters; `i` is the byte offset); not over `List` or `Map`; the names are read-only (OS2006); `var` may be written before a name |
+| `foreach` | `foreach (x in e)`, `foreach (i, x in e)` | over arrays, slices and `string_view` (characters; `i` is the byte offset); not over `List` or `Map`; the names are read-only (OS2006); `var` may be written before a name |
 | `break`, `continue` | | `break` leaves the innermost loop or `switch`; `continue` the innermost loop (OS2024 elsewhere) |
 | `return` | `return`, `return value` | a value in a `void` function, or none where one is needed, is OS2017; a function with a result that can reach its end is OS2008 |
 | `switch` | `switch (v) { case 1, 2: ... default: ... }` | integers, chars, plain enums; **no fall-through**; values must be constants (OS2020), unique (OS2025); a case needs at least one statement (OS2026; write `{}` for none) |
-| `match` | `match (v) { pattern [if guard] => stmt ... }` | enums, integers, chars, bools, strs; must cover every value (OS2050); every arm must be reachable (OS2051) |
+| `match` | `match (v) { pattern [if guard] => stmt ... }` | enums, integers, chars, bools, `string_view`s; must cover every value (OS2050); every arm must be reachable (OS2051) |
 | `throw` | `throw E.Case` | typed errors |
 | `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
@@ -447,29 +467,29 @@ program:
 module newforms
 
 interface Named {
-    str Name(this) {
+    string_view Name(this) {
         return "thing"                   // a default body
     }
 }
 
 struct Box {
-    i64 size
+    long size
 }
 
 extend Box : Named {                     // Box gets the interface and one more method
-    i64 Twice(this) {
+    long Twice(this) {
         return size * 2
     }
 }
 
 when os == windows {
-    const i32 kOsId = 2
+    const int kOsId = 2
 } else {
-    const i32 kOsId = 1
+    const int kOsId = 1
 }
 
 void main() {
-    i64 n = 0
+    long n = 0
     do {
         n += 3
     } while (n < 10)
@@ -518,7 +538,7 @@ interface. A method cannot have its own type parameters yet (OS2011). There is n
 functions with one name in one module is OS2004.
 
 A module variable starts with a value known while compiling (OS2020 otherwise) and cannot hold a value that needs
-cleanup, such as a `String` or a `List` (OS2060; a class reference written `T?` is allowed). Each declaration form is
+cleanup, such as a `string` or a `List` (OS2060; a class reference written `T?` is allowed). Each declaration form is
 shown with examples on the pages for [functions](Functions-and-Control-Flow), [types](Structures-and-Objects),
 [threads](Multithreading-and-Async) and [C interop](Native-Library-Interoperability).
 
@@ -526,18 +546,18 @@ shown with examples on the pages for [functions](Functions-and-Control-Flow), [t
 module decls
 
 const N = 4
-const i64 BIG = 1 << 40
-i32 counter
+const long BIG = 1 << 40
+int counter
 var start = 7
-i32[N] table
+int[N] table
 
-i32 main() {
+int main() {
     counter += 2
     table[1] = start
     print(counter)
     print(table[1])
     print(BIG)
-    const u8 small = 200
+    const unsigned char small = 200
     print(small)
     return 3
 }
@@ -566,8 +586,8 @@ Status: **Implemented**.
 - A file imported several times is read once. All files become one executable.
 - Use: `alias.Name` for functions, types, struct literals (`geo.Point { x = 1 }`), constants, variables, enum cases,
   also in array sizes and `case` labels. There is no `import a.{x, y}` and no way to bring names in without the alias.
-- `std.core` (printing, `Optional`), `std.mem` (`Box`), `std.collections` (`List`, `Map`) and `std.text` (`String`)
-  are always loaded: `List`, `Map`, `Box`, `String` and `Optional` can be used without an import. Their other
+- `std.core` (printing, `Optional`), `std.mem` (`Box`), `std.collections` (`List`, `Map`) and `std.text` (`string`)
+  are always loaded: `List`, `Map`, `Box`, `string` and `Optional` can be used without an import. Their other
   functions (for example `text.ParseI64`) need `import std.text`.
 - `std.arch.linux_x64` is the raw system-call module (`import std.arch.linux_x64 as sys`); it is only usable in
   `unsafe` code.
@@ -575,7 +595,7 @@ Status: **Implemented**.
 ```okayscript file=shapes.okay
 module shapes
 
-public i32 Twice(i32 v) {
+public int Twice(int v) {
     return v * 2
 }
 ```
@@ -616,9 +636,9 @@ Status: **Implemented** for top-level names; **Incomplete** for members.
 
 Status: **Implemented**.
 
-- Every program has exactly one `void main()` or `i32 main()` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
-  (`main takes no parameters`) or another result type (`main returns i32 or nothing`) are OS2014.
-- `void main()` ends with exit code 0; `i32 main()` with the returned number. Arguments and the environment come from
+- Every program has exactly one `void main()` or `int main()` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
+  (`main takes no parameters`) or another result type (`main returns int or nothing`) are OS2014.
+- `void main()` ends with exit code 0; `int main()` with the returned number. Arguments and the environment come from
   `std.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
 - `main` may throw (`void main() throws E`): an error that leaves it is written on standard error with its place, and
   the program ends with exit code 1 ([details](Functions-and-Control-Flow#a-main-that-throws)).
@@ -629,12 +649,12 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `str` and a newline; `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline; `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
-| `SizeOf<T>()` | the size of `T` in bytes, a `u64` constant |
+| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
-| `Hash(x)` | a `u64` hash of an integer, `bool`, `char`, `str`, or a struct with `u64 Hash()` |
-| `Equal(a, b)` | equality for map keys: numbers, `str`, or a struct with `Equals` |
+| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, or a struct with `unsigned long Hash()` |
+| `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
 | `CheckIndex(i, n)` | panics with "index out of bounds" unless `i < n` |
 | `CleanupAt(p)` | in `unsafe`: runs the cleanup of the value `p` points at |
 
@@ -655,9 +675,9 @@ pointer needs no `unsafe`. See [Memory Management](Memory-Management).
 module pointers
 
 void main() {
-    i32 x = 1
+    int x = 1
     unsafe {
-        ptr<i32> p = &x
+        ptr<int> p = &x
         *p = 9
     }
     print(x)
@@ -697,7 +717,7 @@ Three refusals that surprise people coming from C, C++ or C#:
 module noternary
 
 void main() {
-    i32 a = 1
+    int a = 1
     print(a > 0 ? 1 : 2)
 }
 ```
@@ -712,14 +732,14 @@ noternary.okay:5:17: error OS1002: expected ')', found '?'
 module nosuffix
 
 void main() {
-    f32 x = 1.5f
+    float x = 1.5f
 }
 ```
 
 ```text
-nosuffix.okay:4:13: error OS2011: a number suffix is not in the language: the type comes from where the number is used, or write `as`
-        f32 x = 1.5f
-                ^
+nosuffix.okay:4:15: error OS2011: a number suffix is not in the language: the type comes from where the number is used, or write `as`
+        float x = 1.5f
+                  ^
 ```
 
 ```okayscript error=OS2012
@@ -731,7 +751,7 @@ void main() {
 ```
 
 ```text
-noconcat.okay:4:15: error OS2012: `+` needs integers, found str
+noconcat.okay:4:15: error OS2012: `+` needs integers, found string_view
         print("a" + "b")
                   ^
 ```

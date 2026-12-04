@@ -103,7 +103,18 @@ public:
         return true;
     }
 
+    // A module file (first line `module name`) is the native compiler's kind of file, with other rules (64-bit whole
+    // numbers, static types): run as a script it would give wrong answers without a word, so it is refused at the
+    // `module` line (the native compiler's own test, IsModuleSource: the first two tokens, on one line).
+    void RefuseModuleFile() const {
+        const Token& t = m_toks[0];
+        if (t.type == Tok::Ident && t.text == "module" && m_toks[1].type == Tok::Ident && m_toks[1].line == t.line)
+            throw ScriptError("this is a module file (`module " + m_toks[1].text + "`): the script runner can't run it; "
+                              "compile it with `okayscript run <file>` or `okayscript build <file>`", t.line, t.column);
+    }
+
     std::vector<StmtPtr> ParseProgram(std::unordered_map<std::string, FunctionDecl>& funcs) {
+        RefuseModuleFile();
         std::vector<StmtPtr> top;
         while (!Check(Tok::End)) ParseMember(top, funcs);
         return top;
@@ -173,6 +184,11 @@ public:
 
     std::vector<Diagnostic> ParseProgramRecovering() {
         std::vector<Diagnostic> diags;
+        try {
+            RefuseModuleFile();
+        } catch (const ScriptError& e) {
+            return {Diagnostic{e.line, e.what(), 0, e.column}};   // nothing else in it is script syntax
+        }
         std::vector<StmtPtr> top;
         std::unordered_map<std::string, FunctionDecl> funcs;
         while (!Check(Tok::End)) {
@@ -207,6 +223,7 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
+        RefuseRepeat();
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
             while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
@@ -394,17 +411,60 @@ private:
         while (m_toks[i].type == Tok::Ident && m_toks[i].line == line) { ++idents; ++i; i = SkipTypeSuffix(i); }
         return i;
     }
-    // Consume such a run and return its last identifier (the declared name).
+    // Consume such a run and return its last identifier (the declared name). The type words before the name are
+    // checked (BuiltinTypeAt): `i32 x` or `unsigned x` is an error at the type's line and column.
     std::string ConsumeIdentRun(const char* what) {
+        const std::size_t start = m_pos;
         const Token& first = Expect(Tok::Ident, what);
         std::string last = first.text;
+        std::size_t lastAt = start;
         const int line = first.line;
         for (;;) {
             m_pos = SkipTypeSuffix(m_pos);
             if (!Check(Tok::Ident) || Peek().line != line) break;
+            lastAt = m_pos;
             last = m_toks[m_pos++].text;
         }
+        CheckTypeWords(start, lastAt);
         return last;
+    }
+    // The built-in type named by the words at token i: one word (`int`, `string_view`) or two (`unsigned int`,
+    // `signed char`). Sets `name` and returns how many tokens it takes; 0 when token i is no built-in type word.
+    // A name OkayScript no longer has (`i32`, `uint`, `String`) and a C++ spelling it does not have (`unsigned` or
+    // `signed` alone, `long long`, `short int`, `long double`) are errors at that word's line and column (rule 19g).
+    int BuiltinTypeAt(std::size_t i, std::string& name) const {
+        const Token& t = m_toks[i];
+        if (t.type != Tok::Ident) return 0;
+        const std::string& w = t.text;
+        if (RemovedTypeWord(w)) throw ScriptError(RemovedTypeMessage(w), t.line, t.column);
+        const Token& n = m_toks[i + 1];
+        const bool next = n.type == Tok::Ident && n.line == t.line;
+        if (w == "signed" || w == "unsigned") {
+            const bool ok = next && (n.text == "char" || (w == "unsigned" && (n.text == "short" || n.text == "int" || n.text == "long")));
+            if (!ok)
+                throw ScriptError(w == "signed"
+                    ? "`signed` goes only before `char` in OkayScript (`signed char`): `short`, `int` and `long` are signed already"
+                    : "`unsigned` needs `char`, `short`, `int` or `long` after it (`unsigned int`)", t.line, t.column);
+            name = w + " " + n.text;
+            return 2;
+        }
+        if (next && (w == "long" || w == "short") && (n.text == "long" || n.text == "int" || n.text == "double")) {
+            const std::string both = w + " " + n.text;
+            const char* write = both == "long long" ? "`long` (it is 64 bits already)" : both == "long double" ? "`double`"
+                              : w == "short" ? "`short`" : "`long`";
+            throw ScriptError("`" + both + "` is not a type in OkayScript: write " + write, t.line, t.column);
+        }
+        static const std::set<std::string> kWords = {"int", "long", "short", "float", "double", "bool", "char", "string",
+                                                     "string_view", "void"};
+        if (!kWords.count(w)) return 0;
+        name = w;
+        return 1;
+    }
+    // Check every type word in tokens [from, to) (a declaration's type with its generic arguments).
+    void CheckTypeWords(std::size_t from, std::size_t to) const {
+        std::string unused;
+        for (std::size_t i = from; i < to; ++i)
+            if (BuiltinTypeAt(i, unused) == 2) ++i;
     }
 
     FunctionDecl ParseTypedFunction(std::string& nameOut) {
@@ -649,6 +709,18 @@ private:
                 }
                 Expect(Tok::RBrace, "'}'");
                 continue;
+            }
+            {   // `constructor(...)` / `destructor()`: planned words, not here yet. They were read as a method named
+                // `constructor` and only `new` failed, at run time.
+                std::size_t i = m_pos + (Check(Tok::Function) ? 1 : 0);
+                while (m_toks[i].type == Tok::Ident && m_toks[i + 1].type == Tok::Ident) ++i;   // a result type
+                const Token& w = m_toks[i];
+                if (w.type == Tok::Ident && (w.text == "constructor" || w.text == "destructor") && m_toks[i + 1].type == Tok::LParen)
+                    throw ScriptError(w.text == "constructor"
+                                          ? "`constructor` is not in OkayScript script files yet: a constructor has the class's "
+                                            "name (`public " + name + "(...) { ... }`)"
+                                          : "`destructor` is not in OkayScript script files yet: a script class has no destructor",
+                                      w.line, w.column);
             }
             if (Check(Tok::Function) || IsTypedFunctionAhead() || IsBareFunctionAhead()) {
                 std::string mname;
@@ -930,7 +1002,7 @@ private:
             int initCol = Peek().column;
             if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVar); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
-            if (!Check(Tok::Comma)) { Match(Tok::Semicolon); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
+            if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
             multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
             while (Match(Tok::Comma)) {
@@ -1014,9 +1086,43 @@ private:
         }
         if (Match(Tok::Break))    { Match(Tok::Semicolon); return std::make_unique<BreakStmt>(); }
         if (Match(Tok::Continue)) { Match(Tok::Semicolon); return std::make_unique<ContinueStmt>(); }
+        RefuseRepeat();
         auto e = ParseExpression();
-        Match(Tok::Semicolon);
+        EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
+    }
+
+    // `repeat 3 { }`, `repeat until (done) { }`: planned (docs/wiki/okayscript/Language-Development-Roadmap.md), not
+    // here yet. Without this the words were read as separate statements (the block ran once), or at the top of a file
+    // `repeat until (..) { }` as a function `until` with the result type `repeat`. `repeat` stays a plain name.
+    // `repeat (n) { }` too (else, at the top of a file, a function named `repeat`: the block never ran).
+    void RefuseRepeat() const {
+        const Token& next = m_toks[m_pos + 1];
+        if (!Check(Tok::Ident) || Peek().text != "repeat" || next.line != Peek().line) return;
+        bool loop = next.type == Tok::Number || next.type == Tok::Ident || next.type == Tok::LBrace;
+        if (next.type == Tok::LParen) {
+            std::size_t i = m_pos + 1;
+            for (int depth = 0; m_toks[i].type != Tok::End; ++i) {
+                if (m_toks[i].type == Tok::LParen) ++depth;
+                else if (m_toks[i].type == Tok::RParen && --depth == 0) break;
+            }
+            loop = m_toks[i].type == Tok::RParen && m_toks[i + 1].type == Tok::LBrace && m_toks[i + 1].line == m_toks[i].line;
+        }
+        if (loop)
+            throw ScriptError("`repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` "
+                              "or `while (...) { ... }`", Peek().line, Peek().column);
+    }
+
+    // The end of an expression statement or a declaration. Scripts may put statements side by side without a ';'
+    // (`a() b()`), so a name may follow; but a number, a string or a '{' straight after an expression on the same
+    // line is no statement anyone writes: reading it as one hid mistakes (`repeat 3 { }` ran its block once).
+    void EndStatement() {
+        if (Match(Tok::Semicolon)) return;
+        const Token& t = Peek();
+        if (t.line != Prev().line) return;
+        if (t.type == Tok::Number || t.type == Tok::String || t.type == Tok::LBrace)
+            throw ScriptError(std::string("parse error: expected the end of the statement (a new line or ';'), got ") +
+                              (t.type == Tok::Number ? "'" + t.text + "'" : std::string(TokName(t.type))), t.line, t.column);
     }
 
     // `[a, b] in` or `{x, y} in` (m_pos at the bracket): an unpacking loop variable.
@@ -1344,8 +1450,13 @@ private:
                 m_toks[m_pos + 1].line == Peek().line) {
                 const int line = Peek().line;
                 m_pos += 1;
-                std::string type = m_toks[m_pos++].text;
+                std::string type = m_toks[m_pos].text, builtin;
+                const std::size_t typeAt = m_pos;
+                const int words = BuiltinTypeAt(m_pos, builtin);   // `is unsigned int`; `is i32` is an error
+                if (words) type = builtin;
+                m_pos += words ? (std::size_t)words : 1;
                 m_pos = SkipTypeSuffix(m_pos);   // `is List<int>`
+                CheckTypeWords(typeAt, m_pos);
                 CountOperator();
                 l = std::make_unique<BinaryExpr>(Tok::Is, std::move(l), std::make_unique<StringExpr>(type));
                 l->line = line;
@@ -1486,9 +1597,14 @@ private:
         }
         const std::size_t typeTok = m_pos;
         std::string type = Expect(Tok::Ident, "type after 'new'").text;
+        {
+            std::string builtin;   // `new unsigned char[4]`; `new uint[4]` is an error
+            if (BuiltinTypeAt(typeTok, builtin) == 2) { ++m_pos; type = builtin; }
+        }
         const auto dotp = type.rfind('.');
         const std::string base = dotp == std::string::npos ? type : type.substr(dotp + 1);
         if (Check(Tok::Lt)) m_pos = SkipTypeSuffix(m_pos);   // generic arguments
+        CheckTypeWords(typeTok, m_pos);   // `new List<i32>()` is an error
         if (Match(Tok::LBracket)) {                         // new int[n] / new int[] { ... }
             ExprPtr size;
             if (!Check(Tok::RBracket)) size = ParseExpression();
@@ -1603,6 +1719,20 @@ private:
 
     ExprPtr ParsePrimary() {
         if (Match(Tok::Number)) {
+            // The lexer reads digits and dots as one number: `0..3` would be 0 and `1.2.3` 1.2, without a word.
+            const std::string& text = Prev().text;
+            if (text.find("..") != std::string::npos)
+                throw ScriptError("ranges (`" + text + "`) are not in OkayScript script files yet: use range(from, to) "
+                                  "(`for i in range(0, 3)`)", Prev().line, Prev().column);
+            if (std::count(text.begin(), text.end(), '.') > 1)
+                throw ScriptError("'" + text + "' is not a number (more than one '.')", Prev().line, Prev().column);
+            // A name glued to the number (`1e5`, `0x10`, `1_000`): the lexer stops at the letter, so this was the number
+            // 1 (or 0) and a separate name, without a word.
+            const Token& glued = Peek();
+            const int numberEnd = Prev().column + (int)text.size() + (Prev().suffix || Prev().isLong ? 1 : 0);
+            if (glued.type == Tok::Ident && glued.line == Prev().line && glued.column == numberEnd)
+                throw ScriptError("'" + text + glued.text + "' is not a number script files can read (no exponents, hex "
+                                  "or '_' in numbers yet): write the plain digits", Prev().line, Prev().column);
             auto n = std::make_unique<NumberExpr>(Prev().number);
             if (Prev().isLong) {
                 errno = 0;
@@ -1622,20 +1752,28 @@ private:
         if (Match(Tok::InterpString)) return BuildInterp(Prev().text);
         if (Match(Tok::True))   return std::make_unique<BoolExpr>(true);
         if (Match(Tok::False))  return std::make_unique<BoolExpr>(false);
-        // C# cast: (int)x, (float)a / b, (string)v.
-        if (Check(Tok::LParen) && m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::RParen) {
+        // A cast: (int)x, (float)a / b, (string)v, (unsigned char)n. An old type name in a cast is an error.
+        if (Check(Tok::LParen) && m_toks[m_pos + 1].type == Tok::Ident) {
             static const std::set<std::string> kCastTypes = {
-                "int", "float", "double", "long", "short", "byte", "uint", "ulong", "ushort", "sbyte",
-                "decimal", "string", "bool", "char"};
-            const std::string& ty = m_toks[m_pos + 1].text;
-            const Tok after = m_toks[m_pos + 3].type;
+                "int", "long", "short", "float", "double", "string", "string_view", "bool", "char", "signed char",
+                "unsigned char", "unsigned short", "unsigned int", "unsigned long"};
+            const std::size_t w1 = m_pos + 1;
+            const bool two = m_toks[w1 + 1].type == Tok::Ident && m_toks[w1 + 2].type == Tok::RParen;
+            const std::size_t close = two ? w1 + 2 : w1 + 1;
+            const Tok after = m_toks[close + 1].type;
             const bool operand = after == Tok::Ident || after == Tok::Number || after == Tok::LParen ||
                                  after == Tok::String || after == Tok::Minus || after == Tok::Not;
-            if (kCastTypes.count(ty) && operand) {
-                m_pos += 3;
-                return std::make_unique<CastExpr>(ty, ParseUnary());
+            if (m_toks[close].type == Tok::RParen && operand) {
+                const std::string& ty = m_toks[w1].text;
+                if (two || kCastTypes.count(ty) || RemovedTypeWord(ty) || ty == "signed" || ty == "unsigned") {
+                    std::string name;
+                    if (BuiltinTypeAt(w1, name) == (two ? 2 : 1) && kCastTypes.count(name)) {
+                        m_pos = close + 1;
+                        return std::make_unique<CastExpr>(name, ParseUnary());
+                    }
+                }
+                if (!two && m_enums.count(ty)) { m_pos = close + 1; return ParseUnary(); }   // (State)2
             }
-            if (m_enums.count(ty) && operand) { m_pos += 3; return ParseUnary(); }   // (State)2
         }
         if (Match(Tok::LParen)) { auto e = ParseExpression(); Expect(Tok::RParen, "')'"); return e; }
         if (Check(Tok::LBrace)) return ParseBraceList();   // int[] a = { 1, 2, 3 };

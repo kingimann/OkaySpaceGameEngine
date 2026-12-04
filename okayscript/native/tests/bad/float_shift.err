@@ -1,1 +1,1 @@
-bad/float_shift.okay:5:13: error OS2012: `<<` needs an integer, found f64
+bad/float_shift.okay:5:13: error OS2012: `<<` needs an integer, found double

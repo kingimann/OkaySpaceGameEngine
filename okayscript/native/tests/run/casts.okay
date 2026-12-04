@@ -1,18 +1,18 @@
 module casts
 
 void main() {
-    i32 x = 300
-    print(x as u8)
-    print(x as i8)
-    i32 y = 200
-    print(y as i8)
-    print(-1 as u32)
-    print(-1 as u64)
-    print((65535 as u16) as i16)
-    print(true as i32)
-    u32 big = 4294967295
-    print(big as i64)
-    i64 neg = -2
-    print(neg as u32)
-    print((i64)y * 3)
+    int x = 300
+    print(x as unsigned char)
+    print(x as signed char)
+    int y = 200
+    print(y as signed char)
+    print(-1 as unsigned int)
+    print(-1 as unsigned long)
+    print((65535 as unsigned short) as short)
+    print(true as int)
+    unsigned int big = 4294967295
+    print(big as long)
+    long neg = -2
+    print(neg as unsigned int)
+    print((long)y * 3)
 }

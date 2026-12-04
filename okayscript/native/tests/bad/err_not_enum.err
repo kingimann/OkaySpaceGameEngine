@@ -1,1 +1,1 @@
-bad/err_not_enum.okay:4:18: error OS2093: an error type is an enum whose cases say what went wrong, found i32
+bad/err_not_enum.okay:4:18: error OS2093: an error type is an enum whose cases say what went wrong, found int

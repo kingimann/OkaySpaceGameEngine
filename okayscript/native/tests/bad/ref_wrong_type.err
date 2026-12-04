@@ -1,1 +1,1 @@
-bad/ref_wrong_type.okay:7:13: error OS2002: expected i64, found i32 (a `ref` argument has exactly the parameter's type)
+bad/ref_wrong_type.okay:7:13: error OS2002: expected long, found int (a `ref` argument has exactly the parameter's type)

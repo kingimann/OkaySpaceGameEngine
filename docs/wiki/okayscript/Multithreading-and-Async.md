@@ -51,24 +51,24 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 module main
 import std.thread
 
-i64 SumRange(i64 from, i64 to) {
-    i64 s = 0
-    for (i64 i = from; i < to; i++) {
+long SumRange(long from, long to) {
+    long s = 0
+    for (long i = from; i < to; i++) {
         s += i
     }
     return s
 }
 
-String Greeting(own String name, i64 times) {
-    String out = String("")
-    for (i64 i = 0; i < times; i++) {
+string Greeting(own string name, long times) {
+    string out = string("")
+    for (long i = 0; i < times; i++) {
         out.Append("hi ")
     }
     out.Append(name.AsStr())
     return out
 }
 
-void Work(i32 n) {
+void Work(int n) {
     print(n)
 }
 
@@ -76,9 +76,9 @@ void main() {
     var a = spawn SumRange(0, 500000)
     var b = spawn SumRange(500000, 1000000)
     print(a.Join() + b.Join())
-    var g = spawn Greeting(String("Ann"), 2)
+    var g = spawn Greeting(string("Ann"), 2)
     print(g.Number())
-    String text = g.Join()
+    string text = g.Join()
     print(text.AsStr())
     spawn Work(7)          // the handle ends here: this waits for the thread
     print("after Work")
@@ -105,9 +105,9 @@ thread at a time, so their output is the same on every run.
 The compiler works out two properties of every type from its fields:
 
 - **Transferable**: may be **moved** to another thread (a `spawn` argument, an item sent through a `Channel`, the data
-  in a `Mutex`). Numbers, `bool`, `char`, enums, `str` **literals**, arrays and structs of Transferable values,
-  `String`, `List`, `Map` and `Box` of Transferable values, the `std.sync` types, and `shareable class` references.
-  **Not** Transferable: raw pointers (`ptr<T>`), a `str` that is not a literal (it may point into a String that ends),
+  in a `Mutex`). Numbers, `bool`, `char`, enums, `string_view` **literals**, arrays and structs of Transferable values,
+  `string`, `List`, `Map` and `Box` of Transferable values, the `std.sync` types, and `shareable class` references.
+  **Not** Transferable: raw pointers (`ptr<T>`), a `string_view` that is not a literal (it may point into a `string` that ends),
   and ordinary `class` references (their count is not atomic).
 - **Shareable**: may be **read by several threads at once** (what a `Shared<T>` holds, the fields of a
   `shareable class`). `Atomic`, `Mutex`, `Channel`, `Shared`, shareable classes, and immutable plain data.
@@ -119,19 +119,19 @@ Transferable (OS2082); what `Shared<T>` holds must be Shareable (OS2083).
 module main
 import std.thread
 
-i64 Len(str s) {
-    return s.Length() as i64
+long Len(string_view s) {
+    return s.Length() as long
 }
 
 void main() {
-    String text = String("hello")
+    string text = string("hello")
     var h = spawn Len(text.AsStr())
     print(h.Join())
 }
 ```
 
 ```text
-main.okay:10:23: error OS2082: a str cannot go to another thread (`s` of Len): a str may point into a String that ends while the thread runs (send a String, or a str literal)
+main.okay:10:23: error OS2082: a string_view cannot go to another thread (`s` of Len): a string_view may point into a string that ends while the thread runs (send a string, or a literal "...")
         var h = spawn Len(text.AsStr())
                           ^
 ```
@@ -166,11 +166,11 @@ module main
 import std.thread
 import std.sync
 
-sync.Atomic<i64> hits
+sync.Atomic<long> hits
 sync.Atomic<bool> ready
 
-void Count(i64 n) {
-    for (i64 i = 0; i < n; i++) {
+void Count(long n) {
+    for (long i = 0; i < n; i++) {
         hits.Add(1, sync.Order.Relaxed)
     }
 }
@@ -209,7 +209,7 @@ until no other thread holds the lock and gives a `sync.Guard<T>`; `g.At()` chang
 earlier if the Guard is put in a smaller `{ }` block.
 
 A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
-A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<i64>`); a `Mutex<List<T>>` is shared
+A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<long>`); a `Mutex<List<T>>` is shared
 through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
 
 ```okayscript run
@@ -217,22 +217,22 @@ module main
 import std.thread
 import std.sync
 
-sync.Mutex<i64> total
+sync.Mutex<long> total
 
-void Add(i64 n, i64 step) {
-    for (i64 i = 0; i < n; i++) {
+void Add(long n, long step) {
+    for (long i = 0; i < n; i++) {
         var g = total.Lock()
         g.At() += step
     }
 }
 
-i64 Collect(own sync.Shared<sync.Mutex<List<i64>>> seen, i64 n) {
-    for (i64 i = 0; i < n; i++) {
+long Collect(own sync.Shared<sync.Mutex<List<long>>> seen, long n) {
+    for (long i = 0; i < n; i++) {
         var g = seen.Get().Lock()
         g.At().Push(i)
     }
     var g = seen.Get().Lock()
-    return g.Get().Length() as i64
+    return g.Get().Length() as long
 }
 
 void main() {
@@ -245,11 +245,11 @@ void main() {
         var g = total.Lock()
         print(g.Get())
     }
-    var seen = sync.Shared<sync.Mutex<List<i64>>>(sync.Mutex<List<i64>>(List<i64>()))
+    var seen = sync.Shared<sync.Mutex<List<long>>>(sync.Mutex<List<long>>(List<long>()))
     var c = spawn Collect(seen.Clone(), 1000)
     var d = spawn Collect(seen.Clone(), 1000)
-    i64 most = c.Join()
-    i64 other = d.Join()
+    long most = c.Join()
+    long other = d.Join()
     if (other > most) {
         most = other               // the thread that finished last saw all 2000 items
     }
@@ -289,26 +289,26 @@ module main
 import std.thread
 import std.sync
 
-void Produce(own sync.Shared<sync.Channel<String>> ch, i64 n) {
-    for (i64 i = 1; i <= n; i++) {
-        String s = String("item ")
+void Produce(own sync.Shared<sync.Channel<string>> ch, long n) {
+    for (long i = 1; i <= n; i++) {
+        string s = string("item ")
         s.AppendI64(i)
         ch.Get().Send(s)
     }
     ch.Get().Close()
 }
 
-i64 Consume(own sync.Shared<sync.Channel<String>> ch) {
-    i64 bytes = 0
-    String got = String("")
+long Consume(own sync.Shared<sync.Channel<string>> ch) {
+    long bytes = 0
+    string got = string("")
     while (ch.Get().Receive(ref got)) {
-        bytes += got.Length() as i64
+        bytes += got.Length() as long
     }
     return bytes
 }
 
 void main() {
-    var ch = sync.Shared<sync.Channel<String>>(sync.Channel<String>(4))
+    var ch = sync.Shared<sync.Channel<string>>(sync.Channel<string>(4))
     var c = spawn Consume(ch.Clone())
     var p = spawn Produce(ch.Clone(), 100)
     p.Join()
@@ -334,20 +334,20 @@ module main
 import std.thread
 import std.sync
 
-i64 SumPart(own sync.Shared<List<i64>> data, u64 first, u64 end) {
-    i64 s = 0
-    for (u64 i = first; i < end; i++) {
+long SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) {
+    long s = 0
+    for (unsigned long i = first; i < end; i++) {
         s += data.Get().Get(i)
     }
     return s
 }
 
 void main() {
-    List<i64> l = List<i64>()
-    for (i64 i = 0; i < 100000; i++) {
+    List<long> l = List<long>()
+    for (long i = 0; i < 100000; i++) {
         l.Push(i * 3)
     }
-    var data = sync.Shared<List<i64>>(l)
+    var data = sync.Shared<List<long>>(l)
     var a = spawn SumPart(data.Clone(), 0, 50000)
     var b = spawn SumPart(data.Clone(), 50000, 100000)
     print(a.Join() + b.Join())
@@ -363,13 +363,13 @@ module main
 import std.sync
 
 void main() {
-    var data = sync.Shared<List<i64>>(List<i64>())
+    var data = sync.Shared<List<long>>(List<long>())
     data.Get().Push(5)
 }
 ```
 
 ```text
-main.okay:6:5: error OS2006: `Shared<List<i64>>.Get` lends this place to be read only (it has no `ref` parameter)
+main.okay:6:5: error OS2006: `Shared<List<long>>.Get` lends this place to be read only (it has no `ref` parameter)
         data.Get().Push(5)
         ^
 ```
@@ -380,7 +380,7 @@ main.okay:6:5: error OS2006: `Shared<List<i64>>.Get` lends this place to be read
 
 `thread.ParallelFor(job, count, parts)` cuts the range 0..count into `parts` ranges of nearly equal length, runs
 `job.Get().Run(first, end)` for each on its own thread, and returns when all are done. `job` is a
-`sync.Shared<J>`, where `J` is a struct with a method `void Run(this, u64 first, u64 end)`. Every thread reads the
+`sync.Shared<J>`, where `J` is a struct with a method `void Run(this, unsigned long first, unsigned long end)`. Every thread reads the
 job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` of 0 counts as 1, and more parts than
 items are cut down to `count`. A form that takes a lambda is not done yet.
 
@@ -390,20 +390,20 @@ import std.thread
 import std.sync
 
 struct SumJob {
-    sync.Atomic<i64> total
+    sync.Atomic<long> total
 
-    void Run(this, u64 first, u64 end) {
-        i64 s = 0
-        for (u64 i = first; i < end; i++) {
-            s += i as i64
+    void Run(this, unsigned long first, unsigned long end) {
+        long s = 0
+        for (unsigned long i = first; i < end; i++) {
+            s += i as long
         }
         total.Add(s, sync.Order.Relaxed)
     }
 }
 
 void main() {
-    var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<i64>(0) })
-    thread.ParallelFor(job.Clone(), 1000000 as u64, 8 as u64)
+    var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
+    thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
     print(job.Get().total.Load(sync.Order.SeqCst))
 }
 ```
@@ -424,10 +424,10 @@ nothing would clean it up when the thread ends) and cannot be `const` (OS2085).
 module main
 import std.thread
 
-threadlocal i64 counter = 5
+threadlocal long counter = 5
 
-i64 Bump(i64 n) {
-    for (i64 i = 0; i < n; i++) {
+long Bump(long n) {
+    for (long i = 0; i < n; i++) {
         counter++
     }
     return counter
@@ -467,16 +467,16 @@ import std.thread
 import std.sync
 
 shareable class Stats {
-    sync.Atomic<i64> hits
-    sync.Mutex<List<i64>> seen
-    i64 limit
+    sync.Atomic<long> hits
+    sync.Mutex<List<long>> seen
+    long limit
 
-    void Init(ref this, i64 l) {
+    void Init(ref this, long l) {
         limit = l
-        hits = sync.Atomic<i64>(0)
-        seen = sync.Mutex<List<i64>>(List<i64>())
+        hits = sync.Atomic<long>(0)
+        seen = sync.Mutex<List<long>>(List<long>())
     }
-    void Record(i64 v) {
+    void Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -485,9 +485,9 @@ shareable class Stats {
     }
 }
 
-i64 Work(own Stats stats, i64 from, i64 to) {
-    i64 sum = 0
-    for (i64 i = from; i < to; i++) {
+long Work(own Stats stats, long from, long to) {
+    long sum = 0
+    for (long i = from; i < to; i++) {
         stats.Record(i)
         sum += i
     }
@@ -515,7 +515,7 @@ void main() {
 module main
 
 shareable class Config {
-    i64 level
+    long level
 
     void Raise(ref this) {
         level += 1
@@ -546,7 +546,7 @@ them), and a synchronized one may not be assigned as a whole (only through its m
 module main
 import std.thread
 
-i64 counter
+long counter
 
 void Bump() {
     counter++
@@ -579,11 +579,11 @@ waits, so the two traces are never mixed. A panic is not passed to `Join`; there
 module main
 import std.thread
 
-i64 Divide(i64 a, i64 b) {
+long Divide(long a, long b) {
     return a / b
 }
 
-i64 Worker(i64 n) {
+long Worker(long n) {
     return Divide(100, n)
 }
 
@@ -608,13 +608,13 @@ with no message.
 |---|---|---|
 | OS2080 | `spawn` misused: no `import std.thread`, not a call, a method, a lambda | "spawn needs import std.thread (its Handle is the value of a spawn)" |
 | OS2081 | a value lent to a thread (`ref`, or a read parameter of a type that needs cleanup) | "spawn cannot lend l to another thread (ref parameter of Count)" |
-| OS2082 | not Transferable (a raw pointer, a non-literal `str`, a plain class) as a `spawn` argument or in a `Mutex`/`Channel` | "a ptr<i64> cannot go to another thread" |
+| OS2082 | not Transferable (a raw pointer, a non-literal `string_view`, a plain class) as a `spawn` argument or in a `Mutex`/`Channel` | "a ptr<long> cannot go to another thread" |
 | OS2083 | not Shareable inside `Shared<T>` | "Shared<Node>: several threads read what it holds at once, and a Node cannot be shared" |
 | OS2084 | a data race on a module variable | "counter is a module variable that every thread shares" |
-| OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a String" |
-| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<String>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
+| OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a string" |
+| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
 | OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
-| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<i64>" |
+| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
 
 (The real messages put names in backticks; they are left out here.)
 
@@ -643,15 +643,15 @@ main.okay:7:19: error OS2080: `spawn` needs `import std.thread` (its Handle is t
 module main
 import std.sync
 
-sync.Atomic<f64> level
+sync.Atomic<double> level
 
 void main() {
 }
 ```
 
 ```text
-main.okay:4:1: error OS2086: Atomic<f64>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)
-    sync.Atomic<f64> level
+main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes (use a Mutex for anything else)
+    sync.Atomic<double> level
     ^
 ```
 

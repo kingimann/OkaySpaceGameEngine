@@ -1,5 +1,5 @@
 module default_not_last
-i32 Add(i32 a = 1, i32 b) {
+int Add(int a = 1, int b) {
     return a + b
 }
 void main() {

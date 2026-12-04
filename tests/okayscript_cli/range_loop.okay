@@ -1,0 +1,8 @@
+// `a..b` ranges are planned for script files, not here yet. The lexer read `0..3` as the number 0, so this loop ran
+// zero times and print(0..3) printed 0; now it is refused at the range. range(0, 3) is what works today.
+for i in range(0, 3) {
+    print(i)
+}
+for i in 0..3 {
+    print(i)
+}

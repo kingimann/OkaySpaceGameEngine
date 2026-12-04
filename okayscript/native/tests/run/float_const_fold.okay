@@ -1,11 +1,11 @@
 module float_const_fold
 
-const f64 TAU = 6.28125
+const double TAU = 6.28125
 const HALF = 0.5
-const f64 K = TAU / 2.0
-f64 g1 = 1.5 * 4.0
-f64 g2 = -2.5
-f32 g3 = 0.75 + 0.5
+const double K = TAU / 2.0
+double g1 = 1.5 * 4.0
+double g2 = -2.5
+float g3 = 0.75 + 0.5
 
 void main() {
     print(g1)
@@ -15,7 +15,7 @@ void main() {
     print(K)
     print(HALF)
     print(HALF * 4.0)
-    const f64 Q = 0.25
+    const double Q = 0.25
     print(Q + 1.0)
     print(1.0 / 0.0)
     print(-1.0 / 0.0)

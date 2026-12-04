@@ -1,1 +1,1 @@
-bad/generic_interface_wrong_type.okay:7:10: error OS2063: `Bad.Next` does not match Source<i64>.Next: it must be written `bool Next(ref this, ref i64)`
+bad/generic_interface_wrong_type.okay:7:10: error OS2063: `Bad.Next` does not match Source<long>.Next: it must be written `bool Next(ref this, ref long)`

@@ -3,10 +3,10 @@ import std.thread
 import std.sync
 
 // Four threads add 1 a hundred thousand times each to one Atomic: exactly 400000, every run.
-sync.Atomic<i64> hits
+sync.Atomic<long> hits
 
-void Count(i64 n) {
-    for (i64 i = 0; i < n; i++) {
+void Count(long n) {
+    for (long i = 0; i < n; i++) {
         hits.Add(1, sync.Order.Relaxed)
     }
 }

@@ -1,7 +1,7 @@
 module class_c_boundary
 class Node {
-    i64 v
+    long v
 }
-extern "C" i64 Measure(Node n)
+extern "C" long Measure(Node n)
 void main() {
 }

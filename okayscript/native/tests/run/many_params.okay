@@ -1,12 +1,12 @@
 module manyparams
 
-struct Pair { i32 a; i32 b }
+struct Pair { int a; int b }
 
-i64 weighted(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, i64 h) {
+long weighted(long a, long b, long c, long d, long e, long f, long g, long h) {
     return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8
 }
 
-i32 pairs(Pair p1, Pair p2, Pair p3, Pair p4, Pair p5, Pair p6, Pair p7) {
+int pairs(Pair p1, Pair p2, Pair p3, Pair p4, Pair p5, Pair p6, Pair p7) {
     return p1.a + p2.b + p3.a + p4.b + p5.a + p6.b + p7.a * p7.b
 }
 

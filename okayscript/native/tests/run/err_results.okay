@@ -5,29 +5,29 @@ module err_results
 // half made: the result place is never cleaned up because nothing was put there. Ends with LiveBlocks() = 0.
 
 enum BuildError {
-    TooLong(i32 limit),
+    TooLong(int limit),
     Bad,
 }
 
 struct Record {
-    String name
-    List<i64> values
+    string name
+    List<long> values
 }
 
-String Repeat(str s, i64 n) throws BuildError {
+string Repeat(string_view s, long n) throws BuildError {
     if (n > 5) {
         throw BuildError.TooLong(5)
     }
-    String out = String("")
-    for (i64 i = 0; i < n; i++) {
+    string out = string("")
+    for (long i = 0; i < n; i++) {
         out.Append(s)
     }
     return out
 }
 
-List<i64> Squares(i64 n) throws BuildError {
-    List<i64> out = List<i64>()
-    for (i64 i = 1; i <= n; i++) {
+List<long> Squares(long n) throws BuildError {
+    List<long> out = List<long>()
+    for (long i = 1; i <= n; i++) {
         if (i > 4) {
             throw BuildError.TooLong(4)
         }
@@ -36,34 +36,34 @@ List<i64> Squares(i64 n) throws BuildError {
     return out
 }
 
-Record MakeRecord(str name, i64 n) throws BuildError {
+Record MakeRecord(string_view name, long n) throws BuildError {
     return Record { name = try Repeat(name, 2), values = try Squares(n) }
 }
 
-Box<Record> Boxed(str name, i64 n) throws BuildError {
+Box<Record> Boxed(string_view name, long n) throws BuildError {
     return Box<Record>(try MakeRecord(name, n))
 }
 
-i64 Total(Record r) {
-    i64 sum = 0
-    for (u64 i = 0; i < r.values.Length(); i++) {
+long Total(Record r) {
+    long sum = 0
+    for (unsigned long i = 0; i < r.values.Length(); i++) {
         sum = sum + r.values.Get(i)
     }
     return sum
 }
 
-void Show(str name, i64 n) {
+void Show(string_view name, long n) {
     try {
         Box<Record> b = try Boxed(name, n)
-        String line = String(b.Get().name.AsStr())
+        string line = string(b.Get().name.AsStr())
         line.Append(" ")
         line.AppendI64(Total(b.Get()))
         print(line.AsStr())
     } catch (BuildError e) {
         match (e) {
             TooLong(limit) => {
-                String line = String("too long, limit ")
-                line.AppendI64(limit as i64)
+                string line = string("too long, limit ")
+                line.AppendI64(limit as long)
                 print(line.AsStr())
             }
             Bad => print("bad")
@@ -75,12 +75,12 @@ void main() {
     Show("ab", 3)   // abab 14
     Show("ab", 6)   // too long, limit 4
     Show("x", 4)    // xx 30
-    print(Total(MakeRecord("q", 2) catch Record { name = String("none"), values = List<i64>() }))
-    print(Total(MakeRecord("q", 9) catch Record { name = String("none"), values = List<i64>() }))
+    print(Total(MakeRecord("q", 2) catch Record { name = string("none"), values = List<long>() }))
+    print(Total(MakeRecord("q", 9) catch Record { name = string("none"), values = List<long>() }))
     {
-        String s = Repeat("-", 3) catch String("?")
+        string s = Repeat("-", 3) catch string("?")
         print(s.AsStr())
-        s = Repeat("-", 8) catch String("?")
+        s = Repeat("-", 8) catch string("?")
         print(s.AsStr())
     }
     print(LiveBlocks())

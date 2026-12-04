@@ -1,9 +1,9 @@
 module b
 
-public i32 base() {
+public int base() {
     return 10
 }
 
-public i32 twice(i32 v) {
+public int twice(int v) {
     return v * 2
 }

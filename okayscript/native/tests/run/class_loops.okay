@@ -5,30 +5,30 @@ import std.mem
 // optional inside an object is matched, other fields of the object (and other objects) may be changed freely.
 enum State {
     Idle,
-    Moving(f64 speed),
+    Moving(double speed),
 }
 
 class Unit {
-    i64 id
+    long id
     State state
-    i64 steps
-    void Init(ref this, i64 i) {
+    long steps
+    void Init(ref this, long i) {
         id = i
     }
 }
 
 class World {
     List<Unit> units
-    i64[3] weights
-    i64 ticks
+    long[3] weights
+    long ticks
     Unit? leader
 
     void Tick() {
-        for (u64 i = 0; i < units.Length(); i++) {
+        for (unsigned long i = 0; i < units.Length(); i++) {
             Unit u = units.Get(i)
             match (u.state) {
                 Moving(s) => {
-                    u.steps += s as i64
+                    u.steps += s as long
                     ticks += 1         // another field of the world: fine while units is walked
                 }
                 Idle => u.state = State.Moving(2.0)
@@ -39,15 +39,15 @@ class World {
 
 void Run() {
     World w = World()
-    for (i64 i = 0; i < 4; i++) {
+    for (long i = 0; i < 4; i++) {
         w.units.Push(Unit(i))
     }
     w.units.Get(1).state = State.Moving(5.0)
-    for (i64 t = 0; t < 3; t++) {
+    for (long t = 0; t < 3; t++) {
         w.Tick()
     }
-    i64 total = 0
-    for (u64 i = 0; i < w.units.Length(); i++) {
+    long total = 0
+    for (unsigned long i = 0; i < w.units.Length(); i++) {
         total += w.units.Get(i).steps
     }
     w.weights[0] = 1

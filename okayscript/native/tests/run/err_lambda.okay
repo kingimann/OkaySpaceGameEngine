@@ -4,26 +4,26 @@ module err_lambda
 // error inside, with `catch` or a `try` block (design note 35).
 
 enum Bad {
-    Odd(i32 v),
+    Odd(int v),
 }
 
-i32 Half(i32 v) throws Bad {
+int Half(int v) throws Bad {
     if (v % 2 != 0) {
         throw Bad.Odd(v)
     }
     return v / 2
 }
 
-i32 Apply((i32) => i32 f, i32 v) {
+int Apply((int) => int f, int v) {
     return f(v)
 }
 
 void main() {
-    i32 fallback = -1
-    (i32) => i32 half = (i32 v) => Half(v) catch fallback
+    int fallback = -1
+    (int) => int half = (int v) => Half(v) catch fallback
     print(Apply(half, 10))
     print(Apply(half, 7))
-    (i32) => i32 explain = (i32 v) => {
+    (int) => int explain = (int v) => {
         try {
             return try Half(v) * 10
         } catch (Bad e) {
@@ -34,12 +34,12 @@ void main() {
     }
     print(Apply(explain, 8))
     print(Apply(explain, 9))
-    List<i32> values = List<i32>()
-    for (i32 i = 0; i < 6; i++) {
+    List<int> values = List<int>()
+    for (int i = 0; i < 6; i++) {
         values.Push(i)
     }
-    i32 sum = 0
-    for (u64 i = 0; i < values.Length(); i++) {
+    int sum = 0
+    for (unsigned long i = 0; i < values.Length(); i++) {
         sum = sum + Apply(half, values.Get(i))
     }
     print(sum)  // 0 -1 1 -1 2 -1 = 0

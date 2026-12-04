@@ -3,21 +3,21 @@ import std.thread
 import std.sync
 
 // Every thread has its own number (main is 0) and its own threadlocal copy; 8 threads each record theirs.
-threadlocal u64 mine = 0
-sync.Atomic<u64> sum
+threadlocal unsigned long mine = 0
+sync.Atomic<unsigned long> sum
 
-u64 Note() {
+unsigned long Note() {
     mine = thread.Current()
     sum.Add(mine, sync.Order.Relaxed)
     return mine
 }
 
 void main() {
-    List<thread.Handle<u64>> hs = List<thread.Handle<u64>>()
-    for (i64 i = 0; i < 8; i++) {
+    List<thread.Handle<unsigned long>> hs = List<thread.Handle<unsigned long>>()
+    for (long i = 0; i < 8; i++) {
         hs.Push(spawn Note())
     }
-    u64 seen = 0
+    unsigned long seen = 0
     while (hs.Length() > 0) {
         seen += hs.Pop().Join()
     }

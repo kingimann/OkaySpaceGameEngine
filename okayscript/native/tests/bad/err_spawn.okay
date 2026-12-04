@@ -6,7 +6,7 @@ enum E {
     Fail,
 }
 
-i64 Work(i64 v) throws E {
+long Work(long v) throws E {
     return v
 }
 

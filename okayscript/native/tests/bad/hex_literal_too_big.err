@@ -1,0 +1,1 @@
+bad/hex_literal_too_big.okay:5:23: error OS1001: `0x1FFFFFFFFFFFFFFFF` does not fit in unsigned long

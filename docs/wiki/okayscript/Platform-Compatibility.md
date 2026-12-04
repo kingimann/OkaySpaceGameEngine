@@ -121,6 +121,7 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 |---|---|---|---|
 | Language (types, generics, interfaces, closures, classes, typed errors) | Implemented | simulator + 36 real programs | stand-ins + 36 real programs |
 | Panics with stack traces | Implemented | simulator + real | stand-ins + real |
+| Stack overflow as a panic (exit 70, message) | Implemented (main and spawned threads) | no: SIGSEGV, exit status 139 | no: Windows' stack overflow exception |
 | `when` blocks (`os`, `arch`, `release`, `debug`) | Implemented | simulator (`when_build` gives its arm64 output) | stand-ins (`when_build` gives its Windows output) |
 | `print`, `std.text`, `std.collections`, `std.mem`, `std.math` | Implemented (std.math checked on 1,000,000 inputs per function) | simulator (std.math on 100,000 inputs) | stand-ins (std.math on 100,000 inputs) |
 | `std.os`: args, environment, clocks, sleep, exit, run programs, CPU count, current folder | Implemented | simulator + real | stand-ins + real |
@@ -148,7 +149,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -159,7 +160,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -172,7 +173,7 @@ module portable
 import std.os
 
 void main() {
-    List<String> a = os.Args()
+    List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
 }
@@ -252,9 +253,10 @@ remain:
 
 - `print` of floats, integer wrapping, overflow panics and every run-time check are the same on all three.
 - A raw system call (`sys.SyscallN`) is only portable for the calls in `OsCalls()` (`Target.cpp`); others are OS2031.
-- Thread stacks: on Linux a thread gets 1 MiB with a 1 MiB guard below it; running off it ends with SIGSEGV (exit
-  status 139) and no message. On Windows the stack and guard page are Windows' own.
-- Exit status: `main`'s `i32` goes to `exit_group` on Linux, which keeps the low 8 bits, and to `ExitProcess` on
+- Thread stacks: on Linux a thread gets 1 MiB with a 1 MiB guard below it; running off it is a panic with a message
+  (exit code 70) on linux-x64, and ends with SIGSEGV (exit status 139) and no message on linux-arm64. On Windows the
+  stack and guard page are Windows' own (a stack overflow ends the program there, no message).
+- Exit status: `main`'s `int` goes to `exit_group` on Linux, which keeps the low 8 bits, and to `ExitProcess` on
   Windows, which takes the whole 32-bit value (from the Windows documentation; not tested with values above 255).
 - Line ends: OkayScript writes `\n` everywhere (no CR LF on Windows).
 

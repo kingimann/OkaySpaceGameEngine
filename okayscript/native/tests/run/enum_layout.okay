@@ -1,24 +1,24 @@
 module enumlayout
 
 // Enums with data are a tag and the largest case's data; plain enums are numbers of their tag type.
-enum Small : u8 { A, B, C = 200 }
+enum Small : unsigned char { A, B, C = 200 }
 
-struct Pt { i32 x; i32 y }
+struct Pt { int x; int y }
 
 enum Value {
-    Int(i64 n),
+    Int(long n),
     Pair(Pt p, bool flag),
-    Text(str s),
+    Text(string_view s),
     Nothing
 }
 
 // A struct holding an enum, passed and returned by value.
 struct Slot {
     Value v
-    i32 id
+    int id
 }
 
-Slot Make(i32 id) {
+Slot Make(int id) {
     if (id == 0) return Slot { v = Value.Int(-7), id = id }
     if (id == 1) return Slot { v = Value.Pair(Pt { x = 3, y = 4 }, true), id = id }
     if (id == 2) return Slot { v = Value.Text("hello"), id = id }
@@ -36,9 +36,9 @@ void Show(Slot s) {
 }
 
 void main() {
-    for (i32 i = 0; i < 4; i++) Show(Make(i))
-    print(Small.C as u8)        // 200
-    print(Small.B as i32)       // 1
+    for (int i = 0; i < 4; i++) Show(Make(i))
+    print(Small.C as unsigned char)        // 200
+    print(Small.B as int)       // 1
     var a = Make(1)
     var b = a                   // a copy: every field is copyable
     match (b.v) {
@@ -50,7 +50,7 @@ void main() {
         true => print("yes")
         false => print("no")
     }
-    str word = "beta"
+    string_view word = "beta"
     match (word) {
         "alpha" => print(1)
         "beta" => print(2)

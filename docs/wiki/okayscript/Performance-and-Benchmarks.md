@@ -63,7 +63,7 @@ same checksums (float results are printed as their bits, so "the same" means bit
 | `noise_bench` | the engine's Noise functions (value, Perlin, simplex, Worley) |
 | `particles_bench` | a struct-of-fields particle update loop |
 | `scene_bench` | a 100,000-node scene graph of `class` objects (against `std::shared_ptr`) |
-| `string_bench` | `String` building, number formatting, parsing |
+| `string_bench` | `string` building, number formatting, parsing |
 | `thread_sum` | four threads hash 200,000,000 numbers (against `std::thread`) |
 | `vec3_bench` | a `Vec3` struct with operators |
 
@@ -148,7 +148,7 @@ The check was itself tested by turning one optimization off on purpose (the regi
 inputs per function, all three targets); speed **Incomplete** (above the 2x goal).
 
 `std.math` is written in OkayScript from the IEEE 754 definitions and published series (no C library code). How it
-compares with glibc 2.39's `<cmath>`, wall clock, `--release`, geometric mean over the 56 functions (28 f64, 28 f32):
+compares with glibc 2.39's `<cmath>`, wall clock, `--release`, geometric mean over the 56 functions (28 `double`, 28 `float`):
 
 | Date | Ratio to `<cmath>` | What changed (design note section) |
 |---|---:|---|
@@ -156,7 +156,7 @@ compares with glibc 2.39's `<cmath>`, wall clock, `--release`, geometric mean ov
 | 2026-12-03 | about 6x | floats in registers (26) |
 | 2026-12-03 | 3.6x | the general optimizer work (32) |
 | 2026-12-03 | 3.0x | float constant pool, value ranges, branch fixes (39) |
-| 2026-12-03 | 2.34x | f32 functions computed in f32 precision (43) |
+| 2026-12-03 | 2.34x | `float` functions computed in `float` precision (43) |
 | 2026-12-03 | 2.04 to 2.29x | jump tables for `switch` (45; the change was smaller than the noise) |
 | 2026-12-04 | 2.21x | no change; one run of `run_math.sh --bench --count 2000` for this page |
 | **2026-12-04** | **2.06 to 2.10x** | one division in the arctangent core (46: Asin, Acos, Atan, Atan2 13-22% faster); three runs for this page |
@@ -185,7 +185,7 @@ The fib program (it prints the 30th Fibonacci number):
 ```okayscript run flags=--release
 module fib
 
-i64 Fib(i64 n) {
+long Fib(long n) {
     if (n < 2) {
         return n
     }
@@ -219,7 +219,7 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
 
 - **Build with `--release` for measurements and shipping.** It also wraps integer overflow instead of panicking, so use
   `math.Wrapping*` or `--release` deliberately where wrapping is the meaning.
-- **Index with the loop variable you test.** `for (u64 i = 0; i < a.length; i++) { a[i] }` loses its bounds check (the
+- **Index with the loop variable you test.** `for (unsigned long i = 0; i < a.length; i++) { a[i] }` loses its bounds check (the
   loop test already decided it); `a[i * n + j]` keeps it.
 - **Prefer arrays and structs held by value in hot loops.** Fields of a local struct are kept in registers when its
   address is only used for fixed offsets.
@@ -239,7 +239,7 @@ From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
   whole range before the loop) would remove them.
 - **list, dispatch**: a call through a function value per element; specializing a generic function for a known
   function value would inline it.
-- **lexer**: byte classification goes through `String.At` with its bounds check.
+- **lexer**: byte classification goes through `string.At` with its bounds check.
 - **AArch64** gains less from the optimizer than x86-64: no division by a constant, no addressing-mode folding, no
   float literal pool yet.
 - **Struct results** come back through memory, not registers (this keeps `std.math`'s double-double values in memory).

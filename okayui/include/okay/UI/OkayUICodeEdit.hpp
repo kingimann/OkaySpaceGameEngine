@@ -77,6 +77,16 @@ struct CodeLanguage {
 };
 /// C and C++ words with "//" and block comments.
 CodeLanguage CLikeLanguage();
+/// OkayScript's keywords and built-in type words, one list for every editor that colours OkayScript (OkayScriptLanguage
+/// here and the editor's script assist, editor/ScriptAssist.cpp).
+inline constexpr const char* kOkayScriptKeywords[] = {
+    "if", "else", "for", "while", "do", "return", "break", "continue", "switch", "case", "default", "var", "let", "const",
+    "function", "func", "def", "class", "struct", "enum", "interface", "new", "public", "private", "protected", "internal",
+    "static", "readonly", "override", "virtual", "abstract", "sealed", "ref", "out", "is", "as", "typeof", "base", "get",
+    "set", "yield", "using", "namespace", "void", "int", "float", "double", "bool", "string", "string_view", "char", "long",
+    "short", "signed", "unsigned", "object", "true", "false", "null", "this", "foreach", "in", "and", "or", "not", "try",
+    "catch", "finally", "throw", "async", "await", "params", "delegate", "event", "operator", "nameof", "when", "where",
+    "partial"};
 /// OkayScript: the keywords and built-in types the script editor knew, "//" and "#" line comments and block comments.
 CodeLanguage OkayScriptLanguage();
 /// The built-in highlighter for a language: keywords, types, known words, function calls, members after '.', strings with

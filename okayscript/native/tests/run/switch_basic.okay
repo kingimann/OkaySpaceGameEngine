@@ -1,6 +1,6 @@
 module switchbasic
 
-i32 classify(i32 x) {
+int classify(int x) {
     switch (x) {
         case 0:
             return 100

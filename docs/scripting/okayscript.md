@@ -86,6 +86,11 @@ string name = "Ann"      // putting a number in it is an error
 lives = lives - 1
 ```
 
+Typed variables use the C++-style type names (2026-12-04): `int`, `long`, `short`, `signed char`, `unsigned char`,
+`unsigned short`, `unsigned int`, `unsigned long`, `float`, `double`, `bool`, `char`, `string`, `string_view`. The
+older words (`i32`, `u8`, `f64`, `str`, `String`, `byte`, `uint`, `decimal`, ...) are errors that name the word to
+write. (`str(5)`, the function that turns a value into text, is not a type and still works.)
+
 A variable declared at the top of the file is a global: every function sees it. A variable declared inside a
 function is that function's own (a local); each call gets fresh ones. Blocks (`if`, loops) do not make a new scope.
 

@@ -1,7 +1,7 @@
 module class_shareable_assign
 shareable class Config {
-    i64 level
-    void Init(ref this, i64 l) {
+    long level
+    void Init(ref this, long l) {
         level = l
     }
 }

@@ -1,1 +1,1 @@
-bad/char_equals_int.okay:5:13: error OS2012: `==` compares char and i32
+bad/char_equals_int.okay:5:13: error OS2012: `==` compares char and int

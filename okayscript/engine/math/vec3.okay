@@ -11,22 +11,22 @@ import std.math
 // against. The C++ header stays the engine's code until the owner decides to switch.
 // Ported from our own C++ (same structure and constants); no outside source. Our own code.
 
-public const f32 EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
+public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 
 // Mathf's Min, Max and Clamp: `a < b ? a : b` (so a NaN goes the same way as in C++)
-f32 Min(f32 a, f32 b) {
+float Min(float a, float b) {
     if (a < b) {
         return a
     }
     return b
 }
-f32 Max(f32 a, f32 b) {
+float Max(float a, float b) {
     if (a > b) {
         return a
     }
     return b
 }
-f32 Clamp01(f32 v) {
+float Clamp01(float v) {
     if (v < 0.0) {
         return 0.0
     }
@@ -36,27 +36,27 @@ f32 Clamp01(f32 v) {
     return v
 }
 // Mathf::Approximately: equal within a relative epsilon (and at least an absolute one)
-public bool Approximately(f32 a, f32 b) {
+public bool Approximately(float a, float b) {
     return math.AbsF32(b - a) < Max(EPSILON * Max(math.AbsF32(a), math.AbsF32(b)), EPSILON)
 }
 
 public struct Vec3 {
-    f32 x
-    f32 y
-    f32 z
+    float x
+    float y
+    float z
 
     // the operators (section 29): a + b, a - b, v * s, v / s, -v, a == b (approximately, as in C++)
     Vec3 Plus(this, Vec3 o) { return Vec3 { x = x + o.x, y = y + o.y, z = z + o.z } }
     Vec3 Minus(this, Vec3 o) { return Vec3 { x = x - o.x, y = y - o.y, z = z - o.z } }
-    Vec3 Times(this, f32 s) { return Vec3 { x = x * s, y = y * s, z = z * s } }
-    Vec3 Divide(this, f32 s) { return Vec3 { x = x / s, y = y / s, z = z / s } }
+    Vec3 Times(this, float s) { return Vec3 { x = x * s, y = y * s, z = z * s } }
+    Vec3 Divide(this, float s) { return Vec3 { x = x / s, y = y / s, z = z / s } }
     Vec3 Negate(this) { return Vec3 { x = -x, y = -y, z = -z } }
     bool Equals(this, Vec3 o) { return Approximately(x, o.x) && Approximately(y, o.y) && Approximately(z, o.z) }
 
-    public f32 SqrMagnitude(this) { return x * x + y * y + z * z }
-    public f32 Magnitude(this) { return math.Sqrt(SqrMagnitude()) }
+    public float SqrMagnitude(this) { return x * x + y * y + z * z }
+    public float Magnitude(this) { return math.Sqrt(SqrMagnitude()) }
     public Vec3 Normalized(this) {
-        f32 m = Magnitude()
+        float m = Magnitude()
         if (m > EPSILON) {
             return this / m
         }
@@ -67,19 +67,19 @@ public struct Vec3 {
     }
 }
 
-public Vec3 V(f32 x, f32 y, f32 z) { return Vec3 { x = x, y = y, z = z } }
+public Vec3 V(float x, float y, float z) { return Vec3 { x = x, y = y, z = z } }
 public Vec3 Zero() { return Vec3 { x = 0.0, y = 0.0, z = 0.0 } }
 
-public f32 Dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z }
+public float Dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z }
 public Vec3 Cross(Vec3 a, Vec3 b) {
     return Vec3 { x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
 }
-public f32 Distance(Vec3 a, Vec3 b) { return (a - b).Magnitude() }
-public Vec3 Lerp(Vec3 a, Vec3 b, f32 t) { return a + (b - a) * Clamp01(t) }
-public Vec3 LerpUnclamped(Vec3 a, Vec3 b, f32 t) { return a + (b - a) * t }
-public Vec3 MoveTowards(Vec3 current, Vec3 target, f32 maxDelta) {
+public float Distance(Vec3 a, Vec3 b) { return (a - b).Magnitude() }
+public Vec3 Lerp(Vec3 a, Vec3 b, float t) { return a + (b - a) * Clamp01(t) }
+public Vec3 LerpUnclamped(Vec3 a, Vec3 b, float t) { return a + (b - a) * t }
+public Vec3 MoveTowards(Vec3 current, Vec3 target, float maxDelta) {
     Vec3 d = target - current
-    f32 dist = d.Magnitude()
+    float dist = d.Magnitude()
     if (dist <= maxDelta || dist < EPSILON) {
         return target
     }
@@ -87,15 +87,15 @@ public Vec3 MoveTowards(Vec3 current, Vec3 target, f32 maxDelta) {
 }
 public Vec3 Reflect(Vec3 v, Vec3 n) { return v - n * (2.0 * Dot(v, n)) }
 public Vec3 Project(Vec3 a, Vec3 b) {
-    f32 d = Dot(b, b)
+    float d = Dot(b, b)
     if (d < EPSILON) {
         return Zero()
     }
     return b * (Dot(a, b) / d)
 }
 public Vec3 ProjectOnPlane(Vec3 a, Vec3 planeNormal) { return a - Project(a, planeNormal) }
-public Vec3 ClampMagnitude(Vec3 v, f32 maxLen) {
-    f32 m = v.Magnitude()
+public Vec3 ClampMagnitude(Vec3 v, float maxLen) {
+    float m = v.Magnitude()
     if (m > maxLen && m > EPSILON) {
         return v * (maxLen / m)
     }
@@ -103,15 +103,15 @@ public Vec3 ClampMagnitude(Vec3 v, f32 maxLen) {
 }
 // Gradually changes current towards target (a critically damped spring); velocity is changed. maxSpeed: no limit by
 // default, as in C++.
-public Vec3 SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, f32 smoothTime0, f32 deltaTime,
-                       f32 maxSpeed = math.INF_F32) {
-    f32 smoothTime = Max(0.0001, smoothTime0)
-    f32 omega = 2.0 / smoothTime
-    f32 x = omega * deltaTime
-    f32 exp = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
+public Vec3 SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float smoothTime0, float deltaTime,
+                       float maxSpeed = math.INF_F32) {
+    float smoothTime = Max(0.0001, smoothTime0)
+    float omega = 2.0 / smoothTime
+    float x = omega * deltaTime
+    float exp = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
     Vec3 change = current - target0
-    f32 maxChange = maxSpeed * smoothTime
-    f32 mag = change.Magnitude()
+    float maxChange = maxSpeed * smoothTime
+    float mag = change.Magnitude()
     if (mag > maxChange && mag > EPSILON) {
         change *= maxChange / mag
     }
@@ -137,28 +137,28 @@ public Vec3 AbsV(Vec3 v) { return Vec3 { x = math.AbsF32(v.x), y = math.AbsF32(v
 // ---- the C interface (section 21): okay::Vec3 is three floats, laid out as this Vec3
 export "C" Vec3 okay_vec3_add(Vec3 a, Vec3 b) { return a + b }
 export "C" Vec3 okay_vec3_sub(Vec3 a, Vec3 b) { return a - b }
-export "C" Vec3 okay_vec3_mul(Vec3 a, f32 s) { return a * s }
-export "C" Vec3 okay_vec3_div(Vec3 a, f32 s) { return a / s }
+export "C" Vec3 okay_vec3_mul(Vec3 a, float s) { return a * s }
+export "C" Vec3 okay_vec3_div(Vec3 a, float s) { return a / s }
 export "C" Vec3 okay_vec3_neg(Vec3 a) { return -a }
 export "C" bool okay_vec3_equals(Vec3 a, Vec3 b) { return a == b }
-export "C" f32 okay_vec3_dot(Vec3 a, Vec3 b) { return Dot(a, b) }
+export "C" float okay_vec3_dot(Vec3 a, Vec3 b) { return Dot(a, b) }
 export "C" Vec3 okay_vec3_cross(Vec3 a, Vec3 b) { return Cross(a, b) }
-export "C" f32 okay_vec3_magnitude(Vec3 a) { return a.Magnitude() }
+export "C" float okay_vec3_magnitude(Vec3 a) { return a.Magnitude() }
 export "C" Vec3 okay_vec3_normalized(Vec3 a) { return a.Normalized() }
-export "C" f32 okay_vec3_distance(Vec3 a, Vec3 b) { return Distance(a, b) }
-export "C" Vec3 okay_vec3_lerp(Vec3 a, Vec3 b, f32 t) { return Lerp(a, b, t) }
-export "C" Vec3 okay_vec3_lerp_unclamped(Vec3 a, Vec3 b, f32 t) { return LerpUnclamped(a, b, t) }
-export "C" Vec3 okay_vec3_move_towards(Vec3 a, Vec3 b, f32 d) { return MoveTowards(a, b, d) }
+export "C" float okay_vec3_distance(Vec3 a, Vec3 b) { return Distance(a, b) }
+export "C" Vec3 okay_vec3_lerp(Vec3 a, Vec3 b, float t) { return Lerp(a, b, t) }
+export "C" Vec3 okay_vec3_lerp_unclamped(Vec3 a, Vec3 b, float t) { return LerpUnclamped(a, b, t) }
+export "C" Vec3 okay_vec3_move_towards(Vec3 a, Vec3 b, float d) { return MoveTowards(a, b, d) }
 export "C" Vec3 okay_vec3_reflect(Vec3 v, Vec3 n) { return Reflect(v, n) }
 export "C" Vec3 okay_vec3_project(Vec3 a, Vec3 b) { return Project(a, b) }
 export "C" Vec3 okay_vec3_project_on_plane(Vec3 a, Vec3 n) { return ProjectOnPlane(a, n) }
-export "C" Vec3 okay_vec3_clamp_magnitude(Vec3 v, f32 m) { return ClampMagnitude(v, m) }
+export "C" Vec3 okay_vec3_clamp_magnitude(Vec3 v, float m) { return ClampMagnitude(v, m) }
 export "C" Vec3 okay_vec3_scale(Vec3 a, Vec3 b) { return Scale(a, b) }
 export "C" Vec3 okay_vec3_min(Vec3 a, Vec3 b) { return MinV(a, b) }
 export "C" Vec3 okay_vec3_max(Vec3 a, Vec3 b) { return MaxV(a, b) }
 export "C" Vec3 okay_vec3_abs(Vec3 a) { return AbsV(a) }
-export "C" Vec3 okay_vec3_smooth_damp(Vec3 current, Vec3 target, ptr<Vec3> velocity, f32 smoothTime, f32 deltaTime,
-                                      f32 maxSpeed) {
+export "C" Vec3 okay_vec3_smooth_damp(Vec3 current, Vec3 target, ptr<Vec3> velocity, float smoothTime, float deltaTime,
+                                      float maxSpeed) {
     Vec3 v = Zero()
     unsafe {
         v = *velocity
@@ -170,12 +170,12 @@ export "C" Vec3 okay_vec3_smooth_damp(Vec3 current, Vec3 target, ptr<Vec3> veloc
     return r
 }
 // A loop on the OkayScript side, for the timing: n steps of a small simulation, the same as the C++ loop.
-export "C" f32 okay_vec3_bench(i32 n) {
+export "C" float okay_vec3_bench(int n) {
     Vec3 p = V(1.0, 2.0, 3.0)
     Vec3 vel = Zero()
     Vec3 target = V(10.0, -4.0, 7.5)
-    f32 acc = 0.0
-    for (i32 i = 0; i < n; i++) {
+    float acc = 0.0
+    for (int i = 0; i < n; i++) {
         p = SmoothDamp(p, target, ref vel, 0.3, 0.016)
         Vec3 n2 = Cross(p, target).Normalized()
         acc = acc + Dot(n2, Reflect(p, Vec3 { x = 0.0, y = 1.0, z = 0.0 })) + Distance(p, target) * 0.001

@@ -1,0 +1,40 @@
+module char_encoding
+
+// What `char` is (owner, 2026-12-04): one Unicode scalar value (U+0000..U+10FFFF, no surrogates), kept as a 32-bit
+// unsigned number, so it is 4 bytes on every target and never negative. Text (string, string_view) is UTF-8: a char
+// put into a string takes 1 to 4 bytes. `signed char` and `unsigned char` are 8-bit INTEGERS, not characters: they
+// print as numbers. Expected output worked out by hand.
+
+void main() {
+    print(SizeOf<char>())                         // 4
+    char top = '\u{10FFFF}'
+    print(top as unsigned int)                    // 1114111: the largest, read as unsigned
+    print(top > 'a')                              // true: chars compare by code point, unsigned
+    print('\u{0}' < 'a')                          // true: the smallest is U+0000
+    print('\u{FFFF}' as unsigned int)             // 65535
+
+    // UTF-8: 1, 2, 3 and 4 bytes
+    string t = string("")
+    t.Push('A')
+    print(t.AsStr().length)                       // 1
+    t.Push('é')
+    print(t.AsStr().length)                       // 3
+    t.Push('€')
+    print(t.AsStr().length)                       // 6
+    t.Push('\u{1F600}')
+    print(t.AsStr().length)                       // 10
+    string_view v = t.AsStr()
+    print(v[1] as unsigned int)                   // 195: 0xC3, the first byte of é (indexing gives bytes)
+    int n = 0
+    foreach (c in v) n++                          // foreach gives the decoded chars
+    print(n)                                      // 4
+
+    // signed char and unsigned char are 8-bit integers, not characters
+    signed char sc = 65
+    unsigned char uc = 65
+    print(sc)                                     // 65, not A
+    print(uc)                                     // 65
+    signed char neg = -128
+    print(neg)                                    // -128
+    print(uc as char)                             // A: a byte converts to the char of that code point
+}

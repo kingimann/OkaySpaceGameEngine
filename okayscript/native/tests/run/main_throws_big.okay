@@ -4,10 +4,10 @@ module main_throws_big
 // keeps its own; the error's case is read from there.
 enum Failure {
     Quiet,
-    Loud(i64 code, i64 detail),
+    Loud(long code, long detail),
 }
 
-i64 Step(i64 n) throws Failure {
+long Step(long n) throws Failure {
     if (n == 2) {
         throw Failure.Loud(n, n * 100)
     }

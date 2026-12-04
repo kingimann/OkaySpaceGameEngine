@@ -1,9 +1,9 @@
 module class_threads_race
 import std.thread
 class Counter {
-    i64 n
+    long n
 }
-i64 Bump(own Counter c) {
+long Bump(own Counter c) {
     c.n += 1
     return c.n
 }

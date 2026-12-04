@@ -3,15 +3,15 @@ module classes
 // Classes inside an object file (design note 38, section 21): the C++ side only sees numbers; the objects, their
 // counts and their cleanup stay on the OkayScript side.
 class Node {
-    i64 value
+    long value
     weak Node parent
     List<Node> children
-    void Init(ref this, i64 v) {
+    void Init(ref this, long v) {
         value = v
     }
-    i64 Sum() {
-        i64 s = value
-        for (u64 i = 0; i < children.Length(); i++) {
+    long Sum() {
+        long s = value
+        for (unsigned long i = 0; i < children.Length(); i++) {
             s += children.Get(i).Sum()
         }
         return s
@@ -19,13 +19,13 @@ class Node {
 }
 
 // Builds a root with n children, checks a child's weak parent, then lets the root go while one child is still held.
-export "C" i64 okay_tree(i64 n) {
+export "C" long okay_tree(long n) {
     Node keep = Node(-1)
-    i64 sum = 0
-    i64 parent = -1
+    long sum = 0
+    long parent = -1
     {
         Node r = Node(0)
-        for (i64 i = 1; i <= n; i++) {
+        for (long i = 1; i <= n; i++) {
             Node c = Node(i)
             c.parent = r
             r.children.Push(c)
@@ -37,7 +37,7 @@ export "C" i64 okay_tree(i64 n) {
             None => parent = -2
         }
     }
-    i64 after = 1
+    long after = 1
     match (keep.parent) {     // the root has ended: the child's weak parent is gone
         Has(p) => after = 1
         None => after = 0

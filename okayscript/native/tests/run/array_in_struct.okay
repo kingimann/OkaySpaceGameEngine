@@ -1,19 +1,19 @@
 module arrstruct
 
 struct Bag {
-    i32 count
-    i32[4] items
-    u8[3] marks
+    int count
+    int[4] items
+    unsigned char[3] marks
 }
 
-Bag fill(i32 start) {
+Bag fill(int start) {
     var b = Bag { count = 4, items = [start, start + 1, start + 2, start + 3], marks = [1, 2, 3] }
     return b
 }
 
-i32 sum(Bag b) {
-    i32 s = 0
-    for (i32 i = 0; i < b.count; i++) { s += b.items[i] }
+int sum(Bag b) {
+    int s = 0
+    for (int i = 0; i < b.count; i++) { s += b.items[i] }
     return s
 }
 

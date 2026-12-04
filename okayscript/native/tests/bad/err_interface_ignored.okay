@@ -6,7 +6,7 @@ enum E {
 }
 
 interface Source {
-    i64 Next(ref this) throws E
+    long Next(ref this) throws E
 }
 
 void Use(ref Source s) {

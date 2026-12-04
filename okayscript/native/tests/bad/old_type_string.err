@@ -1,0 +1,1 @@
+bad/old_type_string.okay:5:5: error OS2100: `String` is not a type in OkayScript any more: write `string`

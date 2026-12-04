@@ -3,7 +3,7 @@ module global_class_not_optional
 // A module variable starts as zeros, so one that holds a class object must be able to be empty.
 
 class Game {
-    i64 score
+    long score
 }
 
 Game current

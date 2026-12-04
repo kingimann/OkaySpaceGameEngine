@@ -854,7 +854,7 @@ int main() {
         // Nothing to wrap onto, NaN, or an empty mesh does nothing.
         Mesh e = Mesh::Sphere(1, 6, 6); const Mesh e0 = e;
         CHECK(Shrinkwrap(e, {}, Mesh{}, WrapMode::Nearest).moved == 0 && Shrinkwrap(e, {}, cube, WrapMode::Nearest, std::nanf("")).moved == 0 && e.vertices == e0.vertices);
-        CHECK(Shrinkwrap(*new Mesh(), {}, cube, WrapMode::Nearest).moved == 0);
+        Mesh none; CHECK(Shrinkwrap(none, {}, cube, WrapMode::Nearest).moved == 0);   // (was `*new Mesh()`: a leak LeakSanitizer reports)
         // A big mesh stays fast (the grid keeps it from comparing every vertex with every triangle).
         Mesh big = Mesh::Sphere(1.3f, 100, 140); const Mesh target = Mesh::Sphere(1.0f, 100, 140);
         const auto t0 = std::chrono::steady_clock::now();
@@ -1156,6 +1156,15 @@ int main() {
         Mesh bad = Mesh::Cube(); bad.triangles.push_back(99); bad.triangles.push_back(-1); bad.triangles.push_back(2); bad.vertices[3].x = std::nanf("");
         QuadRemeshReport br; PolyMesh bq = QuadRemesh(bad, QuadRemeshOptions(), &br); (void)bq;
         CHECK(br.inputTriangles == bad.TriangleCount());
+        // The weld QuadRemesh starts with drops a triangle that names a vertex that does not exist, without reading past its
+        // list (it read remap[99] and remap[-1]: an access violation on Windows, 2026-12-04, and an ASan report here).
+        {
+            Mesh w = Mesh::Cube(); const int nt0 = w.TriangleCount();
+            w.triangles.insert(w.triangles.end(), {99, -1, 2, 0, 1, 1000000});
+            w.WeldVertices(1e-5f);
+            CHECK(w.TriangleCount() == nt0);
+            for (int t : w.triangles) CHECK(t >= 0 && t < (int)w.vertices.size());
+        }
         QuadRemeshReport er; PolyMesh eq = QuadRemesh(Mesh{}, QuadRemeshOptions(), &er);
         CHECK(!er.ok && !er.error.empty() && eq.faces.empty());
         // A sphere with thousands of triangles becomes about the asked number of quads, with no triangles, on the same surface.

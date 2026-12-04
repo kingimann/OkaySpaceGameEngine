@@ -4,11 +4,11 @@ import std.mem
 // `weak` fields (design note 38) do not keep an object alive. Reading one gives a T?: Has(object) while the object is
 // alive, None once it has ended. A weak field is set from a T or a T?.
 class Node {
-    i64 id
+    long id
     weak Node parent
     List<Node> children
 
-    void Init(ref this, i64 i) {
+    void Init(ref this, long i) {
         id = i
     }
     void Add(Node c) {
@@ -23,10 +23,10 @@ class Node {
 // A weak field may sit in a struct too: the struct then needs cleanup (it lets its weak reference go).
 struct Link {
     weak Node to
-    i64 k
+    long k
 }
 
-i64 LinkId(Link l) {
+long LinkId(Link l) {
     match (l.to) {
         Has(n) => return n.id
         None => return -1
@@ -34,7 +34,7 @@ i64 LinkId(Link l) {
     return -2
 }
 
-i64 ParentId(Node n) {
+long ParentId(Node n) {
     match (n.parent) {
         Has(p) => return p.id
         None => return -1
@@ -42,8 +42,8 @@ i64 ParentId(Node n) {
     return -2
 }
 
-i64 Depth(Node n) {
-    i64 d = 0
+long Depth(Node n) {
+    long d = 0
     Node? p = n.parent
     while (true) {
         match (p) {

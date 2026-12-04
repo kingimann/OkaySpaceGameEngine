@@ -2,27 +2,27 @@ module constsize
 
 const ROWS = 3
 const COLS = ROWS + 1
-const usize CELLS = 12
+const unsigned long CELLS = 12
 
 struct Grid {
-    i32[COLS] top
-    i32[ROWS][COLS] cells
+    int[COLS] top
+    int[ROWS][COLS] cells
 }
 
-i32[ROWS * 2] doubled
+int[ROWS * 2] doubled
 
 void main() {
-    i32[COLS] a
+    int[COLS] a
     print(a.length)                // 4
-    i32[CELLS] b
+    int[CELLS] b
     print(b.length)                // 12
     print(doubled.length)          // 6
-    for (u64 i = 0; i < a.length; i++) { a[i] = (i * i) as i32 }
-    i32[ROWS][COLS] m
+    for (unsigned long i = 0; i < a.length; i++) { a[i] = (i * i) as int }
+    int[ROWS][COLS] m
     print(m.length)                // 3 rows
     print(m[0].length)             // of 4
-    for (u64 r = 0; r < m.length; r++)
-        for (u64 c = 0; c < m[r].length; c++) m[r][c] = (r * 10 + c) as i32
+    for (unsigned long r = 0; r < m.length; r++)
+        for (unsigned long c = 0; c < m[r].length; c++) m[r][c] = (r * 10 + c) as int
     doubled[5] = 7
     print(doubled[5])
     var g = Grid { top = a, cells = m }

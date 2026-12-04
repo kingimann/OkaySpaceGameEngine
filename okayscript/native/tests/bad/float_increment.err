@@ -1,1 +1,1 @@
-bad/float_increment.okay:5:5: error OS2012: `++` needs an integer, found f64
+bad/float_increment.okay:5:5: error OS2012: `++` needs an integer, found double

@@ -112,7 +112,8 @@ std::vector<std::string> LoadSeeds(const std::vector<std::string>& dirs) {
 const char* const kWords[] = {
     "module", "import", "struct", "enum", "fn", "return", "if", "else", "while", "for", "foreach", "in", "switch",
     "case", "default", "break", "continue", "const", "var", "let", "pub", "extern", "true", "false", "null", "as",
-    "void", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "string", "char", "main",
+    "void", "bool", "signed", "unsigned", "char", "short", "int", "long", "float", "double", "string", "string_view",
+    "i8", "i32", "u8", "u64", "f64", "str", "String", "main",  // the old names too: they are refused with OS2100
     "print", "panic", "syscall", "(", ")", "{", "}", "[", "]", "<", ">", "<<", ">>", ".", ",", ";", ":", "::", "=",
     "==", "!=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "!", "&&", "||", "++", "--", "+=", "->", "=>", "?",
     "@", "#", "$", "\\", "0", "1", "-1", "255", "256", "65535", "2147483647", "2147483648", "-2147483649",

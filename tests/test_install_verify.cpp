@@ -9,6 +9,7 @@
 #include "ZipLite.hpp"        // the CRC-32 for the hand-made test zip
 #include "okayinstall/Durable.hpp"       // WriteDurable: a hand-made install record
 #include "okayinstall/LongPath.hpp"      // SysPath / MakeDirs: the test's own file helpers work past 260 characters on Windows
+#include "LongPathForm.hpp"              // WalkTree / RemoveAll: the temp folders are wiped without std::filesystem's walks (see TempDir)
 #include "okayinstall/Transaction.hpp"   // HasPending: the journal a cut-off repair leaves
 #include "okayinstall/Verify.hpp"        // the core's repair, run with a power cut to leave a journal behind
 
@@ -31,11 +32,17 @@ struct TempDir {
         static unsigned serial = 0;
         return std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "_" + std::to_string(++serial);
     }
+    // Through okaylongpath's walks, never std::filesystem's: on Windows (MinGW) recursive_directory_iterator and remove_all list a
+    // folder past MAX_PATH as if it were another folder (see LongPathForm.hpp, "folders"), so wiping the long-path block's
+    // 300-character install never ended and the test was killed after 300 s on the Windows test machine.
     static void Wipe(const fs::path& p) {
         std::error_code ec;
-        fs::recursive_directory_iterator it(okayinstall::SysPath(p), ec), end;
-        for (; !ec && it != end; it.increment(ec)) fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ec);
-        fs::remove_all(okayinstall::SysPath(p), ec);
+        okaylongpath::WalkTree(p, [](const okaylongpath::DirEntry& e) {
+            std::error_code pe;
+            if (!e.link) fs::permissions(okayinstall::SysPath(e.path), fs::perms::owner_write, fs::perm_options::add, pe);
+            return true;
+        }, ec);
+        okaylongpath::RemoveAll(p, ec);
     }
 };
 
@@ -177,6 +184,7 @@ int main() {
     RUN_SUITE("install_verify");
 
     // ---- reading the per-file list ----------------------------------------------------------------------------------------------------
+    TEST_STEP("reading the per-file list");
     {
         const Expected e = Parse(ManifestFor(Release()));
         CHECK(e.full && e.version == "2.905.0" && e.files.size() == Release().size());
@@ -218,6 +226,7 @@ int main() {
     }
 
     // ---- what counts as user data -------------------------------------------------------------------------------------------------------
+    TEST_STEP("what counts as user data");
     {
         for (const char* p : {"launcher.cfg", "news.cfg", "okay_update.log", "Versions/2.900.0/Tools/OkayEngine.exe", "Games/Official/game.exe",
                               "Projects/A/b.okayscene", "Saves/slot1.sav", ".okayofficial/manifest.json", "Tools/imgui.ini", "Tools/.cache/x", "logs/a.txt"})
@@ -228,6 +237,7 @@ int main() {
     }
 
     // ---- an intact install --------------------------------------------------------------------------------------------------------------
+    TEST_STEP("an intact install");
     {
         TempDir t;
         Install(t.path, Release());
@@ -242,6 +252,7 @@ int main() {
     }
 
     // ---- missing, changed, extra, read-only, unreadable; then repair -----------------------------------------------------------------
+    TEST_STEP("missing, changed, extra, read-only, unreadable; then repair");
     {
         TempDir t;
         Install(t.path, Release());
@@ -315,6 +326,7 @@ int main() {
     }
 
     // ---- a file in use, a download that fails, and the plural words ------------------------------------------------------------------
+    TEST_STEP("a file in use, a download that fails, and the plural words");
     {
         TempDir t;
         Install(t.path, Release());
@@ -339,6 +351,7 @@ int main() {
     }
 
     // ---- cancel: while scanning, and half way through a repair --------------------------------------------------------------------
+    TEST_STEP("cancel: while scanning, and half way through a repair");
     {
         TempDir t;
         Install(t.path, Release());
@@ -373,6 +386,7 @@ int main() {
     }
 
     // ---- the running launcher keeps its backup (the restart cleans it up) -------------------------------------------------------------
+    TEST_STEP("the running launcher keeps its backup (the restart cleans it up)");
     {
         TempDir t;
         Install(t.path, Release());
@@ -386,6 +400,7 @@ int main() {
     }
 
     // ---- no per-file list: the programs from versions.json ------------------------------------------------------------------------
+    TEST_STEP("no per-file list: the programs from versions.json");
     {
         TempDir t;
         Install(t.path, Release());
@@ -416,6 +431,7 @@ int main() {
     }
 
     // ---- choosing what to check against, and where files download from ------------------------------------------------------------
+    TEST_STEP("choosing what to check against, and where files download from");
     {
         TempDir t;
         Install(t.path, Release());
@@ -492,6 +508,7 @@ int main() {
     }
 
     // ---- taking files out of the release zip ------------------------------------------------------------------------------------------
+    TEST_STEP("taking files out of the release zip");
     {
         std::map<std::string, std::string> zipped;
         for (const auto& kv : Release()) zipped["OkaySpace-windows-v2.905.0/" + kv.first] = kv.second;
@@ -523,6 +540,7 @@ int main() {
     }
 
     // ---- the editor's Help > Verify Files starts the launcher with --verify-files [<version>] ------------------------------------------
+    TEST_STEP("the editor's Help > Verify Files starts the launcher with --verify-files [<version>]");
     {
         const okayversions::LauncherArgs a = okayversions::ParseLauncherArgs({"--verify-files", "2.905.0"});
         CHECK(a.verify && a.versions && a.version == "2.905.0");
@@ -543,6 +561,7 @@ int main() {
     }
 
     // ---- the core underneath: a repair cut off by a power cut is put back first; the installer's folder goes again ----------------
+    TEST_STEP("the core underneath: a repair cut off by a power cut is put back first; the installer's folder goes again");
     {
         TempDir t;
         Install(t.path, Release());
@@ -578,6 +597,7 @@ int main() {
     }
 
     // ---- stage 7, follow-up 13: a repair cut off, then its journal damaged beyond reading -------------------------------------------------
+    TEST_STEP("stage 7, follow-up 13: a repair cut off, then its journal damaged beyond reading");
     // The same steps VerifyFilesJob runs: RecoverFolder says "damaged" with the file (the page shows the button), nothing is touched; then
     // "Set the damaged journal aside and check all files": the journal is renamed (kept), every file is scanned and the bad ones repaired with
     // the launcher's rules, and the owed full check is cleared. A crash during the set-aside is safe at each point.
@@ -619,6 +639,7 @@ int main() {
     }
 
     // ---- an editor version the Versions page installed is checked against its install record ------------------------------------------
+    TEST_STEP("an editor version the Versions page installed is checked against its install record");
     {
         TempDir t;
         const fs::path root = t.path / "Versions" / "2.905.0";
@@ -660,6 +681,7 @@ int main() {
     }
 
     // ---- stage 8, follow-up 15: Verify files on an install in a folder of more than 300 characters -----------------------------------
+    TEST_STEP("stage 8, follow-up 15: Verify files on an install in a folder of more than 300 characters");
     {
         TempDir t;
         const fs::path root = t.path / ("Okay " + std::string(150, 'L')) / ("Space " + std::string(150, 'M'));
@@ -680,6 +702,7 @@ int main() {
     }
 
     // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------
+    TEST_STEP("install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused");
     {
         const Expected e = Parse(ManifestFor(Release()));
         for (const ExpectedFile& f : e.files) CHECK(f.part == (f.path.rfind("Tools/", 0) == 0 ? "editor" : "launcher"));
@@ -693,6 +716,7 @@ int main() {
     }
 
     // ---- what the page says about a check (owner, 2026-11-30: "upgrade verify files ... tons of more work") -----------------------------
+    TEST_STEP("what the page says about a check (owner, 2026-11-30: \"upgrade verify files ... tons of more work\")");
     {
         TempDir t;
         Install(t.path, Release());

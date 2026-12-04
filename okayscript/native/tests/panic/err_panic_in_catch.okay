@@ -7,18 +7,18 @@ enum E {
     Fail,
 }
 
-i32 Step(i32 v) throws E {
+int Step(int v) throws E {
     if (v > 2) {
         throw E.Fail
     }
     return v
 }
 
-void Handle(i32 v) {
+void Handle(int v) {
     try {
         print(try Step(v))
     } catch (E e) {
-        i32[2] a = [1, 2]
+        int[2] a = [1, 2]
         print(a[v])
     }
 }

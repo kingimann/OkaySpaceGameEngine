@@ -40,5 +40,5 @@ void main() {
     print(letter)
     letter = 'm'
     print(letter)
-    print(SEP as u32)
+    print(SEP as unsigned int)
 }

@@ -1,8 +1,8 @@
 module ptrstruct
 
-struct Counter { i32 n; i64 total }
+struct Counter { int n; long total }
 
-unsafe void bump(ptr<Counter> c, i64 by) {
+unsafe void bump(ptr<Counter> c, long by) {
     (*c).n = (*c).n + 1
     (*c).total += by
 }

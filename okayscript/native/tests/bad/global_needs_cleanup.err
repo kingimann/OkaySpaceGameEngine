@@ -1,1 +1,1 @@
-bad/global_needs_cleanup.okay:5:11: error OS2060: a module variable cannot hold a List<i32>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)
+bad/global_needs_cleanup.okay:5:11: error OS2060: a module variable cannot hold a List<int>: it needs cleanup, and only a reference to a class object (`T?`) can be a module variable (keep this in a function and lend it with `ref`)

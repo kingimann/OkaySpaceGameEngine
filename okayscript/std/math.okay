@@ -1,12 +1,12 @@
 module std.math
 
 // std.math (design note 8): `import std.math` and call these as `math.Name(...)`. Square root, rounding, remainders,
-// trigonometry, exponentials, logarithms and powers for f64 and f32 (docs/scripting/okayscript_systems_design.md
+// trigonometry, exponentials, logarithms and powers for double and float (docs/scripting/okayscript_systems_design.md
 // sections 21 and 24).
 //
 // Compiler intrinsics (section 21): the compiler lowers each call itself, so they take any width the language has:
-//   math.Sqrt(x)            f32 or f64: the square root, rounded as IEEE 754 requires (one SQRTSS / SQRTSD / FSQRT)
-//   math.Floor(x)           f32 or f64: the largest whole number not above x (-0.0, NaN and infinities stay)
+//   math.Sqrt(x)            float or double: the square root, rounded as IEEE 754 requires (one SQRTSS / SQRTSD / FSQRT)
+//   math.Floor(x)           float or double: the largest whole number not above x (-0.0, NaN and infinities stay)
 //   math.WrappingAdd(a, b)  two values of one integer type: a + b, a - b, a * b cut to the type's width (two's
 //   math.WrappingSub(a, b)  complement), also in debug builds, where + - * panic on overflow (design note 3.2).
 //   math.WrappingMul(a, b)  For hashes and random number generators, which want the wrapped value.
@@ -22,97 +22,97 @@ module std.math
 // Accuracy (measured against g++'s <cmath> by okayscript/native/tests/math/run_math.sh, table in section 24): Sqrt,
 // Floor, Ceil, Trunc, Round, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of
 // them correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The
-// f32 versions compute in f64 and round once.
-// Names: f64 functions have the plain name, f32 ones end in F32 (no overloading, design note 23.4); the two
+// float versions compute in double and round once.
+// Names: double functions have the plain name, float ones end in F32 (no overloading, design note 23.4); the two
 // intrinsics take either width.
 
 // ---- public constants
-public const f64 PI = 3.141592653589793
-public const f64 TAU = 6.283185307179586
-public const f64 E = 2.718281828459045
-public const f64 INF = 1.0 / 0.0
-public const f64 NAN = 0.0 / 0.0
-public const f32 PI_F32 = 3.1415927410125732
-public const f32 TAU_F32 = 6.2831854820251465
-public const f32 E_F32 = 2.7182817459106445
-public const f32 INF_F32 = 1.0 / 0.0
-public const f32 NAN_F32 = 0.0 / 0.0
+public const double PI = 3.141592653589793
+public const double TAU = 6.283185307179586
+public const double E = 2.718281828459045
+public const double INF = 1.0 / 0.0
+public const double NAN = 0.0 / 0.0
+public const float PI_F32 = 3.1415927410125732
+public const float TAU_F32 = 6.2831854820251465
+public const float E_F32 = 2.7182817459106445
+public const float INF_F32 = 1.0 / 0.0
+public const float NAN_F32 = 0.0 / 0.0
 
 // ---- bits of a float (the IEEE 754 binary64 and binary32 encodings)
-const u64 SIGN = 9223372036854775808
-const u64 ABS_MASK = 9223372036854775807
-const u64 FRAC = 4503599627370495
-const u64 HIDDEN = 4503599627370496
-const u64 INF_BITS = 9218868437227405312
-const u64 M32 = 4294967295
-const f64 MAGIC = 6755399441055744.0
-const f64 TWO_P600 = 4.149515568880993e+180
-const f64 TWO_M600 = 2.409919865102884e-181
-const f64 TWO_P500 = 3.273390607896142e+150
-const f64 TWO_M500 = 3.054936363499605e-151
-const f64 TWO_P1000 = 1.0715086071862673e+301
-const f64 TWO_M1022 = 2.2250738585072014e-308
-const f64 TWO_P54 = 1.8014398509481984e+16
-const f64 TWO_M26 = 1.4901161193847656e-08
-const f64 TWO_M27 = 7.450580596923828e-09
-const f64 TWO_M60 = 8.673617379884035e-19
-const f64 CW_LIMIT = 262144.0
+const unsigned long SIGN = 9223372036854775808
+const unsigned long ABS_MASK = 9223372036854775807
+const unsigned long FRAC = 4503599627370495
+const unsigned long HIDDEN = 4503599627370496
+const unsigned long INF_BITS = 9218868437227405312
+const unsigned long M32 = 4294967295
+const double MAGIC = 6755399441055744.0
+const double TWO_P600 = 4.149515568880993e+180
+const double TWO_M600 = 2.409919865102884e-181
+const double TWO_P500 = 3.273390607896142e+150
+const double TWO_M500 = 3.054936363499605e-151
+const double TWO_P1000 = 1.0715086071862673e+301
+const double TWO_M1022 = 2.2250738585072014e-308
+const double TWO_P54 = 1.8014398509481984e+16
+const double TWO_M26 = 1.4901161193847656e-08
+const double TWO_M27 = 7.450580596923828e-09
+const double TWO_M60 = 8.673617379884035e-19
+const double CW_LIMIT = 262144.0
 
-// The bits of an f64 (sign, 11 exponent bits, 52 fraction bits) as a u64, and back.
-public u64 Bits(f64 v) {
+// The bits of a double (sign, 11 exponent bits, 52 fraction bits) as an unsigned long, and back.
+public unsigned long Bits(double v) {
     var x = v
-    u64 b = 0
+    unsigned long b = 0
     unsafe {
-        b = (&x as ptr<u64>)[0]
+        b = (&x as ptr<unsigned long>)[0]
     }
     return b
 }
 
-public f64 FromBits(u64 v) {
+public double FromBits(unsigned long v) {
     var b = v
-    f64 x = 0.0
+    double x = 0.0
     unsafe {
-        x = (&b as ptr<f64>)[0]
+        x = (&b as ptr<double>)[0]
     }
     return x
 }
 
-public u32 BitsF32(f32 v) {
+public unsigned int BitsF32(float v) {
     var x = v
-    u32 b = 0
+    unsigned int b = 0
     unsafe {
-        b = (&x as ptr<u32>)[0]
+        b = (&x as ptr<unsigned int>)[0]
     }
     return b
 }
 
-public f32 FromBitsF32(u32 v) {
+public float FromBitsF32(unsigned int v) {
     var b = v
-    f32 x = 0.0
+    float x = 0.0
     unsafe {
-        x = (&b as ptr<f32>)[0]
+        x = (&b as ptr<float>)[0]
     }
     return x
 }
 
 // ---- classification, sign, min and max
-public bool IsNan(f64 x) { return x != x }
+public bool IsNan(double x) { return x != x }
 // IsInf and Abs compare floats rather than cast bits where the answer is the same (Bits and FromBits go
 // through memory and are calls; section 34): only a NaN's sign needs the bits.
-public bool IsInf(f64 x) { return x == INF || x == -INF }
-public bool IsFinite(f64 x) { return (Bits(x) & ABS_MASK) < INF_BITS }
-public f64 Abs(f64 x) {
+public bool IsInf(double x) { return x == INF || x == -INF }
+public bool IsFinite(double x) { return (Bits(x) & ABS_MASK) < INF_BITS }
+public double Abs(double x) {
     if (x != x) {
         return FromBits(Bits(x) & ABS_MASK)  // a NaN with its sign cleared
     }
     return AbsNumber(x)
 }
 // x with the sign of s (also for zeros and NaNs).
-public f64 CopySign(f64 x, f64 s) { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
+public double CopySign(double x, double s) { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
 // |x| with float operations only, for the functions below: the same value as Abs for every x that is not a NaN (also
 // +0 for -0), but a NaN keeps its sign. Bits and FromBits go through memory and are calls; this is two instructions
 // once inlined (section 34).
-f64 AbsNumber(f64 x) {
+double AbsNumber(double x) {
     if (x <= 0.0) {
         return 0.0 - x
     }
@@ -121,7 +121,7 @@ f64 AbsNumber(f64 x) {
 
 // IEEE 754-2019 minimumNumber and maximumNumber: a NaN counts as missing (the other operand is the answer), and -0 is
 // below +0.
-public f64 Min(f64 a, f64 b) {
+public double Min(double a, double b) {
     if (a != a) {
         return b
     }
@@ -137,7 +137,7 @@ public f64 Min(f64 a, f64 b) {
     return FromBits(Bits(a) | Bits(b))  // equal: the same bits, or two zeros where -0 wins
 }
 
-public f64 Max(f64 a, f64 b) {
+public double Max(double a, double b) {
     if (a != a) {
         return b
     }
@@ -154,7 +154,7 @@ public f64 Max(f64 a, f64 b) {
 }
 
 // lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). lo <= hi is the caller's promise.
-public f64 Clamp(f64 x, f64 lo, f64 hi) {
+public double Clamp(double x, double lo, double hi) {
     if (x < lo) {
         return lo
     }
@@ -164,22 +164,22 @@ public f64 Clamp(f64 x, f64 lo, f64 hi) {
     return x
 }
 
-// ---- rounding to integers, on the bits: no conversion to an integer type, so every f64 works
-public f64 Trunc(f64 x) {
-    u64 b = Bits(x)
-    i64 e = (((b >> 52) & 2047) as i64) - 1023
+// ---- rounding to integers, on the bits: no conversion to an integer type, so every double works
+public double Trunc(double x) {
+    unsigned long b = Bits(x)
+    long e = (((b >> 52) & 2047) as long) - 1023
     if (e >= 52) {
         return x  // already an integer, or inf, or NaN
     }
     if (e < 0) {
         return FromBits(b & SIGN)  // |x| < 1: a zero of x's sign
     }
-    u64 below = FRAC >> (e as u64)  // the fraction bits worth less than 1
+    unsigned long below = FRAC >> (e as unsigned long)  // the fraction bits worth less than 1
     return FromBits(b - (b & below))
 }
 
-public f64 Ceil(f64 x) {
-    f64 t = Trunc(x)
+public double Ceil(double x) {
+    double t = Trunc(x)
     if (x > t) {
         return t + 1.0
     }
@@ -188,26 +188,26 @@ public f64 Ceil(f64 x) {
 
 // The nearest integer, halves away from zero (C's round). Adding half of the integer unit to the bits and cutting is
 // right even when the carry reaches the exponent (then the answer is the next power of two).
-public f64 Round(f64 x) {
-    u64 b = Bits(x)
-    i64 e = (((b >> 52) & 2047) as i64) - 1023
+public double Round(double x) {
+    unsigned long b = Bits(x)
+    long e = (((b >> 52) & 2047) as long) - 1023
     if (e >= 52) {
         return x
     }
     if (e < -1) {
         return FromBits(b & SIGN)
     }
-    return Trunc(FromBits(b + (HIDDEN >> ((e + 1) as u64))))
+    return Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
 }
 
 // ---- Fmod: x - n*y with n = trunc(x/y), exact (IEEE 754 and C: the result has x's sign and |result| < |y|). Long
 // division on the significands, 11 bits per step.
-public f64 Fmod(f64 x, f64 y) {
-    u64 bx = Bits(x)
-    u64 by = Bits(y)
-    u64 sx = bx & SIGN
-    u64 ax = bx & ABS_MASK
-    u64 ay = by & ABS_MASK
+public double Fmod(double x, double y) {
+    unsigned long bx = Bits(x)
+    unsigned long by = Bits(y)
+    unsigned long sx = bx & SIGN
+    unsigned long ax = bx & ABS_MASK
+    unsigned long ay = by & ABS_MASK
     if (ax > INF_BITS || ay > INF_BITS) {
         return x + y  // a NaN
     }
@@ -220,8 +220,8 @@ public f64 Fmod(f64 x, f64 y) {
     if (ax == ay) {
         return FromBits(sx)
     }
-    i64 ex = (ax >> 52) as i64
-    u64 mx = ax & FRAC
+    long ex = (ax >> 52) as long
+    unsigned long mx = ax & FRAC
     if (ex == 0) {
         ex = 1
         while (mx < HIDDEN) {
@@ -231,8 +231,8 @@ public f64 Fmod(f64 x, f64 y) {
     } else {
         mx = mx | HIDDEN
     }
-    i64 ey = (ay >> 52) as i64
-    u64 my = ay & FRAC
+    long ey = (ay >> 52) as long
+    unsigned long my = ay & FRAC
     if (ey == 0) {
         ey = 1
         while (my < HIDDEN) {
@@ -244,13 +244,13 @@ public f64 Fmod(f64 x, f64 y) {
     }
     // x = mx * 2^(ex - 1075), y = my * 2^(ey - 1075), ex >= ey
     mx = mx % my
-    i64 d = ex - ey
+    long d = ex - ey
     while (d > 0 && mx != 0) {
-        i64 k = 11
+        long k = 11
         if (d < 11) {
             k = d
         }
-        mx = (mx << (k as u64)) % my  // mx < my < 2^53, so mx << 11 fits
+        mx = (mx << (k as unsigned long)) % my  // mx < my < 2^53, so mx << 11 fits
         d = d - k
     }
     if (mx == 0) {
@@ -261,40 +261,40 @@ public f64 Fmod(f64 x, f64 y) {
         ey--
     }
     if (ey >= 1) {
-        return FromBits(sx | ((ey as u64) << 52) | (mx & FRAC))
+        return FromBits(sx | ((ey as unsigned long) << 52) | (mx & FRAC))
     }
-    return FromBits(sx | (mx >> ((1 - ey) as u64)))  // subnormal: the bits shifted out are zero (the result is exact)
+    return FromBits(sx | (mx >> ((1 - ey) as unsigned long)))  // subnormal: the bits shifted out are zero (the result is exact)
 }
 
 // ---- double-double helpers (a value as hi + lo, |lo| <= half an ulp of hi)
 struct DD {
-    f64 hi
-    f64 lo
+    double hi
+    double lo
 }
 
 // The exact sums and products give back only their low part: the caller has the high part already (s = a + b,
-// p = a * b), so each helper returns one f64 and the optimizer can inline it (a struct result goes through memory and
+// p = a * b), so each helper returns one double and the optimizer can inline it (a struct result goes through memory and
 // is not inlined; section 34).
 // s = a + b: the error a + b - s, exactly (Knuth's TwoSum).
-f64 TwoSumLo(f64 a, f64 b, f64 s) {
-    f64 bb = s - a
+double TwoSumLo(double a, double b, double s) {
+    double bb = s - a
     return (a - (s - bb)) + (b - bb)
 }
 
 // s = a + b with |a| >= |b| or a = 0: the error a + b - s, exactly (Dekker's QuickTwoSum).
-f64 QuickSumLo(f64 a, f64 b, f64 s) {
+double QuickSumLo(double a, double b, double s) {
     return b - (s - a)
 }
 
 // p = a * b: the error a * b - p, exactly (Dekker: each factor cut into two halves of 26 bits with 2^27 + 1). |a|, |b|
 // below 2^995.
-f64 TwoProdLo(f64 a, f64 b, f64 p) {
-    f64 ca = 134217729.0 * a
-    f64 ah = ca - (ca - a)
-    f64 al = a - ah
-    f64 cb = 134217729.0 * b
-    f64 bh = cb - (cb - b)
-    f64 bl = b - bh
+double TwoProdLo(double a, double b, double p) {
+    double ca = 134217729.0 * a
+    double ah = ca - (ca - a)
+    double al = a - ah
+    double cb = 134217729.0 * b
+    double bh = cb - (cb - b)
+    double bl = b - bh
     return ((ah * bh - p) + ah * bl + al * bh) + al * bl
 }
 
@@ -302,41 +302,41 @@ f64 TwoProdLo(f64 a, f64 b, f64 p) {
 // result goes through memory and stops the optimizer from inlining (section 34). Every input is read before `out`
 // is written, so `out` may be the place an input came from.
 // out = a + b as hi + lo, with |a| >= |b| or a = 0.
-void QuickSum(f64 a, f64 b, ref DD out) {
-    f64 s = a + b
+void QuickSum(double a, double b, ref DD out) {
+    double s = a + b
     out.lo = QuickSumLo(a, b, s)
     out.hi = s
 }
 
 // out = (nh + nl) / (dh + dl), with one correction step.
-void DivDD(f64 nh, f64 nl, f64 dh, f64 dl, ref DD out) {
-    f64 q = nh / dh
-    f64 ph = q * dh
-    f64 rem = (((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl
+void DivDD(double nh, double nl, double dh, double dl, ref DD out) {
+    double q = nh / dh
+    double ph = q * dh
+    double rem = (((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl
     QuickSum(q, rem / dh, ref out)
 }
 
 // out = (ah + al) - (bh + bl)
-void SubDD(f64 ah, f64 al, f64 bh, f64 bl, ref DD out) {
-    f64 sh = ah + -bh
+void SubDD(double ah, double al, double bh, double bl, ref DD out) {
+    double sh = ah + -bh
     QuickSum(sh, (TwoSumLo(ah, -bh, sh) + al) - bl, ref out)
 }
 
 // out = sqrt(h + l) as hi + lo: the rounded root and one Newton correction with the exact square.
-void SqrtDD(f64 h, f64 l, ref DD out) {
-    f64 r = Sqrt(h)
-    f64 sq = r * r
+void SqrtDD(double h, double l, ref DD out) {
+    double r = Sqrt(h)
+    double sq = r * r
     QuickSum(r, (((h - sq) - TwoProdLo(r, r, sq)) + l) / (2.0 * r), ref out)
 }
 
 // 2^n for -1022 <= n <= 1023
-f64 Pow2(i64 n) { return FromBits(((n + 1023) as u64) << 52) }
+double Pow2(long n) { return FromBits(((n + 1023) as unsigned long) << 52) }
 
 // ---- hypot
 // sqrt(x^2 + y^2) without overflow or underflow on the way (C hypot: inf if either is inf, even with a NaN).
-public f64 Hypot(f64 x, f64 y) {
-    f64 ax = AbsNumber(x)
-    f64 ay = AbsNumber(y)
+public double Hypot(double x, double y) {
+    double ax = AbsNumber(x)
+    double ay = AbsNumber(y)
     if (ax == INF || ay == INF) {
         return INF
     }
@@ -344,14 +344,14 @@ public f64 Hypot(f64 x, f64 y) {
         return x + y
     }
     if (ax < ay) {
-        f64 t = ax
+        double t = ax
         ax = ay
         ay = t
     }
     if (ay < ax * TWO_M60 || ay == 0.0) {
         return ax  // ax * sqrt(1 + t^2) with t < 2^-60 rounds to ax
     }
-    f64 scale = 1.0
+    double scale = 1.0
     if (ax > TWO_P500) {
         ax = ax * TWO_M600
         ay = ay * TWO_M600
@@ -361,9 +361,9 @@ public f64 Hypot(f64 x, f64 y) {
         ay = ay * TWO_P600
         scale = TWO_M600
     }
-    f64 ph = ax * ax
-    f64 qh = ay * ay
-    f64 sh = ph + qh
+    double ph = ax * ax
+    double qh = ay * ay
+    double sh = ph + qh
     var r = DD { hi = 0.0, lo = 0.0 }
     QuickSum(sh, TwoSumLo(ph, qh, sh) + TwoProdLo(ax, ax, ph) + TwoProdLo(ay, ay, qh), ref r)
     SqrtDD(r.hi, r.lo, ref r)
@@ -374,7 +374,7 @@ public f64 Hypot(f64 x, f64 y) {
 // exp(zh + zl) for |zl| tiny next to zh. exp(z) = 2^(k/64) * exp(r), k = round(z * 64 / ln 2), |r| <= ln2/128; the
 // table holds 2^(j/64) as hi + lo, exp(r) - 1 = r + r^2/2 + r^3 Q(r) (our Remez fit). Above 709.8 inf, below -745.2 0;
 // a subnormal result is rounded once, on the grid of 1 + y (Muller, "Elementary Functions", the scaling idea).
-f64 ExpCore(f64 zh, f64 zl) {
+double ExpCore(double zh, double zl) {
     if (zh != zh) {
         return zh
     }
@@ -384,34 +384,34 @@ f64 ExpCore(f64 zh, f64 zl) {
     if (zh < -745.2) {
         return 0.0
     }
-    f64 kf = (zh * INV_LN2N + MAGIC) - MAGIC  // round to a whole number (adding 1.5 * 2^52 drops the fraction)
-    i64 k = kf as i64
-    f64 r = ((zh - kf * LN2N_HI) - kf * LN2N_LO) + zl  // zh - kf*LN2N_HI is exact (k < 2^17, LN2N_HI has 36 bits)
-    i64 j = k & 63
-    i64 m = k >> 6
-    f64 p = r + r * r * (0.5 + r * (EXP_C0 + r * (EXP_C1 + r * (EXP_C2 + r * EXP_C3))))
-    f64 th = EXP_T_HI[j]
-    f64 lo = EXP_T_LO[j] + th * p
-    f64 y = th + lo  // in [0.99, 2)
+    double kf = (zh * INV_LN2N + MAGIC) - MAGIC  // round to a whole number (adding 1.5 * 2^52 drops the fraction)
+    long k = kf as long
+    double r = ((zh - kf * LN2N_HI) - kf * LN2N_LO) + zl  // zh - kf*LN2N_HI is exact (k < 2^17, LN2N_HI has 36 bits)
+    long j = k & 63
+    long m = k >> 6
+    double p = r + r * r * (0.5 + r * (EXP_C0 + r * (EXP_C1 + r * (EXP_C2 + r * EXP_C3))))
+    double th = EXP_T_HI[j]
+    double lo = EXP_T_LO[j] + th * p
+    double y = th + lo  // in [0.99, 2)
     if ((m >= -1021 || (m == -1022 && y >= 1.0)) && m <= 1022) {
         return y * Pow2(m)  // exact: the result is normal
     }
     if (m > 1022) {
-        return FromBits(((Bits(y) as i64) + ((m - 1000) << 52)) as u64) * TWO_P1000  // overflows to inf if it must
+        return FromBits(((Bits(y) as long) + ((m - 1000) << 52)) as unsigned long) * TWO_P1000  // overflows to inf if it must
     }
     // The result is below 2^-1022 (m <= -1022, y < 1 when m = -1022): scaled to below 1, it is rounded once in 1 + a,
     // whose grid 2^-52 is the subnormal grid 2^-1074 after the scaling back.
-    f64 sc = Pow2(m + 1022)
-    f64 tsc = th * sc
-    f64 sh = 1.0 + tsc
-    f64 fin = sh + (TwoSumLo(1.0, tsc, sh) + lo * sc)
+    double sc = Pow2(m + 1022)
+    double tsc = th * sc
+    double sh = 1.0 + tsc
+    double fin = sh + (TwoSumLo(1.0, tsc, sh) + lo * sc)
     return (fin - 1.0) * TWO_M1022
 }
 
-public f64 Exp(f64 x) { return ExpCore(x, 0.0) }
+public double Exp(double x) { return ExpCore(x, 0.0) }
 
 // 2^x = exp(x ln 2), with x ln 2 as hi + lo (so 2^n is exact).
-public f64 Exp2(f64 x) {
+public double Exp2(double x) {
     if (x != x) {
         return x
     }
@@ -421,7 +421,7 @@ public f64 Exp2(f64 x) {
     if (x < -1100.0) {
         return 0.0
     }
-    f64 zh = x * LN2_FULL_HI
+    double zh = x * LN2_FULL_HI
     return ExpCore(zh, TwoProdLo(x, LN2_FULL_HI, zh) + x * LN2_FULL_LO)
 }
 
@@ -431,39 +431,39 @@ public f64 Exp2(f64 x) {
 // (Dekker's product; m*invc is within 2^-7 of 1). ln x = e ln2 + ln(1/invc) + ln(1 + r), ln(1 + r) = r - r^2/2 +
 // r^3 P(r) (our Remez fit). Intervals from 53 on (m >= 1.414) use m/2 so the reduction is centred on 1, and the
 // intervals next to 1 use invc = 1, so x near 1 is reduced exactly.
-void LogCore(f64 x, ref DD out) {
-    u64 b = Bits(x)
-    i64 e = (b >> 52) as i64
+void LogCore(double x, ref DD out) {
+    unsigned long b = Bits(x)
+    long e = (b >> 52) as long
     if (e == 0) {
         b = Bits(x * TWO_P54)
-        e = ((b >> 52) as i64) - 54
+        e = ((b >> 52) as long) - 54
     }
     e = e - 1023
-    i64 j = ((b >> 45) & 127) as i64
-    u64 mb = (b & FRAC) | 4607182418800017408  // the significand as a number in [1, 2)
+    long j = ((b >> 45) & 127) as long
+    unsigned long mb = (b & FRAC) | 4607182418800017408  // the significand as a number in [1, 2)
     if (j >= 53) {
         mb = mb - HIDDEN  // m/2
         e = e + 1
     }
-    f64 m = FromBits(mb)
-    f64 invc = LOG_INVC[j]
-    f64 ph = m * invc
-    f64 rh = ph - 1.0  // exact: ph is within 2^-7 of 1
-    f64 rl = TwoProdLo(m, invc, ph)
-    f64 ef = e as f64
-    f64 t = ef * LN2_HI + LOG_C_HI[j]  // exact: both are multiples of 2^-42 and |t| < 2^10
-    f64 ah = t + rh
-    f64 hh = rh * rh
-    f64 hl = TwoProdLo(rh, rh, hh)
-    f64 mh = -0.5 * hh
-    f64 ch = ah + mh
-    f64 poly = LOG_C0 + rh * (LOG_C1 + rh * (LOG_C2 + rh * (LOG_C3 + rh * (LOG_C4 + rh * LOG_C5))))
-    f64 lo = (((TwoSumLo(t, rh, ah) + TwoSumLo(ah, mh, ch)) - 0.5 * hl) + (rl - rh * rl)) +
+    double m = FromBits(mb)
+    double invc = LOG_INVC[j]
+    double ph = m * invc
+    double rh = ph - 1.0  // exact: ph is within 2^-7 of 1
+    double rl = TwoProdLo(m, invc, ph)
+    double ef = e as double
+    double t = ef * LN2_HI + LOG_C_HI[j]  // exact: both are multiples of 2^-42 and |t| < 2^10
+    double ah = t + rh
+    double hh = rh * rh
+    double hl = TwoProdLo(rh, rh, hh)
+    double mh = -0.5 * hh
+    double ch = ah + mh
+    double poly = LOG_C0 + rh * (LOG_C1 + rh * (LOG_C2 + rh * (LOG_C3 + rh * (LOG_C4 + rh * LOG_C5))))
+    double lo = (((TwoSumLo(t, rh, ah) + TwoSumLo(ah, mh, ch)) - 0.5 * hl) + (rl - rh * rl)) +
         (rh * hh * poly + (ef * LN2_LO + LOG_C_LO[j]))
     QuickSum(ch, lo, ref out)
 }
 
-public f64 Log(f64 x) {
+public double Log(double x) {
     if (x != x || x == INF) {
         return x
     }
@@ -479,7 +479,7 @@ public f64 Log(f64 x) {
 }
 
 // log_b x = ln x * (1 / ln b), the product taken as hi + lo, so log2(2^n) and log10(10^n) come out exact.
-f64 LogTimes(f64 x, f64 ch, f64 cl) {
+double LogTimes(double x, double ch, double cl) {
     if (x != x || x == INF) {
         return x
     }
@@ -491,27 +491,27 @@ f64 LogTimes(f64 x, f64 ch, f64 cl) {
     }
     var l = DD { hi = 0.0, lo = 0.0 }
     LogCore(x, ref l)
-    f64 ph = l.hi * ch
+    double ph = l.hi * ch
     return ph + (TwoProdLo(l.hi, ch, ph) + (l.hi * cl + l.lo * ch))
 }
 
-public f64 Log2(f64 x) { return LogTimes(x, INV_LN2_HI, INV_LN2_LO) }
-public f64 Log10(f64 x) { return LogTimes(x, INV_LN10_HI, INV_LN10_LO) }
+public double Log2(double x) { return LogTimes(x, INV_LN2_HI, INV_LN2_LO) }
+public double Log10(double x) { return LogTimes(x, INV_LN10_HI, INV_LN10_LO) }
 
 // ---- pow
 // 0 when y is not an integer, 1 when it is an odd integer, 2 when an even one (y finite and not 0).
-i64 IntegerKind(f64 y) {
-    u64 b = Bits(y)
-    i64 e = (((b >> 52) & 2047) as i64) - 1023
+long IntegerKind(double y) {
+    unsigned long b = Bits(y)
+    long e = (((b >> 52) & 2047) as long) - 1023
     if (e < 0) {
         return 0
     }
     if (e >= 53) {
         return 2
     }
-    u64 m = (b & FRAC) | HIDDEN
-    u64 sh = (52 - e) as u64
-    u64 whole = m >> sh
+    unsigned long m = (b & FRAC) | HIDDEN
+    unsigned long sh = (52 - e) as unsigned long
+    unsigned long whole = m >> sh
     if ((whole << sh) != m) {
         return 0
     }
@@ -522,14 +522,14 @@ i64 IntegerKind(f64 y) {
 }
 
 // x^y: the special cases of ISO C Annex F.10.4.4, then exp(y ln|x|) with ln|x| and the product as hi + lo.
-public f64 Pow(f64 x, f64 y) {
+public double Pow(double x, double y) {
     if (y == 0.0 || x == 1.0) {
         return 1.0
     }
     if (x != x || y != y) {
         return x + y
     }
-    f64 ax = AbsNumber(x)
+    double ax = AbsNumber(x)
     if (y == INF || y == -INF) {
         if (ax == 1.0) {
             return 1.0
@@ -539,7 +539,7 @@ public f64 Pow(f64 x, f64 y) {
         }
         return INF
     }
-    i64 kind = IntegerKind(y)
+    long kind = IntegerKind(y)
     bool xneg = (Bits(x) >> 63) != 0
     if (ax == 1.0) {  // x = -1 (x = 1 was answered above): +-1, also for huge y
         if (kind == 1) {
@@ -563,7 +563,7 @@ public f64 Pow(f64 x, f64 y) {
         return 0.0
     }
     if (ax == INF) {
-        f64 r = 0.0
+        double r = 0.0
         if (y > 0.0) {
             r = INF
         }
@@ -577,14 +577,14 @@ public f64 Pow(f64 x, f64 y) {
     }
     var l = DD { hi = 0.0, lo = 0.0 }
     LogCore(ax, ref l)
-    f64 z = y * l.hi
-    f64 r = 0.0
+    double z = y * l.hi
+    double r = 0.0
     if (z > 800.0) {
         r = INF
     } else if (z < -800.0) {
         r = 0.0
     } else {
-        f64 ph = y * l.hi
+        double ph = y * l.hi
         r = ExpCore(ph, TwoProdLo(y, l.hi, ph) + y * l.lo)
     }
     if (xneg && kind == 1) {
@@ -597,17 +597,17 @@ public f64 Pow(f64 x, f64 y) {
 // x = n * pi/2 + (r.hi + r.lo), |r.hi + r.lo| <= pi/4, for finite |x| > pi/4; returns the quadrant n (0..3).
 // Below 2^18: Cody and Waite, pi/2 in four pieces (three of 33 bits, k * piece exact), the differences kept as
 // hi + lo. Above: Payne and Hanek, x * 2/pi worked out in integers with only the 192 bits of 2/pi that matter.
-i64 Reduce(f64 x, ref DD r) {
+long Reduce(double x, ref DD r) {
     if (x < CW_LIMIT && x > -CW_LIMIT) {
-        f64 kf = (x * INV_PIO2 + MAGIC) - MAGIC
-        i64 k = kf as i64
-        f64 a = x - kf * CW_PIO2_1  // exact (Sterbenz)
-        f64 b2 = -(kf * CW_PIO2_2)
-        f64 sh = a + b2
-        f64 b3 = -(kf * CW_PIO2_3)
-        f64 uh = sh + b3
-        f64 b4 = (TwoSumLo(a, b2, sh) + TwoSumLo(sh, b3, uh)) - kf * CW_PIO2_4
-        f64 rh = uh + b4
+        double kf = (x * INV_PIO2 + MAGIC) - MAGIC
+        long k = kf as long
+        double a = x - kf * CW_PIO2_1  // exact (Sterbenz)
+        double b2 = -(kf * CW_PIO2_2)
+        double sh = a + b2
+        double b3 = -(kf * CW_PIO2_3)
+        double uh = sh + b3
+        double b4 = (TwoSumLo(a, b2, sh) + TwoSumLo(sh, b3, uh)) - kf * CW_PIO2_4
+        double rh = uh + b4
         r.lo = TwoSumLo(uh, b4, rh)
         r.hi = rh
         return k & 3
@@ -616,16 +616,16 @@ i64 Reduce(f64 x, ref DD r) {
 }
 
 // 32 bits of 2/pi starting at bit s after the binary point (s counts from 1; bits before 1 are 0).
-u64 TwoOverPiBits(i64 s) {
-    i64 i0 = s - 1
+unsigned long TwoOverPiBits(long s) {
+    long i0 = s - 1
     if (i0 <= -32) {
         return 0
     }
     if (i0 < 0) {
-        return TWO_OVER_PI[0] >> ((-i0) as u64)
+        return TWO_OVER_PI[0] >> ((-i0) as unsigned long)
     }
-    i64 w = i0 / 32
-    u64 sh = (i0 % 32) as u64
+    long w = i0 / 32
+    unsigned long sh = (i0 % 32) as unsigned long
     if (sh == 0) {
         return TWO_OVER_PI[w]
     }
@@ -636,42 +636,42 @@ u64 TwoOverPiBits(i64 s) {
 // x * 2/pi, which do not change the quadrant: they are skipped. P = m * (the next 192 bits) mod 2^192 holds the
 // quadrant in its top 2 bits and the fraction in the 190 below (from at least 128 good bits even in the worst case,
 // where the fraction starts with about 62 zeros). The fraction is then summed as hi + lo and times pi/2.
-i64 ReduceHuge(f64 x, ref DD out) {
-    u64 b = Bits(x)
-    i64 q = (((b >> 52) & 2047) as i64) - 1075
-    u64 m = (b & FRAC) | HIDDEN
-    u64 m0 = m & M32
-    u64 m1 = m >> 32
-    u64[6] w = [0, 0, 0, 0, 0, 0]
-    u64[6] p = [0, 0, 0, 0, 0, 0]
-    i64 i = 0
+long ReduceHuge(double x, ref DD out) {
+    unsigned long b = Bits(x)
+    long q = (((b >> 52) & 2047) as long) - 1075
+    unsigned long m = (b & FRAC) | HIDDEN
+    unsigned long m0 = m & M32
+    unsigned long m1 = m >> 32
+    unsigned long[6] w = [0, 0, 0, 0, 0, 0]
+    unsigned long[6] p = [0, 0, 0, 0, 0, 0]
+    long i = 0
     while (i < 6) {
         w[i] = TwoOverPiBits(q - 1 + 32 * (5 - i))  // w[5] is the most significant
         i++
     }
-    u64 carry = 0
+    unsigned long carry = 0
     i = 0
     while (i < 6) {
-        u64 a0 = m0 * w[i]
-        u64 a1 = 0
+        unsigned long a0 = m0 * w[i]
+        unsigned long a1 = 0
         if (i > 0) {
             a1 = m1 * w[i - 1]
         }
-        u64 col = carry + (a0 & M32) + (a1 & M32)
+        unsigned long col = carry + (a0 & M32) + (a1 & M32)
         p[i] = col & M32
         carry = (col >> 32) + (a0 >> 32) + (a1 >> 32)
         i++
     }
-    i64 n = (p[5] >> 30) as i64
+    long n = (p[5] >> 30) as long
     p[5] = p[5] & 1073741823
-    f64 sign = 1.0
+    double sign = 1.0
     if ((p[5] & 536870912) != 0) {  // fraction >= 1/2: the next quadrant, minus (1 - fraction)
         n = n + 1
         sign = -1.0
-        u64 c = 1
+        unsigned long c = 1
         i = 0
         while (i < 6) {
-            u64 v = (p[i] ^ M32) + c
+            unsigned long v = (p[i] ^ M32) + c
             p[i] = v & M32
             c = v >> 32
             i++
@@ -679,14 +679,14 @@ i64 ReduceHuge(f64 x, ref DD out) {
         p[5] = p[5] & 1073741823
     }
     // fraction = sum p[i] * 2^(32 i - 190)
-    var acc = DD { hi = (p[5] as i64 as f64) * 9.313225746154785e-10, lo = 0.0 }
-    AddExact(ref acc, (p[4] as i64 as f64) * 2.168404344971009e-19)
-    AddExact(ref acc, (p[3] as i64 as f64) * 5.048709793414476e-29)
-    AddExact(ref acc, (p[2] as i64 as f64) * 1.1754943508222875e-38)
-    AddExact(ref acc, (p[1] as i64 as f64) * 2.7369110631344083e-48)
-    AddExact(ref acc, (p[0] as i64 as f64) * 6.372367644529809e-58)
-    f64 rh = acc.hi * PIO2_HI
-    f64 lo = TwoProdLo(acc.hi, PIO2_HI, rh) + (acc.hi * PIO2_LO + acc.lo * PIO2_HI)
+    var acc = DD { hi = (p[5] as long as double) * 9.313225746154785e-10, lo = 0.0 }
+    AddExact(ref acc, (p[4] as long as double) * 2.168404344971009e-19)
+    AddExact(ref acc, (p[3] as long as double) * 5.048709793414476e-29)
+    AddExact(ref acc, (p[2] as long as double) * 1.1754943508222875e-38)
+    AddExact(ref acc, (p[1] as long as double) * 2.7369110631344083e-48)
+    AddExact(ref acc, (p[0] as long as double) * 6.372367644529809e-58)
+    double rh = acc.hi * PIO2_HI
+    double lo = TwoProdLo(acc.hi, PIO2_HI, rh) + (acc.hi * PIO2_LO + acc.lo * PIO2_HI)
     var rr = DD { hi = 0.0, lo = 0.0 }
     QuickSum(rh, lo, ref rr)
     if (x < 0.0) {
@@ -699,34 +699,34 @@ i64 ReduceHuge(f64 x, ref DD out) {
 }
 
 // acc = acc + v, as hi + lo.
-void AddExact(ref DD acc, f64 v) {
-    f64 sh = acc.hi + v
+void AddExact(ref DD acc, double v) {
+    double sh = acc.hi + v
     QuickSum(sh, TwoSumLo(acc.hi, v, sh) + acc.lo, ref acc)
 }
 
 // sin(rh + rl) for |rh| <= pi/4 as rh + SinLo(rh, rl): r + r^3 S(r^2) (our Remez fit), plus rl cos r.
-f64 SinLo(f64 rh, f64 rl) {
-    f64 z = rh * rh
-    f64 s = z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * (SIN_C4 + z * (SIN_C5 + z * SIN_C6))))))
+double SinLo(double rh, double rl) {
+    double z = rh * rh
+    double s = z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * (SIN_C4 + z * (SIN_C5 + z * SIN_C6))))))
     return rh * s + rl * (1.0 - 0.5 * z)
 }
 
 // cos(rh + rl) as CosHi(rh) + CosLo(rh, rl): 1 - r^2/2 + r^4 C(r^2), with r^2 exact and the rounding of 1 - r^2/2
 // kept.
-f64 CosHi(f64 rh) {
+double CosHi(double rh) {
     return 1.0 - 0.5 * (rh * rh)
 }
 
-f64 CosLo(f64 rh, f64 rl) {
-    f64 z = rh * rh
-    f64 hz = 0.5 * z
-    f64 w = 1.0 - hz
-    f64 c = z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * (COS_C4 + z * COS_C5)))))
+double CosLo(double rh, double rl) {
+    double z = rh * rh
+    double hz = 0.5 * z
+    double w = 1.0 - hz
+    double c = z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * (COS_C4 + z * COS_C5)))))
     return ((((1.0 - w) - hz) - 0.5 * TwoProdLo(rh, rh, z)) + c) - rh * rl
 }
 
-public f64 Sin(f64 x) {
-    f64 ax = AbsNumber(x)
+public double Sin(double x) {
+    double ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M26) {
             return x  // sin x = x - x^3/6 rounds to x
@@ -737,8 +737,8 @@ public f64 Sin(f64 x) {
         return x - x  // inf or NaN: NaN
     }
     var r = DD { hi = 0.0, lo = 0.0 }
-    i64 n = Reduce(x, ref r)
-    f64 v = 0.0
+    long n = Reduce(x, ref r)
+    double v = 0.0
     if ((n & 1) == 0) {
         v = r.hi + SinLo(r.hi, r.lo)
     } else {
@@ -750,8 +750,8 @@ public f64 Sin(f64 x) {
     return v
 }
 
-public f64 Cos(f64 x) {
-    f64 ax = AbsNumber(x)
+public double Cos(double x) {
+    double ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M27) {
             return 1.0
@@ -762,8 +762,8 @@ public f64 Cos(f64 x) {
         return x - x
     }
     var r = DD { hi = 0.0, lo = 0.0 }
-    i64 n = Reduce(x, ref r)
-    f64 v = 0.0
+    long n = Reduce(x, ref r)
+    double v = 0.0
     if ((n & 1) == 0) {
         v = CosHi(r.hi) + CosLo(r.hi, r.lo)
     } else {
@@ -776,30 +776,30 @@ public f64 Cos(f64 x) {
 }
 
 // tan = sin / cos (or -cos / sin in the odd quadrants), the division done on hi + lo values.
-public f64 Tan(f64 x) {
-    f64 ax = AbsNumber(x)
+public double Tan(double x) {
+    double ax = AbsNumber(x)
     if (ax < TWO_M27) {
         return x
     }
     if (!(ax < INF)) {
         return x - x
     }
-    f64 rh = x
-    f64 rl = 0.0
-    i64 n = 0
+    double rh = x
+    double rl = 0.0
+    long n = 0
     if (ax > PIO4) {
         var r = DD { hi = 0.0, lo = 0.0 }
         n = Reduce(x, ref r)
         rh = r.hi
         rl = r.lo
     }
-    f64 sl = SinLo(rh, rl)
-    f64 snh = rh + sl
-    f64 snl = QuickSumLo(rh, sl, snh)
-    f64 ch = CosHi(rh)
-    f64 cl = CosLo(rh, rl)
-    f64 cnh = ch + cl
-    f64 cnl = QuickSumLo(ch, cl, cnh)
+    double sl = SinLo(rh, rl)
+    double snh = rh + sl
+    double snl = QuickSumLo(rh, sl, snh)
+    double ch = CosHi(rh)
+    double cl = CosLo(rh, rl)
+    double cnh = ch + cl
+    double cnl = QuickSumLo(ch, cl, cnh)
     var q = DD { hi = 0.0, lo = 0.0 }
     if ((n & 1) == 0) {
         DivDD(snh, snl, cnh, cnl, ref q)
@@ -815,42 +815,42 @@ public f64 Tan(f64 x) {
 // straight from y and x (one division for t, one plain one to pick j); atan t = t + t^3 A(t^2) (our Remez fit).
 // c has at most 3 significant bits, so c times the top 48 bits of a number (Veltkamp's split with 2^5 + 1) is exact,
 // and c times the rest too: c x and c y as hi + lo cost two multiplications each instead of an exact product.
-void AtanCore(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
-    f64 jf = ((yh / xh) * 8.0 + MAGIC) - MAGIC
-    i64 j = jf as i64
-    f64 c = jf * 0.125
-    f64 sx = 33.0 * xh
-    f64 xa = sx - (sx - xh)
-    f64 sy = 33.0 * yh
-    f64 ya = sy - (sy - yh)
+void AtanCore(double yh, double yl, double xh, double xl, ref DD out) {
+    double jf = ((yh / xh) * 8.0 + MAGIC) - MAGIC
+    long j = jf as long
+    double c = jf * 0.125
+    double sx = 33.0 * xh
+    double xa = sx - (sx - xh)
+    double sy = 33.0 * yh
+    double ya = sy - (sy - yh)
     // n = y - c x and d = x + c y as hi + lo; the parts c times the low bits of x and y go into the low words, so each
     // is put back in order (hi the rounded value) before it is used.
-    f64 cxa = c * xa
-    f64 n0 = yh - cxa  // exact when c x is within a factor 2 of y (Sterbenz); the error term keeps the rare edge case
-    f64 n1 = ((TwoSumLo(yh, -cxa, n0) + yl) - c * (xh - xa)) - c * xl
-    f64 nh = n0 + n1
-    f64 nl = TwoSumLo(n0, n1, nh)
-    f64 cya = c * ya
-    f64 d0 = xh + cya
-    f64 d1 = ((TwoSumLo(xh, cya, d0) + c * (yh - ya)) + xl) + c * yl
-    f64 dh = d0 + d1
-    f64 dl = QuickSumLo(d0, d1, dh)
+    double cxa = c * xa
+    double n0 = yh - cxa  // exact when c x is within a factor 2 of y (Sterbenz); the error term keeps the rare edge case
+    double n1 = ((TwoSumLo(yh, -cxa, n0) + yl) - c * (xh - xa)) - c * xl
+    double nh = n0 + n1
+    double nl = TwoSumLo(n0, n1, nh)
+    double cya = c * ya
+    double d0 = xh + cya
+    double d1 = ((TwoSumLo(xh, cya, d0) + c * (yh - ya)) + xl) + c * yl
+    double dh = d0 + d1
+    double dl = QuickSumLo(d0, d1, dh)
     // t = n / d: q from the reciprocal, then the exact remainder n - q d (as DivDD), divided by the same reciprocal
-    f64 r = 1.0 / dh
-    f64 q = nh * r
-    f64 ph = q * dh
-    f64 qe = ((((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl) * r
-    f64 th = q + qe  // t's rounded value: the polynomial is evaluated there
-    f64 tl = QuickSumLo(q, qe, th)
-    f64 z = th * th
-    f64 poly = th * z * (ATAN_C0 + z * (ATAN_C1 + z * (ATAN_C2 + z * (ATAN_C3 + z * ATAN_C4))))
-    f64 ch = ATAN_C_HI[j]
-    f64 sh = ch + th
+    double r = 1.0 / dh
+    double q = nh * r
+    double ph = q * dh
+    double qe = ((((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl) * r
+    double th = q + qe  // t's rounded value: the polynomial is evaluated there
+    double tl = QuickSumLo(q, qe, th)
+    double z = th * th
+    double poly = th * z * (ATAN_C0 + z * (ATAN_C1 + z * (ATAN_C2 + z * (ATAN_C3 + z * ATAN_C4))))
+    double ch = ATAN_C_HI[j]
+    double sh = ch + th
     QuickSum(sh, TwoSumLo(ch, th, sh) + ((ATAN_C_LO[j] + tl) + poly), ref out)
 }
 
 // The angle of the point (x, y) with x, y >= 0 given as hi + lo, in [0, pi/2], as hi + lo.
-void Angle(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
+void Angle(double yh, double yl, double xh, double xl, ref DD out) {
     if (yh <= xh) {
         AtanCore(yh, yl, xh, xl, ref out)
         return
@@ -859,8 +859,8 @@ void Angle(f64 yh, f64 yl, f64 xh, f64 xl, ref DD out) {
     SubDD(PIO2_HI, PIO2_LO, out.hi, out.lo, ref out)
 }
 
-public f64 Atan(f64 x) {
-    f64 ax = AbsNumber(x)
+public double Atan(double x) {
+    double ax = AbsNumber(x)
     if (ax < TWO_M27 || x != x) {
         return x  // atan x = x - x^3/3 rounds to x
     }
@@ -876,12 +876,12 @@ public f64 Atan(f64 x) {
 }
 
 // The angle of (x, y) in (-pi, pi], with the special cases of ISO C Annex F.10.1.4.
-public f64 Atan2(f64 y, f64 x) {
+public double Atan2(double y, double x) {
     if (x != x || y != y) {
         return x + y
     }
-    f64 ax = AbsNumber(x)
-    f64 ay = AbsNumber(y)
+    double ax = AbsNumber(x)
+    double ay = AbsNumber(y)
     bool xneg = (Bits(x) >> 63) != 0
     if (ay == 0.0) {
         if (xneg) {
@@ -907,15 +907,15 @@ public f64 Atan2(f64 y, f64 x) {
         }
         return CopySign(0.0, y)
     }
-    f64 big = ax
-    f64 small = ay
+    double big = ax
+    double small = ay
     if (ay > ax) {
         big = ay
         small = ax
     }
     var a = DD { hi = 0.0, lo = 0.0 }
     if (small < big * TWO_M60) {
-        f64 q = small / big  // atan q rounds to q
+        double q = small / big  // atan q rounds to q
         if (ay > ax) {
             SubDD(PIO2_HI, PIO2_LO, q, 0.0, ref a)
         } else {
@@ -941,16 +941,16 @@ public f64 Atan2(f64 y, f64 x) {
 }
 
 // sqrt(1 - x^2) for 0 <= x < 1 as hi + lo (1 - x^2 is exact as hi + lo).
-void Cofactor(f64 ax, ref DD out) {
-    f64 ph = ax * ax
-    f64 sh = 1.0 + -ph
+void Cofactor(double ax, ref DD out) {
+    double ph = ax * ax
+    double sh = 1.0 + -ph
     QuickSum(sh, TwoSumLo(1.0, -ph, sh) - TwoProdLo(ax, ax, ph), ref out)
     SqrtDD(out.hi, out.lo, ref out)
 }
 
 // asin x = atan2(x, sqrt(1 - x^2)), acos x = atan2(sqrt(1 - x^2), x), both on hi + lo values.
-public f64 Asin(f64 x) {
-    f64 ax = AbsNumber(x)
+public double Asin(double x) {
+    double ax = AbsNumber(x)
     if (ax < TWO_M26 || x != x) {
         return x  // asin x = x + x^3/6 rounds to x
     }
@@ -969,11 +969,11 @@ public f64 Asin(f64 x) {
     return a.hi + a.lo
 }
 
-public f64 Acos(f64 x) {
+public double Acos(double x) {
     if (x != x) {
         return x
     }
-    f64 ax = AbsNumber(x)
+    double ax = AbsNumber(x)
     if (ax >= 1.0) {
         if (x == 1.0) {
             return 0.0
@@ -992,14 +992,14 @@ public f64 Acos(f64 x) {
     return a.hi + a.lo
 }
 
-// ---- f32: each is the f64 function on the (exactly widened) argument, rounded once to f32. For the rounding
-// functions, Fmod, Abs, Min, Max, Clamp and CopySign that is exact; for the others the f64 result is within about half
-// an f64 ulp, so the f32 result is the correctly rounded one except when the true value is within about 2^-29 of an
-// f32 ulp from a halfway point.
-public bool IsNanF32(f32 x) { return x != x }
-public bool IsInfF32(f32 x) { return x == INF_F32 || x == -INF_F32 }
-public bool IsFiniteF32(f32 x) { return (BitsF32(x) & 2147483647) < 2139095040 }
-public f32 AbsF32(f32 x) {
+// ---- float: each is the double function on the (exactly widened) argument, rounded once to float. For the rounding
+// functions, Fmod, Abs, Min, Max, Clamp and CopySign that is exact; for the others the double result is within about half
+// a double ulp, so the float result is the correctly rounded one except when the true value is within about 2^-29 of an
+// float ulp from a halfway point.
+public bool IsNanF32(float x) { return x != x }
+public bool IsInfF32(float x) { return x == INF_F32 || x == -INF_F32 }
+public bool IsFiniteF32(float x) { return (BitsF32(x) & 2147483647) < 2139095040 }
+public float AbsF32(float x) {
     if (x != x) {
         return FromBitsF32(BitsF32(x) & 2147483647)
     }
@@ -1008,32 +1008,32 @@ public f32 AbsF32(f32 x) {
     }
     return x
 }
-public f32 CopySignF32(f32 x, f32 s) { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
-public f32 MinF32(f32 a, f32 b) { return Min(a, b) as f32 }
-public f32 MaxF32(f32 a, f32 b) { return Max(a, b) as f32 }
-public f32 ClampF32(f32 x, f32 lo, f32 hi) { return Clamp(x, lo, hi) as f32 }
-public f32 TruncF32(f32 x) { return Trunc(x) as f32 }
-public f32 CeilF32(f32 x) { return Ceil(x) as f32 }
-public f32 RoundF32(f32 x) { return Round(x) as f32 }
-public f32 FmodF32(f32 x, f32 y) { return Fmod(x, y) as f32 }
-// The f32 functions below compute in f64 with short polynomials and round once to f32 (design note 43). An f32 has 24
-// bits; each core's own error stays below about 2^-33 of the result, so the f32 is within 1 ulp of the exact value
-// (half an ulp from the final rounding, plus that). The f64 functions above carry double-double work to be good to
-// about 2^-60, which an f32 does not need. Arguments a core does not take (NaN, infinities, zeros where they are
-// special, huge trigonometric arguments, a negative base of Pow) go to the f64 function, rounded once as before.
+public float CopySignF32(float x, float s) { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
+public float MinF32(float a, float b) { return Min(a, b) as float }
+public float MaxF32(float a, float b) { return Max(a, b) as float }
+public float ClampF32(float x, float lo, float hi) { return Clamp(x, lo, hi) as float }
+public float TruncF32(float x) { return Trunc(x) as float }
+public float CeilF32(float x) { return Ceil(x) as float }
+public float RoundF32(float x) { return Round(x) as float }
+public float FmodF32(float x, float y) { return Fmod(x, y) as float }
+// The float functions below compute in double with short polynomials and round once to float (design note 43). A float has 24
+// bits; each core's own error stays below about 2^-33 of the result, so the float is within 1 ulp of the exact value
+// (half an ulp from the final rounding, plus that). The double functions above carry double-double work to be good to
+// about 2^-60, which a float does not need. Arguments a core does not take (NaN, infinities, zeros where they are
+// special, huge trigonometric arguments, a negative base of Pow) go to the double function, rounded once as before.
 
 // sin and cos of x for |x| < 2^19: r = x - k pi/2 in three parts (k CW_PIO2_1 is exact: k has under 20 bits and
 // CW_PIO2_1 33), then sin r = r + r^3 (-1/6 + ...) to r^11 and cos r = 1 - r^2/2 + r^4 (1/24 + ...) to r^12 on
-// |r| <= pi/4 (the f64 kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
+// |r| <= pi/4 (the double kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
 // argument does not come here: its sign must come back (sin -0 = -0), and the polynomial's sum gives +0.
 // which: 0 sin, 1 cos, 2 tan.
-f64 TrigF32(f64 x, i64 which) {
-    f64 kf = (x * INV_PIO2 + MAGIC) - MAGIC
-    f64 r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
-    i64 q = ((kf as i64) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
-    f64 z = r * r
-    f64 sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
-    f64 cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
+double TrigF32(double x, long which) {
+    double kf = (x * INV_PIO2 + MAGIC) - MAGIC
+    double r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
+    long q = ((kf as long) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
+    double z = r * r
+    double sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
+    double cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
     if (which == 2) {
         if ((q & 1) == 0) {
             return sn / cs
@@ -1054,49 +1054,49 @@ f64 TrigF32(f64 x, i64 which) {
 
 // 2^w for |w| < 1000: n = round(64 w), 2^w = 2^(n/64) 2^((w - n/64)), the first factor from Exp's table EXP_T_HI
 // and 2^(n >> 6), the second exp(r) with r = (w - n/64) ln 2, |r| <= ln2/128, as 1 + r + r^2/2 + r^3/6 + r^4/24
-// (the next term is below 2^-41). The f64 result may be above the f32 range or below it; the caller's rounding to
-// f32 gives the infinity, the subnormal or the zero.
-f64 Exp2F32Core(f64 w) {
-    f64 nf = (w * 64.0 + MAGIC) - MAGIC
-    i64 n = nf as i64
-    f64 r = (w - nf * 0.015625) * LN2_FULL_HI
-    f64 p = 1.0 + r + r * r * (0.5 + r * (0.16666666666666666 + r * 0.041666666666666664))
+// (the next term is below 2^-41). The double result may be above the float range or below it; the caller's rounding to
+// float gives the infinity, the subnormal or the zero.
+double Exp2F32Core(double w) {
+    double nf = (w * 64.0 + MAGIC) - MAGIC
+    long n = nf as long
+    double r = (w - nf * 0.015625) * LN2_FULL_HI
+    double p = 1.0 + r + r * r * (0.5 + r * (0.16666666666666666 + r * 0.041666666666666664))
     return EXP_T_HI[n & 63] * p * Pow2(n >> 6)
 }
 
-// log2 x for an f64 x > 0 that came from a finite f32 (so it is normal in f64): x = 2^e m with m in [sqrt(1/2),
+// log2 x for a double x > 0 that came from a finite float (so it is normal in double): x = 2^e m with m in [sqrt(1/2),
 // sqrt 2), s = (m - 1)/(m + 1), ln m = 2 (s + s^3/3 + ... + s^13/13) (|s| <= 0.172; the next term is below 2^-46 of
 // it, enough for Pow, whose exponent multiplies it), log2 x = e + ln m / ln 2.
-f64 Log2F32Core(f64 x) {
-    u64 b = Bits(x)
-    i64 e = ((b >> 52) as i64) - 1023
-    f64 m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
+double Log2F32Core(double x) {
+    unsigned long b = Bits(x)
+    long e = ((b >> 52) as long) - 1023
+    double m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
     if (m > 1.4142135623730951) {
         m = m * 0.5
         e = e + 1
     }
-    f64 s = (m - 1.0) / (m + 1.0)
-    f64 z = s * s
-    f64 lm = 2.0 * s + 2.0 * s * z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 + z * (0.1111111111111111 +
+    double s = (m - 1.0) / (m + 1.0)
+    double z = s * s
+    double lm = 2.0 * s + 2.0 * s * z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 + z * (0.1111111111111111 +
              z * (0.09090909090909091 + z * 0.07692307692307693)))))
-    return (e as f64) + lm * INV_LN2_HI
+    return (e as double) + lm * INV_LN2_HI
 }
 
 // atan a for a >= 0 (inf too): a > 1 uses pi/2 - atan(1/a); t > tan(pi/12) uses pi/6 + atan((t sqrt3 - 1)/(sqrt3 + t));
 // then |t| <= tan(pi/12) = 0.268 and atan t = t - t^3/3 + ... - t^15/15 (the next term is below 2^-34 of it).
-f64 AtanPosF32(f64 a) {
+double AtanPosF32(double a) {
     bool inv = a > 1.0
-    f64 t = a
+    double t = a
     if (inv) {
         t = 1.0 / a
     }
-    f64 base = 0.0
+    double base = 0.0
     if (t > 0.2679491924311228) {
         t = (t * 1.7320508075688772 - 1.0) / (1.7320508075688772 + t)
         base = 0.5235987755982988
     }
-    f64 z = t * t
-    f64 r = base + (t - t * z * (0.3333333333333333 - z * (0.2 - z * (0.14285714285714285 - z * (0.1111111111111111 -
+    double z = t * t
+    double r = base + (t - t * z * (0.3333333333333333 - z * (0.2 - z * (0.14285714285714285 - z * (0.1111111111111111 -
             z * (0.09090909090909091 - z * (0.07692307692307693 - z * 0.06666666666666667)))))))
     if (inv) {
         return PIO2_HI - r
@@ -1104,161 +1104,161 @@ f64 AtanPosF32(f64 a) {
     return r
 }
 
-public f32 HypotF32(f32 x, f32 y) {
-    f64 a = x as f64
-    f64 b = y as f64
+public float HypotF32(float x, float y) {
+    double a = x as double
+    double b = y as double
     if (!(AbsNumber(a) < INF && AbsNumber(b) < INF)) {
-        return Hypot(a, b) as f32  // inf beats NaN, as in C
+        return Hypot(a, b) as float  // inf beats NaN, as in C
     }
-    return Sqrt(a * a + b * b) as f32  // an f32 squared is exact in f64, and the sum has no overflow
+    return Sqrt(a * a + b * b) as float  // a float squared is exact in double, and the sum has no overflow
 }
-public f32 SinF32(f32 x) {
-    f64 v = x as f64
+public float SinF32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-        return Sin(v) as f32  // NaN, infinities, huge arguments; a zero keeps its sign
+        return Sin(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
     }
-    return TrigF32(v, 0) as f32
+    return TrigF32(v, 0) as float
 }
-public f32 CosF32(f32 x) {
-    f64 v = x as f64
+public float CosF32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 524288.0)) {
-        return Cos(v) as f32
+        return Cos(v) as float
     }
-    return TrigF32(v, 1) as f32
+    return TrigF32(v, 1) as float
 }
-public f32 TanF32(f32 x) {
-    f64 v = x as f64
+public float TanF32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-        return Tan(v) as f32  // NaN, infinities, huge arguments; a zero keeps its sign
+        return Tan(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
     }
-    return TrigF32(v, 2) as f32
+    return TrigF32(v, 2) as float
 }
-public f32 AsinF32(f32 x) {
-    f64 v = x as f64
-    f64 a = AbsNumber(v)
+public float AsinF32(float x) {
+    double v = x as double
+    double a = AbsNumber(v)
     if (!(a < 1.0) || v == 0.0) {
-        return Asin(v) as f32  // |x| >= 1, NaN; a zero keeps its sign
+        return Asin(v) as float  // |x| >= 1, NaN; a zero keeps its sign
     }
-    f64 r = AtanPosF32(a / Sqrt((1.0 - a) * (1.0 + a)))
+    double r = AtanPosF32(a / Sqrt((1.0 - a) * (1.0 + a)))
     if (v < 0.0) {
-        return -r as f32
+        return -r as float
     }
-    return r as f32
+    return r as float
 }
-public f32 AcosF32(f32 x) {
-    f64 v = x as f64
+public float AcosF32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 1.0)) {
-        return Acos(v) as f32
+        return Acos(v) as float
     }
-    return (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as f32
+    return (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as float
 }
-public f32 AtanF32(f32 x) {
-    f64 v = x as f64
+public float AtanF32(float x) {
+    double v = x as double
     if (v != v || v == 0.0) {
         return x  // a zero keeps its sign
     }
-    f64 r = AtanPosF32(AbsNumber(v))
+    double r = AtanPosF32(AbsNumber(v))
     if (v < 0.0) {
-        return -r as f32
+        return -r as float
     }
-    return r as f32
+    return r as float
 }
-public f32 Atan2F32(f32 y, f32 x) {
-    f64 b = y as f64
-    f64 a = x as f64
+public float Atan2F32(float y, float x) {
+    double b = y as double
+    double a = x as double
     if (!(AbsNumber(a) < INF && AbsNumber(b) < INF) || a == 0.0 || b == 0.0) {
-        return Atan2(b, a) as f32
+        return Atan2(b, a) as float
     }
-    f64 r = AtanPosF32(AbsNumber(b / a))  // the quotient of two f32s neither overflows nor underflows in f64
+    double r = AtanPosF32(AbsNumber(b / a))  // the quotient of two f32s neither overflows nor underflows in double
     if (a < 0.0) {
         r = PI_HI - r
     }
     if (b < 0.0) {
-        return -r as f32
+        return -r as float
     }
-    return r as f32
+    return r as float
 }
-public f32 ExpF32(f32 x) {
-    f64 v = x as f64
+public float ExpF32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 600.0)) {
-        return Exp(v) as f32
+        return Exp(v) as float
     }
-    return Exp2F32Core(v * INV_LN2_HI) as f32
+    return Exp2F32Core(v * INV_LN2_HI) as float
 }
-public f32 Exp2F32(f32 x) {
-    f64 v = x as f64
+public float Exp2F32(float x) {
+    double v = x as double
     if (!(AbsNumber(v) < 999.0)) {
-        return Exp2(v) as f32
+        return Exp2(v) as float
     }
-    return Exp2F32Core(v) as f32
+    return Exp2F32Core(v) as float
 }
-public f32 LogF32(f32 x) {
-    f64 v = x as f64
+public float LogF32(float x) {
+    double v = x as double
     if (!(v > 0.0 && v < INF)) {
-        return Log(v) as f32
+        return Log(v) as float
     }
-    return (Log2F32Core(v) * LN2_FULL_HI) as f32
+    return (Log2F32Core(v) * LN2_FULL_HI) as float
 }
-public f32 Log2F32(f32 x) {
-    f64 v = x as f64
+public float Log2F32(float x) {
+    double v = x as double
     if (!(v > 0.0 && v < INF)) {
-        return Log2(v) as f32
+        return Log2(v) as float
     }
-    return Log2F32Core(v) as f32
+    return Log2F32Core(v) as float
 }
-public f32 Log10F32(f32 x) {
-    f64 v = x as f64
+public float Log10F32(float x) {
+    double v = x as double
     if (!(v > 0.0 && v < INF)) {
-        return Log10(v) as f32
+        return Log10(v) as float
     }
-    return (Log2F32Core(v) * 0.3010299956639812) as f32  // log10 2
+    return (Log2F32Core(v) * 0.3010299956639812) as float  // log10 2
 }
 // x^y = 2^(y log2 x) for 0 < x < inf and finite y; every other case (a negative or zero base, infinities, NaN, and
-// |y log2 x| >= 999) is the f64 Pow's, with its rules for odd whole exponents and the rest.
-public f32 PowF32(f32 x, f32 y) {
-    f64 a = x as f64
-    f64 b = y as f64
+// |y log2 x| >= 999) is the double Pow's, with its rules for odd whole exponents and the rest.
+public float PowF32(float x, float y) {
+    double a = x as double
+    double b = y as double
     if (a > 0.0 && a < INF && AbsNumber(b) < INF) {
-        f64 w = b * Log2F32Core(a)
+        double w = b * Log2F32Core(a)
         if (AbsNumber(w) < 999.0) {
-            return Exp2F32Core(w) as f32
+            return Exp2F32Core(w) as float
         }
     }
-    return Pow(a, b) as f32
+    return Pow(a, b) as float
 }
 
 // ---- BEGIN GENERATED by okayscript/native/tests/math/gen_math_tables.py (do not edit by hand)
 // pi, pi/2 and the others as double-doubles (hi + lo); LN2_HI has 42 bits so e * LN2_HI is exact.
-const f64 PI_HI = 3.141592653589793
-const f64 PI_LO = 1.2246467991473532e-16
-const f64 PIO2_HI = 1.5707963267948966
-const f64 PIO2_LO = 6.123233995736766e-17
-const f64 E_VALUE = 2.718281828459045
-const f64 TAU_VALUE = 6.283185307179586
-const f64 LN2_HI = 0.6931471805598903
-const f64 LN2_LO = 5.497923018708371e-14
-const f64 LN2_FULL_HI = 0.6931471805599453
-const f64 LN2_FULL_LO = 2.3190468138462996e-17
-const f64 INV_LN2_HI = 1.4426950408889634
-const f64 INV_LN2_LO = 2.0355273740931033e-17
-const f64 INV_LN10_HI = 0.4342944819032518
-const f64 INV_LN10_LO = 1.098319650216765e-17
-const f64 INV_LN2N = 92.33248261689366
-const f64 LN2N_HI = 0.010830424696223417
-const f64 LN2N_LO = 2.572804622327669e-14
-const f64 CW_PIO2_1 = 1.5707963267341256
-const f64 CW_PIO2_2 = 6.077100506303966e-11
-const f64 CW_PIO2_3 = 2.0222662487111665e-21
-const f64 CW_PIO2_4 = 8.4784276603689e-32
-const f64 INV_PIO2 = 0.6366197723675814
-const f64 PIO4 = 0.7853981633974483
-const f64 PI3O4 = 2.356194490192345
-const f64 PI_F32_VALUE = 3.1415927410125732
-const f64 TAU_F32_VALUE = 6.2831854820251465
-const f64 E_F32_VALUE = 2.7182817459106445
+const double PI_HI = 3.141592653589793
+const double PI_LO = 1.2246467991473532e-16
+const double PIO2_HI = 1.5707963267948966
+const double PIO2_LO = 6.123233995736766e-17
+const double E_VALUE = 2.718281828459045
+const double TAU_VALUE = 6.283185307179586
+const double LN2_HI = 0.6931471805598903
+const double LN2_LO = 5.497923018708371e-14
+const double LN2_FULL_HI = 0.6931471805599453
+const double LN2_FULL_LO = 2.3190468138462996e-17
+const double INV_LN2_HI = 1.4426950408889634
+const double INV_LN2_LO = 2.0355273740931033e-17
+const double INV_LN10_HI = 0.4342944819032518
+const double INV_LN10_LO = 1.098319650216765e-17
+const double INV_LN2N = 92.33248261689366
+const double LN2N_HI = 0.010830424696223417
+const double LN2N_LO = 2.572804622327669e-14
+const double CW_PIO2_1 = 1.5707963267341256
+const double CW_PIO2_2 = 6.077100506303966e-11
+const double CW_PIO2_3 = 2.0222662487111665e-21
+const double CW_PIO2_4 = 8.4784276603689e-32
+const double INV_PIO2 = 0.6366197723675814
+const double PIO4 = 0.7853981633974483
+const double PI3O4 = 2.356194490192345
+const double PI_F32_VALUE = 3.1415927410125732
+const double TAU_F32_VALUE = 6.2831854820251465
+const double E_F32_VALUE = 2.7182817459106445
 
 // The bits of 2/pi after the binary point, 32 to a word, most significant first (Payne-Hanek reduction).
-u64[40] TWO_OVER_PI = [
+unsigned long[40] TWO_OVER_PI = [
     2734261102, 1313084713, 4230436817, 4113882560, 3680671129, 1011060801, 4266746795, 3736847713, 3072618042,
     1112396512, 105459434, 164729372, 4263373596, 2972297022, 3900847605, 784024708, 3919343654, 3026157121,
     965858873, 2203269620, 2625920907, 3187222587, 536385535, 3724908559, 4012839307, 1510632735, 1832287951,
@@ -1267,7 +1267,7 @@ u64[40] TWO_OVER_PI = [
 ]
 
 // 2^(j/64) for j = 0..63 as hi + lo.
-f64[64] EXP_T_HI = [
+double[64] EXP_T_HI = [
     1.0, 1.0108892860517005, 1.0218971486541166, 1.0330248790212284, 1.0442737824274138, 1.0556451783605572,
     1.0671404006768237, 1.0787607977571199, 1.0905077326652577, 1.102382583307841, 1.1143867425958924,
     1.1265216186082418, 1.1387886347566916, 1.1511892299529827, 1.1637248587775775, 1.1763969916502812,
@@ -1282,7 +1282,7 @@ f64[64] EXP_T_HI = [
     1.8340080864093424, 1.8539791250833855, 1.8741676341103, 1.8945759815869656, 1.9152065613971474,
     1.9360617934922943, 1.9571441241754002, 1.978456026387951
 ]
-f64[64] EXP_T_LO = [
+double[64] EXP_T_LO = [
     0.0, -1.5234778603368577e-17, 5.109225028973444e-17, 7.600838874027088e-18, 8.551889705537965e-17,
     1.759325738772092e-18, -7.899853966841582e-17, -6.656660436056593e-17, -3.046782079812471e-17,
     5.2660368715706944e-17, 1.0410278456845571e-16, 5.165856758795457e-17, 8.912812676025408e-17,
@@ -1303,7 +1303,7 @@ f64[64] EXP_T_LO = [
 
 // log: for interval j (top 7 bits of the significand), 1/c rounded, and log(c') = -log(invc) as hi + lo with hi
 // a multiple of 2^-42. Intervals 53..126 use m/2; 0 and 127 use 1 (x near 1 is reduced exactly).
-f64[128] LOG_INVC = [
+double[128] LOG_INVC = [
     1.0, 0.9884169884169884, 0.9808429118773946, 0.973384030418251, 0.9660377358490566, 0.9588014981273408,
     0.9516728624535316, 0.9446494464944649, 0.9377289377289377, 0.9309090909090909, 0.924187725631769,
     0.9175627240143369, 0.9110320284697508, 0.9045936395759717, 0.8982456140350877, 0.89198606271777,
@@ -1331,7 +1331,7 @@ f64[128] LOG_INVC = [
     1.0260521042084167, 1.0219560878243512, 1.0178926441351888, 1.0138613861386139, 1.009861932938856,
     1.005893909626719, 1.0
 ]
-f64[128] LOG_C_HI = [
+double[128] LOG_C_HI = [
     0.0, 0.011650617220084314, 0.019342962843211353, 0.026976587698300136, 0.034552381506728125,
     0.04207121392073532, 0.04953393512232651, 0.056941376400118315, 0.06429435070549516, 0.07159365318693744,
     0.07884006170775137, 0.0860343373417436, 0.0931772248541165, 0.10026945316371894, 0.10731173578915332,
@@ -1361,7 +1361,7 @@ f64[128] LOG_C_HI = [
     -0.029734598942923185, -0.02571852928804219, -0.021718523954632474, -0.017734454939727584,
     -0.013766195764219447, -0.009813621448302001, -0.00587660848896121, 0.0
 ]
-f64[128] LOG_C_LO = [
+double[128] LOG_C_LO = [
     0.0, -1.09063168484285e-13, -8.036693048181555e-14, -9.805486731713484e-14, -6.839920367892967e-14,
     -4.827398202723614e-14, -4.983347157413005e-14, 2.013845605378757e-14, -9.790431775816417e-14,
     7.137394961516977e-14, 2.4614627230508595e-14, 5.956009723799441e-14, 6.68382595141703e-14,
@@ -1397,46 +1397,46 @@ f64[128] LOG_C_LO = [
 ]
 
 // atan(j/8) for j = 0..8 as hi + lo.
-f64[9] ATAN_C_HI = [
+double[9] ATAN_C_HI = [
     0.0, 0.12435499454676144, 0.24497866312686414, 0.35877067027057225, 0.4636476090008061, 0.5585993153435624,
     0.6435011087932844, 0.7188299996216245, 0.7853981633974483
 ]
-f64[9] ATAN_C_LO = [
+double[9] ATAN_C_LO = [
     0.0, -3.1253241424539383e-18, 1.0698755618734451e-17, -2.4623815582638635e-17, 2.2698777452961687e-17,
     -5.4556305485916264e-18, 1.5834785051444286e-17, -2.1478388444456983e-17, 3.061616997868383e-17
 ]
 
 // SIN: 7 coefficients, weighted error after rounding 2^-63.3
-const f64 SIN_C0 = -0.16666666666666666
-const f64 SIN_C1 = 0.008333333333333038
-const f64 SIN_C2 = -0.00019841269840955948
-const f64 SIN_C3 = 2.755731906969188e-06
-const f64 SIN_C4 = -2.5052069639738892e-08
-const f64 SIN_C5 = 1.6054133056683224e-10
-const f64 SIN_C6 = -7.38007421675674e-13
+const double SIN_C0 = -0.16666666666666666
+const double SIN_C1 = 0.008333333333333038
+const double SIN_C2 = -0.00019841269840955948
+const double SIN_C3 = 2.755731906969188e-06
+const double SIN_C4 = -2.5052069639738892e-08
+const double SIN_C5 = 1.6054133056683224e-10
+const double SIN_C6 = -7.38007421675674e-13
 // COS: 6 coefficients, weighted error after rounding 2^-64.2
-const f64 COS_C0 = 0.0416666666666666
-const f64 COS_C1 = -0.0013888888888874448
-const f64 COS_C2 = 2.4801587289643507e-05
-const f64 COS_C3 = -2.7557314390284505e-07
-const f64 COS_C4 = 2.08757275261799e-09
-const f64 COS_C5 = -1.135983046137025e-11
+const double COS_C0 = 0.0416666666666666
+const double COS_C1 = -0.0013888888888874448
+const double COS_C2 = 2.4801587289643507e-05
+const double COS_C3 = -2.7557314390284505e-07
+const double COS_C4 = 2.08757275261799e-09
+const double COS_C5 = -1.135983046137025e-11
 // EXP: 4 coefficients, weighted error after rounding 2^-70.1
-const f64 EXP_C0 = 0.16666666666657656
-const f64 EXP_C1 = 0.041666666666655035
-const f64 EXP_C2 = 0.008333342103598644
-const f64 EXP_C3 = 0.0013888895174691055
+const double EXP_C0 = 0.16666666666657656
+const double EXP_C1 = 0.041666666666655035
+const double EXP_C2 = 0.008333342103598644
+const double EXP_C3 = 0.0013888895174691055
 // LOG: 6 coefficients, weighted error after rounding 2^-66.8
-const f64 LOG_C0 = 0.33333333333333265
-const f64 LOG_C1 = -0.24999999999981398
-const f64 LOG_C2 = 0.20000000009848876
-const f64 LOG_C3 = -0.1666667018874427
-const f64 LOG_C4 = 0.14285534662486532
-const f64 LOG_C5 = -0.1235661187840394
+const double LOG_C0 = 0.33333333333333265
+const double LOG_C1 = -0.24999999999981398
+const double LOG_C2 = 0.20000000009848876
+const double LOG_C3 = -0.1666667018874427
+const double LOG_C4 = 0.14285534662486532
+const double LOG_C5 = -0.1235661187840394
 // ATAN: 5 coefficients, weighted error after rounding 2^-62.6
-const f64 ATAN_C0 = -0.33333333333333165
-const f64 ATAN_C1 = 0.1999999999938483
-const f64 ATAN_C2 = -0.14285713557954405
-const f64 ATAN_C3 = 0.11110735708686849
-const f64 ATAN_C4 = -0.09002972363803509
+const double ATAN_C0 = -0.33333333333333165
+const double ATAN_C1 = 0.1999999999938483
+const double ATAN_C2 = -0.14285713557954405
+const double ATAN_C3 = 0.11110735708686849
+const double ATAN_C4 = -0.09002972363803509
 // ---- END GENERATED

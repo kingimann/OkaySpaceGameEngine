@@ -1,1 +1,1 @@
-bad/generic_mismatch.okay:11:18: error OS2002: expected i32, found i64
+bad/generic_mismatch.okay:11:18: error OS2002: expected int, found long

@@ -1,13 +1,13 @@
 module interface_default_other_method
 // A default body cannot call a method that only the struct has.
 interface Counter {
-    i64 Next(ref this) {
+    long Next(ref this) {
         return this.Step()
     }
 }
 struct Ticker : Counter {
-    i64 n
-    i64 Step(ref this) {
+    long n
+    long Step(ref this) {
         n += 1
         return n
     }

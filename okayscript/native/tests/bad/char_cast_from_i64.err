@@ -1,1 +1,1 @@
-bad/char_cast_from_i64.okay:5:13: error OS2016: cannot convert i64 to char with `as`: go through u32 first
+bad/char_cast_from_i64.okay:5:13: error OS2016: cannot convert long to char with `as`: go through unsigned int first

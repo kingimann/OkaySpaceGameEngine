@@ -4,8 +4,8 @@ import std.mem
 // Class references in lambdas, generic functions and generic containers (design note 38). A lambda that keeps a
 // class reference holds one count until the lambda ends.
 class Acc {
-    i64 total
-    void Add(ref this, i64 v) {
+    long total
+    void Add(ref this, long v) {
         total += v
     }
     void Cleanup(ref this) {
@@ -17,8 +17,8 @@ T First<T>(List<T> l) {
     return l.Get(0)
 }
 
-void Each(List<i64> l, (i64) => void f) {
-    for (u64 i = 0; i < l.Length(); i++) {
+void Each(List<long> l, (long) => void f) {
+    for (unsigned long i = 0; i < l.Length(); i++) {
         f(l.Get(i))
     }
 }
@@ -30,8 +30,8 @@ struct Pair<T> {
 
 void Run() {
     Acc acc = Acc()
-    List<i64> nums = List<i64>()
-    for (i64 i = 1; i <= 4; i++) {
+    List<long> nums = List<long>()
+    for (long i = 1; i <= 4; i++) {
         nums.Push(i)
     }
     Each(nums, (v) => acc.Add(v))

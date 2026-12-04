@@ -1,6 +1,6 @@
 module m
 
-struct P { i32 x }
+struct P { int x }
 
 void main() {
     var p = P(3)

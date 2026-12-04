@@ -1,44 +1,44 @@
 module varargs
 
-// Calls of a C function that takes further arguments (`...`, design note 40): C's default promotions (an f32 goes
-// as a double, an i8, u8, i16, bool or char as an int), more integers and doubles than registers, pointers, and the
+// Calls of a C function that takes further arguments (`...`, design note 40): C's default promotions (a float goes
+// as a double, a signed char, unsigned char, short, bool or char as an int), more integers and doubles than registers, pointers, and the
 // System V rule that al holds the count of vector registers. The C++ side (varargs.cpp) reads them with va_arg and
 // makes the same calls itself; both answers must agree.
 
 extern "C" {
-    f64 host_mix(i32 count, ptr<u8> kinds, ...)
-    i64 host_ints(i32 n, ...)
+    double host_mix(int count, ptr<unsigned char> kinds, ...)
+    long host_ints(int n, ...)
 }
 
-export "C" f64 okay_mix_small() {
-    str k = "idd"
+export "C" double okay_mix_small() {
+    string_view k = "idd"
     unsafe { return host_mix(3, k.Data(), 7, 1.5, 2.25) }
 }
 
-export "C" f64 okay_mix_promoted() {
-    str k = "iiiidp"
-    i8 a = -5
-    u8 b = 200
+export "C" double okay_mix_promoted() {
+    string_view k = "iiiidp"
+    signed char a = -5
+    unsigned char b = 200
     bool t = true
     char c = 'Z'
-    f32 h = 0.375
-    str text = "hello"
+    float h = 0.375
+    string_view text = "hello"
     unsafe { return host_mix(6, k.Data(), a, b, t, c, h, text.Data()) }
 }
 
 // 9 integers and 11 doubles after two named arguments: the System V registers run out (6 integer, 8 vector) and the
 // rest go on the stack in order; on Windows every position from the fifth on is on the stack.
-export "C" f64 okay_mix_many() {
-    str k = "lldddddlllldddiiidddd"
+export "C" double okay_mix_many() {
+    string_view k = "lldddddlllldddiiidddd"
     unsafe {
-        return host_mix(21, k.Data(), 100000000000, -2 as i64, 0.5, 1.5, 2.5, 3.5, 4.5, 3 as i64, 4 as i64,
-                        5 as i64, 6 as i64, 5.5, 6.5, 7.5,
+        return host_mix(21, k.Data(), 100000000000, -2 as long, 0.5, 1.5, 2.5, 3.5, 4.5, 3 as long, 4 as long,
+                        5 as long, 6 as long, 5.5, 6.5, 7.5,
                         -7, 8, 9, 8.5, 9.5, 10.5, 11.5)
     }
 }
 
-export "C" i64 okay_ints() {
-    i16 s = -300
-    u16 w = 65000
+export "C" long okay_ints() {
+    short s = -300
+    unsigned short w = 65000
     unsafe { return host_ints(4, 1, s, w, 2147483647) }
 }

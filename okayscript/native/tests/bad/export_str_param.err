@@ -1,1 +1,1 @@
-bad/export_str_param.okay:3:22: error OS2041: str cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a str is ptr<u8> and a length; a char is a u32)
+bad/export_str_param.okay:3:32: error OS2041: string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)

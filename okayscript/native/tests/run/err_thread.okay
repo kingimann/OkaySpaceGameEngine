@@ -7,25 +7,25 @@ import std.sync
 // register, so threads never share it).
 
 enum Bad {
-    Seven(i32 at),
+    Seven(int at),
 }
 
-i64 Check(i64 v) throws Bad {
+long Check(long v) throws Bad {
     if (v % 7 == 0) {
-        throw Bad.Seven(v as i32)
+        throw Bad.Seven(v as int)
     }
     return v
 }
 
-i64 Work(i64 from) {
-    i64 good = 0
-    i64 bad = 0
-    for (i64 i = from; i < from + 10000; i++) {
+long Work(long from) {
+    long good = 0
+    long bad = 0
+    for (long i = from; i < from + 10000; i++) {
         try {
             good = good + try Check(i)
         } catch (Bad e) {
             match (e) {
-                Seven(at) => bad = bad + at as i64
+                Seven(at) => bad = bad + at as long
             }
         }
     }
@@ -33,11 +33,11 @@ i64 Work(i64 from) {
 }
 
 void main() {
-    List<thread.Handle<i64>> hs = List<thread.Handle<i64>>()
-    for (i64 t = 0; t < 4; t++) {
+    List<thread.Handle<long>> hs = List<thread.Handle<long>>()
+    for (long t = 0; t < 4; t++) {
         hs.Push(spawn Work(t * 10000))
     }
-    i64 total = 0
+    long total = 0
     while (hs.Length() > 0) {
         total += hs.Pop().Join()
     }

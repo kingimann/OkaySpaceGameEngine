@@ -1,15 +1,15 @@
 module structarray
 
-struct Particle { i32 x; i32 vx }
+struct Particle { int x; int vx }
 
 Particle[3] ps
 
 void step() {
-    for (i32 i = 0; i < 3; i++) { ps[i].x += ps[i].vx }
+    for (int i = 0; i < 3; i++) { ps[i].x += ps[i].vx }
 }
 
 void main() {
-    for (i32 i = 0; i < 3; i++) { ps[i] = Particle { x = i, vx = i + 1 } }
+    for (int i = 0; i < 3; i++) { ps[i] = Particle { x = i, vx = i + 1 } }
     step()
     step()
     foreach (p in ps) { print(p.x) }     // 3 * i + 2

@@ -1,18 +1,18 @@
 module noise_bench
 import std.math
 
-// Comparative test (section 22, 32): the same work as noise_bench.cpp, same checksums. 2D gradient noise in f64 (an
+// Comparative test (section 22, 32): the same work as noise_bench.cpp, same checksums. 2D gradient noise in double (an
 // integer hash picks one of 8 gradients per lattice corner, a quintic fade, bilinear blend) summed in 5 octaves over a
 // 1024 x 1024 grid, as terrain code does. Our own code.
 
-u32 Hash2(i32 x, i32 y) {
-    u32 h = math.WrappingMul(x as u32, 374761393) ^ math.WrappingMul(y as u32, 668265263)
+unsigned int Hash2(int x, int y) {
+    unsigned int h = math.WrappingMul(x as unsigned int, 374761393) ^ math.WrappingMul(y as unsigned int, 668265263)
     h = math.WrappingMul(h ^ (h >> 13), 1274126177)
     return h ^ (h >> 16)
 }
 
-f64 Grad(u32 h, f64 dx, f64 dy) {
-    u32 g = h & 7
+double Grad(unsigned int h, double dx, double dy) {
+    unsigned int g = h & 7
     if (g == 0) { return dx + dy }
     if (g == 1) { return dx - dy }
     if (g == 2) { return -dx + dy }
@@ -23,30 +23,30 @@ f64 Grad(u32 h, f64 dx, f64 dy) {
     return -dy
 }
 
-f64 Fade(f64 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
-f64 Mix(f64 a, f64 b, f64 t) { return a + (b - a) * t }
+double Fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+double Mix(double a, double b, double t) { return a + (b - a) * t }
 
-f64 Noise(f64 x, f64 y) {
-    f64 fx = math.Floor(x)
-    f64 fy = math.Floor(y)
-    i32 ix = fx as i32
-    i32 iy = fy as i32
-    f64 dx = x - fx
-    f64 dy = y - fy
-    f64 n00 = Grad(Hash2(ix, iy), dx, dy)
-    f64 n10 = Grad(Hash2(ix + 1, iy), dx - 1.0, dy)
-    f64 n01 = Grad(Hash2(ix, iy + 1), dx, dy - 1.0)
-    f64 n11 = Grad(Hash2(ix + 1, iy + 1), dx - 1.0, dy - 1.0)
-    f64 u = Fade(dx)
-    f64 v = Fade(dy)
+double Noise(double x, double y) {
+    double fx = math.Floor(x)
+    double fy = math.Floor(y)
+    int ix = fx as int
+    int iy = fy as int
+    double dx = x - fx
+    double dy = y - fy
+    double n00 = Grad(Hash2(ix, iy), dx, dy)
+    double n10 = Grad(Hash2(ix + 1, iy), dx - 1.0, dy)
+    double n01 = Grad(Hash2(ix, iy + 1), dx, dy - 1.0)
+    double n11 = Grad(Hash2(ix + 1, iy + 1), dx - 1.0, dy - 1.0)
+    double u = Fade(dx)
+    double v = Fade(dy)
     return Mix(Mix(n00, n10, u), Mix(n01, n11, u), v)
 }
 
-f64 Fbm(f64 x, f64 y) {
-    f64 sum = 0.0
-    f64 amp = 0.5
-    f64 freq = 1.0
-    for (i32 o = 0; o < 5; o++) {
+double Fbm(double x, double y) {
+    double sum = 0.0
+    double amp = 0.5
+    double freq = 1.0
+    for (int o = 0; o < 5; o++) {
         sum = sum + amp * Noise(x * freq, y * freq)
         amp = amp * 0.5
         freq = freq * 2.0
@@ -55,11 +55,11 @@ f64 Fbm(f64 x, f64 y) {
 }
 
 void main() {
-    f64 total = 0.0
-    f64 high = -10.0
-    for (i32 j = 0; j < 1024; j++) {
-        for (i32 i = 0; i < 1024; i++) {
-            f64 h = Fbm(i as f64 * 0.0137 - 3.0, j as f64 * 0.0219 + 1.0)
+    double total = 0.0
+    double high = -10.0
+    for (int j = 0; j < 1024; j++) {
+        for (int i = 0; i < 1024; i++) {
+            double h = Fbm(i as double * 0.0137 - 3.0, j as double * 0.0219 + 1.0)
             total = total + h
             if (h > high) {
                 high = h

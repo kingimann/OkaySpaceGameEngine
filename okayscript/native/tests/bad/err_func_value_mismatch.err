@@ -1,1 +1,1 @@
-bad/err_func_value_mismatch.okay:11:31: error OS2002: expected (i64) => i64 throws E, found (i64) => i64
+bad/err_func_value_mismatch.okay:11:33: error OS2002: expected (long) => long throws E, found (long) => long

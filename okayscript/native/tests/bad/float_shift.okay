@@ -1,6 +1,6 @@
 module b8
 
 void main() {
-    f64 x = 1.5
+    double x = 1.5
     print(x << 1)
 }

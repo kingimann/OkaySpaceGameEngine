@@ -86,5 +86,38 @@ int main() {
     TEST("FormatError: file:line: message");
     CHECK_EQ(okayscript::FormatError("game.okay", okayscript::RuntimeError("boom", 7)), std::string("game.okay:7: boom"));
     CHECK_EQ(okayscript::FormatError("game.okay", okayscript::RuntimeError("boom", 0)), std::string("game.okay: boom"));
+    TEST("the old type names are errors that name the new one, at their line and column (rule 19g)");
+    CHECK_EQ(Run("print(1)\ni32 n = 5"), std::string("ERROR syntax 2: `i32` is not a type in OkayScript any more: write `int`"));
+    CHECK_EQ(Run("u8 b = 1"), std::string("ERROR syntax 1: `u8` is not a type in OkayScript any more: write `unsigned char`"));
+    CHECK_EQ(Run("f64 x = 1"), std::string("ERROR syntax 1: `f64` is not a type in OkayScript any more: write `double`"));
+    CHECK_EQ(Run("str s = \"a\""), std::string("ERROR syntax 1: `str` is not a type in OkayScript any more: write `string_view`"));
+    CHECK_EQ(Run("String s = \"a\""), std::string("ERROR syntax 1: `String` is not a type in OkayScript any more: write `string`"));
+    CHECK_EQ(Run("uint n = 1"), std::string("ERROR syntax 1: `uint` is not a type in OkayScript any more: write `unsigned int`"));
+    CHECK_EQ(Run("usize n = 1"), std::string("ERROR syntax 1: `usize` is not a type in OkayScript any more: write `unsigned long`"));
+    CHECK_EQ(Run("decimal d = 1"), std::string("ERROR syntax 1: `decimal` is not a type in OkayScript any more: write `double`"));
+    CHECK_EQ(Run("function f(byte b) { }"), std::string("ERROR syntax 1: `byte` is not a type in OkayScript any more: write `unsigned char`"));
+    CHECK_EQ(Run("ulong F() { return 1 }"), std::string("ERROR syntax 1: `ulong` is not a type in OkayScript any more: write `unsigned long`"));
+    CHECK_EQ(Run("var x = 300\nprint((ushort)x)"), std::string("ERROR syntax 2: `ushort` is not a type in OkayScript any more: write `unsigned short`"));
+    CHECK_EQ(Run("var xs = new List<i64>()"), std::string("ERROR syntax 1: `i64` is not a type in OkayScript any more: write `long`"));
+    CHECK_EQ(Run("List<sbyte> xs = new List<int>()"), std::string("ERROR syntax 1: `sbyte` is not a type in OkayScript any more: write `signed char`"));
+    CHECK_EQ(Run("var b = 1 is u32"), std::string("ERROR syntax 1: `u32` is not a type in OkayScript any more: write `unsigned int`"));
+    CHECK_EQ(Run("class P {\n  public f32 x = 0\n}"), std::string("ERROR syntax 2: `f32` is not a type in OkayScript any more: write `float`"));
+    {
+        Interpreter in;
+        int line = 0, column = 0;
+        try { in.Run("var a = 1\nconst  isize n = 2"); } catch (const okayscript::ScriptError& e) { line = e.line; column = e.column; }
+        CHECK_EQ(line, 2);
+        CHECK_EQ(column, 8);   // the old word itself
+    }
+    TEST("C++ spellings OkayScript does not have are errors that say what to write");
+    CHECK_EQ(Run("unsigned n = 1"), std::string("ERROR syntax 1: `unsigned` needs `char`, `short`, `int` or `long` after it (`unsigned int`)"));
+    CHECK_EQ(Run("signed int n = 1"), std::string("ERROR syntax 1: `signed` goes only before `char` in OkayScript (`signed char`): `short`, `int` and `long` are signed already"));
+    CHECK_EQ(Run("long long n = 1"), std::string("ERROR syntax 1: `long long` is not a type in OkayScript: write `long` (it is 64 bits already)"));
+    CHECK_EQ(Run("long double d = 1"), std::string("ERROR syntax 1: `long double` is not a type in OkayScript: write `double`"));
+    CHECK_EQ(Run("short int s = 1"), std::string("ERROR syntax 1: `short int` is not a type in OkayScript: write `short`"));
+    CHECK_EQ(Run("print((unsigned)5)"), std::string("ERROR syntax 1: `unsigned` needs `char`, `short`, `int` or `long` after it (`unsigned int`)"));
+    TEST("the old words are still fine as names and in text");
+    CHECK_EQ(Run("var str = \"i32 u8\"\nvar byte = 2\nprint(str, byte, to_str(3))"), std::string("i32 u8 2 3\n"));
+
     TEST_RESULT();
 }

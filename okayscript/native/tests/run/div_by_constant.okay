@@ -5,7 +5,7 @@ import std.math
 // "magic" number, design note 32) against the same division by a divisor the compiler cannot see (read from a List):
 // both must agree for every value, edge values included. 7 takes the 65-bit form; 10 and 1000000007 the 64-bit one.
 
-u64 Same(u64 x, u64 d, u64 q, u64 r) {
+unsigned long Same(unsigned long x, unsigned long d, unsigned long q, unsigned long r) {
     if (q == x / d && r == x % d) {
         return 0
     }
@@ -13,7 +13,7 @@ u64 Same(u64 x, u64 d, u64 q, u64 r) {
 }
 
 void main() {
-    List<u64> ds = List<u64>()
+    List<unsigned long> ds = List<unsigned long>()
     ds.Push(3)
     ds.Push(5)
     ds.Push(6)
@@ -28,22 +28,22 @@ void main() {
     ds.Push(12345)
     ds.Push(1000000007)
     ds.Push(2147483647)
-    List<u64> xs = List<u64>()
+    List<unsigned long> xs = List<unsigned long>()
     xs.Push(0)
     xs.Push(1)
     xs.Push(18446744073709551615)
     xs.Push(18446744073709551614)
     xs.Push(9223372036854775808)
     xs.Push(9223372036854775807)
-    u64 seed = 12345
-    for (u64 i = 0; i < 20000; i++) {
+    unsigned long seed = 12345
+    for (unsigned long i = 0; i < 20000; i++) {
         seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
         xs.Push(seed >> (i % 64))
         xs.Push(i)
     }
-    u64 bad = 0
-    for (u64 k = 0; k < xs.Length(); k++) {
-        u64 x = xs[k]
+    unsigned long bad = 0
+    for (unsigned long k = 0; k < xs.Length(); k++) {
+        unsigned long x = xs[k]
         bad = bad + Same(x, ds[0], x / 3, x % 3) + Same(x, ds[1], x / 5, x % 5) + Same(x, ds[2], x / 6, x % 6)
         bad = bad + Same(x, ds[3], x / 7, x % 7) + Same(x, ds[4], x / 10, x % 10) + Same(x, ds[5], x / 11, x % 11)
         bad = bad + Same(x, ds[6], x / 13, x % 13) + Same(x, ds[7], x / 25, x % 25)
@@ -53,7 +53,7 @@ void main() {
         bad = bad + Same(x, ds[13], x / 2147483647, x % 2147483647)
     }
     print(bad)                                // 0
-    u64 top = 18446744073709551615
+    unsigned long top = 18446744073709551615
     print(top / 10)                           // 1844674407370955161
     print(top % 10)                           // 5
     print(top / 7)                            // 2635249153387078802 (7 * that is 2^64 - 2)

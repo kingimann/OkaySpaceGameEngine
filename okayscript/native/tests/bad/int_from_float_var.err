@@ -1,1 +1,1 @@
-bad/int_from_float_var.okay:5:13: error OS2002: expected i32, found f64
+bad/int_from_float_var.okay:5:13: error OS2002: expected int, found double

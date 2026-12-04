@@ -4,7 +4,7 @@ import std.mem
 // A generic struct that implements an interface (design note 47): each instance implements it, with the instance's
 // own methods in its vtable; a default body works for instances too.
 interface Sized {
-    u64 Count(this)
+    unsigned long Count(this)
     bool Empty(this) {
         return Count() == 0
     }
@@ -19,7 +19,7 @@ struct Stack<T> : Sized, Describe {
     void Push(ref this, T v) {
         items.Push(v)
     }
-    u64 Count(this) {
+    unsigned long Count(this) {
         return items.Length()
     }
     void Show(this) {
@@ -30,14 +30,14 @@ struct Stack<T> : Sized, Describe {
 struct Pair<A, B> : Sized {
     A first
     B second
-    u64 Count(this) {
+    unsigned long Count(this) {
         return 2
     }
 }
 
-u64 Total(List<Sized> all) {
-    u64 n = 0
-    for (u64 i = 0; i < all.Length(); i++) {
+unsigned long Total(List<Sized> all) {
+    unsigned long n = 0
+    for (unsigned long i = 0; i < all.Length(); i++) {
         n = n + all.Get(i).Count()
     }
     return n
@@ -48,14 +48,14 @@ bool IsEmpty<T: Sized>(T x) {
 }
 
 void Run() {
-    Stack<i64> a = Stack<i64> { items = List<i64>() }
+    Stack<long> a = Stack<long> { items = List<long>() }
     print(a.Empty())
     a.Push(1)
     a.Push(2)
     a.Push(3)
-    Stack<str> b = Stack<str> { items = List<str>() }
+    Stack<string_view> b = Stack<string_view> { items = List<string_view>() }
     b.Push("x")
-    print(IsEmpty<Stack<str>>(b))
+    print(IsEmpty<Stack<string_view>>(b))
     Stack<char> c = Stack<char> { items = List<char>() }
     c.Push('q')
     c.Push('r')
@@ -64,11 +64,11 @@ void Run() {
     List<Sized> all = List<Sized>()
     all.Push(a)
     all.Push(b)
-    all.Push(Pair<i32, bool> { first = 1, second = true })
-    all.Push(Stack<f64> { items = List<f64>() })
+    all.Push(Pair<int, bool> { first = 1, second = true })
+    all.Push(Stack<double> { items = List<double>() })
     print(Total(all))                   // 3 + 1 + 2 + 0
     print(all.Get(3).Empty())
-    if (all.Get(1) is Stack<str> s) {
+    if (all.Get(1) is Stack<string_view> s) {
         print(s.Count())
     }
 }

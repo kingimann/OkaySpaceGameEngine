@@ -1,33 +1,33 @@
 module float_functions
 
-f64 square(f64 x) {
+double square(double x) {
     return x * x
 }
 
-f32 half(f32 x) {
+float half(float x) {
     return x / 2.0
 }
 
-f64 power(f64 base, i32 exp) {
-    f64 r = 1.0
-    for (i32 i = 0; i < exp; i++) {
+double power(double base, int exp) {
+    double r = 1.0
+    for (int i = 0; i < exp; i++) {
         r *= base
     }
     return r
 }
 
-f64 fact(i32 n) {
+double fact(int n) {
     if (n <= 1) {
         return 1.0
     }
-    return (n as f64) * fact(n - 1)
+    return (n as double) * fact(n - 1)
 }
 
-f64 mixed(i32 a, f64 b, u8 c, f32 d) {
-    return (a as f64) + b + (c as f64) + d
+double mixed(int a, double b, unsigned char c, float d) {
+    return (a as double) + b + (c as double) + d
 }
 
-bool bigger(f64 a, f64 b) {
+bool bigger(double a, double b) {
     return a > b
 }
 

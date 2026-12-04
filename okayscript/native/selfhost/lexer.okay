@@ -883,7 +883,7 @@ bool JoinBased(ref Token tk, string_view id, ref LexError err) {
         if (v > (18446744073709551615 - d) / base) {
             string m = string("`0")
             m.Append(id)
-            m.Append("` does not fit in u64")
+            m.Append("` does not fit in unsigned long")
             return FailToken(ref err, ref tk, m.AsStr())
         }
         v = v * base + d

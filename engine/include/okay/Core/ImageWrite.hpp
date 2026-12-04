@@ -89,6 +89,13 @@ std::vector<std::uint8_t> DeflateCpp(const std::uint8_t* data, std::size_t size)
 /// zlib stream (RFC 1950): header + DEFLATE + Adler-32.
 std::vector<std::uint8_t> ZlibCompress(const std::uint8_t* data, std::size_t size);
 
+/// PNG row filtering (PNG specification section 9): `h` rows of `stride` bytes (`bpp` bytes a pixel) into `raw`, each
+/// row as its filter's number then the filtered bytes (h * (stride + 1) bytes), the filter with the smallest sum of
+/// signed residuals per row. The OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_PNG_FILTER,
+/// okayscript/engine/core/png_filter.okay), otherwise FilterRowsCpp; both write the same bytes.
+void FilterRows(const std::uint8_t* pixels, std::size_t stride, std::size_t h, std::size_t bpp, std::uint8_t* raw);
+void FilterRowsCpp(const std::uint8_t* pixels, std::size_t stride, std::size_t h, std::size_t bpp, std::uint8_t* raw);
+
 /// Encode a PNG. `channels` is 1 (grey), 2 (grey+alpha), 3 (RGB) or 4 (RGBA), 8 bits each,
 /// rows tightly packed top to bottom. Returns an empty vector on invalid arguments.
 std::vector<std::uint8_t> EncodePNG(int width, int height, int channels, const std::uint8_t* pixels);

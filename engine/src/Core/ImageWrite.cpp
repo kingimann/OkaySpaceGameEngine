@@ -318,16 +318,9 @@ std::vector<std::uint8_t> ZlibCompress(const std::uint8_t* data, std::size_t siz
     return out;
 }
 
-std::vector<std::uint8_t> EncodePNG(int width, int height, int channels, const std::uint8_t* pixels) {
-    if (width <= 0 || height <= 0 || channels < 1 || channels > 4 || !pixels) return {};
-    const std::size_t w = static_cast<std::size_t>(width), h = static_cast<std::size_t>(height), bpp = static_cast<std::size_t>(channels);
-    if (w > 0x7FFFFFFFu / (bpp + 1) || h > 0x7FFFFFFFu) return {};
-    const std::size_t stride = w * bpp;
-    if (h > (std::size_t(1) << 40) / (stride + 1)) return {};
-
+void FilterRowsCpp(const std::uint8_t* pixels, std::size_t stride, std::size_t h, std::size_t bpp, std::uint8_t* raw) {
     // Filter each row with whichever of the five PNG filters gives the smallest sum of
     // absolute (signed) residuals, the usual heuristic.
-    std::vector<std::uint8_t> raw(h * (stride + 1));
     std::vector<std::uint8_t> cand[5];
     for (auto& c : cand) c.resize(stride);
     const std::vector<std::uint8_t> zeroRow(stride, 0);
@@ -351,10 +344,34 @@ std::vector<std::uint8_t> EncodePNG(int width, int height, int channels, const s
             for (std::size_t i = 0; i < stride; ++i) { const int v = static_cast<std::int8_t>(cand[f][i]); s += static_cast<std::uint64_t>(v < 0 ? -v : v); }
             if (s < bestScore) { bestScore = s; best = f; }
         }
-        std::uint8_t* dst = raw.data() + y * (stride + 1);
+        std::uint8_t* dst = raw + y * (stride + 1);
         dst[0] = static_cast<std::uint8_t>(best);
         std::memcpy(dst + 1, cand[best].data(), stride);
     }
+}
+
+#if defined(OKAY_OKAYSCRIPT_PNG_FILTER)
+extern "C" OKAY_OKAYSCRIPT_CALL void okay_png_filter(const std::uint8_t* pixels, std::uint64_t stride, std::uint64_t h, std::uint64_t bpp,
+                                                     std::uint8_t* raw);
+#endif
+
+void FilterRows(const std::uint8_t* pixels, std::size_t stride, std::size_t h, std::size_t bpp, std::uint8_t* raw) {
+#if defined(OKAY_OKAYSCRIPT_PNG_FILTER)
+    okay_png_filter(pixels, stride, h, bpp, raw);
+#else
+    FilterRowsCpp(pixels, stride, h, bpp, raw);
+#endif
+}
+
+std::vector<std::uint8_t> EncodePNG(int width, int height, int channels, const std::uint8_t* pixels) {
+    if (width <= 0 || height <= 0 || channels < 1 || channels > 4 || !pixels) return {};
+    const std::size_t w = static_cast<std::size_t>(width), h = static_cast<std::size_t>(height), bpp = static_cast<std::size_t>(channels);
+    if (w > 0x7FFFFFFFu / (bpp + 1) || h > 0x7FFFFFFFu) return {};
+    const std::size_t stride = w * bpp;
+    if (h > (std::size_t(1) << 40) / (stride + 1)) return {};
+
+    std::vector<std::uint8_t> raw(h * (stride + 1));
+    FilterRows(pixels, stride, h, bpp, raw.data());
 
     static const std::uint8_t colorType[5] = {0, 0, 4, 2, 6};
     std::vector<std::uint8_t> out = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};

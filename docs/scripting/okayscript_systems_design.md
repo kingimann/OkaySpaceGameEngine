@@ -4692,6 +4692,19 @@ quiet-machine timings.
 **Written from**: RFC 1951 and our own C++. Huffman's construction with two queues is a textbook method (J. van
 Leeuwen, 1976). Our own code. Possible IP conflicts: none found.
 
+### 59.9 PNG row filters: same bytes, not yet the speed (2026-12-04)
+
+`okayscript/engine/core/png_filter.okay` ports the PNG writer's filter choice (`FilterRowsCpp`, split out of
+`EncodePNG`; `FilterRows` dispatches under `OKAY_OKAYSCRIPT_PNG_FILTER`): per row the filter of PNG specification
+section 9 (None, Sub, Up, Average, Paeth) with the smallest sum of signed residuals, the first on a tie. It sums the
+five in one pass and writes the winner in a second, so it needs no memory. The same rows and the same PNG files as the
+C++ on 1,500 images (`interop/png_filter_compare.cpp`, linux-x64 and the windows stand-ins), but 2.3x the C++ time
+with `--release`: g++ -O2 vectorizes the C++'s five candidate loops. It is not in the engine build (rule 2b). What it
+needs from the language, recorded for section 61: vector `Load`/`Store` through a `ptr` in `unsafe` code (today an
+array or a slice only, and a `ptr` cannot be made a slice), and widening `u8x16` lanes to `u16x8`/`i16x8` (the
+average and Paeth need 9-bit sums). **Written from**: the PNG specification (ISO/IEC 15948, section 9) and our own C++.
+Our own code. Possible IP conflicts: none found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

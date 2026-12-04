@@ -259,8 +259,9 @@ void ApplyScenePost(Raster& r, const ScenePostPlan& p) {
         for (int x = 0; x < W; ++x) {
             const std::size_t i = (std::size_t)y * W + x;
             const std::uint32_t px = r.color[i];
-            Vec3 c = ScenePostColor(p, {(float)(px & 0xFF) / 255.0f, (float)((px >> 8) & 0xFF) / 255.0f,
-                                        (float)((px >> 16) & 0xFF) / 255.0f});
+            const Vec3 in{(float)(px & 0xFF) / 255.0f, (float)((px >> 8) & 0xFF) / 255.0f, (float)((px >> 16) & 0xFF) / 255.0f};
+            // An unlit surface keeps its colour (Raster::unlit, filled by RenderMeshes); the vignette still darkens it.
+            Vec3 c = (!r.unlit.empty() && r.unlit[i]) ? in : ScenePostColor(p, in);
             std::uint32_t a = px >> 24;
             if (p.vignette > 0.0f) {
                 // Same coverage maths as the GPU pass: the frame's own alpha is its coverage, and the

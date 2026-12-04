@@ -224,9 +224,10 @@ std::uint8_t ToByte(float v) {
 
 } // namespace
 
-ParticleView ParticleView::FromCamera(const Mat4& viewProj, const Vec3& eye, bool linearColor) {
+ParticleView ParticleView::FromCamera(const Mat4& viewProj, const Vec3& eye, bool linearColor, bool rowsTopDown) {
     ParticleView v;
     v.viewProj = viewProj; v.eye = eye; v.linearColor = linearColor;
+    if (rowsTopDown) for (int c = 0; c < 4; ++c) v.viewProj.m[c * 4 + 1] = -v.viewProj.m[c * 4 + 1];   // clip y negated (row 1)
     // Clip w = row 3 . (p, 1) = the distance along the view direction for a perspective camera (the view looks down
     // its -z, and w = -z_view), so row 3 is the forward axis; for an orthographic one row 3 is (0, 0, 0, 1) and row 2
     // (clip z, growing with the distance) carries it instead. Rows 0 and 1 are the right and up axes, scaled by the

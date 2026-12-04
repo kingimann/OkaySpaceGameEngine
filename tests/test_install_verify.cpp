@@ -8,6 +8,7 @@
 #include "OfficialGame.hpp"   // the bundled SHA-256 (the same one the launcher checks downloads with)
 #include "ZipLite.hpp"        // the CRC-32 for the hand-made test zip
 #include "okayinstall/Durable.hpp"       // WriteDurable: a hand-made install record
+#include "okayinstall/LongPath.hpp"      // SysPath / MakeDirs: the test's own file helpers work past 260 characters on Windows
 #include "okayinstall/Transaction.hpp"   // HasPending: the journal a cut-off repair leaves
 #include "okayinstall/Verify.hpp"        // the core's repair, run with a power cut to leave a journal behind
 
@@ -32,19 +33,22 @@ struct TempDir {
     }
     static void Wipe(const fs::path& p) {
         std::error_code ec;
-        fs::recursive_directory_iterator it(p, ec), end;
+        fs::recursive_directory_iterator it(okayinstall::SysPath(p), ec), end;
         for (; !ec && it != end; it.increment(ec)) fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ec);
-        fs::remove_all(p, ec);
+        fs::remove_all(okayinstall::SysPath(p), ec);
     }
 };
 
+// Through SysPath, as the launcher's own file code: the long-path test below puts the install in a folder of more than
+// 300 characters, which plain create_directories / ofstream cannot reach on Windows (the install was never written, so
+// every check after it failed on the Windows test machine). Elsewhere SysPath is the path itself.
 void Write(const fs::path& p, const std::string& text) {
     std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream(p, std::ios::binary | std::ios::trunc) << text;
+    okayinstall::MakeDirs(p.parent_path(), ec);
+    std::ofstream(okayinstall::SysPath(p), std::ios::binary | std::ios::trunc) << text;
 }
 std::string Read(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
+    std::ifstream in(okayinstall::SysPath(p), std::ios::binary);
     std::ostringstream ss; ss << in.rdbuf();
     return ss.str();
 }
@@ -663,7 +667,7 @@ int main() {
         Install(root, Release());
         const Expected e = Parse(ManifestFor(Release()));
         CHECK(Scan(root, e).bad.empty());
-        fs::remove(root / "Tools/OkaySpacePlayer.exe");
+        fs::remove(okayinstall::SysPath(root / "Tools/OkaySpacePlayer.exe"));
         Write(root / "README.txt", "short");
         const Report r = Scan(root, e);
         CHECK(r.bad.size() == 2);
@@ -672,7 +676,7 @@ int main() {
         CHECK(rr.ok() && rr.repaired.size() == 2 && server.calls == 2);
         CHECK(Read(root / "Tools/OkaySpacePlayer.exe") == Release()["Tools/OkaySpacePlayer.exe"]);
         CHECK(Scan(root, e).bad.empty());
-        for (const auto& kv : Release()) CHECK(!fs::exists(root / fs::u8path(kv.first + kStageSuffix)));
+        for (const auto& kv : Release()) CHECK(!fs::exists(okayinstall::SysPath(root / fs::u8path(kv.first + kStageSuffix))));
     }
 
     // ---- install-manifest.json schema 1 through the core: the part rule, case, and a schema 2 list is still refused --------------------

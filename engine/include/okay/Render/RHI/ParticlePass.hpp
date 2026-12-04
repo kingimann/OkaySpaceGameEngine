@@ -53,7 +53,12 @@ struct ParticleView {
     Vec3 eye, right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, -1};
     bool linearColor = false;   ///< the target holds linear colour (the HDR post chain): colours are raised to 2.2
     /// right / up / forward from the rows of the view-projection matrix (any perspective or orthographic camera).
-    static ParticleView FromCamera(const Mat4& viewProj, const Vec3& eye, bool linearColor = false);
+    /// `rowsTopDown`: the target is a renderer's own image whose row 0 is the TOP (NDC y = +1), as the Direct3D 11
+    /// renderer's scene target, while the RHI stores row 0 at the bottom (Direct3D's rhiClip flips y for it). Clip y is
+    /// then negated in viewProj so the particles land where the renderer drew the meshes; the axes (and so each quad's
+    /// orientation and picture) are still the camera's own. Without it the particles came out mirrored top to bottom
+    /// on Direct3D 11 (the Windows test run of 2026-12-04: the front puff missed the box it should cover).
+    static ParticleView FromCamera(const Mat4& viewProj, const Vec3& eye, bool linearColor = false, bool rowsTopDown = false);
 };
 
 /// The pass's shader for every backend (GLSL, HLSL and the CPU functions): what Init makes. Also lets the HLSL

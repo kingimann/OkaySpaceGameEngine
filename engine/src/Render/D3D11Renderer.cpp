@@ -503,7 +503,8 @@ void D3D11Renderer::Impl::DrawSceneParticles(const Scene& scene, const Mat4& vp,
             return;
         }
     }
-    rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear));
+    // rowsTopDown: this renderer's target has NDC y = +1 at row 0 (its meshes need no y flip), the RHI's rhiClip flips y.
+    rhiParticles->Begin(rhi::ParticleView::FromCamera(vp, eye, linear, true));
     std::vector<std::pair<ID3D11ShaderResourceView*, rhi::TextureHandle>> wraps;   // this frame only
     rhiParticles->AddScene(scene, [&](const std::string& name) {
         ID3D11ShaderResourceView* srv = TextureFor(name);

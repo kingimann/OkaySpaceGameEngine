@@ -349,7 +349,14 @@ static void PathTests() {
     CHECK(Paths::LogDirFor(PP::IOS, i, "Game") == "/var/mobile/Containers/Data/Application/ABC/Library/Caches/logs");
     Paths::Env l; l.home = "/home/u";
     CHECK(Paths::UserDataDirFor(PP::Linux, l, "Game") == "/home/u/.local/share/Game");   // desktop unchanged
+    // The platform this test was built for (it also runs on the Windows test machine, where it is not Linux).
+#if defined(_WIN32)
+    CHECK(Paths::CurrentPlatform() == PP::Windows);
+#elif defined(__APPLE__)
+    CHECK(Paths::CurrentPlatform() == PP::MacOS);
+#else
     CHECK(Paths::CurrentPlatform() == PP::Linux);
+#endif
 
     RUN_SUITE("paths: the asset reader seam");
     namespace fs = std::filesystem;

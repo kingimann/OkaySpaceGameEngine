@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
+#include <chrono>
 #include <filesystem>
 #include <string>
 
@@ -11,7 +12,7 @@ int main() {
     RUN_SUITE("worldstreamer");
 
     namespace fs = std::filesystem;
-    const std::string dir = "/tmp/okay_ws_cells";
+    const std::string dir = (fs::temp_directory_path() / "okay_ws_cells").generic_string();
     fs::remove_all(dir);
     fs::create_directories(dir);
 
@@ -46,8 +47,11 @@ int main() {
 
     // Cells stream in over frames (read on a job thread, made under the frame budget): run frames until the
     // streamer has nothing in flight.
+    // Until nothing is in flight or 10 s of wall time: a frame here does almost no work, so a fixed 2000 frames passed
+    // before the job thread had read the cell files on the Windows test machine.
     auto settle = [&] {
-        for (int i = 0; i < 2000 && (ws->LoadingCount() > 0 || scene.AnyLoading()); ++i) scene.Update(0.016f);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while ((ws->LoadingCount() > 0 || scene.AnyLoading()) && std::chrono::steady_clock::now() < until) scene.Update(0.016f);
         for (int i = 0; i < 20; ++i) scene.Update(0.016f);   // spread unloads finish
     };
 

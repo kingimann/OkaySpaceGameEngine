@@ -2,6 +2,7 @@
 #include <Okay.hpp>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -25,6 +26,12 @@ static void putF(std::vector<std::uint8_t>& b, float f) {
 }
 static void putU16(std::vector<std::uint8_t>& b, std::uint16_t v) {
     b.push_back(v & 0xFF); b.push_back((v >> 8) & 0xFF);
+}
+
+// The system temp folder: "/tmp" does not exist on Windows, so the files went nowhere and the checks below
+// read an empty mesh.
+static std::string GltfTempPath(const char* name) {
+    return (std::filesystem::temp_directory_path() / name).string();
 }
 
 // Mesh::LoadGLTF imports a glTF 2.0 triangle (positions + normals + indices) via an
@@ -58,7 +65,7 @@ int main() {
             "{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":2}]}]}";
 
-    const char* path = "/tmp/okay_test_tri.gltf";
+    const std::string path = GltfTempPath("okay_test_tri.gltf");
     { std::ofstream o(path); o << json; }
 
     bool ok = false;
@@ -67,10 +74,13 @@ int main() {
     CHECK(m.vertices.size() == 3);
     CHECK(m.triangles.size() == 3);
     CHECK(m.normals.size() == 3);
-    // Second vertex is (1,0,0); normals are +Z.
-    CHECK(std::fabs(m.vertices[1].x - 1.0f) < 1e-4f);
-    CHECK(std::fabs(m.normals[0].z - 1.0f) < 1e-4f);
-    CHECK(m.triangles[0] == 0 && m.triangles[1] == 1 && m.triangles[2] == 2);
+    // Second vertex is (1,0,0); normals are +Z. Only read them when they are there: a failed load used to read past
+    // an empty vector and crash the whole test (exit 0xC0000005 on Windows).
+    if (m.vertices.size() == 3 && m.normals.size() == 3 && m.triangles.size() == 3) {
+        CHECK(std::fabs(m.vertices[1].x - 1.0f) < 1e-4f);
+        CHECK(std::fabs(m.normals[0].z - 1.0f) < 1e-4f);
+        CHECK(m.triangles[0] == 0 && m.triangles[1] == 1 && m.triangles[2] == 2);
+    }
 
     // ---- Scene import: node hierarchy + mesh + a translation animation ----
     {
@@ -102,7 +112,7 @@ int main() {
             "\"nodes\":[{\"name\":\"Root\",\"children\":[1]},{\"name\":\"Arm\",\"mesh\":0}],"
             "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"translation\"}}],"
                 "\"samplers\":[{\"input\":2,\"output\":3}]}]}";
-        const char* sp = "/tmp/okay_test_scene.gltf";
+        const std::string sp = GltfTempPath("okay_test_scene.gltf");
         { std::ofstream o(sp); o << j; }
 
         Scene s("gltf");
@@ -157,7 +167,7 @@ int main() {
             "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":1}]}],"
             "\"nodes\":[{\"name\":\"SkinMesh\",\"mesh\":0,\"skin\":0},{\"name\":\"Bone\"}],"
             "\"skins\":[{\"joints\":[1],\"inverseBindMatrices\":4}]}";
-        const char* sp = "/tmp/okay_test_skin.gltf";
+        const std::string sp = GltfTempPath("okay_test_skin.gltf");
         { std::ofstream o(sp); o << j; }
 
         Scene s("skin");

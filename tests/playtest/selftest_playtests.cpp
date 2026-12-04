@@ -17,7 +17,7 @@ GameObject* AddScriptedMover(Scene& scene, float speed = 2.0f, const char* name 
     GameObject* go = scene.CreateGameObject(name);
     auto* script = go->AddComponent<ScriptComponent>();
     std::string error;
-    OKAY_REQUIRE(script->LoadSource("function update(dt) { move(" + std::to_string(speed) + " * dt, 0); }", &error));
+    OKAY_REQUIRE(script->LoadSource("function on_update(dt) { move(" + std::to_string(speed) + " * dt, 0); }", &error));
     return go;
 }
 
@@ -76,7 +76,7 @@ OKAY_PLAYTEST_IN(selftest, input_drives_a_script) {
     GameObject* go = t.scene().CreateGameObject("Player");
     std::string error;
     OKAY_REQUIRE(go->AddComponent<ScriptComponent>()->LoadSource(
-        "function update(dt) { move(axis_x() * 3 * dt, axis_y() * 3 * dt); }", &error));
+        "function on_update(dt) { move(axis_x() * 3 * dt, axis_y() * 3 * dt); }", &error));
     t.SetMoveKeys({1, 0});                                // hold D
     t.RunFrames(30);
     OKAY_EXPECT_NEAR(t.PositionOf("Player").x, 1.5f, 1e-3);

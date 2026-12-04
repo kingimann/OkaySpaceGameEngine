@@ -7,6 +7,7 @@
 #include "okay/Net/UdpSocket.hpp"
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <cmath>
@@ -386,7 +387,7 @@ int main() {
         nv->rpc = "hit/rifle"; nv->cooldown = 0.25f; nv->budget = 30; nv->refillPerSecond = 2;
         auto* plain = a.CreateGameObject("P")->AddComponent<NetValidator>();
         plain->rpc = "chat"; plain->maxPerSecond = 3;
-        const std::string path = "/tmp/okay_ph4_scene.okayscene";
+        const std::string path = (std::filesystem::temp_directory_path() / "okay_ph4_scene.okayscene").string();   // not "/tmp": Windows has none
         CHECK(SceneSerializer::SaveToFile(a, path));
         Scene b("B");
         CHECK(SceneSerializer::LoadFromFile(b, path));

@@ -203,6 +203,12 @@ public:
     std::vector<Vec3>          gpos;     // world position per pixel
     std::vector<Vec3>          gnrm;     // world normal per pixel
     std::vector<std::uint8_t>  gvalid;   // 1 where gpos/gnrm were written
+    // 1 where an unlit surface (MeshRenderer unlit / the Unlit shader / an unlit custom surface) is the visible colour. The
+    // GPU renderers' unlit shader returns before the filmic tonemap they apply to lit surfaces, so an unlit colour is the
+    // material colour; the scene post pass (ApplyScenePost) leaves these pixels' colour alone to match. Empty = not tracked
+    // (RenderMeshes fills it only when the scene's curve runs without a GPU post chain: PostActive false).
+    std::vector<std::uint8_t>  unlit;
+    void MarkUnlit(std::size_t i, std::uint8_t on) { if (!unlit.empty()) unlit[i] = on; }
 
     void Resize(int w, int h) {
         width = w < 1 ? 1 : w;
@@ -262,7 +268,7 @@ public:
     void Triangle(float x0, float y0, float d0,
                   float x1, float y1, float d1,
                   float x2, float y2, float d2, std::uint32_t abgr,
-                  int clipY0 = 0, int clipY1 = (1 << 30)) {
+                  int clipY0 = 0, int clipY1 = (1 << 30), std::uint8_t unlitPx = 0) {
         int minX = (int)std::floor(std::fmin(x0, std::fmin(x1, x2)));
         int maxX = (int)std::ceil (std::fmax(x0, std::fmax(x1, x2)));
         int minY = (int)std::floor(std::fmin(y0, std::fmin(y1, y2)));
@@ -294,7 +300,7 @@ public:
                 if (w0 < b0 || w1 < b1 || w2 < b2) continue;
                 float d = (float)(w0 * d0 + w1 * d1 + w2 * d2);
                 std::size_t i = rowBase + x;
-                if (d > depth[i] + 1e-6f) { depth[i] = d; color[i] = abgr; }   // W-buffer: larger 1/w = nearer
+                if (d > depth[i] + 1e-6f) { depth[i] = d; color[i] = abgr; MarkUnlit(i, unlitPx); }   // W-buffer: larger 1/w = nearer
             }
         }
     }
@@ -355,7 +361,7 @@ public:
                     cb = cb * (1.0f - fog) + fb * fog;
                 }
                 depth[i] = d;
-                color[i] = PackRGB(cr, cg, cb);
+                color[i] = PackRGB(cr, cg, cb); MarkUnlit(i, 0);
             }
         }
     }
@@ -447,7 +453,7 @@ public:
                      const float* LR, const float* LG, const float* LB, const float* SP,
                      float er, float eg, float eb,
                      const float* FOG, float fr, float fg, float fb,
-                     int clipY0 = 0, int clipY1 = (1 << 30)) {
+                     int clipY0 = 0, int clipY1 = (1 << 30), std::uint8_t unlitPx = 0) {
         int minX = (int)std::floor(std::fmin(X[0], std::fmin(X[1], X[2])));
         int maxX = (int)std::ceil (std::fmax(X[0], std::fmax(X[1], X[2])));
         int minY = (int)std::floor(std::fmin(Y[0], std::fmin(Y[1], Y[2])));
@@ -500,7 +506,7 @@ public:
                     cb = cb * (1.0f - fog) + fb * fog;
                 }
                 depth[i] = d;
-                color[i] = PackRGB(cr, cg, cb);
+                color[i] = PackRGB(cr, cg, cb); MarkUnlit(i, unlitPx);
             }
         }
     }
@@ -661,7 +667,7 @@ public:
                             color[i] = PackRGB(cr, cg, cb);
                         } else {
                             depth[i] = d;
-                            color[i] = PackRGB(cr, cg, cb);
+                            color[i] = PackRGB(cr, cg, cb); MarkUnlit(i, 1);
                             if (!gvalid.empty()) { gpos[i] = wpos; gnrm[i] = n; gvalid[i] = 1; }
                         }
                         continue;
@@ -896,10 +902,10 @@ public:
                     cr = cr * a + (float)(dst & 0xFF)        / 255.0f * ia;
                     cg = cg * a + (float)((dst >> 8) & 0xFF) / 255.0f * ia;
                     cb = cb * a + (float)((dst >> 16) & 0xFF)/ 255.0f * ia;
-                    color[i] = PackRGB(cr, cg, cb);
+                    color[i] = PackRGB(cr, cg, cb); MarkUnlit(i, 0);   // a lit surface over it: the curve applies
                 } else {
                     depth[i] = d;
-                    color[i] = PackRGB(cr, cg, cb);
+                    color[i] = PackRGB(cr, cg, cb); MarkUnlit(i, 0);
                     if (!gvalid.empty()) { gpos[i] = wpos; gnrm[i] = n; gvalid[i] = 1; }
                 }
             }

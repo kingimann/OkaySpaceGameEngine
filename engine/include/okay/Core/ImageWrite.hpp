@@ -27,11 +27,27 @@ struct Crc32Table {
 inline constexpr Crc32Table kCrc32Table{};
 } // namespace detail
 
-/// CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as `crc` to continue a running checksum.
-inline std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc = 0) {
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
+// CRC-32 in OkayScript (okayscript/engine/core/checksum.okay, built into the engine by cmake/OkayScriptSystems.cmake).
+extern "C" std::uint32_t okay_crc32(const std::uint8_t* data, std::uint64_t size, std::uint32_t crc);
+#endif
+
+/// The C++ CRC-32: the fallback while the OkayScript version is being verified, and the reference the comparison
+/// test (tests/test_okayscript_systems.cpp) checks it against.
+inline std::uint32_t Crc32Cpp(const std::uint8_t* data, std::size_t size, std::uint32_t crc = 0) {
     crc = ~crc;
     for (std::size_t i = 0; i < size; ++i) crc = detail::kCrc32Table.t[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
     return ~crc;
+}
+
+/// CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as `crc` to continue a running checksum.
+/// The OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_CHECKSUMS), otherwise the C++ one.
+inline std::uint32_t Crc32(const std::uint8_t* data, std::size_t size, std::uint32_t crc = 0) {
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
+    return okay_crc32(data, size, crc);
+#else
+    return Crc32Cpp(data, size, crc);
+#endif
 }
 /// The same over the bytes of a string.
 inline std::uint32_t Crc32(const std::string& s, std::uint32_t crc = 0) {

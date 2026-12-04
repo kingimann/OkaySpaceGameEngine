@@ -2,20 +2,18 @@ module engine.core.checksum
 import std.math
 
 // The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
-// 23.3 and 58): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
+// 23.3 and 59): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
 // Adler-32 (okay::inflate::detail::Adler32 in engine/include/okay/Core/Inflate.hpp). Both give the same 32-bit values
 // as the C++ for every input and every running value; okayscript/native/tests/interop/checksum_compare.cpp checks it.
 // Written from the definitions: CRC-32 is ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, start and end
 // with all bits flipped, as PNG, gzip and ZIP use it); Adler-32 is RFC 1950 section 8.2 (two sums modulo 65521). Our
-// own code. The C++ copies stay the engine's code until the owner decides to switch.
+// own code. The engine runs this code when built with OKAY_OKAYSCRIPT_CHECKSUMS (cmake/OkayScriptSystems.cmake); the C++ stays
+// as the fallback until the migration tracker marks it verified.
 
-// The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Made on
-// the first call (the language has no values computed while compiling yet); every call makes the same table, so two
-// threads that both make it write the same numbers.
-unsigned int[256] crcTable
-bool crcReady = false
-
-void MakeCrcTable() {
+// The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Computed
+// while compiling (design note 57), so it is in the program's data: no start-up work, and threads only ever read it.
+unsigned int[256] MakeCrcTable() {
+    unsigned int[256] t
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n
         for (int k = 0; k < 8; k++) {
@@ -25,16 +23,15 @@ void MakeCrcTable() {
                 c = c >> 1
             }
         }
-        crcTable[n] = c
+        t[n] = c
     }
-    crcReady = true
+    return t
 }
+
+unsigned int[256] crcTable = MakeCrcTable()
 
 // CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
 public unsafe unsigned int Crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc = 0) {
-    if (!crcReady) {
-        MakeCrcTable()
-    }
     unsigned int c = crc ^ 0xFFFFFFFF
     for (unsigned long i = 0; i < n; i++) {
         c = crcTable[((c ^ (p[i] as unsigned int)) & 255) as unsigned long] ^ (c >> 8)

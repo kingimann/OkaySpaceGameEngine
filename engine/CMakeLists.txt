@@ -96,6 +96,7 @@ add_library(okay::browser ALIAS okay_browser)
 # OkaySpace engine library
 add_library(okay_engine
     src/Core/Application.cpp
+    src/Core/OkayScriptHost.cpp
     src/Core/BuildInfo.cpp
     src/Core/CommandLine.cpp
     src/Core/Paths.cpp
@@ -864,6 +865,11 @@ foreach(_fmt MD2 MD3 IRRMESH B3D X AC3D OGRE XGL IRR NFF TER MDC HMP CSM Q3D RAW
 endforeach()
 
 # Friendly alias so subprojects can link okay::engine.
+# Engine systems compiled from OkayScript (cmake/OkayScriptSystems.cmake): the engine calls these instead of their C++
+# versions, which stay as the fallback (-DOKAY_OKAYSCRIPT_<NAME>=OFF) until docs/status/okayscript_migration.md marks
+# them verified.
+okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/checksum.okay)
+
 add_library(okay::engine ALIAS okay_engine)
 
 # OkayAntiCheat (docs/online/okay_anticheat.md): one home, engine/include/okay/AntiCheat/ and engine/src/AntiCheat/, and

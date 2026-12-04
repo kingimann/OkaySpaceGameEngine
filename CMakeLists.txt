@@ -363,6 +363,8 @@ endif()
 # Before the engine: okay_engine links okay_input PUBLIC and fills in its seams (storage, accessibility, controllers).
 add_subdirectory(okayinput)
 include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
+# Engine systems written in OkayScript, each with its C++ version kept as the fallback (docs/status/okayscript_migration.md).
+include(${CMAKE_SOURCE_DIR}/cmake/OkayScriptSystems.cmake)
 okay_modules_read()
 add_subdirectory(engine)
 # OkayInput's test tool okay-input-cli (stage 6): needs okay_platform, which engine/ makes.

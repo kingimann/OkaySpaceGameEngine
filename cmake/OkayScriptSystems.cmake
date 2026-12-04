@@ -10,7 +10,8 @@
 # macOS, iOS, Android, the web) uses the C++ versions and says so once.
 #
 # okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay>)
-#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay) for the
+#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay; and
+#   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends) for the
 #   build's target and adds it to <target>; defines OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++
 #   header calls the OkayScript functions instead of its C++ fallback.
 
@@ -95,7 +96,7 @@ function(okay_okayscript_system target)
     add_custom_command(
         OUTPUT "${obj}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/okayscript-objects"
-        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
+        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --panic-hook --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
                 "${src}" -o "${obj}"
         DEPENDS "${OKAY_OKAYSCRIPT_COMPILER}" ${OKAY_OKAYSCRIPT_ENGINE_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

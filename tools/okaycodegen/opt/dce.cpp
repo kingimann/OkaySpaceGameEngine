@@ -17,7 +17,7 @@ bool inRange(int r, int regs) { return r >= 0 && r < regs; }
 // The effective end of a block's code: through its first terminator.
 std::size_t effectiveSize(const Block& b) {
     for (std::size_t i = 0; i < b.code.size(); ++i)
-        if (isTerminator(b.code[i].op)) return i + 1;
+        if (terminatesBlock(b.code[i].op)) return i + 1;
     return b.code.size();
 }
 

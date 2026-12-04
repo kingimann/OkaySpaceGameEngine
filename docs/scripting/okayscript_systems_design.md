@@ -3815,7 +3815,7 @@ changed (`tools/okaycodegen/`, `okayscript/native/src/`); `okayscript/std/math.o
 4. **Branches** (`opt/cfg.cpp`): a branch on `!c` (`c xor 1`) branches on the compare c the other way; a jump into a
    block that only branches gets a copy of the branch (`a && b`, `a || b` and `!` no longer make a 0 or 1 first).
    **`switch` with more than 4 values** is a binary search on the value's bits (`Lower.cpp` `SwitchSearch`), about
-   log2(n) compares instead of up to n.
+   log2(n) compares instead of up to n (values close together became a jump table later, design note 45).
 5. **Registers** (`ir/ir.cpp`, `x64/select.cpp`, `arm64/select.cpp`): a caller-saved value that is dead after a
    call and not read by it is not stored and reloaded around it; parameters go straight to their registers (no store
    and reload through the slot); on System V x86-64 floats also live in xmm2-xmm7 after xmm8-xmm15 (a call reads such
@@ -4096,3 +4096,54 @@ panic and bad program on all three targets with the new layout (the ARM64 simula
 **Written from**, and IP: the System V gABI (program headers, section headers), the Linux Standard Base Core
 specification (`.eh_frame`, `.eh_frame_hdr` and its pointer encodings, `PT_GNU_EH_FRAME`), DWARF 5 chapter 6.4, the x86-64
 psABI (`SHT_X86_64_UNWIND`). Our own code. Possible IP conflicts: none found.
+
+## 45. Jump tables for `switch` (2026-12-03)
+
+**What.** A `switch` with 5 or more case values that lie close together is now one compare and one indexed jump
+instead of the binary search of note 39 (about log2(n) compares and branches). This is what g++ does with a dense
+`switch`, and it was a large part of the cost of the small std.math functions in their timing harness: every call goes
+through `fns.Run`, a 28-way `switch` per precision, which C++'s `math_ref` does with a table.
+
+**OkayCodegen.** One new block end in the IR, `switch index, default, [targets]` (`Inst::Op::Switch`, the targets in
+`Inst::labels`): to `labels[index]` when the index, read as an unsigned 64-bit number, is below the table's length,
+else to the default. The front end moves the index to start at 0. Every pass that follows the edges of the graph now
+goes through one helper, `forEachSuccessor` (and `terminatesBlock`), in `ir/ir.hpp`, instead of each one listing `jmp`
+and `br`: the graph (`opt/cfg.cpp`), liveness and register allocation (`ir/ir.cpp`), the constant propagation's feasible
+edges (`opt/scalar.cpp`), inlining's label renaming (`opt/inline.cpp`), the loop pre-header (`opt/licm.cpp`) and
+x86-64's straight-line runs (`x64/select.cpp`). A switch on a known index, or whose every entry is its default, becomes
+a jump (`foldSwitch`); jump threading moves its entries past blocks that only jump.
+
+- x86-64: `cmp idx, n; jae default; lea rcx, [rip+table]; movsxd rdx, dword [rcx+idx*4]; add rcx, rdx; jmp rcx`, the
+  table right after it in the code. rcx and rdx are scratch registers of one instruction (not register homes). The same
+  code serves System V and Windows x64.
+- AArch64: `cmp; b.lo +2; b default; adr x16, table; ldrsw x17, [x16, idx, lsl #2]; add x16, x16, x17; br x16`
+  (b.lo skips a plain branch because a conditional one reaches only 1 MiB).
+- The entries are 32-bit offsets of each block from the table's start, so the code needs no relocation: it works in
+  shared libraries, in Windows images at any base and in objects. The selector writes them once every block of the
+  function has its address (`fillJumpTables`, `obj/image.cpp`).
+
+**OkayScript** (`Lower.cpp` `SwitchTable`). After the short case (4 values or fewer, tested in order) a table is used when
+the values, taken modulo 2^64, fit in a run of at most 4 slots per value and 4,096 slots in all; the run is the shorter
+of the signed and the unsigned order, so `-3 .. 4` and `2^64 - 4 .. 1` (wrapping) both qualify. Holes go to the
+default. Otherwise the binary search stays.
+
+**Results.** Executed instructions, exact, in the AArch64 simulator (`okayscript build --release --target
+linux-arm64`): every std.math function through `fns.Run`, 200 inputs each (11,200 calls), 3,155,415 to 2,771,415
+(12 % fewer, about 34 instructions per call), the same output. Wall clock on linux-x64 (`run_math.sh --bench --count
+2000`): two runs before and after gave 2.29 to 2.04 and 2.13 to 2.16 times `<cmath>` on the geometric mean; this
+machine's timing noise is larger than the change, so no wall-clock gain is claimed. The benchmark check
+(`tests/bench/bench_check.py`) is unchanged at +0.00 % on every benchmark (none has a dense `switch`).
+
+**Tests.** `tools/okaycodegen/tests/switch_programs.hpp` builds `pick(x)`: a table that names one block twice and the
+default once, an index moved to start at 0 and the argument read again after the jump. It runs on this machine for
+System V and Windows x64, with the index in a register, in its stack slot and after the optimizer (`test_win64_exec`,
+12 checks), in the AArch64 simulator plain and optimized (`test_arm64_programs`, 4), and through the IR interpreter
+before and after each optimizer change (`test_opt`, 8: decided, inlined and renamed, threaded, all-default, negative
+constant). The new encodings are checked byte for byte (`test_encode`, `test_arm64_encode`). OkayScript:
+`tests/run/switch_table.okay` (six switches, all tables: crossing zero, wrapping around the end of u64, the top of u8 and
+the bottom of i8, 57 of 64 values, and a state machine with `break` and `continue`), each against a chain of ifs, on all
+three targets in `build.sh --test`, also with `--no-opt` and `--release` by hand.
+
+**Written from**, and IP: the Intel SDM vol. 2 (JMP r/m64, LEA, MOVSXD, CMP, Jcc) and the Arm Architecture Reference
+Manual (ADR, LDRSW register, BR, B.cond); the jump table itself is a general compiler technique (Aho, Lam, Sethi,
+Ullman, "Compilers", 8.5 on switch statements). Our own code. Possible IP conflicts: none found.

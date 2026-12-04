@@ -34,6 +34,13 @@ inline Inst br(Operand c, const std::string& yes, const std::string& no) {
     i.label2 = no;
     return i;
 }
+// A jump through a table: to labels[index] when index (unsigned) is below labels.size(), else to `other`.
+inline Inst sw(Operand index, const std::string& other, std::vector<std::string> labels) {
+    Inst i = op(Inst::Op::Switch, -1, index);
+    i.label = other;
+    i.labels = std::move(labels);
+    return i;
+}
 // A call of the function `fn` with integer arguments (the result goes to vreg dst, or nowhere when dst is -1).
 inline Inst call(const std::string& fn, int dst, std::vector<Operand> args) {
     Inst i = op(Inst::Op::Call, dst, Operand::none());

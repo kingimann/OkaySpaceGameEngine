@@ -12,6 +12,7 @@
 
 #include "arm64_sim.hpp"
 #include "float_programs.hpp"
+#include "switch_programs.hpp"
 
 #include "arm64/linux_elf.hpp"
 
@@ -200,6 +201,28 @@ Module progFloatCalls(double& expected) {
                                             fpp::block("bad", {fpp::ret(fpp::n(1))})}));
     m.funcs.push_back(fpp::pressFunction("press", "heavy"));
     m.funcs.push_back(fpp::pressFunction("heavy"));
+    return m;
+}
+
+// A switch through a jump table: main calls pick (tests/switch_programs.hpp) with every test argument and compares
+// the result with the host's. Exit code 0, or 1 + the number of the first argument that went wrong.
+Module progSwitch() {
+    namespace sp = switch_programs;
+    int count = 0;
+    const long long* xs = sp::pickArgs(count);
+    std::vector<Block> blocks;
+    for (int i = 0; i < count; ++i) {
+        const std::string next = i + 1 < count ? "t" + std::to_string(i + 1) : "good";
+        blocks.push_back(sp::block("t" + std::to_string(i),
+                                   {sp::call("pick", 2 * i, {sp::n(xs[i])}),
+                                    sp::op(Op::Cne, 2 * i + 1, sp::v(2 * i), sp::n(sp::pickExpected(xs[i]))),
+                                    sp::br(sp::v(2 * i + 1), "bad" + std::to_string(i), next)}));
+        blocks.push_back(sp::block("bad" + std::to_string(i), {sp::ret(sp::n(i + 1))}));
+    }
+    blocks.push_back(sp::block("good", {sp::ret(sp::n(0))}));
+    Module m;
+    m.funcs.push_back(sp::func("main", 0, blocks));
+    m.funcs.push_back(sp::pickFunction("pick"));
     return m;
 }
 
@@ -660,5 +683,14 @@ int main() {
         return callee >= 8 && h.fsaved.size() == 8;
     }());
     check("float calls: press saves the callee-saved registers it uses", !assignRegs(fm.funcs[1], pool).fsaved.empty());
+    for (int optimized = 0; optimized < 2; ++optimized) {
+        Module sm = progSwitch();
+        if (optimized) optimizeModule(sm, 2);
+        const std::string what = optimized ? "switch, optimized (pick inlined, each switch decided)" : "switch";
+        arm64sim::Result r6 = buildAndRun(dir, optimized ? "arm64_switch_opt" : "arm64_switch", sm);
+        check(what + ": runs to exit", r6.ok, r6.error);
+        check(what + ": the jump table goes to the right block for every argument", r6.ok && r6.exitCode == 0,
+              "exit code " + std::to_string(r6.exitCode));
+    }
     return okaycodegen_test::finish("arm64 programs");
 }

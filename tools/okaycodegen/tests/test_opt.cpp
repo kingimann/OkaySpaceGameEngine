@@ -5,6 +5,7 @@
 
 #include "ir/build.hpp"
 #include "ir/ir.hpp"
+#include "switch_programs.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -150,6 +151,12 @@ struct Machine {
             case Op::Cge: set(in.uns ? x >= y : sx >= sy); break;
             case Op::Jmp: bi = id.at(in.label); ii = 0; break;
             case Op::Br: bi = id.at(x != 0 ? in.label : in.label2); ii = 0; break;
+            case Op::Switch: {
+                const auto u = static_cast<std::uint64_t>(x);
+                bi = id.at(u < in.labels.size() ? in.labels[static_cast<std::size_t>(u)] : in.label);
+                ii = 0;
+                break;
+            }
             case Op::Ret: return fit(sx, in.extra, in.uns);
             case Op::Call: {
                 const Function* g = find(m, in.func);
@@ -1215,7 +1222,68 @@ void coalesceTests() {
     check("coalesce: runs", runFunction(m, "f", {5}).value == 10, text(m));
 }
 
+// A switch (a jump through a table): decided when its index is known, a jump when every entry is the default, its
+// entries threaded past empty blocks, inlined with its labels renamed, and the same results as before in every case.
+void switchTests() {
+    namespace sp = switch_programs;
+    int count = 0;
+    const long long* xs = sp::pickArgs(count);
+    {
+        Module before = one(sp::pickFunction("f"));
+        Module m = before;
+        optimizeModule(m);
+        bool same = true;
+        for (int i = 0; i < count; ++i)
+            same = same && runFunction(m, "f", {xs[i]}).value == sp::pickExpected(xs[i]) &&
+                   runFunction(before, "f", {xs[i]}).value == sp::pickExpected(xs[i]);
+        check("switch: the same results before and after the optimizer", same, text(m));
+        check("switch: kept when the index is not known", countOp(m.funcs[0], Op::Switch) == 1, text(m));
+    }
+    {
+        Module m = one(func("main", 0, {block("entry", {call("pick", 0, {n(5)}), ret(v(0))})}));
+        m.funcs.push_back(sp::pickFunction("pick"));
+        optimizeModule(m);
+        check("switch: decided once pick(5) is inlined", text(m).find("func main\nentry:\n  ret 101\n") == 0, text(m));
+    }
+    {
+        Module m = one(func("g", 1, {block("entry", {call("pick", 1, {v(0)}), op(Op::Add, 2, v(1), n(1)), ret(v(2))})}));
+        m.funcs.push_back(sp::pickFunction("pick"));
+        optimizeModule(m);
+        bool same = true;
+        for (int i = 0; i < count; ++i)
+            same = same && runFunction(m, "g", {xs[i]}).value == static_cast<long long>(static_cast<std::uint64_t>(sp::pickExpected(xs[i])) + 1);
+        check("switch: inlined into a caller, its labels renamed", countOp(*find(m, "g"), Op::Call) == 0 &&
+                                                                    countOp(*find(m, "g"), Op::Switch) == 1 && same,
+              text(m));
+    }
+    {
+        Module m = one(func("f", 1, {block("entry", {sw(v(0), "d", {"e1", "d", "e2"})}), block("e1", {jmp("a")}),
+                                     block("e2", {}), block("a", {ret(n(1))}), block("d", {ret(n(2))})}));
+        optimizeModule(m);
+        bool threaded = false;
+        for (const Block& b : m.funcs[0].blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Switch) threaded = in.labels == std::vector<std::string>{"a", "d", "a"};
+        check("switch: entries go straight past blocks that only jump", threaded, text(m));
+        bool same = true;
+        for (long long x : {-1LL, 0LL, 1LL, 2LL, 3LL}) same = same && runFunction(m, "f", {x}).value == (x == 0 || x == 2 ? 1 : 2);
+        check("switch: threaded entries run", same, text(m));
+    }
+    {
+        Module m = one(func("f", 1, {block("entry", {sw(v(0), "d", {"d", "d"})}), block("d", {ret(n(9))})}));
+        optimizeModule(m);
+        check("switch: every entry the default is a jump", countOp(m.funcs[0], Op::Switch) == 0 &&
+                                                            text(m) == "func f\nentry:\n  ret 9\n", text(m));
+    }
+    {
+        Module m = one(func("f", 0, {block("entry", {sw(n(-1), "d", {"a"})}), block("a", {ret(n(1))}), block("d", {ret(n(2))})}));
+        optimizeModule(m);
+        check("switch: a negative constant index takes the default", text(m) == "func f\nentry:\n  ret 2\n", text(m));
+    }
+}
+
 int main() {
+    switchTests();
     rangeTests();
     coalesceTests();
     redundancyTests();

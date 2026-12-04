@@ -1255,8 +1255,7 @@ private:
     bool Terminated() const {
         const auto& code = f_.blocks.back().code;
         if (code.empty()) return false;
-        Op op = code.back().op;
-        return op == Op::Jmp || op == Op::Br || op == Op::Ret;
+        return okaycodegen::terminatesBlock(code.back().op);
     }
     void Jump(const std::string& label) {
         if (Terminated()) return;
@@ -1350,6 +1349,36 @@ private:
         SwitchSearch(sv, cases, lo, mid, deflt);
         StartBlock(right);
         SwitchSearch(sv, cases, mid, hi, deflt);
+    }
+
+    // A jump table for a switch whose values are close together (StmtKind::Switch): true when it was emitted. The
+    // values, taken modulo 2^64, are covered by the shortest run [start, start + n) of the two orders (signed and
+    // unsigned bits), and the table is used when it has at most kTableSlotsPerCase entries per case value and at most
+    // kTableMax entries. sv - start, read as unsigned, is then below n exactly for the values in the run (the
+    // subtraction wraps), so one compare sends every other value to the default.
+    static constexpr std::uint64_t kTableSlotsPerCase = 4;
+    static constexpr std::uint64_t kTableMax = 4096;
+    bool SwitchTable(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& cases, const std::string& deflt) {
+        std::uint64_t umin = cases.front().first, umax = cases.back().first;  // sorted by bits
+        std::int64_t smin = INT64_MAX, smax = INT64_MIN;
+        for (const auto& c : cases) {
+            smin = std::min(smin, static_cast<std::int64_t>(c.first));
+            smax = std::max(smax, static_cast<std::int64_t>(c.first));
+        }
+        const std::uint64_t uspan = umax - umin;
+        const std::uint64_t sspan = static_cast<std::uint64_t>(smax) - static_cast<std::uint64_t>(smin);
+        const std::uint64_t start = sspan < uspan ? static_cast<std::uint64_t>(smin) : umin;
+        const std::uint64_t span = std::min(sspan, uspan);
+        if (span >= kTableMax || span + 1 > kTableSlotsPerCase * cases.size()) return false;
+        std::vector<std::string> table(static_cast<std::size_t>(span + 1), deflt);
+        for (const auto& c : cases) table[static_cast<std::size_t>(c.first - start)] = c.second;
+        Inst in;
+        in.op = Op::Switch;
+        in.a = R(Bin(Op::Sub, R(sv), I(static_cast<std::int64_t>(start))));
+        in.label = deflt;
+        in.labels = std::move(table);
+        Emit(in);
+        return true;
     }
 
     int Bin(Op op, Operand a, Operand b, bool uns = false, bool arith = false) {
@@ -2743,9 +2772,10 @@ private:
                 if (s.caseValues[i].empty()) deflt = labels[i];
             }
             // The case values, each with its body's label (a value given twice goes to its first case, as a chain of
-            // tests in order would). Up to 4 are tested one after the other; more are found by a binary search on the
-            // value's 64 bits taken as unsigned (any total order of the bit patterns works: the values are equal or
-            // not by their bits), so a dense switch of n cases costs about log2(n) compares instead of up to n.
+            // tests in order would). Up to 4 are tested one after the other; more that are close together go through
+            // a jump table (SwitchTable: one compare and one indexed jump); the rest are found by a binary search on
+            // the value's 64 bits taken as unsigned (any total order of the bit patterns works: the values are equal
+            // or not by their bits), about log2(n) compares instead of up to n.
             std::vector<std::pair<std::uint64_t, std::string>> cases;
             for (std::size_t i = 0; i < s.body.size(); ++i)
                 for (const auto& val : s.caseValues[i]) {
@@ -2768,7 +2798,7 @@ private:
                     }
                 }
                 Jump(deflt);
-            } else {
+            } else if (!SwitchTable(sv, cases, deflt)) {
                 SwitchSearch(sv, cases, 0, cases.size(), deflt);
             }
             for (std::size_t i = 0; i < s.body.size(); ++i) {

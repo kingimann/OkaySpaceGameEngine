@@ -188,6 +188,16 @@ void selectBlocks(Image& im, const Function& f, std::size_t start, const std::ve
     im.labels[f.name + "_epilogue"] = im.bytes.size();
 }
 
+// A jump table in the code (a Switch, ir/ir.hpp): at `at`, one 32-bit entry per block, the block's offset from `at`.
+// Offsets from the table need no relocation, so the code stays position-independent on every target. A selector
+// appends the entries as zeros and lists the table; fillJumpTables writes them once every block of the function has
+// its label (after selectBlocks), then empties the list.
+struct JumpTable {
+    std::size_t at = 0;
+    std::vector<std::string> blocks;
+};
+void fillJumpTables(Image& im, std::vector<JumpTable>& tables);
+
 // The module's globals after the code: the read-only ones, then the writable ones.
 void layoutData(Image& im, const Module& m);
 

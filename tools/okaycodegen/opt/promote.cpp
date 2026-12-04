@@ -37,6 +37,9 @@ struct Derived {
     long long off = 0;
 };
 
+bool vecLoad(const Inst& in) { return in.op == Inst::Op::Vec && in.vop == Inst::VecOp::Load; }
+bool vecStore(const Inst& in) { return in.op == Inst::Op::Vec && in.vop == Inst::VecOp::Store; }
+
 }  // namespace
 
 void promoteLocals(Function& f) {
@@ -98,7 +101,7 @@ void promoteLocals(Function& f) {
     }
     auto access = [&](const Derived& d, int width) {
         Slot& s = slots[static_cast<std::size_t>(d.slot)];
-        if (width != 1 && width != 2 && width != 4 && width != 8) width = 8;
+        if (width != 1 && width != 2 && width != 4 && width != 8 && width != 16) width = 8;
         if (d.off < 0 || d.off + width > s.size) {
             s.bad = true;
             return;
@@ -136,6 +139,12 @@ void promoteLocals(Function& f) {
                     if (const Derived* d = derivedOf(o)) slots[static_cast<std::size_t>(d->slot)].bad = true;
                 for (const Operand& o : in.fpArgs)
                     if (const Derived* d = derivedOf(o)) slots[static_cast<std::size_t>(d->slot)].bad = true;
+                continue;
+            }
+            if (in.op == Inst::Op::Vec && (in.vop == Inst::VecOp::Load || in.vop == Inst::VecOp::Store)) {
+                // a vector (design note 56): a 16-byte field, kept in one vector register
+                if (const Derived* d = derivedOf(in.a)) access(*d, 16);
+                if (const Derived* d = derivedOf(in.b)) slots[static_cast<std::size_t>(d->slot)].bad = true;
                 continue;
             }
             if (defines) continue;  // a Mov or Add that makes another address: followed above
@@ -176,11 +185,11 @@ void promoteLocals(Function& f) {
         std::vector<std::vector<unsigned>> out = in;
         std::vector<unsigned> none(n, 0u);
         auto step = [&](const Inst& ins, std::vector<unsigned>& w, bool check) {
-            if (ins.op == Inst::Op::Store && !ins.fp) {
+            if (vecStore(ins) || (ins.op == Inst::Op::Store && !ins.fp)) {
                 if (const Derived* d = derivedOf(ins.a))
                     if (!slots[static_cast<std::size_t>(d->slot)].bad)
                         w[static_cast<std::size_t>(d->slot)] |= 1u << bit[static_cast<std::size_t>(d->slot)].at(d->off);
-            } else if (ins.op == Inst::Op::Load && !ins.fp) {
+            } else if (vecLoad(ins) || (ins.op == Inst::Op::Load && !ins.fp)) {
                 if (const Derived* d = derivedOf(ins.a)) {
                     const std::size_t si = static_cast<std::size_t>(d->slot);
                     if (check && !slots[si].bad && !(w[si] & (1u << bit[si].at(d->off)))) slots[si].bad = true;
@@ -244,6 +253,18 @@ void promoteLocals(Function& f) {
         std::vector<Inst> out;
         out.reserve(b.code.size());
         for (Inst& in : b.code) {
+            if ((vecLoad(in) || vecStore(in)) && ok(derivedOf(in.a))) {
+                // design note 56: the field's vector register instead of the 16 bytes
+                const Derived* d = derivedOf(in.a);
+                const int field = fieldReg[static_cast<std::size_t>(d->slot)].at(d->off);
+                Inst mv = in;
+                mv.vop = Inst::VecOp::Mov;
+                mv.dst = vecLoad(in) ? in.dst : field;
+                mv.a = vecLoad(in) ? Operand::vreg(field) : in.b;
+                mv.b = Operand::none();
+                out.push_back(mv);
+                continue;
+            }
             if (in.op == Inst::Op::Load && !in.fp && ok(derivedOf(in.a))) {
                 const Derived* d = derivedOf(in.a);
                 Inst mv;
@@ -292,7 +313,6 @@ void promoteLocals(Function& f) {
                         st.b = Operand::vreg(fieldReg[static_cast<std::size_t>(si)].at(fw.first));
                         st.extra = fw.second;
                         st.pos = in.pos;
-                        out.push_back(st);
                         Inst ld;
                         ld.op = Inst::Op::Load;
                         ld.dst = fieldReg[static_cast<std::size_t>(si)].at(fw.first);
@@ -300,6 +320,14 @@ void promoteLocals(Function& f) {
                         ld.extra = fw.second;
                         ld.uns = true;
                         ld.pos = in.pos;
+                        if (fw.second == 16) {  // a vector field (design note 56)
+                            st.op = ld.op = Inst::Op::Vec;
+                            st.vop = Inst::VecOp::Store;
+                            ld.vop = Inst::VecOp::Load;
+                            st.extra = ld.extra = 4;
+                            ld.uns = false;
+                        }
+                        out.push_back(st);
                         after.push_back(ld);
                     }
                 }

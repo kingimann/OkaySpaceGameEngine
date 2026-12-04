@@ -516,6 +516,12 @@ void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int 
     i32(im, disp);
 }
 
+void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp) {
+    note(im, [&] { return std::string(name) + " " + xmmName(reg) + ", " + memAt(base, disp); });
+    sseHead(im, prefix, opcode, reg, base, false);
+    memOperand(im, reg & 7, base, disp);
+}
+
 void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label) {
     note(im, [&] { return std::string(name) + " " + xmmName(reg) + ", [rip+" + label + "]"; });
     sseHead(im, prefix, opcode, reg, Rbp, false);

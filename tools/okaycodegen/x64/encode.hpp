@@ -96,6 +96,9 @@ void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (th
 void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, bool gpReg = false, bool gpRm = false,
          bool w = false);
 void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp);
+// sseMem: reg and the memory operand [base + disp] for any base register (the vector loads and stores of design note 56:
+// movups, movdqu).
+void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp);
 // sseRip: reg and the memory operand [rip + label] (ModRM mod 00, r/m 101: RIP + disp32, Intel SDM vol. 2, 2.2.1.6), the
 // disp32 a Rel32 fix to `label` inside the image (the constant pool after a function, x64/select.cpp).
 void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label);

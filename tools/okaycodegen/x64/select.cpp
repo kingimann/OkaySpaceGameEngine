@@ -7,6 +7,7 @@
 #include "x64/abi_sysv.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
+#include "x64/vector.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -22,6 +23,11 @@ namespace {
 const int kPhys[] = {Rbx, R12, R13, R14, R15, Rsi, Rdi, R8, R9, R10, R11};
 const RegHomes* curHomes = nullptr;
 Target curTarget = Target::SysV;
+// Vector values (design note 56): the 16-byte slot of each one ([rbp + curVecSlot[v]], 0 for a value that is not a
+// vector), and the 64 bytes of scratch memory one vector instruction may use.
+std::vector<int> curVecSlot;
+int curVecScratch = 0;
+bool curHasVec = false;
 
 bool onWin() { return curTarget == Target::Win64; }
 int intArgRegCount() { return onWin() ? kWin64IntArgRegs : kSysvIntArgRegs; }
@@ -53,14 +59,17 @@ int homeOf(int v) {
 // xmm0 and xmm1 stay the scratch of one instruction on both.
 const int kFpSysV[] = {8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7};
 const int kFpWin[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5};
+// System V in a function with vector instructions: xmm2 and xmm3 stay free too, the scratch of x64/vector.cpp (Microsoft
+// x64's homes already leave xmm0-xmm3 free).
+const int kFpSysVVec[] = {8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7};
 
-FloatPool floatPool(Target t) {
+FloatPool floatPool(Target t, bool vectors) {
     FloatPool p;
     if (t == Target::Win64) {
         p.callee = 10;
         p.caller = 2;
     } else {
-        p.caller = 14;
+        p.caller = vectors ? 12 : 14;
     }
     return p;
 }
@@ -70,7 +79,8 @@ int fpHome(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->fhome.size())) return -1;
     int i = curHomes->fhome[static_cast<std::size_t>(v)];
     if (i < 0) return -1;
-    return curTarget == Target::Win64 ? kFpWin[i] : kFpSysV[i];
+    if (curTarget == Target::Win64) return kFpWin[i];
+    return curHasVec ? kFpSysVVec[i] : kFpSysV[i];
 }
 int fpHome(const Operand& o) { return o.kind == Operand::Kind::Reg ? fpHome(o.reg) : -1; }
 
@@ -336,8 +346,13 @@ int fpAcc(const Inst& in) {
     return d;
 }
 
+bool isVector(int v) {
+    return v >= 0 && v < static_cast<int>(curVecSlot.size()) && curVecSlot[static_cast<std::size_t>(v)] != 0;
+}
+
 void spillSlot(Image& im, int v, bool store) {
-    if (fpHome(v) >= 0) xmmMem(im, fpHome(v), slotDisp(v), 8, store);
+    if (isVector(v) && fpHome(v) >= 0) movupsFrame(im, fpHome(v), curVecSlot[static_cast<std::size_t>(v)], store);
+    else if (fpHome(v) >= 0) xmmMem(im, fpHome(v), slotDisp(v), 8, store);
     else movDisp(im, slotDisp(v), kPhys[homeOf(v)], store);
 }
 
@@ -770,8 +785,26 @@ bool unsignedMagic(std::uint64_t d, DivMagic& out) {
     return true;
 }
 
+// A vector instruction (design note 56): x64/vector.cpp, told where this function keeps its values.
+void emitVec(Image& im, const Inst& in) {
+    VecEnv env;
+    env.xmmHome = [](int v) { return fpHome(v); };
+    env.gpHome = [](int v) { return intRegOf(v); };
+    env.vecSlot = [](int v) { return isVector(v) ? curVecSlot[static_cast<std::size_t>(v)] : slotDisp(v); };
+    env.scratch = curVecScratch;
+    env.loadFloat = [&im](const Operand& o, int x, int width) { loadXmm(im, o, x, width); };
+    env.storeFloat = [&im](int x, int dst, int width) { storeXmm(im, x, dst, width); };
+    env.loadInt = [&im](int r, const Operand& o) { loadReg(im, r, o); };
+    env.storeInt = [&im](int dst, int r) { storeReg(im, dst, r); };
+    emitVector(im, in, env);
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
+    if (in.op == Inst::Op::Vec) {
+        emitVec(im, in);
+        return;
+    }
     if (in.fp && in.op == Inst::Op::Cvt) {
         int src = in.extra;
         int code = in.b.kind == Operand::Kind::Imm ? static_cast<int>(in.b.imm) : 8;
@@ -1342,7 +1375,10 @@ void selectFunction(Image& im, const Function& original, Target target) {
     foldAddresses(f);
     curTarget = target;
     const bool win = onWin();
-    RegHomes homes = assignRegs(f, floatPool(target));
+    const std::vector<char> vecRegs = vectorRegs(f);
+    curHasVec = false;
+    for (char c : vecRegs) curHasVec = curHasVec || c;
+    RegHomes homes = assignRegs(f, floatPool(target, curHasVec));
     if (win) {
         // rsi and rdi are caller-saved in System V (assignRegs treats them so) but the callee keeps them on
         // Windows x64: a function that uses one saves and restores it like rbx and r12-r15.
@@ -1374,6 +1410,17 @@ void selectFunction(Image& im, const Function& original, Target target) {
             cursor += n;
             localOff.push_back(-cursor);
         }
+    }
+    curVecSlot.assign(static_cast<std::size_t>(slots), 0);
+    curVecScratch = 0;
+    if (curHasVec) {
+        for (std::size_t v = 0; v < vecRegs.size() && v < curVecSlot.size(); ++v) {
+            if (!vecRegs[v]) continue;
+            cursor += 16;
+            curVecSlot[v] = -cursor;
+        }
+        cursor += 64;
+        curVecScratch = -cursor;
     }
     int saveBase = cursor;
     cursor += static_cast<int>(homes.saved.size()) * 8;

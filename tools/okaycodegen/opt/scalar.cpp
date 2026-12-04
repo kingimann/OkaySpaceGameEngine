@@ -139,6 +139,7 @@ bool sameReg(const Operand& a, const Operand& b) { return isReg(a) && isReg(b) &
 // Folds an integer instruction whose operands are known, or rewrites it by an algebraic identity into a copy, a
 // constant or a cheaper operation. A branch on a constant becomes a jump.
 void simplify(Inst& in) {
+    if (in.op == Inst::Op::Vec) return;  // design note 56: nothing to fold
     if (in.op == Inst::Op::Switch) {
         foldSwitch(in);
         return;
@@ -311,6 +312,11 @@ void transfer(const Inst& in, std::vector<Cell>& st, const std::vector<char>& ta
         }
         return now;
     };
+    if (in.op == Inst::Op::Vec) {  // a vector copy (all 16 bytes) is a copy (design note 56); other results are not known
+        const bool vecCopy = in.vop == Inst::VecOp::Mov && in.a.kind == Operand::Kind::Reg && !isTaken(taken, in.a.reg);
+        defReg(st, in.dst, vecCopy ? copied(false) : kMany);
+        return;
+    }
     if (in.fp) {  // a float copy (all 8 bytes) is a copy; any other float result is not known here
         defReg(st, in.dst, fullCopy() ? copied(false) : kMany);
         return;
@@ -343,6 +349,18 @@ void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
 // is taken) and a Call's second result.
 void rewriteUses(Inst& in, const std::vector<Cell>& st) {
     if (in.op == Inst::Op::Lea) return;
+    if (in.op == Inst::Op::Vec) {
+        // design note 56: a vector operand reads the original of a copy only; a scalar one (a lane value, a shift count)
+        // may take a constant; a load's or store's address stays a register
+        std::vector<const Operand*> vecs;
+        forVecOperands(in, [&](Operand& o) { vecs.push_back(&o); });
+        auto isVec = [&](const Operand& o) { return std::find(vecs.begin(), vecs.end(), &o) != vecs.end(); };
+        const bool address = in.vop == Inst::VecOp::Load || in.vop == Inst::VecOp::Store;
+        applyCell(in.a, st, !isVec(in.a) && !address && !in.fp);
+        applyCell(in.b, st, !isVec(in.b) && !in.fp);
+        for (Operand& arg : in.args) applyCell(arg, st, !in.fp);
+        return;
+    }
     // a float operand, argument or result can still read the original of a copy (the same bits); it takes no constant
     for (Operand& arg : in.fpArgs) applyCell(arg, st, false);
     if (in.fp) {
@@ -460,7 +478,7 @@ void foldLocal(Function& f, const std::vector<char>& taken) {
     for (Block& b : f.blocks) {
         std::map<int, std::int64_t> known;
         for (Inst& in : b.code) {
-            if (!in.fp && in.op != Inst::Op::Lea) {
+            if (!in.fp && in.op != Inst::Op::Lea && in.op != Inst::Op::Vec) {
                 bool addrA = in.op == Inst::Op::Load || in.op == Inst::Op::Store || (in.op == Inst::Op::Call && in.func.empty());
                 auto sub = [&](Operand& o, bool asValue) {
                     if (!asValue || o.kind != Operand::Kind::Reg) return;
@@ -588,8 +606,11 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
             if (e.dst < 0 || e.op == Inst::Op::Call || e.op == Inst::Op::Local || e.op == Inst::Op::Lea ||
                 terminatesBlock(e.op))
                 continue;
-            if (mv.op != Inst::Op::Mov || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.extra < 8 ||
-                mv.fp != e.fp || mv.dst < 0 || mv.dst == e.dst)
+            // a full copy: 8 bytes of a scalar of the same kind, or a vector result's 16 bytes (design note 56)
+            const bool vecCopy = mv.op == Inst::Op::Vec && mv.vop == Inst::VecOp::Mov && e.op == Inst::Op::Vec && vecResult(e);
+            const bool scalarCopy = mv.op == Inst::Op::Mov && mv.extra >= 8 && mv.fp == e.fp && !(e.op == Inst::Op::Vec && vecResult(e));
+            if (!(vecCopy || scalarCopy) || mv.a.kind != Operand::Kind::Reg || mv.a.reg != e.dst || mv.dst < 0 ||
+                mv.dst == e.dst)
                 continue;
             const int t = e.dst;
             const int x = mv.dst;

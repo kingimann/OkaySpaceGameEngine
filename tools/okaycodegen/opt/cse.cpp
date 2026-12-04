@@ -113,6 +113,8 @@ bool isCompare(Inst::Op op) {
 bool eligible(const Inst& in, bool plainLoads) {
     if (in.dst < 0) return false;
     switch (in.op) {
+    case Inst::Op::Vec:
+        return false;  // a vector operation's key would need its vop, lane and picks (design note 56): not shared
     case Inst::Op::Mov: case Inst::Op::Lea: case Inst::Op::LeaFrame: case Inst::Op::Local:
         return false;  // copies are copy propagation's; frame addresses are not values to share
     case Inst::Op::Div: case Inst::Op::Mod:
@@ -135,7 +137,8 @@ std::int64_t narrowed(std::int64_t v, int w, bool uns) {
 }
 
 bool writesMemory(const Inst& in) {
-    return in.op == Inst::Op::Store || in.op == Inst::Op::GStore || in.op == Inst::Op::Call;
+    return in.op == Inst::Op::Store || in.op == Inst::Op::GStore || in.op == Inst::Op::Call ||
+           (in.op == Inst::Op::Vec && in.vop == Inst::VecOp::Store);
 }
 
 class Pass {

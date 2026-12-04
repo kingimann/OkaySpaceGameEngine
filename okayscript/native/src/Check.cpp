@@ -748,6 +748,7 @@ private:
         // The primitive types, by their C++-style names (owner, 2026-12-04). Sizes are the same on every target:
         // signed char and unsigned char 1 byte, short 2, int 4, long 8 (also on Windows), float 4, double 8, char 4
         // (one Unicode scalar value), bool 1.
+        if (const Type* vt = VecType(n)) return vt;  // the SIMD vector types (design note 61)
         if (n == "signed char") return i8;
         if (n == "short") return i16;
         if (n == "int") return i32;
@@ -4258,6 +4259,15 @@ private:
         if (e.op == "-") {
             const Type* t = Check(k, want);
             if (t->IsFloat()) return t;
+            if (t->simd) {  // every lane negated (design note 56)
+                if (!VecFloat(t) && !t->elem->isSigned)
+                    Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float vector, found " + t->name);
+                Consume(k, false);
+                e.builtin = kVecOp;
+                e.vecOp = kVNeg;
+                e.made = t;
+                return t;
+            }
             if (t->kind == Type::Kind::Struct) {
                 k.prechecked = true;
                 return OperatorCall(e, t, want);
@@ -4308,6 +4318,7 @@ private:
             if (b != boolT) FailAt("OS2002", r, "expected bool, found " + b->name);
             return boolT;
         }
+        if (const Type* vt = VecBinary(e, want)) return vt;
         bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
         if (!IsAnyLiteral(l) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
             const Type* lt = Check(l, cmp ? nullptr : want);
@@ -4597,7 +4608,10 @@ private:
                 if (const Type* r = ThreadIntrinsic(e, member, callee, full)) return r;
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
+        if (base.kind == ExprKind::Name && base.qual.empty() && Lookup(base.text) == -1 && VecType(base.text))
+            return VecStatic(e, callee, VecType(base.text));
         const Type* bt = Check(base, nullptr);
+        if (bt->simd) return VecMethod(e, bt);
         if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
             if (nargs != 1)
                 Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
@@ -4963,6 +4977,270 @@ private:
         return true;
     }
     // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
+    // ---- SIMD vectors (design note 56). A vector type is a 16-byte array of 2 to 16 lanes (Type::simd) with operators
+    // and methods that work on every lane at once; the lowering turns them into OkayCodegen's vector instructions.
+    std::map<std::string, const Type*> vecTypes_;
+    // The vector type named `n` (f32x4, i32x4, ...), or null when `n` names none.
+    const Type* VecType(const std::string& n) {
+        auto it = vecTypes_.find(n);
+        if (it != vecTypes_.end()) return it->second;
+        static const char* const kNames[] = {"f32x4", "f64x2", "i8x16", "u8x16", "i16x8", "u16x8", "i32x4", "u32x4",
+                                             "i64x2", "u64x2"};
+        const Type* lanes[] = {f32T, f64T, i8, u8, i16, u16, i32, u32, i64, u64};
+        for (std::size_t i = 0; i < 10; ++i) {
+            if (n != kNames[i]) continue;
+            const Type* el = lanes[i];
+            Type* t = const_cast<Type*>(Make(Type::Kind::Array, n, 16, el->align));
+            t->elem = el;
+            t->count = 16 / el->size;
+            t->simd = true;
+            vecTypes_[n] = t;
+            return t;
+        }
+        return nullptr;
+    }
+    // The mask a compare of t's lanes gives: the signed integer vector of the same lane width.
+    const Type* VecMask(const Type* t) {
+        switch (t->elem->size) {
+        case 1: return VecType("i8x16");
+        case 2: return VecType("i16x8");
+        case 4: return VecType("i32x4");
+        default: return VecType("i64x2");
+        }
+    }
+    static bool VecFloat(const Type* t) { return t->elem->IsFloat(); }
+    // The arguments of a vector operation: each one checked as `want` (a vector or a lane type) and required to be it.
+    void VecArgs(Expr& e, std::size_t first, const std::vector<const Type*>& want, const std::string& what, const Expr& at) {
+        if (e.kids.size() - first != want.size())
+            Fail("OS2005", at.line, at.col, "`" + what + "` takes " + Plural(want.size(), "argument") + ", got " +
+                                                std::to_string(e.kids.size() - first));
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            Expr& a = *e.kids[first + i];
+            const Type* t = Check(a, want[i]);
+            if (t != want[i] && !(want[i]->IsInt() && t->IsInt()) && !(want[i]->IsFloat() && t->IsFloat()))
+                FailAt("OS2002", a, "`" + what + "` expected " + want[i]->name + ", found " + t->name);
+            if (want[i]->IsInt() || want[i]->IsFloat()) Require(a, t, want[i]);
+            Consume(a, false);
+        }
+    }
+    // `T()`, `T(x)` or `T(l0, .., ln)`.
+    const Type* VecMake(Expr& e, const Expr& callee, const Type* t) {
+        e.builtin = kVecMake;
+        e.made = t;
+        const std::size_t nargs = e.kids.size() - 1;
+        if (nargs != 0 && nargs != 1 && nargs != static_cast<std::size_t>(t->count))
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + t->name + "(..)` takes no arguments (zeros), 1 (every lane) or " + std::to_string(t->count) +
+                     " (the lanes), got " + std::to_string(nargs));
+        VecArgs(e, 1, std::vector<const Type*>(nargs, t->elem), t->name, callee);
+        return t;
+    }
+    // A source or destination of Load and Store: an array or slice of the lane type.
+    void VecMemory(Expr& a, const Type* t, const std::string& what, bool write) {
+        const Type* at = Check(a, nullptr);
+        if ((at->kind != Type::Kind::Array && at->kind != Type::Kind::Slice) || at->simd || at->elem != t->elem)
+            FailAt("OS2002", a, "`" + what + "` needs an array or a slice of " + t->elem->name + ", found " + at->name);
+        if (write && at->kind == Type::Kind::Array) Changeable(a);
+        if (at->kind == Type::Kind::Array && at->count < t->count)
+            FailAt("OS2023", a, at->name + " has fewer than the " + std::to_string(t->count) + " lanes of " + t->name);
+        Consume(a, false);
+    }
+    void VecIndex(Expr& ix, const Expr& mem, const Type* t) {
+        const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+        if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
+        if (ix.isConst && (ix.value < 0 || (mem.ty->kind == Type::Kind::Array && ix.value + t->count > mem.ty->count)))
+            FailAt("OS2023", ix, "the lanes " + Dec(ix.value) + " to " + Dec(ix.value + t->count - 1) + " are out of range" +
+                                     (mem.ty->kind == Type::Kind::Array ? " for " + mem.ty->name : std::string()));
+    }
+    // `T.Load(src, i)` and `T.FromBits(v)`: calls on the vector type itself.
+    const Type* VecStatic(Expr& e, const Expr& callee, const Type* t) {
+        const std::string& member = callee.text;
+        e.made = t;
+        const std::size_t nargs = e.kids.size() - 1;
+        if (member == "Load") {
+            if (nargs != 2)
+                Fail("OS2005", callee.line, callee.col, "`" + t->name + ".Load` takes 2 arguments (an array or slice and an "
+                                                        "index), got " + std::to_string(nargs));
+            VecMemory(*e.kids[1], t, t->name + ".Load", false);
+            VecIndex(*e.kids[2], *e.kids[1], t);
+            e.builtin = kVecLoad;
+            return t;
+        }
+        if (member == "FromBits") {
+            if (nargs != 1)
+                Fail("OS2005", callee.line, callee.col, "`" + t->name + ".FromBits` takes 1 argument, got " + std::to_string(nargs));
+            const Type* from = Check(*e.kids[1], nullptr);
+            if (!from->simd) FailAt("OS2002", *e.kids[1], "`" + t->name + ".FromBits` takes a vector, found " + from->name);
+            Consume(*e.kids[1], false);
+            e.builtin = kVecFromBits;
+            return t;
+        }
+        Fail("OS2010", callee.line, callee.col, t->name + " has no function `" + member + "` (on the type: Load, FromBits)");
+    }
+    // `v.Method(..)` on a vector.
+    const Type* VecMethod(Expr& e, const Type* t) {
+        Expr& callee = *e.kids[0];
+        const std::string& m = callee.text;
+        const bool fl = VecFloat(t), uns = !fl && !t->elem->isSigned;
+        Consume(*callee.kids[0], false);
+        e.builtin = kVecOp;
+        e.made = t;
+        auto needInt = [&]() {
+            if (fl) Fail("OS2010", callee.line, callee.col, "`" + m + "` is for integer vectors, not " + t->name);
+        };
+        auto needFloat = [&]() {
+            if (!fl) Fail("OS2010", callee.line, callee.col, "`" + m + "` is for float vectors, not " + t->name);
+        };
+        static const std::map<std::string, int> compares = {{"Equal", kVEq},   {"NotEqual", kVNe},     {"Less", kVLt},
+                                                            {"LessOrEqual", kVLe}, {"Greater", kVGt}, {"GreaterOrEqual", kVGe}};
+        auto c = compares.find(m);
+        if (c != compares.end()) {
+            VecArgs(e, 1, {t}, m, callee);
+            e.vecOp = c->second;
+            return VecMask(t);
+        }
+        if (m == "Min" || m == "Max" || m == "AndNot") {
+            if (m == "AndNot") needInt();
+            VecArgs(e, 1, {t}, m, callee);
+            e.vecOp = m == "Min" ? kVMin : m == "Max" ? kVMax : kVAndNot;
+            return t;
+        }
+        if (m == "Abs" || m == "Sqrt" || m == "Not" || m == "Sum" || m == "Any" || m == "All") {
+            if (m == "Sqrt") needFloat();
+            if (m == "Not" || m == "Any" || m == "All") needInt();
+            VecArgs(e, 1, {}, m, callee);
+            e.vecOp = m == "Abs" ? kVAbs : m == "Sqrt" ? kVSqrt : m == "Not" ? kVNot : m == "Sum" ? kVSum : m == "Any" ? kVAny : kVAll;
+            if (m == "Sum") return t->elem;
+            if (m == "Any" || m == "All") return boolT;
+            return t;
+        }
+        if (m == "Select") {
+            needInt();
+            if (e.kids.size() != 3)
+                Fail("OS2005", callee.line, callee.col, "`Select` takes 2 arguments (the lanes where the mask is set, the "
+                                                        "others), got " + std::to_string(e.kids.size() - 1));
+            const Type* a = Check(*e.kids[1], nullptr);
+            if (!a->simd || a->elem->size != t->elem->size)
+                FailAt("OS2002", *e.kids[1], "`Select` on " + t->name + " picks from vectors of " + std::to_string(t->elem->size) +
+                                                 "-byte lanes, found " + a->name);
+            Consume(*e.kids[1], false);
+            VecArgs(e, 2, {a}, m, callee);
+            e.vecOp = kVSelect;
+            e.made = a;
+            return a;
+        }
+        if (m == "Shuffle" || m == "ShuffleWith") {
+            const bool with = m == "ShuffleWith";
+            const std::size_t first = with ? 2 : 1;
+            if (e.kids.size() != first + static_cast<std::size_t>(t->count))
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + m + "` on " + t->name + " takes " + (with ? "a vector and " : "") + std::to_string(t->count) +
+                         " lane numbers, got " + std::to_string(e.kids.size() - 1) + " arguments");
+            if (with) {  // the second vector, then the lane numbers (checked below)
+                const Type* bt = Check(*e.kids[1], t);
+                if (bt != t) FailAt("OS2002", *e.kids[1], "`ShuffleWith` expected " + t->name + ", found " + bt->name);
+                Consume(*e.kids[1], false);
+            }
+            const long long limit = with ? 2 * t->count : t->count;
+            e.vecPick.clear();
+            for (std::size_t i = first; i < e.kids.size(); ++i) {
+                Expr& k = *e.kids[i];
+                const Type* kt = Check(k, IsLiteralConst(k) ? i64 : nullptr);
+                if (!kt->IsInt() || !k.isConst)
+                    FailAt("OS2002", k, "a lane number of `" + m + "` must be an integer constant");
+                if (k.value < 0 || k.value >= limit)
+                    FailAt("OS2023", k, "the lane number " + Dec(k.value) + " is out of range (0 to " + std::to_string(limit - 1) +
+                                            (with ? ": the first vector's lanes, then the second's" : "") + ")");
+                e.vecPick.push_back(static_cast<int>(k.value));
+            }
+            e.vecOp = kVShuffle;
+            return t;
+        }
+        // conversions between the integer and float vectors of one lane width
+        struct Conv { const char* name; const char* from1; const char* from2; const char* to; int op; };
+        static const Conv convs[] = {{"ToF32x4", "i32x4", "u32x4", "f32x4", kVToFloat},
+                                     {"ToI32x4", "f32x4", "f32x4", "i32x4", kVToInt},
+                                     {"ToF64x2", "i64x2", "i64x2", "f64x2", kVToFloat},
+                                     {"ToI64x2", "f64x2", "f64x2", "i64x2", kVToInt}};
+        for (const Conv& cv : convs) {
+            if (m != cv.name) continue;
+            if (t->name != cv.from1 && t->name != cv.from2)
+                Fail("OS2010", callee.line, callee.col,
+                     "`" + m + "` converts " + cv.from1 + (std::string(cv.from1) != cv.from2 ? std::string(" or ") + cv.from2 : "") +
+                         ", not " + t->name + " (convert to a vector of the same lane width; `T.FromBits` keeps the bits)");
+            VecArgs(e, 1, {}, m, callee);
+            e.vecOp = cv.op;
+            return VecType(cv.to);
+        }
+        if (m == "Store") {
+            if (e.kids.size() != 3)
+                Fail("OS2005", callee.line, callee.col, "`Store` takes 2 arguments (an array or slice and an index), got " +
+                                                        std::to_string(e.kids.size() - 1));
+            VecMemory(*e.kids[1], t, "Store", true);
+            VecIndex(*e.kids[2], *e.kids[1], t);
+            e.builtin = kVecStore;
+            return voidT;
+        }
+        (void)uns;
+        Fail("OS2010", callee.line, callee.col,
+             t->name + " has no method `" + m + "` (vectors have Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual, "
+                       "Select, Any, All, Min, Max, Abs, Sqrt, Sum, Not, AndNot, Shuffle, ShuffleWith, Store and the To "
+                       "conversions)");
+    }
+    // An operator with a vector on its left (null when the left side is not a vector: then it is checked already and
+    // marked prechecked, as the rest of Binary expects).
+    const Type* VecBinary(Expr& e, const Type* want) {
+        Expr& l = *e.kids[0];
+        Expr& r = *e.kids[1];
+        const std::string& op = e.op;
+        const bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+        const bool shift = op == "<<" || op == ">>";
+        if (IsAnyLiteral(l)) return nullptr;
+        const Type* lt = Check(l, cmp ? nullptr : shift ? (want && want->IsInt() ? want : nullptr) : want);
+        if (!lt->simd) {
+            l.prechecked = true;
+            return nullptr;
+        }
+        const bool fl = VecFloat(lt);
+        Consume(l, false);
+        e.builtin = kVecOp;
+        e.made = lt;
+        if (shift) {
+            if (fl) Fail("OS2012", e.line, e.col, "`" + op + "` needs an integer vector, found " + lt->name);
+            const Type* b = Check(r, IsLiteralConst(r) ? i64 : nullptr);
+            if (!b->IsInt()) FailAt("OS2002", r, "`" + op + "` on " + lt->name + " shifts every lane by an integer, found " + b->name);
+            if (r.isConst && (r.value < 0 || r.value >= lt->elem->size * 8))
+                FailAt("OS2015", r, "shift by " + Dec(r.value) + " is past the width of the " + lt->elem->name + " lanes of " + lt->name);
+            e.vecOp = op == "<<" ? kVShl : kVShr;
+            return lt;
+        }
+        const Type* rt = Check(r, lt);
+        if (rt != lt) Fail("OS2012", e.line, e.col, "`" + op + "` needs two " + lt->name + " values, found " + lt->name + " and " + rt->name);
+        Consume(r, false);
+        if (cmp) {
+            if (op == "==" || op == "!=") {
+                e.vecOp = op == "==" ? kVSame : kVDiffer;
+                return boolT;
+            }
+            static const std::map<std::string, std::string> named = {{"<", "Less"}, {"<=", "LessOrEqual"}, {">", "Greater"},
+                                                                     {">=", "GreaterOrEqual"}};
+            Fail("OS2012", e.line, e.col, "`" + op + "` does not order " + lt->name + " values: a." + named.at(op) +
+                                              "(b) compares them lane by lane (a mask)");
+        }
+        if (op == "+") e.vecOp = kVAdd;
+        else if (op == "-") e.vecOp = kVSub;
+        else if (op == "*") e.vecOp = kVMul;
+        else if (op == "/" && fl) e.vecOp = kVDiv;
+        else if (op == "&" && !fl) e.vecOp = kVAnd;
+        else if (op == "|" && !fl) e.vecOp = kVOr;
+        else if (op == "^" && !fl) e.vecOp = kVXor;
+        else if (op == "/")
+            Fail("OS2012", e.line, e.col, "`/` is for float vectors: " + lt->name + " has no lane by lane division");
+        else
+            Fail("OS2012", e.line, e.col, "`" + op + "` is not an operator of " + lt->name);
+        return lt;
+    }
+
     const Type* TypeCallee(Expr& e, Expr& callee) {
         const std::string& name = callee.text;
         std::vector<const Type*> pre;
@@ -5005,8 +5283,9 @@ private:
                                                         "string_view", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32",
                                                         "u64", "usize", "f32", "f64", "str", "sbyte", "byte", "uint", "ulong",
                                                         "ushort", "signed", "unsigned"};
-            if (!known && !prims.count(name) && name.find(' ') == std::string::npos) return nullptr;
+            if (!known && !prims.count(name) && name.find(' ') == std::string::npos && !VecType(name)) return nullptr;
             t = Resolve(r, *mod);
+            if (t->simd) return VecMake(e, callee, t);
         }
         e.builtin = kMake;
         e.made = t;

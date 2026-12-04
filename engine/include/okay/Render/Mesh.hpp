@@ -1583,9 +1583,12 @@ public:
         std::vector<int>   tris, pf, sl;
         std::vector<Color> fc;
         std::vector<Vec2>  cuv;
+        // A triangle that names a vertex that does not exist is dropped too: reading remap[] with it read past the list
+        // (QuadRemesh's hostile-input check crashed with an access violation on Windows, 2026-12-04).
+        auto mapped = [&](int v) { return v >= 0 && v < (int)remap.size() ? remap[(std::size_t)v] : -1; };
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
-            int a = remap[triangles[i]], b = remap[triangles[i + 1]], c = remap[triangles[i + 2]];
-            if (a != b && b != c && a != c) {
+            int a = mapped(triangles[i]), b = mapped(triangles[i + 1]), c = mapped(triangles[i + 2]);
+            if (a >= 0 && b >= 0 && c >= 0 && a != b && b != c && a != c) {
                 tris.insert(tris.end(), {a, b, c}); // skip degenerate
                 if (hadFC) fc.push_back(triColors[i / 3]);
                 if (hadPF) pf.push_back(polyFace[i / 3]);

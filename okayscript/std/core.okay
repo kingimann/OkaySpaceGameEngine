@@ -910,6 +910,15 @@ unsafe void ErrTrace(ptr<u64> site, ptr<u64> fp, ptr<u32> w) {
 
 u32 panicking = 0  // threads (design note 30): the first panic prints and ends the process; a second one waits
 
+// An object built with `--panic-hook` (design note 57) hands its panics to the host program before the process ends:
+// the engine logs them and writes its crash report. The hook gets the failed check's message, file, line and column
+// (the full text with its numbers has already gone to standard error). If the hook returns, the process ends as
+// without it; it may also end the process itself.
+when panic_hook {
+    extern "C" void okayscript_panic(ptr<u8> message, u64 messageLength, ptr<u8> file, u64 fileLength, i64 line,
+                                     i64 column)
+}
+
 public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
     unsafe {
         if (sys.AtomicExchange(&panicking, 1) != 0) {
@@ -969,6 +978,10 @@ public void PanicSite(ptr<u64> site, i64 a, i64 b, i64 c) {
             ErrStr(":")
             ErrNumber(site[5] as i64, true)
             ErrStr("\n")
+            when panic_hook {
+                okayscript_panic(site[0] as ptr<u8>, site[1], site[2] as ptr<u8>, site[3], site[4] as i64,
+                                 site[5] as i64)
+            }
         } else {
             ErrTrace(site, sys.FramePointer(), table)
         }

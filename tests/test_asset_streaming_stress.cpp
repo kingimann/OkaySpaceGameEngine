@@ -37,6 +37,19 @@ constexpr float kCell = 40.0f;
 constexpr int   kMeshes = 6, kTextures = 6;
 constexpr int   kFrames = 900;       // 15 s at 60 fps
 
+// Pop-in is checked against the work the streamer has to do, not against this machine's speed. The camera moves a fixed
+// distance per frame (a frame is 1/60 s of wall time, see PaceFrame), and every cell it comes near must be read and
+// parsed (job threads) and its objects made (main thread, at most the frame budget per frame). On a machine where that
+// work costs k times as much, the same flight leaves the cells k times further behind the camera however well the streamer
+// works: the Windows test machine made the heavy world up front in 84 s against 7.6 s here, and failed the light world's
+// pop-in check once in three runs. So the cost of one cell is measured first (FramesPerCell), in frames of the budget; the
+// flight was designed for about kDesignFramesPerCell, and a machine that needs more flies the same path more slowly by the
+// same factor: the streamer then has the same work per frame of flight as on the design machine, and the 10% limit proves
+// the same thing. At most kMaxSlower times slower (the flight then takes 45 s); a machine slower than that has its pop-in
+// reported and NOT checked, and the test prints that it did not check it.
+constexpr double kDesignFramesPerCell = 6.0;   // measured: 4.3 to 5.9 on the Linux machines the flight was tuned on
+constexpr double kMaxSlower = 3.0;
+
 double WallMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -72,9 +85,9 @@ double Percentile(std::vector<double> v, double p) {
     return v[i];
 }
 
-// The camera path: diagonally across the world, then back along the middle.
-Vec3 PathAt(int frame) {
-    const float t = float(frame) / float(kFrames);
+// The camera path: diagonally across the world, then back along the middle, in `frames` frames.
+Vec3 PathAt(int frame, int frames = kFrames) {
+    const float t = float(frame) / float(frames);
     const float span = kGrid * kCell;
     if (t < 0.6f) {
         const float u = t / 0.6f;
@@ -132,6 +145,7 @@ struct RunResult {
     std::vector<double> frameMs, streamMs;
     double firstFrameMs = 0.0;    // up front: the load before the flight
     int popInFrames = 0;
+    int popInFrom = 0;            // streamed: pop-in is counted after this frame (the first cells come in before it)
     int maxObjects = 0;
     std::size_t maxResidentBytes = 0;
     double rssMB = 0.0;
@@ -145,7 +159,7 @@ void DrawLine(Image& img, int x0, int y0, int x1, int y1, const Color& c) {
     }
 }
 
-void SaveCellMap(const std::string& path, const WorldStreamer& ws, int frame) {
+void SaveCellMap(const std::string& path, const WorldStreamer& ws, int frame, int frames) {
     const int px = 24;
     Image img(kGrid * px, kGrid * px);
     img.Fill(Color(0.08f, 0.08f, 0.1f, 1.0f));
@@ -163,12 +177,12 @@ void SaveCellMap(const std::string& path, const WorldStreamer& ws, int frame) {
                 for (int xx = 1; xx < px - 1; ++xx) img.SetPixel(x * px + xx, (kGrid - 1 - z) * px + y, c);
         }
     const float scale = float(px) / kCell;
-    for (int f = 1; f <= kFrames; ++f) {   // the path, and where the camera is now
-        const Vec3 a = PathAt(f - 1), b = PathAt(f);
+    for (int f = 1; f <= frames; ++f) {   // the path, and where the camera is now
+        const Vec3 a = PathAt(f - 1, frames), b = PathAt(f, frames);
         DrawLine(img, int(a.x * scale), int(kGrid * px - a.z * scale), int(b.x * scale), int(kGrid * px - b.z * scale),
                  f <= frame ? Color(1, 1, 1, 1) : Color(0.5f, 0.5f, 0.55f, 1.0f));
     }
-    const Vec3 p = PathAt(frame);
+    const Vec3 p = PathAt(frame, frames);
     for (int dy = -3; dy <= 3; ++dy)
         for (int dx = -3; dx <= 3; ++dx) img.SetPixel(int(p.x * scale) + dx, int(kGrid * px - p.z * scale) + dy, Color(0.3f, 0.6f, 1.0f, 1.0f));
     img.SavePNG(path);
@@ -198,8 +212,10 @@ void SaveFrameGraph(const std::string& path, const RunResult& streamed, const Ru
     img.SavePNG(path);
 }
 
-RunResult RunStreamed(const fs::path& dir, const std::string& shots) {
+// `frames`: the flight's length (kFrames, or longer on a machine slower than the design one: see FramesPerCell).
+RunResult RunStreamed(const fs::path& dir, const std::string& shots, int frames) {
     RunResult r;
+    r.popInFrom = 60 * frames / kFrames;   // 1 s of the design flight, scaled with it
     Scene scene("streamed");
     scene.physicsEnabled = false;
     scene.SetStreamClock(NowMs);   // the frame budget counts this thread's CPU time (see NowMs)
@@ -208,9 +224,9 @@ RunResult RunStreamed(const fs::path& dir, const std::string& shots) {
     ws->cellSize = kCell; ws->loadRadius = 2; ws->unloadRadius = 3;
     ws->folder = (dir / "cells").string(); ws->prefix = "cell"; ws->target = "Cam";
     AssetManager& am = AssetManager::Instance();
-    const int shotFrames[3] = {60, 330, 700};
-    for (int f = 0; f < kFrames; ++f) {
-        const Vec3 p = PathAt(f), q = PathAt(f + 1);
+    const int shotFrames[3] = {60 * frames / kFrames, 330 * frames / kFrames, 700 * frames / kFrames};
+    for (int f = 0; f < frames; ++f) {
+        const Vec3 p = PathAt(f, frames), q = PathAt(f + 1, frames);
         cam->transform->localPosition = p;
         if ((q - p).Magnitude() > 1e-4f) cam->transform->LookAt(q, Vec3{0, 1, 0});
         const double t0 = NowMs(), w0 = WallMs();
@@ -227,7 +243,7 @@ RunResult RunStreamed(const fs::path& dir, const std::string& shots) {
         }
         // Pop-in: a cell next to the camera (its own and the ring around it) that is not in yet.
         int cx = 0, cz = 0;
-        if (f > 60 && ws->CurrentCell(cx, cz)) {
+        if (f > r.popInFrom && ws->CurrentCell(cx, cz)) {
             bool missing = false;
             for (int z = cz - 1; z <= cz + 1; ++z)
                 for (int x = cx - 1; x <= cx + 1; ++x)
@@ -238,7 +254,7 @@ RunResult RunStreamed(const fs::path& dir, const std::string& shots) {
         r.maxResidentBytes = std::max(r.maxResidentBytes, am.GetStreamStats().residentBytes + textures::GetStats().bytes);
         if (!shots.empty())
             for (int s = 0; s < 3; ++s)
-                if (f == shotFrames[s]) SaveCellMap(shots + "/stream_cells_" + std::to_string(s + 1) + ".png", *ws, f);
+                if (f == shotFrames[s]) SaveCellMap(shots + "/stream_cells_" + std::to_string(s + 1) + ".png", *ws, f, frames);
     }
     r.rssMB = RssMB();
     return r;
@@ -274,6 +290,24 @@ RunResult RunUpFront(const fs::path& dir) {
     r.rssMB = RssMB();
     return r;
 }
+// What one cell costs to make on this machine, in frames of the streaming budget: the median of five cells made in one go
+// on the main thread (read, parse, objects; the shared mesh files already loaded), timed on the clock the budget counts.
+double FramesPerCell(const fs::path& dir, double budgetMs) {
+    Scene scene("calibrate");
+    scene.physicsEnabled = false;
+    auto make = [&](int cx) {
+        const std::string name = "cell_" + std::to_string(cx) + "_" + std::to_string(kGrid - 1);
+        return SceneSerializer::InstantiateFromFile(scene, (dir / "cells" / (name + ".okayprefab")).string()) != nullptr;
+    };
+    CHECK(make(0));   // loads the mesh files every cell shares
+    std::vector<double> ms;
+    for (int cx = 1; cx <= 5; ++cx) {
+        const double t0 = NowMs();
+        CHECK(make(cx));
+        ms.push_back(NowMs() - t0);
+    }
+    return Percentile(ms, 0.5) / budgetMs;
+}
 } // namespace
 
 int main() {
@@ -286,11 +320,17 @@ int main() {
                 kGrid * kGrid, total, kMeshes, kTextures, kFrames);
     std::printf("  %-16s %10s %10s %10s %10s %12s %12s %10s %10s %8s\n", "run", "first ms", "max ms", "p99 ms", "p50 ms",
                 "stream p99", "max objects", "assets MB", "RSS +MB", "pop-in");
+    // Every row and note is printed as it comes and again at the end: the engine's log lines come in between, and a test
+    // runner that shows only the end of a failed test's output (the Windows one shows 25 lines) still shows them all.
+    std::vector<std::string> summary;
+    auto say = [&](const std::string& line) { std::printf("%s\n", line.c_str()); summary.push_back(line); };
     auto row = [&](const char* name, const RunResult& r, double rssBase) {
-        std::printf("  %-16s %10.2f %10.2f %10.2f %10.2f %12.2f %12d %10.1f %10.1f %8d\n", name, r.firstFrameMs,
-                    *std::max_element(r.frameMs.begin(), r.frameMs.end()), Percentile(r.frameMs, 0.99),
-                    Percentile(r.frameMs, 0.5), Percentile(r.streamMs, 0.99), r.maxObjects,
-                    r.maxResidentBytes / 1048576.0, r.rssMB - rssBase, r.popInFrames);
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "  %-16s %10.2f %10.2f %10.2f %10.2f %12.2f %12d %10.1f %10.1f %8d", name, r.firstFrameMs,
+                      *std::max_element(r.frameMs.begin(), r.frameMs.end()), Percentile(r.frameMs, 0.99),
+                      Percentile(r.frameMs, 0.5), Percentile(r.streamMs, 0.99), r.maxObjects,
+                      r.maxResidentBytes / 1048576.0, r.rssMB - rssBase, r.popInFrames);
+        say(buf);
     };
 
     const int passes = std::getenv("OKAY_STRESS_LIGHT_ONLY") ? 1 : 2;
@@ -300,10 +340,24 @@ int main() {
         fs::remove_all(dir);
         BuildWorld(dir, heavy);
 
+        // The flight's length (see kDesignFramesPerCell). Only the typical world's pop-in is checked, so only its flight
+        // is lengthened; the heavy world flies at the design speed and its pop-in is reported.
+        int frames = kFrames;
+        double slower = 1.0;
+        if (!heavy) {
+            const double perCell = FramesPerCell(dir, am.FrameBudgetMs());
+            slower = perCell / kDesignFramesPerCell;
+            frames = static_cast<int>(kFrames * std::min(std::max(slower, 1.0), kMaxSlower));
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "  a cell costs %.1f frames of the %.1f ms budget here (design %.1f): %.2fx the design's work, flight %d frames",
+                          perCell, am.FrameBudgetMs(), kDesignFramesPerCell, slower, frames);
+            say(buf);
+        }
+
         am.ResetStreamingForTests();
         textures::ResetForTests();
         const double rss0 = RssMB();
-        const RunResult s = RunStreamed(dir, heavy ? std::string() : shots);
+        const RunResult s = RunStreamed(dir, heavy ? std::string() : shots, frames);
         const StreamStats st = am.GetStreamStats();
         const double budget = am.FrameBudgetMs();
         if (!heavy)
@@ -328,7 +382,14 @@ int main() {
             // Typical objects: the streaming work per frame stays within the budget plus one object, and the cells
             // near the camera are in on time.
             CHECK(Percentile(s.streamMs, 0.99) <= budget + 2.0);
-            CHECK(s.popInFrames <= (kFrames - 61) / 10);
+            // At most 10% of the frames after the first second (of the design flight) with a nearby cell missing.
+            const int counted = frames - 1 - s.popInFrom;
+            if (slower <= kMaxSlower) {
+                CHECK(s.popInFrames <= counted / 10);
+            } else {
+                say("  pop-in NOT CHECKED: this machine needs more than " + std::to_string(int(kMaxSlower)) +
+                    "x the design's work per cell; " + std::to_string(s.popInFrames) + " of " + std::to_string(counted) + " frames");
+            }
         }
         // Heavy objects (about 10 ms each to parse on the main thread): the budget can only stop between objects,
         // so those frames go over it by one object. Reported, not checked (round 2: parse on the job threads).
@@ -336,5 +397,7 @@ int main() {
         textures::ResetForTests();
         fs::remove_all(dir);
     }
+    std::printf("  summary (the lines above, again):\n");
+    for (const std::string& line : summary) std::printf("%s\n", line.c_str());
     TEST_MAIN_RESULT();
 }

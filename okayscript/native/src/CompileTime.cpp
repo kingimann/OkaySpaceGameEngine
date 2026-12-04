@@ -1,4 +1,4 @@
-// Running OkayScript functions while compiling (design note 56). An interpreter over the checked syntax tree: values
+// Running OkayScript functions while compiling (design note 57). An interpreter over the checked syntax tree: values
 // are their bytes as laid out in memory (the same layout the lowering gives them), so the result goes into the
 // program's data as it is. It runs the parts of the language a table needs: numbers, bools, chars, floats, arrays and
 // structs, locals, `ref` parameters, if / while / do / for / foreach / switch, and calls of plain functions. Anything

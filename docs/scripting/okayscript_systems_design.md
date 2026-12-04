@@ -1230,7 +1230,7 @@ section 19. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not
   statements, then leaves the switch; an empty case is an error (OS2026) and `case 1, 2:` shares a body. Duplicate
   values or two `default`s are OS2025. Lowered as a chain of compares (no jump table).
 - **Arrays `T[N]`** (values; dims are C-style: `i32[3][2]` is 3 arrays of 2), literals `[a, b]`, copy on assignment,
-  at most 1 MiB per array type (OS2021; since section 55 up to 1 GiB, over 1 MiB only as a module variable).
+  at most 1 MiB per array type (OS2021; since section 56 up to 1 GiB, over 1 MiB only as a module variable).
   **Slices `T[]`** (16 bytes: pointer and length) are views made from an array
   or a range `a[lo..hi]`, `a[..hi]`, `a[lo..]`, `a[..]`; `.length` is `u64`. Slices may only be locals and parameters;
   as a field, element, module variable or result they are OS2011 (stage 5, borrows). **`foreach (x in e)`** and
@@ -1951,9 +1951,9 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
-| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 56): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
+| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 57): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
 | 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
-| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 55): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<u8>` is the growable buffer (section 22) |
+| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 56): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<unsigned char>` is the growable buffer (section 22) |
 | 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
 | 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
 
@@ -1966,11 +1966,11 @@ it and the switch is made in the same change that deletes the C++ copy (rules 17
 
 | Order | Code | Lines | Needs | C++ test |
 |---|---|---|---|---|
-| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) and PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp`; Noise done 2026-12-02 (section 21.5); PCG32 done 2026-12-04 (section 58: `okayscript/engine/core/rng.okay`, the same numbers and state text, Gaussian within 1 ulp; NextUInt32 1.9 times slower with `--release`) |
-| 2 | CRC32 and Adler32 (`Core/ImageWrite.hpp` Crc32, `Core/Inflate.hpp` Adler32) | 32 | C interop | `tests/test_brotli.cpp:50-68`; done 2026-12-04 (section 58: `okayscript/engine/core/checksum.okay`, the same values; CRC-32 as fast, Adler-32 1.2 times slower with `--release`) |
-| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp`; done 2026-12-04 (section 58: `okayscript/engine/core/base64.okay`, the same bytes and answers; 0.5 to 1.6 times the C++ time with `--release`) |
-| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208`; done 2026-12-04 (section 58: `okayscript/engine/math/bounds.okay`, the same bits; Raycast 1.4 times slower with `--release`) |
-| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp`; done 2026-12-04 (section 58: `okayscript/engine/core/utf8.okay` on std.core's decoder and encoder, now the only ones; the same results; 0.7 to 1.3 times the C++ time with `--release`) |
+| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) and PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp`; Noise done 2026-12-02 (section 21.5); PCG32 done 2026-12-04 (section 59: `okayscript/engine/core/rng.okay`, the same numbers and state text, Gaussian within 1 ulp; NextUInt32 1.9 times slower with `--release`) |
+| 2 | CRC32 and Adler32 (`Core/ImageWrite.hpp` Crc32, `Core/Inflate.hpp` Adler32) | 32 | C interop | `tests/test_brotli.cpp:50-68`; done 2026-12-04 (section 59: `okayscript/engine/core/checksum.okay`, the same values; CRC-32 as fast, Adler-32 1.2 times slower with `--release`) |
+| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp`; done 2026-12-04 (section 59: `okayscript/engine/core/base64.okay`, the same bytes and answers; 0.5 to 1.6 times the C++ time with `--release`) |
+| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `std.math` | `tests/test_math_geometry.cpp:157-208`; done 2026-12-04 (section 59: `okayscript/engine/math/bounds.okay`, the same bits; Raycast 1.4 times slower with `--release`) |
+| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp`; done 2026-12-04 (section 59: `okayscript/engine/core/utf8.okay` on std.core's decoder and encoder, now the only ones; the same results; 0.7 to 1.3 times the C++ time with `--release`) |
 | 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp`; done 2026-12-03 (section 27: `okayscript/native/selfhost/lexer.okay`, same token dump as the C++, 15 to 23 times slower) |
 
 ### 23.4 Decisions taken (defaults; the owner can change them)
@@ -4446,7 +4446,7 @@ type. Where such a value may live:
 - **Module variables over 1 MiB** live in memory the program maps when it starts: the data item is one 8-byte word,
   and `main` fills it with zeroed pages from std.mem's `OsMap` (mmap on Linux, VirtualAlloc on Windows, through the
   one table of OS calls) before anything else runs. Every use loads that address first (one load, then the same code
-  as for any module variable). So a program with `u8[16777216] buffer` is about 190 KB, not 16 MiB, on all three
+  as for any module variable). So a program with `unsigned char[16777216] buffer` is about 190 KB, not 16 MiB, on all three
   targets. Such a variable starts as zeros and takes no starting value; it cannot be `threadlocal` (each thread would
   need its own copy) or hold values that need cleanup, and it is not done yet in `--emit obj` objects (the host's
   program has no start of ours to map it): each is refused with OS2021.
@@ -4455,7 +4455,7 @@ type. Where such a value may live:
   parameter of a large array type is allowed.
 - Array literals stay at most 1 MiB (they are built on the stack).
 
-Growable byte buffers, the other half of row 23, are `List<u8>` (section 22).
+Growable byte buffers, the other half of row 23, are `List<unsigned char>` (section 22).
 
 Tests: `run/big_global.okay` (a 16 MiB buffer, a 2.4 MB table passed with `ref`, a struct with a 4 MiB array; reads,
 writes and the starting zeros) on all three targets and with `--release`; `bad/big_local`, `bad/big_param`,
@@ -4464,10 +4464,10 @@ writes and the starting zeros) on all three targets and with `--release`; `bad/b
 **Written from** the mmap(2) and VirtualAlloc behaviour std.mem already uses (design note 22); our own code. Possible IP
 conflicts: none found.
 
-## 56. Tables computed while compiling (2026-12-04)
+## 57. Tables computed while compiling (2026-12-04)
 
 Row 21 of 23.2. A module variable's starting value may now be a call of a function of the program:
-`u32[256] crcTable = MakeCrcTable()`. The checker runs the call after every body is checked (`CompileTime.cpp`), on
+`unsigned int[256] crcTable = MakeCrcTable()`. The checker runs the call after every body is checked (`CompileTime.cpp`), on
 the checked syntax tree, and puts the result's bytes in the program's data, so nothing runs when the program starts and
 the table costs no start-up time (file readers and audio decoders build their tables this way).
 
@@ -4479,12 +4479,12 @@ the table costs no start-up time (file readers and audio decoders build their ta
   `return`, calls of other functions of the program (also recursive, up to 1,000 deep), casts and constants.
 - **What it refuses**, with OS2020 "while running this at compile time: ..." at the exact place: reading or changing
   another module variable (only constants are known then), methods, `unsafe` code and pointers, functions that throw,
-  `match`, lambdas, the heap (`List`, `String`, classes) and system calls; a panic (the message is the one the
+  `match`, lambdas, the heap (`List`, `string`, classes) and system calls; a panic (the message is the one the
   program would print); more than 20,000,000 steps (about 2 seconds here); calls nested over 1,000 deep. A
   starting value that is a call inside a larger expression (`five() + 1`) is still OS2020 (only a whole call is run).
-- Module variables over 1 MiB (section 55) still start as zeros: a computed table must fit in 1 MiB.
+- Module variables over 1 MiB (section 56) still start as zeros: a computed table must fit in 1 MiB.
 
-Not done yet (listed, not dropped): methods, `match` and enums, and `List`/`String` inside a compile-time call (they
+Not done yet (listed, not dropped): methods, `match` and enums, and `List`/`string` inside a compile-time call (they
 need the heap model in the interpreter). They are the next step of row 21 when an engine port needs them.
 
 Tests: `run/compile_time_table.okay` (the CRC-32 table, checked against hand-worked entries 1, 128 and 255 and the CRC
@@ -4493,7 +4493,30 @@ of "hello"; a struct with a default-free literal computed from a loop) on all th
 
 **Written from** the language's own rules (sections 2, 3.2 and 22) and IEEE 754; our own code. Possible IP conflicts:
 none found.
-## 56. Comparative ports 2 to 5 and PCG32 (2026-12-04)
+## 58. A panic hook for the program an object is linked into (2026-12-04)
+
+Needed before any engine system written in OkayScript can be a verified replacement (the migration tracker,
+`docs/status/okayscript_migration.md`): a failed check inside OkayScript code linked into the engine ended the
+process at once (section 21.3), so the engine could not log it or write its crash report.
+
+- `okayscript build --emit obj --panic-hook` makes the object's panics call the host's
+  `extern "C" void okayscript_panic(const char* message, unsigned long messageLength, const char* file,
+  unsigned long fileLength, long line, long column)` after the usual text on standard error. If the hook returns, the
+  process ends with exit code 70 as before; the hook may also end it itself.
+- How: a new build constant `panic_hook` for `when` (design note 48), true only with `--panic-hook`; std.core declares
+  the hook and calls it inside `when panic_hook { }`, so an object built without the option, and every executable,
+  compiles to the same code as before. `--panic-hook` without `--emit obj` is a usage error (a program of ours handles
+  its own panics).
+- Not done: a weak symbol (so the hook could be optional in one object), and turning a panic into an error the engine
+  recovers from (the OkayScript frames would need cleanup on the way out). The engine's hook logs, writes the crash
+  report and ends the process.
+
+Tests: `interop/panic_hook` (the host's hook sees the message and place; exit code 70) on linux-x64, the shared-library
+run and the Windows stand-ins.
+
+**Written from** our own section 21.3; our own code. Possible IP conflicts: none found.
+
+## 59. Comparative ports 2 to 5 and PCG32 (2026-12-04)
 
 Rows 1 to 5 of 23.3. Five more pieces of the engine written in OkayScript, each linked into one C++ test program with
 the C++ original (`okayscript build --emit obj`, section 21) and run on the same random inputs. The engine keeps running
@@ -4545,7 +4568,7 @@ decoder (`DecodeUtf8At` in `okayscript/native/selfhost/lexer.okay`) now calls `U
 results, two rules changed: a broken sequence now takes its maximal subpart (the bytes that were right so far, at least
 one; Unicode section 3.9), not always one byte, so a cut-short character is one U+FFFD and not one per byte; and
 `Utf8Encode` writes U+FFFD for a surrogate or a value above U+10FFFF (a `char` is always a scalar, so `print` and
-`String.Push` are unchanged). `Utf8Decode` with 0 bytes left gives 0 and takes 0. Valid text is decoded by the same
+`string.Push` are unchanged). `Utf8Decode` with 0 bytes left gives 0 and takes 0. Valid text is decoded by the same
 straight-line code as before (the broken case goes to a new `Utf8BrokenLength`); the benchmark check
 (`tests/bench/bench_check.py`, arm64 counts) shows +0.00% on all 12 benchmarks. `std.text`'s `AppendUtf16(List<u16>,
 str)` told a broken byte from a real U+FFFD by its length of 1; it now checks for the three bytes EF BF BD. New run test
@@ -4554,7 +4577,7 @@ nothing left, and the encoder on surrogates and U+110000. The selfhost compariso
 the C++ lexer.
 
 **How the ports look.** Each keeps the C++ structure and order of operations (rule: same results first), as plain
-functions over `ptr<u8>` and a length inside `unsafe`, with methods where the C++ has an object (`Bounds`, `Rng`:
+functions over `ptr<unsigned char>` and a length inside `unsafe`, with methods where the C++ has an object (`Bounds`, `Rng`:
 `Rng(seed, stream)` through `Init`), default arguments where the C++ has them, and an `export "C"` function per entry
 point for the test. The CRC-32 and Base64 tables are made on the first call (the language has no values computed while
 compiling); every call makes the same table, so two threads that both make it write the same numbers. `compare_util.hpp`
@@ -4568,14 +4591,14 @@ gained the shared input sequence, count line and timing helpers the five tests u
   Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
 - No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
 - No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
-- An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 55); none of these needed one.
+- An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 56); none of these needed one.
 
 **Not done.** Rng's `Shuffle` and `Choose` are templates over any container in C++; the port has `ShuffleI32` over
-`i32`s and leaves `Choose` (one call of `Below`) to the caller. `Fork(const char*)` is `ForkNamed(str)` and, at the C
+`int`s and leaves `Choose` (one call of `Below`) to the caller. `Fork(const char*)` is `ForkNamed(string_view)` and, at the C
 boundary, a pointer and a length. `okay::utf8::ToWide`/`FromWide` (the platform's wchar_t) are not ported: OkayScript
 has no wchar_t; ToUtf16/ToUtf32 are what they call. Bounds keeps C++'s `Encapsulate`, `Expand` overloads under
 `EncapsulatePoint`/`Encapsulate` and `Expand`/`ExpandBy` (OkayScript has no overloading). `std.text`'s
-`String.AppendUtf16` and the port's `FromUtf16` still both join surrogate pairs (one into a String, one into a buffer);
+`string.AppendUtf16` and the port's `FromUtf16` still both join surrogate pairs (one into a String, one into a buffer);
 both encode through `Utf8Encode`. Found on the way, in the engine (not changed, the engine's C++ is not this work's):
 the engine has two Adler-32 copies, `okay::inflate::detail::Adler32` (header) and `okay::ImageWrite::Adler32`
 (`engine/src/Core/ImageWrite.cpp`), the same function. Unverified: the ARM64 runs (objects built here, run in

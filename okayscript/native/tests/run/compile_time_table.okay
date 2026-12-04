@@ -1,6 +1,6 @@
 module compile_time_table
 
-// Module variables whose starting value is a call (design note 56): the compiler runs the call while compiling and
+// Module variables whose starting value is a call (design note 57): the compiler runs the call while compiling and
 // puts the result in the program's data, so nothing runs when the program starts.
 
 unsigned int[256] MakeCrcTable() {

@@ -1,6 +1,6 @@
 module big_global
 
-// Module variables over 1 MiB (design note 55): they live in zeroed memory the program maps when it starts, so the
+// Module variables over 1 MiB (design note 56): they live in zeroed memory the program maps when it starts, so the
 // executable stays small; they start as zeros and are read and changed like any module variable.
 unsigned char[16777216] buffer             // 16 MiB
 long[300000] table               // 2.4 MB

@@ -1,4 +1,4 @@
-// A comparative port (docs/scripting/okayscript_systems_design.md section 58): the engine's UTF-8 helpers
+// A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's UTF-8 helpers
 // (engine/include/okay/Core/Utf8.hpp, okay::utf8) against their OkayScript port (okayscript/engine/core/utf8.okay,
 // compiled with `okayscript build --emit obj` and linked here; it decodes and encodes through std.core's Utf8Decode
 // and Utf8Encode, the language's one copy). Random text: well-formed characters of every length, mixed with the

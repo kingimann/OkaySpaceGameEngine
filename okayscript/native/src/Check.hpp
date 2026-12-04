@@ -254,7 +254,7 @@ struct GlobalInfo {
     std::vector<InitItem> init;  // everything not listed starts as zero
     int state = 0;
     int tlsOffset = -1;  // a `threadlocal` variable: its offset in each thread's thread-local area (design note 30)
-    bool mapped = false;  // over 1 MiB: the data item holds the address of memory main maps at start (design note 55)
+    bool mapped = false;  // over 1 MiB: the data item holds the address of memory main maps at start (design note 56)
 };
 
 // Calls that are not calls of a function in the program.
@@ -315,7 +315,7 @@ struct Program {
     // thread's block; the thread-local area's size (a multiple of 16); the functions `spawn` starts (each gets an entry
     // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
     bool usesThreads = false;
-    bool usesMappedGlobals = false;  // a module variable over 1 MiB (design note 55): main maps its memory first
+    bool usesMappedGlobals = false;  // a module variable over 1 MiB (design note 56): main maps its memory first
     int tlsSize = 0;
     std::vector<int> cleanupGlobals;  // module variables holding a `C?` (class), cleaned up when main ends (38.7)
     std::vector<int> spawns;

@@ -1,6 +1,6 @@
 module ct_panic
 
-// A call run while compiling (design note 56) that goes past the end of an array stops the build. OS2020.
+// A call run while compiling (design note 57) that goes past the end of an array stops the build. OS2020.
 int[4] Fill() {
     int[4] t
     for (long i = 0; i <= 4; i++) {

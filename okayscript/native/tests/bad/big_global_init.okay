@@ -1,6 +1,6 @@
 module big_global_init
 
-// A module variable over 1 MiB starts as zeros (design note 55): it takes no starting value. OS2021.
+// A module variable over 1 MiB starts as zeros (design note 56): it takes no starting value. OS2021.
 struct Grid {
     int width = 4
     float[1048576] cells

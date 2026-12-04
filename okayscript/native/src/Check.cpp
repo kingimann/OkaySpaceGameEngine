@@ -321,7 +321,7 @@ struct ModScope {
 };
 
 // The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
-// small. A module variable may be larger (design note 55): one over this lives in memory the program maps at start.
+// small. A module variable may be larger (design note 56): one over this lives in memory the program maps at start.
 constexpr long long kMaxArrayBytes = 1 << 20;
 // The most bytes one type may take (an array type, a struct): 1 GiB.
 constexpr long long kMaxTypeBytes = 1 << 30;
@@ -403,7 +403,7 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
-        if (P.usesMappedGlobals) {  // design note 55: main maps the memory of module variables over 1 MiB with OsMap
+        if (P.usesMappedGlobals) {  // design note 56: main maps the memory of module variables over 1 MiB with OsMap
             ModScope& memScope = ScopeOf("std.mem");
             auto it = memScope.funcs.find("OsMap");
             if (it == memScope.funcs.end()) Fail("OS2001", 1, 1, "std.mem has no OsMap");
@@ -2066,7 +2066,7 @@ private:
         c.isFloat = c.type->IsFloat();
     }
 
-    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 55).
+    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 56).
     void StackFits(const Type* t, int line, int col, const std::string& what) {
         if (t && t->size > kMaxArrayBytes)
             Fail("OS2021", line, col,
@@ -2096,7 +2096,7 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
-                if (t->size > kMaxArrayBytes) {  // design note 55: in memory mapped when the program starts
+                if (t->size > kMaxArrayBytes) {  // design note 56: in memory mapped when the program starts
                     auto refuse = [&](const std::string& why) {
                         Fail("OS2021", g.decl->line, g.decl->col,
                              "`" + g.name + "` takes " + std::to_string(t->size) + " bytes: " + why);
@@ -2148,7 +2148,7 @@ private:
         P.globals[static_cast<std::size_t>(idx)].state = 2;
     }
 
-    // Calls in module variables' starting values (design note 56), run once every body is checked.
+    // Calls in module variables' starting values (design note 57), run once every body is checked.
     struct Computed {
         int global = -1;
         int offset = 0;
@@ -2188,7 +2188,7 @@ private:
     // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
     void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
         if (e.kind == ExprKind::Call && !e.isConst && e.builtin == 0 && e.callee >= 0) {
-            // A call (design note 56): run after every body is checked (RunCompileTimeCalls), its bytes put here.
+            // A call (design note 57): run after every body is checked (RunCompileTimeCalls), its bytes put here.
             computed_.push_back(Computed{curGlobal_, off, &e});
             P.funcs[static_cast<std::size_t>(e.callee)].used = true;
             return;

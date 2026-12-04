@@ -28,7 +28,7 @@ struct BuildConstants {
     std::string os = "linux";  // linux, windows
     std::string arch = "x64";  // x64, arm64
     bool release = false;      // `okayscript build --release`
-    bool panicHook = false;    // `okayscript build --emit obj --panic-hook`: the host program handles panics (design note 57)
+    bool panicHook = false;    // `okayscript build --emit obj --panic-hook`: the host program handles panics (design note 58)
 };
 
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build = BuildConstants());

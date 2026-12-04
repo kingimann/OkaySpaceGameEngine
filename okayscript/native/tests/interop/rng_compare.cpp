@@ -1,4 +1,4 @@
-// A comparative port (docs/scripting/okayscript_systems_design.md section 58): the engine's deterministic random
+// A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's deterministic random
 // numbers (engine/include/okay/Core/Rng.hpp, okay::Rng, PCG32) against their OkayScript port
 // (okayscript/engine/core/rng.okay, compiled with `okayscript build --emit obj` and linked here). Pairs of generators
 // with the same random seeds and streams draw side by side through every function; the numbers must be the same bits,

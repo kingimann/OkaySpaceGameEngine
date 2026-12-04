@@ -1,4 +1,4 @@
-// A comparative port (docs/scripting/okayscript_systems_design.md section 58): the engine's CRC-32
+// A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's CRC-32
 // (okay::ImageWrite::Crc32, engine/include/okay/Core/ImageWrite.hpp) and Adler-32 (okay::inflate::detail::Adler32,
 // engine/include/okay/Core/Inflate.hpp) against their OkayScript port (okayscript/engine/core/checksum.okay, compiled
 // with `okayscript build --emit obj` and linked here). Random buffers of every length from 0 to a few thousand bytes,

@@ -540,7 +540,7 @@ public:
         // the handler up; once, here, so no other call pays for it).
         if (MainEntry() && P.preludeFn.count("StackGuardStart"))
             CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
-        // Module variables over 1 MiB (design note 55): zeroed memory from the OS before anything uses them.
+        // Module variables over 1 MiB (design note 56): zeroed memory from the OS before anything uses them.
         if (MainEntry() && P.usesMappedGlobals)
             for (const GlobalInfo& g : P.globals) {
                 if (!g.mapped) continue;

@@ -1,4 +1,4 @@
-// Running OkayScript functions while compiling (design note 56): a module variable's starting value may be a call,
+// Running OkayScript functions while compiling (design note 57): a module variable's starting value may be a call,
 // `u32[256] crcTable = MakeCrcTable()`, and the checker runs it here, on the checked syntax tree, so the table is in
 // the program's data and nothing runs at start. Our own code, written from the language's own rules (sections 2, 3.2
 // and 22: integer widths, the debug build's overflow and bounds checks, IEEE 754 arithmetic as the targets do it).

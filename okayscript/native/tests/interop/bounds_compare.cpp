@@ -1,4 +1,4 @@
-// A comparative port (docs/scripting/okayscript_systems_design.md section 58): the engine's axis-aligned box
+// A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's axis-aligned box
 // (engine/include/okay/Math/Bounds.hpp, okay::Bounds / okay::AABB) and its ray test against their OkayScript port
 // (okayscript/engine/math/bounds.okay, compiled with `okayscript build --emit obj` and linked here). Every function is
 // called on the same pseudo-random boxes (empty ones, flat ones, huge ones), points, rays (zero and axis-parallel

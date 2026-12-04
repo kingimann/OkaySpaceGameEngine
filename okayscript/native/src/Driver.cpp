@@ -64,7 +64,7 @@ struct Options {
     bool printAsm = false;  // --asm: the x86-64 listing (OkayCodegen x64/listing.hpp; linux-x64 only)
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
-    bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 57)
+    bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins

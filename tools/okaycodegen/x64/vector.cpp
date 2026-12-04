@@ -61,7 +61,7 @@ public:
         }
         case V::Eq: case V::Ne: case V::Lt: case V::Le: case V::Gt: case V::Ge: return compare();
         case V::Shl: case V::Shr: return shift();
-        case V::Shuffle: return shuffle();
+        case V::Shuffle: return shuffle();  // dup-allow: the same IR operations dispatched per target (see Splat above)
         case V::Sum: return sum();
         case V::Any: case V::All: return anyAll();
         case V::ToFloat: return toFloat();

@@ -126,6 +126,41 @@ void TimeInflate() {
                 big.size(), best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
     CHECK(ok[0] && ok[1]);
 }
+
+// DEFLATE encoding: okay::ImageWrite::Deflate (OkayScript when built with it) against DeflateCpp: the same bytes on 400
+// inputs (every length to 64, then up to 300 KiB: random, repeating and few-valued), each decoded back.
+void CompareDeflate() {
+    int same = 0, back = 0;
+    for (int c = 0; c < 400; ++c) {
+        std::vector<std::uint8_t> data(c < 64 ? static_cast<std::size_t>(c) : (c % 25 == 0 ? 70000 + Next() % 230000 : Next() % 9000));
+        const unsigned kind = static_cast<unsigned>(c % 3);
+        for (std::size_t i = 0; i < data.size(); ++i)
+            data[i] = kind == 0 ? static_cast<std::uint8_t>(Next()) : kind == 1 ? static_cast<std::uint8_t>(i % 97) : static_cast<std::uint8_t>(Next() % 4);
+        const std::vector<std::uint8_t> a = okay::ImageWrite::Deflate(data.data(), data.size());
+        if (a == okay::ImageWrite::DeflateCpp(data.data(), data.size())) ++same;
+        std::vector<std::uint8_t> out;
+        std::size_t used = 0;
+        std::string why;
+        if (okay::inflate::RawCpp(a.data(), a.size(), out, okay::inflate::Options{}, used, why) && out == data) ++back;
+    }
+    std::printf("  %d of 400 inputs encode to the same bytes, %d decode back\n", same, back);
+    CHECK(same == 400 && back == 400);
+}
+void TimeDeflate() {
+    std::vector<std::uint8_t> big(8u << 20);
+    for (std::size_t i = 0; i < big.size(); ++i) big[i] = i % 5 ? static_cast<std::uint8_t>(Next() % 8) : static_cast<std::uint8_t>(i >> 10);
+    double best[2] = {1e9, 1e9};
+    std::size_t sizes[2] = {0, 0};
+    for (int round = 0; round < 3; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            sizes[k] = (k == 0 ? okay::ImageWrite::Deflate(big.data(), big.size()) : okay::ImageWrite::DeflateCpp(big.data(), big.size())).size();
+            best[k] = std::min(best[k], Seconds(t));
+        }
+    std::printf("  %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 3)\n", big.size(), sizes[0],
+                best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
+    CHECK(sizes[0] == sizes[1]);
+}
 }  // namespace
 
 int main() {
@@ -159,5 +194,14 @@ int main() {
     CompareInflate();
     RUN_SUITE("Inflate: time over 16 MiB");
     TimeInflate();
+#if defined(OKAY_OKAYSCRIPT_DEFLATE)
+    std::printf("DEFLATE: OkayScript (okayscript/engine/core/deflate.okay)\n");
+#else
+    std::printf("DEFLATE: C++ fallback\n");
+#endif
+    RUN_SUITE("Deflate: OkayScript against C++");
+    CompareDeflate();
+    RUN_SUITE("Deflate: time over 8 MiB");
+    TimeDeflate();
     TEST_MAIN_RESULT();
 }

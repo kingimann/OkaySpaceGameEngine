@@ -871,6 +871,7 @@ endforeach()
 okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/checksum.okay)
 # Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
+okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

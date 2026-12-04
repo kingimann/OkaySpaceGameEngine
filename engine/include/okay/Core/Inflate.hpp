@@ -43,11 +43,7 @@
 #include "okay/Core/ImageWrite.hpp"
 
 #if defined(OKAY_OKAYSCRIPT_INFLATE)
-// The calling convention of OkayScript's C functions: the platform's own. Only the compiler's interop test sets it, to run
-// windows-x64 code on Linux (okayscript/native/tests/interop/c_abi.hpp).
-#ifndef OKAY_OKAYSCRIPT_CALL
-#define OKAY_OKAYSCRIPT_CALL
-#endif
+// (OKAY_OKAYSCRIPT_CALL, the calling convention of OkayScript's C functions, is in ImageWrite.hpp.)
 // The OkayScript version (okayscript/engine/core/inflate.okay, cmake/OkayScriptSystems.cmake). It writes into the caller's
 // buffer through `grow` (make it `want` bytes long, keep its bytes, give its address); the result is 0 or an error code.
 extern "C" OKAY_OKAYSCRIPT_CALL int okay_inflate(int kind, const std::uint8_t* in, std::uint64_t n, std::uint64_t maxOutput,

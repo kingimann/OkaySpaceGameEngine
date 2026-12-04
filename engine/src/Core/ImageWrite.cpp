@@ -43,47 +43,50 @@ int LenCode(int len) { int c = 28; while (kLenBase[c] > len) --c; return c; }
 int DistCode(int dist) { int c = 29; while (kDistBase[c] > dist) --c; return c; }
 
 // ---- Huffman code construction (length limited) ---------------------------------------------------
-// Fills lens[0..n) with code lengths <= maxBits for the given frequencies. Unused symbols get 0.
+// Fills lens[0..n) with code lengths <= maxBits for the given frequencies (n <= 286). Unused symbols get 0.
+// Huffman's construction with two queues: the leaves sorted by weight, then by symbol, and the merged nodes in the
+// order they are made (their weights never go down); each step merges the two lightest fronts, taking the leaf on a
+// tie. Every step is defined, so the lengths do not depend on a standard library's heap (the OkayScript port,
+// okayscript/engine/core/deflate.okay, gives the same bytes). Too deep: the frequencies are halved and it starts again.
 void BuildLengths(const std::uint32_t* freqIn, int n, int maxBits, std::uint8_t* lens) {
-    std::vector<std::uint32_t> freq(freqIn, freqIn + n);
+    constexpr int kMax = 286;
+    std::uint32_t freq[kMax];
+    for (int i = 0; i < n; ++i) freq[i] = freqIn[i];
     for (;;) {
-        struct Node { std::uint64_t w; int left, right; };
-        std::vector<Node> nodes;
-        std::vector<int> heap;
-        std::vector<int> leaf(static_cast<std::size_t>(n), -1);
+        int leaves[kMax], count = 0;
         for (int i = 0; i < n; ++i) {
             lens[i] = 0;
-            if (freq[static_cast<std::size_t>(i)]) { leaf[static_cast<std::size_t>(i)] = static_cast<int>(nodes.size()); nodes.push_back({freq[static_cast<std::size_t>(i)], -1, -1}); }
+            if (freq[i]) leaves[count++] = i;
         }
-        if (nodes.empty()) return;
-        if (nodes.size() == 1) {
-            for (int i = 0; i < n; ++i) if (leaf[static_cast<std::size_t>(i)] >= 0) lens[i] = 1;
-            return;
+        if (count == 0) return;
+        if (count == 1) { lens[leaves[0]] = 1; return; }
+        for (int i = 1; i < count; ++i) {   // insertion sort by weight; equal weights keep symbol order
+            const int sym = leaves[i];
+            int j = i;
+            while (j > 0 && freq[leaves[j - 1]] > freq[sym]) { leaves[j] = leaves[j - 1]; --j; }
+            leaves[j] = sym;
         }
-        auto cmp = [&](int a, int b) { return nodes[static_cast<std::size_t>(a)].w > nodes[static_cast<std::size_t>(b)].w; };
-        for (int i = 0; i < static_cast<int>(nodes.size()); ++i) heap.push_back(i);
-        std::make_heap(heap.begin(), heap.end(), cmp);
-        while (heap.size() > 1) {
-            std::pop_heap(heap.begin(), heap.end(), cmp); int a = heap.back(); heap.pop_back();
-            std::pop_heap(heap.begin(), heap.end(), cmp); int b = heap.back(); heap.pop_back();
-            nodes.push_back({nodes[static_cast<std::size_t>(a)].w + nodes[static_cast<std::size_t>(b)].w, a, b});
-            heap.push_back(static_cast<int>(nodes.size()) - 1);
-            std::push_heap(heap.begin(), heap.end(), cmp);
+        // Nodes 0..count-1 are the leaves in that order, count.. the merged nodes.
+        std::uint64_t w[2 * kMax];
+        int left[2 * kMax], right[2 * kMax], depth[2 * kMax];
+        for (int i = 0; i < count; ++i) w[i] = freq[leaves[i]];
+        int nextLeaf = 0, nextNode = count, made = count;
+        auto take = [&]() { return nextLeaf < count && (nextNode == made || w[nextLeaf] <= w[nextNode]) ? nextLeaf++ : nextNode++; };
+        while (made < 2 * count - 1) {
+            const int a = take();
+            const int b = take();
+            w[made] = w[a] + w[b]; left[made] = a; right[made] = b;
+            ++made;
         }
-        // Depths, walking down from the root (the last node).
-        std::vector<int> depth(nodes.size(), 0);
-        for (int i = static_cast<int>(nodes.size()) - 1; i >= 0; --i) {
-            const Node& nd = nodes[static_cast<std::size_t>(i)];
-            if (nd.left >= 0) { depth[static_cast<std::size_t>(nd.left)] = depth[static_cast<std::size_t>(i)] + 1; depth[static_cast<std::size_t>(nd.right)] = depth[static_cast<std::size_t>(i)] + 1; }
-        }
+        depth[made - 1] = 0;   // the root; a node's children were made before it
+        for (int i = made - 1; i >= count; --i) depth[left[i]] = depth[right[i]] = depth[i] + 1;
         int maxD = 0;
-        for (int i = 0; i < n; ++i) if (leaf[static_cast<std::size_t>(i)] >= 0) {
-            lens[i] = static_cast<std::uint8_t>(std::min(depth[static_cast<std::size_t>(leaf[static_cast<std::size_t>(i)])], 255));
-            maxD = std::max(maxD, depth[static_cast<std::size_t>(leaf[static_cast<std::size_t>(i)])]);
+        for (int i = 0; i < count; ++i) {
+            lens[leaves[i]] = static_cast<std::uint8_t>(std::min(depth[i], 255));
+            maxD = std::max(maxD, depth[i]);
         }
         if (maxD <= maxBits) return;
-        // Too deep: flatten the distribution and retry.
-        for (auto& f : freq) if (f) f = (f + 1) / 2;
+        for (int i = 0; i < n; ++i) if (freq[i]) freq[i] = (freq[i] + 1) / 2;
     }
 }
 
@@ -205,7 +208,7 @@ void PutChunk(std::vector<std::uint8_t>& out, const char type[4], const std::uin
 
 } // namespace
 
-std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size) {
+std::vector<std::uint8_t> DeflateCpp(const std::uint8_t* data, std::size_t size) {
     std::vector<std::uint8_t> out;
     if (size == 0) { WriteStored(out, data, 0); return out; }
 
@@ -277,6 +280,33 @@ std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size) {
     flushBlock(true);
     bw.Flush();
     return out;
+}
+
+#if defined(OKAY_OKAYSCRIPT_DEFLATE)
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_deflate_scratch(std::uint64_t size);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_deflate(const std::uint8_t* data, std::uint64_t size, void* scratch, void* ctx,
+                                                           std::uint8_t* (OKAY_OKAYSCRIPT_CALL* grow)(void* ctx, std::uint64_t want));
+namespace {
+// okay_deflate's output buffer: make the vector `want` bytes long and give its address.
+OKAY_OKAYSCRIPT_CALL std::uint8_t* GrowBytes(void* ctx, std::uint64_t want) {
+    auto& v = *static_cast<std::vector<std::uint8_t>*>(ctx);
+    v.resize(static_cast<std::size_t>(want));
+    return v.data();
+}
+} // namespace
+#endif
+
+std::vector<std::uint8_t> Deflate(const std::uint8_t* data, std::size_t size) {
+#if defined(OKAY_OKAYSCRIPT_DEFLATE)
+    // The match finder's tables live in memory from here (OkayScript's own heap is not shared with the engine's threads).
+    std::vector<std::uint32_t> scratch(static_cast<std::size_t>(okay_deflate_scratch(size) / 4));
+    std::vector<std::uint8_t> out;
+    const std::uint64_t n = okay_deflate(data, size, scratch.data(), &out, &GrowBytes);
+    out.resize(static_cast<std::size_t>(n));
+    return out;
+#else
+    return DeflateCpp(data, size);
+#endif
 }
 
 std::vector<std::uint8_t> ZlibCompress(const std::uint8_t* data, std::size_t size) {

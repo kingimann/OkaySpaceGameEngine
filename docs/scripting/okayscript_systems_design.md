@@ -4660,6 +4660,38 @@ while an engine build was running; the debug build about the same). Unverified: 
 code. Possible IP conflicts: none found (the length and distance tables are derived from RFC 1951's rule while
 compiling, as in the C++).
 
+### 59.8 Deflate: the engine's DEFLATE encoder in OkayScript (2026-12-04)
+
+`okayscript/engine/core/deflate.okay` ports `okay::ImageWrite::Deflate` (`engine/src/Core/ImageWrite.cpp`): hash-chain
+LZ77 (32 KiB window, chains of 48, 65,536 tokens a block), one dynamic-Huffman block per token block, stored blocks
+when smaller, the same bytes. The engine calls it under `OKAY_OKAYSCRIPT_DEFLATE`; the C++ is kept as `DeflateCpp`,
+and `ZlibCompress` stays the C++ wrapper (header, `Deflate`, `Adler32`, both of which dispatch). Decisions:
+
+- **The C++ was made reproducible first.** Its Huffman lengths came from `std::make_heap`/`pop_heap`, whose order
+  among equal weights is the standard library's own, so no port could give the same bytes without copying that
+  library's code (rule 19a). `BuildLengths` now uses Huffman's two-queue construction (leaves sorted by weight then
+  symbol, merged nodes in the order made, a leaf taken on a tie), the same in both languages. Output sizes did not
+  change (9,375,580 against 9,375,645 bytes over 400 inputs; every stream decodes back).
+- **Memory from the caller.** The output grows through the same `grow(ctx, want)` callback as Inflate's, and the hash
+  heads, chain links and tokens are in a scratch block the C++ allocates (`okay_deflate_scratch(size)` bytes): no
+  `std.mem`, for the engine's threads (59.7).
+- **Faster pieces, same output.** Length and distance codes come from tables made while compiling (the C++ searches
+  29 bases per token), matches are compared 8 bytes at a time with an XOR (the C++ compares bytes), and the token
+  loop keeps the bit buffer in locals and stores 8 bytes at once (OkayCodegen does not inline `Writer.Put`, which the
+  C++ compiler does). Before these it was 1.2-1.4x the C++; after, 0.83-1.02x. The language gap seen on the way:
+  no bit-count functions (trailing zeros, leading zeros, population count) in std.math; the 8-byte compare counts
+  bytes instead.
+
+Checked: `okayscript/native/tests/interop/deflate_compare.cpp` (through the engine's own dispatch, with
+`OKAY_OKAYSCRIPT_DEFLATE` defined): 1,300 inputs, every length 0-300 and up to 400 KiB (several 65,536-token blocks),
+random, repeating, few-valued and text-like: 0 differences, all decoded back, on linux-x64, linux-x64-shared and the
+windows-x64 stand-ins. `tests/test_okayscript_systems.cpp`: 400 more, 0.83x the C++ over 8 MiB (that test built by
+hand with the three OkayScript objects; the CMake build is run by the precheck). Unverified: a real Windows run, ARM64,
+quiet-machine timings.
+
+**Written from**: RFC 1951 and our own C++. Huffman's construction with two queues is a textbook method (J. van
+Leeuwen, 1976). Our own code. Possible IP conflicts: none found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

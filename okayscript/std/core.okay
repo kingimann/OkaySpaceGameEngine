@@ -937,6 +937,15 @@ unsafe void PanicStart() {
     }
 }
 
+// An object built with `--panic-hook` (design note 58) hands its panics to the host program before the process ends:
+// the engine logs them and writes its crash report. The hook gets the failed check's message, file, line and column
+// (the full text with its numbers has already gone to standard error). If the hook returns, the process ends as
+// without it; it may also end the process itself.
+when panic_hook {
+    extern "C" void okayscript_panic(ptr<unsigned char> message, unsigned long messageLength, ptr<unsigned char> file,
+                                     unsigned long fileLength, long line, long column)
+}
+
 public void PanicSite(ptr<unsigned long> site, long a, long b, long c) {
     unsafe {
         PanicStart()
@@ -978,6 +987,10 @@ public void PanicSite(ptr<unsigned long> site, long a, long b, long c) {
             ErrStr(":")
             ErrNumber(site[5] as long, true)
             ErrStr("\n")
+            when panic_hook {
+                okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
+                                 site[5] as long)
+            }
         } else {
             ErrTrace(site, sys.FramePointer(), table)
         }

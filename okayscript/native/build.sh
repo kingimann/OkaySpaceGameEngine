@@ -13,6 +13,9 @@
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        std.fs/std.os against C++ (tests/compare/fs/run_fs_compare.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
+#   okayscript/native/build.sh --compiler-only   only build/okayscript (no test tools): what the engine's CMake build runs
+#                                        to compile engine systems written in OkayScript (cmake/OkayScriptSystems.cmake);
+#                                        OKAYSCRIPT_OUT=<folder> puts the build there instead of build/
 #   okayscript/native/build.sh --windows  cross-compile okayscript.exe for Windows x64 with the MinGW release compiler
 #                                        (x86_64-w64-mingw32-g++, win32 threads; CLAUDE.md rule 21a) into build-win/,
 #                                        one static file (the test builds carry it, .github/workflows/dev-build.yml)
@@ -38,7 +41,11 @@ elif [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
   B=build-san
 fi
-INCS=(-I "$CG" -I "$ROOT/tools/okayms/include" -I "$ROOT/okayscript/include" -I "$HERE/src" -I "$HERE/$B/gen")
+COMPILER_ONLY=0
+if [[ "${1:-}" == "--compiler-only" ]]; then COMPILER_ONLY=1; fi
+if [[ -n "${OKAYSCRIPT_OUT:-}" ]]; then mkdir -p "$OKAYSCRIPT_OUT"; B="$(cd "$OKAYSCRIPT_OUT" && pwd)"; fi
+if [[ "$B" == /* ]]; then BP="$B"; else BP="$HERE/$B"; fi
+INCS=(-I "$CG" -I "$ROOT/tools/okayms/include" -I "$ROOT/okayscript/include" -I "$HERE/src" -I "$BP/gen")
 
 mkdir -p "$B/obj" "$B/gen"
 
@@ -77,7 +84,7 @@ while read -r kind f; do
 done <<< "$cg_lists"
 for s in "$ROOT"/okayscript/src/*.cpp; do SOURCES+=("$s"); done
 for s in src/*.cpp; do SOURCES+=("$HERE/$s"); done
-SOURCES+=("$HERE/$B/gen/StdFiles.cpp")
+SOURCES+=("$BP/gen/StdFiles.cpp")
 
 newest_header="$(ls -t "$HERE"/src/*.hpp "$CG"/*/*.hpp "$ROOT"/tools/okayms/include/okayms/*.hpp \
                    "$ROOT"/okayscript/include/okayscript/*.hpp \
@@ -103,10 +110,14 @@ fi
 if [[ "$WINDOWS" == "1" ]]; then
   # One file with no MinGW runtime DLLs next to it (as okayscript/CMakeLists.txt links the VM command line).
   "$CXX" "${FLAGS[@]}" -static -static-libgcc -static-libstdc++ -s -o "$B/okayscript.exe" "${objs[@]}" "$cli_obj"
-  echo "built $HERE/$B/okayscript.exe"
+  echo "built $BP/okayscript.exe"
   exit 0
 fi
 "$CXX" "${FLAGS[@]}" -o "$B/okayscript" "${objs[@]}" "$cli_obj"
+if [[ "$COMPILER_ONLY" == "1" ]]; then
+  echo "built $BP/okayscript"
+  exit 0
+fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_exe" tests/check_exe.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
@@ -115,26 +126,26 @@ fi
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
 "$CXX" "${FLAGS[@]}" "${INCS[@]}" -I "$ROOT/engine/include" -o "$B/lexdump_cpp" tests/selfhost/lexdump.cpp "$B/obj/okayscript_src_Lexer.o" \
   "$B/obj/okayscript_native_src_ModuleParser.o"
-echo "built $HERE/$B/okayscript"
+echo "built $BP/okayscript"
 
 if [[ "${1:-}" == "--test" ]]; then
   # Every target (design note 20): linux-x64 natively, linux-arm64 in the AArch64 simulator, windows-x64 with the
   # kernel32 stand-ins plus the structure check of the real .exe. TARGETS="linux-x64" runs fewer.
   status=0
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
-    OKAYSCRIPT_TARGET="$t" bash tests/run_tests.sh "$HERE/$B/okayscript" "$HERE/$B/check_exe" "$HERE/$B/check_dwarf" \
-      "$HERE/$B/arm64_run" "$HERE/$B/check_pe" || status=1
+    OKAYSCRIPT_TARGET="$t" bash tests/run_tests.sh "$BP/okayscript" "$BP/check_exe" "$BP/check_dwarf" \
+      "$BP/arm64_run" "$BP/check_pe" || status=1
   done
-  bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  bash tests/run_interop.sh "$BP/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
   # The same objects in a shared library the program loads (section 42: position-independent objects).
-  OKAY_INTEROP_TARGET=linux-x64-shared bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  OKAY_INTEROP_TARGET=linux-x64-shared bash tests/run_interop.sh "$BP/okayscript" || status=1
   # windows-x64 objects (section 33): their code run here through the kernel32 stand-ins, the C++ side calling with
   # __attribute__((ms_abi)); then, when MinGW's g++ is installed, the real COFF objects linked into Windows programs and
   # their structure checked (they run on the okaycodegen-run workflow's Windows runner).
-  OKAY_INTEROP_TARGET=windows-stand-ins bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  OKAY_INTEROP_TARGET=windows-stand-ins bash tests/run_interop.sh "$BP/okayscript" || status=1
   if command -v "${MINGW_CXX:-x86_64-w64-mingw32-g++}" > /dev/null; then
     winterop="$(mktemp -d)"
-    bash tests/interop_windows.sh "$HERE/$B/okayscript" "$HERE/$B/check_pe" "$winterop" || status=1
+    bash tests/interop_windows.sh "$BP/okayscript" "$BP/check_pe" "$winterop" || status=1
     rm -rf "$winterop"
   else
     echo "windows-x64 interop programs: not linked (no x86_64-w64-mingw32-g++)"
@@ -143,38 +154,38 @@ if [[ "${1:-}" == "--test" ]]; then
   # then the programs whose C++ side okay-cc compiles with AAPCS64's layout, run in our ARM64 simulator (left out when
   # there is no okay-cc build: bash tools/okaycc/build.sh).
   a64interop="$(mktemp -d)"
-  OKAY_INTEROP_TARGET=linux-arm64 OKAY_INTEROP_KEEP="$a64interop" bash tests/run_interop.sh "$HERE/$B/okayscript" || status=1
+  OKAY_INTEROP_TARGET=linux-arm64 OKAY_INTEROP_KEEP="$a64interop" bash tests/run_interop.sh "$BP/okayscript" || status=1
   rm -rf "$a64interop"
-  OKAY_INTEROP_TARGET=linux-arm64-okaycc ARM64_RUN="$HERE/$B/arm64_run" bash tests/run_interop.sh "$HERE/$B/okayscript" \
+  OKAY_INTEROP_TARGET=linux-arm64-okaycc ARM64_RUN="$BP/arm64_run" bash tests/run_interop.sh "$BP/okayscript" \
     || status=1
   # The OkayScript lexer against the C++ one (section 27), the short run: every .okay file of the repository and 2,000
   # random inputs. The full run (20,000 random inputs, and timings): bash tests/selfhost/run_selfhost.sh
   #   build/okayscript build/lexdump_cpp --full
-  bash tests/selfhost/run_selfhost.sh "$HERE/$B/okayscript" "$HERE/$B/lexdump_cpp" || status=1
+  bash tests/selfhost/run_selfhost.sh "$BP/okayscript" "$BP/lexdump_cpp" || status=1
   # The thread programs again, the short run: 10 runs each natively and with the stand-ins, 3 seeds in the simulator
   # (section 30). The full run (1,000 runs each): bash tests/thread_stress.sh build/okayscript build/arm64_run
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
     runs=10
     [[ "$t" == linux-arm64 ]] && runs=3
-    RUNS="$runs" TARGETS="$t" bash tests/thread_stress.sh "$HERE/$B/okayscript" "$HERE/$B/arm64_run" | grep -E "FAIL|stress" || status=1
+    RUNS="$runs" TARGETS="$t" bash tests/thread_stress.sh "$BP/okayscript" "$BP/arm64_run" | grep -E "FAIL|stress" || status=1
   done
   # std.fs and std.os against C++ (section 28): every file under okayscript/ walked, counted, hashed and the largest
   # copied, by the OkayScript program on each target and by fs_walk.cpp; the outputs must be equal.
-  TARGETS="${TARGETS:-linux-x64 linux-arm64 windows-x64}" bash tests/compare/fs/run_fs_compare.sh "$HERE/$B/okayscript" \
-    "$HERE/$B/arm64_run" || status=1
+  TARGETS="${TARGETS:-linux-x64 linux-arm64 windows-x64}" bash tests/compare/fs/run_fs_compare.sh "$BP/okayscript" \
+    "$BP/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
-  python3 -I tests/lsp/test_lsp.py "$HERE/$B/okayscript" || status=1
+  python3 -I tests/lsp/test_lsp.py "$BP/okayscript" || status=1
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
   # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
   # tests/bench/baseline.txt; more than the allowed rise fails.
-  python3 -I tests/bench/bench_check.py --okayscript "$HERE/$B/okayscript" --arm64-run "$HERE/$B/arm64_run" \
-    --count-insns "$HERE/$B/count_insns" || status=1
+  python3 -I tests/bench/bench_check.py --okayscript "$BP/okayscript" --arm64-run "$BP/arm64_run" \
+    --count-insns "$BP/count_insns" || status=1
   # std.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
     count=20000
     [[ "$t" == linux-arm64 ]] && count=5000
-    if ! out="$(OKAYSCRIPT="$HERE/$B/okayscript" NATIVE_BUILD="$HERE/$B" \
+    if ! out="$(OKAYSCRIPT="$BP/okayscript" NATIVE_BUILD="$BP" \
                 bash tests/math/run_math.sh --target "$t" --count "$count" 2>&1)"; then
       status=1
     fi

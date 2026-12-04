@@ -113,14 +113,15 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release` or `debug`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug` or `panic_hook`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
+        if (name.text == "panic_hook") return build_.panicHook;
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();

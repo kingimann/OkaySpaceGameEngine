@@ -122,12 +122,13 @@ void SetError(FrontendResult& r, int file, const CompileError& e) {
 }  // namespace
 
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read, bool release) {
+                           const ReadSource& read, bool release, bool panicHook) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.os = target == Target::WindowsX64 ? "windows" : "linux";
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
+    build.panicHook = panicHook;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;

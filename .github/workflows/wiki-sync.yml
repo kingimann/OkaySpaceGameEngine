@@ -1,0 +1,65 @@
+name: OkayScript wiki
+
+# Publishes the OkayScript wiki (owner, 2026-12-04: "Maintain a version-controlled documentation source within the main
+# repository and implement an automated synchronization system to publish updates to the GitHub Wiki").
+# The source is docs/wiki/okayscript/ in this repository; the GitHub Wiki is a copy of it and is never edited by hand
+# (an edit made on the wiki's web page is overwritten by the next publish). Before publishing, every OkayScript example
+# in the pages is compiled and run with the real compiler (scripts/wiki_examples.py); a failing example stops the
+# publish, so the wiki never shows an example that does not work.
+# The wiki's own git repository exists only after its first page was made once on GitHub's Wiki tab; until then the
+# publish step says so and stops.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docs/wiki/okayscript/**'
+      - 'scripts/wiki_examples.py'
+      - '.github/workflows/wiki-sync.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: okayscript-wiki
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # the wiki repository is written with the workflow's own token
+
+jobs:
+  publish:
+    name: Check the examples and publish the wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the OkayScript compiler
+        run: JOBS="$(nproc)" bash okayscript/native/build.sh
+
+      - name: Compile and run every example in the pages
+        run: python3 scripts/wiki_examples.py -v
+
+      - name: Publish to the GitHub Wiki
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          url="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git"
+          if ! git clone --depth 1 "$url" wiki 2>clone.err; then
+            echo "::error::The wiki repository could not be cloned. GitHub makes it only after the first wiki page was created once on the repository's Wiki tab (any text; this workflow replaces it). Create it, then re-run this workflow."
+            sed 's/x-access-token:[^@]*@/x-access-token:***@/' clone.err
+            exit 1
+          fi
+          # The wiki becomes an exact copy of the source folder: pages removed from the source are removed here too.
+          find wiki -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r docs/wiki/okayscript/. wiki/
+          cd wiki
+          git config user.name "okayscript-wiki"
+          git config user.email "okayscript-wiki@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki already matches docs/wiki/okayscript."
+            exit 0
+          fi
+          git commit -q -m "Publish docs/wiki/okayscript from ${GITHUB_SHA}"
+          git push -q origin HEAD
+          echo "Published $(git diff --stat HEAD~1 HEAD | tail -1)"

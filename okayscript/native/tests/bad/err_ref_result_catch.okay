@@ -1,0 +1,19 @@
+module err_ref_result_catch
+
+// A `ref` result is a place: `catch` can only give a value instead (design note 53): OS2090.
+enum E {
+    Missing,
+}
+
+struct Box {
+    i64 v
+}
+
+ref i64 Inside(ref Box b) throws E {
+    return b.v
+}
+
+void main() {
+    Box b = Box { v = 3 }
+    print(Inside(ref b) catch 0)
+}

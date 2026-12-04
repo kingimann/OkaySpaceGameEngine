@@ -2482,7 +2482,6 @@ private:
             if (f.cAbi)
                 refuse("an `export \"C\"` function is called by C, which cannot see an error of ours (return an error "
                        "code instead: catch the error inside and return a number)");
-            if (f.refResult) refuse("a `ref` result and an error together are not in the language yet");
             if (f.methodOf >= 0 && (f.decl->name == "Init" || f.decl->name == "Cleanup"))
                 refuse(f.decl->name == "Init" ? "`T(args)` cannot pass an error (write a function that makes the value and throws)"
                                               : "a cleanup runs on every way out, where no one could handle the error");
@@ -3858,6 +3857,11 @@ private:
         if (t == voidT)
             FailAt("OS2090", *e.orElse, "`" + display + "` gives no value, so `catch` has none to give instead: put the "
                                         "call in `try { } catch (" + err->name + " e) { }`");
+        // A `ref` result is a place (design note 53): `catch` has a value, not a place, to give instead.
+        if (e.builtin == 0 && e.callee >= 0 && P.funcs[static_cast<std::size_t>(e.callee)].refResult)
+            FailAt("OS2090", *e.orElse, "`" + display + "` gives a `ref` place, and `catch` can give only a value instead: "
+                                        "write `try " + name + "(..)` or put the call in `try { } catch (" + err->name +
+                                        " e) { }`");
         Expr& d = *e.orElse;
         Require(d, Check(d, t), t);
         Consume(d, true);

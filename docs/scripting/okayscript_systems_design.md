@@ -3485,9 +3485,9 @@ skips a `Cleanup` (err_cleanup). An `export "C"` function cannot throw, so C nev
 
 ### 35.7 Not done yet / unverified
 
-- A `ref` result with an error; an error type that owns something (a String inside it). Throwing interface methods:
-  section 49. Throwing function values and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8
-  bytes: section 52.
+- An error type that owns something (a String inside it). Throwing interface methods: section 49. Throwing function
+  values and lambdas: section 50. A `main` that throws: section 51. Errors larger than 8 bytes: section 52. A `ref`
+  result with an error: section 53.
 - OkayCodegen does not inline a function that throws.
 - Values made for a `spawn`'s arguments are not tracked as in flight (a `try` cannot be written there today, as the
   started function cannot throw).
@@ -4332,7 +4332,8 @@ program (`--emit obj`) the host owns `main`, so nothing changes there.
 Tests: `run/main_throws` (a value cleaned up first, then the message and exit code 1), `run/main_throws_ok`, on all
 three targets. The old `bad/err_main_throws` is gone: that is allowed now.
 
-Still not done (35.7): a `ref` result with an error. Errors larger than 8 bytes: section 52.
+Still not done (35.7): an error type that owns something. Errors larger than 8 bytes: section 52; a `ref` result
+with an error: section 53.
 
 **Written from** design note 35 and the panic records of design note 3.2; our own code. Possible IP conflicts: none
 found.
@@ -4363,3 +4364,18 @@ old `bad/err_too_big` is gone: that is allowed now.
 
 **Written from** design note 35 and the hidden-result convention of design note 26; our own code. Possible IP
 conflicts: none found.
+
+## 53. A `ref` result with an error (2026-12-04)
+
+`ref T F(..) throws E` is allowed. The place comes back in the first result register as for any `ref` result, the
+error word in the second (or the error in the caller's slot, section 52), so `try F(..)` passes the error on and the
+place can be read or changed through: `(try Find(ref units, id)).hp -= damage`, `try Slot(ref xs, i) += 10`. The rules
+of a `ref` result are unchanged (the place is inside a parameter, design note 29). `F(..) catch value` is refused
+(OS2090): `catch` gives a value, and a `ref` result is a place; the call goes in `try { } catch (E e) { }` instead.
+
+Tests: `run/err_ref_result.okay` (a place found in a List and changed through, an error caught in a `try` block, with a
+small and a 24-byte error) on all three targets and with `--release`; `bad/err_ref_result_catch`.
+
+Still not done (35.7): an error type that owns something.
+
+**Written from** design notes 29 and 35; our own code. Possible IP conflicts: none found.

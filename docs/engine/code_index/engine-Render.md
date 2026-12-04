@@ -436,9 +436,9 @@ Back to the [code index](../code_index.md). 64 headers, 662 names.
 - `ParticleInstance` struct, line 38: One particle as the pass draws it: the per-instance vertex stream (52 bytes).
 - `ParticleBlend` enum, line 48
 - `ParticleView` struct, line 51: The camera the particles face. FromCamera takes what the renderers get (view-projection and eye).
-- `ParticleShaderDesc` function, line 61: The pass's shader for every backend (GLSL, HLSL and the CPU functions): what Init makes. Also lets the HLSL
-- `ParticleLayout` function, line 63: The vertex layout: stream 0 the quad corner (vec2, per vertex), stream 1 a ParticleInstance (per instance).
-- `ParticlePass` class, line 65
+- `ParticleShaderDesc` function, line 66: The pass's shader for every backend (GLSL, HLSL and the CPU functions): what Init makes. Also lets the HLSL
+- `ParticleLayout` function, line 68: The vertex layout: stream 0 the quad corner (vec2, per vertex), stream 1 a ParticleInstance (per instance).
+- `ParticlePass` class, line 70
 
 ## `engine/include/okay/Render/RHI/PixelBlit.hpp`
 
@@ -689,68 +689,68 @@ Back to the [code index](../code_index.md). 64 headers, 662 names.
 - `MipChain` struct, line 167: A tiny software rasterizer with a per-pixel depth buffer, so overlapping 3D
 - `CustomSurface` struct, line 179: A Custom (.okayshader) surface for TrianglePhong: the CPU program, the material's property values,
 - `Raster` class, line 196
-- `TextureSamplingOf` function, line 915: How the GPU renderers sample an asset: its import Filter / Wrap / Mipmaps / anisotropy (defaults for "@" and "proc:").
-- `TextureCacheGeneration` function, line 925: Bumped whenever cached pictures are dropped, so GPU renderers that keep their own copy by name re-check them.
-- `RegisterTexture` function, line 930: Register an in-memory image under a name so it can be used without a file on
-- `LoadDdsImage` function, line 936: A .dds picture as RGBA8: its top level, block formats decoded on the CPU (okay::tex::DecodeBc). The texture library
-- `GetCachedTexture` function, line 952: The picture for a texture name ("proc:..." procedural, "@..." registered, a .dds, any image file), with its import
-- `MipCacheMap` function, line 959: The software renderer's sampling views of the assets' mip chains (filter and wrap from the import settings), rebuilt
-- `InvalidateTextureCache` function, line 967: Forget a picture's cached pixels and mip chain so the next draw reads the file and its import settings again
-- `InvalidateAllTextureCaches` function, line 976: Drop every picture loaded from a file (pictures registered by name, "@...", are kept: they have no file to
-- `GetCachedMips` function, line 984: A texture's mip chain: the asset's own (built once with our gamma-correct box or Kaiser filter, see TextureAsset::Mips).
-- `BandSkipEnabled` function, line 1006: Per-pixel (Phong) lighting toggle. On by default for quality (smooth shading
-- `LightCullingEnabled` function, line 1007
-- `PerPixelLighting` function, line 1009
-- `ShadowsEnabled` function, line 1017
-- `ShadowsUsePerPixel` function, line 1021: When shadows are on and this frame has a shadow map, lit meshes that receive shadows take the per-pixel
-- `ShadowMapResolution` function, line 1022
-- `SoftwareShadowCap` function, line 1026: The software renderer never builds a cascade larger than this many texels a side, whatever ShadowMapResolution() says (the GPU
-- `ShadowDistance` function, line 1033: How far (world units) cascaded shadows reach in front of the camera. The near
-- `ShadowCascades` function, line 1036: Number of cascades (1..ShadowMap::kMaxCascades). More = sharper falloff across
-- `RenderShadowMap` function, line 1054: Render the scene depth from the directional light into the cascaded shadow
-- `SceneAmbientColors` function, line 1076: Up-facing ("sky") and down-facing ("ground") ambient colours for the scene's
-- `ShadowSoftness` function, line 1093: Shadow softness in shadow-map texels (the Poisson disk's radius). Larger =
-- `ShadowFactorClassic` function, line 1096: The shadow lookup as it was before the lighting upgrade (see ClassicLighting()).
-- `LocalShadowMapSW` struct, line 1226: ---- Spot / point / area light shadows -------------------------------------
-- `LocalShadowSet` struct, line 1231
-- `LocalShadows` function, line 1239
-- `LocalShadowResolution` function, line 1241: Texels per local shadow tile edge (software). 256 keeps 16 tiles near 4 MB.
-- `RenderLocalShadowMaps` function, line 1254: Build this frame's spot / point / area shadow maps. Called by RenderMeshes
-- `LocalShadowFactor` function, line 1260: 0 = fully shadowed, 1 = fully lit, for light 'li' at world point 'wpos' with
-- `SSAOEnabled` function, line 1306: ---- Screen-space ambient occlusion ----------------------------------------
-- `SSAORadius` function, line 1307
-- `SSAOStrength` function, line 1308
-- `SSAOPower` function, line 1309
-- `ApplySSAO` function, line 1314: Darken creases/contacts using the per-pixel world position + normal G-buffer:
-- `BloomEnabled` function, line 1317: ---- Bloom -----------------------------------------------------------------
-- `BloomThreshold` function, line 1318
-- `BloomIntensity` function, line 1319
-- `ApplyBloom` function, line 1328: Glow on bright/emissive areas: extract pixels above a brightness threshold,
-- `ToneMapEnabled` function, line 1331: ---- Tone mapping (filmic) -------------------------------------------------
-- `Exposure` function, line 1332
-- `ApplyToneMap` function, line 1341: Filmic tone mapping (ACES approximation, Narkowicz 2015). The renderer shades
-- `ColorGradeEnabled` function, line 1347: ---- Color grading (brightness / contrast / saturation / vignette / gamma) --
-- `Brightness` function, line 1348
-- `Contrast` function, line 1349
-- `Saturation` function, line 1350
-- `Vignette` function, line 1351
-- `Gamma` function, line 1352
-- `ApplyColorGrade` function, line 1354
-- `ScenePostPlan` struct, line 1364: ---- The scene's Post-processing section, on the CPU -------------------------
-- `PlanScenePost` function, line 1375: Fold the scene's settings and the process-wide switches into one plan. The process-wide tonemap
-- `ScenePostColor` function, line 1388: Apply a plan to one 0..1 colour (exposure, curve, grade). Exposed so tests can check single values.
-- `ScenePostVignette` function, line 1406: The vignette darkening (0..0.8) at a pixel, the same formula as the GPU uber pass.
-- `ApplyScenePost` function, line 1414
-- `DofPerspective` function, line 1431: True when 'vp' is a perspective projection (clip w depends on the position), so the
-- `DofPixelDistance` function, line 1436: World distance the depth of field uses for one W-buffer value (1 / view depth; 0 = nothing drawn).
-- `DofRays` struct, line 1444: The ray through a point of the screen (NDC x, y, y up) as an affine function of x and y, for
-- `DofRaysFor` function, line 1448
-- `DofRayScale` function, line 1459: Eye distance per unit of view depth along the ray at NDC (x, y): 1 / cos(angle off the view axis).
-- `ApplySceneDof` function, line 1466: Blur the frame where it is out of focus. 'focus' and 'range' are post.dofFocus / post.dofRange;
-- `FXAAEnabled` function, line 1469: ---- Anti-aliasing (FXAA-lite) ---------------------------------------------
-- `RenderCullingMask` function, line 1474: Active camera's layer culling mask (Camera.cullingMask). RenderMeshes draws a
-- `ApplyFXAA` function, line 1479: Cheap post-process anti-aliasing: where local contrast is high (a geometry
-- `ReducedRenderScope` class, line 1508: While alive, the software renderer makes a cheaper picture: the process-wide passes that cost the most and add little to a
+- `TextureSamplingOf` function, line 921: How the GPU renderers sample an asset: its import Filter / Wrap / Mipmaps / anisotropy (defaults for "@" and "proc:").
+- `TextureCacheGeneration` function, line 931: Bumped whenever cached pictures are dropped, so GPU renderers that keep their own copy by name re-check them.
+- `RegisterTexture` function, line 936: Register an in-memory image under a name so it can be used without a file on
+- `LoadDdsImage` function, line 942: A .dds picture as RGBA8: its top level, block formats decoded on the CPU (okay::tex::DecodeBc). The texture library
+- `GetCachedTexture` function, line 958: The picture for a texture name ("proc:..." procedural, "@..." registered, a .dds, any image file), with its import
+- `MipCacheMap` function, line 965: The software renderer's sampling views of the assets' mip chains (filter and wrap from the import settings), rebuilt
+- `InvalidateTextureCache` function, line 973: Forget a picture's cached pixels and mip chain so the next draw reads the file and its import settings again
+- `InvalidateAllTextureCaches` function, line 982: Drop every picture loaded from a file (pictures registered by name, "@...", are kept: they have no file to
+- `GetCachedMips` function, line 990: A texture's mip chain: the asset's own (built once with our gamma-correct box or Kaiser filter, see TextureAsset::Mips).
+- `BandSkipEnabled` function, line 1012: Per-pixel (Phong) lighting toggle. On by default for quality (smooth shading
+- `LightCullingEnabled` function, line 1013
+- `PerPixelLighting` function, line 1015
+- `ShadowsEnabled` function, line 1023
+- `ShadowsUsePerPixel` function, line 1027: When shadows are on and this frame has a shadow map, lit meshes that receive shadows take the per-pixel
+- `ShadowMapResolution` function, line 1028
+- `SoftwareShadowCap` function, line 1032: The software renderer never builds a cascade larger than this many texels a side, whatever ShadowMapResolution() says (the GPU
+- `ShadowDistance` function, line 1039: How far (world units) cascaded shadows reach in front of the camera. The near
+- `ShadowCascades` function, line 1042: Number of cascades (1..ShadowMap::kMaxCascades). More = sharper falloff across
+- `RenderShadowMap` function, line 1060: Render the scene depth from the directional light into the cascaded shadow
+- `SceneAmbientColors` function, line 1082: Up-facing ("sky") and down-facing ("ground") ambient colours for the scene's
+- `ShadowSoftness` function, line 1099: Shadow softness in shadow-map texels (the Poisson disk's radius). Larger =
+- `ShadowFactorClassic` function, line 1102: The shadow lookup as it was before the lighting upgrade (see ClassicLighting()).
+- `LocalShadowMapSW` struct, line 1232: ---- Spot / point / area light shadows -------------------------------------
+- `LocalShadowSet` struct, line 1237
+- `LocalShadows` function, line 1245
+- `LocalShadowResolution` function, line 1247: Texels per local shadow tile edge (software). 256 keeps 16 tiles near 4 MB.
+- `RenderLocalShadowMaps` function, line 1260: Build this frame's spot / point / area shadow maps. Called by RenderMeshes
+- `LocalShadowFactor` function, line 1266: 0 = fully shadowed, 1 = fully lit, for light 'li' at world point 'wpos' with
+- `SSAOEnabled` function, line 1312: ---- Screen-space ambient occlusion ----------------------------------------
+- `SSAORadius` function, line 1313
+- `SSAOStrength` function, line 1314
+- `SSAOPower` function, line 1315
+- `ApplySSAO` function, line 1320: Darken creases/contacts using the per-pixel world position + normal G-buffer:
+- `BloomEnabled` function, line 1323: ---- Bloom -----------------------------------------------------------------
+- `BloomThreshold` function, line 1324
+- `BloomIntensity` function, line 1325
+- `ApplyBloom` function, line 1334: Glow on bright/emissive areas: extract pixels above a brightness threshold,
+- `ToneMapEnabled` function, line 1337: ---- Tone mapping (filmic) -------------------------------------------------
+- `Exposure` function, line 1338
+- `ApplyToneMap` function, line 1347: Filmic tone mapping (ACES approximation, Narkowicz 2015). The renderer shades
+- `ColorGradeEnabled` function, line 1353: ---- Color grading (brightness / contrast / saturation / vignette / gamma) --
+- `Brightness` function, line 1354
+- `Contrast` function, line 1355
+- `Saturation` function, line 1356
+- `Vignette` function, line 1357
+- `Gamma` function, line 1358
+- `ApplyColorGrade` function, line 1360
+- `ScenePostPlan` struct, line 1370: ---- The scene's Post-processing section, on the CPU -------------------------
+- `PlanScenePost` function, line 1381: Fold the scene's settings and the process-wide switches into one plan. The process-wide tonemap
+- `ScenePostColor` function, line 1394: Apply a plan to one 0..1 colour (exposure, curve, grade). Exposed so tests can check single values.
+- `ScenePostVignette` function, line 1412: The vignette darkening (0..0.8) at a pixel, the same formula as the GPU uber pass.
+- `ApplyScenePost` function, line 1420
+- `DofPerspective` function, line 1437: True when 'vp' is a perspective projection (clip w depends on the position), so the
+- `DofPixelDistance` function, line 1442: World distance the depth of field uses for one W-buffer value (1 / view depth; 0 = nothing drawn).
+- `DofRays` struct, line 1450: The ray through a point of the screen (NDC x, y, y up) as an affine function of x and y, for
+- `DofRaysFor` function, line 1454
+- `DofRayScale` function, line 1465: Eye distance per unit of view depth along the ray at NDC (x, y): 1 / cos(angle off the view axis).
+- `ApplySceneDof` function, line 1472: Blur the frame where it is out of focus. 'focus' and 'range' are post.dofFocus / post.dofRange;
+- `FXAAEnabled` function, line 1475: ---- Anti-aliasing (FXAA-lite) ---------------------------------------------
+- `RenderCullingMask` function, line 1480: Active camera's layer culling mask (Camera.cullingMask). RenderMeshes draws a
+- `ApplyFXAA` function, line 1485: Cheap post-process anti-aliasing: where local contrast is high (a geometry
+- `ReducedRenderScope` class, line 1514: While alive, the software renderer makes a cheaper picture: the process-wide passes that cost the most and add little to a
 
 ## `engine/include/okay/Render/Spirv.hpp`
 

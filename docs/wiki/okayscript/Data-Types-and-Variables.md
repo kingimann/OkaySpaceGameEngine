@@ -623,7 +623,12 @@ Status: **Implemented**.
 A variable declared outside any function belongs to the module and lives as long as the program.
 
 - `T name = value`, `T name` (starts as zero), or `var name = value`. The starting value must be known while compiling
-  (OS2020).
+  (OS2020): a constant expression, or a whole call of a function of the program, which the compiler runs while
+  compiling (below).
+- A module variable may be up to 1 GiB. One over 1 MiB lives in memory the program maps when it starts, so the program
+  file stays small; it starts as zeros and takes no starting value, and cannot be `threadlocal` or hold values that
+  need cleanup (OS2021). Locals, parameters and results stay at most 1 MiB (they live on the stack): use a module
+  variable, a `List`, or lend the array with `ref`.
 - It cannot hold a value that needs cleanup (`string`, `List`, ...): OS2060. A class reference written `T?` is the
   exception ([Structures and Objects](Structures-and-Objects)).
 - `public` module variables can be read and changed from other modules.
@@ -654,6 +659,70 @@ void main() {
 2
 20
 0
+```
+
+### Starting values computed while compiling
+
+Status: **Implemented** on all three targets.
+
+A module variable's starting value may be a call of a function of the program. The compiler runs the function while
+compiling and puts the result in the program's data, so nothing runs when the program starts. Tables (CRC, sine,
+lookup tables of a file format) are made this way.
+
+```okayscript run
+module tables
+
+unsigned int[256] MakeCrcTable() {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
+            if ((c & 1) != 0) {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+
+unsigned int[256] crcTable = MakeCrcTable()
+
+void main() {
+    print(crcTable[1])
+    print(crcTable[255])
+}
+```
+
+```output
+1996959894
+755167117
+```
+
+While compiling, the function may use locals, parameters, arrays, structs, loops, `switch`, other functions of the
+program (also recursive, up to 1,000 calls deep) and constants. The checks of a debug build apply. These are refused
+with OS2020, at the place they happen: reading another module variable, methods, `unsafe` code, functions that throw,
+`match`, lambdas, the heap (`List`, `string`, classes), a panic (the message is the one the program would print), and
+more than 20,000,000 steps. Only a whole call is run: `five() + 1` is still OS2020.
+
+```okayscript error=OS2020
+module forever
+
+long Spin() {
+    long n = 0
+    while (true) {
+        n += 1
+    }
+    return n
+}
+
+long value = Spin()
+
+void main() {
+    print(value)
+}
 ```
 
 ## Type inference with var

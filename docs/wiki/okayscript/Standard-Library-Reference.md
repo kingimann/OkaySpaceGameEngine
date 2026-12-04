@@ -178,6 +178,25 @@ File: `okayscript/std/mem.okay`. The heap allocator, `Box<T>`, and the live coun
 | `Get` | `ref T Get(this)` | the T, to read, inside one statement | |
 | `At` | `ref T At(ref this)` | the T, to change, inside one statement | |
 | `Take` | `T Take(own this)` | moves the T out; the Box ends | |
+| `TableSlot` | `unsafe ptr<unsigned char> TableSlot(ptr<unsigned char> object, unsigned long slot)` | slot `slot` of a COM-style object's table of methods (the object's first word points at the table); cast it to a C function pointer and call it with the object first | wrong use is undefined |
+
+## std.dylib
+
+File: `okayscript/std/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
+and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
+OkayScript writes has no C library, so `import std.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
+not done yet (checked here with stand-ins and the simulator). Details: [Native Library
+Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Open` | `Library Open(string_view path) throws LibraryError` | loads the library | `NotFound`, `NotALibrary`, `InvalidName`, `Failed` |
+| `Library.Symbol` | `ptr<unsigned char> Symbol(this, string_view name) throws LibraryError` | the address of a function or variable | `NoSuchSymbol`, `InvalidName`, `Closed` |
+| `Library.Close` | `void Close(ref this) throws LibraryError` | lets the library go (not done by itself at the end of scope: pointers taken from it would point at unloaded code) | `Closed`, `Failed` |
+| `Library.IsOpen` | `bool IsOpen(this)` | whether it is loaded | |
+| `ErrorText` | `string_view ErrorText(LibraryError e)` | the error in words | |
+| `LibraryError` | `NotFound`, `NotALibrary`, `NoSuchSymbol`, `InvalidName`, `Closed`, `Failed(string reason)` | why | |
 
 ## std.collections (prelude)
 

@@ -508,6 +508,10 @@ public:
         // main of a program that asks for its arguments (ProcessArgs, design note 27): the start code passes argc and
         // argv as main's first two arguments; main keeps them in __okay_args at its entry.
         if (keepArgs && ints < 2) ints = 2;
+        // An error over 8 bytes (design note 52): where to write it, after the parameters and before a closure's env
+        // (a named function called through a function value gets an env it does not read, after this).
+        int errSlotParam = -1;
+        if (BigError(F.error) && !MainEntry()) errSlotParam = ints++;
         if (F.isLambda) envReg = ints++;  // the closure's env comes after the other integer arguments
         f_.params = ints;
         next_ = ints;
@@ -519,7 +523,9 @@ public:
         StartBlock("entry");
         pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
         if (hidden) hidden_ = 0;
+        if (errSlotParam >= 0) errSlot_ = errSlotParam;
         }
+        if (BigError(F.error) && MainEntry()) errSlot_ = Local(F.error->size);  // no caller gives `main` a slot
         if (keepArgs) {
             int args = SymAddr(kArgsGlobal);
             Store(R(args), R(0), 8);
@@ -1215,7 +1221,12 @@ private:
         std::string catchTo;
         int errReg = -1;
         std::size_t mark = 0;
+        int slot = -1;  // an error over 8 bytes is written here (design note 52)
     };
+    int errSlot_ = -1;  // where this function writes an error over 8 bytes: the caller's slot (or main's own)
+    bool MainEntry() const { return F.symbol == "main" && !opt_.objectFile; }
+    // The slot an error over 8 bytes that leaves here now is written to: the innermost `try` block's, or the caller's.
+    int TargetSlot() const { return tries_.empty() ? errSlot_ : tries_.back().slot; }
     std::vector<TryLabels> tries_;
     // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
     // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
@@ -1286,7 +1297,14 @@ private:
     // A call of a function that throws gives the error word in its second result register (rdx, x1): 0 when it
     // worked, else the error's bytes plus one. The error type is an enum of 1, 2, 4 or 8 bytes (Check.cpp ErrorType).
     static bool HiddenFloat(const Type* result, const Type* error) { return error && result->IsFloat(); }
+    // An error over 8 bytes (design note 52) does not fit the register: the caller passes the address of a slot as a
+    // hidden last integer argument, the error is written there, and the error word is 1.
+    static bool BigError(const Type* et) { return et && et->size > 8; }
     Operand ErrorWord(Operand v, const Type* et) {
+        if (BigError(et)) {
+            Copy(R(TargetSlot()), v, et);
+            return I(1);
+        }
         Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
         return R(Bin(Op::Add, raw, I(1)));
     }
@@ -1321,8 +1339,8 @@ private:
     void MainFailed(Operand word) {
         const Type* et = F.error;
         const EnumInfo& en = P.enums[static_cast<std::size_t>(et->enumId)];
-        int raw = Bin(Op::Sub, word, I(1));
-        Operand tag = R(Mov(R(raw), Width(en.tagType), Unsigned(en.tagType)));
+        Operand tag = BigError(et) ? R(Load(R(errSlot_), Width(en.tagType), Unsigned(en.tagType)))
+                                   : R(Mov(R(Bin(Op::Sub, word, I(1))), Width(en.tagType), Unsigned(en.tagType)));
         const std::string& file = P.files[static_cast<std::size_t>(F.file)]->path;
         auto fail = [&](const std::string& text) {
             Inst in;
@@ -2893,14 +2911,15 @@ private:
             const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
             std::string handler = NewLabel(), end = NewLabel();
             int errReg = NewReg();
-            tries_.push_back(TryLabels{handler, errReg, owned_.size()});
+            const int slot = BigError(et) ? Local(et->size) : -1;
+            tries_.push_back(TryLabels{handler, errReg, owned_.size(), slot});
             Statement(*s.thenS);
             tries_.pop_back();
             Jump(end);
             StartBlock(handler);
             pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
             std::size_t v = static_cast<std::size_t>(s.var);
-            Operand ev = ErrorValue(R(errReg), et);
+            Operand ev = slot >= 0 ? R(slot) : ErrorValue(R(errReg), et);
             varReg_[v] = ev.reg;
             varMem_[v] = et->IsAggregate() ? 1 : 0;
             if (!et->IsAggregate() && F.vars[v].addrTaken) {
@@ -3724,6 +3743,7 @@ private:
                 in.args.push_back(v);
             }
         }
+        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : Local(err->size)));  // design note 52
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();

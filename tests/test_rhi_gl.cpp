@@ -14,6 +14,7 @@
 //                                   (used once to compare the old OpenGL bloom code with the RHI one)
 #include "test_framework.hpp"
 #include "rhi_test_scene.hpp"
+#include "frame_particle_scene.hpp"
 #include "gl_test_context.hpp"
 #include <Okay.hpp>
 #include "okay/Platform/Platform.hpp"
@@ -34,12 +35,7 @@ using namespace okay;
 
 namespace {
 
-// Rows top-down (the renderer's read-back) <-> bottom-up (RHI order).
-std::vector<std::uint8_t> FlipRows(const std::uint8_t* px, int w, int h) {
-    std::vector<std::uint8_t> out((std::size_t)w * h * 4);
-    for (int y = 0; y < h; ++y) std::memcpy(&out[(std::size_t)y * w * 4], px + (std::size_t)(h - 1 - y) * w * 4, (std::size_t)w * 4);
-    return out;
-}
+using rhitest::FlipRows;   // rows top-down (the renderer's read-back) <-> bottom-up (RHI order)
 
 bool RunBloom(rhi::Device& dev, const std::vector<std::uint8_t>& frame, int w, int h, float thr, float inten, std::vector<std::uint8_t>& out) {
     rhi::BloomPass bloom;
@@ -70,16 +66,7 @@ int main() {
     CHECK(gl->GetBackend() == rhi::Backend::OpenGL && gl->GetCaps().maxTextureSize >= 1024);
 
     // ---- Upload and read back ----
-    {
-        std::uint8_t px[5 * 3 * 4];
-        for (int i = 0; i < 60; ++i) px[i] = (std::uint8_t)(i * 4 + 1);
-        rhi::TextureDesc td; td.width = 5; td.height = 3; td.renderTarget = true; td.initialData = px;
-        rhi::TextureHandle t = gl->CreateTexture(td);
-        std::vector<std::uint8_t> back;
-        CHECK(t && gl->ReadTexture(t, back) && back.size() == 60 && std::memcmp(back.data(), px, 60) == 0);
-        gl->Destroy(t);
-        CHECK(gl->LiveResources() == 0);
-    }
+    CHECK(rhitest::UploadReadsBack(*gl));
 
     // ---- The test scene on both backends ----
     {
@@ -167,72 +154,10 @@ int main() {
         CHECK(gl->LiveResources() == 0 && sw->LiveResources() == 0);
     }
 
-    // ---- Particles inside the OpenGL renderer's frame (GLRenderer::SetDrawParticles) ----
+    // ---- Particles inside the OpenGL renderer's frame (GLRenderer::SetDrawParticles; scene and checks: frame_particle_scene.hpp) ----
     {
-        const int W = 96, H = 64;
         auto renderer = std::make_unique<GLRenderer>();
-        Scene s("particles in the frame");
-        GameObject* cube = s.CreateGameObject("Box");
-        auto* mr = cube->AddComponent<MeshRenderer>();
-        mr->mesh = Mesh::Cube(1.4f);
-        mr->color = Color::FromBytes(150, 150, 150);
-        s.CreateGameObject("Sun")->AddComponent<Light>();
-        auto addPuffs = [&](const char* name, Vec3 at, Color c) {
-            GameObject* go = s.CreateGameObject(name);
-            go->transform->localPosition = at;
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 5; ps->startLifetime = 100.0f;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.5f; ps->startColor = c;
-            return go;
-        };
-        addPuffs("Front", Vec3{-0.3f, 0.3f, 1.6f}, Color(1.0f, 0.1f, 0.1f, 1.0f));   // between the camera and the box
-        addPuffs("Behind", Vec3{0.45f, -0.4f, -1.6f}, Color(0.1f, 0.2f, 1.0f, 1.0f)); // hidden by the box
-        addPuffs("Side", Vec3{2.2f, 0.0f, 0.0f}, Color(0.1f, 1.0f, 0.2f, 1.0f));    // in the open
-        const Vec3 eye{0, 0, 6};
-        const Mat4 vp = Mat4::Perspective(55.0f, (float)W / (float)H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start(); s.Update(0.01f);
-        ApplySceneLight(s);
-        SkyPassEnabled() = false; BloomEnabled() = false;
-        auto frame = [&](bool particles, std::vector<std::uint8_t>& out) {
-            renderer->SetDrawParticles(particles);
-            const std::uint32_t* px = renderer->RenderToPixels(s, vp, eye, W, H, 1, 0.1f, 0.12f, 0.2f, 1.0f);
-            CHECK(px != nullptr);
-            out = px ? FlipRows(reinterpret_cast<const std::uint8_t*>(px), W, H) : std::vector<std::uint8_t>((std::size_t)W * H * 4, 0);
-        };
-        std::vector<std::uint8_t> base, with;
-        frame(false, base);
-        CHECK(renderer->LastParticleCount() == 0);
-        frame(true, with);
-        CHECK(renderer->LastParticleCount() == 15 && renderer->LastParticleDraws() == 3);
-        const GpuFrameStats st = RenderStatsCollector::Global().Last();
-        std::printf("  renderer frame with particles: %llu draws, %llu uploads (%llu bytes)\n", (unsigned long long)st.drawCalls,
-                    (unsigned long long)st.bufferUploads, (unsigned long long)st.uploadBytes);
-        CHECK(st.bufferUploads >= 1 && st.uploadBytes >= 15 * sizeof(rhi::ParticleInstance));
-        auto at = [&](const std::vector<std::uint8_t>& img, Vec3 p, int k) {
-            const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((c.y / c.w * 0.5f + 0.5f) * H);
-            return (int)img[((std::size_t)y * W + x) * 4 + k];
-        };
-        const Vec3 front{-0.3f, 0.3f, 1.6f}, behind{0.45f, -0.4f, -1.6f};
-        CHECK(at(with, front, 0) > at(base, front, 0) + 60);                            // the front puff covers the box
-        CHECK(at(with, Vec3{2.2f, 0, 0}, 1) > at(base, Vec3{2.2f, 0, 0}, 1) + 60);     // the side puff is drawn
-        for (int k = 0; k < 4; ++k) CHECK(at(with, behind, k) == at(base, behind, k));   // hidden: the box's real depth
-        int changed = 0;
-        for (std::size_t i = 0; i < base.size(); i += 4)
-            if (base[i] != with[i] || base[i + 1] != with[i + 1] || base[i + 2] != with[i + 2]) ++changed;
-        std::printf("  renderer particles changed %d pixels\n", changed);
-        CHECK(changed > 30 && changed < W * H / 3);
-        // The hidden (blue) puff: no pixel turned blue-ish anywhere (the box's depth hid all of it).
-        int blue = 0;
-        for (std::size_t i = 0; i < with.size(); i += 4)
-            if ((base[i] != with[i] || base[i + 1] != with[i + 1] || base[i + 2] != with[i + 2]) && with[i + 2] > with[i] + 40 && with[i + 2] > with[i + 1] + 40) ++blue;
-        CHECK(blue == 0);
-        if (shots) {
-            rhitest::SaveUpright(std::string(shots) + "/gl_renderer_particles.png", with, W, H);
-            rhitest::SaveUpright(std::string(shots) + "/gl_renderer_no_particles.png", base, W, H);
-        }
-        renderer->SetDrawParticles(false);
+        rhitest::RunFrameParticles(*renderer, shots, "gl_renderer");
         renderer->Destroy();
     }
 

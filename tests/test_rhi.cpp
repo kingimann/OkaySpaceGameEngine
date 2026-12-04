@@ -708,6 +708,10 @@ int main() {
             CHECK(bloom.Apply(frame, 64, 32, 0.5f, 1.0f));
         }
         CHECK(rec.LiveResources() == 0);
+        // The shared test scenes' shaders (tests/rhi_test_scene.hpp) carry HLSL that keeps the rules too: the Windows test
+        // rhi_d3d11 draws them on Direct3D 11 (WARP).
+        for (const ShaderDesc& sd : {rhitest::ColorShader(), rhitest::TexturedShader(), rhitest::InstancedShader()})
+            CHECK(ValidateHlslDesc(sd).empty() && ValidateShaderDesc(sd).empty());
     }
 
     TEST_MAIN_RESULT();

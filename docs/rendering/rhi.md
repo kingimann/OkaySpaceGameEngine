@@ -77,7 +77,7 @@ the tests check it returns to 0. Destroying a swap chain's back buffer alone doe
 |---|---|---|
 | Software | Round 1, done | Runs the lists on the CPU: homogeneous clipping on all six planes, 8 sub-pixel bits, edge functions with a top-left tie rule (two triangles sharing an edge never both draw a pixel: a blended full-screen quad must not add its diagonal twice), perspective-correct varyings, depth, GL-style bilinear sampling (texel centres at (i + 0.5) / size), blending in float with the destination read as 8-bit or rounded to half floats. It is the reference picture for the other backends. The software renderer's own rasterizer (`TriangleSpan.hpp`) was not reused: its float edge test draws shared edges twice, right for its opaque passes, wrong for blending. |
 | OpenGL | Round 1, done | Shares `GLRenderer::LoadGL`'s entry points (no second loader; six optional ones were added). Buffer objects, 2D textures (sampler state applied when bound: GL 2.1 has no sampler objects), one program per shader with attribute locations bound by name, a cached framebuffer object per (colour, depth) pair, back buffer = framebuffer 0. Its own vertex array object when the context has them. `Submit` leaves GL in the state `GLRenderer` expects (no program, framebuffer 0, blend/depth/cull off, masks on, unit 0, the old vertex array object). `WrapGLTexture` lets an RHI pass draw into a texture the renderer made. Not yet: `glDrawElementsBaseVertex`, read-back of depth. |
-| Direct3D 11 | Round 2, written; unverified | `RHI/D3D11Device.cpp`. Runs on the D3D11 renderer's own `ID3D11Device` and immediate context (it keeps a reference; no second device, no loader: `D3DCompile` from d3dcompiler, already linked). Buffers: default usage, `UpdateSubresource`. Textures: the views their use needs (SRV, RTV, DSV; a sampled depth texture is typeless R24G8); RGBA16F converted to and from halves (`tex::FloatToHalf`). Samplers: state objects. Shaders: VS + PS compiled at `CreateShader` (vs_4_0 / ps_4_0) and one dynamic constant buffer, written with `Map(WRITE_DISCARD)` before a draw when the uniforms changed. Pipeline: input layout + blend, depth-stencil and rasterizer state objects (Direct3D 11 returns the same object for an identical description, so there is no cache of our own). Render pass: `OMSetRenderTargets` + clears; shader inputs of the last pass unbound first. `Submit` saves the context state it touches (input assembler, shaders, b0, t0-t7, s0-s7, targets, blend, depth, rasterizer, viewport) and puts it back. `WrapD3D11Texture` uses a renderer texture. Swap chains are off-screen textures for now (as on Software). Xbox (UWP) has no run-time compiler: `CreateShader` fails there until RHI shaders go into the shader bundle. Compiles with MinGW win32 (rule 21a); not run on Windows yet. |
+| Direct3D 11 | Round 2, written; unverified | `RHI/D3D11Device.cpp`. Runs on the D3D11 renderer's own `ID3D11Device` and immediate context (it keeps a reference; no second device, no loader: `D3DCompile` from d3dcompiler, already linked). Buffers: default usage, `UpdateSubresource`. Textures: the views their use needs (SRV, RTV, DSV; a sampled depth texture is typeless R24G8); RGBA16F converted to and from halves (`tex::FloatToHalf`). Samplers: state objects. Shaders: VS + PS compiled at `CreateShader` (vs_4_0 / ps_4_0) and one dynamic constant buffer, written with `Map(WRITE_DISCARD)` before a draw when the uniforms changed. Pipeline: input layout + blend, depth-stencil and rasterizer state objects (Direct3D 11 returns the same object for an identical description, so there is no cache of our own). Render pass: `OMSetRenderTargets` + clears; shader inputs of the last pass unbound first. `Submit` saves the context state it touches (input assembler, shaders, b0, t0-t7, s0-s7, targets, blend, depth, rasterizer, viewport) and puts it back. `WrapD3D11Texture` uses a renderer texture. Swap chains are off-screen textures for now (as on Software). Xbox (UWP) has no run-time compiler: `CreateShader` fails there until RHI shaders go into the shader bundle. Compiles with MinGW win32 (rule 21a); not run on Windows yet: `rhi_d3d11` (Windows only, WARP) runs it in the windows-tests workflow. |
 | Direct3D 12 | Round 4 | Command allocators per frame in flight (3), descriptor heaps, a per-frame upload ring for the uniform arena, root signature with one root CBV + a descriptor table of textures, PSOs cached by pipeline description, the recorded transitions as resource barriers, deferred destruction. |
 | Metal | Written 2026-11-30, not compiled (no Mac; owner: iOS is not compiled) | `RHI/MetalDevice.mm` for iOS (`docs/platform/ios.md`). MSL in every `ShaderDesc` (`mslVertex` / `mslFragment`, checked on every platform by `ValidateMslDesc`; OkayShader emits MSL), shared-storage buffers and colour textures, a 3-frame uniform ring (256-byte offsets), one pipeline state per (pipeline, colour format, depth), `rhiClip` flips y like Direct3D (front faces clockwise), the swap chain's back buffer is a texture drawn the right way up into the CAMetalLayer drawable at `Present`. The Apple-free tables (`RHI/MetalTables.hpp`) are tested on Linux (`rhi_metal_tables`). |
 | Vulkan | Round 5 | As Direct3D 12, plus render passes / dynamic rendering, SPIR-V (from our own GLSL-to-SPIR-V or OkayShader emitter, never glslang: rule 19a), memory from our own sub-allocator. Not on the Windows-only plan yet (rule 14). |
@@ -207,11 +207,36 @@ two full-frame copies through the CPU per frame.
   a render texture, thumbnails and screenshots; the software painter; a driver that refuses to share (the context is then
   made unshared, as before) or a direct frame that fails (the host goes back to the read-back path and logs it).
   `GLRenderer::PixelReadbacks` and `SharedTextureFrames` count both kinds of frame.
-- Direct3D 11: `okay/Render/D3D11Present.hpp` (`D3D11SwapChain`) is the one flip-model swap chain (HWND or CoreWindow,
-  `RenderToTexture` into the back buffer); the Xbox presenter is built on it. The desktop hosts do not use it yet and
-  `g_d3dDirect` stays off: their 2D painter is OpenGL or software, and neither can draw the UI into a Direct3D 11 back
-  buffer, so a Direct3D 11 painter comes first. Until then Direct3D 11 reads back (the editor's pipelined read-back).
-  Compiled with MinGW only; never run on Windows.
+- Direct3D 11 (2026-12-03, branch `local/render-d3d`): a Direct3D 11 painter. `okay::platform::CreateD3D11Painter` makes its own
+  device (hardware; `CreateD3D11PainterOffscreen` can take WARP, Microsoft's software rasteriser, for tests) and presents through
+  `okay/Render/D3D11Present.hpp`'s `D3D11SwapChain`, the one flip-model swap chain (HWND or CoreWindow; the Xbox presenter is built
+  on it), resized with the window. Its drawing is two shared pieces, no second copy: `TrianglePainter`
+  (`engine/src/Platform/TrianglePainter.hpp`: every primitive as device-pixel triangles with the software painter's rules, batched by
+  state; moved out of `GLPainter.cpp`, which still has its own copy until it moves onto it, see "not done") and `okay::D3D11Draw2D`
+  (`okay/Render/D3D11Draw2D.hpp`: shader, state objects, buffers, RGBA8 textures and targets, a staging read-back; moved out of
+  OkayUI's Direct3D 11 render backend, which now draws with it, its HLSL in `Render/D3D11Hlsl.hpp`). `D3D11Renderer::InitShared`
+  builds the 3D renderer on the painter's device (`Painter::D3D11Device`); per frame the host takes `Painter::D3D11Texture(t)`
+  (the painter draws what it queued first, so last frame's draw of `t` goes before it is overwritten), calls
+  `D3D11Renderer::RenderToTexture` into it and `Painter::D3D11TextureWritten(t)`. Both use the device's one immediate context, so the
+  GPU keeps them in order with no fence; `RenderToTexture` saves and restores the context state, and the painter sets its whole
+  pipeline at every batch. Copies through the CPU per frame: none (before: a staging copy and `Map` read-back, then
+  `UpdateTexture`, which is two full-frame copies through the CPU). Hosts: the Windows player picks the Direct3D 11 painter when
+  Direct3D 11 draws its 3D (Build Settings > 3D renderer not "OpenGL only" or "software"; `OKAY_OWN_PAINTER=opengl` or `software`
+  keeps those painters) and draws its single-camera frame straight into the painter texture, with particles inside the frame
+  (`SetDrawParticles`); the Windows editor takes it first for its main window and `g_d3dDirect` is on again (the views'
+  `Render3DTexture`). Fallbacks kept: no Direct3D 11 painter (the software painter in the player; the window made again with a GL
+  pixel format for the OpenGL painter in the editor); a direct frame that fails (the read-back path, logged); camera stacks, the
+  colour filter, render-target cameras, thumbnails and Direct3D 12 still read back. A window that carries a GL pixel format is
+  never given the flip-model swap chain (the hosts make it without one). Tests, Windows only, on WARP (no graphics card needed):
+  `rhi_d3d11` (the RHI's Direct3D 11 device draws `rhi_gl`'s scenes, instancing and particles, against Software with `rhi_gl`'s
+  tolerances; instanced equals separate draws exactly), `d3d11_renderer` (a fixed scene against the software renderer,
+  `RenderToTexture` equals `RenderToPixels` pixel for pixel, particles depth-tested in the frame), `d3d11_painter` (the painter
+  against the software painter, the direct 3D frame equals the read-back one pixel for pixel, a window swap chain when the machine
+  gives one). They are registered for WIN32 builds only, so `.github/workflows/windows-tests.yml` cross-compiles and runs them;
+  until it has run them, everything Direct3D 11 here is compiled with MinGW only and UNVERIFIED on Windows. Not done: the
+  OpenGL painter moving onto `TrianglePainter` (`GLPainter.cpp` was off limits to this branch; the change is prepared and its copy is
+  marked `dup-allow` until then); the launcher and other apps keep the OpenGL painter (`OKAY_OWN_PAINTER=direct3d11` picks the
+  Direct3D 11 one in any app); the Xbox overlay still draws with its own presenter path.
 - Direct3D 12: unchanged (a full GPU wait and a read-back per frame); a later wave.
 
 ## Particles round (wave 2: instancing, particles inside the 3D frame)
@@ -284,3 +309,33 @@ two full-frame copies through the CPU per frame.
   with an append/consume buffer and `DrawInstancedIndirect`. The RHI has none of these yet: it needs compute pipelines,
   storage (UAV / SSBO) buffers, buffer barriers in the command list, and indirect draws, plus GPU twins of the modules
   (noise, orbit, vortex, terrain collision reads the height field, gradients and curves as small textures). Not started.
+
+## Round 2E (editor GPU particles, one OpenGL loader, painter resize)
+
+- Editor particles. The editor's Scene and Game views on OpenGL now draw particles the way the player does (round 1):
+  `Render3DTexture` turns on `GLRenderer::SetDrawParticles`, and when the OpenGL renderer drew the view (straight into the
+  view's painter texture, or read back) the view skips its CPU billboard loop and asks `SceneHasOverlayNeedingDepth(scene, true)`,
+  so the half-resolution software depth pass runs only for lines and trails. Camera stacks (`Render3DPassPixels` turns the switch
+  off: they are composited on the CPU), Direct3D 11 (the other agent's branch switches it), Direct3D 12 and the software renderer
+  keep the CPU billboards. The camera preview and the Animation preview, which also go through `Render3DTexture`, now show
+  particles drawn by the renderer as well. The 2D view's particle circles are not a renderer path and stay as they were.
+  Test `gl_painter`: on a context that shares with the painter, `RenderToGLTexture` with the switch on draws 10 particles in
+  2 draws, the front puff covers the box, the hidden one leaves every pixel as it was, nothing is read back; and a source check
+  of `editor/main.cpp` (the switch, the flag, the depth-pass call and the skipped loop).
+- One OpenGL loader. `okay/Render/GLFunctions.hpp` (header only, `okay::glfn`): one table of entry points, each marked with the
+  users that cannot start without it (the 3D renderer, the painter, OkayUI's backend), and `LoadFunctions`, which loads all of
+  them for everyone, falls back to the ARB names for the three instancing calls, and keeps `glFenceSync` only on OpenGL 3.2+ or
+  ES 3.0+ (the renderer used to refuse fences on ES; ES 3.0 has them). `GLRenderer::LoadGL` (and so the RHI OpenGL device),
+  `GLPainter.cpp` and `OkayUIRender_GL.cpp` use it; their three tables and loaders are gone. Pointers carry the Windows
+  calling convention (`OKAY_GLAPI`, `__stdcall`), which the renderer's and OkayUI's tables lacked (no effect on x64).
+- Painter resize bug. Found: not the second context. Mesa's software GL on X11 without DRI3 (llvmpipe under Xvfb) takes a
+  window's new size only at a buffer swap: it asks the X server at the first use after a swap. A frame that ends in a read-back
+  instead of `Present` used that up, so the first frame after a later resize was drawn and read back at the old size (the rest
+  zeros). The round 1 test's timing loop ended in a read-back, which is why it looked tied to the renderer. Fix: the painter's
+  window `Clear` checks, when the window size changed, that the cleared corner pixel of the new size has the clear colour and
+  the pixels just past it do not; if not, one swap (it shows the last frame again) and the clear again. Cost: a 2x2 read-back
+  on frames where the size changed. Test `gl_painter`: grow after a frame with no swap (failed before: corner 0, 76800 of 97100
+  pixels cleared), then shrink.
+- Run here (Mesa llvmpipe, Xvfb): `gl_painter`, and the tests listed in the round report. Not run: Windows (WGL) and any real
+  GPU; the editor was compile-checked only (its source check runs in `gl_painter`).
+

@@ -32,7 +32,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   Home: `engine/include/okay/Render/`, `engine/src/Render/`. Entry: `engine/include/okay/Render/GLRenderer.hpp`. Also called: GLRenderer, D3D11Renderer, D3D12Renderer, SoftwareRenderer, OpenGL, Direct3D.
 - **What:** The GPU renderer for every platform: an MSAA offscreen render with per-pixel lighting, shadow atlases, a procedural sky and a full post chain.
 - **Parts:**
-  - 38.2.1 Loading and context - `Render/GLRenderer` - `LoadGL(getProc)` resolves modern GL functions at run time (no link-time GL dependency); the host makes a hidden `okay::platform` window with a 3.2 compatibility context (`CreateGLContext`); shaders are `#version 120`
+  - 38.2.1 Loading and context - `Render/GLRenderer` - `LoadGL(getProc)` resolves modern GL functions at run time (no link-time GL dependency) through the one OpenGL loader `Render/GLFunctions.hpp` (`glfn::LoadFunctions`, shared with the OpenGL painter and OkayUI's OpenGL backend); the host makes a hidden `okay::platform` window with a 3.2 compatibility context (`CreateGLContext`); shaders are `#version 120`
   - 38.2.2 Main pass - `Render/GLRenderer` - depth-tested MSAA target resolved to one sample; up to 16 lights, textures with normal, specular and AO maps, 9 shader modes, fog, reflections, emissive and alpha
   - 38.2.3 Shadows - `Render/GLRenderer`, `Render/ShadowSetup` - sun cascade atlas and a local-light tile atlas, 12-tap filtered compare
   - 38.2.4 Sky and post chain - `Render/GLRenderer` - procedural sky pass, HDR targets, SSAO, bloom, exposure/tonemap/grade/vignette, depth of field, FXAA (the reference for SSAO and depth of field)
@@ -44,7 +44,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** `light_shadows`, `shadows` (the shadow plan, not a GL run)
 - **Status:** Works - read the header and the shader and uniform lists in `GLRenderer.cpp` (2.5k lines); no test creates a GL context
-- **Open:** frames are read back to the CPU only when the painter is not OpenGL or the driver will not share contexts (38.10.1); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
+- **Open:** frames are read back to the CPU only when the painter is not OpenGL (or Direct3D 11 on Windows, 38.10.3) or the driver will not share contexts (38.10.1); needs a 3.2 compatibility context; possible doc mismatch: `docs/rendering/rendering.md` says OpenGL also runs in the web player, but `player/PlayerRun.cpp` skips every GPU backend under Emscripten (see 38.7)
 - **Related:** 38.1, 38.8, 38.9, 2.3, 2.5
 - **Words:** GLRenderer, OpenGL, GL, MSAA, FBO, GLSL, shadow atlas, SSAO, bloom, depth of field, GPU skinning, hidden GL window
 - **Seen as:** shadows or bloom missing on Linux; black view with an old driver; the editor stutters on a big scene
@@ -54,18 +54,19 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **System:** Render Backends
 - **What:** The default GPU renderer on Windows: same contract as OpenGL, with an isolated device, optional direct rendering into the editor's own textures and pipelined read-back.
 - **Parts:**
-  - 38.3.1 Device - `Render/D3D11Renderer` - `Init()` makes an isolated device with an offscreen target; `InitShared(device)` builds on an existing device (from SDL's Direct3D renderer; nothing calls it since SDL left on 2026-11-27)
+  - 38.3.1 Device - `Render/D3D11Renderer` - `Init()` makes an isolated device with an offscreen target; `InitShared(device)` builds on an existing device: the Direct3D 11 painter's in the Windows player and editor (2026-12-03), a WARP device in the Windows tests
   - 38.3.2 Main pass - `Render/D3D11Renderer` - HLSL compiled at start with d3dcompiler (vs_4_0, ps_4_0), up to 4x MSAA resolved before read-back, lighting, textures, fog and 9 shader modes
   - 38.3.3 Shadows - `Render/D3D11Renderer`, `Render/ShadowSetup` - sun cascades and local tiles from the shared plan, plus a planar ground shadow
   - 38.3.4 Post chain - `Render/D3D11Renderer` - bloom, tonemap, grading, vignette and FXAA, plus an ambient occlusion pass (`SsaoMath.hpp`, compile-checked only, UNVERIFIED on a GPU), plus a depth of field pass (`DofMath.hpp`, same status)
-  - 38.3.5 Zero-copy and pipelined read-back - `Render/D3D11Renderer` - `RenderToTexture` resolves into a shared view texture (unused now: needs `InitShared`); `SetReadbackStream(id)` shows the previous frame to avoid a GPU stall
+  - 38.3.5 Zero-copy and pipelined read-back - `Render/D3D11Renderer` - `RenderToTexture` resolves into a painter texture on the shared device (`Painter::D3D11Texture`; the player's single-camera frame and the editor's views); `SetReadbackStream(id)` shows the previous frame to avoid a GPU stall
   - 38.3.6 GPU skinning and sky - `Render/D3D11Renderer` - 256-joint bone palette; procedural sky and clouds
 - **Code:** `Render/D3D11Renderer`
 - **API:** `D3D11Renderer::Init`, `D3D11Renderer::InitShared`, `D3D11Renderer::RenderToTexture`, `D3D11Renderer::SetReadbackStream`, `D3D11Renderer::ReleaseCom`
 - **Editor:** Scene and Game views on Windows; Build Game "GPU renderer" option
 - **Docs:** `docs/rendering/rendering.md`, `docs/rendering/lighting.md`
 - **Tests:** -
-- **Status:** Works - read the header, the effect counts in `D3D11Renderer.cpp` (2k lines) and the editor and player call sites; compiled only on Windows (guarded by `_WIN32`) and never run by a ctest
+- **Tests:** `d3d11_renderer` (Windows only, WARP: a fixed scene against the software renderer, RenderToTexture equals RenderToPixels pixel for pixel, particles depth-tested in the frame), `rhi_d3d11` (the RHI device against Software)
+- **Status:** Works - read the header, the effect counts in `D3D11Renderer.cpp` (2k lines) and the editor and player call sites; compiled only on Windows (guarded by `_WIN32`); the WARP tests are registered for the windows-tests workflow and had not run yet when they were added (2026-12-03)
 - **Open:** the new SSAO and depth of field passes have never run on a GPU (only the shared maths is unit tested, `ssao_math`, `dof_math`); no automated runtime test; the editor's direct path is off since SDL left (no shared device, 38.10.3), so the editor always reads back
 - **Related:** 38.1, 38.8, 38.9, 38.10, 2.3, 2.5
 - **Words:** D3D11, Direct3D 11, DirectX 11, HLSL, shared device, RenderToTexture, readback stream, zero-copy, Windows renderer
@@ -204,15 +205,15 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Parts:**
   - 38.10.1 Offscreen render, then shared texture or upload - `editor/main.cpp`, `player/PlayerRun.cpp`, `Render/GLRenderer`, `Platform/GLPainter` - OpenGL with the OpenGL painter: the renderer's context shares textures with the painter's and draws straight into the view texture (`RenderToGLTexture`, fences both ways, no read-back; docs/rendering/rhi.md "Presentation"); otherwise the backend returns RGBA8 and the host uploads it into a streaming painter texture (`platform::TextureDesc::streaming`); either way the texture is drawn under the UI
   - 38.10.2 Editor view slots - `editor/main.cpp` - `Render3DTexture` serves the Scene view, Game view, Camera Preview and Animation preview with separate textures; supersampling and auto render scale for software
-  - 38.10.3 Windows direct path - `Render/D3D11Renderer`, `Render/D3D11Present` - `RenderToTexture` into the view texture or a flip-model swap chain's back buffer (`D3D11SwapChain`, shared with the Xbox presenter) with no CPU read-back; off on the desktop: `g_d3dDirect` and the swap chain need a Direct3D 11 painter for the UI, and the painters are OpenGL or software
+  - 38.10.3 Windows direct path - `Render/D3D11Renderer`, `Render/D3D11Present`, `Platform/D3D11Painter` - the Direct3D 11 painter (`CreateD3D11Painter`: `TrianglePainter` + `D3D11Draw2D`) presents through a flip-model swap chain (`D3D11SwapChain`, shared with the Xbox presenter); the renderer on the painter's device draws the frame straight into a painter texture (`Painter::D3D11Texture`, `RenderToTexture`) with no CPU read-back; the Windows player and editor (`g_d3dDirect`) take it first when Direct3D 11 draws their 3D, the software or OpenGL painter when it cannot start; UNVERIFIED on Windows until the windows-tests workflow runs `d3d11_painter`
   - 38.10.4 Pipelined read-back - `Render/D3D11Renderer` - one frame of latency in exchange for no GPU stall
   - 38.10.5 Fallback and self-heal - `editor/main.cpp`, `player/PlayerRun.cpp` - repeated failures drop to software (editor retries after 5 s)
   - 38.10.6 Host-drawn layers - `player/PlayerRun.cpp` - particles, lines, trails, text and UI are drawn after the 3D image; a half-resolution software depth pass fills the occlusion buffer when particles exist
 - **Code:** `Render/SoftwareRenderer`, `Render/D3D11Renderer`, `editor/main.cpp`, `player/PlayerRun.cpp`
-- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `platform::Painter::GLTextureName`, `platform::Painter::GLFence`, `platform::GLAttributes::shareWith`, `GLRenderer::RenderToGLTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`, `D3D11SwapChain`
+- **API:** `Render3DTexture`, `platform::Painter::UpdateTexture`, `platform::Painter::GLTextureName`, `platform::Painter::GLFence`, `platform::GLAttributes::shareWith`, `GLRenderer::RenderToGLTexture`, `SceneOcclusionDepth`, `D3D11Renderer::RenderToTexture`, `D3D11SwapChain`, `platform::CreateD3D11Painter`, `platform::Painter::D3D11Device`, `platform::Painter::D3D11Texture`, `D3D11Draw2D`
 - **Editor:** Scene view, Game view, Camera Preview, Animation preview; Stats and Profiler panels show render time
 - **Docs:** -
-- **Tests:** `gl_painter` (the shared-texture frame equals the read-back frame pixel for pixel and makes no read-back; Xvfb, Mesa)
+- **Tests:** `gl_painter` (the shared-texture frame equals the read-back frame pixel for pixel and makes no read-back; Xvfb, Mesa); `d3d11_painter` (Windows only, WARP: the Direct3D 11 painter against the software painter, its direct 3D frame equals the read-back one pixel for pixel, a window swap chain when the machine gives one)
 - **Status:** Works - read `Render3DTexture` in `editor/main.cpp` and the player's frame code; `gl_painter` covers the shared-texture path, not the hosts themselves
 - **Open:** Direct3D 11 / 12, the software painter, camera stacks and the colour vision filter still read every frame back (38.10.3); "GPU" time in the profiler is a synchronous render proxy, not a GPU timer (1.10); no swap chain or vsync control inside the backends
 - **Related:** 38.1, 38.3, 38.5, 2.7, 15.3, 1.10
@@ -252,7 +253,7 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.12.5 Bloom pass - `Render/RHI/BloomPass` - the first feature moved onto the RHI: Bloom without the post chain, GLSL, HLSL and C++ in one file; used by the OpenGL and Direct3D 11 renderers
   - 38.12.6 Direct3D 11 backend - `Render/RHI/D3D11Device` - on the D3D11 renderer's own device and context (no second device); HLSL from `ShaderDesc` compiled with D3DCompile; `WrapD3D11Texture`; context state saved and restored around each submit; unverified until run on Windows
   - 38.12.7 Instancing - `Render/RHI/RHI` - per-vertex and per-instance vertex streams, `SetVertexStream`, `DrawInstanced`, `DrawIndexedInstanced`, `Caps::instancing`, `UpdateBufferDiscard`; Software, OpenGL (GL 3.3 / ARB instanced arrays, with a one-draw-per-instance fallback) and Direct3D 11 (compile-checked only)
-  - 38.12.8 Particle pass - `Render/RHI/ParticlePass` - Particle Systems drawn inside the 3D frame: one instanced draw per system, camera-facing quads built in the vertex stage, depth-tested against the renderer's own depth, alpha sorted back to front on the CPU; `GLRenderer::SetDrawParticles` and `D3D11Renderer::SetDrawParticles` (off by default until the player switches; Direct3D 11 compile-checked only)
+  - 38.12.8 Particle pass - `Render/RHI/ParticlePass` - Particle Systems drawn inside the 3D frame: one instanced draw per system, camera-facing quads built in the vertex stage, depth-tested against the renderer's own depth, alpha sorted back to front on the CPU; `GLRenderer::SetDrawParticles` and `D3D11Renderer::SetDrawParticles` (the player's single camera on OpenGL and Direct3D 11, the editor's Scene and Game views on OpenGL; camera stacks, Direct3D 12 and software keep CPU billboards; Direct3D 11 compile-checked only)
 - **Code:** `Render/RHI/RHI`, `Render/RHI/SoftwareDevice`, `Render/RHI/GLDevice`, `Render/RHI/D3D11Device`, `Render/RHI/SurfaceShader`, `Render/RHI/BloomPass`, `Render/RHI/ParticlePass`
 - **API:** `rhi::Device`, `rhi::CreateSoftwareDevice`, `rhi::CreateOpenGLDevice`, `rhi::CreateD3D11Device`, `rhi::WrapD3D11Texture`, `rhi::ValidateHlslDesc`, `rhi::CommandList`, `rhi::ShaderDesc`, `rhi::PipelineDesc`, `rhi::ShaderFromSurface`, `rhi::BloomPass`, `rhi::ParticlePass`, `rhi::WrapGLFramebuffer`, `rhi::WrapD3D11Targets`, `GLRenderer::SetDrawParticles`
 - **Editor:** none directly; the OpenGL and Direct3D 11 Scene and Game views use it for Bloom (View > Lighting "Bloom", when the scene's post chain is off)

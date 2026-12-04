@@ -1970,6 +1970,10 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     // OKAY_OWN_PAINTER=software keeps the software painter.
 #if defined(_WIN32)
     const bool glPainterWanted = cfg.gpu && cfg.extra.renderer == 2;
+    // Direct3D 11 draws the 3D (any choice but "OpenGL only" and "software"): the Direct3D 11 painter, whose device the renderer
+    // shares, so the frame is drawn straight into a painter texture and presented through a flip-model swap chain (no read-back).
+    // The window then carries no GL pixel format. OKAY_OWN_PAINTER=opengl or software keeps those painters.
+    const bool d3dPainterWanted = cfg.gpu && cfg.extra.renderer != 2 && cfg.extra.renderer != 3 && okay::pb::WindowsWantD3D11Painter(pb);
 #else
     const bool glPainterWanted = cfg.gpu && cfg.extra.renderer != 1 && cfg.extra.renderer != 3;
 #endif
@@ -2010,6 +2014,13 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
 #if defined(__EMSCRIPTEN__)
         painterOwner = okay::platform::CreateGLPainter(*window, *pb, pd, &perr);
 #elif defined(OKAY_HAVE_OKAYUI)
+#if defined(_WIN32)
+        if (d3dPainterWanted) {   // the software painter below when it cannot start (the reason is logged)
+            painterOwner = okay::platform::CreateD3D11Painter(*window, pd, &perr);
+            if (!painterOwner) pb->Log("Direct3D 11 painter could not start (" + perr + "); using the software painter");
+            perr.clear();
+        }
+#endif
         if (wd.opengl) painterOwner = okay::pb::MakeOwnPainter(*window, pd);   // OpenGL, else the software painter (the reason is logged)
         if (!painterOwner) painterOwner = OkayUI::soft::CreateWindowPainter(*window, pd, &perr);
 #else
@@ -2089,6 +2100,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     std::unique_ptr<okay::platform::Window> glWindow;   // hidden context window for the GL path
     bool                 glCtx = false;                 // its GL context exists
     bool                 glShared = false;              // it shares textures with the painter's: the frame needs no read-back
+    bool                 d3dShared = false;             // the Direct3D 11 renderer is on the Direct3D 11 painter's device: no read-back either
     bool                 glReady = false, d3dReady = false, d3d12Ready = false;
     okay::rhi::Caps      glCaps;                         // the GL context's caps once it started (okay::hw)
 #ifndef __EMSCRIPTEN__
@@ -2106,7 +2118,11 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         }
         if (rendererChoice != 2) {
             d3dRenderer = new okay::D3D11Renderer();
-            if (d3dRenderer->Init()) d3dReady = true;
+            // On the Direct3D 11 painter's device when there is one (the frame then goes straight into a painter texture), else its
+            // own isolated device and the read-back path, as before.
+            void* painterDevice = renderer ? renderer->D3D11Device() : nullptr;
+            if (painterDevice && d3dRenderer->InitShared(painterDevice)) { d3dReady = true; d3dShared = true; }
+            else if (d3dRenderer->Init()) d3dReady = true;
             else { delete d3dRenderer; d3dRenderer = nullptr; }
         }
 #endif
@@ -2971,6 +2987,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                     if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
                     okay::platform::TextureDesc td;
                     td.width = vw; td.height = vh; td.streaming = true;
+                    td.target = d3dShared;   // Direct3D 11: a render-target view lets the renderer's last post pass write it directly
                     mesh3DTex = renderer->CreateTexture(td, nullptr);
                     mesh3DW = vw; mesh3DH = vh;
                 };
@@ -2980,7 +2997,23 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 bool direct = false;
                 const bool cpuNeedsPixels = px || okay::Accessibility::Get().colorblind != okay::ColorblindMode::None ||
                                             (cam && !cam->renderTarget.empty());
-                if (cfg.gpu && glShared && !cpuNeedsPixels && glReady && glRenderer && glWindow && glCtx && gpuFails < 3
+#if defined(_WIN32)
+                // Direct3D 11 with no read-back: the renderer shares the Direct3D 11 painter's device and draws (resolves) the frame
+                // into mesh3DTex on the same immediate context; the painter shows it and presents through its swap chain.
+                if (cfg.gpu && d3dShared && !cpuNeedsPixels && d3dReady && d3dRenderer && !d3d12Ready && gpuFails < 3) {
+                    ensureMesh3DTex();
+                    if (void* dst = mesh3DTex ? renderer->D3D11Texture(mesh3DTex) : nullptr) {   // the painter's queued draws go first
+                        direct = d3dRenderer->RenderToTexture(scene, vp, camPos, vw, vh, 4, 0.0f, 0.0f, 0.0f, 0.0f, dst, ignore);
+                        if (direct) renderer->D3D11TextureWritten(mesh3DTex);
+                    }
+                    if (direct) { rendererUsed = "Direct3D 11 (GPU, no read-back)"; gpuFails = 0; gpuParticles = true; }
+                    else {   // the read-back path from now on (the renderer stays on the shared device)
+                        d3dShared = false;
+                        pb->Log("Direct3D 11: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
+                    }
+                }
+#endif
+                if (!direct && cfg.gpu && glShared && !cpuNeedsPixels && glReady && glRenderer && glWindow && glCtx && gpuFails < 3
 #if defined(_WIN32)
                     && !d3d12Ready && !d3dReady
 #endif

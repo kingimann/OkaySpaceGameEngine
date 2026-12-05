@@ -24,6 +24,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [Environment variables](#environment-variables)
 - [okayscript lsp (the language server)](#okayscript-lsp-the-language-server)
 - [The VS Code extension](#the-vs-code-extension)
+- [okayscript migrate](#okayscript-migrate)
 - [The script VM's command line](#the-script-vms-command-line)
 - [Sources](#sources)
 
@@ -595,6 +596,43 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
   program unless a `project.okayproj` in its folder or a folder above makes it an engine script; `program`; `script`).
 - The language client is our own code over the child process's standard input and output; no npm package.
 
+## okayscript migrate
+
+**Status: Implemented** 2026-12-05 (branch `claude2/okayscript-migrate-cmd`), in both `okayscript` programs (the
+VM-only one CMake builds and ships as `Tools\okayscript.exe`, and the native compiler's). It upgrades a project written
+in the older OkayScript syntax to today's:
+
+```text
+okayscript migrate <project folder> [--apply] [--check] [--diff] [--native] [--no-loops] [--no-appends]
+                   [--skip-refused] [--backup <folder>]
+okayscript migrate --rules                    print the rules (old name = new name)
+okayscript migrate --convert <file> [--native]   print one file after the rules (no checks, nothing written)
+```
+
+- It looks at every `.okay`, `.okayscene` and `.okayprefab` file under the folder (not in folders whose name starts
+  with `.`). In `.okay` files and in the scripts that scenes hold it rewrites the old type names (`i32` to `int`,
+  `str` to `string_view` ...), declarations (`long Add(..) { }` to `function Add(..) -> long { }`, `Init`/`Cleanup`
+  to `constructor`/`destructor`, a script's `update(dt) { }` to `function update(dt) { }`), `std.*` modules to
+  `okay.*`, `math.WrappingAdd(a, b)` to `a +% b`, okay.math's F32 names (`math.SinF32(x)` to `math.Sin(x)`) and a
+  module's own copies of Clamp, Min, Max and Abs; in module files also runs of appends (one `s.Append($"..")`) and index
+  loops (`foreach`, `for i in 0..n`). `--native`: every `.okay` file is a native file (also program files with no
+  `module` line); without it a file with no `module` line is a script for the VM, which has no ranges.
+- Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed
+  line). With `--apply` every file it changes is first copied to `<folder>/.okayscript-backup/<date-time>/` (same
+  relative paths, and `MIGRATE.txt` listing them); then each file is written. A second run finds nothing to do.
+- A file it does not understand is refused and left as it is: not UTF-8, both `\r\n` and `\n` line ends, a string,
+  comment or bracket that is never closed, a result that a second run would change again, or a result the checker
+  would not accept (a script: the VM's parser; a module file, in the native compiler's `okayscript`: `okayscript
+  check`'s front end, with the project's other upgraded files as its imports). While a file is refused `--apply`
+  writes nothing; `--skip-refused` upgrades the others. `\r\n` files keep their line ends, and a BOM stays.
+- Exit codes: 0 done, 1 `--check` found files to upgrade, 3 files refused, 64 usage, 66 the folder can't be read, 73 a
+  file could not be written.
+
+The rules are the ones `scripts/okayscript_migrate_types.py` applies to the repository; the renamings are one file,
+`okayscript/src/MigrateRules.inc`, which both read. The editor runs the same code: when a project with old scripts
+opens it says so in the Console and offers the upgrade, and **File > Project Upgrade... > Upgrade scripts** does it.
+More: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide#upgrading-older-okayscript-okayscript-migrate).
+
 ## The script VM's command line
 
 **Status: Implemented** (the engine's scripting language; a different, dynamic language from the module files this
@@ -606,6 +644,7 @@ usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]
        okayscript --compile <file.okay> [-o <file.okbc>]
        okayscript --verify <file.okbc>
        okayscript --disasm <file.okay|file.okbc>
+       okayscript migrate <project folder> [--apply] [--check] [--diff]   (okayscript migrate --help)
        okayscript --version
 Runs the program's top level, then main() if it is defined.
 Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.
@@ -660,4 +699,6 @@ front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this 
 - Language server: `okayscript/native/src/Lsp.cpp`, tests `okayscript/native/tests/lsp/test_lsp.py`; design note section 31.
 - VS Code: `tools/okayscript-vscode/package.json`, `extension.js`.
 - VM command line: `okayscript/cli/main.cpp`; `docs/scripting/okayscript.md` ("The command line").
+- `okayscript migrate`: `okayscript/src/Migrate.cpp`, the rules `okayscript/src/MigrateRules.inc`; tests
+  `okayscript/tests/test_migrate.cpp`, `tests/scripts/test_okayscript_migrate_cmd.py`, `okayscript/native/tests/commands.sh`.
 - Build script: `okayscript/native/build.sh`.

@@ -73,7 +73,7 @@ struct WorkshopReview {
     bool        mine = false; // true when it's my own review
 };
 
-class Workshop {
+class Workshop : public okay::account::detail::RowHelpers {
 public:
     explicit Workshop(okay::account::AccountService& acct) : acct_(acct) {}
 
@@ -378,7 +378,6 @@ private:
     okay::account::AccountService& acct_;
     std::string myUid_;
 
-    static std::string Url(const std::string& v) { return okay::account::detail::PercentEncode(v); }
     // My user id (looked up by username once). "-" when unknown, so a scoped
     // delete matches nothing rather than everything.
     std::string MyUid() {
@@ -388,11 +387,7 @@ private:
         }
         return myUid_.empty() ? std::string("-") : myUid_;
     }
-static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 public:
-    // Tiny JSON helpers (public so the tests can reach them).
-    // Top-level JSON objects. Braces inside strings ("a { in a description") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     /// One top-level field of a JSON object, read with okay::json by its exact key (#888 F9: the hand-written reader took the
     /// first "key" text anywhere, so a title "storage_path" made the description the download link). Strings come back
     /// decoded, numbers as their whole-number text when they have no fraction, true/false as words, null and anything
@@ -415,7 +410,6 @@ public:
             default: return "";
         }
     }
-    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 } // namespace okay

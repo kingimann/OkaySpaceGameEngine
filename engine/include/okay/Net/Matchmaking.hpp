@@ -40,7 +40,7 @@ struct GameSession {
 /// game_sessions table + RLS (docs/sql/game_servers.sql). Everything no-ops
 /// gracefully (returns "" / false / empty) offline or signed out. Requests go through
 /// OkayBackend's Database (okay/Backend/Database.hpp) with the signed-in account.
-class Matchmaking {
+class Matchmaking : public okay::account::detail::RowHelpers {
 public:
     /// Advertise a hosted session. Returns its row id ("" on failure). Keep the id
     /// to Heartbeat() while hosting and Unregister() when you stop.
@@ -177,7 +177,6 @@ public:
 
 private:
     static constexpr const char* kBasicColumns = "id,name,room,host_addr,port,players,max_players,region";
-static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     // A field's value from one flat object: strings unescaped, others as written ("" for null).
     static std::string Raw(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";

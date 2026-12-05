@@ -413,6 +413,18 @@ inline std::string QuotedRowText(const std::string& s) {
     return o + "\"";
 }
 
+/// The row helpers of the community clients (Forums, Messages, Servers, Workshop, Admin, Friends, Parties, Profiles,
+/// MatchResults, Matchmaking) under the short names their code uses. Each client class derives from this (an empty
+/// base) instead of repeating the same one-line forwarders; a class that needs its own Field or JStr declares it and
+/// that one wins. Public, so the tests can call Forums::SplitObjects and the like.
+struct RowHelpers {
+    static long ParseIso(const std::string& ls) { return (long)ParseIsoUtc(ls); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return TopLevelObjects(json); }
+    static std::string Field(const std::string& obj, const std::string& key) { return RowField(obj, key); }
+    static std::string JStr(const std::string& s) { return QuotedRowText(s); }
+    static std::string Url(const std::string& v) { return PercentEncode(v); }
+};
+
 /// Why a request got no HTTP answer, in plain words, from the HTTP seam's low-level reason (okay::http::Result::error:
 /// "connect: winhttp error 12029" on Windows, our own client's "ErrName: message" elsewhere, e.g. "connect: cannot resolve
 /// host: ..." or "tls: certificate not verified"; okay::ownhttp::ErrName). The code stays at the end in brackets so a

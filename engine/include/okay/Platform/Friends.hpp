@@ -86,7 +86,7 @@ inline std::vector<FeedLine> GroupFeed(const std::vector<FriendEvent>& evs, cons
     return out;
 }
 
-class Friends {
+class Friends : public okay::account::detail::RowHelpers {
 public:
     explicit Friends(okay::account::AccountService& acct) : acct_(acct) {}
 
@@ -422,7 +422,6 @@ private:
 
 public:
     /// "2023-11-14T22:13:20..." (UTC, as PostgREST returns timestamptz) -> unix seconds; 0 when unreadable.
-    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 
 private:
     // ---- tiny string/JSON helpers ----
@@ -439,7 +438,6 @@ public:
     // Tiny JSON helpers (public so the tests can reach them). Profile text is
     // free-form (a multi-line bio, quotes, braces), so strings are read and
     // written with their escapes.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) {
         std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k); if (p == std::string::npos) return "";

@@ -24,7 +24,7 @@ struct Channel { long id = 0; std::string name; };
 struct ChannelMessage { long id = 0; std::string author; std::string body; long when = 0; bool edited = false; long likes = 0; bool liked = false; };
 struct ServerMember { std::string uid, name, avatar, role; bool online = false; long lastSeen = 0; };
 
-class Servers {
+class Servers : public okay::account::detail::RowHelpers {
 public:
     using Query = okay::backend::Query;
     explicit Servers(okay::account::AccountService& acct) : acct_(acct) {}
@@ -214,13 +214,7 @@ private:
     std::string myUid_;
     /// Values sent unchanged in the address (ids from the server, my own id), as these requests always sent them.
     static constexpr okay::backend::ValueText kAsIs = okay::backend::ValueText::AsIs;
-static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 public:
-    // Tiny JSON helpers (public so the tests can reach them).
-    // Top-level JSON objects. Braces inside strings ("a { in a message") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
-    static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
-    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 } // namespace okay

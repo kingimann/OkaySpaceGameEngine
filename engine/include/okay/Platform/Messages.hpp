@@ -37,7 +37,7 @@ struct DirectMessage {
     long        replyTo = 0;    // id of the message this one replies to (0 = none)
 };
 
-class Messages {
+class Messages : public okay::account::detail::RowHelpers {
 public:
     using Query = okay::backend::Query;
     explicit Messages(okay::account::AccountService& acct) : acct_(acct) {}
@@ -944,13 +944,7 @@ private:
         std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
         return buf;
     }
-static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 public:
-    // Tiny JSON helpers (also used by the launcher's emoji/GIF code).
-    // Top-level JSON objects. Braces inside strings ("a { in a message") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
-    static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
-    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 /// New group chat messages since the last look, for desktop notifications (okay::chat::Event::Kind::GroupMessage).

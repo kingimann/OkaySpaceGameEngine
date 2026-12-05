@@ -108,7 +108,7 @@ struct RecentPlayer {
     std::string Name() const { return display.empty() ? username : display; }
 };
 
-class MatchResults {
+class MatchResults : public okay::account::detail::RowHelpers {
 public:
     explicit MatchResults(okay::account::AccountService& acct) : acct_(acct) {}
 
@@ -184,7 +184,6 @@ public:
     }
 
     // (JSON helpers, public for tests.)
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k);
@@ -204,7 +203,6 @@ public:
         while (!v.empty() && v.back() == ' ') v.pop_back();
         return v == "null" ? std::string() : v;
     }
-    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 
 private:
     okay::account::AccountService& acct_;

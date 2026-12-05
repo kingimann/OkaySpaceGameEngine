@@ -75,7 +75,7 @@ struct ProfileBundle {
     bool incoming = false;           // pending request they sent me
 };
 
-class Profiles {
+class Profiles : public okay::account::detail::RowHelpers {
 public:
     explicit Profiles(okay::account::AccountService& acct) : acct_(acct) {}
 
@@ -406,7 +406,6 @@ private:
         char iso[32]; std::time_t tt = (std::time_t)t; std::tm* g = std::gmtime(&tt);
         return (g && std::strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", g)) ? iso : "";
     }
-    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
     static std::string Trim(const std::string& s) {
         std::size_t a = 0, e = s.size();
         while (a < e && std::isspace((unsigned char)s[a])) ++a;
@@ -414,7 +413,6 @@ private:
         return s.substr(a, e - a);
     }
     // Top-level JSON objects, skipping braces inside strings.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::size_t ValueAt(const std::string& obj, const std::string& key) {
         std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k); if (p == std::string::npos) return p;

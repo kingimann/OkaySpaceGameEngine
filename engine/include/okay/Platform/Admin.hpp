@@ -43,7 +43,7 @@ struct AdminStats {
 };
 struct MyBanInfo { bool banned = false; std::string reason; long until = 0; };
 
-class Admin {
+class Admin : public okay::account::detail::RowHelpers {
 public:
     explicit Admin(okay::account::AccountService& acct) : acct_(acct) {}
 
@@ -243,7 +243,6 @@ private:
         return myUid_;
     }
 
-    static std::string Url(const std::string& v) { return okay::account::detail::PercentEncode(v); }
     static std::string IsoAt(long t) {
         std::time_t tt = (std::time_t)t; std::tm g{};
 #if defined(_WIN32)
@@ -254,10 +253,6 @@ private:
         char b[32]; std::strftime(b, sizeof(b), "%Y-%m-%dT%H:%M:%SZ", &g);
         return b;
     }
-    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
-    static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
-    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 } // namespace okay

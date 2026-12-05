@@ -1,0 +1,2 @@
+panic: index out of bounds (index 37, length 37)
+  at main (panic/vectorize_bounds.okay:25:12)

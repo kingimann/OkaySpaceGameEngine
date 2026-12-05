@@ -17,6 +17,7 @@
 // Exit codes, as the VM command line's: 0 done, 2 the source has a mistake, 64 usage, 66 the file can't be read,
 // 73 the executable can't be written; `run` ends with the program's own exit code.
 // Our own code.
+#include "ir/cpu_features.hpp"
 #include "Check.hpp"
 #include "Diag.hpp"
 #include "Frontend.hpp"
@@ -71,6 +72,8 @@ struct Options {
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    std::string cpu = "generic";  // --cpu: the instructions beyond the target's baseline (design note 72)
+    bool vectorize = true;        // --no-vectorize: no loop vectorizer (design note 72)
     std::vector<std::string> runArgs;
 };
 
@@ -78,7 +81,7 @@ int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [--release]\n"
-                 "                        [--emit exe|obj]\n"
+                 "                        [--emit exe|obj] [--cpu <cpu>] [--no-vectorize]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -397,6 +400,11 @@ int NativeMain(int argc, char** argv) {
             if (i + 1 >= argc) return Usage("--target needs a target (" + TargetNames() + ")");
             if (!ParseTarget(argv[++i], o.target))
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
+        } else if (a == "--cpu" && o.command != "check") {
+            if (i + 1 >= argc) return Usage("--cpu needs a CPU level (x86-64: " + okaycodegen::cpuNames(false) + ")");
+            o.cpu = argv[++i];
+        } else if (a == "--no-vectorize" && o.command != "check") {
+            o.vectorize = false;
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
@@ -410,6 +418,13 @@ int NativeMain(int argc, char** argv) {
     if (o.input.empty()) return Usage("no source file");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
+    {
+        okaycodegen::CpuFeatures cpu;
+        std::string why;
+        if (!okaycodegen::parseCpu(o.cpu, o.target == Target::LinuxArm64, cpu, why)) return Usage(why);
+        cpu.vectorize = o.vectorize;
+        okaycodegen::setTargetCpu(cpu);
+    }
     if (o.command == "run" && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +

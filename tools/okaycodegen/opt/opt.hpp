@@ -103,6 +103,9 @@ void placeColdBlocks(Function& f);
 // copy of the test, so each turn of the loop runs one conditional branch instead of a jump and a branch. Runs before
 // loop-invariant code motion (level 2) and at the end.
 void rotateLoops(Function& f);
+// Loop vectorization (opt/vectorize.cpp, design note 72): innermost counted loops over consecutive elements get a
+// vector copy in front of them. Level 2 only; true when a loop changed.
+bool vectorizeLoops(Function& f);
 
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
 // top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.

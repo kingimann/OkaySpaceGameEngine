@@ -5,6 +5,7 @@
 // another through the general registers ("the lane path"): the same results, slower. Design note 61 lists which.
 #include "x64/vector.hpp"
 
+#include "ir/cpu_features.hpp"
 #include "x64/encode.hpp"
 
 #include <cstdint>
@@ -75,11 +76,35 @@ private:
     const VecEnv& env_;
 
     int w() const { return in_.extra == 1 || in_.extra == 2 || in_.extra == 8 ? in_.extra : 4; }
+    // SSE4.1 and SSE4.2 forms (design note 72), only when the program is built for a CPU that has them (--cpu
+    // x86-64-v2 and above): the default output stays SSE2.
+    static bool sse41() { return targetCpu().sse41; }
+    static bool sse42() { return targetCpu().sse42; }
     int lanes() const { return 16 / w(); }
 
     // ---- encodings (Intel SDM vol. 2)
     void op(const char* name, int prefix, int opcode, int reg, int rm) { sse(im_, name, prefix, opcode, reg, rm); }
     void p66(const char* name, int opcode, int reg, int rm) { op(name, 0x66, opcode, reg, rm); }
+    // 66 [REX] 0F 38 opcode /r: the SSSE3, SSE4.1 and SSE4.2 packed integer instructions (Intel SDM vol. 2, opcode map
+    // table A-4), register to register
+    void p38(const char* name, int opcode, int reg, int rm) {
+        note(im_, [&] { return std::string(name) + " xmm" + std::to_string(reg) + ", xmm" + std::to_string(rm); });
+        u8(im_, 0x66);
+        const int rex = 0x40 | ((reg & 8) ? 4 : 0) | ((rm & 8) ? 1 : 0);
+        if (rex != 0x40) u8(im_, static_cast<unsigned>(rex));
+        u8(im_, 0x0F);
+        u8(im_, 0x38);
+        u8(im_, static_cast<unsigned>(opcode));
+        u8(im_, modrm(3, reg & 7, rm & 7));
+    }
+    // dst = first <op> second with a 0F 38 instruction
+    void bin38(const char* name, int opcode, const Operand& first, const Operand& second) {
+        const int acc = accFor(first, second);
+        copyTo(first, acc);
+        const int b = get(second, 1);
+        p38(name, opcode, acc, b);
+        put(acc);
+    }
     void imm8(int v) { u8(im_, static_cast<unsigned>(v) & 0xffu); }
     void mov(int dst, int src) {
         if (dst != src) movaps(im_, dst, src);
@@ -339,6 +364,7 @@ private:
         if (v == V::Sub) return bin("psub", 0x66, subOp[w() - 1], in_.a, in_.b);
         // Mul (Div of integer lanes does not exist: the checker refuses it)
         if (w() == 2) return bin("pmullw", 0x66, 0xD5, in_.a, in_.b);
+        if (w() == 4 && sse41()) return bin38("pmulld", 0x40, in_.a, in_.b);
         if (w() == 4) {
             // PMULUDQ multiplies lanes 0 and 2 into 64-bit products; the odd lanes moved down give lanes 1 and 3; the low
             // halves of the four products, put back in order, are the wrapped 32-bit products (signed or not alike).
@@ -395,6 +421,11 @@ private:
             return;
         }
         if (w() == 1 && in_.uns) return bin(isMin ? "pminub" : "pmaxub", 0x66, isMin ? 0xDA : 0xDE, in_.a, in_.b);
+        if (sse41() && w() != 8 && !(w() == 2 && !in_.uns)) {
+            // PMINSB 38, PMINSD 39, PMINUW 3A, PMINUD 3B; the maximum is 4 more
+            const int code = (w() == 1 ? 0x38 : w() == 2 ? 0x3A : in_.uns ? 0x3B : 0x39) + (isMin ? 0 : 4);
+            return bin38(isMin ? "pmin" : "pmax", code, in_.a, in_.b);
+        }
         if (w() == 2 && !in_.uns) return bin(isMin ? "pminsw" : "pmaxsw", 0x66, isMin ? 0xEA : 0xEE, in_.a, in_.b);
         if (w() == 2) {  // u16: flip the top bits, the signed minimum or maximum, flip back
             flippedCopies();
@@ -489,8 +520,9 @@ private:
             const int acc = accFor(in_.a, in_.b);
             copyTo(in_.a, acc);
             const int b = get(in_.b, 1);
-            p66("pcmpeq", eqOp[w() - 1], acc, b);
-            if (w() == 8) {  // both 32-bit halves equal
+            if (w() == 8 && sse41()) p38("pcmpeqq", 0x29, acc, b);
+            else p66("pcmpeq", eqOp[w() - 1], acc, b);
+            if (w() == 8 && !sse41()) {  // both 32-bit halves equal
                 pshufd(1, acc, 0xB1);
                 p66("pand", 0xDB, acc, 1);
             }
@@ -500,14 +532,7 @@ private:
             }
             return put(acc);
         }
-        if (w() == 8) {
-            const int cc = condition(v);
-            laneLoop(true, [&] {
-                cmpRaxRcx();
-                maskFromFlags(cc);
-            });
-            return;
-        }
+        if (w() == 8) return compare64(v);
         // a > b or b > a, signed (on flipped copies for unsigned lanes); <= and >= are the opposites
         if (in_.uns) {
             flippedCopies();
@@ -519,6 +544,55 @@ private:
         const bool bFirst = v == V::Lt || v == V::Ge;  // b > a
         mov(0, bFirst ? 3 : 2);
         p66("pcmpgt", gtOp[w() - 1], 0, bFirst ? 2 : 3);
+        if (v == V::Le || v == V::Ge) {
+            ones(1);
+            p66("pxor", 0xEF, 0, 1);
+        }
+        put(0);
+    }
+    // A 64-bit lane compare in SSE2 registers (SSE2 has no PCMPGTQ; design note 72 replaced the lane path here). A lane
+    // is two 32-bit halves: a > b when the high halves compare greater, or are equal and the low halves compare greater
+    // as unsigned numbers. PCMPGTD compares signed halves, so the top bit of each half that must compare unsigned is
+    // flipped first in both operands (the low half always, the high half too for unsigned lanes); then one PCMPGTD gives
+    // both halves' "greater", PCMPEQD the high halves' "equal", and the low half's answer is copied up beside it
+    // (PSHUFD 0xA0), combined, and the high half's result copied to the whole lane (PSHUFD 0xF5).
+    void compare64(V v) {
+        copyTo(in_.a, 2);
+        copyTo(in_.b, 3);
+        const bool bFirst = v == V::Lt || v == V::Ge;  // b > a
+        const int x = bFirst ? 3 : 2, y = bFirst ? 2 : 3;
+        if (sse42()) {  // PCMPGTQ (66 0F 38 37): signed; unsigned lanes compare with their top bits flipped
+            if (in_.uns) {
+                ones(1);
+                shiftImm("psllq", 0x73, 6, 1, 63);
+                p66("pxor", 0xEF, 2, 1);
+                p66("pxor", 0xEF, 3, 1);
+            }
+            mov(0, x);
+            p38("pcmpgtq", 0x37, 0, y);
+            if (v == V::Le || v == V::Ge) {
+                ones(1);
+                p66("pxor", 0xEF, 0, 1);
+            }
+            return put(0);
+        }
+        ones(1);
+        if (in_.uns) {
+            shiftImm("pslld", 0x72, 6, 1, 31);  // 0x80000000 in every half
+        } else {
+            shiftImm("psllq", 0x73, 6, 1, 63);
+            shiftImm("psrlq", 0x73, 2, 1, 32);  // 0x80000000 in the low half of each lane
+        }
+        p66("pxor", 0xEF, 2, 1);
+        p66("pxor", 0xEF, 3, 1);
+        mov(0, x);
+        p66("pcmpgtd", 0x66, 0, y);
+        mov(1, x);
+        p66("pcmpeqd", 0x76, 1, y);
+        pshufd(2, 0, 0xA0);
+        p66("pand", 0xDB, 2, 1);
+        p66("por", 0xEB, 0, 2);
+        pshufd(0, 0, 0xF5);
         if (v == V::Le || v == V::Ge) {
             ones(1);
             p66("pxor", 0xEF, 0, 1);

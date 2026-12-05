@@ -167,7 +167,7 @@ static void optimizeMore(Module& m) {
         std::uint64_t before = fingerprint(f);
         rotateLoops(f);  // first: a loop test's loads, copied to the bottom, can then leave the loop
         hoistInvariants(f);
-        if (fingerprint(f) != before) scalarRounds(f);
+        if (vectorizeLoops(f) || fingerprint(f) != before) scalarRounds(f);
     }
 }
 

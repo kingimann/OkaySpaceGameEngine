@@ -1,0 +1,27 @@
+module vectorize_bounds
+
+// A loop the vectorizer (design note 72) would turn into vector steps, whose index runs past the end of the array at
+// element 37 (arrays, not a List: a List's bounds check is in an inlined function, whose frame a --release trace does
+// not show). The check in front of the vector loop sees that a bounds check would fail inside its range, so the
+// original loop runs instead: the panic names element 37 and the same line, as
+// without the vectorizer (vectorize_bounds.flags builds with --release; the runner also builds it without the
+// optimizer). The first loop (no bounds problem) is vectorized too and prints its sum.
+
+function main() {
+    long[37] src
+    long[37] dst
+    unsigned long n = 0
+    for (long i = 0; i < 37; i++) {
+        src[i] = i * 3
+        n += 1
+    }
+    long total = 0
+    for (unsigned long i = 0; i < 30; i++) {
+        total +%= src[i]
+    }
+    print(total)  // 3 * (0 + 1 + ... + 29) = 1305
+    n = n + 13  // 50, not known while compiling
+    for (unsigned long i = 0; i < n; i++) {
+        dst[i] = src[i] + 1
+    }
+}

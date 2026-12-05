@@ -1,0 +1,138 @@
+module vectorize_loops
+import okay.math
+
+// The loop vectorizer (design note 72) against the plain loops it replaces. Built with --release (vectorizing) by
+// vectorize_loops.flags; the test also runs in every other mode the runner uses (debug, --no-opt), which do not
+// vectorize, and all of them must print vectorize_loops.out, so the vector loops give the same results as the scalar
+// ones. Every loop runs over each length from 0 to 41 (vector steps of 2, 4, 8 or 16 lanes, twice unrolled, with every
+// remainder), on pseudo-random data, and over slices that overlap (the run-time overlap check must send those to the
+// scalar loop, whose element-by-element order gives a different answer). Float results are printed as their bits.
+// The expected output was made by the debug build (no vectorizer) and checked to be the same with --no-opt.
+
+function Mix(unsigned long h, unsigned long x) -> unsigned long {
+    return (h ^ x) *% 1099511628211
+}
+
+function SumLong(long[] a) -> long {
+    long s = 0
+    for (unsigned long i = 0; i < a.length; i++) {
+        s +%= a[i]
+    }
+    return s
+}
+
+function Bits(long[] a) -> long {
+    long x = 0
+    long o = 0
+    long n = -1
+    for (unsigned long i = 0; i < a.length; i++) {
+        x = x ^ a[i]
+        o = o | a[i]
+        n = n & a[i]
+    }
+    return x +% (o *% 3) +% (n *% 7)
+}
+
+// d[i] = b[i] * s + c[i] on doubles (one multiply, one add: the same rounding in each lane)
+function Axpy(double[] d, double[] b, double[] c, double s) {
+    for (unsigned long i = 0; i < d.length; i++) {
+        d[i] = b[i] * s + c[i]
+    }
+}
+
+// floats: a negation, a division and a square root
+function FloatOps(float[] d, float[] b) {
+    for (unsigned long i = 0; i < d.length; i++) {
+        d[i] = -b[i] / 3.0 + math.Sqrt(b[i] * b[i] + 1.0)
+    }
+}
+
+// 32-bit lanes: multiply, xor, shift
+function IntOps(int[] d, int[] b, int k) {
+    for (unsigned long i = 0; i < d.length; i++) {
+        d[i] = ((b[i] *% 37) ^ k) +% (b[i] << 3)
+    }
+}
+
+// bytes
+function ByteOps(unsigned char[] d, unsigned char[] b) {
+    for (unsigned long i = 0; i < d.length; i++) {
+        d[i] = (b[i] +% 77) ^ d[i]
+    }
+}
+
+// the index itself in the lanes, and a loop with <=
+function Ramp(long[] d, long last) {
+    for (long i = 0; i <= last; i++) {
+        d[i] = i * 5 - 3
+    }
+}
+
+// a shifted copy within one buffer: d and s overlap, so the turns must run in order
+function ShiftAdd(long[] d, long[] s) {
+    for (unsigned long i = 0; i < d.length; i++) {
+        d[i] = s[i] + 1
+    }
+}
+
+function HashLong(long[] a) -> unsigned long {
+    unsigned long h = 14695981039346656037
+    for (unsigned long i = 0; i < a.length; i++) {
+        h = Mix(h, a[i] as unsigned long)
+    }
+    return h
+}
+
+function main() {
+    unsigned long seed = 99
+    long[48] la
+    long[48] lb
+    double[48] da
+    double[48] db
+    double[48] dc
+    float[48] fa
+    float[48] fb
+    int[48] ia
+    int[48] ib
+    unsigned char[48] ua
+    unsigned char[48] ub
+    for (int i = 0; i < 48; i++) {
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
+        la[i] = (seed >> 3) as long
+        lb[i] = (seed >> 17) as long - 4000000000
+        db[i] = ((seed >> 40) as double) * 0.001 - 3000.0
+        dc[i] = ((seed >> 30) as double) * 0.0000001
+        fb[i] = ((seed >> 45) as float) * 0.01
+        ib[i] = (seed >> 33) as int
+        ub[i] = (seed >> 51) as unsigned char
+        ua[i] = (seed >> 13) as unsigned char
+    }
+    unsigned long h = 0
+    for (unsigned long n = 0; n < 42; n++) {
+        h = Mix(h, SumLong(la[0..n]) as unsigned long)
+        h = Mix(h, SumLong(lb[3..3 + n]) as unsigned long)
+        h = Mix(h, Bits(la[1..1 + n]) as unsigned long)
+        Axpy(da[0..n], db[1..1 + n], dc[0..n], 1.0009765625 + n as double)
+        for (unsigned long i = 0; i < n; i++) { h = Mix(h, math.Bits(da[i])) }
+        FloatOps(fa[2..2 + n], fb[0..n])
+        for (unsigned long i = 0; i < n; i++) { h = Mix(h, math.Bits(fa[i + 2]) as unsigned long) }
+        IntOps(ia[0..n], ib[5..5 + n], n as int * 1000003)
+        for (unsigned long i = 0; i < n; i++) { h = Mix(h, ia[i] as unsigned long) }
+        ByteOps(ua[1..1 + n], ub[0..n])
+        for (unsigned long i = 0; i < 48; i++) { h = Mix(h, ua[i] as unsigned long) }
+        Ramp(lb[0..48], n as long - 1)
+        h = Mix(h, HashLong(lb[0..48]))
+        // overlapping: d starts one element after s (each turn reads what the turn before wrote)
+        ShiftAdd(la[1..1 + n], la[0..n])
+        h = Mix(h, HashLong(la[0..48]))
+        // overlapping the other way (each turn reads what no turn has written yet)
+        ShiftAdd(lb[0..n], lb[2..2 + n])
+        h = Mix(h, HashLong(lb[0..48]))
+        // the same buffer for both: in place
+        ShiftAdd(la[0..n], la[0..n])
+        h = Mix(h, HashLong(la[0..48]))
+    }
+    print(h)
+    print(SumLong(la[0..48]))
+    print(Bits(lb[0..48]))
+}

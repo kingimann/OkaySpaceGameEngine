@@ -5773,3 +5773,53 @@ them). Error codes OS2170 to OS2175.
   and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
   twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
   found.
+
+## 72. Loop vectorization and CPU levels (2026-12-05)
+
+OkayCodegen now turns simple counted loops into SIMD (vector) loops by itself, and the compiler takes a `--cpu` level.
+Our own code, written from Allen and Kennedy, *Optimizing Compilers for Modern Architectures* (2001), chapters 2 and 5
+(the dependence test for one loop, run-time overlap checks, reductions); Muchnick 14.1 (induction variables); Bik,
+Girkar, Grey and Tian, "Automatic Intra-Register Vectorization for the Intel Architecture" (2002, a vector loop with a
+scalar remainder); the Intel SDM vol. 2 (CPUID, XGETBV, the SSE4.1/4.2 instructions), the System V x86-64 psABI 3.1.1
+(the x86-64-v2/v3/v4 levels) and the Arm ARM (Advanced SIMD). Nothing was copied from another compiler.
+
+- **The pass** (`tools/okaycodegen/opt/vectorize.cpp`, runs at `--release` after inlining, LICM and rotation). An
+  innermost loop whose blocks form one chain from the header to the latch, with a unit index step, loads and stores of
+  one width (1, 2, 4 or 8 bytes) at addresses that grow by that width per turn, and no calls, gets a vector copy in
+  front of it that does 16 bytes of elements per step (twice per step for 4- and 8-byte elements when the body is
+  small: two vector registers in flight). The original loop stays and does what is left, and runs from the start when a
+  check fails. Integer reductions (`+ ^ | &` on 8-byte values) keep one accumulator per lane; a float sum is not
+  reassociated (results stay bit for bit), so a float reduction keeps the loop scalar. If-conversion: a reduction
+  inside an `if` whose condition is a lane compare becomes a masked add (the mask from a vector compare, AND-ed with the
+  value).
+- **Checks in front of the vector loop, once per loop run.** At least one vector step of turns is left; every guard in
+  the body (bounds checks: a branch out of the loop to a panic) is false at the first and the last index of the vector
+  turns and the compared value does not wrap in between, so it is false in all of them and a panic still happens at
+  the same element, after the same stores, in the scalar loop; and every store stream is disjoint from every other
+  stream it could meet (a stream only read before the store in each turn may also start at or after the store stream;
+  two names for the very same elements are allowed). Loops that can never do a whole vector step (a constant count
+  below one step, a count masked below one step, the remainder loop of a hand-unrolled loop) are left alone.
+- **Cost.** 64-bit integer compares in lanes are used only where the CPU has them (AArch64, or x86-64 with SSE4.2's
+  `pcmpgtq`); with plain SSE2 they take seven instructions and the loop stays scalar (query_bench was slower that way).
+  The values the vector loop needs (splats, lane constants, zeroed accumulators) are set at the end of the check block,
+  which branches straight into the vector loop: with a block of their own between them, the live-range splitting of
+  `opt/licm.cpp` added copies in front of the vector loop that changed the register allocator's choices in an
+  unrelated hot loop of string_bench (+3.3% instructions there).
+- **CPU levels** (`tools/okaycodegen/ir/cpu_features.cpp`, `okayscript build --cpu NAME`): `generic` (the default:
+  SSE2 on x86-64, Advanced SIMD on AArch64, so the output runs on every x86-64 and every ARMv8-A CPU), `x86-64-v2`,
+  `x86-64-v3`, `x86-64-v4`, `armv8.1-a`, `armv8.2-a`, and `native` (CPUID and XGETBV on the compiling machine). A
+  program built for a level above the baseline runs only on CPUs that have it. With SSE4.1 the x86-64 vector selection
+  (`x64/vector.cpp`) uses `pmulld`, `pminsd`/`pmaxsd` and the other SSE4.1 min/max forms and `pcmpeqq`; with SSE4.2
+  `pcmpgtq`. Without them 64-bit lane compares are built from `pcmpgtd`/`pcmpeqd` and shuffles. `--no-vectorize` turns
+  the pass off (the same results with scalar loops; used by the tests to compare).
+- **Tests.** `tests/run/vectorize_loops.okay` (`--release`): sums, bit reductions, doubles, floats (negation,
+  division, square root), 32-bit and byte lanes, index lanes with `<=`, and copies within one buffer that overlap both
+  ways and in place, over every length from 0 to 41; the expected output comes from the scalar build.
+  `tests/panic/vectorize_bounds.okay`: a bounds panic inside a vectorizable loop happens at the same index with the
+  same stores before it. A differential run built every `tests/run` program with and without `--no-vectorize` and
+  compared the output (see the report of the change for the counts).
+- **Not done yet.** Function multiversioning (one binary with a generic and an SSE4.2/AVX2 copy chosen by CPUID at
+  run time); 256-bit AVX2 registers; SLP (vectorizing the fields of one struct, such as a Vec3, with no loop); loops
+  with stride other than one, mixed widths (byte to int), float reductions with an explicit "fast" permission;
+  POPCNT/LZCNT/TZCNT/BMI instructions (the IR has no operations for them yet); FMA only where a fused result is
+  allowed. The `--cpu` level is not yet passed to the AArch64 back end (it uses the baseline only).

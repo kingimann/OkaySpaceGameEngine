@@ -344,6 +344,11 @@ int main() {
         o = okayupdater::StageFromUrls("f.exe", {"https://b.test/f"}, dest, nullptr, fetch);
         CHECK(!o.ok && Has(o.reason, "does not list this file") && !Exists(fs::path(dest.string() + ".new")));
     }
+    {   // BustCache: a unique cache-busting parameter, after "?" or "&" as the URL needs
+        const std::string a = su::BustCache("https://x.test/VERSION.txt"), b = su::BustCache("https://x.test/VERSION.txt");
+        CHECK(a.rfind("https://x.test/VERSION.txt?okaycb=", 0) == 0 && a != b);
+        CHECK(su::BustCache("https://x.test/f?v=1").rfind("https://x.test/f?v=1&okaycb=", 0) == 0);
+    }
 
     TEST_MAIN_RESULT();
 }

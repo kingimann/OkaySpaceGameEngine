@@ -3,7 +3,7 @@
 
 #include <ctime>
 
-#include "AppRestart.hpp"   // Utf8, QuoteWindowsArg, the posix_spawn headers
+#include "AppRestart.hpp"   // StartHidden / StartQuiet, the wait headers
 #include "LongPathForm.hpp"   // SysPath / MakeDirs: install folders over 260 characters on Windows (stage 8)
 #include "okay/Platform/NativeFetch.hpp"   // the HTTP seam: WinHTTP / our own client
 
@@ -27,20 +27,8 @@ RunResult RunProcess(const std::vector<std::string>& args, const std::function<b
     if (args.empty() || args[0].empty()) return res;
     if (pollMs < 10) pollMs = 10;
 #if defined(_WIN32)
-    std::wstring cmd;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        if (i) cmd.push_back(L' ');
-        cmd += okay::restart::QuoteWindowsArg(okay::restart::Utf8ToWide(args[i]));
-    }
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(L'\0');
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &si, &pi))
-        return res;
+    if (!okay::restart::StartHidden(args, pi)) return res;
     res.started = true;
     for (;;) {
         if (WaitForSingleObject(pi.hProcess, (DWORD)pollMs) == WAIT_OBJECT_0) {
@@ -60,20 +48,8 @@ RunResult RunProcess(const std::vector<std::string>& args, const std::function<b
     CloseHandle(pi.hThread);
     return res;
 #else
-    posix_spawn_file_actions_t actions;
-    if (posix_spawn_file_actions_init(&actions) != 0) return res;
-    const bool opened =
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0) == 0 &&
-        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO) == 0 &&
-        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO) == 0;
-    std::vector<char*> av;
-    av.reserve(args.size() + 1);
-    for (const std::string& s : args) av.push_back(const_cast<char*>(s.c_str()));
-    av.push_back(nullptr);
-    pid_t pid = 0;
-    const int rc = opened ? posix_spawnp(&pid, av[0], &actions, nullptr, av.data(), environ) : -1;
-    posix_spawn_file_actions_destroy(&actions);
-    if (!opened || rc != 0) return res;
+    const pid_t pid = okay::restart::StartQuiet(args);
+    if (pid < 0) return res;
     res.started = true;
     for (;;) {
         int st = 0;

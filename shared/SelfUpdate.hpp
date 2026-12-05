@@ -13,6 +13,7 @@
 #include "LongPathForm.hpp"   // SysPath: install folders over 260 characters on Windows (stage 8)
 #include "ProjectVersion.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,17 @@
 
 namespace okay::selfupdate {
 namespace fs = std::filesystem;
+
+// url with a unique cache-busting query parameter added ("okaycb=<clock>_<counter>"). The download server is fronted by a
+// CDN that caches files for minutes, so a plain request can hand back a stale VERSION.txt or an old .exe right after a
+// release (the cause of "it didn't update"). Varying the URL per request forces a fresh fetch. The launcher and the
+// editor's updater both use it.
+inline std::string BustCache(const std::string& url) {
+    static unsigned counter = 0;
+    auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::string sep = url.find('?') == std::string::npos ? "?" : "&";
+    return url + sep + "okaycb=" + std::to_string(now) + "_" + std::to_string(counter++);
+}
 
 inline constexpr const char* kSelfCheckFlag = "--okay-selfcheck";
 inline constexpr int kSelfCheckOk = 0;

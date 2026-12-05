@@ -80,19 +80,6 @@ inline std::string Utf8(const fs::path& p) {
 #endif
 }
 
-inline fs::path FromUtf8(const std::string& s) {
-    if (s.empty()) return {};
-#if defined(_WIN32)
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring w((size_t)n, L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), w.data(), n);
-    return fs::path(w);
-#else
-    return fs::path(s);
-#endif
-}
-
 #if defined(_WIN32)
 inline std::wstring Utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
@@ -103,6 +90,17 @@ inline std::wstring Utf8ToWide(const std::string& s) {
     return w;
 }
 #endif
+
+inline fs::path FromUtf8(const std::string& s) {
+    if (s.empty()) return {};
+#if defined(_WIN32)
+    const std::wstring w = Utf8ToWide(s);
+    if (w.empty()) return {};
+    return fs::path(w);
+#else
+    return fs::path(s);
+#endif
+}
 
 inline fs::path CurrentExecutable() {
 #if defined(_WIN32)
@@ -821,11 +819,10 @@ inline int DispatchHelper(int argc, char** argv) {
     return RunHelper(req);
 }
 
-// Blocks until the program exits. argv is not passed through a shell.
-// Returns the exit code, or -1 if it could not be started.
-inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) {
-    if (args.empty() || args[0].empty()) return -1;
 #if defined(_WIN32)
+// args as one Windows command line, each argument quoted (QuoteWindowsArg), in a NUL-ended buffer that CreateProcessW
+// may write into.
+inline std::vector<wchar_t> WindowsCommandLine(const std::vector<std::string>& args) {
     std::wstring cmd;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (i) cmd.push_back(L' ');
@@ -833,14 +830,48 @@ inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) 
     }
     std::vector<wchar_t> buf(cmd.begin(), cmd.end());
     buf.push_back(L'\0');
+    return buf;
+}
+// Starts args with no window (no console flashes up); args[0] is found the way CreateProcessW finds a program.
+// False when it could not be started. The caller waits on pi and closes its two handles.
+inline bool StartHidden(const std::vector<std::string>& args, PROCESS_INFORMATION& pi) {
+    std::vector<wchar_t> buf = WindowsCommandLine(args);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
+    pi = PROCESS_INFORMATION{};
+    return CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                          nullptr, nullptr, &si, &pi) != 0;
+}
+#elif !(defined(__ANDROID__) && __ANDROID_API__ < 28)
+// Starts args (found on PATH, no shell) with stdin, stdout and stderr on /dev/null: its pid, or -1 when it could not
+// be started. The caller waits for it.
+inline pid_t StartQuiet(const std::vector<std::string>& args) {
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) return -1;
+    const bool opened =
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0) == 0 &&
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO) == 0 &&
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO) == 0;
+    std::vector<char*> av;
+    av.reserve(args.size() + 1);
+    for (const auto& s : args) av.push_back(const_cast<char*>(s.c_str()));
+    av.push_back(nullptr);
+    pid_t pid = 0;
+    const int rc = opened ? posix_spawnp(&pid, av[0], &actions, nullptr, av.data(), environ) : -1;
+    posix_spawn_file_actions_destroy(&actions);
+    return opened && rc == 0 ? pid : (pid_t)-1;
+}
+#endif
+
+// Blocks until the program exits. argv is not passed through a shell.
+// Returns the exit code, or -1 if it could not be started.
+inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) {
+    if (args.empty() || args[0].empty()) return -1;
+#if defined(_WIN32)
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                        nullptr, nullptr, &si, &pi))
-        return -1;
+    if (!StartHidden(args, pi)) return -1;
     if (WaitForSingleObject(pi.hProcess, timeoutMs ? timeoutMs : INFINITE) == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, 5000);
@@ -859,20 +890,8 @@ inline int RunAndWait(const std::vector<std::string>& args, unsigned timeoutMs) 
     (void)timeoutMs;
     return -1;
 #else
-    posix_spawn_file_actions_t actions;
-    if (posix_spawn_file_actions_init(&actions) != 0) return -1;
-    const bool opened =
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0) == 0 &&
-        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO) == 0 &&
-        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO) == 0;
-    std::vector<char*> av;
-    av.reserve(args.size() + 1);
-    for (const auto& s : args) av.push_back(const_cast<char*>(s.c_str()));
-    av.push_back(nullptr);
-    pid_t pid = 0;
-    const int rc = opened ? posix_spawnp(&pid, av[0], &actions, nullptr, av.data(), environ) : -1;
-    posix_spawn_file_actions_destroy(&actions);
-    if (!opened || rc != 0) return -1;
+    const pid_t pid = StartQuiet(args);
+    if (pid < 0) return -1;
     int st = 0;
     if (timeoutMs) {
         unsigned waited = 0;

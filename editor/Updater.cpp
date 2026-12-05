@@ -43,16 +43,7 @@ std::string SelfPath() {
 #endif
 }
 
-// Append a unique cache-busting query parameter. The download server is
-// fronted by a CDN that caches files for minutes, so a plain request can hand
-// back a stale VERSION.txt or an old .exe right after a release — the cause of
-// "it didn't update". Varying the URL per request forces a fresh fetch.
-std::string BustCache(const std::string& url) {
-    static unsigned counter = 0;
-    auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    std::string sep = url.find('?') == std::string::npos ? "?" : "&";
-    return url + sep + "okaycb=" + std::to_string(now) + "_" + std::to_string(counter++);
-}
+using okay::selfupdate::BustCache;   // a unique query string per request (shared/SelfUpdate.hpp)
 
 // Download a URL to a file through the HTTP seam (NativeFetch.hpp: WinHTTP on Windows, our own client on Linux; no
 // outside program). A refusal (a 404, a full disk, no answer) is final, so an error page is never cached as a binary.

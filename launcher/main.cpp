@@ -387,14 +387,7 @@ void NoteReleaseDates(const okayversions::Index& idx) {
 // A URL that is safe to hand to the shell / browser (the rule is in launcher/NetGuard.hpp).
 bool ShellSafeUrl(const std::string& url) { return okay::netguard::ShellSafeUrl(url); }   // launcher/NetGuard.hpp (OkayConsole's downloads use it too)
 
-// Defeat the download server CDN cache (which can serve a stale VERSION.txt or .exe
-// for minutes after a release) with a unique query string per request.
-std::string BustCache(const std::string& url) {
-    static unsigned counter = 0;
-    auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    std::string sep = url.find('?') == std::string::npos ? "?" : "&";
-    return url + sep + "okaycb=" + std::to_string(now) + "_" + std::to_string(counter++);
-}
+using okay::selfupdate::BustCache;   // a unique query string per request (shared/SelfUpdate.hpp)
 
 // Run a shell command. On Windows, run it WITHOUT flashing a console window
 // (CREATE_NO_WINDOW), which is why we don't use std::system there — every

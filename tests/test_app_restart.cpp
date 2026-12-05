@@ -316,13 +316,7 @@ static int SpawnAndWait(const std::vector<std::string>& args, int timeoutMs, int
     exitCode = -1;
     if (args.empty()) return -1;
 #if defined(_WIN32)
-    std::wstring cmd;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        if (i) cmd.push_back(L' ');
-        cmd += okay::restart::QuoteWindowsArg(okay::restart::Utf8ToWide(args[i]));
-    }
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(L'\0');
+    std::vector<wchar_t> buf = okay::restart::WindowsCommandLine(args);
     const std::wstring exe = okay::restart::Utf8ToWide(args[0]);
     STARTUPINFOW si{};
     si.cb = sizeof(si);

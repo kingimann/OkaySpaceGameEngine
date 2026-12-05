@@ -18,6 +18,11 @@
 
 namespace okayversionsui {
 
+/// A settings card (the Versions page and Settings): a rounded panel in `bg` that grows to fit, with an optional small-caps
+/// title. CardEnd closes it and leaves a 10 px gap under it.
+void CardBegin(const ImVec4& bg, const char* id, const char* title);
+void CardEnd();
+
 struct Host {
     std::filesystem::path launcherDir;           ///< <launcher dir>/Versions is where everything goes
     std::string currentVersion;                  ///< the editor in Tools/ (what a plain Open starts)

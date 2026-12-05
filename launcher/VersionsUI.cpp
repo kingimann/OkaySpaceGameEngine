@@ -138,8 +138,10 @@ State& S() {
 
 const ImU32 kGreen = okaytheme::SuccessFillU32(), kRed = okaytheme::DangerFillU32(), kAmber = okaytheme::WarningFillU32();
 
-void CardBegin(const Host& h, const char* id, const char* title) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, h.cardBg);
+}  // namespace
+
+void CardBegin(const ImVec4& bg, const char* id, const char* title) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18, 14));
     ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
@@ -157,6 +159,8 @@ void CardEnd() {
     ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(0, 10));
 }
+
+namespace {
 
 ImU32 Tint(const ImVec4& c, float a) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, a)); }
 
@@ -507,7 +511,7 @@ void DrawVerify(const Host& h, bool sideBySide, const std::string& version = std
     State& st = S();
     if (!st.verify || st.verify->req.sideBySide != sideBySide || (sideBySide && st.verify->req.version != version)) return;
     if (!sideBySide) {
-        CardBegin(h, "##ververify", "VERIFY FILES");
+        CardBegin(h.cardBg, "##ververify", "VERIFY FILES");
         DrawVerifyBody(h);
         CardEnd();
         return;
@@ -577,7 +581,7 @@ void DrawThisVersion(const Host& h) {
     const std::string testHead = GlobalSettings().testBuilds && st.testBuilds.ok ? TestBuildHead(st.testBuilds, cur) : std::string();
     const TopStatus top = DescribeTop(cur, !h.programsNote.empty(), st.haveIndex, st.index, GlobalSettings().channel, testHead, h.skippedUpdate);
     st.top = top;
-    CardBegin(h, "##verthis", "THIS VERSION");
+    CardBegin(h.cardBg, "##verthis", "THIS VERSION");
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const float W = ImGui::GetContentRegionAvail().x;
@@ -688,7 +692,7 @@ void DrawDefaultEditor(const Host& h, float width) {
 void DrawChannel(const Host& h) {
     State& st = S();
     Settings& set = GlobalSettings();
-    CardBegin(h, "##verchan", "UPDATES");
+    CardBegin(h.cardBg, "##verchan", "UPDATES");
     const float labelW = std::max({TextWidth("Follow"), TextWidth("Get test builds"), TextWidth("Default editor")}) + okl::UiPx(16.0f);
     const float x0 = ImGui::GetCursorPosX();
     ImGui::AlignTextToFramePadding();
@@ -873,7 +877,7 @@ void DrawInstalledRow(const Host& h, const Installed& in, bool last) {
 void DrawNeedsCheck(const Host& h) {
     State& st = S();
     if (st.needsCheck.empty()) return;
-    CardBegin(h, "##verneedscheck", "NEEDS A FULL CHECK");
+    CardBegin(h.cardBg, "##verneedscheck", "NEEDS A FULL CHECK");
     ImGui::PushTextWrapPos(0.0f);
     for (const NeedsCheck& n : st.needsCheck) {
         ImGui::PushID(n.version.c_str());
@@ -900,7 +904,7 @@ void DrawNeedsCheck(const Host& h) {
 void DrawInstalled(const Host& h) {
     State& st = S();
     Settings& set = GlobalSettings();
-    CardBegin(h, "##verinst", "INSTALLED NEXT TO THIS VERSION");
+    CardBegin(h.cardBg, "##verinst", "INSTALLED NEXT TO THIS VERSION");
     // Disk use: what the versions next to this one take, and what is free on the drive.
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", DiskSummaryText(st.usage, st.installed.size(), st.freeBytes, st.freeKnown).c_str());
@@ -956,7 +960,7 @@ void DrawInstalled(const Host& h) {
 void DrawAvailable(const Host& h) {
     State& st = S();
     Settings& set = GlobalSettings();
-    CardBegin(h, "##veravail", "AVAILABLE TO INSTALL");
+    CardBegin(h.cardBg, "##veravail", "AVAILABLE TO INSTALL");
     if (!st.haveIndex) {
         ImGui::TextDisabled("Looking up the version list\xE2\x80\xA6");
     } else if (!st.index.ok) {

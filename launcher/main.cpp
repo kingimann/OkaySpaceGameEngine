@@ -6179,6 +6179,19 @@ void ChatReactionPills(ImDrawList* dl, const std::map<std::string, long>& counts
     ImGui::PopStyleVar();
 }
 
+// A forum section's colour picker: the first `count` accent presets as 22 px dots in a row, the chosen one ringed;
+// a click sets col. Each dot's ImGui id is idBase + its index (the New section and Admin tools rows use 0 and 100).
+static void SectionColourRow(const char* id, int idBase, int count, int& col) {
+    for (int i = 0; i < count; ++i) {
+        if (i) ImGui::SameLine(0, 6);
+        ImVec2 cp = ImGui::GetCursorScreenPos();
+        ImGui::PushID(idBase + i);
+        if (ImGui::InvisibleButton(id, ImVec2(22, 22))) col = i;
+        ImGui::PopID();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(cp.x + 11, cp.y + 11), 10.0f, ImGui::GetColorU32(kAccentPresets[i].col), 20);
+        if (col == i) ImGui::GetWindowDrawList()->AddCircle(ImVec2(cp.x + 11, cp.y + 11), 12.0f, IM_COL32_WHITE, 20, 2.0f);
+    }
+}
 // One line of an empty page's message, centred in a column `aw` wide (dim for the second, smaller-print line).
 static void CenteredEmptyLine(const char* s, bool dim, float aw) {
     float tw = ImGui::CalcTextSize(s).x;
@@ -17527,26 +17540,8 @@ int main(int argc, char** argv) {
                 ImGui::Dummy(ImVec2(0, 7));
             };
             // Settings card: kRaised panel with a small-caps title.
-            auto cardBegin = [&](const char* id, const char* title) {
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18, 14));
-                ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
-                                  ImGuiWindowFlags_NoScrollbar);
-                if (title) {
-                    ImGui::SetWindowFontScale(0.80f);
-                    ImGui::TextDisabled("%s", title);
-                    ImGui::SetWindowFontScale(1.0f);
-                    ImGui::Dummy(ImVec2(0, 4));
-                }
-            };
-            auto cardEnd = [&]() {
-                ImGui::Dummy(ImVec2(0, 2));
-                ImGui::EndChild();
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor();
-                ImGui::Dummy(ImVec2(0, 10));
-            };
+            auto cardBegin = [&](const char* id, const char* title) { okayversionsui::CardBegin(okaytheme::kRaised, id, title); };
+            auto cardEnd = []() { okayversionsui::CardEnd(); };
             // Colour swatch that opens a picker; returns true while edited.
             auto colorSwatch = [&](const char* id, float* col) -> bool {
                 bool changed = false;
@@ -21756,15 +21751,7 @@ int main(int argc, char** argv) {
                     if (ImGui::InputTextWithHint("##sslug", "link_name", slug, sizeof(slug), ImGuiInputTextFlags_CharsNoBlank)) slugEdited = true;
                     ImGui::InputTextMultiline("##sdesc", desc, sizeof(desc), ImVec2(-1, 60));
                     ImGui::TextDisabled("Colour");
-                    for (int i = 0; i < nSecColors && i < 10; ++i) {
-                        if (i) ImGui::SameLine(0, 6);
-                        ImVec2 cp = ImGui::GetCursorScreenPos();
-                        ImGui::PushID(i);
-                        if (ImGui::InvisibleButton("##sc", ImVec2(22, 22))) col = i;
-                        ImGui::PopID();
-                        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(cp.x + 11, cp.y + 11), 10.0f, ImGui::GetColorU32(kAccentPresets[i].col), 20);
-                        if (col == i) ImGui::GetWindowDrawList()->AddCircle(ImVec2(cp.x + 11, cp.y + 11), 12.0f, IM_COL32_WHITE, 20, 2.0f);
-                    }
+                    SectionColourRow("##sc", 0, std::min(nSecColors, 10), col);
                     std::string s2 = slug; bool slugOk = s2.size() >= 3;
                     for (char ch : s2) if (!(std::islower((unsigned char)ch) || std::isdigit((unsigned char)ch) || ch == '_')) slugOk = false;
                     const bool ok = std::strlen(nm) >= 3 && slugOk;
@@ -21871,15 +21858,7 @@ int main(int argc, char** argv) {
                             ImGui::TextDisabled("Rules");
                             ImGui::InputTextMultiline("##arules", rules, sizeof(rules), ImVec2(-1, 110));
                             ImGui::TextDisabled("Colour");
-                            for (int i = 0; i < nSecColors && i < 10; ++i) {
-                                if (i) ImGui::SameLine(0, 6);
-                                ImVec2 cp = ImGui::GetCursorScreenPos();
-                                ImGui::PushID(i + 100);
-                                if (ImGui::InvisibleButton("##ac", ImVec2(22, 22))) col = i;
-                                ImGui::PopID();
-                                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(cp.x + 11, cp.y + 11), 10.0f, ImGui::GetColorU32(kAccentPresets[i].col), 20);
-                                if (col == i) ImGui::GetWindowDrawList()->AddCircle(ImVec2(cp.x + 11, cp.y + 11), 12.0f, IM_COL32_WHITE, 20, 2.0f);
-                            }
+                            SectionColourRow("##ac", 100, std::min(nSecColors, 10), col);
                             ImGui::Dummy(ImVec2(0, 4));
                             if (PrimaryButton("Save", ImVec2(okl::FitButtonW("Save", okl::UiPx(100.0f)), okl::UiPx(30.0f)))) {
                                 for (auto& y : foSections) if (y.id == ax->id) { y.description = desc; y.rules = rules; y.color = col; }

@@ -1,0 +1,15 @@
+module wrapping_assign_struct
+// OS2012: `+%=` wraps whole numbers; it is not a struct operator
+
+struct V {
+    long x
+    function Plus(V o) -> V {
+        return V { x = x + o.x }
+    }
+}
+
+function main() {
+    V a = V { x = 1 }
+    a +%= V { x = 2 }
+    print(a.x)
+}

@@ -1410,6 +1410,34 @@ private:
     // subtraction wraps), so one compare sends every other value to the default.
     static constexpr std::uint64_t kTableSlotsPerCase = 4;
     static constexpr std::uint64_t kTableMax = 4096;
+    // Go to the label of the value in register sv (`written`: each value with its label, in the order written; a value
+    // given twice goes to its first label, as a chain of tests in order would), else to `deflt`. Up to 4 values are
+    // tested one after the other in that order; more that are close together go through a jump table (SwitchTable:
+    // one compare and one indexed jump); the rest are found by a binary search on the value's 64 bits taken as
+    // unsigned (any total order of the bit patterns works: the values are equal or not by their bits), about log2(n)
+    // compares instead of up to n. Used by `switch` and by a `match` of whole numbers used as a value (round E1).
+    void Dispatch(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& written, const std::string& deflt) {
+        std::vector<std::pair<std::uint64_t, std::string>> cases;
+        for (const auto& w : written) {
+            bool seen = false;
+            for (const auto& c : cases) seen = seen || c.first == w.first;
+            if (!seen) cases.push_back(w);
+        }
+        std::sort(cases.begin(), cases.end(),
+                  [](const std::pair<std::uint64_t, std::string>& x, const std::pair<std::uint64_t, std::string>& y) {
+                      return x.first < y.first;
+                  });
+        if (cases.size() <= 4) {
+            for (const auto& w : written) {
+                std::string next = NewLabel();
+                Branch(R(Bin(Op::Ceq, R(sv), I(static_cast<std::int64_t>(w.first)))), w.second, next);
+                StartBlock(next);
+            }
+            Jump(deflt);
+        } else if (!SwitchTable(sv, cases, deflt)) {
+            SwitchSearch(sv, cases, 0, cases.size(), deflt);
+        }
+    }
     bool SwitchTable(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& cases, const std::string& deflt) {
         std::uint64_t umin = cases.front().first, umax = cases.back().first;  // sorted by bits
         std::int64_t smin = INT64_MAX, smax = INT64_MIN;
@@ -2640,7 +2668,7 @@ private:
         case StmtKind::IncDec: {
             const Expr& target = *s.target;
             const Type* t = target.ty;
-            std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, 1);
+            std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, s.op.size() - 1);
             bool inReg = target.kind == ExprKind::Name && target.global < 0 && !varMem_[static_cast<std::size_t>(target.var)];
             if (inReg) {
                 int reg = varReg_[static_cast<std::size_t>(target.var)];
@@ -2689,10 +2717,17 @@ private:
         }
         case StmtKind::ExprStmt: Value(*s.expr); return;
         case StmtKind::If: {
-            Operand c = Value(*s.expr);
-            CleanTo(mark, true);
             std::string yes = NewLabel(), no = NewLabel(), end = s.elseS ? NewLabel() : no;
-            Branch(c, yes, no);
+            if (NamesInTest(*s.expr)) {
+                // round E1: `if (x is Has(v) && ..)`: the tests branch on their own; what the first one looks at stays
+                // until the statement ends (the names point into it)
+                bool first = true;
+                CondBranch(*s.expr, yes, no, first);
+            } else {
+                Operand c = Value(*s.expr);
+                CleanTo(mark, true);
+                Branch(c, yes, no);
+            }
             StartBlock(yes);
             Statement(*s.thenS);
             Jump(end);
@@ -2705,6 +2740,28 @@ private:
             return;
         }
         case StmtKind::While: {
+            if (NamesInTest(*s.expr)) {
+                // round E1: `while (x is Has(v))`: what the first test looks at stays through the body, and is cleaned
+                // up before the next test (`step`) and when the loop ends (`exit`, also after `break`)
+                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), exit = NewLabel();
+                Jump(cond);
+                StartBlock(cond);
+                pos_ = SrcPos{F.file, s.line, s.col};
+                const std::size_t start = owned_.size();
+                bool first = true;
+                CondBranch(*s.expr, body, exit, first);
+                StartBlock(body);
+                PushLoop(exit, step);
+                Statement(*s.loop);
+                loops_.pop_back();
+                Jump(step);
+                StartBlock(step);
+                CleanTo(start, false);
+                Jump(cond);
+                StartBlock(exit);
+                CleanTo(start, true);
+                return;
+            }
             std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
             Jump(cond);
             StartBlock(cond);
@@ -2839,36 +2896,12 @@ private:
                 labels.push_back(NewLabel());
                 if (s.caseValues[i].empty()) deflt = labels[i];
             }
-            // The case values, each with its body's label (a value given twice goes to its first case, as a chain of
-            // tests in order would). Up to 4 are tested one after the other; more that are close together go through
-            // a jump table (SwitchTable: one compare and one indexed jump); the rest are found by a binary search on
-            // the value's 64 bits taken as unsigned (any total order of the bit patterns works: the values are equal
-            // or not by their bits), about log2(n) compares instead of up to n.
-            std::vector<std::pair<std::uint64_t, std::string>> cases;
+            // The case values, each with its body's label, in the order written (Dispatch finds the one taken).
+            std::vector<std::pair<std::uint64_t, std::string>> written;
             for (std::size_t i = 0; i < s.body.size(); ++i)
-                for (const auto& val : s.caseValues[i]) {
-                    const auto bits = static_cast<std::uint64_t>(Norm(val->value, s.expr->ty));
-                    bool seen = false;
-                    for (const auto& c : cases) seen = seen || c.first == bits;
-                    if (!seen) cases.emplace_back(bits, labels[i]);
-                }
-            std::sort(cases.begin(), cases.end(),
-                      [](const std::pair<std::uint64_t, std::string>& x, const std::pair<std::uint64_t, std::string>& y) {
-                          return x.first < y.first;
-                      });
-            if (cases.size() <= 4) {
-                // in the order written (the same tests as before for a short switch)
-                for (std::size_t i = 0; i < s.body.size(); ++i) {
-                    for (const auto& val : s.caseValues[i]) {
-                        std::string next = NewLabel();
-                        Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
-                        StartBlock(next);
-                    }
-                }
-                Jump(deflt);
-            } else if (!SwitchTable(sv, cases, deflt)) {
-                SwitchSearch(sv, cases, 0, cases.size(), deflt);
-            }
+                for (const auto& val : s.caseValues[i])
+                    written.emplace_back(static_cast<std::uint64_t>(Norm(val->value, s.expr->ty)), labels[i]);
+            Dispatch(sv, written, deflt);
             for (std::size_t i = 0; i < s.body.size(); ++i) {
                 StartBlock(labels[i]);
                 PushLoop(end, "");
@@ -3017,6 +3050,11 @@ private:
             expect(R(Bin(Op::Ceq, v, I(Norm(p.literal->value, t)))));
             return;
         }
+        case Pattern::Kind::Range: {  // round E1: lo <= v, then v <= hi (`..=`) or v < hi
+            expect(R(Bin(Op::Cge, v, I(Norm(p.literal->value, t)), Unsigned(t))));
+            expect(R(Bin(p.inclusive ? Op::Cle : Op::Clt, v, I(Norm(p.high->value, t)), Unsigned(t))));
+            return;
+        }
         case Pattern::Kind::Variant: {
             const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
             const VariantInfo& vi = en.variants[static_cast<std::size_t>(p.variant)];
@@ -3062,6 +3100,8 @@ private:
         }
         bool uns = !t->isSigned;
         pos_ = SrcPos{F.file, line, col};
+        if (op == "+%" || op == "-%" || op == "*%")  // round E1 (X23): two's complement wrapping, never a panic
+            return Fit(Bin(op[0] == '+' ? Op::Add : op[0] == '-' ? Op::Sub : Op::Mul, a, b), t);
         if (op == "+" || op == "-" || op == "*") return Checked(op, a, b, t);
         if (op == "/" || op == "%") {
             DivisionChecks(op, a, b, t);
@@ -3192,6 +3232,18 @@ private:
         }
         case ExprKind::Lambda: return LambdaValue(e);
         case ExprKind::IsType: {
+            if (e.pattern) {  // round E1: `x is Has(v)` outside a chain of tests (CondBranch): 1 or 0
+                int res = NewReg();
+                std::string fail = NewLabel(), end = NewLabel();
+                TestIs(e, fail);
+                MovTo(res, I(1));
+                Jump(end);
+                StartBlock(fail);
+                MovTo(res, I(0));
+                Jump(end);
+                StartBlock(end);
+                return R(res);
+            }
             Operand box = BoxOf(*e.kids[0]);
             if (e.var >= 0) {  // `if (x is S name)`: name is the struct inside (its address)
                 varReg_[static_cast<std::size_t>(e.var)] = Load(box, 8, true);
@@ -3352,8 +3404,245 @@ private:
             inflight_.resize(flying);
             return R(tmp);
         }
+        case ExprKind::IfExpr: return IfValue(e);
+        case ExprKind::MatchExpr: return MatchValue(e);
+        case ExprKind::Coalesce: return CoalesceValue(e);
+        case ExprKind::With: return WithValue(e);
+        case ExprKind::Leave: return LeaveValue(e);
         default: return I(0);
         }
+    }
+
+    // ---- expressiveness round E1 (2026-12-05): values made by branching. Each branch writes the one result (a
+    // register, or a slot made before the branches for an aggregate); what a branch makes only for itself is cleaned
+    // up where it ends.
+
+    // Whether a test of the condition `e` (alone or in a chain joined by `&&`) names what it finds.
+    static bool NamesInTest(const Expr& e) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") return NamesInTest(*e.kids[0]) || NamesInTest(*e.kids[1]);
+        if (e.kind != ExprKind::IsType) return false;
+        if (e.var >= 0) return true;
+        return e.pattern && PatternNames(*e.pattern);
+    }
+    static bool PatternNames(const Pattern& p) {
+        if (p.kind == Pattern::Kind::Bind) return true;
+        for (const Pattern& q : p.subs)
+            if (PatternNames(q)) return true;
+        return false;
+    }
+    // `x is Pattern`: go to `fail` unless it fits; its names are set on the way through. A place it looks into is lent
+    // for the rest of the statement when the pattern names a part of it (as `match` does).
+    void TestIs(const Expr& e, const std::string& fail) {
+        const Expr& subj = *e.kids[0];
+        const Type* t = subj.ty;
+        Operand v = Value(subj);
+        if (PatternNames(*e.pattern) && RefersToStorage(subj)) LendForStatement(subj);
+        if (!t->IsAggregate()) v = R(Mov(v, 8, false));
+        TestPattern(*e.pattern, v, t, fail);
+    }
+    // A condition made of tests joined by `&&`, where some test names what it finds: each test branches on its own.
+    // What the first test made (the value its names point into) stays until the code around cleans it up; the later
+    // tests clean up what they made on both of their ways out (the checker made sure no name points into that).
+    void CondBranch(const Expr& e, const std::string& yes, const std::string& no, bool& first) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") {
+            std::string mid = NewLabel();
+            CondBranch(*e.kids[0], mid, no, first);
+            StartBlock(mid);
+            CondBranch(*e.kids[1], yes, no, first);
+            return;
+        }
+        const bool keep = first;
+        first = false;
+        const std::size_t mark = owned_.size();
+        std::string fail = NewLabel();
+        if (e.kind == ExprKind::IsType && e.pattern) {
+            TestIs(e, fail);
+        } else {
+            Operand c = Value(e);
+            std::string ok = NewLabel();
+            Branch(c, ok, fail);
+            StartBlock(ok);
+        }
+        if (!keep) CleanTo(mark, false);
+        Jump(yes);
+        StartBlock(fail);
+        if (!keep) CleanTo(mark, true);
+        Jump(no);
+    }
+    // Write the value of branch `v` to the result (`res`: a register, or a slot when `agg`); a Leave writes nothing.
+    void BranchInto(const Expr& v, int res, bool agg, const Type* t) {
+        const std::size_t mark = owned_.size();
+        if (v.kind == ExprKind::Leave) {
+            Value(v);
+            return;
+        }
+        Operand x = Value(v);
+        if (agg) Copy(R(res), x, t);
+        else MovTo(res, x);
+        CleanTo(mark, true);
+    }
+    int ResultSlot(const Type* t) { return t->IsAggregate() ? Local(t->size) : NewReg(); }
+
+    // if (c) a else b (X6), and `a?.b` (X13; a void one runs `$o.M()` only when a holds a value).
+    Operand IfValue(const Expr& e) {
+        const Type* t = e.ty;
+        const bool isVoid = t->kind == Type::Kind::Void;
+        const bool agg = !isVoid && t->IsAggregate();
+        const int res = isVoid ? -1 : ResultSlot(t);
+        std::string yes = NewLabel(), no = NewLabel(), end = NewLabel();
+        bool first = true;
+        if (NamesInTest(*e.kids[0])) {
+            CondBranch(*e.kids[0], yes, no, first);
+        } else {
+            Operand c = Value(*e.kids[0]);
+            Branch(c, yes, no);
+        }
+        StartBlock(yes);
+        if (isVoid) {
+            const std::size_t mark = owned_.size();
+            Value(*e.kids[1]);
+            CleanTo(mark, true);
+        } else {
+            BranchInto(*e.kids[1], res, agg, t);
+        }
+        Jump(end);
+        StartBlock(no);
+        if (!isVoid) BranchInto(*e.kids[2], res, agg, t);
+        Jump(end);
+        StartBlock(end);
+        return isVoid ? I(0) : R(res);
+    }
+
+    // match (v) { pattern => value ... } (X6): the arms as the statement tests them, each writing the result.
+    Operand MatchValue(const Expr& e) {
+        const Type* t = e.ty;
+        const bool agg = t->IsAggregate();
+        const int res = ResultSlot(t);
+        const Expr& subj = *e.kids[0];
+        const Type* st = subj.ty;
+        Operand v = Value(subj);
+        if (RefersToStorage(subj)) LendForStatement(subj);  // its names point into the place (design note 38)
+        if (!st->IsAggregate()) v = R(Mov(v, 8, false));
+        std::string end = NewLabel();
+        if (!st->IsAggregate() && DispatchArms(e, v, st, res, agg, t, end)) {
+            StartBlock(end);
+            return R(res);
+        }
+        for (std::size_t i = 0; i < e.stmt->arms.size(); ++i) {
+            const MatchArm& arm = e.stmt->arms[i];
+            std::string next = NewLabel();
+            pos_ = SrcPos{F.file, arm.line, arm.col};
+            TestPattern(arm.pattern, v, st, next);
+            if (arm.guard) {
+                std::string body = NewLabel();
+                std::size_t g = owned_.size();
+                Operand c = Value(*arm.guard);
+                CleanTo(g, true);
+                Branch(c, body, next);
+                StartBlock(body);
+            }
+            BranchInto(*e.kids[i + 1], res, agg, t);
+            Jump(end);
+            StartBlock(next);
+        }
+        Jump(end);  // never taken: the checker proved some arm fits every value
+        StartBlock(end);
+        return R(res);
+    }
+
+    // A `match` value whose arms are literals (of a number, a char or a plain enum's cases), with at most a last `_`
+    // and no `if`: the arms are found as `switch` finds its cases (a jump table or a search), not tested one by one.
+    bool DispatchArms(const Expr& e, Operand v, const Type* st, int res, bool agg, const Type* t, const std::string& end) {
+        const auto& arms = e.stmt->arms;
+        std::vector<std::pair<std::uint64_t, std::string>> written;
+        std::vector<std::string> labels;
+        std::string deflt;
+        for (std::size_t i = 0; i < arms.size(); ++i) {
+            const MatchArm& arm = arms[i];
+            labels.push_back(NewLabel());
+            if (arm.guard) return false;
+            const Pattern& p = arm.pattern;
+            if (p.kind == Pattern::Kind::Literal && p.literal->isConst) {
+                written.emplace_back(static_cast<std::uint64_t>(Norm(p.literal->value, st)), labels[i]);
+            } else if (p.kind == Pattern::Kind::Variant && st->IsPlainEnum() && p.subs.empty()) {
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(st->enumId)];
+                written.emplace_back(static_cast<std::uint64_t>(Norm(en.variants[static_cast<std::size_t>(p.variant)].value, st)),
+                                     labels[i]);
+            } else if (p.kind == Pattern::Kind::Wild && i + 1 == arms.size()) {
+                deflt = labels[i];
+            } else {
+                return false;
+            }
+        }
+        if (deflt.empty()) deflt = labels.back();  // the checker proved the cases cover every value
+        Dispatch(Mov(v, 8, false), written, deflt);
+        for (std::size_t i = 0; i < arms.size(); ++i) {
+            StartBlock(labels[i]);
+            pos_ = SrcPos{F.file, arms[i].line, arms[i].col};
+            BranchInto(*e.kids[i + 1], res, agg, t);
+            Jump(end);
+        }
+        return true;
+    }
+
+    // a ?? b (X13): the value inside a when it holds one (it moves out), else b.
+    Operand CoalesceValue(const Expr& e) {
+        const Type* t = e.ty;
+        const Type* opt = e.kids[0]->ty;
+        const bool whole = t == opt;  // b is a T?: the result is a's T? or b
+        const bool agg = t->IsAggregate();
+        const int res = ResultSlot(t);
+        Operand a = Value(*e.kids[0]);
+        OptLayout l = OptionalLayout(opt);
+        std::string has = NewLabel(), none = NewLabel(), end = NewLabel();
+        Operand tag = R(Load(a, l.en->tagType->size, Unsigned(l.en->tagType)));
+        Branch(R(Bin(Op::Ceq, tag, I(Norm(l.has->value, l.en->tagType)))), has, none);
+        StartBlock(has);
+        if (whole) {
+            Copy(R(res), a, opt);
+        } else {
+            const FieldInfo& f = l.has->fields[0];
+            if (agg) Copy(R(res), Plus(a, f.offset), t);
+            else MovTo(res, R(Load(Plus(a, f.offset), Width(t), Unsigned(t))));
+        }
+        Jump(end);
+        StartBlock(none);
+        BranchInto(*e.kids[1], res, agg, t);
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
+    // v with { f = x } (X3): a copy of v (its value moved in when it needs cleanup), then each named field's old value
+    // is cleaned up and the new one put in its place.
+    Operand WithValue(const Expr& e) {
+        const Type* t = e.ty;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        int tmp = Local(t->size);
+        Copy(R(tmp), Value(*e.kids[0]), t);
+        const std::size_t flying = inflight_.size();
+        InFlight(R(tmp), 0, t);  // an error in a new field's value lets the copy go
+        for (std::size_t i = 0; i < e.fieldNames.size(); ++i)
+            for (const FieldInfo& fi : si.fields) {
+                if (fi.name != e.fieldNames[i]) continue;
+                Operand v = Value(*e.kids[i + 1]);
+                DropAt(Plus(R(tmp), fi.offset), fi.type);
+                StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
+            }
+        inflight_.resize(flying);
+        return R(tmp);
+    }
+
+    // `throw E.Case`, or `return v` / `break` / `continue` after `catch` (X6, X14): the statement, then a block no
+    // path reaches (what is written after it there is never run). Values half made around it are cleaned up first.
+    Operand LeaveValue(const Expr& e) {
+        if (e.stmt->kind != StmtKind::Throw)  // SendError does this for `throw`
+            for (std::size_t i = inflight_.size(); i-- > 0;)
+                DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
+        StatementInner(*e.stmt, owned_.size());
+        StartBlock(NewLabel());
+        if (e.ty && e.ty->kind != Type::Kind::Void && e.ty->IsAggregate()) return R(Local(e.ty->size));
+        return I(0);
     }
 
     // a[lo..hi]: a new slice of the same memory, after checking hi <= length and lo <= hi.
@@ -3559,13 +3848,6 @@ private:
             in.a = v;
             return R(Emit(in).dst);
         }
-        if (e.builtin == kWrapAdd || e.builtin == kWrapSub || e.builtin == kWrapMul) {
-            Operand a = Value(*e.kids[1]);
-            Operand b = Value(*e.kids[2]);
-            pos_ = SrcPos{F.file, e.line, e.col};
-            Op op = e.builtin == kWrapAdd ? Op::Add : e.builtin == kWrapSub ? Op::Sub : Op::Mul;
-            return Fit(Bin(op, a, b), e.kids[1]->ty);  // two's complement wrapping, never a panic
-        }
         if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
             Operand s = Value(*e.kids[0]->kids[0]);
             Operand needle = Value(*e.kids[1]);
@@ -3754,7 +4036,8 @@ private:
             }
         }
         int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
-        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : (scratch = Local(err->size))));  // note 52
+        if (BigError(err))  // note 52; an error that becomes a `from` case (round E1) is read from a slot of its own
+            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size))));
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -3789,8 +4072,22 @@ private:
         std::string bad = NewLabel(), ok = NewLabel();
         Branch(word, bad, ok);
         StartBlock(bad);
-        if (e.tryKind == 1) {
+        if (e.tryKind == 1 && e.errFrom >= 0) {
+            // round E1 (X14): the error becomes the case `Case(from E e)` of the error type the code passes on
+            Operand ev = scratch >= 0 ? R(scratch) : ErrorValue(word, err);
+            const Type* to = e.errTo;
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(to->enumId)];
+            const VariantInfo& vi = en.variants[static_cast<std::size_t>(e.errFrom)];
+            int tmp = Local(to->size);
+            ZeroFill(R(tmp), to);
+            Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+            StoreValue(Plus(R(tmp), vi.fields[0].offset), ev, err);
+            SendError(ErrorWord(R(tmp), to));
+        } else if (e.tryKind == 1) {
             SendError(word);
+        } else if (e.orElse->kind == ExprKind::Leave) {
+            if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
+            Value(*e.orElse);  // `catch return v`, `catch break`, `catch continue` (round E1)
         } else {
             if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Operand v = Value(*e.orElse);

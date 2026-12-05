@@ -1,0 +1,2 @@
+panic: division by zero
+  at main (panic/coalesce_branch.okay:11:26)

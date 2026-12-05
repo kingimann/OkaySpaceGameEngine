@@ -229,10 +229,7 @@ public function CpuCount() -> long {
     unsafe {
         GetSystemInfo(&info[0] as ptr<unsigned char>)
         long n = (&info[4] as ptr<unsigned int>)[0] as long
-        if (n < 1) {
-            return 1
-        }
-        return n
+        return if (n < 1) 1 else n
     }
 }
 
@@ -283,10 +280,7 @@ function Attributes(ref List<unsigned short> w, ref long size, ref bool isDir, r
 
 public function Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) -> long {
     List<unsigned short> w = List<unsigned short>()
-    if (!Wide(path, ref w)) {
-        return -22
-    }
-    return Attributes(ref w, ref size, ref isDir, ref modifiedNs)
+    return if (!Wide(path, ref w)) -22 else Attributes(ref w, ref size, ref isDir, ref modifiedNs)
 }
 
 // CreateFileW: mode 0 GENERIC_READ and OPEN_EXISTING; 1 GENERIC_WRITE and CREATE_ALWAYS (made or emptied); 2
@@ -315,10 +309,7 @@ public function Open(string_view path, long mode) -> long {
         long size = 0
         bool isDir = false
         long when = 0
-        if (e == -13 && Attributes(ref w, ref size, ref isDir, ref when) == 0 && isDir) {
-            return -21
-        }
-        return e
+        return if (e == -13 && Attributes(ref w, ref size, ref isDir, ref when) == 0 && isDir) -21 else e
     }
     return h as long
 }
@@ -332,10 +323,7 @@ public unsafe function Read(long file, ptr<unsigned char> p, unsigned long n) ->
     }
     if (ReadFile(file as unsigned long, p, ask as unsigned int, &done, 0) == 0) {
         long e = Errno()
-        if (e == -32) {
-            return 0
-        }
-        return e
+        return if (e == -32) 0 else e
     }
     return done as long
 }
@@ -346,10 +334,7 @@ public unsafe function Write(long file, ptr<unsigned char> p, unsigned long n) -
     if (ask > 1073741824) {
         ask = 1073741824
     }
-    if (WriteFile(file as unsigned long, p, ask as unsigned int, &done, 0) == 0) {
-        return Errno()
-    }
-    return done as long
+    return if (WriteFile(file as unsigned long, p, ask as unsigned int, &done, 0) == 0) Errno() else done as long
 }
 
 public function Close(long file) -> long {
@@ -443,10 +428,7 @@ public function ListDir(string_view path, ref List<string> names) -> long {
                 long when = 0
                 List<unsigned short> p = List<unsigned short>()
                 if (path.length > 0 && Wide(path, ref p) && Attributes(ref p, ref size, ref isDir, ref when) == 0) {
-                    if (isDir) {
-                        return 0
-                    }
-                    return -20
+                    return if (isDir) 0 else -20
                 }
             }
             return e

@@ -1,0 +1,12 @@
+module m
+// OS2005 (round E1, X3): a field left off the end needs a starting value
+
+struct Span {
+    long start
+    long end
+    long step = 1
+}
+
+function main() {
+    var s = Span(3)
+}

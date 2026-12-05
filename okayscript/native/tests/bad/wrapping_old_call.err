@@ -1,0 +1,1 @@
+bad/wrapping_old_call.okay:7:16: error OS2109: `math.WrappingAdd(a, b)` is now the operator `a +% b` (and `+%=`); scripts/okayscript_migrate_types.py rewrites the calls

@@ -37,7 +37,7 @@ function main() {
     xs.Push(9223372036854775807)
     unsigned long seed = 12345
     for (unsigned long i = 0; i < 20000; i++) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         xs.Push(seed >> (i % 64))
         xs.Push(i)
     }

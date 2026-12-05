@@ -1,0 +1,6 @@
+module m
+// OS2053 (round E1, X13): `None` alone needs a `T?` where it goes
+
+function main() {
+    var x = None
+}

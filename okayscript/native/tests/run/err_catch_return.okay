@@ -1,0 +1,54 @@
+module err_catch_return
+import okay.collections
+
+// Round E1 (X14): `F(x) catch return v`, `catch continue` and `catch break`: on an error the error is dropped and the
+// code leaves that way; otherwise the call's value is used.
+
+enum ParseError { Bad }
+
+function Digit(unsigned char c) -> long throws ParseError {
+    if (c < '0' || c > '9') {
+        throw ParseError.Bad
+    }
+    return (c - '0') as long
+}
+
+function Value(string_view s) -> long {
+    long v = 0
+    foreach (i, ch in s) {
+        long d = Digit(s[i]) catch return -1       // leave the function
+        v = v * 10 + d
+    }
+    return v
+}
+
+function SumDigits(string_view s) -> long {
+    long sum = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        sum += Digit(s[i]) catch continue          // skip what is not a digit
+    }
+    return sum
+}
+
+function Prefix(string_view s) -> long {
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        long d = Digit(s[i]) catch break           // stop at the first non-digit
+        v = v * 10 + d
+    }
+    return v
+}
+
+function Check(string_view s) -> bool {
+    Digit(s[0]) catch return false                 // a call whose value is not used
+    return true
+}
+
+function main() {
+    print(Value("123"))                      // 123
+    print(Value("1x3"))                      // -1
+    print(SumDigits("a1b2c3"))               // 6
+    print(Prefix("42abc7"))                  // 42
+    print(Check("7"))                        // true
+    print(Check("q"))                        // false
+}

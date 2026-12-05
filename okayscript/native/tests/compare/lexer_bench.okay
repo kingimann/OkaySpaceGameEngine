@@ -13,7 +13,7 @@ function main() {
     List<unsigned char> src = List<unsigned char>()
     unsigned long seed = 99
     while (src.Length() < 2000000) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         unsigned long r = seed >> 33
         unsigned long kind = r % 8
         if (kind < 3) {
@@ -84,10 +84,10 @@ function main() {
             } else if (IsIdStart(c)) {
                 unsigned long h = 5381
                 while (i < n && (IsIdStart(src[i]) || IsDigit(src[i]))) {
-                    h = math.WrappingAdd(math.WrappingMul(h, 33), src[i] as unsigned long)
+                    h = (h *% 33) +% src[i] as unsigned long
                     i++
                 }
-                idHash = math.WrappingAdd(math.WrappingMul(idHash, 3), h)
+                idHash = (idHash *% 3) +% h
                 ids++
             } else if (IsDigit(c)) {
                 while (i < n && IsDigit(src[i])) {

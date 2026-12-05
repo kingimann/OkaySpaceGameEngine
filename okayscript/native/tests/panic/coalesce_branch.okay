@@ -1,0 +1,12 @@
+module coalesce_branch
+// Round E1 (X13): the right side of `??` runs only for a None; a panic in it shows its place.
+
+function Half(int n) -> int? {
+    return if (n % 2 == 0) n / 2 else None
+}
+
+function main() {
+    int zero = 0
+    print(Half(8) ?? 100 / zero)
+    print(Half(7) ?? 100 / zero)
+}

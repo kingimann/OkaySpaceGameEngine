@@ -112,7 +112,7 @@ public struct string {
         if (v < 0) {
             PushByte(45)
             // the magnitude of the most negative long does not fit a long, but it does fit an unsigned long
-            AppendU64(math.WrappingSub(0 as unsigned long, v as unsigned long))
+            AppendU64(0 as unsigned long -% v as unsigned long)
             return
         }
         AppendU64(v as unsigned long)
@@ -190,7 +190,7 @@ public function ParseI64(string_view s, ref long out) -> bool {
         i++
     }
     if (negative) {
-        out = math.WrappingSub(0 as unsigned long, v) as long
+        out = (0 as unsigned long -% v) as long
     } else {
         out = v as long
     }

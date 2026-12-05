@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrites OkayScript source to the current syntax, in three steps (each leaves already rewritten source as it is).
+"""Rewrites OkayScript source to the current syntax, in four steps (each leaves already rewritten source as it is).
 
 Step 1, the C++-style type names (owner, 2026-12-04):
 
@@ -53,11 +53,22 @@ Step 3, module names (owner, 2026-12-05: "instead of std.core can we do okay.cor
   names: a code or messages file that names OS2102, a line that does (--cpp, --text, and prose in --markdown) and the
   ```okayscript error=OS2102 blocks. --text: step 3 only, on any text file (scripts, workflows, C++ compiler sources).
 
-  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only]
+Step 4, the wrapping operators (owner default of the expressiveness plan, round E1, 2026-12-05: one spelling):
+
+    math.WrappingAdd(a, b)     -> a +% b       (math.WrappingSub: -%, math.WrappingMul: *%)
+    h = math.WrappingMul(h, k) -> h *%= k      (the whole right side, the same place on both sides)
+    math.WrappingAdd(a, b) + 1 -> (a +% b) + 1 (parentheses where the operator would bind differently; an argument
+                                                with an operator of its own is put in parentheses too)
+
+  In code files and the code of ```okayscript blocks (--markdown). A file, or a Markdown block, that names OS2109 (the
+  error for the old calls) is left as it is: the tests of the refused calls.
+
+  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only]
                               [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
-                                                         names; --modules-only: step 3; with none, all three)
+                                                         names; --modules-only: step 3; --wrapping-only: step 4; with
+                                                         none, all four)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -656,10 +667,118 @@ def modules(text, kind="code"):
 KEEP = "okayscript-migrate: keep"
 
 
+# ---- step 4 (2026-12-05, expressiveness round E1): math.WrappingAdd/Sub/Mul(a, b) are the operators +% -% *%
+
+WRAP_CALL = re.compile(r"(?<![\w.])math\.Wrapping(Add|Sub|Mul)\(")
+WRAP_OP = {"Add": "+%", "Sub": "-%", "Mul": "*%"}
+WRAP_REFUSED = "OS2109"
+
+
+def _call_args(text, i):
+    """text[i] is just after an opening '('. Returns ([argument texts], index after the closing ')') or None."""
+    depth, args, start, j, n = 0, [], i, i, len(text)
+    while j < n:
+        c = text[j]
+        if c in "\"'":
+            j += 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                args.append(text[start:j])
+                return args, j + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(text[start:j])
+            start = j + 1
+        j += 1
+    return None
+
+
+def _simple(arg):
+    """An operand that needs no parentheses beside +% or *%: names, numbers, calls, indexes, `as` casts, unary minus."""
+    flat, depth = "", 0
+    for c in arg:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0:
+            flat += c
+    return re.fullmatch(r"\s*-?[\w.\s]*", flat) is not None and (" as " in f" {flat} " or not re.search(r"\w\s+\w", flat.strip()))
+
+
+def wrapping_code(src):
+    """Step 4 on OkayScript code."""
+    out, pos = [], 0
+    while True:
+        m = WRAP_CALL.search(src, pos)
+        if not m:
+            out.append(src[pos:])
+            return "".join(out)
+        got = _call_args(src, m.end())
+        if not got or len(got[0]) != 2:
+            out.append(src[pos:m.end()])
+            pos = m.end()
+            continue
+        (a, b), end = got
+        a, b = wrapping_code(a.strip()), wrapping_code(b.strip())
+        op = WRAP_OP[m.group(1)]
+        pa = a if _simple(a) else f"({a})"
+        pb = b if _simple(b) else f"({b})"
+        before = src[pos:m.start()]
+        line_start = before.rfind("\n") + 1
+        head = before[line_start:]
+        after = src[end:]
+        rest = after.split("\n", 1)[0]
+        tail_ok = re.fullmatch(r"\s*(//.*)?", rest) is not None
+        # `x = math.WrappingMul(x, k)` on a line of its own: `x *%= k`
+        assign = re.fullmatch(r"(\s*)([\w.\[\]]+)\s*=\s*", head)
+        if assign and tail_ok and assign.group(2) == a and "[" not in a:
+            out.append(before[:line_start] + f"{assign.group(1)}{a} {op}= {b}")
+            pos = end
+            continue
+        prev = head.rstrip()
+        safe_before = prev == "" or prev[-1] in "=(,[{" or re.search(r"\breturn$", prev) is not None
+        safe_after = re.match(r"[ \t]*([),\]};]|//|\n|$)", after) is not None
+        expr = f"{pa} {op} {pb}"
+        out.append(before + (expr if safe_before and safe_after else f"({expr})"))
+        pos = end
+
+
+def wrapping(text, kind="code"):
+    """Step 4 on a whole file of the given kind (code, or the ```okayscript blocks of Markdown)."""
+    if kind == "code":
+        return text if WRAP_REFUSED in text else wrapping_code(text)
+    if kind != "markdown":
+        return text
+    out, block, keep = [], None, False
+    for line in text.split("\n"):
+        if block is None and FENCE.match(line):
+            block, keep = [], WRAP_REFUSED in line
+            out.append(line)
+        elif block is not None and line.startswith("```"):
+            body = "\n".join(block)
+            out.extend((body if keep or WRAP_REFUSED in body else wrapping_code(body)).split("\n") if block else [])
+            out.append(line)
+            block = None
+        elif block is not None:
+            block.append(line)
+        else:
+            out.append(line)
+    if block is not None:
+        out.extend(block)
+    return "\n".join(out)
+
+
 def convert(text, kind, steps=2):
+    if steps == 5:
+        return wrapping(text, kind)
     if steps == 4 or kind == "text":
         return modules(text, kind)
-    text = modules(text, kind)
+    text = wrapping(modules(text, kind), kind)
     if KEEP in text and kind != "cpp":
         return text  # a test of a refused old form: kept as it is written
     if kind == "messages":
@@ -784,6 +903,28 @@ def self_test():
         if got != want or convert(got, kind, 4) != got:
             bad += 1
             print(f"FAIL modules ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
+    # step 4: the wrapping operators
+    wrap_cases = [
+        ("h = math.WrappingMul(h, kSpread)\n", "h *%= kSpread\n", "code"),
+        ("    x.y = math.WrappingAdd(x.y, 1) // count\n", "    x.y +%= 1 // count\n", "code"),
+        ("long v = math.WrappingSub(a, b)\n", "long v = a -% b\n", "code"),
+        ("return math.WrappingMul(h ^ (s[i] as unsigned long), k)\n", "return (h ^ (s[i] as unsigned long)) *% k\n", "code"),
+        ("v = math.WrappingAdd(math.WrappingMul(a, 3), b + 1) + 2\n", "v = ((a *% 3) +% (b + 1)) + 2\n", "code"),
+        ("F(math.WrappingSub(0 as unsigned long, v as unsigned long))\n", "F(0 as unsigned long -% v as unsigned long)\n", "code"),
+        ("t = math.WrappingSub(T(), v)\n", "t = T() -% v\n", "code"),
+        ("x = math.WrappingAdd(math.WrappingMul(h, 3), 7)\ny = 1\n", "x = (h *% 3) +% 7\ny = 1\n", "code"),
+        ("s[i] = math.WrappingAdd(s[i], 1)\n", "s[i] = s[i] +% 1\n", "code"),
+        ("// OS2109\nx = math.WrappingAdd(x, 1)\n", "// OS2109\nx = math.WrappingAdd(x, 1)\n", "code"),
+        ("In prose math.WrappingAdd(a, b) stays.\n```okayscript run\nx = math.WrappingAdd(y, 1)\n```\n"
+         "```okayscript error=OS2109\nx = math.WrappingAdd(y, 1)\n```\n",
+         "In prose math.WrappingAdd(a, b) stays.\n```okayscript run\nx = y +% 1\n```\n"
+         "```okayscript error=OS2109\nx = math.WrappingAdd(y, 1)\n```\n", "markdown"),
+    ]
+    for src, want, kind in wrap_cases:
+        got = convert(src, kind, 5)
+        if got != want or convert(got, kind, 5) != got:
+            bad += 1
+            print(f"FAIL wrapping ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
@@ -808,7 +949,7 @@ def main(argv):
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
     steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
-             else 2)
+             else 5 if "--wrapping-only" in argv else 2)
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
         print(__doc__)

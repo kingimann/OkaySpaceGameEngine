@@ -1,0 +1,8 @@
+module m
+// OS2005 (round E1, X3): a struct without a constructor is made from its fields in order; more values than fields
+
+struct P { int x }
+
+function main() {
+    var p = P(3, 4)
+}

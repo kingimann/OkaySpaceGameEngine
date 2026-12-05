@@ -208,6 +208,7 @@ private:
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
+    int hidden_ = 0;  // `a?.b`: the names `$o1`, `$o2`, ... of what the `T?` holds (no name of the program has a `$`)
 
     const Token& Peek(int o = 0) const {
         std::size_t i = pos_ + static_cast<std::size_t>(o);
@@ -565,6 +566,12 @@ private:
                 Next();
                 while (!Is(Tok::RParen)) {
                     FieldDecl fd;
+                    // `Parse(from ParseError e)`: the error ParseError of a `try` call becomes this case (round E1)
+                    if (IsWord("from") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+                        Peek(2).type != Tok::Comma && Peek(2).type != Tok::RParen) {
+                        Next();
+                        fd.isFrom = true;
+                    }
                     fd.type = Type();
                     fd.line = Peek().line;
                     fd.col = Peek().column;
@@ -1011,6 +1018,18 @@ private:
     // An assignment, `++`/`--`, or a call; with `terminated` the statement's end is consumed.
     StmtP SimpleStatement(const Token& at, bool terminated) {
         ExprP e = Expression();
+        if (WrapAssign(Tok::Plus) || WrapAssign(Tok::Minus) || WrapAssign(Tok::Star)) {  // a +%= b (round E1, X23)
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Tok k = Next().type;
+            Next();
+            s->op = k == Tok::Plus ? "+%=" : k == Tok::Minus ? "-%=" : "*%=";
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
             Is(Tok::PercentEq)) {
             StmtP s = NewStmt(StmtKind::Assign, at);
@@ -1304,6 +1323,55 @@ private:
         return s;
     }
 
+    // match (value) { pattern [if guard] => value ... } as a value (round E1, X6): the arms give values instead of
+    // running statements; they end at a new line or a ','.
+    ExprP MatchExpression(const Token& at) {
+        ExprP e = NewExpr(ExprKind::MatchExpr, at.line, at.column);
+        auto s = std::make_shared<Stmt>();
+        s->kind = StmtKind::Match;
+        s->line = at.line;
+        s->col = at.column;
+        Next();  // match
+        Expect(Tok::LParen);
+        ++depth_;
+        e->kids.push_back(Expression());
+        --depth_;
+        Expect(Tok::RParen);
+        Expect(Tok::LBrace);
+        int saved = depth_;
+        bool savedArm = inArm_;
+        depth_ = 0;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            MatchArm arm;
+            arm.line = Peek().line;
+            arm.col = Peek().column;
+            arm.pattern = PatternAt();
+            if (Is(Tok::If)) {
+                Next();
+                ++depth_;
+                bool savedNo = noLambda_;
+                noLambda_ = true;
+                arm.guard = Expression();
+                noLambda_ = savedNo;
+                --depth_;
+            }
+            if (!Is(Tok::Arrow)) Expected("'=>'");
+            Next();
+            inArm_ = true;
+            e->kids.push_back(Expression());
+            inArm_ = savedArm;
+            if (Is(Tok::Comma)) Next();
+            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',', a new line or '}' after the arm's value");
+            s->arms.push_back(std::move(arm));
+        }
+        depth_ = saved;
+        Next();
+        if (s->arms.empty()) Fail("OS1002", at.line, at.column, "a `match` needs at least one arm");
+        e->stmt = std::move(s);
+        return e;
+    }
+
     Pattern PatternAt() {
         Deeper deeper(*this);
         deeper.Add();
@@ -1315,6 +1383,18 @@ private:
             ++depth_;
             p.literal = Unary();
             --depth_;
+            if (IsRange()) {  // 'a'..='z', 0..10: a range of numbers or characters (round E1, X6)
+                Next();
+                Next();
+                if (Is(Tok::Assign) && Peek().line == p.line) {
+                    Next();
+                    p.inclusive = true;
+                }
+                p.kind = Pattern::Kind::Range;
+                ++depth_;
+                p.high = Unary();
+                --depth_;
+            }
             return p;
         }
         p.name = ExpectIdent("a pattern: `_`, a name, a literal or a case");
@@ -1372,7 +1452,30 @@ private:
     ExprP Expression() {
         Deeper deeper(*this);
         deeper.Add();
-        return Or();
+        return Coalesce();
+    }
+
+    // a ?? b (round E1, X13): the value inside the `T?` a, or b when a is None. Below `||`; `a ?? b ?? c` is
+    // a ?? (b ?? c).
+    ExprP Coalesce() {
+        ExprP l = Or();
+        if (Is(Tok::QuestionQuestion) && Continues()) {
+            Token op = Next();
+            ExprP e = NewExpr(ExprKind::Coalesce, op.line, op.column);
+            e->kids.push_back(std::move(l));
+            e->kids.push_back(Coalesce());
+            return e;
+        }
+        return l;
+    }
+    // `+%`, `-%`, `*%` (round E1, X23): the operator token k and a '%' side by side; `+%=` the same with '%='.
+    bool WrapOp(Tok k) const {
+        return Peek().type == k && Peek(1).type == Tok::Percent && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
+    }
+    bool WrapAssign(Tok k) const {
+        return Peek().type == k && Peek(1).type == Tok::PercentEq && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
     }
 
     ExprP Or() {
@@ -1461,20 +1564,24 @@ private:
     ExprP Additive() {
         ExprP l = Multiplicative();
         Deeper chain(*this);
-        while ((Is(Tok::Plus) || Is(Tok::Minus)) && Continues()) {
+        while ((Is(Tok::Plus) || Is(Tok::Minus)) && !WrapAssign(Tok::Plus) && !WrapAssign(Tok::Minus) && Continues()) {
+            bool wrap = WrapOp(Tok::Plus) || WrapOp(Tok::Minus);
             Token op = Next();
+            if (wrap) Next();
             chain.Add();
-            l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", Multiplicative());
+            l = Binary(std::move(l), op, std::string(op.type == Tok::Plus ? "+" : "-") + (wrap ? "%" : ""), Multiplicative());
         }
         return l;
     }
     ExprP Multiplicative() {
         ExprP l = AsCast();
         Deeper chain(*this);
-        while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && Continues()) {
+        while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && !WrapAssign(Tok::Star) && Continues()) {
+            bool wrap = WrapOp(Tok::Star);
             Token op = Next();
+            if (wrap) Next();
             chain.Add();
-            l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
+            l = Binary(std::move(l), op, wrap ? "*%" : op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
         }
         return l;
     }
@@ -1487,6 +1594,12 @@ private:
             const bool isIs = op.type == Tok::Is || op.text == "is";
             ExprP e = NewExpr(isIs ? ExprKind::IsType : ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
+            if (isIs && Is(Tok::Ident) && Peek(1).type == Tok::LParen && Peek(1).line == Peek().line) {
+                // `x is Has(v)`, `t is Token.Number(n)`: a pattern on an enum value (round E1, X13)
+                e->pattern = std::make_shared<Pattern>(PatternAt());
+                l = std::move(e);
+                continue;
+            }
             e->type = Type(false);
             if (isIs && Is(Tok::Ident) && !IsWord("as") && Continues()) {  // `x is Circle c`
                 e->text = Peek().text;
@@ -1619,10 +1732,79 @@ private:
                 if (e->kind != ExprKind::Call || e->parens)
                     Fail("OS2089", cw.line, cw.column, "`catch` goes after a call of a function that can fail: F(x) catch 0");
                 ++depth_;
-                e->orElse = Unary();
+                if (Is(Tok::Return) || Is(Tok::Break) || Is(Tok::Continue)) {
+                    // `F(x) catch return v`, `catch continue`, `catch break` (round E1, X14): the error is dropped and
+                    // the code leaves that way
+                    const Token& w = Next();
+                    ExprP lv = NewExpr(ExprKind::Leave, w.line, w.column);
+                    auto st = std::make_shared<Stmt>();
+                    st->kind = w.type == Tok::Return ? StmtKind::Return : w.type == Tok::Break ? StmtKind::Break : StmtKind::Continue;
+                    st->line = w.line;
+                    st->col = w.column;
+                    if (w.type == Tok::Return && Peek().line == w.line && !Is(Tok::RParen) && !Is(Tok::RBrace) &&
+                        !Is(Tok::Comma) && !Is(Tok::Semicolon) && !Is(Tok::End))
+                        st->expr = Expression();
+                    lv->stmt = std::move(st);
+                    e->orElse = std::move(lv);
+                } else {
+                    e->orElse = Unary();
+                }
                 --depth_;
                 e->tryKind = 2;
                 return e;
+            } else if (Is(Tok::QuestionDot) && Continues()) {
+                // `a?.b`, `a?.M(x)` (round E1, X13): read as `if (a is Has($o)) $o.b else None`, so the rest of the
+                // chain runs only when a holds a value
+                const Token& q = Next();
+                if (!Is(Tok::Ident)) Expected("a field or method name after '?.'");
+                const Token& name = Next();
+                const std::string hid = "$o" + std::to_string(++hidden_);
+                ExprP holder = NewExpr(ExprKind::Name, q.line, q.column);
+                holder->text = hid;
+                ExprP rest = Postfix(FieldChain(std::move(holder), name.text, name.line, name.column));
+                ExprP test = NewExpr(ExprKind::IsType, q.line, q.column);
+                test->kids.push_back(std::move(e));
+                auto pat = std::make_shared<Pattern>();
+                pat->kind = Pattern::Kind::Variant;
+                pat->name = "Has";
+                pat->hasParens = true;
+                pat->line = q.line;
+                pat->col = q.column;
+                Pattern bind;
+                bind.kind = Pattern::Kind::Bind;
+                bind.name = hid;
+                bind.line = q.line;
+                bind.col = q.column;
+                pat->subs.push_back(std::move(bind));
+                test->pattern = std::move(pat);
+                ExprP none = NewExpr(ExprKind::Name, q.line, q.column);
+                none->text = "None";
+                ExprP ie = NewExpr(ExprKind::IfExpr, q.line, q.column);
+                ie->op = "?.";
+                ie->kids.push_back(std::move(test));
+                ie->kids.push_back(std::move(rest));
+                ie->kids.push_back(std::move(none));
+                return ie;
+            } else if (IsWord("with") && Peek(1).type == Tok::LBrace && Peek(1).line == Peek().line && !AtLineStart()) {
+                // `v with { y = 0.0 }` (round E1, X3): a copy of v with those fields changed
+                const Token& w = Next();
+                ExprP we = NewExpr(ExprKind::With, w.line, w.column);
+                we->kids.push_back(std::move(e));
+                Next();  // {
+                ++depth_;
+                while (!Is(Tok::RBrace)) {
+                    we->fieldLines.push_back(Peek().line);
+                    we->fieldCols.push_back(Peek().column);
+                    we->fieldNames.push_back(ExpectPlainIdent("a field name"));
+                    Expect(Tok::Assign);
+                    we->kids.push_back(Expression());
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+                --depth_;
+                Expect(Tok::RBrace);
+                if (we->fieldNames.empty()) Fail("OS1002", w.line, w.column, "`with { }` needs at least one field to change");
+                e = std::move(we);
             } else if (Is(Tok::Dot) && Peek(1).type != Tok::Dot) {
                 Next();
                 if (!Is(Tok::Ident)) Expected("a field name after '.'");
@@ -1654,6 +1836,36 @@ private:
 
     ExprP Primary() {
         const Token& at = Peek();
+        if (at.type == Tok::If) {  // if (c) a else b as a value (round E1, X6)
+            ExprP e = NewExpr(ExprKind::IfExpr, at.line, at.column);
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            e->kids.push_back(Expression());
+            --depth_;
+            Expect(Tok::RParen);
+            e->kids.push_back(Expression());
+            if (!Is(Tok::Else))
+                Fail("OS2103", at.line, at.column,
+                     "an `if` that gives a value needs `else` with the value for the other case: if (c) a else b");
+            Next();
+            e->kids.push_back(Expression());
+            return e;
+        }
+        if (at.type == Tok::Ident && at.text == "match" && Peek(1).type == Tok::LParen) return MatchExpression(at);
+        if (at.type == Tok::Ident && at.text == "throw" && Peek(1).line == at.line &&
+            (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen)) {
+            // `throw E.Case` where a value is wanted (round E1, X6): that branch gives no value
+            Next();
+            ExprP e = NewExpr(ExprKind::Leave, at.line, at.column);
+            auto st = std::make_shared<Stmt>();
+            st->kind = StmtKind::Throw;
+            st->line = at.line;
+            st->col = at.column;
+            st->expr = Unary();
+            e->stmt = std::move(st);
+            return e;
+        }
         switch (at.type) {
         case Tok::Number: {
             Next();

@@ -71,7 +71,7 @@ function Walk(string_view dir, string_view shown, ref Totals t, ref string large
                 inWord = true
                 words++
             }
-            hash = math.WrappingMul(hash ^ (c as unsigned long), 1099511628211)
+            hash = (hash ^ (c as unsigned long)) *% 1099511628211
         }
         if (d.length == 0) {
             hash = 0

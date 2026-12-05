@@ -1,0 +1,1 @@
+bad/with_class.okay:10:11: error OS2107: C is a class (its values refer to one shared object): `with` copies only struct values (make a new object with C(..))

@@ -7,7 +7,7 @@ import okay.math
 
 function Next(ref unsigned long seed) -> unsigned long {
     // a linear congruential step (Knuth's MMIX constants), wrapping
-    seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+    seed = (seed *% 6364136223846793005) +% 1442695040888963407
     return seed >> 33
 }
 

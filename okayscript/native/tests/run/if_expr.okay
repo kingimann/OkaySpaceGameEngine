@@ -1,0 +1,75 @@
+module if_expr
+import okay.text
+
+// Round E1 (X6): `if (c) a else b` gives a value. Both branches have one type (the wanted one, or the first branch's;
+// a bare literal takes the other branch's type), only the taken branch is worked out, and a branch that moves a value
+// moves it only on that path.
+
+struct Vec2 {
+    float x
+    float y
+}
+
+enum Err { Negative }
+
+function Max(long a, long b) -> long {
+    return if (a > b) a else b
+}
+
+function Sign(int v) -> int {
+    return if (v < 0) -1 else if (v == 0) 0 else 1     // `else if` chains
+}
+
+function Pick(bool first, Vec2 a, Vec2 b) -> Vec2 {
+    return if (first) a else b                          // an aggregate
+}
+
+function Name(int n) -> string {
+    return if (n == 1) string("one") else string("many") // a value that needs cleanup: the taken one moves out
+}
+
+var calls = 0
+function Count(long v) -> long {
+    calls += 1
+    return v
+}
+
+function Root(double v) -> double throws Err {
+    return if (v >= 0.0) v * 0.5 else throw Err.Negative   // `throw` as a branch: no value
+}
+
+function main() {
+    print(Max(3, 7))                         // 7
+    print(Max(-2, -9))                       // -2
+    print(Sign(-5))                          // -1
+    print(Sign(0))                           // 0
+    print(Sign(12))                          // 1
+    Vec2 v = Pick(false, Vec2 { x = 1.0, y = 2.0 }, Vec2 { x = 3.0, y = 4.0 })
+    print(v.x + v.y)                         // 7.0
+    print(Name(1).AsStr())                         // one
+    print(Name(2).AsStr())                         // many
+    long x = 10
+    long y = if (x > 5) Count(x) else Count(0)
+    print(y)                                 // 10
+    print(calls)                             // 1: only the taken branch ran
+    unsigned long small = if (x < 0) 1 else 2    // literals take the wanted type
+    print(small)                             // 2
+    var big = if (x > 0) 0 else x                // the literal takes long from the other branch
+    print(big)                               // 0
+    double d = if (x == 10) 1.5 else 2.5
+    print(d)                                 // 1.5
+    string s = string("kept")
+    string t = string("other")
+    string u = if (x > 100) s else t         // t moves into u; s may have moved too (on the other path)
+    s = string("kept")                       // so s is set again before it is read (the old one is cleaned up)
+    print(s.AsStr())                         // kept
+    print(u.AsStr())                         // other
+    string_view label = if (x % 2 == 0) "even" else "odd"
+    print(label)                             // even
+    print((if (x > 3) Vec2 { x = 1.0, y = 9.0 } else v).y)   // 9.0
+    print(Root(8.0) catch -1.0)              // 4.0
+    print(Root(-8.0) catch -1.0)             // -1.0
+    for (int i = 0; i < 3; i++) {
+        print(if (i == 1) "middle" else "edge")   // edge middle edge
+    }
+}

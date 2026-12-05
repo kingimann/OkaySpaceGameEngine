@@ -30,6 +30,10 @@ namespace native {
 //   OS2060 a module variable that needs cleanup   OS2061 a `ref` result not inside a parameter
 //   OS2062 not an interface it implements, unmet constraint   OS2063 an interface method missing or of the wrong shape
 //   OS2064 a lambda that borrows kept too long   OS2065 an operator method misused   OS2066 a default value misused
+//   Round E1 (expressions): OS2103 an `if` used as a value without `else`   OS2104 an `is` pattern that names a value
+//   outside a condition, or on a value that ends too soon   OS2105 `throw`/`return`/`break`/`continue` where a value
+//   is wanted   OS2106 a `from` case misused   OS2107 `with` misused   OS2108 a branch's value looks into a value that
+//   ends with the branch   OS2109 a removed library call (math.WrappingAdd/Sub/Mul: the operators +% -% *%)
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

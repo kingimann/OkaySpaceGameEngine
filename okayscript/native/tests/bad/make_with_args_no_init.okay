@@ -1,7 +1,0 @@
-module m
-
-struct P { int x }
-
-function main() {
-    var p = P(3)
-}

@@ -461,133 +461,84 @@ struct Scanner {
     // A name; dotted names (Input.GetKeyDown, transform.position.x) are one token.
     function Ident(ref this, ref Token t) {
         unsigned long start = pos
-        while (IsAlnum(Peek(0)) || Peek(0) == 95) {
+        while (IsAlnum(Peek(0)) || Peek(0) == '_') {
             Advance()
         }
-        while (Peek(0) == DOT && (IsAlpha(Peek(1)) || Peek(1) == 95)) {
+        while (Peek(0) == DOT && (IsAlpha(Peek(1)) || Peek(1) == '_')) {
             Advance()
-            while (IsAlnum(Peek(0)) || Peek(0) == 95) {
+            while (IsAlnum(Peek(0)) || Peek(0) == '_') {
                 Advance()
             }
         }
         AppendRange(ref t.text, src, start, pos)
-        string_view s = t.text.AsStr()
-        t.kind = Tok.Ident
-        if (s == "var") {
-            t.kind = Tok.Var
-        } else if (s == "if") {
-            t.kind = Tok.If
-        } else if (s == "else") {
-            t.kind = Tok.Else
-        } else if (s == "while") {
-            t.kind = Tok.While
-        } else if (s == "for") {
-            t.kind = Tok.For
-        } else if (s == "in") {
-            t.kind = Tok.In
-        } else if (s == "function") {
-            t.kind = Tok.Function
-        } else if (s == "return") {
-            t.kind = Tok.Return
-        } else if (s == "true") {
-            t.kind = Tok.True
-        } else if (s == "false") {
-            t.kind = Tok.False
-        } else if (s == "break") {
-            t.kind = Tok.Break
-        } else if (s == "continue") {
-            t.kind = Tok.Continue
+        t.kind = match (t.text.AsStr()) {
+            "var" => Tok.Var
+            "if" => Tok.If
+            "else" => Tok.Else
+            "while" => Tok.While
+            "for" => Tok.For
+            "in" => Tok.In
+            "function" => Tok.Function
+            "return" => Tok.Return
+            "true" => Tok.True
+            "false" => Tok.False
+            "break" => Tok.Break
+            "continue" => Tok.Continue
+            _ => Tok.Ident
         }
+    }
+
+    // Whether the next byte is b; it is taken when it is.
+    function Take(ref this, unsigned char b) -> bool {
+        if (Peek(0) != b) {
+            return false
+        }
+        Advance()
+        return true
     }
 
     // `kind`, or `withEq` when the next byte is '=' (which it takes).
     function OrEq(ref this, Tok kind, Tok withEq) -> Tok {
-        if (Peek(0) == 61) {
-            Advance()
-            return withEq
-        }
-        return kind
+        return if (Take('=')) withEq else kind
     }
 
     function Operator(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         unsigned char c = Advance()
-        Tok k = Tok.End
-        switch (c) {
-            case 43:  // +
-                if (Peek(0) == 43) {
-                    Advance()
-                    k = Tok.Inc
-                } else {
-                    k = OrEq(Tok.Plus, Tok.PlusEq)
-                }
-            case 45:  // -
-                if (Peek(0) == 45) {
-                    Advance()
-                    k = Tok.Dec
-                } else if (Peek(0) == 62) {
-                    Advance()
-                    k = Tok.ResultArrow
-                } else {
-                    k = OrEq(Tok.Minus, Tok.MinusEq)
-                }
-            case 42: k = OrEq(Tok.Star, Tok.StarEq)
-            case 47: k = OrEq(Tok.Slash, Tok.SlashEq)
-            case 37: k = OrEq(Tok.Percent, Tok.PercentEq)
-            case 94: k = Tok.BitXor
-            case 126: k = Tok.BitNot
-            case 40: k = Tok.LParen
-            case 41: k = Tok.RParen
-            case 123: k = Tok.LBrace
-            case 125: k = Tok.RBrace
-            case 91: k = Tok.LBracket
-            case 93: k = Tok.RBracket
-            case 63:  // ?
-                if (Peek(0) == 63) {
-                    Advance()
-                    k = OrEq(Tok.QuestionQuestion, Tok.QuestionQuestionEq)
-                } else if (Peek(0) == DOT) {
-                    Advance()
-                    k = Tok.QuestionDot
-                } else {
-                    k = Tok.Question
-                }
-            case 58: k = Tok.Colon
-            case 44: k = Tok.Comma
-            case 59: k = Tok.Semicolon
-            case 46: k = Tok.Dot
-            case 61:  // =
-                if (Peek(0) == 62) {
-                    Advance()
-                    k = Tok.Arrow
-                } else {
-                    k = OrEq(Tok.Assign, Tok.Eq)
-                }
-            case 33: k = OrEq(Tok.Not, Tok.Ne)
-            case 60: k = OrEq(Tok.Lt, Tok.Le)
-            case 62: k = OrEq(Tok.Gt, Tok.Ge)
-            case 38:  // &
-                if (Peek(0) == 38) {
-                    Advance()
-                    k = Tok.And
-                } else {
-                    k = Tok.BitAnd
-                }
-            case 124:  // |
-                if (Peek(0) == 124) {
-                    Advance()
-                    k = Tok.Or
-                } else {
-                    k = Tok.BitOr
-                }
-            default:
-                string text = string("unexpected character '")
-                text.PushByte(c)
-                text.Append("'")
-                return Fail(text.AsStr(), sl, sc)
+        t.kind = match (c) {
+            '+' => if (Take('+')) Tok.Inc else OrEq(Tok.Plus, Tok.PlusEq)
+            '-' => if (Take('-')) Tok.Dec else if (Take('>')) Tok.ResultArrow else OrEq(Tok.Minus, Tok.MinusEq)
+            '*' => OrEq(Tok.Star, Tok.StarEq)
+            '/' => OrEq(Tok.Slash, Tok.SlashEq)
+            '%' => OrEq(Tok.Percent, Tok.PercentEq)
+            '^' => Tok.BitXor
+            '~' => Tok.BitNot
+            '(' => Tok.LParen
+            ')' => Tok.RParen
+            '{' => Tok.LBrace
+            '}' => Tok.RBrace
+            '[' => Tok.LBracket
+            ']' => Tok.RBracket
+            '?' => if (Take('?')) OrEq(Tok.QuestionQuestion, Tok.QuestionQuestionEq) else if (Take('.')) Tok.QuestionDot else Tok.Question
+            ':' => Tok.Colon
+            ',' => Tok.Comma
+            ';' => Tok.Semicolon
+            '.' => Tok.Dot
+            '=' => if (Take('>')) Tok.Arrow else OrEq(Tok.Assign, Tok.Eq)
+            '!' => OrEq(Tok.Not, Tok.Ne)
+            '<' => OrEq(Tok.Lt, Tok.Le)
+            '>' => OrEq(Tok.Gt, Tok.Ge)
+            '&' => if (Take('&')) Tok.And else Tok.BitAnd
+            '|' => if (Take('|')) Tok.Or else Tok.BitOr
+            _ => Tok.End                     // no operator starts with this byte
         }
-        t.kind = k
+        if (t.kind == Tok.End) {
+            string text = string("unexpected character '")
+            text.PushByte(c)
+            text.Append("'")
+            return Fail(text.AsStr(), sl, sc)
+        }
         return true
     }
 

@@ -1,0 +1,14 @@
+module m
+import okay.text
+// OS2059 (round E1, also for `match`): an arm's name cannot be used after the matched variable is changed
+
+function main() {
+    string? s = string("hello")
+    match (s) {
+        Has(v) => {
+            s = None
+            print(v.AsStr())
+        }
+        None => print(0)
+    }
+}

@@ -1,0 +1,1 @@
+bad/match_expr_not_covered.okay:8:13: error OS2050: this `match` does not cover Dir.East

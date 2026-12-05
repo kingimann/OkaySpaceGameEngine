@@ -1,0 +1,89 @@
+module match_expr
+
+// Round E1 (X6): `match` gives a value. Every arm gives one type; the arms keep the statement's coverage (OS2050) and
+// reachability (OS2051) checks; ranges of numbers and characters (`'a'..='z'`, `0..10`) are patterns; an arm may be
+// `throw`.
+
+enum Shape {
+    Circle(double r),
+    Rect(double w, double h),
+    Dot
+}
+
+enum Tok { Plus, PlusPlus, PlusEq, Minus, Other }
+
+enum LexError { Unexpected(unsigned char c) }
+
+function Area(Shape s) -> double {
+    return match (s) {
+        Circle(r) => r * r * 3.0
+        Rect(w, h) if w == h => w * w      // a guard
+        Rect(w, h) => w * h
+        Dot => 0.0
+    }
+}
+
+function Kind(unsigned char c) -> int {
+    return match (c) {
+        'a'..='z' => 1                     // ASCII characters as bytes (X24)
+        'A'..='Z' => 1
+        '0'..='9' => 2
+        '_' => 3
+        _ => 0
+    }
+}
+
+function Grade(int score) -> string_view {
+    return match (score) {
+        90..=100 => "A"
+        70..90 => "B"                      // 70 to 89: the high end is not included
+        0..70 => "C"
+        _ => "?"
+    }
+}
+
+// A two-character operator: the second byte decides, `throw` for a byte no operator starts with.
+function Operator(unsigned char c, unsigned char next) -> Tok throws LexError {
+    return match (c) {
+        '+' => match (next) {
+            '+' => Tok.PlusPlus
+            '=' => Tok.PlusEq
+            _ => Tok.Plus
+        }
+        '-' => Tok.Minus
+        _ => throw LexError.Unexpected(c)
+    }
+}
+
+function Show(Tok t) -> string_view {
+    return match (t) {
+        Plus => "plus", PlusPlus => "plus plus", PlusEq => "plus equals"
+        Minus => "minus"
+        Other => "other"
+    }
+}
+
+function main() {
+    print(Area(Shape.Circle(2.0)))         // 12.0
+    print(Area(Shape.Rect(3.0, 3.0)))      // 9.0
+    print(Area(Shape.Rect(2.0, 5.0)))      // 10.0
+    print(Area(Shape.Dot))                 // 0.0
+    print(Kind('q'))                       // 1
+    print(Kind('Q'))                       // 1
+    print(Kind('7'))                       // 2
+    print(Kind('_'))                       // 3
+    print(Kind(' '))                       // 0
+    print(Grade(95))                       // A
+    print(Grade(90))                       // A
+    print(Grade(89))                       // B
+    print(Grade(12))                       // C
+    print(Grade(-4))                       // ?
+    print(Show(Operator('+', '+') catch Tok.Other))   // plus plus
+    print(Show(Operator('+', '=') catch Tok.Other))   // plus equals
+    print(Show(Operator('+', ' ') catch Tok.Other))   // plus
+    print(Show(Operator('-', '-') catch Tok.Other))   // minus
+    print(Show(Operator('*', ' ') catch Tok.Other))   // other
+    long n = 4
+    long half = match (n % 2) { 0 => n / 2, _ => n }  // a literal arm takes the type of the others
+    print(half)                            // 2
+}

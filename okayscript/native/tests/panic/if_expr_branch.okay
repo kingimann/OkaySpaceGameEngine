@@ -1,0 +1,11 @@
+module if_expr_branch
+// Round E1 (X6): a run-time check inside the taken branch of an `if` used as a value panics there, with its place.
+
+function Step(int v, bool up) -> int {
+    return if (up) v + 1 else v - 1
+}
+
+function main() {
+    print(Step(5, true))
+    print(Step(-2147483648, false))
+}

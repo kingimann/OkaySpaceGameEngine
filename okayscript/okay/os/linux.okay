@@ -174,10 +174,7 @@ public function CpuCount() -> long {
             count++
         }
     }
-    if (n < 0 || count == 0) {
-        return 1
-    }
-    return count
+    return if (n < 0 || count == 0) 1 else count
 }
 
 // The current folder, a full path, appended to `out`; 0 or the error (getcwd(2)).
@@ -318,10 +315,7 @@ public function ListDir(string_view path, ref List<string> names) -> long {
         }
         if (n <= 0) {
             Close(dir)
-            if (n < 0) {
-                return n
-            }
-            return 0
+            return if (n < 0) n else 0
         }
         unsigned long at = 0
         while (at < n as unsigned long) {

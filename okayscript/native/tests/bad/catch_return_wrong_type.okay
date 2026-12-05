@@ -1,0 +1,17 @@
+module m
+// OS2002 (round E1, X14): `catch return v` returns v from the function: v has the function's result type
+
+enum E { Bad }
+
+function F() -> long throws E {
+    throw E.Bad
+}
+
+function G() -> long {
+    long v = F() catch return "no"
+    return v
+}
+
+function main() {
+    print(G())
+}

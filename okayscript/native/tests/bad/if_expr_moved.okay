@@ -1,0 +1,10 @@
+module m
+import okay.text
+// OS2059 (round E1, X6): a branch that moves a value moves it on that path, so after the `if` it may be gone
+
+function main() {
+    string a = string("a")
+    string b = string("b")
+    string c = if (a.Length() > 5) a else b
+    print(a.AsStr())
+}

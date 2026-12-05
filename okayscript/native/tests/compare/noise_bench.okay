@@ -6,8 +6,8 @@ import okay.math
 // 1024 x 1024 grid, as terrain code does. Our own code.
 
 function Hash2(int x, int y) -> unsigned int {
-    unsigned int h = math.WrappingMul(x as unsigned int, 374761393) ^ math.WrappingMul(y as unsigned int, 668265263)
-    h = math.WrappingMul(h ^ (h >> 13), 1274126177)
+    unsigned int h = (x as unsigned int *% 374761393) ^ (y as unsigned int *% 668265263)
+    h = (h ^ (h >> 13)) *% 1274126177
     return h ^ (h >> 16)
 }
 

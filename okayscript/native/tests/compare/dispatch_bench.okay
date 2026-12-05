@@ -36,7 +36,7 @@ function Fold((unsigned long, unsigned long) => unsigned long f, unsigned long n
     }
     return acc
 }
-function Step(unsigned long acc, unsigned long i) -> unsigned long { return math.WrappingAdd(math.WrappingMul(acc, 31), i ^ (acc >> 7)) }
+function Step(unsigned long acc, unsigned long i) -> unsigned long { return (acc *% 31) +% (i ^ (acc >> 7)) }
 
 function main() {
     List<Shape> shapes = List<Shape>()
@@ -59,6 +59,6 @@ function main() {
     }
     print(math.Bits(total))
     unsigned long k = 5
-    print(Fold((acc, i) => math.WrappingAdd(acc ^ (i * k), acc >> 3), 15000000))
+    print(Fold((acc, i) => ((acc ^ (i * k)) +% (acc >> 3)), 15000000))
     print(Fold(Step, 15000000))
 }

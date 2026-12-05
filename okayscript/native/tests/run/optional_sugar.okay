@@ -1,0 +1,123 @@
+module optional_sugar
+import okay.collections
+
+// Round E1 (X13): a T becomes a T? where one is wanted (`return v`, `T? x = v`, an argument); `None` alone where a T?
+// is wanted; `a ?? b` (b worked out only when a is None); `a?.Field` and `a?.Method()` (a `U?`, or the U? itself when
+// the field or result is one already); `x is Has(v)` in `if` and `while` conditions, joined with `&&`, the name seen
+// only where the condition holds.
+
+class Node {
+    long value
+    weak Node parent                         // read as a Node? (design note 38)
+    constructor(long v) {
+        value = v
+    }
+    function Depth() -> long {
+        long d = 0
+        Node? at = parent
+        while (at is Has(x)) {
+            d += 1
+            at = x.parent
+        }
+        return d
+    }
+}
+
+struct Item {
+    long id
+    long count
+    function Twice() -> long {
+        return count * 2
+    }
+}
+
+function Find(List<long> l, long want) -> long? {
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        if (l.Get(i) == want) {
+            return i as long                 // wrapped in Has
+        }
+    }
+    return None
+}
+
+function Half(long n) -> long? {
+    return if (n % 2 == 0) n / 2 else None   // both branches give a long?
+}
+
+var evaluated = 0
+function Fallback() -> long {
+    evaluated += 1
+    return -1
+}
+
+function Above(Node a, Node b) -> bool {
+    Node? at = b
+    while (at is Has(x)) {
+        if (x == a) {
+            return true
+        }
+        at = x.parent
+    }
+    return false
+}
+
+function Describe(Item? it) -> long {
+    if (it is Has(i) && i.count > 2) {       // a chain: i is seen by the second test and the body
+        return i.id
+    }
+    return 0
+}
+
+function main() {
+    List<long> l = List<long>()
+    l.Push(4)
+    l.Push(8)
+    l.Push(15)
+    print(Find(l, 8) ?? -1)                  // 1
+    print(Find(l, 9) ?? -1)                  // -1
+    long? h = Half(10)
+    print(h ?? 0)                            // 5
+    print(Half(7) ?? Fallback())             // -1
+    print(Half(6) ?? Fallback())             // 3
+    print(evaluated)                         // 1: Fallback ran only for the None
+    long? none = None
+    print(none is None)                      // true
+    print(h is Has(_))                       // true
+    if (Half(12) is Has(v)) {
+        print(v)                             // 6
+    } else {
+        print(0)
+    }
+    if (Half(13) is Has(v)) {
+        print(v)
+    } else {
+        print(-13)                           // -13
+    }
+    long? chained = Half(9) ?? Half(16)      // the right side a long? too: the result is a long?
+    print(chained ?? 0)                      // 8
+    Item? it = Item { id = 7, count = 3 }
+    print(it?.count ?? 0)                    // 3
+    print(it?.Twice() ?? 0)                  // 6
+    Item? gone = None
+    print(gone?.count ?? -5)                 // -5
+    print(Describe(it))                      // 7
+    print(Describe(Item { id = 9, count = 1 }))   // 0: an argument is wrapped too
+    Node root = Node(1)
+    Node mid = Node(2)
+    Node leaf = Node(3)
+    mid.parent = root
+    leaf.parent = mid
+    print(leaf.Depth())                      // 2
+    print(Above(root, leaf))                 // true
+    print(Above(leaf, root))                 // false
+    print(leaf.parent?.value ?? 0)           // 2
+    print(leaf.parent?.parent?.value ?? 0)   // 1: `?.` after `?.` gives one `?`
+    print(root.parent?.value ?? 0)           // 0
+    long total = 0
+    Node? walk = leaf
+    while (walk is Has(n) && n.value > 1) {  // stops at the root (value 1)
+        total += n.value
+        walk = n.parent
+    }
+    print(total)                             // 5
+}

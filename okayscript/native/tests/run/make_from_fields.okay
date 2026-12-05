@@ -1,0 +1,50 @@
+module make_from_fields
+import okay.text
+
+// Round E1 (X3): a struct or class with no constructor is made from its fields in the order they are written;
+// fields with a starting value may be left off the end. `P()` still means every field at its starting value or zero.
+
+struct Vec3 {
+    float x
+    float y
+    float z = 1.0
+}
+
+struct Key {
+    string package
+    string_view path
+    int version
+}
+
+struct Pair<A, B> {
+    A first
+    B second
+}
+
+class Counter {
+    long id
+    long hits = 0
+    destructor() {
+        print(id * 100 + hits)
+    }
+}
+
+function main() {
+    Vec3 a = Vec3(1.0, 2.0, 3.0)
+    print(a.x + a.y + a.z)                   // 6.0
+    Vec3 b = Vec3(4.0, 5.0)                  // z takes its starting value
+    print(b.z)                               // 1.0
+    Vec3 zero = Vec3()                       // unchanged: every field at its starting value or zero
+    print(zero.z)                            // 1.0
+    Key k = Key(string("core"), "tex/a.png", 2)   // the string moves in
+    print(k.package.AsStr())                 // core
+    print(k.version)                         // 2
+    var p = Pair(7, "seven")                 // the type arguments from the fields: Pair<int, string_view>
+    print(p.first)                           // 7
+    print(p.second)                          // seven
+    {
+        Counter c = Counter(3)               // a class: a new object with these fields
+        c.hits = 4
+    }                                        // 304
+    print(Vec3(0.5, 0.25).y)                 // 0.25
+}

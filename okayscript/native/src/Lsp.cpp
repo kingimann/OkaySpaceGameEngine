@@ -748,6 +748,11 @@ private:
         for (const auto& k : e.kids)
             if (k) Expression(*k);
         if (e.orElse) Expression(*e.orElse);  // `F(..) catch value` (design note 35)
+        if (e.stmt) {  // round E1: a `match` value's guards, the statement of `throw`/`catch return`
+            if (e.stmt->expr) Expression(*e.stmt->expr);
+            for (const MatchArm& a : e.stmt->arms)
+                if (a.guard) Expression(*a.guard);
+        }
     }
 };
 
@@ -1401,11 +1406,9 @@ private:
                     if (a != chain[0]) continue;
                     std::unique_ptr<ModuleFile> keep;
                     if (const ModuleFile* m = ModuleTree(d, im.path, keep)) AddTree(*m, true, items);
-                    if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt..kWrapMul)
+                    if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt, kMathFloor)
                         items.push_back({"Sqrt", 3, "double Sqrt(double x)   // also float"});
                         items.push_back({"Floor", 3, "double Floor(double x)   // also float"});
-                        for (const char* w : {"WrappingAdd", "WrappingSub", "WrappingMul"})
-                            items.push_back({w, 3, std::string("T ") + w + "(T a, T b)   // any integer type; wraps"});
                     }
                     return ItemsJson(items, prefix);
                 }

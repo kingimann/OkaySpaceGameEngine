@@ -1,0 +1,3 @@
+panic: index out of bounds (index 4, length 3)
+  at match_expr_arm.Pick (panic/match_expr_arm.okay:7:19)
+  at main (panic/match_expr_arm.okay:16:11)

@@ -73,10 +73,7 @@ public struct Handle<T> {
 public function Current() -> unsigned long {
     unsafe {
         unsigned long tp = sys.ThreadPointer()
-        if (tp == 0) {
-            return 0
-        }
-        return (tp as ptr<unsigned long>)[2]
+        return if (tp == 0) 0 else (tp as ptr<unsigned long>)[2]
     }
 }
 

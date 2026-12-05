@@ -1,0 +1,1 @@
+bad/throw_value_misplaced.okay:7:16: error OS2105: `throw` gives no value: it can stand as a branch of an `if` or an arm of a `match` used as a value, after `??`, or after `catch`

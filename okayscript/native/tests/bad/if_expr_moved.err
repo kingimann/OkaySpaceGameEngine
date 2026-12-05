@@ -1,0 +1,1 @@
+bad/if_expr_moved.okay:9:11: error OS2059: `a` was moved on line 8: it cannot be used until it is set again

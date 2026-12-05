@@ -146,6 +146,9 @@ struct VarInfo {
     bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
     bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
     int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
+    // A name a `match` or `is` pattern gives that points into the local variable lentFrom (round E1): it cannot be
+    // used after that variable is changed, moved or lent with `ref` (what it pointed at may be gone).
+    int lentFrom = -1;
 };
 
 struct FuncInfo {
@@ -272,9 +275,9 @@ enum Builtin {
     kHash = 25,         // Hash(x): an unsigned long from an integer, bool, char or str (okay.core's HashU64 / HashStr)
     kPanic = 26,        // panic("message"): the message must be a literal
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
-    // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double; math.WrappingAdd, WrappingSub and
-    // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
-    kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
+    // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double. (Wrapping arithmetic is the
+    // operators `+%`, `-%`, `*%` since round E1; math.WrappingAdd/Sub/Mul are refused with OS2109.)
+    kMathSqrt = 30, kMathFloor = 31,
     // Threads (design note 30): okay.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
     kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,

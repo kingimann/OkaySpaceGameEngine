@@ -1,0 +1,10 @@
+module m
+// OS2052 (round E1, X6): a range whose low end is above its high end has no values
+
+function main() {
+    int c = 5
+    print(match (c) {
+        9..=0 => 1
+        _ => 0
+    })
+}

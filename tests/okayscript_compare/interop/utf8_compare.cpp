@@ -208,7 +208,7 @@ int main() {
         // by Prev, Append and CellWidth per code point): what each costs through the C boundary
         std::string broken;
         while (broken.size() < (1u << 20)) broken += Text();
-        std::vector<char> o8(broken.size() * 3 + 16);
+        std::vector<char> o8((broken.size() + big.size()) * 4 + 16);
         std::vector<char16_t> o16(big.size() + 1);
         const std::u16string w16 = u8::ToUtf16(big);
         const std::u32string w32 = u8::ToUtf32(big);
@@ -219,7 +219,7 @@ int main() {
         b = BestSeconds([&] { sink = okay_utf8_is_ascii(big.data(), big.size()); });
         TimingLine("is_ascii 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { sink = u8::Sanitize(broken).size(); });
-        b = BestSeconds([&] { sink = okay_utf8_sanitize(broken.data(), broken.size(), o8.data()); });
+        b = BestSeconds([&] { sink = okay_utf8_sanitize(broken.data(), broken.size(), o8.data(), o8.size()); });
         TimingLine("sanitize 1 MiB", a, b, double(broken.size()), "byte");
         a = BestSeconds([&] { sink = u8::Substr(big, 1000, 200000).size(); });
         b = BestSeconds([&] { uint64_t f; sink = okay_utf8_substr(big.data(), big.size(), 1000, 200000, &f); });
@@ -228,13 +228,13 @@ int main() {
         b = BestSeconds([&] { sink = okay_utf8_truncate_bytes(big.data(), big.size(), big.size() - 7); });
         TimingLine("truncate_bytes 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { sink = u8::ToUtf16(big).size(); });
-        b = BestSeconds([&] { sink = okay_utf8_to_utf16(big.data(), big.size(), o16.data()); });
+        b = BestSeconds([&] { sink = okay_utf8_to_utf16(big.data(), big.size(), o16.data(), o16.size()); });
         TimingLine("to_utf16 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { sink = u8::FromUtf16(w16).size(); });
-        b = BestSeconds([&] { sink = okay_utf8_from_utf16(w16.data(), w16.size(), o8.data()); });
+        b = BestSeconds([&] { sink = okay_utf8_from_utf16(w16.data(), w16.size(), o8.data(), o8.size()); });
         TimingLine("from_utf16 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { sink = u8::FromUtf32(w32).size(); });
-        b = BestSeconds([&] { sink = okay_utf8_from_utf32(w32.data(), w32.size(), o8.data()); });
+        b = BestSeconds([&] { sink = okay_utf8_from_utf32(w32.data(), w32.size(), o8.data(), o8.size()); });
         TimingLine("from_utf32 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { uint64_t t = 0; for (size_t i = 0; i < big.size();) t += u8::Next(big, i); sink = t; });
         b = BestSeconds([&] { uint64_t t = 0; for (uint64_t i = 0; i < big.size();) t += okay_utf8_next(big.data(), big.size(), &i); sink = t; });
@@ -243,7 +243,7 @@ int main() {
         b = BestSeconds([&] { uint64_t t = 0; for (uint64_t i = big.size(); i > 0;) t += okay_utf8_prev(big.data(), big.size(), &i); sink = t; });
         TimingLine("prev, per char", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { std::string o; for (char32_t c : w32) u8::Append(o, uint32_t(c)); sink = o.size(); });
-        b = BestSeconds([&] { std::string o; char t[4]; for (char32_t c : w32) o.append(t, okay_utf8_append(t, uint32_t(c))); sink = o.size(); });
+        b = BestSeconds([&] { std::string o; char t[4]; for (char32_t c : w32) o.append(t, okay_utf8_append(t, 4, uint32_t(c))); sink = o.size(); });
         TimingLine("append, per char", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { uint64_t t = 0; for (char32_t c : w32) t += u8::CellWidth(uint32_t(c)); sink = t; });
         b = BestSeconds([&] { uint64_t t = 0; for (char32_t c : w32) t += okay_utf8_cell_width(uint32_t(c)); sink = t; });

@@ -151,7 +151,7 @@
    "editor/InspectorPanel.cpp": 1,
    "editor/LocalizationWindow.cpp": 1,
    "editor/ModelingToolIndex.hpp": 1,
-   "editor/ProjectBrowser.cpp": 1,
+   "editor/ProjectBrowser.cpp": 2,
    "editor/ProjectPaths.hpp": 1,
    "editor/ProjectUpgrade.cpp": 1,
    "editor/SceneAddMenu.hpp": 1,
@@ -282,14 +282,15 @@
  },
  "clones": {
   "min_tokens": 80,
-  "exact_pairs": 2992,
+  "exact_pairs": 2933,
   "per_language": {
-   "C/C++": 2854,
+   "C/C++": 2792,
    "CMake": 2,
    "Python": 32,
    "SQL": 19,
    "YAML": 20,
    "other C-like": 1,
+   "shader": 3,
    "shell": 64
   }
  }

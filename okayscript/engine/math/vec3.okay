@@ -13,13 +13,13 @@ import okay.math
 
 public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 
-// Mathf's Min, Max and Clamp: `a < b ? a : b` (so a NaN goes the same way as in C++)
+// Mathf's Min and Max: `a < b ? a : b` (so a NaN goes the same way as in C++; math.Min and math.Max follow IEEE 754
+// minimumNumber, which differs for a NaN second argument and for -0 and +0). Mathf::Clamp is math.Clamp.
 function Min(float a, float b) -> float { return if (a < b) a else b }
 function Max(float a, float b) -> float { return if (a > b) a else b }
-function Clamp01(float v) -> float { return if (v < 0.0) 0.0 else if (v > 1.0) 1.0 else v }
 // Mathf::Approximately: equal within a relative epsilon (and at least an absolute one)
 public function Approximately(float a, float b) -> bool {
-    return math.AbsF32(b - a) < Max(EPSILON * Max(math.AbsF32(a), math.AbsF32(b)), EPSILON)
+    return math.Abs(b - a) < Max(EPSILON * Max(math.Abs(a), math.Abs(b)), EPSILON)
 }
 
 public struct Vec3 {
@@ -54,7 +54,7 @@ public function Cross(Vec3 a, Vec3 b) -> Vec3 {
     return Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
 public function Distance(Vec3 a, Vec3 b) -> float { return (a - b).Magnitude() }
-public function Lerp(Vec3 a, Vec3 b, float t) -> Vec3 { return a + (b - a) * Clamp01(t) }
+public function Lerp(Vec3 a, Vec3 b, float t) -> Vec3 { return a + (b - a) * math.Clamp(t, 0.0, 1.0) }
 public function LerpUnclamped(Vec3 a, Vec3 b, float t) -> Vec3 { return a + (b - a) * t }
 public function MoveTowards(Vec3 current, Vec3 target, float maxDelta) -> Vec3 {
     Vec3 d = target - current
@@ -74,7 +74,7 @@ public function ClampMagnitude(Vec3 v, float maxLen) -> Vec3 {
 // Gradually changes current towards target (a critically damped spring); velocity is changed. maxSpeed: no limit by
 // default, as in C++.
 public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float smoothTime0, float deltaTime,
-                       float maxSpeed = math.INF_F32) -> Vec3 {
+                       float maxSpeed = math.INF) -> Vec3 {
     float smoothTime = Max(0.0001, smoothTime0)
     float omega = 2.0 / smoothTime
     float x = omega * deltaTime
@@ -98,7 +98,7 @@ public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float 
 public function Scale(Vec3 a, Vec3 b) -> Vec3 { return Vec3(a.x * b.x, a.y * b.y, a.z * b.z) }
 public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Min(a.x, b.x), Min(a.y, b.y), Min(a.z, b.z)) }
 public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Max(a.x, b.x), Max(a.y, b.y), Max(a.z, b.z)) }
-public function AbsV(Vec3 v) -> Vec3 { return Vec3(math.AbsF32(v.x), math.AbsF32(v.y), math.AbsF32(v.z)) }
+public function AbsV(Vec3 v) -> Vec3 { return Vec3(math.Abs(v.x), math.Abs(v.y), math.Abs(v.z)) }
 
 // ---- the C interface (section 21): okay::Vec3 is three floats, laid out as this Vec3
 export "C" function okay_vec3_add(Vec3 a, Vec3 b) -> Vec3 { return a + b }

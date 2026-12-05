@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Rewrites OkayScript source to the current syntax, in four steps (each leaves already rewritten source as it is),
-and, opt-in, a fifth that shortens programs.
+"""Rewrites OkayScript source to the current syntax, in five steps (each leaves already rewritten source as it is),
+and, opt-in, a sixth that shortens programs.
 
 Step 1, the C++-style type names (owner, 2026-12-04):
 
@@ -67,7 +67,23 @@ Step 4, the wrapping operators (owner default of the expressiveness plan, round 
   In code files and the code of ```okayscript blocks (--markdown). A file, or a Markdown block, that names OS2109 (the
   error for the old calls) is left as it is: the tests of the refused calls.
 
-Step 5, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or `module` for a program, design note
+Step 5, generic maths (owner default of the expressiveness plan, round E2, 2026-12-05: one generic math.Abs etc. for
+every number type, the old F32 names refused with OS2120):
+
+    math.SinF32(x)             -> math.Sin(x)              (every okay.math name ending in F32: Abs, Min, Max, Clamp ..)
+    math.SinF32(0.5)           -> math.Sin<float>(0.5)     (only literals: the type is written, else it would be double)
+    math.BitsF32(x)            -> math.Bits(x)             (math.FromBitsF32(1065353216): the literal gets `as unsigned int`)
+    float t = math.PI_F32      -> float t = math.PI        (PI, TAU, E, INF, NAN take the type where they are used)
+    math.PI_F32 * r            -> (math.PI as float) * r   (elsewhere the old type is kept with `as float`)
+
+  and a module's private copies of Clamp (one-line or block form, with bounds as parameters or as constants), and of
+  Min, Max and Abs on whole numbers, are deleted and their calls become math.Clamp / math.Min / math.Max / math.Abs
+  (`import okay.math` is added when missing). Copies on float or double whose rule differs from okay.math's are kept
+  and listed (`a < b ? a : b` lets a NaN second argument through and keeps +0 for (-0, +0), where math.Min follows
+  IEEE 754 minimumNumber; `n < 0 ? -n : n` keeps -0 and a NaN's sign, where math.Abs clears them). In code files and
+  ```okayscript blocks; a file or block that names OS2120 is left as it is (the tests of the refused names).
+
+Step 6, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or `module` for a program, design note
 65): a program written as `module name` + `function main()` becomes a program file:
 
     module add                                  function Add(int a, int b) -> int {
@@ -86,12 +102,13 @@ Step 5, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or
   program's functions are then named after the file (`add.Add`, or `program.Add`), not the old module, in traces.
   --markdown: the ```okayscript run and panic blocks that no ```okayscript file= block goes with.
 
-  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--toplevel]
-                              [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
+  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--maths-only|
+                              --toplevel] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
-                                                         names; --modules-only: step 3; --wrapping-only: step 4; with
-                                                         none, all four; --toplevel: step 5 only)
+                                                         names; --modules-only: step 3; --wrapping-only: step 4;
+                                                         --maths-only: step 5; with none, all five; --toplevel: step 6
+                                                         only)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -776,6 +793,224 @@ def wrapping_code(src):
         pos = end
 
 
+MATH_FUNCS = ("IsNan", "IsInf", "IsFinite", "Abs", "CopySign", "Min", "Max", "Clamp", "Trunc", "Ceil", "Round", "Fmod",
+              "Hypot", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2", "Exp", "Exp2", "Log", "Log2", "Log10", "Pow")
+MATH_OLD_CALL = re.compile(r"(?<![\w.])math\.(" + "|".join(MATH_FUNCS + ("Bits", "FromBits")) + r")F32\(")
+MATH_OLD_CONST = re.compile(r"(?<![\w.])math\.(PI|TAU|E|INF|NAN)_F32\b")
+MATH_REFUSED = "OS2120"
+NUMBER_LITERAL = re.compile(r"\s*-?\s*(\d[\d_]*(\.[\d_]+)?([eE][-+]?\d+)?|0x[0-9a-fA-F_]+)\s*")
+WHOLE_TYPES = ("signed char", "short", "int", "long", "unsigned char", "unsigned short", "unsigned int", "unsigned long")
+FLOAT_TYPES = ("float", "double")
+PRIVATE_FN = re.compile(r"^function (\w+)\(([^()]*)\) -> ([\w ]+?) \{", re.M)
+MATHS_KEPT = []  # (file, name, why): private copies step 5 leaves (printed by main)
+CURRENT = [""]  # the file being rewritten (for that list)
+
+
+def _function_end(src, brace):
+    """src[brace] is the '{' of a function body: the index after its closing '}' (strings and comments skipped)."""
+    depth, j, n = 0, brace, len(src)
+    while j < n:
+        c = src[j]
+        if c == "/" and src.startswith("//", j):
+            j = src.find("\n", j)
+            j = n if j < 0 else j
+            continue
+        if c in "\"'":
+            j += 1
+            while j < n and src[j] != c and src[j] != "\n":
+                j += 2 if src[j] == "\\" else 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
+
+
+def _flat(body):
+    """A body without comments and spaces, `{ return a }` and `return a` alike, for comparing shapes."""
+    body = re.sub(r"//[^\n]*", "", body)
+    return re.sub(r"\s+", "", body)
+
+
+def _private_copy(name, params, result, body):
+    """What step 5 does with a private function: ("clamp", lo, hi) with lo/hi None for parameters, ("min"/"max"/"abs",)
+    for the whole-number copies, ("keep", why) for float copies with another rule, or None (not a copy)."""
+    ps = [p.strip().rsplit(" ", 1) for p in params.split(",")] if params.strip() else []
+    if any(len(p) != 2 for p in ps) or any(p[0] != result for p in ps):
+        return None
+    names = [p[1] for p in ps]
+    b = _flat(body)
+    num = r"(-?[\d.]+)"
+    if len(names) == 3:
+        v, lo, hi = names
+        shapes = [f"if({v}<{lo}){{return{lo}}}if({v}>{hi}){{return{hi}}}return{v}",
+                  f"if({v}<{lo}){{return{lo}}}returnif({v}>{hi}){hi}else{v}",
+                  f"returnif({v}<{lo}){lo}elseif({v}>{hi}){hi}else{v}"]
+        if b in shapes:
+            return ("clamp", None, None)
+        return None
+    if len(names) == 1:
+        v = re.escape(names[0])
+        for shape in (rf"if\({v}<{num}\){{return\1}}if\({v}>{num}\){{return\2}}return{v}",
+                      rf"returnif\({v}<{num}\)\1elseif\({v}>{num}\)\2else{v}"):
+            m = re.fullmatch(shape, b)
+            if m and float(m.group(1)) <= float(m.group(2)):
+                return ("clamp", m.group(1), m.group(2))
+        if re.fullmatch(rf"(if\({v}<0(\.0)?\){{return-{v}}}return{v}|returnif\({v}<0(\.0)?\)-{v}else{v})", b):
+            if result in WHOLE_TYPES:
+                return ("abs",)
+            if result in FLOAT_TYPES:
+                return ("keep", "`n < 0 ? -n : n` keeps -0 and a NaN's sign; math.Abs clears them")
+        return None
+    if len(names) == 2:
+        a, c = (re.escape(n) for n in names)
+        for kind, shapes in (("min", (rf"returnif\({a}<{c}\){a}else{c}", rf"if\({a}<{c}\){{return{a}}}return{c}",
+                                      rf"returnif\({c}<{a}\){c}else{a}", rf"if\({c}<{a}\){{return{c}}}return{a}")),
+                             ("max", (rf"returnif\({a}>{c}\){a}else{c}", rf"if\({a}>{c}\){{return{a}}}return{c}",
+                                      rf"returnif\({a}<{c}\){c}else{a}", rf"if\({a}<{c}\){{return{c}}}return{a}"))):
+            if any(re.fullmatch(sh, b) for sh in shapes):
+                if result in WHOLE_TYPES:
+                    return (kind,)
+                if result in FLOAT_TYPES:
+                    return ("keep", "a comparison and a choice give a NaN argument, or the sign of two zeros, "
+                                    "differently from math." + kind.capitalize() + ", which follows IEEE 754 " +
+                                    kind + "imumNumber")
+        return None
+    return None
+
+
+def _replace_calls(src, name, make):
+    """Every call `name(args)` of a module's own function (not `x.name(`, not `math.name(`) becomes make(args)."""
+    call = re.compile(r"(?<![\w.])" + re.escape(name) + r"\(")
+    out, pos = [], 0
+    while True:
+        m = call.search(src, pos)
+        if not m:
+            out.append(src[pos:])
+            return "".join(out)
+        got = _args_of_call(src, m.end())
+        if not got:
+            out.append(src[pos:m.end()])
+            pos = m.end()
+            continue
+        args, end = got
+        out.append(src[pos:m.start()] + make([_maths_code(a.strip()) for a in args]))
+        pos = end
+
+
+def _maths_code(src):
+    """The old okay.math names in a piece of code."""
+    out, pos = [], 0
+    while True:
+        m = MATH_OLD_CALL.search(src, pos)
+        if not m:
+            break
+        got = _args_of_call(src, m.end())
+        if not got:
+            out.append(src[pos:m.end()])
+            pos = m.end()
+            continue
+        args, end = got
+        args = [_maths_code(a.strip()) for a in args]
+        name = m.group(1)
+        literal = all(NUMBER_LITERAL.fullmatch(a) for a in args)
+        if name in ("Bits", "FromBits") and literal:
+            args = [f"{args[0]} as {'float' if name == 'Bits' else 'unsigned int'}"]
+            out.append(src[pos:m.start()] + f"math.{name}({args[0]})")
+        elif literal:
+            out.append(src[pos:m.start()] + f"math.{name}<float>({', '.join(args)})")
+        else:
+            out.append(src[pos:m.start()] + f"math.{name}({', '.join(args)})")
+        pos = end
+    out.append(src[pos:])
+    src = "".join(out)
+
+    def const(m):
+        line_start = src.rfind("\n", 0, m.start()) + 1
+        line_end = src.find("\n", m.end())
+        head = src[line_start:m.start()]
+        tail = src[m.end():len(src) if line_end < 0 else line_end]
+        if (re.fullmatch(r"(\s*(const\s+)?|.*[(,]\s*)float \w+\s*=\s*", head) and
+                re.fullmatch(r"\s*([),].*|//.*)?", tail)):
+            return f"math.{m.group(1)}"
+        return f"(math.{m.group(1)} as float)"
+    return MATH_OLD_CONST.sub(const, src)
+
+
+def maths_code(src, copies=True):
+    """Step 5 on OkayScript code: the old names, then (copies) the module's private copies of Clamp, Min, Max and Abs."""
+    if MATH_REFUSED in src:
+        return src
+    src = _maths_code(src)
+    changed = copies and KEEP not in src  # a test that writes its own copy on purpose (`okayscript-migrate: keep`) keeps it
+    while changed:
+        changed = False
+        for m in PRIVATE_FN.finditer(src):
+            name, params, result = m.group(1), m.group(2), m.group(3)
+            end = _function_end(src, m.end() - 1)
+            what = _private_copy(name, params, result, src[m.end():end - 1])
+            if not what:
+                continue
+            if what[0] == "keep":
+                if (CURRENT[0], name, what[1]) not in MATHS_KEPT:
+                    MATHS_KEPT.append((CURRENT[0], name, what[1]))
+                continue
+            start = m.start()
+            # the comment lines right above it go with it
+            while True:
+                prev = src.rfind("\n", 0, start - 1) + 1 if start > 0 else 0
+                if start > 0 and src[prev:start].lstrip().startswith("//"):
+                    start = prev
+                else:
+                    break
+            stop = end + 1 if src[end:end + 1] == "\n" else end
+            src = src[:start] + src[stop:]
+            if what[0] == "clamp" and what[1] is not None:
+                lo, hi = what[1], what[2]
+                src = _replace_calls(src, name, lambda a, lo=lo, hi=hi: f"math.Clamp({a[0]}, {lo}, {hi})")
+            else:
+                fn = {"clamp": "Clamp", "min": "Min", "max": "Max", "abs": "Abs"}[what[0]]
+                src = _replace_calls(src, name, lambda a, fn=fn: f"math.{fn}({', '.join(a)})")
+            if not re.search(r"^import okay\.math\b", src, re.M):
+                mod = re.search(r"^module [\w.]+[^\n]*\n", src, re.M)
+                at = mod.end() if mod else 0
+                imports = list(re.finditer(r"^import [^\n]*\n", src, re.M))
+                at = imports[-1].end() if imports else at
+                src = src[:at] + "import okay.math\n" + src[at:]
+            changed = True
+            break
+    return src
+
+
+def maths(text, kind="code"):
+    """Step 5 on a whole file of the given kind (code, or the ```okayscript blocks of Markdown)."""
+    if kind == "code":
+        return maths_code(text)
+    if kind != "markdown":
+        return text
+    out, block, keep = [], None, False
+    for line in text.split("\n"):
+        if block is None and FENCE.match(line):
+            block, keep = [], MATH_REFUSED in line
+            out.append(line)
+        elif block is not None and line.startswith("```"):
+            body = "\n".join(block)
+            # in the wiki a private helper is an example of its own (of visibility, of a function): only the names
+            out.extend((body if keep else maths_code(body, False)).split("\n") if block else [])
+            out.append(line)
+            block = None
+        elif block is not None:
+            block.append(line)
+        else:
+            out.append(line)
+    if block is not None:
+        out.extend(block)
+    return "\n".join(out)
+
+
 def wrapping(text, kind="code"):
     """Step 4 on a whole file of the given kind (code, or the ```okayscript blocks of Markdown)."""
     if kind == "code":
@@ -801,13 +1036,13 @@ def wrapping(text, kind="code"):
     return "\n".join(out)
 
 
-# ---- step 5: `module` + `main` to a program file (design note 65)
+# ---- step 6: `module` + `main` to a program file (design note 65)
 DECL_WORDS = {"module", "import", "function", "struct", "class", "shareable", "enum", "interface", "extend", "const",
               "public", "unsafe", "threadlocal", "extern", "export", "when", "else"}
 
 
 def toplevel(src):
-    """Step 5 on one module file; returns it unchanged when it cannot be a program file (see the docstring)."""
+    """Step 6 on one module file; returns it unchanged when it cannot be a program file (see the docstring)."""
     if KEEP in src or '"""' in src:
         return src
     t = tokens(src)
@@ -822,7 +1057,7 @@ def toplevel(src):
             break
         if top and line > prev_line and x != "}":
             if kind != "id" or x not in DECL_WORDS:
-                return src  # a module variable, or something step 5 does not know: left as it is
+                return src  # a module variable, or something step 6 does not know: left as it is
             word = x
             if x == "function" and not stack and t[k + 1][:2] == ("id", "main") and t[k + 2][1] == "(":
                 main_at = k
@@ -877,7 +1112,7 @@ def toplevel(src):
 
 
 def toplevel_markdown(text):
-    """Step 5 on the ```okayscript run and panic blocks of a Markdown page that no file= block goes with."""
+    """Step 6 on the ```okayscript run and panic blocks of a Markdown page that no file= block goes with."""
     lines, out, inside, block, convert_it, files = text.split("\n"), [], False, [], False, False
     for line in lines:
         if not inside and FENCE.match(line):
@@ -902,7 +1137,7 @@ def toplevel_markdown(text):
 
 
 def imported_modules(paths):
-    """The module names the given files import (step 5 leaves those modules as they are)."""
+    """The module names the given files import (step 6 leaves those modules as they are)."""
     names = set()
     for f in files(paths, "code"):
         for m in re.finditer(r"^\s*import\s+([\w.]+)", open(f, encoding="utf-8").read(), re.M):
@@ -911,13 +1146,15 @@ def imported_modules(paths):
 
 
 def convert(text, kind, steps=2):
-    if steps == 6:  # --toplevel
+    if steps == 7:  # --toplevel
         return toplevel_markdown(text) if kind == "markdown" else toplevel(text) if kind == "code" else text
+    if steps == 6:
+        return maths(text, kind)
     if steps == 5:
         return wrapping(text, kind)
     if steps == 4 or kind == "text":
         return modules(text, kind)
-    text = wrapping(modules(text, kind), kind)
+    text = maths(wrapping(modules(text, kind), kind), kind)
     if KEEP in text and kind != "cpp":
         return text  # a test of a refused old form: kept as it is written
     if kind == "messages":
@@ -1065,7 +1302,44 @@ def self_test():
         if got != want or convert(got, kind, 5) != got:
             bad += 1
             print(f"FAIL wrapping ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
-    # step 5: module + main to a program file
+    # step 5: generic maths
+    maths_cases = [
+        ("float a = math.AbsF32(x) + math.SinF32(y * 2.0)\n", "float a = math.Abs(x) + math.Sin(y * 2.0)\n", "code"),
+        ("float h = math.SinF32(0.5)\nunsigned int b = math.BitsF32(1.5)\nfloat f = math.FromBitsF32(1065353216)\n",
+         "float h = math.Sin<float>(0.5)\nunsigned int b = math.Bits(1.5 as float)\n"
+         "float f = math.FromBits(1065353216 as unsigned int)\n", "code"),
+        ("print(math.BitsF32(math.MinF32(a, math.ClampF32(b, 0.0, 1.0))))\n",
+         "print(math.Bits(math.Min(a, math.Clamp(b, 0.0, 1.0))))\n", "code"),
+        ("float t = math.PI_F32\nfloat u = math.PI_F32 * r\nvar w = math.INF_F32\n",
+         "float t = math.PI\nfloat u = (math.PI as float) * r\nvar w = (math.INF as float)\n", "code"),
+        ("function F(float a, float m = math.INF_F32) -> float { }\n", "function F(float a, float m = math.INF) -> float { }\n",
+         "code"),
+        ("module m\nimport okay.math\n// clamped\nfunction Clamp1(float v) -> float {\n    if (v < -1.0) { return -1.0 }\n"
+         "    if (v > 1.0) { return 1.0 }\n    return v\n}\nfunction F(float x) -> float { return Clamp1(x * 2.0) + G.Clamp1(x) }\n",
+         "module m\nimport okay.math\nfunction F(float x) -> float { return math.Clamp(x * 2.0, -1.0, 1.0) + G.Clamp1(x) }\n",
+         "code"),
+        ("module m\nfunction Clamp01(float v) -> float { return if (v < 0.0) 0.0 else if (v > 1.0) 1.0 else v }\n"
+         "function Lim(long v, long lo, long hi) -> long {\n    if (v < lo) {\n        return lo\n    }\n"
+         "    if (v > hi) {\n        return hi\n    }\n    return v\n}\nfunction MinI(long a, long b) -> long { return if (a < b) a else b }\n"
+         "function F(float t) -> float { return Clamp01(t) + Lim(1, 2, 3) + MinI(4, 5) }\n",
+         "module m\nimport okay.math\nfunction F(float t) -> float { return math.Clamp(t, 0.0, 1.0) + math.Clamp(1, 2, 3) + math.Min(4, 5) }\n",
+         "code"),
+        ("module m\nfunction Min(float a, float b) -> float { return if (a < b) a else b }\n"
+         "function Abs(float n) -> float {\n    if (n < 0.0) { return -n }\n    return n\n}\n",
+         "module m\nfunction Min(float a, float b) -> float { return if (a < b) a else b }\n"
+         "function Abs(float n) -> float {\n    if (n < 0.0) { return -n }\n    return n\n}\n", "code"),
+        ("// OS2120\nfloat a = math.AbsF32(x)\n", "// OS2120\nfloat a = math.AbsF32(x)\n", "code"),
+        ("Prose math.AbsF32(x) stays.\n```okayscript run\nfloat a = math.AbsF32(x)\n```\n"
+         "```okayscript error=OS2120\nfloat a = math.AbsF32(x)\n```\n```okayscript\nfunction Abs(int v) -> int { return if (v < 0) -v else v }\n```\n",
+         "Prose math.AbsF32(x) stays.\n```okayscript run\nfloat a = math.Abs(x)\n```\n"
+         "```okayscript error=OS2120\nfloat a = math.AbsF32(x)\n```\n```okayscript\nfunction Abs(int v) -> int { return if (v < 0) -v else v }\n```\n", "markdown"),
+    ]
+    for src, want, kind in maths_cases:
+        got = convert(src, kind, 6)
+        if got != want or convert(got, kind, 6) != got:
+            bad += 1
+            print(f"FAIL maths ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
+    # step 6: module + main to a program file
     top_cases = [
         ("module add\nfunction Add(int a, int b) -> int {\n    return a + b\n}\nfunction main() {\n    int r = Add(1, 2)\n"
          "    print(r)\n}\n",
@@ -1131,19 +1405,20 @@ def main(argv):
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
     steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
-             else 5 if "--wrapping-only" in argv else 6 if "--toplevel" in argv else 2)
+             else 5 if "--wrapping-only" in argv else 6 if "--maths-only" in argv else 7 if "--toplevel" in argv else 2)
     NATIVE[0] = "--native" in argv
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
         print(__doc__)
         return 2
     changed = 0
-    imported = imported_modules(paths) if steps == 6 and kind == "code" else set()
+    imported = imported_modules(paths) if steps == 7 and kind == "code" else set()
     for f in files(paths, kind):
+        CURRENT[0] = f
         text = open(f, encoding="utf-8").read()
         name = re.match(r"\s*module\s+([\w.]+)", text)
         if name and name.group(1) in imported:
-            continue  # step 5: a module another file imports stays a module
+            continue  # step 6: a module another file imports stays a module
         new = convert(text, kind, steps)
         if new != text:
             changed += 1
@@ -1151,6 +1426,8 @@ def main(argv):
                 print(f"needs rewriting: {f}")
             else:
                 open(f, "w", encoding="utf-8").write(new)
+    for f, name, why in MATHS_KEPT:
+        print(f"okayscript_migrate_types: {f}: kept the private `{name}`: {why}")
     print(f"okayscript_migrate_types: {changed} file(s) {'need rewriting' if check else 'rewritten'}")
     return 1 if (check and changed) else 0
 

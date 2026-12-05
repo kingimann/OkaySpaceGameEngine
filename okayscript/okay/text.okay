@@ -6,7 +6,7 @@ import okay.math
 //
 // A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
 // unchanged. The compiler does not check that yet (section 22, "not done").
-public struct string {
+public struct string : Ordered {
     ptr<unsigned char> bytes
     unsigned long count
     unsigned long room
@@ -141,6 +141,10 @@ public struct string {
     }
     public function Clear(ref this) {
         count = 0
+    }
+    // a < b, <=, >, >= (core.Ordered, round E2): by bytes, which is the order of the characters (okay.core's StrCompare)
+    public function Compare(this, string other) -> int {
+        return StrCompare(AsStr(), other.AsStr())
     }
     public function Equals(this, string other) -> bool {
         return AsStr() == other.AsStr()

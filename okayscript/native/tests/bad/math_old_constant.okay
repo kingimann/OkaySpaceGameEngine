@@ -1,0 +1,7 @@
+module math_old_constant
+import okay.math
+// Round E2: PI_F32 and the other float constants are gone; math.PI takes the type where it is used (OS2120).
+function main() {
+    float pi = math.PI_F32
+    print(pi)
+}

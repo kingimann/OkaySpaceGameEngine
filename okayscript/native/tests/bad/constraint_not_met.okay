@@ -1,0 +1,6 @@
+module constraint_not_met
+import okay.math
+// Round E2: math.Sin is for float and double (math.Floating); a whole number does not meet it (OS2062).
+function main() {
+    print(math.Sin(3))
+}

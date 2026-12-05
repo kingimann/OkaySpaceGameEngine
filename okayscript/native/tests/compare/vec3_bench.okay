@@ -51,7 +51,7 @@ function main() {
             target = -target
         }
     }
-    print(math.BitsF32(acc))
-    print(math.BitsF32(p.x))
-    print(math.BitsF32(vel.z))
+    print(math.Bits(acc))
+    print(math.Bits(p.x))
+    print(math.Bits(vel.z))
 }

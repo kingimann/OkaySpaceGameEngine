@@ -1,0 +1,1 @@
+bad/math_old_constant.okay:5:21: error OS2120: `math.PI_F32` is now `math.PI`, which takes the type where it is used (float or double, like a literal); scripts/okayscript_migrate_types.py rewrites it

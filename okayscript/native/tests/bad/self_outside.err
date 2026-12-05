@@ -1,0 +1,1 @@
+bad/self_outside.okay:3:16: error OS2121: `Self` is the type a method belongs to: it can be written in an interface and in the methods of a struct or class, not here

@@ -1,0 +1,1 @@
+bad/when_type_outside_generic.okay:4:10: error OS2123: `T` is not a type parameter here: `when T == float` chooses by type only in a generic function or struct that has the type parameter `T`

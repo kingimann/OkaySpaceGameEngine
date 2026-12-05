@@ -1,7 +1,0 @@
-module b21
-
-function main() {
-    string_view a = "x"
-    string_view b = "y"
-    print(a < b)
-}

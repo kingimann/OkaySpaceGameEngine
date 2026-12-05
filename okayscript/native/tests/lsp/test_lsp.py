@@ -181,7 +181,7 @@ def main():
     h = hover("w * h", 0)
     check("hover match binding", "int w" in h, h)
     h = hover("PI)")
-    check("hover module constant", "const double PI" in h, h)
+    check("hover module constant", "const PI = 3.14" in h and "no type" in h, h)
     h = hover("math.PI")
     check("hover module alias", "module okay.math" in h, h)
     h = hover("x + y")

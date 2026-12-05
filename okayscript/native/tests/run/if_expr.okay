@@ -1,6 +1,7 @@
 module if_expr
 import okay.text
 
+// okayscript-migrate: keep (its Max is the example of an `if` value, not a copy of math.Max)
 // Round E1 (X6): `if (c) a else b` gives a value. Both branches have one type (the wanted one, or the first branch's;
 // a bare literal takes the other branch's type), only the taken branch is worked out, and a branch that moves a value
 // moves it only on that path.

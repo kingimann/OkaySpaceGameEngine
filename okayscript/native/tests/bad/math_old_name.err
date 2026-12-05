@@ -1,0 +1,1 @@
+bad/math_old_name.okay:6:16: error OS2120: `math.AbsF32` is now `math.Abs`: one name for float and double (and, where it means something, every number type); scripts/okayscript_migrate_types.py rewrites the calls

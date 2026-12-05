@@ -12,6 +12,7 @@
 #include "okayscript/Lexer.hpp"
 #include "okayscript/TypeNames.hpp"  // the messages for the old declaration forms (shared with the script VM)
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -142,6 +143,15 @@ public:
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
         const bool isOs = name.text == "os";
+        if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
+            static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
+                                                          "string_view", "signed", "unsigned"};
+            if (builtin.count(Peek(1).text) || types_.count(Peek(1).text))  // round E2: a type choice outside a generic
+                Fail("OS2123", name.line, name.column,
+                     "`" + name.text + "` is not a type parameter here: `when " + name.text + " == " + Peek(1).text +
+                         "` chooses by type only in a generic function or struct that has the type parameter `" +
+                         name.text + "`");
+        }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
                  "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
@@ -159,6 +169,108 @@ public:
         const bool same = value.text == (isOs ? build_.os : build_.arch);
         return eq ? same : !same;
     }
+    // ---- `when T == float { } else { }` (round E2, design note 66): a choice made per type a generic is used with.
+    // The checker keeps the block of the first condition that holds for the instance it checks (the others are not
+    // checked or compiled there), so one generic body can do what each type needs. A condition compares a type
+    // parameter of the function or struct with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; build
+    // constants (`os`, `arch`, `release`, `debug`) may be mixed in and are decided here.
+    struct TypeScope {  // the type parameters of the generic being read, while its body is read
+        Parser& p;
+        std::size_t n;
+        TypeScope(Parser& parser, const std::vector<TypeParam>& tps) : p(parser), n(parser.typeScope_.size()) {
+            for (const TypeParam& tp : tps) p.typeScope_.push_back(tp.name);
+        }
+        TypeScope(const TypeScope&) = delete;
+        TypeScope& operator=(const TypeScope&) = delete;
+        ~TypeScope() { p.typeScope_.resize(n); }
+    };
+    bool IsTypeParamName(const Token& tk) const {
+        return tk.type == Tok::Ident && std::find(typeScope_.begin(), typeScope_.end(), tk.text) != typeScope_.end();
+    }
+    // `when` at a statement whose condition names a type parameter before its block.
+    bool WhenTestsType() const {
+        if (typeScope_.empty()) return false;
+        for (int o = 1;; ++o) {
+            const Token& tk = Peek(o);
+            if (tk.type == Tok::LBrace || tk.type == Tok::End) return false;
+            if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne)) return true;
+        }
+    }
+    ExprP ChoiceOr() {
+        ExprP v = ChoiceAnd();
+        while (Is(Tok::Or)) {
+            const Token& at = Next();
+            ExprP b = NewExpr(ExprKind::Binary, at.line, at.column);
+            b->op = "||";
+            b->kids.push_back(std::move(v));
+            b->kids.push_back(ChoiceAnd());
+            v = std::move(b);
+        }
+        return v;
+    }
+    ExprP ChoiceAnd() {
+        ExprP v = ChoiceNot();
+        while (Is(Tok::And)) {
+            const Token& at = Next();
+            ExprP b = NewExpr(ExprKind::Binary, at.line, at.column);
+            b->op = "&&";
+            b->kids.push_back(std::move(v));
+            b->kids.push_back(ChoiceNot());
+            v = std::move(b);
+        }
+        return v;
+    }
+    ExprP ChoiceNot() {
+        const Token& at = Peek();
+        if (Is(Tok::Not)) {
+            Next();
+            ExprP u = NewExpr(ExprKind::Unary, at.line, at.column);
+            u->op = "!";
+            u->kids.push_back(ChoiceNot());
+            return u;
+        }
+        if (Is(Tok::LParen)) {
+            Next();
+            ExprP v = ChoiceOr();
+            Expect(Tok::RParen);
+            return v;
+        }
+        if (!IsTypeParamName(at)) {  // a build constant, decided now
+            ExprP b = NewExpr(ExprKind::Bool, at.line, at.column);
+            b->boolValue = WhenNot();
+            return b;
+        }
+        Next();
+        if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after the type parameter `" + at.text + "`");
+        ExprP t = NewExpr(ExprKind::Binary, at.line, at.column);
+        t->op = Is(Tok::Eq) ? "==" : "!=";
+        Next();
+        ExprP name = NewExpr(ExprKind::Name, at.line, at.column);
+        name->text = at.text;
+        t->kids.push_back(std::move(name));
+        t->type = Type(false);
+        return t;
+    }
+    StmtP TypeChoice() {
+        StmtP s = NewStmt(StmtKind::TypeChoice, Peek());
+        Next();  // when
+        ++depth_;
+        s->choice = ChoiceOr();
+        --depth_;
+        if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+        s->thenS = Block();
+        if (Is(Tok::Else)) {
+            Next();
+            if (AtWhen()) {
+                s->elseS = WhenTestsType() ? TypeChoice() : Statement();
+            } else {
+                if (!Is(Tok::LBrace)) Expected("'{' after `else`");
+                s->elseS = Block();
+            }
+        }
+        return s;
+    }
+
     // Reads `when c { A } else when d { B } else { C }`, calling branch(chosen) for each block in turn; exactly one
     // call (or none, with no else) gets chosen = true.
     template <class Branch>
@@ -367,6 +479,7 @@ private:
     std::set<std::string> structs_;
     std::set<std::string> types_;
     bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
+    std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
@@ -863,6 +976,7 @@ private:
             f.col = Peek().column;
             f.name = ExpectPlainIdent("a function name");
             if (Is(Tok::Lt)) f.typeParams = TypeParams();
+            TypeScope scope(*this, f.typeParams);
             FuncRest(f);
             m.funcs.push_back(std::move(f));
             return;
@@ -1033,6 +1147,7 @@ private:
         s.col = Peek().column;
         s.name = ExpectPlainIdent(isClass ? "a class name" : "a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
+        TypeScope scope(*this, s.typeParams);
         s.implements = Implemented();
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
@@ -1240,6 +1355,7 @@ private:
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
+        if (AtWhen() && WhenTestsType()) return TypeChoice();
         if (AtWhen()) {  // the chosen block, as a block of its own (its names end with it); an empty one if none is chosen
             StmtP kept = NewStmt(StmtKind::Block, at);
             WhenChain([&](bool chosen) {

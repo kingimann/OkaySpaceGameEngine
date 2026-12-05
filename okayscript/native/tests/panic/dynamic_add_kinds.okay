@@ -1,0 +1,10 @@
+module dynamic_add_kinds
+
+// `+` on dynamic values needs two numbers or two strings (design note 62): a bool and a long is a panic.
+
+void main() {
+    dynamic a = 1
+    print(a + 1)
+    dynamic b = true
+    print(b + 1)
+}

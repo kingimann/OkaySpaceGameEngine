@@ -4,7 +4,7 @@ import std.math
 // The engine's noise library (engine/include/okay/Math/Noise.hpp, okay::NoiseField) in OkayScript: the first
 // comparative port of the move from C++ to OkayScript (docs/scripting/okayscript_systems_design.md section 21).
 // Every function computes the same IEEE 754 single-precision operations in the same order as the C++ one, so the
-// results are bit for bit the same; okayscript/native/tests/interop/noise_compare.cpp calls both on random inputs and
+// results are bit for bit the same; tests/okayscript_compare/interop/noise_compare.cpp calls both on random inputs and
 // checks that. The C++ class keeps its seed in the object; here the seed is the first argument of every function
 // (methods are not in the language yet). The `okay_noise_*` functions are the C interface (export "C") a C++ program
 // links against. The C++ header stays the engine's code until the owner decides to switch.

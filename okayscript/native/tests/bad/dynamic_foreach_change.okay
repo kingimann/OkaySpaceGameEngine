@@ -1,0 +1,9 @@
+module dynamic_foreach_change
+
+void main() {
+    dynamic d = DynamicList()
+    d.Push(1)
+    foreach (v in d) {
+        d.Push(2)
+    }
+}

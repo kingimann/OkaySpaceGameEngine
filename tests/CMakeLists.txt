@@ -1907,6 +1907,11 @@ add_executable(test_curve_formulas test_curve_formulas.cpp)
 target_link_libraries(test_curve_formulas PRIVATE okay::engine)
 add_test(NAME curve_formulas COMMAND test_curve_formulas)
 # One Base64 (engine/include/okay/Core/Base64.hpp, #422 audit item 24): the same bytes as the copies it replaced.
+# Engine systems compiled from OkayScript against their C++ versions (docs/status/okayscript_migration.md).
+add_executable(test_okayscript_systems test_okayscript_systems.cpp)
+target_link_libraries(test_okayscript_systems PRIVATE okay::engine)
+add_test(NAME okayscript_systems COMMAND test_okayscript_systems)
+
 add_executable(test_base64 test_base64.cpp)
 target_link_libraries(test_base64 PRIVATE okay::engine)
 add_test(NAME base64 COMMAND test_base64)

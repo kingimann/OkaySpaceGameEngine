@@ -1,0 +1,1 @@
+bad/simd_shuffle_not_const.okay:5:44: error OS2002: a lane number of `Shuffle` must be an integer constant

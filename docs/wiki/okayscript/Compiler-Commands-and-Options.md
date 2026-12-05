@@ -411,6 +411,15 @@ pass through OkayScript frames. ELF objects can also go into a shared library (`
 The whole interop story (types that cross, callbacks, `...` functions): [Native Library
 Interoperability](Native-Library-Interoperability).
 
+### --panic-hook
+
+With `--emit obj --panic-hook`, a panic inside the object also calls the program's own
+`extern "C" void okayscript_panic(const char* message, unsigned long messageLength, const char* file,
+unsigned long fileLength, long line, long column)` after writing its usual text to standard error; the C or C++
+program must define it. If the hook returns, the process ends with exit code 70 as before. OkayEngine builds its
+OkayScript systems this way and logs the panic. Without `--emit obj` it is a usage error. In code, `when panic_hook { }`
+is true in such a build.
+
 ## Test-only option: --windows-stand-ins
 
 `okayscript build --target windows-x64 --windows-stand-ins` writes the Windows program's exact code as a Linux ELF in

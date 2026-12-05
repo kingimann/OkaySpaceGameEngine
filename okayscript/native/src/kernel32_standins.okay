@@ -809,3 +809,87 @@ export "C" long __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) {
     }
     return 1
 }
+
+// ---- libraries (std.dylib, design note 60)
+// The stand-ins load no files: only "kernel32.dll" (any case, with or without ".dll") can be loaded, and its
+// GetProcAddress gives the stand-ins of the four kernel32 functions every windows-x64 program imports and std.dylib's
+// test calls through pointers (GetStdHandle, WriteFile, GetLastError, GetCurrentProcessId): code that checks the
+// Microsoft x64 convention as every stand-in does, so a call through such a pointer is checked too. A file that exists
+// is "not a library" (ERROR_BAD_EXE_FORMAT, what Windows says of a file that is not a DLL); a name that is not a file
+// is ERROR_MOD_NOT_FOUND.
+
+const unsigned long kKernel32 = 4398046511104  // 2^42: the module handle of kernel32.dll here
+
+extern "C" {
+    unsigned long GetStdHandle(unsigned int which)
+    int WriteFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped)
+    unsigned int GetLastError()
+    unsigned int GetCurrentProcessId()
+}
+
+// Is `name` kernel32 or kernel32.dll, ASCII letters compared without case?
+bool IsKernel32(string_view name) {
+    string_view want = "kernel32.dll"
+    if (name.length != 8 && name.length != 12) {
+        return false
+    }
+    for (unsigned long i = 0; i < name.length; i++) {
+        unsigned char c = name[i]
+        if (c >= 65 && c <= 90) {
+            c = c + 32
+        }
+        if (c != want[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+export "C" long __okay_standin_LoadLibraryW(ptr<unsigned long> a) {
+    unsafe {
+        string path = Path(a[0])
+        if (IsKernel32(path.AsStr())) {
+            return kKernel32 as long
+        }
+        long size = 0
+        bool isDir = false
+        long when = 0
+        if (linux.Stat(path.AsStr(), ref size, ref isDir, ref when) == 0) {
+            return Fail(193)  // ERROR_BAD_EXE_FORMAT
+        }
+    }
+    return Fail(126)  // ERROR_MOD_NOT_FOUND
+}
+
+export "C" long __okay_standin_GetProcAddress(ptr<unsigned long> a) {
+    unsafe {
+        if (a[0] != kKernel32) {
+            return Fail(6)  // ERROR_INVALID_HANDLE
+        }
+        string name = string("")
+        AppendCString(ref name, a[1] as ptr<unsigned char>)
+        string_view n = name.AsStr()
+        if (n == "GetStdHandle") {
+            return GetStdHandle as long
+        }
+        if (n == "WriteFile") {
+            return WriteFile as long
+        }
+        if (n == "GetLastError") {
+            return GetLastError as long
+        }
+        if (n == "GetCurrentProcessId") {
+            return GetCurrentProcessId as long
+        }
+    }
+    return Fail(127)  // ERROR_PROC_NOT_FOUND
+}
+
+export "C" long __okay_standin_FreeLibrary(ptr<unsigned long> a) {
+    unsafe {
+        if (a[0] != kKernel32) {
+            return Fail(6)  // ERROR_INVALID_HANDLE
+        }
+    }
+    return 1
+}

@@ -1,0 +1,11 @@
+module dynamic_index_range
+
+// The index of a dynamic list is checked like a List's (design note 62).
+
+void main() {
+    dynamic l = DynamicList()
+    l.Push(10)
+    l.Push(20)
+    print(l[1] as long)
+    print(l[2] as long)
+}

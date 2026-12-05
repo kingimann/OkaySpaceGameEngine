@@ -1,0 +1,96 @@
+#pragma once
+// Shared by the comparative-port tests here (tests/okayscript_compare/interop, run by
+// okayscript/native/tests/run_interop.sh) (noise_compare.cpp, vec3_compare.cpp, and the ports of design note 59:
+// checksum_compare, base64_compare, bounds_compare, utf8_compare, rng_compare): a float's bits, the bit-for-bit check
+// that prints the first 10 differences, a fixed pseudo-random sequence for inputs, the per-port count line and the
+// timing of both sides. Our own code.
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+
+inline uint32_t Bits(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+// a and b (C++ and OkayScript) are the same bits; else the first 10 differences are printed.
+inline bool SameBits(float a, float b, const char* name, int i) {
+    if (Bits(a) == Bits(b)) return true;
+    static int shown = 0;
+    if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
+    return false;
+}
+
+// The same bits, or with `nanSame` both a NaN (which operand's NaN an instruction keeps is not the source's choice).
+inline bool SameFloat(float a, float b, const char* name, int i, bool nanSame = false) {
+    if (nanSame && a != a && b != b) return true;
+    return SameBits(a, b, name, i);
+}
+// Three floats x, y, z (okay::Vec3, or a struct laid out like it): all three are checked, so each difference prints.
+template <class V>
+bool SameVec3(const V& a, const V& b, const char* name, int i, bool nanSame = false) {
+    bool ok = SameFloat(a.x, b.x, name, i, nanSame);
+    ok = SameFloat(a.y, b.y, name, i, nanSame) && ok;
+    return SameFloat(a.z, b.z, name, i, nanSame) && ok;
+}
+
+// Inputs: xorshift64* (Marsaglia's xorshift with a multiply at the end), a fixed sequence, so every run checks the same
+// inputs. Each test makes its own with its own start.
+struct InputRandom {
+    uint64_t s;
+    explicit InputRandom(uint64_t seed) : s(seed) {}
+    uint64_t Next() {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        return s * 0x2545F4914F6CDD1DULL;
+    }
+    uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
+};
+
+// "name: N compared, M differ", and the total of differences for the last line.
+inline int& DifferTotal() {
+    static int total = 0;
+    return total;
+}
+inline void ReportCount(const char* name, int compared, int bad) {
+    std::printf("%s: %d compared, %d differ\n", name, compared, bad);
+    DifferTotal() += bad;
+}
+
+// With OKAY_INTEROP_TIMING=1 the tests time both sides (to standard error, so the expected output stays fixed).
+inline bool TimingWanted() {
+    const char* t = std::getenv("OKAY_INTEROP_TIMING");
+    return t && t[0] == '1';
+}
+// The best of 5 runs of f, in seconds.
+template <class F>
+double BestSeconds(F f) {
+    double best = 1e30;
+    for (int r = 0; r < 5; ++r) {
+        auto t0 = std::chrono::steady_clock::now();
+        f();
+        double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (s < best) best = s;
+    }
+    return best;
+}
+// One timing line: the same work on both sides, `units` (calls or bytes) per run.
+inline void TimingLine(const char* name, double cppSeconds, double okaySeconds, double units, const char* unit) {
+    std::fprintf(stderr, "%-16s C++ %9.2f ns/%s  OkayScript %9.2f ns/%s  ratio %.2f\n", name, cppSeconds * 1e9 / units,
+                 unit, okaySeconds * 1e9 / units, unit, okaySeconds / cppSeconds);
+}
+// One decoder result against another (the decompression ports: inflate, brotli). R has ok, why (std::string), out
+// (a byte vector) and consumed; the first ten differences are printed.
+template <class R>
+bool SameDecode(const R& a, const R& b, const char* what, int i) {
+    static int shown = 0;
+    if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.consumed == b.consumed) return true;
+    if (shown++ < 10)
+        std::printf("  %s #%d: C++ %s \"%s\" %zu bytes used %zu; OkayScript %s \"%s\" %zu bytes used %zu\n", what, i,
+                    a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), size_t(a.consumed), b.ok ? "ok" : "fail",
+                    b.why.c_str(), b.out.size(), size_t(b.consumed));
+    return false;
+}

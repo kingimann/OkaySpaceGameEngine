@@ -1,0 +1,8 @@
+module panic_hook
+
+// Built with `--panic-hook` (panic_hook.flags, design note 58): a failed check prints as usual, then calls the host's
+// okayscript_panic with the check's message and place before the process ends with exit code 70.
+export "C" int okay_index(int i) {
+    int[4] values = [10, 20, 30, 40]
+    return values[i]
+}

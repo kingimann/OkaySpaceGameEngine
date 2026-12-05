@@ -1,0 +1,3 @@
+panic: the dynamic value does not fit the integer type it is converted to
+  at std.dynamic.dynamic.AsWholeIn (std/dynamic.okay:201:13)
+  at main (panic/dynamic_does_not_fit.okay:9:13)

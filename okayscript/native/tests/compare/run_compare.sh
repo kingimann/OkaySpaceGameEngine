@@ -2,9 +2,11 @@
 # Comparative tests and the benchmark set (docs/scripting/okayscript_systems_design.md sections 22 and 32): each
 # NAME.okay here and NAME.cpp do the same work. The OkayScript one is built with `okayscript build --release` (overflow
 # wraps, as in C++), the C++ one with `g++ -std=c++17 -O2`; both run, and their standard output (the checksums, float
-# results as their bits) must be equal byte for byte. Then each is timed: the best of RUNS runs (default 5), CPU
-# time of the program, and a table is printed with the ratio OkayScript / C++ and the geometric mean of the ratios. Timings depend
-# on the machine and its load.
+# results as their bits) must be equal byte for byte. A C++ side that uses the engine's own code (-I engine/include)
+# is tests/okayscript_compare/bench/NAME.cpp instead: nothing under okayscript/ includes an engine header
+# (okayscript/tests/check_no_engine.cmake). Then each is timed: the best of RUNS runs (default 5), CPU time of the program, and a table is
+# printed with the ratio OkayScript / C++ and the geometric mean of the ratios. Timings depend on the machine and its
+# load.
 #   run_compare.sh [okayscript]          every benchmark
 #   ONLY="vec3_bench noise_bench" run_compare.sh   some of them
 #   KEEP=<dir> run_compare.sh            keep the programs (NAME.okay.bin, NAME.cpp.bin) in <dir>
@@ -47,7 +49,9 @@ for name in "${names[@]}"; do
   if ! "$OK" build "$name.okay" -o "$OUT/$name.okay.bin" $OKFLAGS; then
     echo "FAIL $name: okayscript build"; fail=$((fail + 1)); continue
   fi
-  if ! "$CXX" -std=c++17 -O2 -o "$OUT/$name.cpp.bin" "$name.cpp"; then
+  cpp="$name.cpp"
+  [[ -f "$cpp" ]] || cpp="../../../../tests/okayscript_compare/bench/$name.cpp"
+  if ! "$CXX" -std=c++17 -O2 -I ../../../../engine/include -o "$OUT/$name.cpp.bin" "$cpp"; then
     echo "FAIL $name: g++"; fail=$((fail + 1)); continue
   fi
   "$OUT/$name.okay.bin" > "$OUT/$name.okay.out"

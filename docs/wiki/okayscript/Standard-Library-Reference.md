@@ -20,6 +20,7 @@ library. The list was made from the source files (every line that starts with `p
 - [std.mem (prelude)](#stdmem-prelude)
 - [std.collections (prelude)](#stdcollections-prelude)
 - [std.text (prelude)](#stdtext-prelude)
+- [std.dynamic](#stddynamic)
 - [std.math](#stdmath)
 - [std.os](#stdos)
 - [std.fs](#stdfs)
@@ -35,7 +36,8 @@ library. The list was made from the source files (every line that starts with `p
 ## How to read this page
 
 - **Prelude** modules (`std.core`, `std.mem`, `std.collections`, `std.text`) are part of every program: their public
-  names work without an `import` (`print`, `List`, `string`, `LiveBlocks`). They can also be imported to use the module
+  names work without an `import` (`print`, `List`, `string`, `LiveBlocks`). `std.dynamic` joins them in every program
+  that writes the type word `dynamic` (and only then). They can also be imported to use the module
   name (`import std.mem` then `mem.LiveObjects()`).
 - Other modules need `import std.math` (and so on); their names are then written `math.Sqrt`, `fs.ReadAll`. `import
   std.os.cmdline as cl` gives a module a shorter name.
@@ -178,6 +180,26 @@ File: `okayscript/std/mem.okay`. The heap allocator, `Box<T>`, and the live coun
 | `Get` | `ref T Get(this)` | the T, to read, inside one statement | |
 | `At` | `ref T At(ref this)` | the T, to change, inside one statement | |
 | `Take` | `T Take(own this)` | moves the T out; the Box ends | |
+| `TableSlot` | `unsafe ptr<unsigned char> TableSlot(ptr<unsigned char> object, unsigned long slot)` | slot `slot` of a COM-style object's table of methods (the object's first word points at the table); cast it to a C function pointer and call it with the object first | wrong use is undefined |
+
+## std.dylib
+
+File: `okayscript/std/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
+and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
+OkayScript writes has no C library, so `import std.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
+partly done: the `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the
+simulator only. Details: [Native Library
+Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Open` | `Library Open(string_view path) throws LibraryError` | loads the library | `NotFound`, `NotALibrary`, `InvalidName`, `Failed` (also for a folder, on every system) |
+| `Library.Symbol` | `ptr<unsigned char> Symbol(this, string_view name) throws LibraryError` | the address of a function or variable | `NoSuchSymbol`, `InvalidName`, `Closed` |
+| `Library.Close` | `void Close(ref this) throws LibraryError` | lets the library go (not done by itself at the end of scope: pointers taken from it would point at unloaded code) | `Closed`, `Failed` |
+| `Library.IsOpen` | `bool IsOpen(this)` | whether it is loaded | |
+| `ErrorText` | `string_view ErrorText(LibraryError e)` | the error in words | |
+| `LibraryError` | `NotFound`, `NotALibrary`, `NoSuchSymbol`, `InvalidName`, `Closed`, `Failed(string reason)` | why | |
 
 ## std.collections (prelude)
 
@@ -286,6 +308,82 @@ true
 2
 inf
 false
+```
+
+## std.dynamic
+
+File: `okayscript/std/dynamic.okay`. Since 2026-12-04 (design note section 62). All three targets. The module is part of
+the prelude of every program that writes the word `dynamic` anywhere (no `import` needed); other programs never read it.
+How the language uses the type (literals, `as`, `d[i]`, `d["key"]`, operators, `foreach`, `print`) is on
+[Data Types and Variables](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running); this table lists
+the names.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `dynamic` | `public struct dynamic` | null, a bool, a long, a double, a string, a list or a map (string keys, in the order added); 24 bytes; needs cleanup | |
+| `dynamic()` | | null | |
+| `DynamicList` | `dynamic DynamicList()` | an empty list | |
+| `DynamicMap` | `dynamic DynamicMap()` | an empty map | |
+| `FromBool`, `FromLong`, `FromUnsigned`, `FromDouble`, `FromText`, `FromString` | `dynamic FromLong(long v)` ... `dynamic FromString(own string s)` | what the compiler calls where a value goes to a dynamic; `FromUnsigned` gives the nearest double above the longs; `FromText` copies, `FromString` takes the string | |
+| `DynamicKind` | `public enum DynamicKind { Null, Bool, Long, Double, String, List, Map }` | what `Kind()` gives | |
+| `Kind`, `KindName` | `DynamicKind Kind(this)`, `string_view KindName(this)` | the kind, as an enum case or as a word (`"null"`, `"long"`, `"map"`, ...) | |
+| `IsNull`, `IsBool`, `IsLong`, `IsDouble`, `IsNumber`, `IsString`, `IsList`, `IsMap` | `bool IsNull(this)` | whether it is that kind (`IsNumber`: a long or a double) | |
+| `AsBool`, `AsLong`, `AsDouble`, `AsString` | `long AsLong(this)` ... `string_view AsString(this)` | the value inside (`d as long` calls `AsLong`); `AsLong` also takes a double with no fraction a long holds, `AsDouble` a long (the nearest double); `AsString` points into the value | panic for another kind |
+| `AsWholeIn` | `long AsWholeIn(this, long lo, long hi)` | `AsLong`, checked to lie from `lo` to `hi` (what `d as int` and the other integer types call) | panic outside |
+| `Count` | `unsigned long Count(this)` | the items of a list or the keys of a map | panic for another kind |
+| `Push`, `Pop` | `void Push(ref this, own dynamic item)`, `dynamic Pop(ref this)` | adds an item at the end of a list; takes the last one out | panic for another kind or an empty list |
+| `RemoveAt` | `dynamic RemoveAt(ref this, long i)` | takes item `i` out of a list | panic outside the list |
+| `Get`, `At` | `ref dynamic Get(this, long i)`, `ref dynamic At(ref this, long i)` | `d[i]`: item `i` of a list, to read or to change | panic outside the list or for another kind |
+| `GetKey`, `AtKey` | `ref dynamic GetKey(this, string_view key)`, `ref dynamic AtKey(ref this, string_view key)` | `d["key"]`: to read (panic when missing) or to change (a missing key is added as null; a null becomes an empty map first) | panic for another kind |
+| `Has` | `bool Has(this, string_view key)` | whether a map has the key (`false` for anything that is not a map) | |
+| `Set` | `void Set(ref this, string_view key, own dynamic value)` | sets a key's value (added at the end when new) | panic for another kind |
+| `Remove` | `bool Remove(ref this, string_view key)` | removes a key and its value; `false` when there is none | panic for another kind |
+| `KeyAt` | `string_view KeyAt(this, unsigned long i)` | the key at position `i` of a map (the positions `foreach (i, v in d)` gives) | panic outside |
+| `Copy` | `dynamic Copy(this)` | a new value with the same contents, lists and maps copied all the way down | |
+| `Equals`, `Compare`, `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate` | | the operators `==`, `<` ..., `+`, `-`, `*`, `/`, `%` and unary `-` | panic for kinds they do not take |
+| `LoopItems` | `unsafe ptr<dynamic> LoopItems(this)` | internal: where `foreach` finds the items | panic for another kind |
+| `ToJson` | `string ToJson(this)` | the value as JSON text on one line, keys in order; NaN and infinities as `null` | |
+| `AppendJson` | `void AppendJson(this, ref string out)` | the same text added to the end of `out` | |
+| `ParseJson` | `dynamic ParseJson(string_view text) throws JsonError` | reads one JSON value (RFC 8259): whole numbers that fit a long as longs, other numbers as the nearest double, `\u` escapes and surrogate pairs decoded, UTF-8 checked, a key at most once per object, nesting at most 512 deep | `JsonError` |
+| `JsonError` | `public enum JsonError { Invalid(long line, long column, string_view reason) }` | where (line and column from 1; columns count characters) and what was wrong | |
+| `DescribeJsonError` | `string DescribeJsonError(JsonError e)` | `"line L, column C: reason"` | |
+| `kJsonMaxDepth` | `public const long kJsonMaxDepth = 512` | the deepest nesting `ParseJson` reads | |
+| `PrintDynamic` | `void PrintDynamic(dynamic d)` | internal: what `print(d)` calls (the JSON text and a newline) | |
+
+```okayscript run
+module main
+
+void main() {
+    try {
+        dynamic config = try ParseJson("{\"title\": \"Okay\", \"size\": [1280, 720], \"vsync\": true, \"gamma\": 2.2}")
+        print(config["size"][0] as int)
+        print(config["vsync"] as bool)
+        print(config["gamma"] as double)
+        print(config.KeyAt(0))
+        config["size"][1] = 800
+        config.Remove("gamma")
+        config.Set("fullscreen", false)
+        print(config)
+        dynamic copy = config.Copy()
+        print(copy == config)
+    } catch (JsonError e) {
+        print(DescribeJsonError(e).AsStr())
+    }
+    dynamic bad = ParseJson("[1, 2") catch dynamic()
+    print(bad.IsNull())
+    print(LiveBlocks())
+}
+```
+
+```output
+1280
+true
+2.2
+title
+{"title":"Okay","size":[1280,800],"vsync":true,"fullscreen":false}
+true
+true
+0
 ```
 
 ## std.math
@@ -772,7 +870,7 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 
 - `std.io` (buffered readers and writers), `std.net` (sockets), `std.async` (see
   [Multithreading and Async](Multithreading-and-Async#async-and-await)), `std.time` (dates, calendars and time zones),
-  `std.json`, regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
+  regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
 - Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
@@ -801,13 +899,13 @@ exactly as described on this page, under these names, until the owner decides:
 
 ## Sources
 
-- `okayscript/std/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `math.okay`, `os.okay`, `fs.okay`,
+- `okayscript/std/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `math.okay`, `os.okay`, `fs.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `std.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).
 - Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (std.math), 28 (std.os, std.fs), 30
-  (std.sync, std.thread), 35 (IoError), 43 (`float` math).
+  (std.sync, std.thread), 35 (IoError), 43 (`float` math), 62 (std.dynamic).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
-  `thread_*`, `parse_f64_exact`), `okayscript/native/tests/math/` (the comparison with the C library).
+  `thread_*`, `parse_f64_exact`, `dynamic_*`), `okayscript/native/tests/math/` (the comparison with the C library).

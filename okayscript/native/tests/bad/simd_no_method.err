@@ -1,0 +1,1 @@
+bad/simd_no_method.okay:5:17: error OS2010: f32x4 has no method `Length` (vectors have Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual, Select, Any, All, Min, Max, Abs, Sqrt, Sum, Not, AndNot, Shuffle, ShuffleWith, Store and the To conversions)

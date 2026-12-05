@@ -20,6 +20,7 @@ on:
       - 'tools/okaycodegen/**'
       - 'okayscript/native/**'
       - 'okayscript/std/**'
+      - 'tests/okayscript_compare/**'
       - 'tools/okaycc/**'
       - '.github/workflows/okaycodegen-run.yml'
 
@@ -159,7 +160,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
-      # The sources of the interop programs' C++ sides (okayscript/native/tests/interop, engine/include) and the script
+      # The sources of the interop programs' C++ sides (okayscript/native/tests/interop,
+      # tests/okayscript_compare/interop, engine/include) and the script
       # that links and checks them.
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6

@@ -59,12 +59,22 @@ target_include_directories(okay_js PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okay_js PUBLIC cxx_std_17)
 add_library(okay::js ALIAS okay_js)
 
+# The hook OkayScript objects call on a failed check (built with --panic-hook, design note 58 of
+# docs/scripting/okayscript_systems_design.md): its own small library, because OkayScript systems also sit in libraries
+# that the launcher and the browser link without the engine (okay_brotli). Header-only okay::Log, standard library only.
+add_library(okay_okayscript_host STATIC src/Core/OkayScriptHost.cpp)
+target_include_directories(okay_okayscript_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(okay_okayscript_host PUBLIC cxx_std_17)
+
 # Brotli (RFC 7932): the engine's Brotli decoder, its own small library because of the 120 KB static dictionary it carries
 # (engine/src/Core/BrotliDictionary.inc, generated from the RFC by scripts/gen_brotli_dictionary.py). Standard library only.
-# Used by WOFF2 fonts (okay_browser).
+# Used by WOFF2 fonts (okay_browser). Its decoder is the OkayScript one (okayscript/engine/core/brotli.okay) in a build
+# with OkayScript systems, the C++ DecodeCpp otherwise; the dictionary stays in the C++ for both.
 add_library(okay_brotli STATIC src/Core/Brotli.cpp)
 target_include_directories(okay_brotli PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okay_brotli PUBLIC cxx_std_17)
+target_link_libraries(okay_brotli PUBLIC okay_okayscript_host)
+okay_okayscript_system(okay_brotli NAME BROTLI SOURCE okayscript/engine/core/brotli.okay)
 add_library(okay::brotli ALIAS okay_brotli)
 
 # Browser: our own web browser's page engine (HTML reader, CSS, layout, addresses, one tab's navigation, web game packs).
@@ -674,7 +684,7 @@ endif()
 # decides whether the network layer uses them instead of libsodium. UNREVIEWED by an
 # outside cryptographer: it must not become the default, and libsodium must not be
 # removed, before that review (docs/status/own_code_roadmap.md, docs/platform/crypto.md).
-target_link_libraries(okay_engine PUBLIC okay_crypto okay_physcore okay_browser)   # (also brings bcrypt on Windows and OKAY_OWN_CRYPTO)
+target_link_libraries(okay_engine PUBLIC okay_crypto okay_physcore okay_browser okay_okayscript_host)   # (also brings bcrypt on Windows and OKAY_OWN_CRYPTO)
 target_link_libraries(okay_engine PRIVATE okayscript_lang)   # the OkayScript lexer (okayscript/, engine-independent)
 set(OKAY_SODIUM_IN_BUILD OFF CACHE INTERNAL "libsodium was found and linked into okay_engine")   # reset on every configure; set ON below
 if(OKAY_REQUIRE_SODIUM)
@@ -864,6 +874,14 @@ foreach(_fmt MD2 MD3 IRRMESH B3D X AC3D OGRE XGL IRR NFF TER MDC HMP CSM Q3D RAW
 endforeach()
 
 # Friendly alias so subprojects can link okay::engine.
+# Engine systems compiled from OkayScript (cmake/OkayScriptSystems.cmake): the engine calls these instead of their C++
+# versions, which stay as the fallback (-DOKAY_OKAYSCRIPT_<NAME>=OFF) until docs/status/okayscript_migration.md marks
+# them verified.
+okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/checksum.okay)
+# Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
+okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
+okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+
 add_library(okay::engine ALIAS okay_engine)
 
 # OkayAntiCheat (docs/online/okay_anticheat.md): one home, engine/include/okay/AntiCheat/ and engine/src/AntiCheat/, and

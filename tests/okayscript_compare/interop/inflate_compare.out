@@ -1,0 +1,5 @@
+most whole streams decode: yes
+inflate: 4500 compared, 0 differ
+inflate damaged: 18000 compared, 0 differ
+inflate random bytes: 6000 compared, 0 differ
+inflate port: same results

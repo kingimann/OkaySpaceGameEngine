@@ -158,7 +158,8 @@ Words with a meaning in module files:
 | `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement) |
 | `true`, `false` | the two `bool` values |
 | `function` | refused in module files (OS2011): it is for script files |
-| `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (std.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
 `using`, `typedef`, `sizeof` or `defer`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
@@ -288,7 +289,7 @@ OkayScript has exactly these names (since 2026-12-04, before which the types wer
 A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
 the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
-`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Planned** (OS2011).
+`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Implemented** (std.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
 
 ## Operators and precedence
 

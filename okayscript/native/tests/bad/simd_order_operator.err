@@ -1,0 +1,1 @@
+bad/simd_order_operator.okay:5:19: error OS2012: `<` does not order f32x4 values: a.Less(b) compares them lane by lane (a mask)

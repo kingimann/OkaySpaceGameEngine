@@ -14,6 +14,7 @@
 
 #include "arm64/abi_aapcs64.hpp"
 #include "arm64/encode.hpp"
+#include "arm64/vector.hpp"
 
 #include <cstdint>
 #include <string>
@@ -26,7 +27,9 @@ namespace {
 // The homes assignRegs hands out: indexes 0-4 survive calls (x19-x23), 5-10 do not (x9-x14).
 const int kPhys[] = {X19, X20, X21, X22, X23, X9, X10, X11, X12, X13, X14};
 const RegHomes* curHomes = nullptr;
-std::vector<JumpTable> curTables;  // the jump tables of the function being selected (obj/image.hpp)
+std::vector<JumpTable> curTables;
+// Vector values (design note 61): the 16-byte slot of each one ([x29 + curVecSlot[v]], 0 for a value that is not a vector).
+std::vector<int> curVecSlot;  // the jump tables of the function being selected (obj/image.hpp)
 
 int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
@@ -209,8 +212,16 @@ int fpOperand(Image& im, const Operand& o, int scratch, int width) {
 int fpResult(int dst) { return fpHome(dst) >= 0 ? fpHome(dst) : 0; }
 
 // A caller-saved home written to its slot before a call, or read back after it.
+bool isVector(int v) {
+    return v >= 0 && v < static_cast<int>(curVecSlot.size()) && curVecSlot[static_cast<std::size_t>(v)] != 0;
+}
+
 void spillSlot(Image& im, int v, bool store) {
-    if (fpHome(v) >= 0) frameMemFp(im, store, fpHome(v), slotDisp(v), 8);
+    if (isVector(v) && fpHome(v) >= 0) {  // all 16 bytes, through x16
+        frameAddress(im, X16, curVecSlot[static_cast<std::size_t>(v)]);
+        if (store) strF(im, fpHome(v), X16, 0, 16);
+        else ldrF(im, fpHome(v), X16, 0, 16);
+    } else if (fpHome(v) >= 0) frameMemFp(im, store, fpHome(v), slotDisp(v), 8);
     else frameMem(im, store, kPhys[homeOf(v)], slotDisp(v), 8);
 }
 
@@ -467,8 +478,22 @@ bool isFloatOp(const Inst& in) {
     }
 }
 
+// A vector instruction (design note 61): arm64/vector.cpp, told where this function keeps its values.
+void emitVec(Image& im, const Inst& in) {
+    VecEnv env;
+    env.vHome = [](int v) { return fpHome(v); };
+    env.vecSlot = [](int v) { return isVector(v) ? curVecSlot[static_cast<std::size_t>(v)] : slotDisp(v); };
+    env.frameAddress = [&im](int rd, int disp) { frameAddress(im, rd, disp); };
+    env.loadFloat = [&im](const Operand& o, int fd, int width) { loadFp(im, fd, o, width); };
+    env.storeFloat = [&im](int fd, int dst, int width) { storeFp(im, fd, dst, width); };
+    env.loadInt = [&im](int rd, const Operand& o) { loadTo(im, rd, o); };
+    env.storeInt = [&im](int dst, int rs) { storeValue(im, dst, rs); };
+    emitVector(im, in, env);
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
+    if (in.op == Inst::Op::Vec) return emitVec(im, in);
     if (in.fp && in.op == Inst::Op::Cvt) return emitConvert(im, in);
     if (isFloatOp(in)) return emitFloat(im, in);
     switch (in.op) {
@@ -654,6 +679,7 @@ void selectFunction(Image& im, const Function& f) {
     FloatPool pool;
     pool.callee = kFpCallee;
     pool.caller = kFpCaller;
+    pool.calleeKeepsVectors = false;  // AAPCS64 5.1.2: a callee keeps only the low 64 bits of v8-v15
     RegHomes homes = assignRegs(f, pool);
     curHomes = &homes;
     std::size_t start = im.bytes.size();
@@ -673,6 +699,13 @@ void selectFunction(Image& im, const Function& f) {
             cursor += (n + 7) & ~7;
             localOff.push_back(-cursor);
         }
+    }
+    const std::vector<char> vecRegs = vectorRegs(f);
+    curVecSlot.assign(static_cast<std::size_t>(slots), 0);
+    for (std::size_t v = 0; v < vecRegs.size() && v < curVecSlot.size(); ++v) {
+        if (!vecRegs[v]) continue;
+        cursor += 16;
+        curVecSlot[v] = -cursor;
     }
     int saveBase = cursor;
     cursor += static_cast<int>(homes.saved.size()) * 8;

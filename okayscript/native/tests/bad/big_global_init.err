@@ -1,0 +1,1 @@
+bad/big_global_init.okay:9:6: error OS2021: `grid` takes 4194308 bytes: a module variable over 1 MiB starts as zeros: give it no starting value

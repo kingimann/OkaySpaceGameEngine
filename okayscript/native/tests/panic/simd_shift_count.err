@@ -1,0 +1,2 @@
+panic: shift count past the width of the int lanes of i32x4
+  at main (panic/simd_shift_count.okay:8:15)

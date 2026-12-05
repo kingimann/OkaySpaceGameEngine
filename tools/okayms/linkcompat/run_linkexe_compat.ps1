@@ -4,7 +4,8 @@
 #   2. compiles each test program in this folder with cl.exe;
 #   3. links it twice, with link.exe and with okay-link, the same objects and libraries;
 #   4. runs both programs and compares stdout, stderr and the exit code;
-#   5. compares the images' facts with okay-pedump --compare (imports, exports, TLS, exception table, ...).
+#   5. compares the images' facts with okay-pedump --compare (imports, exports, TLS, exception table, ...) and checks
+#      both images' layout with okay-pedump --check (the rules Windows' loader enforces), before running them.
 # Prints one line per test and a summary; exits 1 when any test differs. Usage (from anywhere):
 #   pwsh -File tools/okayms/linkcompat/run_linkexe_compat.ps1 [-Work <folder>]
 param([string]$Work = "")
@@ -29,14 +30,15 @@ function Invoke-Checked([string]$what, [scriptblock]$block) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
 }
 
-# 1. okay-link and okay-pedump, built with cl.exe.
+# 1. okay-link and okay-pedump, built with cl.exe. Both get every library source (okay-pedump reads resources with
+#    link_rsrc.cpp), as build.sh links them.
 $tools = Join-Path $Work "tools"
 New-Item -ItemType Directory -Force -Path $tools | Out-Null
 $sources = @("coff", "archive", "link", "link_amd64", "implib", "link_gnu", "link_delay", "link_rsrc") | ForEach-Object { Join-Path $okayms "src\$_.cpp" }
 Push-Location $tools
 try {
     Invoke-Checked "building okay-link" { cl.exe /nologo /std:c++17 /EHsc /O2 /W3 /I (Join-Path $okayms "include") (Join-Path $okayms "cmd\okay-link.cpp") $sources /Fe:okay-link.exe }
-    Invoke-Checked "building okay-pedump" { cl.exe /nologo /std:c++17 /EHsc /O2 /W3 /I (Join-Path $okayms "include") (Join-Path $okayms "cmd\okay-pedump.cpp") /Fe:okay-pedump.exe }
+    Invoke-Checked "building okay-pedump" { cl.exe /nologo /std:c++17 /EHsc /O2 /W3 /I (Join-Path $okayms "include") (Join-Path $okayms "cmd\okay-pedump.cpp") $sources /Fe:okay-pedump.exe }
 } finally { Pop-Location }
 $okaylink = Join-Path $tools "okay-link.exe"
 $pedump = Join-Path $tools "okay-pedump.exe"
@@ -54,7 +56,23 @@ function Invoke-Program([string]$exe) {
     return @{ code = $p.ExitCode; out = (Get-Content -Raw $out); err = (Get-Content -Raw $err) }
 }
 
+# okay-pedump --check: the header and section layout rules Windows' loader enforces ("PE Format", "Section Table").
+# Run on both images (link.exe's must pass too, which checks the checker); prints every problem.
+function Test-Layout([string]$label, [string]$image) {
+    $lines = & $pedump --check $image
+    $ok = ($LASTEXITCODE -eq 0)
+    if (-not $ok) { $lines | ForEach-Object { Write-Host "  $label layout: $_" } }
+    return $ok
+}
+
 function Compare-Runs([string]$name, [string]$refExe, [string]$ourExe) {
+    # The images' facts and layout first, so they are printed even when a program does not start.
+    $facts = & $pedump --compare $refExe $ourExe
+    $factsOk = ($LASTEXITCODE -eq 0)
+    $facts | ForEach-Object { Write-Host "  $_" }
+    $refLayout = Test-Layout "link.exe" $refExe
+    $ourLayout = Test-Layout "okay-link" $ourExe
+    $layoutOk = $refLayout -and $ourLayout
     $a = Invoke-Program $refExe
     $b = Invoke-Program $ourExe
     $same = ($a.code -eq $b.code) -and ($a.out -eq $b.out) -and ($a.err -eq $b.err)
@@ -63,10 +81,7 @@ function Compare-Runs([string]$name, [string]$refExe, [string]$ourExe) {
         Write-Host "  --- link.exe stdout ---`n$($a.out)`n  --- okay-link stdout ---`n$($b.out)"
         Write-Host "  --- link.exe stderr ---`n$($a.err)`n  --- okay-link stderr ---`n$($b.err)"
     }
-    $facts = & $pedump --compare $refExe $ourExe
-    $factsOk = ($LASTEXITCODE -eq 0)
-    $facts | ForEach-Object { Write-Host "  $_" }
-    return ($same -and $factsOk)
+    return ($same -and $factsOk -and $layoutOk)
 }
 
 # One test: compile $sources with cl /c, link with link.exe and okay-link, run and compare.
@@ -139,6 +154,9 @@ Try-Test "dll" {
     $dllFacts = & $pedump --compare "$dir\ref\okdll.dll" "$dir\our\okdll.dll"
     $dllOk = ($LASTEXITCODE -eq 0)
     $dllFacts | ForEach-Object { Write-Host "  dll: $_" }
+    $refDllLayout = Test-Layout "link.exe dll" "$dir\ref\okdll.dll"
+    $ourDllLayout = Test-Layout "okay-link dll" "$dir\our\okdll.dll"
+    $dllOk = $dllOk -and $refDllLayout -and $ourDllLayout
     $exeOk = Compare-Runs "dll" "$dir\ref\main.exe" "$dir\our\main.exe"
     return ($dllOk -and $exeOk)
 }

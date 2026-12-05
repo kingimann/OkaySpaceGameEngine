@@ -1,0 +1,1 @@
+bad/cfunc_cast_needs_unsafe.okay:7:16: error OS2009: converting an address to or from a C function pointer needs an `unsafe` block (nothing checks the code there takes these arguments)

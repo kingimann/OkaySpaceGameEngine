@@ -77,9 +77,7 @@ int main() {
         }
         CHECK(bd::InsertBase(23) + (1u << 24) - 1 == 16799809u);   // the last printed insert length
         CHECK(bd::CopyBase(23) + (1u << 24) - 1 == 16779333u);
-        const std::uint32_t blkFirst[26] = {1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625};
-        const int blkBits[26] = {2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24};
-        for (int c = 0; c < 26; ++c) CHECK(bd::BlockCountBase(c) == blkFirst[c] && bd::BlockCountExtra(c) == blkBits[c]);
+        for (int c = 0; c < 26; ++c) CHECK(bd::BlockCountBase(c) == brw::kBlkFirst[c] && bd::BlockCountExtra(c) == brw::kBlkBits[c]);
         CHECK(bd::BlockCountBase(25) + (1u << 24) - 1 == 16793840u);
         // section 8: DOFFSET from NDBITS gives DICTSIZE
         CHECK(bd::WordOffset(4) == 0 && bd::WordOffset(25) == 122784u);

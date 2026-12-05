@@ -1,0 +1,242 @@
+module std.dylib
+import std.os as os
+import std.fs as fs
+import std.os.layer as layer
+
+// Libraries loaded while the program runs (design note 60): a DLL on Windows, a shared object (.so) on Linux. Open
+// loads one, Library.Symbol gives the address of a function or variable in it, Library.Close lets it go. An address is
+// turned into a C function pointer with `as` inside `unsafe` and called with the target's C calling convention:
+//     dylib.Library gl = try dylib.Open("opengl32.dll")
+//     unsafe {
+//         var clear = (try gl.Symbol("glClear")) as extern "C" (unsigned int) => void
+//         clear(16384)
+//     }
+// Where it works: on Windows in programs and in objects, through kernel32 (LoadLibraryW, GetProcAddress, FreeLibrary);
+// on Linux (x64 and ARM64) only in objects (`--emit obj`) linked into a C or C++ program, through that program's C
+// library (dlopen, dlsym, dlclose, dlerror). A Linux program OkayScript writes has no C library, and the C library's
+// loader cannot be started without one, so importing std.dylib there is refused (OS2040) at the import.
+// A Library is not closed when it goes out of scope: function pointers taken from it would point into code that is
+// gone. Close it when nothing taken from it is used any more, or leave it loaded until the program ends.
+// Our own code, written from Microsoft's Win32 reference pages of LoadLibraryW, GetProcAddress and FreeLibrary and
+// "System Error Codes", and POSIX.1-2017's dlopen, dlsym, dlclose and dlerror (RTLD_NOW is 2 in the Linux C libraries).
+
+// Why a library or a symbol could not be had.
+public enum LibraryError {
+    NotFound,              // no such library (Windows 126 ERROR_MOD_NOT_FOUND; Linux: a path that does not exist)
+    NotALibrary,           // not a library for this system (Windows 193 ERROR_BAD_EXE_FORMAT; Linux: not an ELF file)
+    NoSuchSymbol,          // the library has no such name (GetProcAddress or dlsym found nothing)
+    InvalidName,           // a name with a 0 byte in it, or (Windows) not valid UTF-8
+    Closed,                // the Library was closed already (or was never opened)
+    Failed(string reason)  // anything else: the loader's own words (Linux dlerror), or "Windows error N"
+}
+
+// An open library: the system's handle (a Windows HMODULE, or what dlopen gave), 0 when closed.
+public struct Library {
+    unsigned long handle
+
+    public bool IsOpen(this) {
+        return handle != 0
+    }
+
+    // The address of `name` in the library: a function (turn it into a C function pointer with `as`) or a variable.
+    public ptr<unsigned char> Symbol(this, string_view name) throws LibraryError {
+        if (handle == 0) {
+            throw LibraryError.Closed
+        }
+        string c = string("")
+        if (!CName(name, ref c)) {
+            throw LibraryError.InvalidName
+        }
+        unsigned long at = 0
+        unsafe {
+            when os == windows {
+                at = GetProcAddress(handle, c.AsStr().Data()) as unsigned long
+            } else {
+                at = dlsym(handle as ptr<unsigned char>, c.AsStr().Data()) as unsigned long
+            }
+        }
+        if (at == 0) {
+            throw LibraryError.NoSuchSymbol
+        }
+        unsafe {
+            return at as ptr<unsigned char>
+        }
+    }
+
+    // Let the library go (the system unloads it when nothing else holds it). The Library is closed afterwards, also
+    // when the system reports a failure.
+    public void Close(ref this) throws LibraryError {
+        if (handle == 0) {
+            throw LibraryError.Closed
+        }
+        unsigned long h = handle
+        handle = 0
+        when os == windows {
+            int ok = 0
+            unsafe {
+                ok = FreeLibrary(h)
+            }
+            if (ok == 0) {
+                throw WindowsError(layer.LastErrorCode())
+            }
+        } else {
+            int rc = 0
+            unsafe {
+                rc = dlclose(h as ptr<unsigned char>)
+            }
+            if (rc != 0) {
+                throw LibraryError.Failed(LoaderText())
+            }
+        }
+    }
+}
+
+// Load the library `path`. Windows: a name without a folder is searched for as LoadLibraryW does (the program's
+// folder, the system folders, PATH); Linux: as dlopen does (LD_LIBRARY_PATH, the system's list, the usual folders), and
+// a name with a '/' is a path. Every function is bound when it is loaded (RTLD_NOW on Linux), so a missing one is an
+// error here, not a crash later.
+public Library Open(string_view path) throws LibraryError {
+    when os == windows {
+        List<unsigned short> w = List<unsigned short>()
+        if (!layer.Wide(path, ref w)) {
+            throw LibraryError.InvalidName
+        }
+        unsigned long h = 0
+        unsafe {
+            h = LoadLibraryW(layer.Units(ref w))
+        }
+        if (h == 0) {
+            unsigned int code = layer.LastErrorCode()  // read first: the folder check below makes system calls too
+            // LoadLibraryW says 126 (ERROR_MOD_NOT_FOUND) for a folder as well; Linux's dlopen fails on it with its own
+            // words. Both are Failed, so a folder means the same on every system (it is there, but not a library).
+            if (code == 126 && fs.IsDir(path)) {
+                throw LibraryError.Failed(string("a folder, not a library"))
+            }
+            throw WindowsError(code)
+        }
+        return Library { handle = h }
+    } else {
+        string c = string("")
+        if (!CName(path, ref c)) {
+            throw LibraryError.InvalidName
+        }
+        unsigned long h = 0
+        unsafe {
+            h = dlopen(c.AsStr().Data(), kNow) as unsigned long
+        }
+        if (h == 0) {
+            throw OpenFailed(path)
+        }
+        return Library { handle = h }
+    }
+}
+
+// A LibraryError in words.
+public string_view ErrorText(LibraryError e) {
+    match (e) {
+        NotFound => return "no such library"
+        NotALibrary => return "not a library for this system"
+        NoSuchSymbol => return "no such name in the library"
+        InvalidName => return "invalid name"
+        Closed => return "the library is closed"
+        Failed(_) => return "the system's loader refused it"
+    }
+}
+
+// `name` and a 0 byte, as the loader wants it; false when the name holds a 0 byte (it would be cut short there).
+bool CName(string_view name, ref string out) {
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 0) {
+            return false
+        }
+    }
+    out.Append(name)
+    out.PushByte(0)
+    return true
+}
+
+when os == windows {
+    extern "C" {
+        unsigned long LoadLibraryW(ptr<unsigned short> name)
+        ptr<unsigned char> GetProcAddress(unsigned long module, ptr<unsigned char> name)
+        int FreeLibrary(unsigned long module)
+    }
+
+    // A Windows error code ("System Error Codes") as a LibraryError.
+    LibraryError WindowsError(unsigned int code) {
+        if (code == 126) {
+            return LibraryError.NotFound       // ERROR_MOD_NOT_FOUND
+        }
+        if (code == 193) {
+            return LibraryError.NotALibrary    // ERROR_BAD_EXE_FORMAT
+        }
+        if (code == 127) {
+            return LibraryError.NoSuchSymbol   // ERROR_PROC_NOT_FOUND
+        }
+        if (code == 123) {
+            return LibraryError.InvalidName    // ERROR_INVALID_NAME
+        }
+        string why = string("Windows error ")
+        why.AppendU64(code as unsigned long)
+        return LibraryError.Failed(why)
+    }
+} else {
+    extern "C" {
+        ptr<unsigned char> dlopen(ptr<unsigned char> file, int mode)
+        ptr<unsigned char> dlsym(ptr<unsigned char> handle, ptr<unsigned char> name)
+        int dlclose(ptr<unsigned char> handle)
+        ptr<unsigned char> dlerror()
+    }
+
+    const int kNow = 2  // RTLD_NOW: bind every function when the library is loaded
+
+    // The loader's message about the last failure (dlerror), or "" when it has none.
+    string LoaderText() {
+        string out = string("")
+        unsafe {
+            ptr<unsigned char> m = dlerror()
+            if (m as unsigned long != 0) {
+                unsigned long n = 0
+                while (m[n] != 0) {
+                    n++
+                }
+                out.AppendBytes(m, n)
+            }
+        }
+        return out
+    }
+
+    // Why dlopen(path) failed. dlopen says it only in words, so the cases a program can act on are told apart here: a
+    // path (with a '/') that does not exist is NotFound, and a file that does not start as an ELF file does
+    // (0x7F 'E' 'L' 'F', the System V gABI's ELF identification) is NotALibrary; anything else is the loader's words.
+    LibraryError OpenFailed(string_view path) {
+        string why = LoaderText()
+        bool isPath = false
+        for (unsigned long i = 0; i < path.length; i++) {
+            if (path[i] == 47) {
+                isPath = true
+            }
+        }
+        if (isPath && !fs.Exists(path)) {
+            return LibraryError.NotFound
+        }
+        if (isPath && NotElf(path)) {
+            return LibraryError.NotALibrary
+        }
+        return LibraryError.Failed(why)
+    }
+
+    // The file could be read and does not start with the 4 bytes of ELF identification (false when it cannot be read,
+    // such as a folder or a file without permission: the loader's words say more then).
+    bool NotElf(string_view path) {
+        try {
+            fs.File f = try fs.Open(path)
+            string head = string("")
+            unsigned long n = try f.Read(ref head, 4)
+            string_view h = head.AsStr()
+            return !(n == 4 && h[0] == 127 && h[1] == 69 && h[2] == 76 && h[3] == 70)
+        } catch (os.IoError e) {
+            return false
+        }
+    }
+}

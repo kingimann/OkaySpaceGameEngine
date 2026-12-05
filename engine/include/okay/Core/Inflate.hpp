@@ -42,6 +42,17 @@
 
 #include "okay/Core/ImageWrite.hpp"
 
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+// (OKAY_OKAYSCRIPT_CALL, the calling convention of OkayScript's C functions, is in ImageWrite.hpp.)
+// The OkayScript version (okayscript/engine/core/inflate.okay, cmake/OkayScriptSystems.cmake). It writes into the caller's
+// buffer through `grow` (make it `want` bytes long, keep its bytes, give its address); the result is 0 or an error code.
+extern "C" OKAY_OKAYSCRIPT_CALL int okay_inflate(int kind, const std::uint8_t* in, std::uint64_t n, std::uint64_t maxOutput,
+                                                 std::uint64_t hint, std::uint32_t flags, void* ctx,
+                                                 std::uint8_t* (OKAY_OKAYSCRIPT_CALL* grow)(void* ctx, std::uint64_t want),
+                                                 std::uint64_t* outLen, std::uint64_t* consumed);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_inflate_message(int code, std::uint8_t* buf, std::uint64_t cap);
+#endif
+
 namespace okay::inflate {
 
 namespace detail {
@@ -529,17 +540,8 @@ inline bool DynamicBlock(BitReader& br, Output& out, const Options& op, std::str
 inline uint32_t Crc32(const uint8_t* p, size_t n) { return okay::ImageWrite::Crc32(p, n); }
 inline uint32_t Crc32(const std::string& s) { return okay::ImageWrite::Crc32(s); }
 
-inline uint32_t Adler32(const uint8_t* p, size_t n) {
-    constexpr uint32_t kMod = 65521;
-    uint32_t a = 1, b = 0;
-    size_t i = 0;
-    while (i < n) {
-        size_t stop = i + 5552 < n ? i + 5552 : n;   // largest run before 32-bit overflow
-        for (; i < stop; ++i) { a += p[i]; b += a; }
-        a %= kMod; b %= kMod;
-    }
-    return (b << 16) | a;
-}
+// Adler-32: the engine's one copy too, okay::ImageWrite::Adler32.
+inline uint32_t Adler32(const uint8_t* p, size_t n) { return okay::ImageWrite::Adler32(p, n); }
 inline uint32_t Adler32(const std::string& s) { return Adler32(reinterpret_cast<const uint8_t*>(s.data()), s.size()); }
 
 inline uint32_t Le32(const uint8_t* p) { return p[0] | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
@@ -550,10 +552,9 @@ inline uint32_t Le32(const uint8_t* p) { return p[0] | (uint32_t(p[1]) << 8) | (
 // All three clear `out` and return false (with `why` set) on any problem; on success `out` holds exactly the
 // decoded bytes. Input may be any pointer when n == 0.
 
-/// Raw deflate stream (RFC 1951). `consumed` is the number of input bytes used (not meaningful with stopAtMax).
-/// Vec: std::vector<uint8_t> or another vector of bytes (see detail::OutputT).
+/// The C++ RawInto (see RawInto below). Vec: std::vector<uint8_t> or another vector of bytes (see detail::OutputT).
 template <class Vec>
-inline bool RawInto(const uint8_t* in, size_t n, Vec& out, const Options& op, size_t& consumed, std::string& why) {
+inline bool RawIntoCpp(const uint8_t* in, size_t n, Vec& out, const Options& op, size_t& consumed, std::string& why) {
     using namespace detail;
     out.clear();
     BitReader br(in, n);
@@ -586,13 +587,13 @@ inline bool RawInto(const uint8_t* in, size_t n, Vec& out, const Options& op, si
     out.resize(o.size);
     return true;
 }
-inline bool Raw(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, size_t& consumed, std::string& why) {
-    return RawInto(in, n, out, op, consumed, why);
+inline bool RawCpp(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, size_t& consumed, std::string& why) {
+    return RawIntoCpp(in, n, out, op, consumed, why);
 }
 
-/// zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
+/// The C++ ZlibInto (see ZlibInto below).
 template <class Vec>
-inline bool ZlibInto(const uint8_t* in, size_t n, Vec& out, const Options& op, std::string& why) {
+inline bool ZlibIntoCpp(const uint8_t* in, size_t n, Vec& out, const Options& op, std::string& why) {
     using namespace detail;
     out.clear();
     // CMF FLG; CM 8, header check divisible by 31, no preset dictionary
@@ -600,7 +601,7 @@ inline bool ZlibInto(const uint8_t* in, size_t n, Vec& out, const Options& op, s
     const bool badHeader = op.checkTrailer ? (n < 6 || (cmf >> 4) > 7) : n < 2;
     if (badHeader || (cmf & 0x0f) != 8 || ((cmf << 8) | flg) % 31 != 0 || (flg & 0x20)) { why = "not a zlib stream"; return false; }
     size_t used = 0;
-    if (!RawInto(in + 2, n - 2, out, op, used, why)) return false;
+    if (!RawIntoCpp(in + 2, n - 2, out, op, used, why)) return false;
     if (!op.checkTrailer) return true;
     const size_t off = 2 + used;
     if (n - off != 4) { why = "bad zlib trailer"; out.clear(); return false; }
@@ -608,12 +609,12 @@ inline bool ZlibInto(const uint8_t* in, size_t n, Vec& out, const Options& op, s
     if (want != Adler32(out.data(), out.size())) { why = "zlib checksum mismatch"; out.clear(); return false; }
     return true;
 }
-inline bool Zlib(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
-    return ZlibInto(in, n, out, op, why);
+inline bool ZlibCpp(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
+    return ZlibIntoCpp(in, n, out, op, why);
 }
 
-/// One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
-inline bool Gzip(const uint8_t* p, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
+/// The C++ Gzip (see Gzip below).
+inline bool GzipCpp(const uint8_t* p, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
     using namespace detail;
     out.clear();
     // RFC 1952 section 2.3: ID1 ID2 CM FLG MTIME(4) XFL OS, then optional fields, then data, CRC32, ISIZE
@@ -634,13 +635,80 @@ inline bool Gzip(const uint8_t* p, size_t n, std::vector<uint8_t>& out, const Op
     if (flg & 0x02) off += 2;   // FHCRC (not checked)
     if (off > n || n - off < 8) { why = "truncated gzip header"; return false; }
     size_t used = 0;
-    if (!Raw(p + off, n - off, out, op, used, why)) return false;
+    if (!RawCpp(p + off, n - off, out, op, used, why)) return false;
     off += used;
     if (n - off != 8) { why = "trailing bytes after gzip data"; out.clear(); return false; }
     if (Le32(p + off) != Crc32(out.data(), out.size()) || Le32(p + off + 4) != uint32_t(out.size() & 0xffffffffu)) {
         why = "gzip checksum mismatch"; out.clear(); return false;
     }
     return true;
+}
+
+// ---- the entry points the engine calls: the OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_INFLATE),
+// otherwise the C++ one above (kept as the fallback until the migration tracker marks the port verified). Both give the
+// same result, error message and input count for every input (tests/okayscript_compare/interop/inflate_compare.cpp,
+// tests/test_okayscript_systems.cpp).
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+namespace detail {
+template <class Vec>
+OKAY_OKAYSCRIPT_CALL std::uint8_t* GrowVec(void* ctx, std::uint64_t want) {
+    Vec& v = *static_cast<Vec*>(ctx);
+    v.reserve(size_t(want));   // exact: vector::resize alone may over-allocate past the cap
+    v.resize(size_t(want));
+    return v.data();
+}
+// kind: 0 raw, 1 zlib, 2 gzip.
+template <class Vec>
+bool OkayScriptInflate(int kind, const uint8_t* in, size_t n, Vec& out, const Options& op, size_t* consumed, std::string& why) {
+    out.clear();
+    const std::uint32_t flags = (op.stopAtMax ? 1u : 0u) | (op.strictCodes ? 2u : 0u) | (op.checkTrailer ? 4u : 0u);
+    std::uint64_t len = 0, used = 0;
+    const int code = okay_inflate(kind, in, n, op.maxOutput, op.hint, flags, &out, &GrowVec<Vec>, &len, &used);
+    if (code != 0) {
+        char buf[96];
+        const std::uint64_t m = okay_inflate_message(code, reinterpret_cast<std::uint8_t*>(buf), sizeof buf);
+        why.assign(buf, size_t(m < sizeof buf ? m : sizeof buf));
+        out.clear();
+        return false;
+    }
+    out.resize(size_t(len));
+    if (consumed) *consumed = size_t(used);
+    return true;
+}
+} // namespace detail
+#endif
+
+/// Raw deflate stream (RFC 1951). `consumed` is the number of input bytes used (not meaningful with stopAtMax).
+template <class Vec>
+inline bool RawInto(const uint8_t* in, size_t n, Vec& out, const Options& op, size_t& consumed, std::string& why) {
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+    return detail::OkayScriptInflate(0, in, n, out, op, &consumed, why);
+#else
+    return RawIntoCpp(in, n, out, op, consumed, why);
+#endif
+}
+inline bool Raw(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, size_t& consumed, std::string& why) {
+    return RawInto(in, n, out, op, consumed, why);
+}
+/// zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
+template <class Vec>
+inline bool ZlibInto(const uint8_t* in, size_t n, Vec& out, const Options& op, std::string& why) {
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+    return detail::OkayScriptInflate(1, in, n, out, op, nullptr, why);
+#else
+    return ZlibIntoCpp(in, n, out, op, why);
+#endif
+}
+inline bool Zlib(const uint8_t* in, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
+    return ZlibInto(in, n, out, op, why);
+}
+/// One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
+inline bool Gzip(const uint8_t* p, size_t n, std::vector<uint8_t>& out, const Options& op, std::string& why) {
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+    return detail::OkayScriptInflate(2, p, n, out, op, nullptr, why);
+#else
+    return GzipCpp(p, n, out, op, why);
+#endif
 }
 
 } // namespace okay::inflate

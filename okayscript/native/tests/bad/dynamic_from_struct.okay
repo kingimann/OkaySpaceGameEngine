@@ -1,0 +1,10 @@
+module dynamic_from_struct
+
+struct Point {
+    int x
+    int y
+}
+
+void main() {
+    dynamic d = Point { x = 1, y = 2 }
+}

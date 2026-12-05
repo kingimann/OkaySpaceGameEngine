@@ -32,6 +32,10 @@ struct Type {
     bool isSigned = false;
     const Type* elem = nullptr;  // Ptr, Array, Slice
     long long count = 0;         // Array: the number of elements
+    // Array: a SIMD vector type (design note 61): f32x4, f64x2, i8x16, u8x16, i16x8, u16x8, i32x4, u32x4, i64x2, u64x2.
+    // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
+    // methods that work on all lanes at once.
+    bool simd = false;
     int structId = -1;           // Struct
     // Struct of a `class` (design note 38): the value is one word, the address of the object on the heap (a 16-byte
     // header: the strong count, the weak count and the busy word; then the fields). Weak: a `weak` field's reference to
@@ -146,6 +150,7 @@ struct VarInfo {
     bool ownCopy = false;           // in an `own` lambda: the copy of a name it captures
     bool borrowingClosure = false;  // holds a lambda that borrows names (section 29): it cannot move
     int lentToClosure = 0;          // a lambda kept in a variable (made on this line) borrows it: it cannot move
+    int frozenAt = 0;               // walked by a `foreach` over a dynamic (its line): it cannot change in the loop
 };
 
 struct FuncInfo {
@@ -254,6 +259,7 @@ struct GlobalInfo {
     std::vector<InitItem> init;  // everything not listed starts as zero
     int state = 0;
     int tlsOffset = -1;  // a `threadlocal` variable: its offset in each thread's thread-local area (design note 30)
+    bool mapped = false;  // over 1 MiB: the data item holds the address of memory main maps at start (design note 56)
 };
 
 // Calls that are not calls of a function in the program.
@@ -289,7 +295,24 @@ enum Builtin {
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
     kIfaceCall = 42,    // x.M(args) on an interface value: through its vtable (Expr::made the interface, variant M's index)
     // Classes (design note 38)
-    kClassSame = 50     // a == b, a != b on references to class objects with no Equals method: the same object
+    kClassSame = 50,    // a == b, a != b on references to class objects with no Equals method: the same object
+    // SIMD vectors (design note 61); Expr::made is the vector type
+    kVecMake = 60,      // T(), T(x), T(l0, l1, ..): zeros, every lane x, or the lanes
+    kVecLoad = 61,      // T.Load(src, i): lanes src[i] .. src[i + n - 1] of an array or slice (bounds checked)
+    kVecStore = 62,     // v.Store(dst, i): the lanes into dst[i] .. dst[i + n - 1]
+    kVecOp = 63,        // an operator or method on vectors: Expr::vecOp (VecOpCode) says which
+    kVecFromBits = 64   // T.FromBits(v): the same 16 bytes seen as T
+};
+
+// The vector operations of kVecOp (design note 61). Binary operators and methods take the receiver (or left side) and
+// one more vector; Select takes the mask as receiver and two vectors; Shuffle and ShuffleWith their lane numbers in
+// Expr::vecPick.
+enum VecOpCode {
+    kVNone = 0, kVAdd, kVSub, kVMul, kVDiv, kVAnd, kVOr, kVXor, kVAndNot, kVNot, kVNeg, kVAbs, kVSqrt, kVMin, kVMax,
+    kVEq, kVNe, kVLt, kVLe, kVGt, kVGe, kVShl, kVShr, kVShuffle, kVSum, kVAny, kVAll, kVToFloat, kVToInt,
+    kVSame,      // a == b: every lane equal (a bool)
+    kVDiffer,    // a != b: some lane not equal (a bool)
+    kVSelect     // mask.Select(a, b): a's lane where the mask's lane is all ones, else b's
 };
 
 struct Program {
@@ -314,6 +337,7 @@ struct Program {
     // thread's block; the thread-local area's size (a multiple of 16); the functions `spawn` starts (each gets an entry
     // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
     bool usesThreads = false;
+    bool usesMappedGlobals = false;  // a module variable over 1 MiB (design note 56): main maps its memory first
     int tlsSize = 0;
     std::vector<int> cleanupGlobals;  // module variables holding a `C?` (class), cleaned up when main ends (38.7)
     std::vector<int> spawns;

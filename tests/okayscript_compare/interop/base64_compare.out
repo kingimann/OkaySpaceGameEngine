@@ -1,0 +1,7 @@
+encode: 50000 compared, 0 differ
+decode lenient: 50000 compared, 0 differ
+decode padded: 50000 compared, 0 differ
+  (padded: some of the texts accepted)
+decode unpadded: 50000 compared, 0 differ
+  (unpadded: some of the texts accepted)
+identical

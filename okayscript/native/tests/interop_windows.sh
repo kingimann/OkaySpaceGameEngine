@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The C interop programs (interop/*.cpp, run_interop.sh) as Windows x64 programs (design note section 33): each
+# The C interop programs (interop/*.cpp and tests/okayscript_compare/interop/*.cpp, run_interop.sh) as Windows x64 programs (design note section 33): each
 # OkayScript side built with `okayscript build --target windows-x64 --emit obj` (COFF objects, the Microsoft x64
 # convention at their edge, unwind tables) and linked with its C++ side by MinGW's g++ (static, so the program needs no
 # MinGW DLL), then checked with `check_pe --linked` (PE32+ for AMD64, kernel32 imports, a sorted exception directory).
 # Nothing runs here: .github/workflows/okaycodegen-run.yml's Windows job runs them and compares.
 #   interop_windows.sh <okayscript> <check_pe> <out dir>
-# Writes <out dir>/NAME.exe, NAME.out, NAME.err and expect.txt, one "NAME exit-code text" line per program ("text": the
+# Writes <out dir>/NAME.exe (and NAME_lib.dll for a program with an interop/NAME.library), NAME.out, NAME.err and expect.txt, one "NAME exit-code text" line per program ("text": the
 # C++ side writes through the C runtime, which ends lines with \r\n on Windows; the runner compares with \r\n made \n).
 # A program whose interop/NAME.only does not name windows-x64 is left out. MINGW_CXX names the compiler
 # (default x86_64-w64-mingw32-g++).
@@ -20,18 +20,23 @@ source ./interop_sources.sh
 CXX="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
 : > "$OUT/expect.txt"
 count=0
-for cpp in interop/*.cpp; do
+interop_programs "$ROOT"
+for cpp in "${programs[@]}"; do
   name="$(basename "$cpp" .cpp)"
-  base="interop/$name"
+  base="${cpp%.cpp}"
   if [[ -f "$base.only" ]] && ! grep -qw windows-x64 "$base.only"; then continue; fi
-  interop_sources "$name" "$ROOT"
+  interop_sources "$base" "$ROOT"
   objs=()
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).obj"
     "$OK" build "$src" --target windows-x64 --emit obj "${flags[@]}" -o "$obj" --map "$obj.map"
     objs+=("$obj")
   done
-  "$CXX" -std=c++17 -O2 -Wall -static -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
+  "$CXX" -std=c++17 -O2 -Wall -static "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
+  # interop/NAME.library: a DLL the program loads while it runs (std.dylib, design note 60), beside it as NAME_lib.dll
+  if [[ -f "$base.library" ]]; then
+    "$CXX" -std=c++17 -O2 -Wall -shared -static -Wl,--fatal-warnings -o "$OUT/${name}_lib.dll" -x c++ "$base.library"
+  fi
   for obj in "${objs[@]}"; do
     "$CHECK" --linked "$OUT/$name.exe" "$obj.map" || { echo "FAIL $name.exe: check_pe --linked ($obj.map)"; exit 1; }
     rm -f "$obj" "$obj.map"

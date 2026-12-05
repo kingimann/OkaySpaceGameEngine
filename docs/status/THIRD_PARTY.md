@@ -4,7 +4,7 @@
 >
 > **Status:** Reference page for this feature. Kept as written; not extended (rule 5).
 >
-> **Last checked:** 2026-11-26 (two sections added by the IP audit, `provenance_audit.md` 2026-11-26; the rest as on 2026-11-20).
+> **Last checked:** 2026-12-05 (the OkayRenderer section: bgfx, bx, bimg); 2026-11-26 (two sections added by the IP audit, `provenance_audit.md` 2026-11-26; the rest as on 2026-11-20).
 
 OkaySpace is mostly our own code. This page lists what we wrote, and the outside libraries and
 services we build on, with their licences. The engine itself is proprietary (see `LICENSE`); third-party components keep their own licences.
@@ -29,7 +29,7 @@ Services run by other companies (Steamworks, Photon, our hosting) are not librar
 | Area | Where | What it is |
 |---|---|---|
 | Engine core | `engine/` | Scene and GameObject model, components, serialization, property registry, save games, localization, time and loop, object pooling |
-| Rendering | `engine/src/Render`, `engine/include/okay/Render` | Our own software renderer plus OpenGL, Direct3D 11 and Direct3D 12 backends, camera stack, lighting, post-processing |
+| Rendering | `engine/src/Render`, `engine/include/okay/Render` | Our own software renderer plus OpenGL, Direct3D 11 and Direct3D 12 backends, camera stack, lighting, post-processing; OkayRenderer (`Render/OkayRenderer`, ours) on top of bgfx (below) |
 | Physics | `engine/` | 2D and 3D physics, joints, ragdolls, queries, fixed-step simulation |
 | Animation and IK | `engine/src/Animation` | Animators, state machines, humanoid rig mapping, root motion, foot, hand and full-body IK |
 | Audio | `engine/src/Audio` | Mixer, groups, music player, one-shots, and our own MP3, Ogg Vorbis and FLAC decoders |
@@ -55,6 +55,28 @@ Services run by other companies (Steamworks, Photon, our hosting) are not librar
 | ~~[ImGuiColorTextEdit](https://github.com/BalazsJako/ImGuiColorTextEdit)~~ | Was: the script editor's code view (vendored in `editor/vendor/TextEditor.*`) | MIT | **Removed** (2026-11-23, branch `claude/third-party-4`). The script editor's code is our own `OkayUI::CodeEdit` (`docs/ui/own_ui_code_editor.md`); the palette and language types the editor took from its header are ours in `editor/ScriptEditorCodeEdit.hpp` | Done. Not run on Windows yet |
 | ~~TweetNaCl (public domain, ported to C++)~~ | Was: Ed25519 and SHA-512 when there is no libsodium and no `OKAY_OWN_CRYPTO` (anti-cheat manifest, launcher) | Public domain | **Removed.** `engine/include/okay/AntiCheat/AntiCheatCrypto.hpp` is now a thin wrapper with no crypto code of its own | Done. Without libsodium (and with `OKAY_OWN_CRYPTO`) `okayac::ed25519` and `okayac::sha512::Hash` use `okay::crypto`, our own code (static library `okay_crypto`); libsodium stays the preferred Ed25519 where it is built. `okay::crypto` has **not** had its outside review yet (`CLAUDE.md` rule 18); the owner approved this replacement. `tests/test_anticheat_golden.cpp` pins what the old port answered (recorded before it was deleted) |
 | curl (external program, not linked) | Downloads in the launcher and editor, HTTP calls on Linux and macOS | curl licence | Run as a program from the user's system | **No longer used by any shipped program (`claude/no-curl-1`, 2026-11-25):** our own HTTP/1.1 client `okay::ownhttp` (`docs/platform/own_http.md`) on Linux, with the system OpenSSL loaded at run time for TLS (a system library we call, not linked or shipped); WinHTTP on Windows; no client on macOS. The last curl leftover in shipped code, the sign-in error text that translated curl's exit codes, now translates our own client's errors instead (2026-11-26, `claude/own-code-quick-1`). Still run as a program only by CI and release scripts (`scripts/*.sh`, `.github/workflows/`) and by our own build tool's tarball download (`tools/okaybuild/okay-build.cpp`, not used by CMake, CI or releases) |
+
+## OkayRenderer's foundation: bgfx, bx and bimg (allowed by the owner, 2026-12-05)
+
+The one exception to "everything ours" for rendering (CLAUDE.md rule 19h, the owner's words there): OkayRenderer is built
+on bgfx (docs/rendering/okay_renderer.md). Not planned for removal: it is the foundation, kept as **our fork** in
+`third_party/bgfx/` (pinned commits, our changes and how to pull an update: `third_party/bgfx/README.okay.md`). Built by
+our own CMake; compiled into the engine, so into every desktop program and exported game (`OKAY_RENDERER_BGFX`, ON on
+Linux and Windows). Only OkayRenderer's backend folder may include their headers (`scripts/branch_lint.py bgfx`).
+Licence notices: `dist/THIRD_PARTY_NOTICES.txt` items 11 and 12 (sections L and M), shipped with every package; the
+licence files themselves stay in the fork beside the code.
+
+| Library | Upstream commit | Used for | Licence | Kept |
+|---|---|---|---|---|
+| [bgfx](https://github.com/bkaradzic/bgfx) | `b0dfc53a` (2026-12-04) | the graphics API layer: Direct3D 11 / 12, Vulkan, OpenGL, Metal, Noop | BSD 2-clause | `include/`, `src/` |
+| [bx](https://github.com/bkaradzic/bx) | `c6b9a68a` (2026-12-04) | bgfx's base library | BSD 2-clause | `include/`, `src/` |
+| [bimg](https://github.com/bkaradzic/bimg) | `38ceda5c` (2026-11-21) | texture format conversion inside bgfx | BSD 2-clause | `include/`, `src/image.cpp` |
+| astc-encoder (in bimg) | as in bimg | ASTC texture decoding | Apache-2.0 | `include/`, `source/` |
+| Khronos API headers (in bgfx) | as in bgfx | OpenGL, GLES, EGL, GLX, WGL, Vulkan declarations | MIT, Apache-2.0, Apache-2.0 OR MIT (in each file) | headers |
+| DirectX-Headers (in bgfx) | as in bgfx | Direct3D 12 and DXGI declarations (MinGW's are too old) | MIT | `include/` |
+| renderdoc_app.h (in bgfx) | as in bgfx | talks to the RenderDoc debugger when it is installed | MIT | one header |
+| h264.h (in bgfx) | as in bgfx | H.264 header parsing for bgfx's video decoding | MIT | one header |
+| metal-cpp (in bgfx) | as in bgfx | the Metal backend (Apple builds only, not made yet) | Apache-2.0 | one header |
 
 ## Built into what we ship, but not ours (added 2026-11-26, `provenance_audit.md` A5 to A7)
 

@@ -40,19 +40,27 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okay {
 namespace oshader {
 
-enum class Type : std::uint8_t { Void, Bool, Float, Vec2, Vec3, Vec4, Texture };
+/// Mat4 exists only in programs (CompileProgram): a 4x4 float matrix read from a uniform.
+enum class Type : std::uint8_t { Void, Bool, Float, Vec2, Vec3, Vec4, Texture, Mat4 };
 const char* TypeName(Type t);
-int Width(Type t);   ///< floats in a value of the type (bool = 1, texture = 0)
+int Width(Type t);   ///< floats in a value of the type (bool = 1, texture = 0, mat4 = 16)
 
 /// One problem in a source file, with its 1-based line and column.
 struct Diagnostic {
     int line = 0, col = 0;
     std::string message;
+    /// Which text the line and column are in when it is not the file itself: "surface" for a surface spliced into a
+    /// program (CompileProgram's ProgramOptions::surface). Empty for the file.
+    std::string where;
+    Diagnostic() = default;
+    Diagnostic(int l, int c, std::string m, std::string w = std::string())
+        : line(l), col(c), message(std::move(m)), where(std::move(w)) {}
     /// "file:line:col: error: message" (file may be empty).
     std::string ToString(const std::string& file = std::string()) const;
 };
@@ -180,6 +188,99 @@ bool GetParam(const std::string& text, const std::string& name, float* out, int 
 std::string SetParam(const std::string& text, const std::string& name, const float* v, int n);
 std::string GetTextParam(const std::string& text, const std::string& key);
 std::string SetTextParam(const std::string& text, const std::string& key, const std::string& value);
+
+// ---- Programs: a whole vertex + fragment program in one file -----------------------
+// A program file declares `program;` and writes both stages in the same language as a surface:
+//
+//   shader "Okay/Unlit";
+//   program;
+//   attribute vec3 a_position;           // bgfx's attribute names (a_position, a_normal, a_texcoord0, ...)
+//   attribute vec2 a_texcoord0;
+//   varying vec2 v_uv;                   // written by the vertex stage, read by the fragment stage
+//   uniform vec4 u_tint;                 // vec4 or mat4, optionally an array: uniform vec4 u_lights[8];
+//   property color tint = (1, 1, 1);     // a material value: uniform okp_tint
+//   texture albedo;                      // sampler s_albedo, texture stage = its place in the file
+//   vertex {
+//       v_uv = a_texcoord0;
+//       clip = u_modelViewProj * vec4(a_position, 1.0);   // bgfx's own uniforms need no declaration
+//   }
+//   fragment {
+//       color = sample(albedo, v_uv) * vec4(tint, 1.0);
+//   }
+//
+// Stage values: the vertex stage writes `clip` (vec4, the clip-space position); the fragment stage reads `fragcoord`
+// (vec4, the window position: like bgfx itself, y grows down on Direct3D, Metal and Vulkan and up on OpenGL) and
+// writes `color` (vec4, colour attachment 0; a fragment stage that never writes it is depth-only). Arrays are indexed
+// with a whole number or a loop variable whose whole range fits (checked when compiling, so no backend ever reads past
+// an array). sample(t, uv) is fragment-only; sampleLevel(t, uv, lod) works in both stages. The statement `surface;`
+// in the fragment stage splices in the statements of a surface file (ProgramOptions::surface): they read and write the
+// fragment stage's locals named after the surface inputs and outputs (uv, position, view, vcolor, time, albedo,
+// emission, alpha, normal, metallic, specular, shininess), so one lit program lights every custom surface. Without a
+// surface `surface;` does nothing. Defines (ProgramOptions::defines) are read-only float names; the program also sees
+// HAS_SURFACE and SURFACE_UNLIT (1 or 0).
+//
+// One program becomes, per stage: GLSL (no #version line: bgfx's OpenGL renderer adds `#version 430` and its OpenGL ES
+// renderer `#version 300 es`; the text is valid for both), HLSL Shader Model 5 (for Direct3D 11 and 12 through
+// D3DCompile), MSL (bgfx's Metal conventions) and SPIR-V 1.0 (bgfx's Vulkan binding model). The uniform layout
+// (ProgramStage::uniforms) is what the bgfx shader binary lists (OkayRenderer/ShaderBinary.hpp). There is no CPU form:
+// the software renderer runs surfaces only.
+
+enum class Stage : std::uint8_t { Vertex, Fragment };
+
+/// One uniform a program stage reads.
+struct ProgramUniform {
+    enum class Kind : std::uint8_t { Vec4, Mat4, Sampler };
+    std::string name;          ///< bgfx's name: "u_modelViewProj", "u_lights", "okp_tint" (a property), "s_albedo" (a texture)
+    Kind kind = Kind::Vec4;
+    int count = 1;             ///< array length (1 = one value)
+    bool predefined = false;   ///< one of bgfx's own uniforms (bgfx sets it; the program does not create it)
+    /// Vec4 / Mat4: byte offset in the stage's uniform block (16 per vec4, 64 per mat4, in order). Sampler: the
+    /// texture stage (bgfx::setTexture's first argument).
+    int offset = 0;
+    /// Property uniforms: the property's index in CompiledProgram::props (else -1). Sampler: the texture index.
+    int index = -1;
+};
+struct ProgramAttribute { std::string name; Type type = Type::Vec3; };
+struct ProgramVarying { std::string name; Type type = Type::Vec4; };
+
+struct ProgramStage {
+    std::vector<ProgramUniform> uniforms;   ///< the block's members in order, then the samplers
+    int blockSize = 0;                      ///< bytes of the uniform block (0: none)
+    std::string glsl, hlsl, msl;            ///< the stage in each text language (see above)
+    std::vector<std::uint32_t> spirv;       ///< SPIR-V 1.0 module (empty unless ProgramOptions::spirv)
+};
+
+struct CompiledProgram {
+    bool ok = false;
+    std::vector<Diagnostic> errors;
+    std::string name;
+    std::vector<Property> props;              ///< material properties (the surface's first, then the program's)
+    std::vector<TextureSlot> textures;        ///< texture i is sampler "s_<name>" at texture stage i
+    std::vector<ProgramAttribute> attributes; ///< what the vertex stage reads, in input order (SPIR-V location i)
+    std::vector<ProgramVarying> varyings;     ///< every declared varying, in order (location i)
+    bool writesColor = false;                 ///< the fragment stage writes `color`
+    bool usesDiscard = false;
+    bool hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
+    ProgramStage vertex, fragment;
+    const ProgramStage& StageOf(Stage s) const { return s == Stage::Vertex ? vertex : fragment; }
+    std::string FirstError(const std::string& file = std::string()) const;
+};
+
+struct ProgramOptions {
+    /// Read-only float names the program can test (`if (SHADOWS > 0.5)`); part of the shader cache key.
+    std::vector<std::pair<std::string, float>> defines;
+    /// A surface file's text, spliced in at `surface;` (empty: none).
+    std::string surface;
+    bool spirv = true;   ///< also write the SPIR-V modules
+};
+/// Compile a program file. Never throws; hostile input gives errors, not crashes.
+CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& options = ProgramOptions());
+/// bgfx's attribute names a program may declare (a_position, a_normal, a_tangent, a_bitangent, a_color0..3,
+/// a_indices, a_weight, a_texcoord0..7) and its per-instance data i_data0..15 (vec4 each).
+bool IsProgramAttributeName(const std::string& name);
+constexpr int kMaxProgramTextures = 16;   ///< bgfx's texture stages (BGFX_CONFIG_MAX_TEXTURE_SAMPLERS)
+constexpr int kMaxVaryings = 15;
+constexpr int kMaxProgramProperties = 64;   ///< a lit program's own properties plus a surface's
 
 // ---- Shader files ---------------------------------------------------------------
 

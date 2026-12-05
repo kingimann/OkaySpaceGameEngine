@@ -13,6 +13,7 @@
 // not restored. GL errors are left for the caller to read (GLRenderer checks once per frame).
 // Written by us from the OpenGL 2.1 and 3.3 specifications.
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Debug/RenderStats.hpp"   // ShaderBuildScope: shader build count and time (tools/render_bench)
 #include "okay/Core/Log.hpp"
 
 #include "../GLRendererInternal.hpp"
@@ -347,7 +348,7 @@ ShaderHandle GLDevice::CreateShader(const ShaderDesc& d) {
     GLuint prog = g.CreateProgram();
     g.AttachShader(prog, vs); g.AttachShader(prog, fs);
     for (std::size_t i = 0; i < d.attributes.size(); ++i) g.BindAttribLocation(prog, (GLuint)i, d.attributes[i].c_str());
-    g.LinkProgram(prog);
+    { ShaderBuildScope build; g.LinkProgram(prog); }
     GLint ok = 0; g.GetProgramiv(prog, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) {

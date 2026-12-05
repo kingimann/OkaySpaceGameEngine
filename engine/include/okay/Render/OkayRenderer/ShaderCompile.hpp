@@ -1,0 +1,60 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// OkayRenderer shader compile: an .okayshader program (and optionally a surface spliced into it) to the two bgfx shader
+// containers (ShaderBinary.hpp) for one target.
+//
+//   okr::ProgramBinaries b = okr::BuildProgram(source, options, okr::ShaderTarget::Spirv);
+//   if (b.ok) { vs = bgfx::createShader(bgfx::copy(b.vertex.data(), ...)); fs = ...; prog = bgfx::createProgram(vs, fs); }
+//
+// Glsl, Spirv and Msl are made by our own compiler on every platform. Dxbc (Direct3D 11 and 12) needs Microsoft's
+// compiler: on Windows desktop D3DCompile (d3dcompiler_47.dll, which ships with Windows and which the engine already
+// links) turns our HLSL into Shader Model 5 bytecode; everywhere else, and in the Xbox UWP build (where an app may not
+// call D3DCompile), Dxbc can only come from the shader cache (ShaderCache.hpp) filled on a Windows machine.
+// UNVERIFIED: the Dxbc path has never run (no Windows here); only its HLSL text is checked, by our tests' text checks.
+// ---------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Render/OkayShader.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace okay {
+namespace okr {
+
+/// What the engine needs to know about a program to use it (kept in the shader cache with the binaries, so a cache
+/// hit needs no compile): its material properties and textures and how it blends.
+struct ProgramInfo {
+    std::string name;
+    std::vector<oshader::Property> props;        ///< uniform "okp_<name>" (vec4) each
+    std::vector<oshader::TextureSlot> textures;  ///< sampler "s_<name>" at texture stage i
+    bool writesColor = true;
+    bool hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
+};
+
+struct ProgramBinaries {
+    bool ok = false;
+    std::string error;                     ///< first problem ("file:line:col: error: ..." for a source error)
+    ShaderTarget target = ShaderTarget::Glsl;
+    std::vector<std::uint8_t> vertex, fragment;   ///< bgfx shader containers (WriteShaderBinary)
+    ProgramInfo info;
+    bool fromCache = false;                ///< filled from ShaderCache without compiling
+};
+
+/// Whether this machine can compile shaders for `target` now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
+/// `why` says what is missing when false. A renderer backend whose target cannot be compiled AND whose shaders are not
+/// in the cache must not be offered (OkayRenderer's capability check).
+bool CanCompileTarget(ShaderTarget target, std::string* why = nullptr);
+
+/// One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
+/// profile vs_5_0 / ps_5_0. False with `error` set on failure, and always false off Windows desktop.
+bool CompileHlsl(const std::string& hlsl, oshader::Stage stage, std::vector<std::uint8_t>& out, std::string& error);
+
+/// Compile and wrap both stages. `file` names the source in error messages.
+ProgramBinaries BuildProgram(const std::string& source, const oshader::ProgramOptions& options, ShaderTarget target,
+                             const std::string& file = std::string());
+/// The same from an already compiled program (no second compile).
+ProgramBinaries BuildProgram(const oshader::CompiledProgram& program, ShaderTarget target);
+
+} // namespace okr
+} // namespace okay

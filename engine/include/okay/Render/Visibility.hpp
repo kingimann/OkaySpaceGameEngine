@@ -45,6 +45,12 @@ struct Frame {
     /// Mesh for a shadow pass. Null when this camera's LOD culled the object.
     /// Camera-frustum and occlusion do not apply: a hidden caster can still shade.
     const Mesh* ShadowMesh(const GameObject* go, const MeshRenderer* mr) const;
+    /// The mesh `go` draws into a shadow view whose light view-projection gives `lightFr`, or null when it casts none
+    /// there: inactive, first-person only, hidden from this camera (`ignore`), no enabled solid MeshRenderer that casts
+    /// shadows, transparent (alpha < 1), dropped by this camera's LOD, empty, or outside the light's view. The one rule
+    /// every GPU renderer's shadow pass uses (GLRenderer, OkayRenderer); `mrOut` receives the MeshRenderer.
+    const Mesh* ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                             const MeshRenderer** mrOut = nullptr) const;
     /// False when this camera should not draw the object (mask, frustum, occlusion, LOD).
     bool Visible(const GameObject* go) const;
     /// LOD (or display) mesh for a visible object. Null when not visible.

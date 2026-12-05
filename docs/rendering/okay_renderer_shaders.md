@@ -156,8 +156,15 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 - **Writes** go to a temporary file renamed into place. A read-only cache (an exported game) reads hits and writes
   nothing. Sources that do not compile are never stored.
 - **Export:** `okr::Precompile(cache, programs, targets)` builds every program for every target this machine can make,
-  so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Not wired yet** into
-  the exporter: the export step that calls it comes with OkayRenderer in the player.
+  so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
+  exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
+  `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
+  (with `SKINNED`), every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
+  SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
+  cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game
+  compiles nothing it was exported with. A read-only cache refuses to compile for a target this machine cannot make
+  (Direct3D without `D3DCompile`) instead of failing later.
 
 ## Hot reload
 
@@ -167,7 +174,18 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 cache) and `OnSwap` gets the new binaries, where the renderer makes the new bgfx program and destroys the old one. An edit
 that does not compile keeps the last good program running and logs the error once (`[okr shader] file:line:col: error:
 ...`). A deleted file is an error, the last good program stays. Editing the surface file rebuilds the program it is
-spliced into. **Not wired yet** into the editor's frame loop: OkayRenderer calls `Poll` once a frame.
+spliced into. OkayRenderer calls `Poll` once a frame.
+
+**Stage 3 (wired):**
+
+- **The pass programs and the variants** reload too: with `OKAY_SHADER_DIR` set, `SceneRenderer` looks at the stamps of
+  `sky`, `post`, `particles`, `lineardepth` and `contactshadow` every 250 ms and builds the passes again when one changed;
+  when `lit` or `shadow` is swapped, their `SKINNED` and `INSTANCED` variants (and the custom surfaces spliced into `lit`)
+  are built again from the new text at the next frame.
+- **The editor watches the project's `.okayshader` files** (`oshader::ShaderFileWatch`, once a second, `Assets` and its
+  folders, hidden folders skipped): a saved file is compiled at once and the Console says `[shader] reloaded name.okayshader`,
+  or shows the first error (`[shader] file:line:col: ...`, drawn in magenta until fixed). Every renderer draws the new version
+  at its next frame (they all read `oshader::LoadShaderFile`). `OKAY_SHADER_HOT_RELOAD=0` turns the watch off.
 
 ## Tests
 
@@ -177,7 +195,10 @@ spliced into. **Not wired yet** into the editor's frame loop: OkayRenderer calls
   the layout; a small program's container checked byte by byte; every cut length refused; the MSL checker on every MSL
   stage; the HLSL offsets; 30 language rules (one error each), defines, dead branches, surface splicing; the cache (miss,
   hit, keys, damage at many places, read-only, Precompile of 11 programs x 3 targets, a second export compiling nothing);
-  hot reload (surface edit, broken edit, fix, program edit, cache hit, interval, deleted file).
+  hot reload (surface edit, broken edit, fix, program edit, cache hit, interval, deleted file); the editor's file watch
+  (first look records only, a new file, a broken edit, the fix, the interval, a removed file, hidden folders skipped); the
+  exporter's `PrecompileScenePrograms` for GLSL and SPIR-V with a custom surface, a second export finding every program,
+  and the player's read-only runtime cache answering an `INSTANCED` lit build without compiling.
 - `okr_shaders_gl` (`tests/test_okr_shaders_gl.cpp`, Mesa llvmpipe under Xvfb): every program and every surface variant
   compiled and linked as GLSL 4.30 and as ESSL 3.00; the clear program, an arrays / loop / mat4 / clamped-index program
   and the lit program drawn and their centre pixels checked against hand-worked values.

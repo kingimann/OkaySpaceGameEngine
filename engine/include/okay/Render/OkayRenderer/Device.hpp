@@ -55,6 +55,10 @@ struct Caps {
     std::uint32_t maxTextureSize = 0;
     std::uint32_t maxViews = 0;
     std::uint32_t maxTextureSamplers = 0;
+    std::uint8_t maxSamples = 1;            ///< the most samples per pixel a render target can have (MSAA)
+    bool gpuTiming = false;                 ///< FrameStats::gpuMs is measured (timer queries)
+    bool instancing = false;                ///< SetTransientInstances works
+    std::uint16_t maxTransforms = 1;        ///< matrices one SetTransform may give a draw (u_model's size)
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -65,7 +69,8 @@ struct RenderTargetHandle { std::uint16_t id = 0xffff; bool Valid() const { retu
 struct ProgramHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
 struct UniformHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
 
-enum class Attrib : std::uint8_t { Position, Normal, Tangent, Color0, TexCoord0, TexCoord1, Count };
+/// Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
+enum class Attrib : std::uint8_t { Position, Normal, Tangent, Color0, TexCoord0, TexCoord1, Indices, Weight, Count };
 
 /// One vertex stream: float attributes, packed in order.
 struct VertexLayout {
@@ -80,8 +85,11 @@ enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
 
 /// Sampling of a texture stage.
 struct SamplerDesc {
-    bool linear = true;          ///< bilinear; false = nearest
+    bool linear = true;          ///< bilinear; false = nearest (also between mip levels)
     bool clamp = false;          ///< clamp to edge; false = repeat
+    bool mirror = false;         ///< mirrored repeat (when not clamped)
+    bool mipNearest = false;     ///< the nearest mip level instead of a blend of two (bilinear rather than trilinear)
+    bool anisotropic = false;    ///< anisotropic filtering at the device's maximum (textures seen at grazing angles)
     bool compareLessEqual = false;   ///< a depth texture sampled as a shadow map (hardware depth compare, 0 or 1 per tap)
 };
 
@@ -89,6 +97,10 @@ struct TextureDesc {
     int width = 0, height = 0;
     TextureFormat format = TextureFormat::RGBA8;
     SamplerDesc sampler;
+    /// A mip chain (RGBA8): `mipCount` levels, level i at mipLevels[i], each half the size of the one before (at least 1)
+    /// down to 1 x 1; level 0 is `rgba` of CreateTexture. 0 or 1: no mip levels. A chain that is not complete is ignored.
+    const void* const* mipLevels = nullptr;
+    int mipCount = 0;
 };
 
 /// An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
@@ -100,6 +112,10 @@ struct RenderTargetDesc {
     TextureFormat depthFormat = TextureFormat::Depth24;
     bool depthSampled = false;   ///< the depth buffer can be bound as a texture (RenderTargetDepth)
     bool readBack = false;       ///< ReadRenderTarget works on it (a CPU copy is kept ready)
+    /// Samples per pixel: 1, 2, 4, 8 or 16 (multisampling). The colour is resolved to one sample when it is sampled or
+    /// read back; a multisampled depth buffer cannot be sampled (depthSampled is ignored). A count the device cannot do
+    /// is lowered to the nearest one it can (Caps::maxSamples).
+    std::uint8_t samples = 1;
 };
 
 /// Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
@@ -134,6 +150,11 @@ struct ViewDesc {
     bool clearDepth = false;
     float clearDepthValue = 1.0f;
     bool sequential = true;      ///< draw in submit order (the scene sorts its items itself)
+    /// The view's camera, for programs that read bgfx's own camera uniforms (u_viewProj, u_invViewProj, u_view,
+    /// u_proj, u_modelViewProj, ...): column-major, OpenGL clip space as everywhere here. Without it those are identity.
+    bool camera = false;
+    float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float proj[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
 /// Fixed-function state of one draw.
@@ -144,8 +165,23 @@ struct RenderState {
     bool depthWrite = true;
     bool colorWrite = true;
     bool alphaWrite = true;
-    bool alphaBlend = false;     ///< src*a + dst*(1-a)
+    bool alphaBlend = false;     ///< src*a + dst*(1-a) on all four channels (same as blend = Blend::Alpha)
+    /// How the colour is combined with the target (used when alphaBlend is false):
+    ///   Alpha     colour and alpha: src*a + dst*(1-a)
+    ///   Over      colour src*a + dst*(1-a), alpha a + dst*(1-a): the coverage grows (particles over a cleared sky)
+    ///   Add       colour src*a + dst, alpha kept
+    ///   Sum       colour and alpha: src + dst
+    ///   Multiply  colour and alpha: src * dst (a picture multiplied onto the target)
+    enum class Blend : std::uint8_t { None, Alpha, Over, Add, Sum, Multiply };
+    Blend blend = Blend::None;
     Cull cull = Cull::Back;
+};
+
+/// The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+struct ViewTiming {
+    std::uint16_t view = 0;
+    double cpuMs = 0.0;
+    double gpuMs = -1.0;      ///< negative: no GPU time for this view (no timer, or not answered yet)
 };
 
 /// Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
@@ -153,6 +189,35 @@ struct FrameStats {
     std::uint32_t draws = 0;
     std::uint32_t views = 0;
     std::uint64_t frame = 0;
+    std::uint64_t triangles = 0;        ///< primitives the API drew in that frame (as bgfx counted them)
+    std::uint32_t blits = 0;            ///< texture copies (the read-back's among them)
+    double cpuMs = 0.0;                 ///< the device's own CPU time to run the frame
+    /// GPU time of the newest frame the timer queries have answered for (Caps::gpuTiming; may lag a frame or two);
+    /// negative when not measured.
+    double gpuMs = -1.0;
+    std::uint64_t gpuFrame = 0;         ///< which frame gpuMs belongs to (the API's frame number, as apiFrame)
+    std::uint64_t apiFrame = 0;         ///< the API's number of the frame that drew (GpuTime finds its GPU time later)
+    std::int64_t textureBytes = -1;     ///< memory of textures and render targets as the device counts it (-1: unknown)
+    std::uint32_t uploads = 0;          ///< buffers and textures created or updated during the frame
+    std::uint64_t uploadBytes = 0;
+    std::uint32_t readbacks = 0;        ///< ReadRenderTarget calls
+    std::uint32_t presents = 0;         ///< window and host targets drawn (frames shown without a read-back)
+    /// Per view, in the order the API ran them (only while SetProfiling(true)): the newest GPU times the timer queries have
+    /// answered for, which may be a frame or two old (as gpuMs).
+    std::vector<ViewTiming> viewTimes;
+};
+
+/// How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+struct DeviceOptions {
+    /// The host's own API device, so the device draws into the host's textures with no read-back (CreateHostTarget):
+    /// ID3D11Device* for Direct3D 11; for OpenGL on Windows the host's HGLRC, current on this thread when the device starts.
+    /// Null: the device makes its own.
+    void* sharedDevice = nullptr;
+    /// The backend `sharedDevice` belongs to (Direct3D 11 for a painter's ID3D11Device*). Any other backend the device tries
+    /// starts on its own API device, as without one: a host's device is never handed to the wrong API.
+    Backend sharedFor = Backend::Direct3D11;
+    /// The native display for window targets on Linux (X11 Display*); null: the default display.
+    void* nativeDisplay = nullptr;
 };
 
 /// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
@@ -175,6 +240,14 @@ public:
     /// The colour or depth texture of a target, to sample in a later view.
     virtual TextureHandle      RenderTargetColor(RenderTargetHandle rt) = 0;
     virtual TextureHandle      RenderTargetDepth(RenderTargetHandle rt) = 0;
+    /// A target that is a window (a swap chain): HWND on Windows, the X11 Window id on Linux, ANativeWindow* on Android,
+    /// CAMetalLayer* on Apple. Colour only, w*h; Frame() shows what its view drew. Invalid (LastError) where the API
+    /// cannot draw to a second window.
+    virtual RenderTargetHandle CreateWindowTarget(void* nativeWindow, int width, int height) = 0;
+    /// A target that is a texture the host made on the device it shared (DeviceOptions::sharedDevice): ID3D11Texture2D*
+    /// (made with render-target binding) or an OpenGL texture name. Colour only, w*h RGBA8. Drawing into it needs no
+    /// read-back: the host shows its texture. Invalid (LastError) when the device was not started on the host's device.
+    virtual RenderTargetHandle CreateHostTarget(std::uint64_t nativeTexture, int width, int height) = 0;
     /// Invalid (with LastError) when the device has no source in its language or the driver refuses it.
     virtual ProgramHandle      CreateProgram(const ProgramDesc& desc) = 0;
     /// A uniform of `program` by name (as declared in its ProgramDesc).
@@ -191,9 +264,17 @@ public:
     // ---- one draw: set what it needs, then Submit (which clears the draw's settings) ----
     virtual void SetUniform(UniformHandle u, const float* values, std::uint16_t count = 1) = 0;
     virtual void SetTexture(std::uint8_t stage, UniformHandle sampler, TextureHandle tex, const SamplerDesc& s) = 0;
-    virtual void SetVertexBuffer(VertexBufferHandle vb) = 0;
+    /// Vertices [first, first + count) of `vb` for this draw (all of them by default).
+    virtual void SetVertexBuffer(VertexBufferHandle vb, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu) = 0;
     /// Vertices for this draw only (copied now; gone after the frame). False when the frame's space ran out.
     virtual bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
+    /// Per-instance data for this draw only (instancing, Caps::instancing): `count` records of `stride` bytes (a
+    /// multiple of 16, at most 64), read by the vertex stage as i_data0, i_data1, ... (one vec4 per 16 bytes). The
+    /// draw is repeated once per record. False when the frame's space ran out or instancing is missing.
+    virtual bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) = 0;
+    /// The object's matrix (column-major) for programs that read bgfx's u_model / u_modelViewProj; `count` > 1 fills
+    /// u_model[0..count-1] (GPU skinning: one matrix per joint, at most Caps::maxTransforms).
+    virtual void SetTransform(const float* model, std::uint16_t count = 1) = 0;
     virtual void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu) = 0;
     virtual void SetState(const RenderState& s) = 0;
     virtual void Submit(std::uint16_t view, ProgramHandle program) = 0;
@@ -204,6 +285,11 @@ public:
     /// false when the target is not readable or the device failed.
     virtual bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
     virtual FrameStats LastFrame() const = 0;
+    /// Time every view (FrameStats::viewTimes): bgfx's profiler, with a GPU timer query per view where the API has them.
+    virtual void SetProfiling(bool on) = 0;
+    /// The GPU time of API frame `apiFrame` (FrameStats::apiFrame) once the timer queries have answered for it (a frame
+    /// or two later). False while unknown or when the device has no timer.
+    virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;
 };
 
 const char* BackendName(Backend b);

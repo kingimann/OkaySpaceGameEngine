@@ -151,7 +151,7 @@
    "editor/InspectorPanel.cpp": 1,
    "editor/LocalizationWindow.cpp": 1,
    "editor/ModelingToolIndex.hpp": 1,
-   "editor/ProjectBrowser.cpp": 2,
+   "editor/ProjectBrowser.cpp": 1,
    "editor/ProjectPaths.hpp": 1,
    "editor/ProjectUpgrade.cpp": 1,
    "editor/SceneAddMenu.hpp": 1,

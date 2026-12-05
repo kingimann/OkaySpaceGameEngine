@@ -140,7 +140,7 @@ each row of the migration matrix ([renderer_inventory.md](renderer_inventory.md)
 ## Baselines (this machine)
 
 Stored in `tests/render_bench/baseline/<renderer>/` (`results.json` and the pictures). They are taken at **320 x 180**
-(small pictures, about 10 to 60 KB each), 5 warm-up + 60 measured frames. The ctest `render_bench_smoke` runs three
+(small pictures, up to about 85 KB each, about 700 KB for both renderers), 5 warm-up + 60 measured frames. The ctest `render_bench_smoke` runs three
 scenes on the software renderer and compares their pictures with `tests/render_bench/baseline/software` (it checks the
 pictures, never the times). If a change to the software renderer is meant to change these pictures, refresh the baseline:
 

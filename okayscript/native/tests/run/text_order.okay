@@ -1,0 +1,50 @@
+module text_order
+import okay.text
+import okay.collections
+
+// Round E2 (design note 64): text is ordered by its bytes, which for UTF-8 is the order of the characters (code
+// points). `<`, `<=`, `>`, `>=` and Compare work on string_view and string; a text that is the start of a longer one
+// comes first.
+
+function main() {
+    string_view a = "apple"
+    string_view b = "apricot"
+    print(a < b)                    // true: 'p' (112) < 'r' (114) at byte 2
+    print(a > b)                    // false
+    print(a <= "apple")             // true
+    print(a >= "applf")             // false
+    print("app" < a)                // true: a start comes first
+    print("" < "a")                 // true
+    print("z" < "é")                // true: U+007A < U+00E9 (bytes 7A < C3)
+    print("é" < "ú")                // true: U+00E9 < U+00FA (C3 A9 < C3 BA)
+    print("\u{FFFF}" < "\u{1F600}") // true: EF .. < F0 ..
+    print(a.Compare(b))             // -1
+    print(b.Compare(a))             // 1
+    print(a.Compare("apple"))       // 0
+    // string: Compare is its method (core.Ordered), so `<` works through it (design note 29)
+    string s = string("pear")
+    string t = string("peach")
+    print(s < t)                    // false: 'r' > 'c'
+    print(s > t)                    // true
+    print(s.Compare(t))             // 1
+    print(t.Compare(t))             // 0
+    // numbers and chars have Compare too (below 0, 0 or above 0; a NaN gives 0 with everything)
+    print((3).Compare(8))           // -1
+    print((2.5).Compare(2.5))       // 0
+    print('b'.Compare('a'))         // 1
+    double nan = 0.0 / 0.0
+    print(nan.Compare(1.0))         // 0
+    unsigned long big = 18000000000000000000
+    print(big.Compare(1))           // 1: compared as unsigned
+    // sorting text
+    List<string_view> words = List<string_view>()
+    words.Push("kiwi")
+    words.Push("fig")
+    words.Push("banana")
+    words.Push("figs")
+    words.Push("apple")
+    words.Sort()
+    for (unsigned long i = 0; i < words.Length(); i++) {
+        print(words[i])
+    }
+}

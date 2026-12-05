@@ -225,6 +225,7 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
         m.col = a.col;
         c->arms.push_back(std::move(m));
     }
+    c->choice = CloneExpr(s->choice.get());
     return c;
 }
 FuncDecl CloneFunc(const FuncDecl& f) {
@@ -405,7 +406,7 @@ public:
             auto it = core.funcs.find(n);
             if (it != core.funcs.end()) P.preludeFn[n] = it->second;
         }
-        for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode"}) {
+        for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode", "StrCompare"}) {
             auto it = core.funcs.find(n);
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude okay.core has no ") + n);
             P.preludeFn[n] = it->second;
@@ -466,6 +467,7 @@ private:
     std::set<std::string> symbols;
     // The type parameters of the generic instance being worked on (its struct's, enum's or function's), or null.
     const std::map<std::string, const Type*>* bind = nullptr;
+    const Type* selfT_ = nullptr;  // `Self` in an interface's method list (SelfPlaceholder; round E2)
     std::map<std::string, std::string> cSymbols;  // C names of export "C" / extern "C" functions: where each is
 
     // The function being checked.
@@ -816,6 +818,9 @@ private:
             instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
+        if (n == "Self")
+            Fail("OS2121", r.line, r.col, "`Self` is the type a method belongs to: it can be written in an interface and in "
+                                          "the methods of a struct or class, not here");
         if (n == "String")  // okay.text's text type is `string` now; a program's own String was found above
             Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
         if (IsOldLibraryName(r.name))  // `std.collections.List<long>`: the module is okay.collections now
@@ -895,7 +900,9 @@ private:
         if (ii.state == 2) return;
         const ModScope& ms = ScopeOf(ii.module);
         const auto* savedBind = bind;
-        bind = ii.tbind.empty() ? nullptr : &ii.tbind;  // an instance of a generic interface reads T as its argument
+        std::map<std::string, const Type*> withSelf = ii.tbind;  // an instance of a generic interface reads T as its argument
+        withSelf["Self"] = SelfPlaceholder();                     // and Self as the type that implements it (round E2)
+        bind = &withSelf;
         struct Restore {
             const std::map<std::string, const Type*>*& b;
             const std::map<std::string, const Type*>* v;
@@ -955,6 +962,76 @@ private:
             if (i == b) return true;
         return false;
     }
+    // The constraints the built-in types meet (round E2, design note 64), declared in the library as interfaces and
+    // known here by name: core.Ordered (< <= > >= and Compare: every number, char, string_view, and a struct with
+    // Compare), math.Number (Ordered, and + - * /: every integer type, float and double), math.Integer (Number, and
+    // % & | ^ << >> +% -% *%: the integer types) and math.Floating (Number, and float literals: float and double).
+    enum { kOrdered = 1, kNumber = 2, kInteger = 3, kFloating = 4 };
+    int BuiltinIface(int id) const {
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(id)];
+        if (ii.module == "okay.core" && ii.name == "Ordered") return kOrdered;
+        if (ii.module != "okay.math") return 0;
+        return ii.name == "Number" ? kNumber : ii.name == "Integer" ? kInteger : ii.name == "Floating" ? kFloating : 0;
+    }
+    static bool BuiltinMeets(const Type* t, int k) {
+        switch (k) {
+        case kOrdered: return t->IsInt() || t->IsFloat() || t->IsChar() || t->kind == Type::Kind::Str;
+        case kNumber: return t->IsInt() || t->IsFloat();
+        case kInteger: return t->IsInt();
+        case kFloating: return t->IsFloat();
+        }
+        return false;
+    }
+    static const char* BuiltinName(int k) {
+        return k == kOrdered ? "Ordered" : k == kNumber ? "math.Number" : k == kInteger ? "math.Integer" : "math.Floating";
+    }
+    // A type parameter (a body checked against its constraints) that one of its constraints makes k (Integer is a
+    // Number, a Number is Ordered: the interfaces extend each other in the library).
+    bool ParamMeets(const Type* t, int k) const {
+        if (!t || t->kind != Type::Kind::Param) return false;
+        for (int b : t->bounds)
+            for (int i = b; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
+                if (BuiltinIface(i) == k || (k == kNumber && (BuiltinIface(i) == kInteger || BuiltinIface(i) == kFloating)) ||
+                    (k == kOrdered && BuiltinIface(i) >= kNumber))
+                    return true;
+        return false;
+    }
+    // What `op` on the type parameter t needs (OS2124 when its constraints do not give it).
+    void NeedParam(const Type* t, int k, const std::string& what, int line, int col) {
+        if (ParamMeets(t, k)) return;
+        Fail("OS2124", line, col, what + " on `" + t->name + "` needs `" + t->name + ": " + BuiltinName(k) +
+                                      "` (a type parameter has only what its constraints give)");
+    }
+    // `Self` in an interface's methods: the type that implements it. One placeholder type stands for it in the
+    // interface's own method list; a struct's method matches it with its own type, a call on a type parameter with
+    // that parameter. An interface whose methods take or give Self is a constraint only (OS2122): an interface value
+    // would not know which type its argument must be.
+    const Type* SelfPlaceholder() {
+        if (!selfT_) {
+            auto t = std::make_unique<Type>();
+            t->kind = Type::Kind::Param;
+            t->name = "Self";
+            t->size = 8;
+            t->align = 8;
+            selfT_ = t.get();
+            P.typeStore.push_back(std::move(t));
+        }
+        return selfT_;
+    }
+    bool UsesSelf(int iface) const {
+        if (!selfT_) return false;
+        for (const FuncInfo& m : P.ifaces[static_cast<std::size_t>(iface)].methods) {
+            if (m.result == selfT_) return true;
+            for (std::size_t k = 1; k < m.params.size(); ++k)
+                if (m.params[k] == selfT_) return true;
+        }
+        return false;
+    }
+    void NotAsValue(const Type* it, int line, int col) {
+        if (it->kind == Type::Kind::Iface && UsesSelf(it->ifaceId))
+            Fail("OS2122", line, col, it->name + " is a constraint only (its methods take or give `Self`, the type that "
+                                      "implements it): write a generic, `function F<T: " + it->name + ">(T x)`");
+    }
     // `struct S : I, J`: S has each method of I and J, with the same `this`, parameters and result.
     // `extend S : I { methods }` (design note 2.3): S gets the methods (checked in this module) and, in Implements,
     // the interfaces.
@@ -999,6 +1076,10 @@ private:
             const Type* it = Resolve(*r, ms);
             if (it->kind != Type::Kind::Iface) Fail("OS2062", r->line, r->col, "`" + it->name + "` is not an interface");
             const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(it->ifaceId)];
+            if (int bk = BuiltinIface(it->ifaceId); bk >= kNumber)
+                Fail("OS2125", r->line, r->col, std::string("only the built-in number types are ") + BuiltinName(bk) +
+                                                    ": " + si.name + " cannot list it (a struct can be Ordered, with a "
+                                                    "method `function Compare(this, " + si.name + " other) -> int`)");
             for (std::size_t k = 0; k < ii.methods.size(); ++k) {
                 const FuncInfo& want = ii.methods[k];
                 auto m = si.methods.find(want.name);
@@ -1028,10 +1109,12 @@ private:
                              ", but " + ii.name + "." + want.name + " " +
                              (want.error ? "throws " + want.error->name : std::string("does not throw")) +
                              ": they must say the same");
-                bool same = have.result == want.result && !have.refResult && have.params.size() == want.params.size() &&
+                auto self = [&](const Type* t) { return t == selfT_ && selfT_ ? si.type : t; };  // Self is this struct
+                bool same = have.result == self(want.result) && !have.refResult && have.params.size() == want.params.size() &&
                             !have.isUnsafe;
                 for (std::size_t k = 0; same && k < want.params.size(); ++k)
-                    same = (have.modes[k] == want.modes[k] || (k == 0 && si.isClass)) && (k == 0 || have.params[k] == want.params[k]);
+                    same = (have.modes[k] == want.modes[k] || (k == 0 && si.isClass)) &&
+                           (k == 0 || have.params[k] == self(want.params[k]));
                 if (!same)
                     Fail("OS2063", have.decl->line, have.decl->col,
                          "`" + have.display + "` does not match " + ii.name + "." + want.name + ": it must be written " +
@@ -1047,16 +1130,19 @@ private:
                 if (std::find(si.implements.begin(), si.implements.end(), b) == si.implements.end()) si.implements.push_back(b);
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
-    static std::string Shape(const FuncInfo& want, const std::string&) {
+    static std::string Shape(const FuncInfo& want, const std::string& self) {
+        auto shown = [&](const Type* t) { return t->kind == Type::Kind::Param && t->name == "Self" ? self : t->name; };
         std::string out = "`function " + want.name + "(" + ModeWord(want.modes[0]) + "this";
-        for (std::size_t k = 1; k < want.params.size(); ++k) out += ", " + ModeWord(want.modes[k]) + want.params[k]->name;
+        for (std::size_t k = 1; k < want.params.size(); ++k) out += ", " + ModeWord(want.modes[k]) + shown(want.params[k]);
         out += ")";
-        if (want.result && want.result->kind != Type::Kind::Void) out += " -> " + want.result->name;
+        if (want.result && want.result->kind != Type::Kind::Void) out += " -> " + shown(want.result);
         return out + "`";
     }
     // Whether a value of type t can be seen as interface `iface`: a struct that implements it, or a type parameter
     // constrained by it.
     bool HasIface(const Type* t, int iface) const {
+        if (int k = BuiltinIface(iface))  // math.Number, math.Integer, math.Floating, core.Ordered (round E2)
+            if (BuiltinMeets(t, k)) return true;
         if (t->kind == Type::Kind::Struct) {
             for (int i : P.structs[static_cast<std::size_t>(t->structId)].implements)
                 if (i == iface) return true;
@@ -1089,8 +1175,12 @@ private:
             const std::map<std::string, const Type*>* v;
             ~Restore() { r = v; }
         } restore{bind, savedBind};
-        for (std::size_t i = 0; i < tps.size(); ++i)
+        for (std::size_t i = 0; i < tps.size(); ++i) {
             for (const auto& c : tps[i].constraints) made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+            // round E2: a value of a built-in constraint (Ordered, math.Number ...) is read as copied with nothing to
+            // clean up; an instance whose type does own something (string) is checked as itself (InstFunc)
+            if (ParamMeets(made[i], kOrdered)) made[i]->cleanup = 0;
+        }
         return std::vector<const Type*>(made.begin(), made.end());
     }
     const Type* Constraint(const TypeRef& r, const ModScope& ms) {
@@ -1116,9 +1206,15 @@ private:
                 InFile(ScopeOf(module).file, [&] { it = Constraint(*c, ScopeOf(module)); });
                 bind = savedBind;
                 if (!HasIface(args[i], it->ifaceId)) {
-                    std::string msg = args[i]->name + " does not implement " + it->name + ", which " + what + " needs of `" +
-                                      tps[i].name + "`" + (at.empty() ? "" : " (used at " + at + ")");
-                    Fail("OS2062", c->line, c->col, msg);
+                    const int bk = BuiltinIface(it->ifaceId);  // round E2: say which types meet a built-in constraint
+                    const char* which = bk == kOrdered ? " (numbers, char and text, and structs with Compare)"
+                                        : bk == kNumber ? " (the integer types, float and double)"
+                                        : bk == kInteger ? " (signed char ... unsigned long)"
+                                        : bk == kFloating ? " (float and double)" : "";
+                    std::string msg = args[i]->name + " does not implement " + (bk ? BuiltinName(bk) : it->name) + which +
+                                      ", which " + what + " needs of `" + tps[i].name + "`" +
+                                      (at.empty() ? "" : " (used at " + at + ")");
+                    InFile(ScopeOf(module).file, [&] { Fail("OS2062", c->line, c->col, msg); });  // where the constraint is
                 }
             }
     }
@@ -1549,6 +1645,7 @@ private:
         fi.tbind = si.tbind;
         if (ifaceBind)  // a default body of a generic interface's instance: its T (the struct's own are out of its sight)
             for (const auto& b : *ifaceBind) fi.tbind[b.first] = b.second;
+        fi.tbind["Self"] = si.type;  // `Self` in a method (also an interface's default body): this type (round E2)
         fi.lazy = (si.templ >= 0 || ifaceBind) && md.name != "Cleanup";
         fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
         int idx = static_cast<int>(P.funcs.size());
@@ -1814,6 +1911,19 @@ private:
         if (nargs != g->params.size() - 1)
             Fail("OS2005", callee.line, callee.col,
                  "`" + g->display + "` takes " + Plural(g->params.size() - 1, "argument") + ", got " + std::to_string(nargs));
+        FuncInfo withSelf;  // round E2: on a type parameter, Self is that parameter
+        if (selfT_) {
+            bool uses = g->result == selfT_;
+            for (std::size_t k = 1; k < g->params.size(); ++k) uses = uses || g->params[k] == selfT_;
+            if (uses && bt->kind == Type::Kind::Iface) NotAsValue(bt, callee.line, callee.col);
+            if (uses) {
+                withSelf = *g;
+                for (std::size_t k = 1; k < withSelf.params.size(); ++k)
+                    if (withSelf.params[k] == selfT_) withSelf.params[k] = bt;
+                if (withSelf.result == selfT_) withSelf.result = bt;
+                g = &withSelf;
+            }
+        }
         if (g->modes[0] == ParamMode::Ref && !IsTemporary(base)) {
             int root = Changeable(base);
             if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
@@ -2222,6 +2332,7 @@ private:
         } else if (t.structs.count(n)) {
             Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is a type, not a value");
         } else {
+            if (path == "okay.math") OldMathName(n, e.line, e.col);
             Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is not in " + path);
         }
         e.kind = ExprKind::Name;
@@ -2832,6 +2943,9 @@ private:
         case StmtKind::Block:
             BlockStmts(s);
             return;
+        case StmtKind::TypeChoice:
+            TypeChoice(s);
+            return;
         case StmtKind::Unsafe:
             ++unsafeDepth;
             BlockStmts(s);
@@ -2895,8 +3009,17 @@ private:
                 ChangedRoot(changedRoot, s.line, s.col);
                 return;
             }
-            if (s.kind == StmtKind::IncDec) {
+            if (s.kind == StmtKind::IncDec && t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`" + s.op + "`", s.opLine, s.opCol);
+            } else if (s.kind == StmtKind::IncDec) {
                 if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
+            } else if (!plain && t->kind == Type::Kind::Param) {  // `a += b` on a type parameter (round E2)
+                std::string op = s.op.substr(0, s.op.size() - 1);
+                NeedParam(t, op == "+" || op == "-" || op == "*" || op == "/" ? kNumber : kInteger, "`" + s.op + "`",
+                          s.opLine, s.opCol);
+                const bool shift = op == "<<" || op == ">>";
+                const Type* rt = Check(*s.expr, shift ? nullptr : t);
+                if (shift ? !rt->IsInt() : rt != t) Require(*s.expr, rt, shift ? i64 : t);
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
@@ -3585,11 +3708,18 @@ private:
         }
         if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
             return;  // a Solid value is a Shape value as it is: its vtable starts with Shape's methods, in Shape's order
-        if (to->kind == Type::Kind::Iface && HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
+        if (to->kind == Type::Kind::Iface && (from->kind == Type::Kind::Struct || from->kind == Type::Kind::Param) &&
+            HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
+            int l = 0, c = 0;
+            StartPos(e, l, c);
+            NotAsValue(to, l, c);
             e.boxTo = to;
             UseVtable(from, to);
             return;
         }
+        if (to->kind == Type::Kind::Iface && BuiltinIface(to->ifaceId))
+            FailAt("OS2122", e, "expected " + to->name + ", found " + from->name + ": " + to->name +
+                                    " is a constraint only (write a generic, `function F<T: " + to->name + ">(T x)`)");
         if (to->kind == Type::Kind::Iface && (from->kind == Type::Kind::Struct || from->kind == Type::Kind::Param))
             FailAt("OS2062", e, "expected " + to->name + ", found " + from->name + ", which does not implement it" +
                                     (from->kind == Type::Kind::Struct ? " (write `struct " + from->name + " : " + to->name + "`)" : std::string()));
@@ -3849,6 +3979,8 @@ private:
         }
         if (const Type* inner = OptElem(want))  // `long? x = 5`: the number is a long (then put in Has)
             if (IsAnyLiteral(e)) want = inner;
+        if (want && want->kind == Type::Kind::Param && (IsLiteralConst(e) || IsFloatLiteralConst(e)))
+            return ParamLiteral(e, want);
         if (IsLiteralConst(e)) {
             if (want && want->IsFloat()) return FloatConstAt(e, want);
             return ConstAt(e, want && want->IsInt() ? want : i32);
@@ -4324,6 +4456,10 @@ private:
         if (e.op == "-") {
             const Type* t = Check(k, want);
             if (t->IsFloat()) return t;
+            if (t->kind == Type::Kind::Param) {  // round E2: each instance checks its own type (an unsigned one refuses)
+                NeedParam(t, kNumber, "`-`", e.line, e.col);
+                return t;
+            }
             if (t->kind == Type::Kind::Struct) {
                 k.prechecked = true;
                 return OperatorCall(e, t, want);
@@ -4390,6 +4526,7 @@ private:
                 if (t->IsInt() && IsAnyLiteral(r)) Check(r, t);
                 else if (t->IsInt()) t = Unify(e, t, Check(r, want));
             }
+            if (t->kind == Type::Kind::Param) return ParamBinary(e, want);
             if (!t->IsInt())
                 Fail("OS2012", e.line, e.col, "`" + op + "` wraps whole numbers, found " + t->name +
                                                   (t->IsFloat() ? " (write `" + op.substr(0, 1) + "` for float and double)" : std::string()));
@@ -4417,11 +4554,23 @@ private:
                 return boolT;
             }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
+            if (lt->kind == Type::Kind::Param) return ParamBinary(e, want);
+            if (lt == strT && cmp && op != "==" && op != "!=") {
+                // round E2: text in byte order (which is code point order for UTF-8): okay.core's StrCompare
+                const Type* rt = Check(r, strT);
+                if (rt != strT) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + lt->name + " and " + rt->name);
+                e.builtin = kStrCompare;
+                return boolT;
+            }
         }
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 b = Check(r, nullptr);
+                if (b->kind == Type::Kind::Param) {
+                    r.prechecked = true;
+                    return ParamBinary(e, want);
+                }
                 a = Check(l, b->IsInt() || b->IsFloat() ? b : nullptr);
             } else {
                 a = Check(l, nullptr);
@@ -4451,7 +4600,11 @@ private:
             return boolT;
         }
         if (op == "<<" || op == ">>") {
-            const Type* a = Check(l, want && want->IsInt() ? want : nullptr);
+            const Type* a = Check(l, want && (want->IsInt() || want->kind == Type::Kind::Param) ? want : nullptr);
+            if (a->kind == Type::Kind::Param) {
+                l.prechecked = true;
+                return ParamBinary(e, want);
+            }
             if (!a->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs an integer, found " + a->name);
             const Type* b = Check(r, nullptr);
             if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
@@ -4469,11 +4622,19 @@ private:
         const Type* t = nullptr;
         if (IsAnyLiteral(l)) {
             const Type* b = Check(r, want);
+            if (b->kind == Type::Kind::Param) {
+                r.prechecked = true;
+                return ParamBinary(e, want);
+            }
             if (!b->IsInt() && !b->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
             Check(l, b);
             t = b;
         } else {
             const Type* a = Check(l, want);
+            if (a->kind == Type::Kind::Param) {
+                l.prechecked = true;
+                return ParamBinary(e, want);
+            }
             if (a->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
                 NeedUnsafe(e.line, e.col, "pointer arithmetic");
                 const Type* b = Check(r, nullptr);
@@ -4699,6 +4860,14 @@ private:
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
         const Type* bt = Check(base, nullptr);
+        if (member == "Compare" && (bt->IsInt() || bt->IsFloat() || bt->IsChar() || bt == strT)) {
+            // core.Ordered's method on the built-in types (round E2): below 0, 0 or above 0
+            if (nargs != 1)
+                Fail("OS2005", callee.line, callee.col, "`Compare` takes 1 argument, got " + std::to_string(nargs));
+            Require(*e.kids[1], Check(*e.kids[1], bt), bt);
+            e.builtin = kValueCompare;
+            return i32;
+        }
         if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
             if (nargs != 1)
                 Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
@@ -5772,10 +5941,32 @@ private:
         if (member == "Sqrt" || member == "Floor") {
             if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
             const Type* t = Check(*e.kids[1], nullptr);
+            if (t->kind == Type::Kind::Param) {  // a body checked against its constraints: math.Floating will do
+                NeedParam(t, kFloating, "`" + full + "`", callee.line, callee.col);
+                return t;
+            }
             if (!t->IsFloat()) FailAt("OS2002", *e.kids[1], "`" + full + "` takes float or double, found " + t->name);
             e.builtin = member == "Sqrt" ? kMathSqrt : kMathFloor;
             return t;
         }
+        if (member == "Bits" || member == "FromBits") {
+            // round E2: one name for both widths, like Sqrt and Floor (the result's type follows the argument's: a
+            // double's bits are an unsigned long, a float's an unsigned int); each width is its own function below
+            if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
+            Expr& arg = *e.kids[1];
+            const Type* t = IsAnyLiteral(arg) ? Check(arg, u64) : Check(arg, nullptr);
+            arg.prechecked = true;
+            const char* body = nullptr;
+            if (member == "Bits") body = t == f64T ? "DoubleBits" : t == f32T ? "FloatBits" : nullptr;
+            else body = t == u64 ? "DoubleFromBits" : t == u32 ? "FloatFromBits" : nullptr;
+            if (!body)
+                FailAt("OS2002", arg, "`" + full + "` takes " +
+                                          (member == "Bits" ? std::string("float or double") :
+                                                              std::string("unsigned int (a float's bits) or unsigned long (a double's)")) +
+                                          ", found " + t->name);
+            return CallFunction(e, ScopeOf("okay.math").funcs.at(body), callee, member);
+        }
+        OldMathName(member, callee.line, callee.col);
         if (member == "WrappingAdd" || member == "WrappingSub" || member == "WrappingMul") {
             // round E1 (X23, owner default: one spelling): the wrapping operators replace these calls
             const char* opName = member == "WrappingAdd" ? "+%" : member == "WrappingSub" ? "-%" : "*%";
@@ -5784,6 +5975,26 @@ private:
                      "=`); scripts/okayscript_migrate_types.py rewrites the calls");
         }
         return nullptr;
+    }
+
+    // okay.math's names before round E2 (design note 64, owner default: one generic name for every number type, the old
+    // names refused with a message naming the new one): OS2120. scripts/okayscript_migrate_types.py rewrites them.
+    static void OldMathName(const std::string& n, int line, int col) {
+        static const char* const funcs[] = {"IsNan", "IsInf", "IsFinite", "Abs", "CopySign", "Min", "Max", "Clamp",
+                                            "Trunc", "Ceil", "Round", "Fmod", "Hypot", "Sin", "Cos", "Tan", "Asin", "Acos",
+                                            "Atan", "Atan2", "Exp", "Exp2", "Log", "Log2", "Log10", "Pow", "Bits",
+                                            "FromBits"};
+        static const char* const consts[] = {"PI", "TAU", "E", "INF", "NAN"};
+        for (const char* f : funcs)
+            if (n == std::string(f) + "F32")
+                Fail("OS2120", line, col, "`math." + n + "` is now `math." + f + "`: one name for float and double (and, "
+                                          "where it means something, every number type); "
+                                          "scripts/okayscript_migrate_types.py rewrites the calls");
+        for (const char* c : consts)
+            if (n == std::string(c) + "_F32")
+                Fail("OS2120", line, col, "`math." + n + "` is now `math." + c + "`, which takes the type where it is used "
+                                          "(float or double, like a literal); scripts/okayscript_migrate_types.py "
+                                          "rewrites it");
     }
 
     // A call of the function with index `idx` in the program: unsafe, argument count and argument types.
@@ -5887,6 +6098,14 @@ private:
             from = Check(k, nullptr);
         }
         if (from == to) return to;
+        if (from->kind == Type::Kind::Param || to->kind == Type::Kind::Param) {
+            // round E2: between a math.Number type parameter and a number (or another such parameter)
+            const Type* p = from->kind == Type::Kind::Param ? from : to;
+            const Type* other = p == from ? to : from;
+            NeedParam(p, kNumber, "`as`", e.line, e.col);
+            if (other->IsInt() || other->IsFloat() || ParamMeets(other, kNumber)) return to;
+            Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`");
+        }
         if (from->IsPlainEnum() && to->IsInt()) return to;  // a case's number
         if (to->kind == Type::Kind::Enum)
             Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`: name one of its cases");
@@ -5909,6 +6128,116 @@ private:
         Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`");
     }
 
+
+    // ---- round E2, generic maths (2026-12-05; design note 64). Our own design, from the language's generics and
+    // interfaces (design note 2.3) and general compiler ideas: constraints that the built-in types meet, a type choice
+    // made per instance, and `Self`.
+
+    // A number literal where a type parameter's value is wanted (a body checked against its constraints): a whole
+    // number needs math.Number, a float literal math.Floating. Each instance checks that the value fits its type.
+    const Type* ParamLiteral(Expr& e, const Type* t) {
+        const bool isFloat = IsFloatLiteralConst(e);
+        if (!ParamMeets(t, isFloat ? kFloating : kNumber))
+            FailAt("OS2124", e, std::string("a ") + (isFloat ? "float" : "number") + " literal where " + A(t->name) +
+                                    " is wanted needs `" + t->name + ": " + BuiltinName(isFloat ? kFloating : kNumber) +
+                                    "` (a type parameter has only what its constraints give)");
+        if (isFloat) EvalFloat(e, f64T);
+        else Eval(e, i64);
+        e.ty = t;
+        e.isConst = false;  // its value is the instance's (not folded here)
+        return t;
+    }
+    // An operator on values of a type parameter, in a body checked against its constraints: the other side is a value
+    // of the same parameter or a literal; comparisons need Ordered, + - * / math.Number, the integer operators
+    // math.Integer (shifts take any integer on the right).
+    const Type* ParamBinary(Expr& e, const Type* want) {
+        Expr& l = *e.kids[0];
+        Expr& r = *e.kids[1];
+        const std::string& op = e.op;
+        const bool shift = op == "<<" || op == ">>";
+        const bool leftIsOther = IsAnyLiteral(l) && !shift;  // a shift's left side is the type (and may be a literal)
+        const Type* t = leftIsOther ? Check(r, nullptr) : Check(l, nullptr);
+        if (t->kind != Type::Kind::Param) FailAt("OS2012", e, "`" + op + "` mixes " + t->name + " and a type parameter");
+        Expr& other = leftIsOther ? l : r;
+        const Type* o = shift ? Check(other, nullptr) : Check(other, t);
+        const bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+        if (shift) {
+            if (!o->IsInt()) FailAt("OS2002", other, "expected an integer, found " + o->name);
+        } else if (o != t) {
+            Fail("OS2012", e.line, e.col, "`" + op + "` " + (cmp ? "compares " : "mixes ") + t->name + " and " + o->name);
+        }
+        if (cmp) {
+            NeedParam(t, kOrdered, "`" + op + "`", e.line, e.col);
+            return boolT;
+        }
+        if (op == "+" || op == "-" || op == "*" || op == "/") NeedParam(t, kNumber, "`" + op + "`", e.line, e.col);
+        else NeedParam(t, kInteger, "`" + op + "`", e.line, e.col);
+        (void)want;
+        return t;
+    }
+
+    // `when T == float { } else { }` (ModuleAst TypeChoice): 1 when the condition holds for this instance's type
+    // arguments, 0 when not, -1 when it cannot be told (a body checked once against its constraints, where T is only
+    // a type parameter).
+    int ChoiceHolds(const Expr& c) {
+        if (c.kind == ExprKind::Bool) return c.boolValue ? 1 : 0;
+        if (c.kind == ExprKind::Unary) {
+            int v = ChoiceHolds(*c.kids[0]);
+            return v < 0 ? -1 : 1 - v;
+        }
+        if (c.op == "&&" || c.op == "||") {
+            int a = ChoiceHolds(*c.kids[0]), b = ChoiceHolds(*c.kids[1]);
+            if (c.op == "&&") return a == 0 || b == 0 ? 0 : a < 0 || b < 0 ? -1 : 1;
+            return a == 1 || b == 1 ? 1 : a < 0 || b < 0 ? -1 : 0;
+        }
+        const Expr& name = *c.kids[0];
+        auto it = bind ? bind->find(name.text) : decltype(bind->end()){};
+        if (!bind || it == bind->end())
+            Fail("OS2123", name.line, name.col, "`" + name.text + "` is not a type parameter of this generic, so `when` cannot "
+                                                "test it");
+        const Type* other = Resolve(*c.type, *mod);
+        if (it->second->kind == Type::Kind::Param && it->second != other) return -1;
+        return (it->second == other) == (c.op == "==") ? 1 : 0;
+    }
+    // The block of the first condition that holds is kept in place of the statement, and checked (and later compiled)
+    // as a block of its own; the others are neither, so each may use what only its own type has.
+    void TypeChoice(Stmt& s) {
+        std::unique_ptr<Stmt>* owner = nullptr;
+        bool chain = true, decided = true, hasElse = false;
+        for (Stmt* at = &s; chain;) {
+            int v = ChoiceHolds(*at->choice);
+            if (v < 0) {
+                decided = false;
+                for (Stmt* k = at; k && k->kind == StmtKind::TypeChoice; k = k->elseS.get())
+                    hasElse = k->elseS && k->elseS->kind != StmtKind::TypeChoice;
+                break;
+            }
+            if (v == 1) {
+                owner = &at->thenS;
+                break;
+            }
+            if (!at->elseS) break;
+            if (at->elseS->kind != StmtKind::TypeChoice) {
+                owner = &at->elseS;
+                break;
+            }
+            at = at->elseS.get();
+        }
+        if (!decided) {
+            // checked against its constraints only (no instance): which block runs is not known, so none is checked
+            // here; each instance checks its own. With an `else` every path is one of the blocks.
+            if (hasElse) flow.dead = true;
+            return;
+        }
+        std::unique_ptr<Stmt> kept = owner ? std::move(*owner) : nullptr;
+        s.kind = StmtKind::Block;
+        s.choice.reset();
+        s.thenS.reset();
+        s.elseS.reset();
+        s.body.clear();
+        if (kept) s.body.push_back(std::move(kept));
+        BlockStmts(s);
+    }
 
     // ---- expressiveness round E1 (2026-12-05; design note "Expressiveness rounds"). Our own design, from the
     // language's own rules (statements, `match`, Optional, typed errors) and general compiler ideas.

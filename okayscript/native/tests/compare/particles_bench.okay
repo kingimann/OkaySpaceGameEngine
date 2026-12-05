@@ -62,6 +62,6 @@ function main() {
         sy = sy + ps[i].py
     }
     print(respawned)
-    print(math.BitsF32(sx))
-    print(math.BitsF32(sy))
+    print(math.Bits(sx))
+    print(math.Bits(sy))
 }

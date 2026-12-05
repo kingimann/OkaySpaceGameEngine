@@ -1,0 +1,7 @@
+module constraint_float_literal
+import okay.math
+// Round E2: a float literal needs math.Floating; math.Integer has whole numbers only (OS2124).
+function Half<T: math.Integer>(T x) -> T {
+    return x * 0.5
+}
+function main() {}

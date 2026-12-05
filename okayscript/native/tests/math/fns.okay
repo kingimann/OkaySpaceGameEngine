@@ -8,9 +8,9 @@ import cfg
 
 public function Run(long f, unsigned long a, unsigned long b) -> unsigned long {
     if (f >= 32) {
-        float x = math.FromBitsF32(a as unsigned int)
-        float y = math.FromBitsF32(b as unsigned int)
-        return math.BitsF32(Run32(f - 32, x, y)) as unsigned long
+        float x = math.FromBits(a as unsigned int)
+        float y = math.FromBits(b as unsigned int)
+        return math.Bits(Run32(f - 32, x, y)) as unsigned long
     }
     return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
 }
@@ -59,33 +59,33 @@ function Run64(long f, double x, double y) -> double {
 function Run32(long f, float x, float y) -> float {
     switch (f) {
     case 0: return math.Sqrt(x)
-    case 1: return math.AbsF32(x)
+    case 1: return math.Abs(x)
     case 2: return math.Floor(x)
-    case 3: return math.CeilF32(x)
-    case 4: return math.TruncF32(x)
-    case 5: return math.RoundF32(x)
-    case 6: return math.SinF32(x)
-    case 7: return math.CosF32(x)
-    case 8: return math.TanF32(x)
-    case 9: return math.AsinF32(x)
-    case 10: return math.AcosF32(x)
-    case 11: return math.AtanF32(x)
-    case 12: return math.ExpF32(x)
-    case 13: return math.Exp2F32(x)
-    case 14: return math.LogF32(x)
-    case 15: return math.Log2F32(x)
-    case 16: return math.Log10F32(x)
-    case 17: return math.MinF32(x, y)
-    case 18: return math.MaxF32(x, y)
-    case 19: return math.FmodF32(x, y)
-    case 20: return math.Atan2F32(x, y)
-    case 21: return math.PowF32(x, y)
-    case 22: return math.HypotF32(x, y)
-    case 23: return math.CopySignF32(x, y)
-    case 24: return math.ClampF32(x, -math.AbsF32(y), math.AbsF32(y))
-    case 25: return Bool(math.IsNanF32(x)) as float
-    case 26: return Bool(math.IsInfF32(x)) as float
-    case 27: return Bool(math.IsFiniteF32(x)) as float
+    case 3: return math.Ceil(x)
+    case 4: return math.Trunc(x)
+    case 5: return math.Round(x)
+    case 6: return math.Sin(x)
+    case 7: return math.Cos(x)
+    case 8: return math.Tan(x)
+    case 9: return math.Asin(x)
+    case 10: return math.Acos(x)
+    case 11: return math.Atan(x)
+    case 12: return math.Exp(x)
+    case 13: return math.Exp2(x)
+    case 14: return math.Log(x)
+    case 15: return math.Log2(x)
+    case 16: return math.Log10(x)
+    case 17: return math.Min(x, y)
+    case 18: return math.Max(x, y)
+    case 19: return math.Fmod(x, y)
+    case 20: return math.Atan2(x, y)
+    case 21: return math.Pow(x, y)
+    case 22: return math.Hypot(x, y)
+    case 23: return math.CopySign(x, y)
+    case 24: return math.Clamp(x, -math.Abs(y), math.Abs(y))
+    case 25: return Bool(math.IsNan(x)) as float
+    case 26: return Bool(math.IsInf(x)) as float
+    case 27: return Bool(math.IsFinite(x)) as float
     }
     return 0.0
 }
@@ -206,10 +206,10 @@ function Hard(long g, long slot) -> double {
 
 function Pack(double v, bool single) -> unsigned long {
     if (single) {
-        return math.BitsF32(v as float) as unsigned long
+        return math.Bits(v as float) as unsigned long
     }
     return math.Bits(v)
 }
 
 public function Bits64(double v) -> unsigned long { return math.Bits(v) }
-public function Bits32(double v) -> unsigned long { return math.BitsF32(v as float) as unsigned long }
+public function Bits32(double v) -> unsigned long { return math.Bits(v as float) as unsigned long }

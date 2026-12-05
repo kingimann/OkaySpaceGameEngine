@@ -135,6 +135,10 @@ enum class StmtKind {
     Match,     // match (expr) { arms }: one arm per case, tried in order
     Throw,     // throw expr: the error goes to the enclosing `try { } catch` block, or up to the caller (design note 35)
     TryCatch,  // try thenS catch (declType name) elseS: an error of a `try` call or `throw` in thenS runs elseS
+    // `when T == float { thenS } else elseS` in a generic (round E2): `choice` compares type parameters with types
+    // (Binary "==" / "!=" with kids[0] the parameter's Name and `type` the type; "&&", "||", "!"; Bool for a build
+    // constant). elseS is another TypeChoice, a Block or null. The checker replaces it by the chosen block.
+    TypeChoice,
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
@@ -184,6 +188,7 @@ struct Stmt {
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
     std::vector<MatchArm> arms;  // Match
+    std::unique_ptr<Expr> choice;  // TypeChoice: the condition
 };
 
 struct MatchArm {

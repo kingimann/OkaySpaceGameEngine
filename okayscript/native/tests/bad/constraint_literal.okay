@@ -1,0 +1,6 @@
+module constraint_literal
+// Round E2: a number literal where a T is wanted needs T: math.Number; Ordered alone has none (OS2124).
+function Positive<T: Ordered>(T x) -> bool {
+    return x > 0
+}
+function main() {}

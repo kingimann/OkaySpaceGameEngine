@@ -1,0 +1,10 @@
+module math_min_string
+import okay.math
+import okay.text
+// Round E2: math.Min on `string` would give back one of two borrowed strings (a move out of a parameter): the
+// instance for string is refused where it is made; Min works on string_view (a.AsStr()).
+function main() {
+    string a = string("x")
+    string b = string("y")
+    string c = math.Min(a, b)
+}

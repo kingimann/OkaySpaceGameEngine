@@ -516,6 +516,10 @@ private:
         }
         return P.files[0]->name;
     }
+    std::string ModuleOfAlias(const std::string& alias) const {
+        std::string plain;
+        return ModuleOf(alias + ".x", plain);
+    }
     Hit StructNamed(const std::string& name, const std::string& module) {
         hit.kind = Hit::Struct;
         hit.index = StructIndex(name, module);
@@ -699,6 +703,9 @@ private:
                     hit.kind = Hit::Field;
                     hit.index = bt->structId;
                     hit.sub = FieldIndex(bt->structId, e.text);
+                } else if (!e.kids.empty() && e.kids[0]->kind == ExprKind::Name && e.kids[0]->var < 0 &&
+                           (GlobalNamed(e.text, ModuleOfAlias(e.kids[0]->text), true).kind != Hit::None)) {
+                    // `math.PI`: a constant without a type is used like a literal, so it stays `alias.Name` (round E2)
                 } else if (e.ty) {
                     hit.kind = Hit::TypeOnly;
                     hit.type = e.ty;
@@ -1149,7 +1156,8 @@ private:
             std::string value = c.isFloat                                   ? std::to_string(c.fvalue)
                                 : c.value >= 0 && c.value > (__int128)INT64_MAX ? std::to_string(static_cast<unsigned long long>(c.value))
                                                                                 : std::to_string(static_cast<long long>(c.value));
-            text = "const " + (c.type ? c.type->name + " " : std::string()) + c.name + " = " + value;
+            text = "const " + (c.type && !c.untyped ? c.type->name + " " : std::string()) + c.name + " = " + value +
+                   (c.untyped ? "   // no type: like a literal, it takes the type where it is used" : "");
             break;
         }
         case Hit::Struct: {

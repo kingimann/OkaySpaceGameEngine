@@ -1,0 +1,139 @@
+module generic_constraints
+import okay.math
+import okay.collections
+
+// Round E2 (design note 64): constraints the built-in types meet (math.Number, math.Integer, math.Floating,
+// core.Ordered), a choice by type inside a generic (`when T == float`), and `Self`.
+
+// + - * / and literals on any number type
+function SumOf<T: math.Number>(T[] xs) -> T {
+    T s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+// the integer operators
+function LowBits<T: math.Integer>(T x, int n) -> T {
+    T mask = (1 << n) - 1
+    return x & mask
+}
+function HalfUp<T: math.Integer>(T x) -> T {
+    T h = x >> 1
+    if (x % 2 != 0) {
+        h++
+    }
+    return h
+}
+// float literals
+function Mix<T: math.Floating>(T a, T b, T t) -> T { return a + (b - a) * t * 1.0 }
+// `as` between a number type parameter and numbers
+function Mean<T: math.Number>(T a, T b) -> double { return (a as double + b as double) / 2.0 }
+function FromLong<T: math.Number>(long v) -> T { return v as T }
+// comparisons need only Ordered
+function Largest<T: Ordered>(T[] xs) -> T {
+    T best = xs[0]
+    foreach (x in xs) {
+        if (x > best) {
+            best = x
+        }
+    }
+    return best
+}
+function Order<T: Ordered>(T a, T b) -> int { return a.Compare(b) }
+
+// a choice by type: each instance keeps one block (the others are not checked for it)
+function Describe<T: math.Number>(T x) -> long {
+    when T == float || T == double {
+        return 1
+    } else when T == long && debug {
+        return 2
+    } else when T == long {
+        return 3
+    } else {
+        return 4
+    }
+}
+function Width<T: math.Number>() -> long {
+    long w = 0
+    when T == double {
+        w = 64
+    } else when T != float {
+        w = SizeOf<T>() as long * 8
+    }
+    when T == float {
+        w = 32
+    }
+    return w
+}
+
+// a struct is Ordered by listing it, with Compare taking Self (its own type)
+struct Version : Ordered {
+    int major
+    int minor
+    function Compare(this, Self other) -> int {
+        if (major != other.major) {
+            return major.Compare(other.major)
+        }
+        return minor.Compare(other.minor)
+    }
+    function Next(this) -> Self { return Version(major, minor + 1) }
+}
+
+// Self in an interface: the implementing type
+interface Joinable {
+    function Join(this, Self other) -> Self
+}
+struct Span : Joinable {
+    long from
+    long to
+    function Join(this, Span other) -> Span { return Span(math.Min(from, other.from), math.Max(to, other.to)) }
+}
+function JoinAll<T: Joinable>(T first, T second, T third) -> T { return first.Join(second).Join(third) }
+
+function main() {
+    int[4] is = [1, 2, 3, 4]
+    print(SumOf(is[..]))                       // 10
+    double[3] ds = [0.5, 0.25, 0.125]
+    print(SumOf(ds[..]))                       // 0.875
+    unsigned char[3] bs = [100, 100, 50]
+    print(SumOf(bs[..]))                       // 250
+    print(LowBits(0xABCD as unsigned int, 8))  // 205
+    print(HalfUp(7 as long))                   // 4
+    print(Mix(1.0, 3.0, 0.25))                 // 1.5
+    float f = Mix(1.0 as float, 2.0, 0.5)
+    print(f)                                   // 1.5
+    print(Mean(3, 4))                          // 3.5
+    short sv = FromLong<short>(-5)
+    print(sv)                                  // -5
+    print(FromLong<float>(3))                  // 3.0
+    char[3] cs = ['q', 'z', 'a']
+    print(Largest(cs[..]))                     // z
+    string_view[3] ws = ["b", "c", "a"]
+    print(Largest(ws[..]))                     // c
+    print(Order(2.0, 1.0))                     // 1
+    print(Order("a", "b"))                     // -1
+    print(Describe(1.0 as float))              // 1
+    print(Describe(1.0))                       // 1
+    print(Describe(1 as long))                 // 2 (3 in a --release build)
+    print(Describe(1 as unsigned short))       // 4
+    print(Width<double>())                     // 64
+    print(Width<float>())                      // 32
+    print(Width<unsigned short>())             // 16
+    Version v = Version(1, 2)
+    Version w = Version(1, 10)
+    print(v < w)                               // true
+    print(math.Max(v, w).minor)                // 10
+    print(math.Clamp(Version(3, 0), v, w).major)  // 1 (above w: w)
+    print(v.Next().minor)                      // 3
+    List<Version> vs = List<Version>()
+    vs.Push(w)
+    vs.Push(Version(0, 9))
+    vs.Push(v)
+    vs.Sort()
+    print(vs[0].minor)                         // 9
+    print(vs[2].minor)                         // 10
+    Span s = JoinAll(Span(5, 6), Span(1, 2), Span(4, 9))
+    print(s.from)                              // 1
+    print(s.to)                                // 9
+}

@@ -34,6 +34,10 @@ namespace native {
 //   outside a condition, or on a value that ends too soon   OS2105 `throw`/`return`/`break`/`continue` where a value
 //   is wanted   OS2106 a `from` case misused   OS2107 `with` misused   OS2108 a branch's value looks into a value that
 //   ends with the branch   OS2109 a removed library call (math.WrappingAdd/Sub/Mul: the operators +% -% *%)
+//   Round E2 (generic maths): OS2120 an okay.math name before E2 (`math.AbsF32`, `math.PI_F32`)   OS2121 `Self` outside
+//   an interface or a type's methods   OS2122 a constraint-only interface (its methods take Self; a built-in one) used
+//   as a value's type   OS2123 `when T == type` where T is not a type parameter   OS2124 an operation a type
+//   parameter's constraints do not give   OS2125 a struct that lists math.Number, math.Integer or math.Floating
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

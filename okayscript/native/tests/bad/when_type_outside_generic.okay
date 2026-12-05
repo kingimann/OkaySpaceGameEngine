@@ -1,0 +1,7 @@
+module when_type_outside_generic
+// Round E2: `when T == float` chooses by type only inside a generic that has T (OS2123).
+function main() {
+    when T == float {
+        print(1)
+    }
+}

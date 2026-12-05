@@ -1,0 +1,6 @@
+module self_outside
+// Round E2: `Self` names the type a method belongs to; a plain function has none (OS2121).
+function Twice(Self x) -> long {
+    return 2
+}
+function main() {}

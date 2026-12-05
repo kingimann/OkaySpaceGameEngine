@@ -1,0 +1,127 @@
+module generic_math
+import okay.math
+
+// Round E2 (design note 64): one generic okay.math. Each call below is the generic function made for the argument's
+// type; for float and double the result is the bits the separate functions gave before (AbsF32, SinF32 ...): the
+// expected output was printed by the compiler before round E2 from this program with the old names, and the same
+// program is compared that way for every function by okayscript/native/tests/math/run_math.sh.
+
+function Show32(float x) {
+    print(math.Bits(x))
+}
+function Show64(double x) {
+    print(math.Bits(x))
+}
+
+// every function of one argument on one float and one double
+function One(float f, double d) {
+    Show32(math.Abs(f))
+    Show64(math.Abs(d))
+    Show32(math.Trunc(f))
+    Show64(math.Trunc(d))
+    Show32(math.Ceil(f))
+    Show64(math.Ceil(d))
+    Show32(math.Round(f))
+    Show64(math.Round(d))
+    Show32(math.Sin(f))
+    Show64(math.Sin(d))
+    Show32(math.Cos(f))
+    Show64(math.Cos(d))
+    Show32(math.Tan(f))
+    Show64(math.Tan(d))
+    Show32(math.Asin(f))
+    Show64(math.Asin(d))
+    Show32(math.Acos(f))
+    Show64(math.Acos(d))
+    Show32(math.Atan(f))
+    Show64(math.Atan(d))
+    Show32(math.Exp(f))
+    Show64(math.Exp(d))
+    Show32(math.Exp2(f))
+    Show64(math.Exp2(d))
+    Show32(math.Log(f))
+    Show64(math.Log(d))
+    Show32(math.Log2(f))
+    Show64(math.Log2(d))
+    Show32(math.Log10(f))
+    Show64(math.Log10(d))
+    print(math.IsNan(f))
+    print(math.IsNan(d))
+    print(math.IsInf(f))
+    print(math.IsInf(d))
+    print(math.IsFinite(f))
+    print(math.IsFinite(d))
+}
+
+// every function of two arguments
+function Two(float f, float g, double d, double e) {
+    Show32(math.Min(f, g))
+    Show64(math.Min(d, e))
+    Show32(math.Max(f, g))
+    Show64(math.Max(d, e))
+    Show32(math.Fmod(f, g))
+    Show64(math.Fmod(d, e))
+    Show32(math.Hypot(f, g))
+    Show64(math.Hypot(d, e))
+    Show32(math.Atan2(f, g))
+    Show64(math.Atan2(d, e))
+    Show32(math.Pow(f, g))
+    Show64(math.Pow(d, e))
+    Show32(math.CopySign(f, g))
+    Show64(math.CopySign(d, e))
+    Show32(math.Clamp(f, -1.0, g))
+    Show64(math.Clamp(d, -1.0, e))
+}
+
+function main() {
+    float nan32 = math.NAN
+    double nan64 = math.NAN
+    float[6] fs = [0.5, -0.0, 2.75, -7.25, 100.0, 0.0]
+    double[6] ds = [0.5, -0.0, 2.75, -7.25, 100.0, 0.0]
+    for (int i = 0; i < 6; i++) {
+        One(fs[i], ds[i])
+    }
+    One(nan32, nan64)
+    One(math.INF, math.INF)
+    One(-math.INF, -math.INF)
+    Two(1.5, 2.5, 1.5, 2.5)
+    Two(-0.0, 0.0, -0.0, 0.0)
+    Two(0.0, -0.0, 0.0, -0.0)
+    Two(nan32, 3.0, nan64, 3.0)
+    Two(3.0, nan32, 3.0, nan64)
+    Two(-8.0, 0.3333333, -8.0, 0.3333333)
+    Two(7.5, -2.0, 7.5, -2.0)
+    // the constants: PI as a float is the float nearest pi (the old PI_F32), as a double the double nearest
+    float pi32 = math.PI
+    Show32(pi32)
+    Show64(math.PI)
+    float tau32 = math.TAU
+    Show32(tau32)
+    float e32 = math.E
+    Show32(e32)
+    // Bits and FromBits pick the width from the argument
+    print(math.FromBits(1078530011 as unsigned int))
+    print(math.FromBits(4614256656552045848))
+    // whole numbers: Abs, Min, Max and Clamp of every integer type
+    signed char sc = -100
+    print(math.Abs(sc))
+    short sh = -30000
+    print(math.Abs(sh))
+    int iv = -7
+    print(math.Abs(iv))
+    long lv = -9000000000
+    print(math.Abs(lv))
+    unsigned char uc = 200
+    print(math.Abs(uc))
+    unsigned long ul = 18000000000000000000
+    print(math.Abs(ul))
+    print(math.Min(3, -4))
+    print(math.Max(3 as unsigned int, 4000000000 as unsigned int))
+    print(math.Clamp(-5 as long, 0, 10))
+    print(math.Clamp(50 as short, 0, 10))
+    print(math.Clamp(5 as unsigned char, 0, 10))
+    // char and text are ordered too
+    print(math.Max('a', 'z'))
+    print(math.Min("pear", "peach"))
+    print(math.Clamp("m", "b", "k"))
+}

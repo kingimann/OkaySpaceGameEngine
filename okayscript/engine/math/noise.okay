@@ -53,11 +53,6 @@ public function Hash01(unsigned int seed, int x, int y, int z) -> float { return
 function FloorI(float v) -> int { return math.Floor(v) as int }
 function Fade(float t) -> float { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
 function Lerp(float a, float b, float t) -> float { return a + (b - a) * t }
-function Clamp1(float v) -> float {
-    if (v < -1.0) { return -1.0 }
-    if (v > 1.0) { return 1.0 }
-    return v
-}
 function U(unsigned int h) -> float { return ((h >> 8) as float) * INV_2_24 }
 function V(unsigned int seed, int x, int y, int z) -> float { return Hash01(seed, x, y, z) * 2.0 - 1.0 }
 
@@ -113,7 +108,7 @@ public function Perlin2(unsigned int seed, float x, float y) -> float {
     float n10 = G2(Hash(seed, xi + 1, yi, 0), xf - 1.0, yf)
     float n01 = G2(Hash(seed, xi, yi + 1, 0), xf, yf - 1.0)
     float n11 = G2(Hash(seed, xi + 1, yi + 1, 0), xf - 1.0, yf - 1.0)
-    return Clamp1(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v))
+    return math.Clamp(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v), -1.0, 1.0)
 }
 
 public function Perlin3(unsigned int seed, float x, float y, float z) -> float {
@@ -139,7 +134,7 @@ public function Perlin3(unsigned int seed, float x, float y, float z) -> float {
     float x10 = Lerp(n[2], n[3], u)
     float x01 = Lerp(n[4], n[5], u)
     float x11 = Lerp(n[6], n[7], u)
-    return Clamp1(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w))
+    return math.Clamp(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w), -1.0, 1.0)
 }
 
 // ---- simplex-lattice noise (NoiseField::SimplexLattice<D> and SimplexGrad; the header explains the numbers)
@@ -210,7 +205,7 @@ function SimplexLattice(unsigned int seed, float[3] p, int dims, float scale) ->
         if (w <= 0.0) { continue }
         total += w * w * w * SimplexGrad(Hash(seed, at[0], at[1], at[2]), d[0], d[1], d[2], dims)
     }
-    return Clamp1(total * scale)
+    return math.Clamp(total * scale, -1.0, 1.0)
 }
 
 public function Simplex2(unsigned int seed, float x, float y) -> float { return SimplexLattice(seed, [x, y, 0.0], 2, 33.0) }
@@ -288,14 +283,10 @@ public function Sample3(unsigned int seed, int kind, float x, float y, float z) 
     return Value3(seed, x, y, z)
 }
 
+// C++'s `n < 0 ? -n : n` (keeps -0; math.Abs gives +0 for it)
 function Abs(float n) -> float {
     if (n < 0.0) { return -n }
     return n
-}
-function Clamp01(float v) -> float {
-    if (v < 0.0) { return 0.0 }
-    if (v > 1.0) { return 1.0 }
-    return v
 }
 // One octave's value; `weight` is the ridged mode's running weight.
 unsafe function Combine(float n, int mode, ptr<float> weight) -> float {
@@ -304,7 +295,7 @@ unsafe function Combine(float n, int mode, ptr<float> weight) -> float {
     float s = 1.0 - Abs(n)  // ridged: the crest is at the zero crossing
     s *= s
     float out = s * weight[0]
-    weight[0] = Clamp01(out * 2.0)
+    weight[0] = math.Clamp(out * 2.0, 0.0, 1.0)
     return out
 }
 function Octaves(FractalParams p) -> int {

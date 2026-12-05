@@ -2631,6 +2631,8 @@ private:
     void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
         switch (s.kind) {
+        case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
+            return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
@@ -3776,6 +3778,10 @@ private:
             int same = Emit(in).dst;
             return op == "==" ? R(same) : R(Bin(Op::Xor, R(same), I(1)));
         }
+        if (e.builtin == kStrCompare) {  // `<` `<=` `>` `>=` on text (round E2): okay.core's StrCompare, then with 0
+            Operand order = CompareValues(l, r, e.line, e.col);
+            return R(Bin(c->second, order, I(0)));
+        }
         if (c != cmp.end()) {
             Operand a = Value(l);
             Operand b = Value(r);
@@ -3785,6 +3791,26 @@ private:
         Operand a = Value(l);
         Operand b = Value(r);
         return Arith(op, a, b, e.ty, e.line, e.col);
+    }
+
+    // Below 0, 0 or above 0 as a is below, equal to or above b (round E2: `x.Compare(y)` on a number, a char or
+    // text, and text's `<`): text through okay.core's StrCompare, numbers as (a > b) - (a < b), so a NaN gives 0.
+    Operand CompareValues(const Expr& l, const Expr& r, int line, int col) {
+        Operand a = Value(l);
+        Operand b = Value(r);
+        const Type* t = EffectiveType(l);
+        pos_ = SrcPos{F.file, line, col};
+        if (t->kind == Type::Kind::Str) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrCompare"))].symbol;
+            in.args.push_back(a);
+            in.args.push_back(b);
+            in.dst = NewReg();
+            return R(Emit(in).dst);
+        }
+        if (t->IsFloat()) return R(Bin(Op::Sub, FCompare(Op::Cgt, a, b, t->size), FCompare(Op::Clt, a, b, t->size)));
+        return R(Bin(Op::Sub, R(Bin(Op::Cgt, a, b, Unsigned(t))), R(Bin(Op::Clt, a, b, Unsigned(t)))));
     }
 
     static bool RefersToStorage(const Expr& e) {
@@ -3861,6 +3887,7 @@ private:
             in.dst = NewReg();
             return R(Emit(in).dst);
         }
+        if (e.builtin == kValueCompare) return CompareValues(*e.kids[0]->kids[0], *e.kids[1], e.line, e.col);
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));

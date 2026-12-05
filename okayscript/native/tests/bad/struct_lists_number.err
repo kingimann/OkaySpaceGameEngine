@@ -1,0 +1,1 @@
+bad/struct_lists_number.okay:4:16: error OS2125: only the built-in number types are math.Number: Money cannot list it (a struct can be Ordered, with a method `function Compare(this, Money other) -> int`)

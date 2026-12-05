@@ -1,1 +1,1 @@
-bad/constraint_no_operator.okay:14:14: error OS2012: `+` needs integers, found T
+bad/constraint_no_operator.okay:14:14: error OS2124: `+` on `T` needs `T: math.Number` (a type parameter has only what its constraints give)

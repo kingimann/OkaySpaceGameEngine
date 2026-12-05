@@ -264,6 +264,8 @@ enum Builtin {
     kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
     kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): okay.core helpers
     kStrEq = 8,                                  // a == b and a != b on strs (okay.core's StrEq)
+    kStrCompare = 18,  // a < b, <=, >, >= on strs (round E2): okay.core's StrCompare(a, b) compared with 0
+    kValueCompare = 19,  // x.Compare(y) on a number, char or str (round E2): below 0, 0 or above 0
     kProcessArgs = 9,  // okay.arch.linux_x64's ProcessArgs(): where main's argc and argv are kept (okay.os, section 27)
     kSyscall0 = 10,                              // kSyscall0 + n: SyscallN
     // Stage 4 and 5 (design note section 22)

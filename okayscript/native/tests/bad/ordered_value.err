@@ -1,0 +1,1 @@
+bad/ordered_value.okay:4:17: error OS2122: expected Ordered, found int: Ordered is a constraint only (write a generic, `function F<T: Ordered>(T x)`)

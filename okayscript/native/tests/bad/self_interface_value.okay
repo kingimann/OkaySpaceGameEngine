@@ -1,0 +1,14 @@
+module self_interface_value
+// Round E2: an interface whose methods take Self is a constraint only (OS2122): a value of it would not know which
+// type its argument must be.
+interface Joinable {
+    function Join(this, Self other) -> Self
+}
+struct Span : Joinable {
+    long from
+    long to
+    function Join(this, Span other) -> Span { return Span(from, other.to) }
+}
+function main() {
+    Joinable j = Span(1, 2)
+}

@@ -6878,6 +6878,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - updraft (11.12)
 - upgrade project (25.3)
 - Upgrade report and loss check (25.3.6)
+- Upgrade tool: `okayscript migrate` (13.8.14)
 - upload (38.9)
 - Upload wrappers (18.8.2)
 - upload.sh (18.8)

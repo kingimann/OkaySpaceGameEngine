@@ -190,5 +190,48 @@ int main() {
         selectFunction(im, f);
         check("no notes without a listing", im.notes.empty());
     }
+    // Address folding of an index "i + c" (x64/select.cpp foldAddresses): load p[i + 3] reads [p + i + 3], and the two
+    // adds go; when i changes between "i + 3" and the load, the address keeps the add's value.
+    {
+        auto build = [](bool changeI) {
+            Module m;
+            Function f;
+            f.name = "at";
+            f.params = 2;  // v0 = p, v1 = i
+            Block b;
+            b.name = "entry";
+            auto op = [&](Inst::Op o, int dst, Operand a, Operand bb) {
+                Inst in;
+                in.op = o;
+                in.dst = dst;
+                in.a = a;
+                in.b = bb;
+                b.code.push_back(in);
+            };
+            op(Inst::Op::Add, 2, Operand::vreg(1), Operand::number(3));
+            if (changeI) op(Inst::Op::Add, 1, Operand::vreg(1), Operand::number(1));
+            op(Inst::Op::Add, 3, Operand::vreg(0), Operand::vreg(2));
+            Inst ld;
+            ld.op = Inst::Op::Load;
+            ld.dst = 4;
+            ld.a = Operand::vreg(3);
+            ld.extra = 1;
+            ld.uns = true;
+            b.code.push_back(ld);
+            op(Inst::Op::Add, 5, Operand::vreg(4), Operand::vreg(1));
+            Inst ret;
+            ret.op = Inst::Op::Ret;
+            ret.a = Operand::vreg(5);
+            b.code.push_back(ret);
+            f.blocks.push_back(b);
+            m.funcs.push_back(f);
+            return x64::listing(m);
+        };
+        const std::string folded = build(false), kept = build(true);
+        check("fold p[i + 3]: one load with the 3 as displacement",
+              folded.find("+3]") != std::string::npos && folded.find(", 3\n") == std::string::npos, folded);
+        check("fold p[i + 3]: not when i changes before the load",
+              kept.find("+3]") == std::string::npos && kept.find(", 3\n") != std::string::npos, kept);
+    }
     return okaycodegen_test::finish("encode");
 }

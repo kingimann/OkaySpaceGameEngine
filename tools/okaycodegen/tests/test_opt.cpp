@@ -5,6 +5,7 @@
 
 #include "ir/build.hpp"
 #include "ir/ir.hpp"
+#include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
 #include <cstdint>
@@ -581,6 +582,30 @@ void algebraTests() {
         Module m = one(func("f", 1, {block("entry", {op(Op::Mul, 1, v(0), n(3)), ret(v(1))})}));
         optimizeModule(m);
         check("mul by 3 kept", countOp(m.funcs[0], Op::Mul) == 1, text(m));
+    }
+    {  // a narrowing move of a value loaded at that width or narrower, extended the same way, is a copy; of a signed
+       // byte zero-extended (or an unsigned 4-byte value sign-extended), it stays
+        auto build = [] {
+            return one(func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), v(0), 8),
+                                                      withExtra(op(Op::Load, 2, v(1)), 1, true),
+                                                      withExtra(op(Op::Mov, 3, v(2)), 4, false),   // u8 as s32: copy
+                                                      withExtra(op(Op::Load, 4, v(1)), 1, false),
+                                                      withExtra(op(Op::Mov, 5, v(4)), 4, false),   // s8 as s32: copy
+                                                      withExtra(op(Op::Mov, 6, v(4)), 4, true),    // s8 as u32: stays
+                                                      withExtra(op(Op::Load, 7, v(1)), 4, true),
+                                                      withExtra(op(Op::Mov, 8, v(7)), 4, false),   // u32 as s32: stays
+                                                      op(Op::Add, 9, v(3), v(5)), op(Op::Add, 10, v(9), v(6)),
+                                                      op(Op::Add, 11, v(10), v(8)), ret(v(11))})}));
+        };
+        Module before = build(), m = build();
+        opt::foldAndPropagate(m.funcs[0]);
+        int narrow = 0;
+        for (const Inst& in : m.funcs[0].blocks[0].code) narrow += in.op == Op::Mov && in.extra < 8;
+        bool same = true;
+        for (std::int64_t x : {std::int64_t(0x7F), std::int64_t(0x80), std::int64_t(0xFF), std::int64_t(0x12345680),
+                               std::int64_t(0x80000001), std::int64_t(0xFFFFFFFF)})
+            same = same && runFunction(before, "f", {x}) == runFunction(m, "f", {x});
+        check("narrowing move of a narrow load: two copies, two kept", narrow == 2 && same, text(m));
     }
     {  // x == x is 1 for integers
         Module m = one(func("f", 1, {block("entry", {op(Op::Ceq, 1, v(0), v(0)), ret(v(1))})}));

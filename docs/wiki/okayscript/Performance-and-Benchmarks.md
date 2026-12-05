@@ -237,7 +237,13 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
   address is only used for fixed offsets.
 - **Keep hot functions small** (under about 80 IR instructions for a leaf called in a loop): they are inlined in
   `--release`. `return if (c) a else b` and an `if` with a `return` on each side compile to the same code (the
-  compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better.
+  compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better. A leaf called in
+  a loop is inlined only up to 24 blocks: `okay.core.Utf8Decode` checks each byte in turn without a loop for this
+  reason.
+- **Fewer values alive at once in the hottest loop.** Values that do not fit the 11 general registers wait in memory;
+  `engine/core/base64.okay` joins four table values into one number as it reads them (a value outside the alphabet
+  is -1, which keeps the sum negative) instead of keeping all four, and its lenient decoder went from 1.6x to 0.85x
+  the C++ time.
 - **`switch` on close-together values** becomes a jump table (one compare and one jump).
 - **Avoid function values in the hottest loop** when a direct call would do: calls through a function value are not
   inlined yet (`List.SortBy` with a lambda pays a call per comparison).

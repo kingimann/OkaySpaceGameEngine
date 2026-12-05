@@ -655,6 +655,55 @@ def self_test():
     if md != "A `unsigned char` here, str in prose.\n```okayscript run\nint x\n```\n```output\ni32\n```":
         bad += 1
         print(f"FAIL markdown: {md!r}")
+    # step 2: declarations (module files, script files, C++ strings, scenes, Markdown)
+    decl_cases = [
+        ("module m\nlong Add(long a, long b) { return a + b }\n", "module m\nfunction Add(long a, long b) -> long { return a + b }\n", None),
+        ("module m\nvoid main() { }\n", "module m\nfunction main() { }\n", None),
+        ("module m\npublic unsafe ref long At(ref List<long> l) throws E { }\n",
+         "module m\npublic unsafe function At(ref List<long> l) -> ref long throws E { }\n", None),
+        ("module m\nT Max<T: Ordered>(T a, T b) { }\n", "module m\nfunction Max<T: Ordered>(T a, T b) -> T { }\n", None),
+        ("module m\n(int) => int Adder(int k) { }\n", "module m\nfunction Adder(int k) -> (int) => int { }\n", None),
+        ("module m\nList<List<long>> Grid() { }\n", "module m\nfunction Grid() -> List<List<long>> { }\n", None),
+        ("module m\nunsigned long Big() { }\n", "module m\nfunction Big() -> unsigned long { }\n", None),
+        ("module m\nextern \"C\" {\n    int abs(int x)\n}\nexport \"C\" long Twice(long x) { }\n",
+         "module m\nextern \"C\" {\n    function abs(int x) -> int\n}\nexport \"C\" function Twice(long x) -> long { }\n", None),
+        ("module m\nextern \"C\" (int) => int cb = F\nlong count = 0\n", "module m\nextern \"C\" (int) => int cb = F\nlong count = 0\n", None),
+        ("module m\nstruct P : I {\n    long hp\n    (long) => long f\n    void Init(ref this, long h) { hp = h }\n"
+         "    void Cleanup(ref this) { }\n    long Get(this) { return hp }\n}\n",
+         "module m\nstruct P : I {\n    long hp\n    (long) => long f\n    constructor(long h) { hp = h }\n"
+         "    destructor() { }\n    function Get(this) -> long { return hp }\n}\n", None),
+        ("module m\ninterface I {\n    double Area(this)\n}\n", "module m\ninterface I {\n    function Area(this) -> double\n}\n", None),
+        ("module m\nwhen os == linux {\n    void F() { }\n} else {\n    void F() { }\n}\n",
+         "module m\nwhen os == linux {\n    function F() { }\n} else {\n    function F() { }\n}\n", None),
+        ("module m\nvoid main() {\n    long x = F(1)\n    var f = (long y) => {\n        long z = y\n    }\n}\n",
+         "module m\nfunction main() {\n    long x = F(1)\n    var f = (long y) => {\n        long z = y\n    }\n}\n", None),
+        ("class P {\n    public P(int h) { }\n    public int Hp() { return 1 }\n    static void Make() { }\n}\n",
+         "class P {\n    public constructor(int h) { }\n    public function Hp() -> int { return 1 }\n    static function Make() { }\n}\n", True),
+        ("update(dt) {\n}\nfunc on_start() { }\nforeach (x in xs) { }\nrepeat until (i == 3) { }\n",
+         "function update(dt) {\n}\nfunction on_start() { }\nforeach (x in xs) { }\nrepeat until (i == 3) { }\n", True),
+        ("// void F() in a comment\nvar s = \"int G() { }\"\n", "// void F() in a comment\nvar s = \"int G() { }\"\n", True),
+    ]
+    for src, want, script in decl_cases:
+        got = declarations(src, script)
+        if got != want or declarations(got, script) != got:
+            bad += 1
+            print(f"FAIL declarations: {src!r}\n  want {want!r}\n  got  {got!r}")
+    c = cpp('Run("int F() { return 1 }\\nprint(\\"x\\")"); Fail("any tag (e.g. Player)"); char q = L\'"\';\n'
+            'CHECK(Err("int G() { }"));   // okayscript-migrate: keep\n')
+    if c != ('Run("function F() -> int { return 1 }\\nprint(\\"x\\")"); Fail("any tag (e.g. Player)"); char q = L\'"\';\n'
+             'CHECK(Err("int G() { }"));   // okayscript-migrate: keep\n'):
+        bad += 1
+        print(f"FAIL cpp: {c!r}")
+    sc = scene('script "okayscript" "var n = 1\nvoid on_start() { Okay.log(\\"hi\\") }"\n')
+    if sc != 'script "okayscript" "var n = 1\nfunction on_start() { Okay.log(\\"hi\\") }"\n':
+        bad += 1
+        print(f"FAIL scene: {sc!r}")
+    md = markdown("```okayscript run\nmodule m\nvoid main() { }\n```\n```okayscript error=OS2101\nmodule m\nvoid main() { }\n```\n"
+                  "Old: `void Run()` is OS2101.\nNew: `long Get(this)`.")
+    if md != ("```okayscript run\nmodule m\nfunction main() { }\n```\n```okayscript error=OS2101\nmodule m\nvoid main() { }\n```\n"
+              "Old: `void Run()` is OS2101.\nNew: `function Get(this) -> long`."):
+        bad += 1
+        print(f"FAIL markdown declarations: {md!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 

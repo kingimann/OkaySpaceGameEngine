@@ -6179,6 +6179,28 @@ void ChatReactionPills(ImDrawList* dl, const std::map<std::string, long>& counts
     ImGui::PopStyleVar();
 }
 
+// The tilted ring of the planet logo: an ellipse (radii rx, ry, turned -0.5 rad) of n points (n <= 64) around c,
+// clipped to the box [clipMin, clipMax] so the part behind the planet can be cut away by the caller's clip.
+static void DrawPlanetRing(ImDrawList* dl, ImVec2 c, int n, float rx, float ry, ImVec2 clipMin, ImVec2 clipMax, float thick) {
+    ImVec2 ring[64];
+    n = std::min(n, 64);
+    const float rot = -0.5f;
+    for (int k = 0; k < n; ++k) {
+        float a = k * (6.2831853f / n);
+        float ex = std::cos(a) * rx, ey = std::sin(a) * ry;
+        ring[k] = ImVec2(c.x + ex * std::cos(rot) - ey * std::sin(rot), c.y + ex * std::sin(rot) + ey * std::cos(rot));
+    }
+    dl->PushClipRect(clipMin, clipMax, true);
+    dl->AddPolyline(ring, n, okaytheme::OnColorU32(0.922f), ImDrawFlags_Closed, thick);
+    dl->PopClipRect();
+}
+// Whether a post still in my outbox (body, sent at `when`) has already come back in the channel's messages: mine,
+// the same text, and not older than two minutes before it was sent (0 = just posted).
+static bool SvAlreadyPosted(const std::vector<okay::ChannelMessage>& msgs, const std::string& me, const std::string& body, long when) {
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        if (it->author == me && it->body == body && (it->when == 0 || it->when >= when - 120)) return true;
+    return false;
+}
 // A forum section's colour picker: the first `count` accent presets as 22 px dots in a row, the chosen one ringed;
 // a click sets col. Each dot's ImGui id is idBase + its index (the New section and Admin tools rows use 0 and 100).
 static void SectionColourRow(const char* id, int idBase, int count, int& col) {
@@ -11675,17 +11697,9 @@ static int OfficialAdminWorker(void* data) {
             if (msg.empty()) {
                 // Commit: NOTES.txt, then VERSION.txt. No cancelling from here.
                 OaLocked([&] { g_oa.committing = true; ++g_oa.filesDone; g_oa.current = "VERSION.txt"; });
-                std::string oldNotes;
-                if (!live.empty()) { const auto n = OaGet(a, "NOTES.txt"); if (n.ok) oldNotes = n.body; }
-                okay::account::ApiResponse r;
-                if (!OaUploadText(a, "NOTES.txt", notes + "\n", "text/plain; charset=utf-8", 30, &r)) {
-                    msg = OaError(r, "Writing NOTES.txt", needSql) + " Players still get " +
-                          (live.empty() ? std::string("nothing") : "v" + live) + "."; kind = 2;
-                } else if (!OaUploadText(a, "VERSION.txt", ver + "\n", "text/plain", 30, &r)) {
-                    okay::account::ApiResponse r2;   // put the old notes back beside the old version
-                    if (!oldNotes.empty()) OaUploadText(a, "NOTES.txt", oldNotes, "text/plain; charset=utf-8", 30, &r2);
-                    msg = OaError(r, "Writing VERSION.txt", needSql) + " Players still get " +
-                          (live.empty() ? std::string("nothing") : "v" + live) + "."; kind = 2;
+                const std::string failed = OaCommitLive(a, live, notes, ver, needSql);
+                if (!failed.empty()) {
+                    msg = failed + " Players still get " + (live.empty() ? std::string("nothing") : "v" + live) + "."; kind = 2;
                 } else {
                     OaLog(a, "publish", ver, (long long)files.size(), done);
                     msg = "Published " + name + " v" + ver + ". Players get it on their launcher's next update check.";
@@ -11698,15 +11712,9 @@ static int OfficialAdminWorker(void* data) {
             if (!OaManifest(a, j->target, m)) throw std::runtime_error("v" + j->target + " has no complete file list, so it can't go live.");
             OaLocked([&] { g_oa.committing = true; g_oa.current = "VERSION.txt"; });
             const std::string live = OaLive(a);
-            std::string oldNotes;
-            if (!live.empty()) { const auto n = OaGet(a, "NOTES.txt"); if (n.ok) oldNotes = n.body; }
-            okay::account::ApiResponse r;
-            if (!OaUploadText(a, "NOTES.txt", og::PublishNotes(m.notes, m.name, m.version) + "\n", "text/plain; charset=utf-8", 30, &r)) {
-                msg = OaError(r, "Writing NOTES.txt", needSql); kind = 2;
-            } else if (!OaUploadText(a, "VERSION.txt", m.version + "\n", "text/plain", 30, &r)) {
-                okay::account::ApiResponse r2;
-                if (!oldNotes.empty()) OaUploadText(a, "NOTES.txt", oldNotes, "text/plain; charset=utf-8", 30, &r2);
-                msg = OaError(r, "Writing VERSION.txt", needSql); kind = 2;
+            const std::string failed = OaCommitLive(a, live, og::PublishNotes(m.notes, m.name, m.version), m.version, needSql);
+            if (!failed.empty()) {
+                msg = failed; kind = 2;
             } else {
                 OaLog(a, "make_live", m.version, (long long)m.files.size(), (long long)m.size);
                 msg = "v" + m.version + " is live. Players' launchers switch to it on their next update check.";
@@ -14512,15 +14520,7 @@ int main(int argc, char** argv) {
             dl->AddRectFilled(lp, ImVec2(br.x, lp.y + S * 0.5f), okaytheme::Ink(20), 8.0f, ImDrawFlags_RoundCornersTop);
             ImVec2 c(lp.x + S * 0.47f, lp.y + S * 0.53f);
             dl->AddCircleFilled(c, 6.8f, okaytheme::TextU32(), 24);
-            ImVec2 ring[28];
-            for (int k = 0; k < 28; ++k) {
-                float a = k * (6.2831853f / 28), rx = 12.0f, ry = 4.0f, rot = -0.5f;
-                float ex = std::cos(a) * rx, ey = std::sin(a) * ry;
-                ring[k] = ImVec2(c.x + ex * std::cos(rot) - ey * std::sin(rot), c.y + ex * std::sin(rot) + ey * std::cos(rot));
-            }
-            dl->PushClipRect(lp, br, true);
-            dl->AddPolyline(ring, 28, okaytheme::OnColorU32(0.922f), ImDrawFlags_Closed, 1.5f);
-            dl->PopClipRect();
+            DrawPlanetRing(dl, c, 28, 12.0f, 4.0f, lp, br, 1.5f);
             dl->AddCircleFilled(ImVec2(lp.x + S * 0.78f, lp.y + S * 0.24f), 1.4f, okaytheme::OnColorU32(0.941f));
             ImGui::Dummy(ImVec2(avail, S));
             if (!g_navCollapsed) {
@@ -18443,15 +18443,7 @@ int main(int argc, char** argv) {
                         dl->AddRectFilled(p, ImVec2(br.x, p.y + S * 0.5f), okaytheme::Ink(20), 13.0f, ImDrawFlags_RoundCornersTop);
                         ImVec2 c(p.x + S * 0.47f, p.y + S * 0.53f);
                         dl->AddCircleFilled(c, S * 0.21f, okaytheme::TextU32(), 32);
-                        ImVec2 ring[36];
-                        for (int k = 0; k < 36; ++k) {
-                            float a = k * (6.2831853f / 36), rx = S * 0.375f, ry = S * 0.125f, rot = -0.5f;
-                            float ex = std::cos(a) * rx, ey = std::sin(a) * ry;
-                            ring[k] = ImVec2(c.x + ex * std::cos(rot) - ey * std::sin(rot), c.y + ex * std::sin(rot) + ey * std::cos(rot));
-                        }
-                        dl->PushClipRect(p, br, true);
-                        dl->AddPolyline(ring, 36, okaytheme::OnColorU32(0.922f), ImDrawFlags_Closed, 2.2f);
-                        dl->PopClipRect();
+                        DrawPlanetRing(dl, c, 36, S * 0.375f, S * 0.125f, p, br, 2.2f);
                         dl->AddCircleFilled(ImVec2(p.x + S * 0.78f, p.y + S * 0.24f), 2.2f, okaytheme::OnColorU32(0.941f));
                         const bool narrow = w < 430.0f;
                         const float tx = p.x + S + 16.0f, tr = narrow ? p.x + w : p.x + w - 186.0f;
@@ -21026,9 +21018,7 @@ int main(int argc, char** argv) {
                         {   // My posts still on their way: same row layout, dimmed, with a clock
                             // while sending and Retry / Discard if the post failed.
                             const std::vector<OutMsg> pend = OutboxForChannel(svChan, [&](const std::string& body, long when) {
-                                for (auto it = svMsgs.rbegin(); it != svMsgs.rend(); ++it)
-                                    if (it->author == svMe && it->body == body && (it->when == 0 || it->when >= when - 120)) return true;
-                                return false;
+                                return SvAlreadyPosted(svMsgs, svMe, body, when);
                             });
                             for (const auto& o : pend) {
                                 const SvBody ob = ParseSvBody(o.body);
@@ -21201,9 +21191,7 @@ int main(int argc, char** argv) {
                                 }
                                 const std::string tag = SvTag(2, svThreadRoot);
                                 for (const auto& o : OutboxForChannel(svChan, [&](const std::string& body, long when) {
-                                         for (auto it = svMsgs.rbegin(); it != svMsgs.rend(); ++it)
-                                             if (it->author == svMe && it->body == body && (it->when == 0 || it->when >= when - 120)) return true;
-                                         return false; })) {
+                                         return SvAlreadyPosted(svMsgs, svMe, body, when); })) {
                                     if (o.body.rfind(tag, 0) != 0) continue;
                                     okay::ChannelMessage pm; pm.author = svMe; pm.when = 0;
                                     thrRow(pm, ParseSvBody(o.body).text, o.state == -1 ? 0.9f : 0.55f);

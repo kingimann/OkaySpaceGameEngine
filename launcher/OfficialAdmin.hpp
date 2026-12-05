@@ -84,6 +84,22 @@ inline std::string OaError(const okay::account::ApiResponse& r, const std::strin
     return what + " failed (HTTP " + std::to_string(r.status) + ")" +
            (r.body.empty() ? std::string(".") : ": " + og::CleanText(r.body, 160, false));
 }
+// Make `ver` the live version: NOTES.txt (`notes`) first, then VERSION.txt. If VERSION.txt can't be written, the old notes
+// (when `live` had any) go back beside the old version. "" on success, else what failed in plain words (OaError).
+inline std::string OaCommitLive(const okay::account::AccountService& a, const std::string& live, const std::string& notes,
+                                const std::string& ver, bool& needSql) {
+    std::string oldNotes;
+    if (!live.empty()) { const auto n = OaGet(a, "NOTES.txt"); if (n.ok) oldNotes = n.body; }
+    okay::account::ApiResponse r;
+    if (!OaUploadText(a, "NOTES.txt", notes + "\n", "text/plain; charset=utf-8", 30, &r))
+        return OaError(r, "Writing NOTES.txt", needSql);
+    if (!OaUploadText(a, "VERSION.txt", ver + "\n", "text/plain", 30, &r)) {
+        okay::account::ApiResponse r2;   // put the old notes back beside the old version
+        if (!oldNotes.empty()) OaUploadText(a, "NOTES.txt", oldNotes, "text/plain; charset=utf-8", 30, &r2);
+        return OaError(r, "Writing VERSION.txt", needSql);
+    }
+    return std::string();
+}
 inline void OaLog(const okay::account::AccountService& a, const std::string& action, const std::string& ver, long long files, long long bytes) {
     std::string body = "{\"p_version\":\"" + og::json::Escape(ver) + "\",\"p_action\":\"" + action + "\"";
     if (files >= 0) body += ",\"p_files\":" + std::to_string(files) + ",\"p_bytes\":" + std::to_string(bytes);

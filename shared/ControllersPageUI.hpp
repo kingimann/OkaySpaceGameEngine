@@ -34,6 +34,7 @@ struct PageState {
     std::uint32_t remapFor = 0;     ///< the controller the editor was last given
     int remapListenFrame = -1;      ///< the frame listening started (a key pressed in that frame does not count)
     bool remapOpen = false;         ///< open the editor's section on the next frame (tests, screenshots)
+    int remapSaves = 0;             ///< how many times the editor saved the file (OkayInput.exe loads the profile again)
 };
 
 namespace detail {
@@ -510,7 +511,7 @@ inline bool DrawControllersPage(PageState& st, bool* gamepadNav, const char* nav
             ImGui::TextDisabled("%s", m.notes.c_str());
             ImGui::PopTextWrapPos();
         }
-        if (!st.remapPath.empty()) DrawRemapEditor(st, m, r);
+        if (!st.remapPath.empty() && DrawRemapEditor(st, m, r)) ++st.remapSaves;
     }
     if (gamepadNav) {
         ImGui::Dummy(ImVec2(0, 6));

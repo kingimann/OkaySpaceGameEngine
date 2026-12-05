@@ -43,12 +43,12 @@ rendering foundation are not used.
 
 | Piece | Where | What |
 |---|---|---|
-| `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (sources per shading language, uniforms, vertex inputs), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
+| `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (built `.okayshader` containers per shading language, their uniforms), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `SceneShaders.cpp` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
-| C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (sources, uniforms, attributes as plain structs), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
+| C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (`.okayshader` text, compiled for the backend), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
 | The fork | `third_party/bgfx/` | bgfx, bx, bimg at pinned commits, our CMake, `README.okay.md`. |
 
 ### Isolation
@@ -94,21 +94,26 @@ writes bgfx's shader container itself, with the shader pipeline's writer (`Write
 | OpenGL | GLSL 4.30 text (bgfx adds `#version 430`); uniforms found by name after linking, as bgfx's own GLSL output does | runs |
 | Noop | the same GLSL container (nothing is compiled) | runs |
 | Direct3D 11 / 12 | DXBC from `D3DCompile` (`vs_5_0` / `ps_5_0`) at run time; the uniform table with byte offsets in the one constant buffer, the vertex inputs, the buffer size | compiled with MinGW; never run |
-| Vulkan | SPIR-V with bgfx's binding layout | **not written**: `CheckCaps` refuses Vulkan for the scene path, so Auto moves on |
-| Metal | MSL | **not written** (same) |
+| Vulkan | SPIR-V from our own compiler, bgfx's binding layout | written and checked by our SPIR-V checker; never run (no Vulkan driver here) |
+| Metal | MSL from our own compiler (`xlatMtlMain`, `_mtl_u`) | written and checked by our MSL text checks; never compiled (no Mac) |
 
-The device writes each stage's declarations itself from the program's uniform list (GLSL `uniform` lines; the HLSL
-`cbuffer` at b0, `Texture2D`/`SamplerState` pairs), so the layout in the shader and in the container cannot disagree.
+Every program reaches the device built (`ProgramDesc::binaries`, `okr::ToProgramDesc`): the shader pipeline compiles the
+`.okayshader` text with its uniform layout, so the layout in the shader and in the container cannot disagree. There is no
+hand-written GLSL / HLSL path any more; the C interface takes `.okayshader` text too (`okr_program_desc::okayshader`).
 The shader pipeline (`claude2/okayrenderer-shaders-1`, merged into this branch; `docs/rendering/okay_renderer_shaders.md`)
 compiles `.okayshader` programs into bgfx containers for every target (GLSL, SPIR-V, MSL, DXBC) with a cache and hot
-reload. A device takes such containers through `ProgramDesc::binaries`. The next step is to draw the scene with its
-`assets/shaders/okr/lit.okayshader` (then Vulkan and Metal get the scene program) and delete the hand-written GLSL / HLSL
-in `SceneShaders.cpp`; stage 1 does not do that yet.
+reload. A device takes such containers through `ProgramDesc::binaries`. The scene draws with
+`assets/shaders/okr/lit.okayshader` and `shadow.okayshader` (built into the engine; `OKAY_SHADER_DIR` names a folder of
+copies that win and are hot reloaded), compiled when the renderer starts for the device's backend: GLSL for OpenGL, SPIR-V
+for Vulkan, MSL for Metal, Direct3D bytecode through `D3DCompile` on Windows. The hand-written GLSL / HLSL of
+`SceneShaders.cpp` is deleted. Vulkan and Metal now pass the capability check (their scene programs exist), but neither
+has run here (no Vulkan driver, no Mac): unverified.
 
 ## The scene material (stage 1)
 
 Ported from the OpenGL renderer's standard material (`GLRendererShaders.cpp`, itself mirroring `okay::Lighting` and
-`okay::ShadowMath`), written again for OkayRenderer's uniform blocks in GLSL 4.30 and HLSL 5 (`SceneShaders.cpp`):
+`okay::ShadowMath`), written once in `.okayshader` (`assets/shaders/okr/lit.okayshader`; the uniforms it reads are listed at
+its top):
 
 - base colour x vertex / face colour x the material's picture (`MeshRenderer::texture`, tiling, offset, Pixel filter);
 - unlit materials (`unlit` or the Unlit shader) show colour + emission exactly;
@@ -118,8 +123,9 @@ Ported from the OpenGL renderer's standard material (`GLRendererShaders.cpp`, it
 - Blinn-Phong highlights, metalness (diffuse cut, highlight tint), sky reflection with Schlick's term, rim glow, emission;
 - the soft roll-off of summed light, or the filmic path (ACES, sRGB encode) when the scene's tone mapping is on;
 - distance fog (linear, exponential, height);
-- the sun's shadow: up to 4 cascades from `PlanShadows`, side by side in one depth atlas, hardware depth compare, the same
-  normal-offset bias, blocker ring and 12-tap rotated Poisson filter, cascade blend and distance fade;
+- the sun's shadow: up to 4 cascades from `PlanShadows`, side by side in one depth atlas read as plain depth and compared
+  in the program, the same normal-offset bias, a 12-tap rotated golden-angle disk (no blocker-ring early-out yet),
+  cascade blend and distance fade;
 - transparent materials (alpha < 1) blended after the opaque ones without writing depth; both faces drawn (the GL
   renderer never culls).
 
@@ -182,7 +188,7 @@ programs; both a present path instead of read-back.
 
 | Test | What | Where it runs |
 |---|---|---|
-| `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene program's sources and vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a source for the device's language refused, the C interface on Noop and on software | headless, every platform |
+| `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene programs built for GLSL, SPIR-V and MSL and the vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a build for the device's language refused, the C interface on Noop and on software | headless, every platform |
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer (the D3D11 / D3D12 tests' check) and against the old OpenGL renderer's frame (the reference picture), the unlit colour exact, a red point light, the sun's shadow under a raised box (on vs off), a picture on a material, a transparent object blending | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 

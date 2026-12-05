@@ -280,7 +280,7 @@ painter, `okay_platform` for the window, plus `okay_input`. No engine link (a ch
 | Device list and live view | Every device with maker, model, ids, bus, battery; buttons and axes drawn live | Input panel model (`editor/InputDebugger.hpp`), `PadProfiles` |
 | Visual configuration | A controller picture with click-to-map, press-to-assign, curves | `ActionEditor`, `RemapModel`, curve editor of the Input panel |
 | Test and calibration | Stick circle test, trigger range, dead zone preview, rumble buttons | Calibration model (stage 9) |
-| Tray icon | `Shell_NotifyIconW`, menu (Open, Profile, Virtual output on/off, Quit), icon colour shows "remapping active" | `launcher/TrayLogic.hpp` (432) and `TrayWin32.cpp` (261) already do this for the launcher; move the shared part to `shared/` and reuse it |
+| Tray icon | `Shell_NotifyIconW`, menu (Open, Profile, Virtual output on/off, Quit), icon colour shows "remapping active" | `launcher/TrayLogic.hpp` (432) and `TrayWin32.cpp` (261) already do this for the launcher; move the shared part to `shared/` and reuse it (**done in stage 7**: `shared/TrayIcon.hpp`, `shared/TrayWin32.cpp`; the tool tip, not the icon colour, says "remapping active") |
 | Start with Windows | Opt-in checkbox writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `OkayInput`; unticking deletes it | New, small; off by default |
 | Profiles | Per-app list, import, export | Section 10 |
 
@@ -358,7 +358,7 @@ Docs updated in the same PR (this page, input.md, feature map section 8, `docs/s
 | 4 | Core library split (**built, section 13.4**) | `okayinput/` with `okay_input`; storage and accessibility seams; pad backend interface; include rule in `branch_lint` | every existing input suite unchanged, a link test without `okay_engine` | Nothing changes for players (a regression stage); the release still plays the input playground |
 | 5 | Remapping engine (**engine side built: profiles section 13.2, pad to keys and mouse, layers and the editor section 13.3**) | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
 | 6 | Keyboard and mouse virtual output (**built, section 13.5**) | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
-| 7 | App shell, tray and live view | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
+| 7 | App shell, tray and live view (**built, section 13.6**) | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
 | 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
 | 9 | Editor Input Settings, calibration, manual setup | One editor section (Project Settings > Input) with press-to-assign; vehicle store folded in; calibration and tester (shared with the app); Controller Setup in editor and a game menu template | `input_settings_model`, `calibration`, `controller_mapping` | Bind Jump by pressing a pad button; calibrate a stick |
 | 10 | DualShock 4 and DualSense | Protocol drivers (buttons, sticks, triggers, touchpad, gyro, battery; rumble, lightbar, LEDs), USB and Bluetooth | driver tests on built reports and owner captures | Plug a PS pad: PlayStation names, rumble, lightbar, gyro and touchpad lines move |
@@ -507,8 +507,40 @@ focus, Ctrl+Alt+Pause can also reach the console as Ctrl+Break; the CLI treats t
 Not done: the wheel has no `.okayremap` line yet (the sink and the controller send it; nothing in a profile asks for it);
 combinations, turbo and toggled layers (stage 5 leftovers); the mouse hook only counts (no mouse-button remapping); the
 watchdog process that releases keys if the app is killed outright (section 11) and the `WM_POWERBROADCAST` / session-lock
-releases belong to stage 7's app, which owns a window; per-app profiles and the compatibility list are stage 8; the
+releases were built with stage 7's app (section 13.6); per-app profiles and the compatibility list are stage 8; the
 engine ignoring events with our tag (section 9) is not wired.
+
+### 13.6 Stage 7 status: OkayInput.exe, the app (2026-12-05, branch `claude2/okayinput-7`)
+
+Built on top of stage 6 (merged, #1498). **The first program a person runs for OkayInput.** It ships in the release's
+`Tools/` folder (`scripts/build-windows-dist.sh`), nothing starts it, and "Start with Windows" is off until ticked
+(decisions 10 and 11). Virtual output is OFF at every start and is never saved as on.
+
+| Part | Where | State |
+|---|---|---|
+| The model, with no window and no OS calls: devices (through `PadSet` and the device model), profiles (`.okayremap` files in the app's `profiles` folder; "Default" made on the first start; new with a checked name, choose, load again after the editor saved; the choice kept in `okayinput.cfg`), the output switch (on needs a chosen profile and working hooks; off, a profile change and an unplugged controller release everything), the panic hotkey noticed after the hook turned output off, system events, Start with Windows | `okayinputapp/AppModel.hpp`, `AppModel.cpp` (library `okay_input_app`: `okay_input` and the header-only `shared/TrayIcon.hpp`, no engine, no OkayUI) | Built, tested (`okayinput_app_model`, 140 checks) |
+| The window on OkayUI: a header with the output switch, the panic hotkey and the honest limits; tabs Controllers (the launcher's Controllers page, `shared/ControllersPageUI.hpp`: the list with maker, model, connection, battery, the live view, and "Remap this controller" on the chosen profile's file), Profiles, Settings (Start with Windows), Log | `okayinputapp/AppUI.cpp`, `okayinputapp/main.cpp` (`shared/OkayUIFrameLoop.hpp` RunProgram; the frame loop now hands every event to the program first, so the app gets controller events and can keep the window's close for the tray) | Built; started under Xvfb (`okayinput_program_window_starts`); the drawing itself is not checked picture by picture |
+| The tray: the launcher's tray code, moved to `shared/` and used by both (the menu item, the icon's messages, the shell interface in `shared/TrayIcon.hpp`; `shared/TrayWin32.cpp` with a per-program class name, and optionally passing on sleep, lock and sign-out). OkayInput's menu: Open OkayInput, Profile (radio list), Virtual output ON / off, "Panic hotkey Ctrl+Alt+Pause turns it off" (greyed), Start with Windows, Quit. The tool tip and the window's title say when output is on. The X hides to the tray only when the icon is there; without it the X ends the program; the icon lost while hidden brings the window back | `okayinputapp/AppTray.hpp`, `shared/TrayIcon.hpp`, `shared/TrayWin32.cpp`, `launcher/TrayLogic.hpp` (now includes the shared header) | Built, tested (`okayinput_app_tray`, 59 checks; `launcher_tray` and `launcher_notify` unchanged) |
+| Start with Windows: opt-in; ticking writes the value `OkayInput` = `"<path>\OkayInput.exe" --tray` to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, unticking deletes it; a value that names another path shows unticked | `AutostartStore`, `AutostartCommand`, `RegistryAutostart` in `okayinputapp/AppHost.cpp` | Built; tested with a fake store; the registry code compiles and links with MinGW only |
+| Sleep, lock, disconnect, sign-out: `WM_POWERBROADCAST` (`PBT_APMSUSPEND`), `WM_WTSSESSION_CHANGE` (lock, console or remote disconnect, logoff; the tray window registers with `WTSRegisterSessionNotification`) and `WM_ENDSESSION` turn output off and release everything; waking and unlocking do not turn it back on (the safe default: the person turns it on again) | `ClassifySystemMessage` in `okayinputapp/Watchdog.hpp`, `AppModel::OnSystemEvent`; the values are checked against the SDK with `static_assert` in `AppHost.cpp` | Built, tested (`okayinput_app_model`, `okayinput_watchdog`) |
+| The watchdog (left over from stage 6): while output is on, the keys and buttons sent down are written to `held-<pid>.txt` in the app's folder whenever they change (a temporary file renamed over the old one); the first time output turns on, the app starts `OkayInput.exe --watchdog <pid> <file>` (no window). The watchdog waits on the app's process; if the app ended with the file still there (killed, or a crash past its own filter) it sends a key up for every key and a button up for every button, tagged like everything we send, writes `watchdog.log`, and removes the file. A clean exit deletes the file, so the watchdog sends nothing | `okayinputapp/Watchdog.hpp`, `Watchdog.cpp` (the file, the loop), `AppHost.cpp` (`CreateProcessW`, `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject`; `kill(pid, 0)` on Linux) | Built, tested (`okayinput_watchdog`, 61 checks; `okayinput_watchdog_process`: the real program in watchdog mode, its stand-in app killed with Space, A and the left button held, all three released and the file removed; then a clean exit with nothing sent) |
+
+What was run: on Linux, the five tests above and `launcher_tray`, `launcher_notify`, `virtual_output_pure`,
+`okay_input_alone`, `okay_input_no_engine`, `okay_input_cli_replay`. MinGW `-Wall -Wextra`: every new and changed file
+compiles without a warning, and the model, the watchdog and the OS file link into a Windows program with the three
+tests (not run: there is no Wine here).
+
+Unverified: **nothing ran on Windows.** The tray icon and its menu, the Run value, the sleep and lock messages, the
+watchdog process (starting it, waiting on the app, `SendInput` from it) and the hooks inside the app are compiled and
+linked only. No real controller was used.
+
+Differences from section 8's plan: the icon does not change colour when output is on (the tool tip and the window's title
+say so instead); the window links the engine, because OkayUI does (`okay_ui` links `okay::engine`): the "no engine
+link" rule holds for the model library `okay_input_app`, which the tests link alone; the app lives in `okayinputapp/`,
+not `okayinput/`, so the core's include rule (`branch_lint.py okayinput`) stays as it is. Visual configuration with a
+controller picture, test and calibration and rumble buttons are stage 9; per-app profiles, import and export and the
+compatibility list are stage 8. Not enforced: one copy of the app per machine. "End process tree" in Task Manager ends
+the watchdog too, and then nothing releases the keys (killing only `OkayInput.exe` is covered).
 
 ### Stage 1 status (2026-11-29, branch `claude2/okayinput-1`)
 

@@ -4,6 +4,7 @@
 #include "RenderBench.hpp"
 
 #include "okay/Components/Terrain.hpp"
+#include "okay/Core/Random.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 
 #include <cmath>
@@ -23,15 +24,11 @@ void CameraPath::At(float t, float aspect, Mat4& vp, Vec3& eyeOut) const {
 
 namespace {
 
-// Our scene generator's random numbers: a 64-bit linear congruential step (Knuth's MMIX constants), top bits out.
+// The scenes' random numbers: the engine's seeded generator, so the same seed builds the same scene everywhere.
 struct Rng {
-    std::uint64_t state;
-    explicit Rng(std::uint64_t seed) : state(seed * 2862933555777941757ULL + 3037000493ULL) {}
-    float Next01() {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        return (float)((state >> 40) & 0xFFFFFF) / 16777216.0f;
-    }
-    float In(float lo, float hi) { return lo + (hi - lo) * Next01(); }
+    okay::Random r;
+    explicit Rng(std::uint64_t seed) : r(seed) {}
+    float In(float lo, float hi) { return r.Range(lo, hi); }
 };
 
 GameObject* Put(Scene& s, const char* name, const Mesh& mesh, Vec3 at, Color colour, Vec3 scale = {1, 1, 1}) {

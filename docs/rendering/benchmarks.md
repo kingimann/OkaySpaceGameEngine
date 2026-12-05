@@ -148,21 +148,21 @@ pictures, never the times). If a change to the software renderer is meant to cha
 build/bin/okay-render-bench --renderer software --size 320x180 --out tests/render_bench/baseline/software
 ```
 
-Taken 2026-12-05 on this machine (4 CPU threads, shared with other builds, so times are rough: about +-20 percent between runs). 320 x 180, 5 warm-up + 60 measured frames. Software = the CPU rasterizer. OpenGL = `GLRenderer` on Mesa llvmpipe 20.1.2 under Xvfb (OpenGL drawn on the CPU; run with  so shader builds are cold). Times are medians in ms.
+Taken 2026-12-05 on this machine (4 CPU threads, shared with other builds, so times are rough: about +-20 percent between runs). 320 x 180, 5 warm-up + 60 measured frames. Software = the CPU rasterizer. OpenGL = `GLRenderer` on Mesa llvmpipe 20.1.2 under Xvfb (OpenGL drawn on the CPU; run with `MESA_SHADER_CACHE_DISABLE=true` so shader builds are cold). Times are medians in ms.
 
 | Scene | SW fps | SW ms | SW first frame ms | SW meshes drawn | GL fps | GL cpu ms | GL gpu ms | GL first frame ms | GL shader builds (ms) | GL draws | GL shader / material / texture switches | GL uploads | SW vs GL: pixels > 8/255 apart |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `simple` | 56.9 | 17.3 | 42.3 | 6 | 27.1 | 36.6 | 36.7 | 547.6 | 6 (62.6) | 19 | 2 / 6 / 1 | 0 | 6 % |
-| `many_objects` | 9.5 | 85.7 | 114.4 | 1873 | 3.0 | 315.6 | 313.3 | 303.3 | 0 (0) | 6033 | 2 / 17 / 1 | 0 | 55 % |
-| `many_lights` | 74.8 | 13.2 | 13.4 | 396 | 30.2 | 31.5 | 29.4 | 28.1 | 0 (0) | 396 | 1 / 396 / 1 | 0 | 74 % |
-| `shadows` | 27.7 | 35.8 | 38.4 | 60 | 16.1 | 64.3 | 64.2 | 682.5 | 0 (0) | 298 | 2 / 2 / 1 | 0 | 55 % |
-| `terrain` | 27.7 | 36.0 | 36.6 | 120 | 6.6 | 153.3 | 153.0 | 123.0 | 0 (0) | 232 | 2 / 2 / 1 | 0 | 48 % |
-| `water` | 10.1 | 76.7 | 66.2 | 24 | 11.9 | 83.2 | 84.1 | 628.9 | 0 (0) | 66 | 2 / 7 / 1 | 2 | 60 % |
-| `particles` | 37.3 | 27.8 | 38.4 | 31 | 13.8 | 68.6 | 68.6 | 291.6 | 3 (11.6) | 94 | 3 / 2 / 1 | 1 | 57 % |
-| `post` | 35.3 | 26.5 | 25.9 | 146 | 15.7 | 64.1 | 64.2 | 1199.1 | 44 (64.4) | 541 | 16 / 10 / 1 | 0 | 100 % |
-| `sky_fog` | 24.8 | 41.4 | 27.4 | 24 | 22.1 | 38.5 | 37.9 | 31.8 | 0 (0) | 103 | 9 / 11 / 1 | 0 | 100 % |
+| `simple` | 62.8 | 16.3 | 36.2 | 6 | 25.1 | 38.7 | 38.7 | 650.9 | 6 (61.6) | 19 | 2 / 6 / 1 | 0 | 6 % |
+| `many_objects` | 11.1 | 91.0 | 67.2 | 1877 | 3.4 | 299.2 | 290.7 | 235.6 | 0 (0) | 5979 | 2 / 17 / 1 | 0 | 55 % |
+| `many_lights` | 78.5 | 11.9 | 15.8 | 396 | 32.8 | 28.0 | 28.1 | 28.1 | 0 (0) | 396 | 1 / 396 / 1 | 0 | 74 % |
+| `shadows` | 27.0 | 35.2 | 47.2 | 61 | 17.0 | 59.7 | 59.6 | 432.0 | 0 (0) | 325 | 2 / 2 / 1 | 0 | 54 % |
+| `terrain` | 24.6 | 40.1 | 30.1 | 120 | 7.5 | 135.1 | 131.8 | 157.5 | 0 (0) | 228 | 2 / 2 / 1 | 0 | 48 % |
+| `water` | 12.3 | 80.5 | 56.6 | 24 | 13.1 | 77.0 | 76.0 | 452.2 | 0 (0) | 66 | 2 / 7 / 1 | 2 | 60 % |
+| `particles` | 65.5 | 14.8 | 20.8 | 30 | 13.5 | 75.7 | 76.0 | 142.4 | 3 (10.7) | 85 | 3 / 2 / 1 | 1 | 57 % |
+| `post` | 37.2 | 26.2 | 24.6 | 143 | 17.3 | 57.9 | 57.9 | 1126.3 | 44 (68.4) | 546 | 16 / 10 / 1 | 0 | 99 % |
+| `sky_fog` | 31.0 | 30.9 | 24.6 | 24 | 19.8 | 50.2 | 50.7 | 54.3 | 0 (0) | 103 | 9 / 11 / 1 | 0 | 100 % |
 
-Peak process memory over the whole run: software 43.7 MB, OpenGL 300.5 MB (llvmpipe keeps its "GPU" memory in the process). GPU texture memory (the renderer's own count): 0.33 MB on OpenGL once the textured scenes ran; GPU mesh memory is counted by no renderer yet (n/a).
+Peak process memory over the whole run: software 43.2 MB, OpenGL 297.0 MB (llvmpipe keeps its "GPU" memory in the process). GPU texture memory (the renderer's own count): 0.33 MB on OpenGL once the textured scenes ran; GPU mesh memory is counted by no renderer yet (n/a).
 
 How to read it:
 
@@ -170,10 +170,10 @@ How to read it:
   PC the GPU column is the real one.
 - **Software process CPU ms** (in the JSON) is read with `getrusage`, which the kernel counts in scheduler ticks: coarse
   for frames this short.
-- **First frame:** OpenGL pays its shader builds there (`simple` runs first: about 0.75 s; `post` builds 44 more
-  programs for the post chain: about 1.4 s). The "shader builds (ms)" column is only the time inside the compile and link
+- **First frame:** OpenGL pays its shader builds there (`simple` runs first: about 0.65 s; `post` builds 44 more
+  programs for the post chain: about 1.1 s). The "shader builds (ms)" column is only the time inside the compile and link
   calls; llvmpipe compiles for real at the first draw, which is why the first frame is much longer.
-- **Draw calls:** `many_objects` is 2000 objects but 6033 draws on OpenGL (main pass plus shadow cascades): no
+- **Draw calls:** `many_objects` is 2000 objects but about 6000 draws on OpenGL (main pass plus shadow cascades): no
   instancing. That is the first thing OkayRenderer can win.
 - **Pictures:** software and OpenGL differ in every scene (different lighting model, see
   [renderer_inventory.md](renderer_inventory.md)); the comparison is meant for OkayRenderer against OpenGL (and

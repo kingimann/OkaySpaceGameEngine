@@ -18,6 +18,9 @@
 
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Debug/RenderStats.hpp"
+#include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"
+#include "okay/Render/MeshHash.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
 
 #include <algorithm>
@@ -121,23 +124,9 @@ Stats Summarise(std::vector<double> v) {
     return s;
 }
 
-// 64-bit FNV-1a over the picture bytes: equal hashes mean equal pictures.
-std::uint64_t PictureHash(const std::uint8_t* p, std::size_t n) {
-    std::uint64_t h = 1469598103934665603ULL;
-    for (std::size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
-    return h;
-}
-
-// Minimal JSON writer: the harness writes only objects, arrays, strings, numbers, booleans and null.
-std::string Esc(const std::string& s) {
-    std::string o = "\"";
-    for (char c : s) {
-        if (c == '"' || c == '\\') { o += '\\'; o += c; }
-        else if ((unsigned char)c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", (unsigned)(unsigned char)c); o += b; }
-        else o += c;
-    }
-    return o + "\"";
-}
+// The harness writes its JSON by hand: objects, arrays, numbers, booleans and null, with strings quoted by the engine's
+// own JSON writer.
+std::string Esc(const std::string& s) { return okay::json::Quoted(s); }
 std::string Num(double v) {
     if (!std::isfinite(v)) return "null";
     char b[64];
@@ -151,17 +140,6 @@ std::string Int(std::int64_t v) { return v < 0 ? std::string("null") : std::to_s
 std::string StatsJson(const Stats& s) {
     return "{\"mean\": " + Num(s.mean) + ", \"median\": " + Num(s.median) + ", \"p95\": " + Num(s.p95) + ", \"min\": " + Num(s.min) +
            ", \"max\": " + Num(s.max) + "}";
-}
-
-std::vector<std::string> Split(const std::string& s, char sep) {
-    std::vector<std::string> out;
-    std::string cur;
-    for (char c : s) {
-        if (c == sep) { if (!cur.empty()) out.push_back(cur); cur.clear(); }
-        else cur += c;
-    }
-    if (!cur.empty()) out.push_back(cur);
-    return out;
 }
 
 std::string FindExamples(const char* argv0) {
@@ -276,7 +254,7 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
         dst[i * 4 + 3] = 255;
         sumR += dst[i * 4]; sumG += dst[i * 4 + 1]; sumB += dst[i * 4 + 2];
     }
-    const std::uint64_t hash = PictureHash(dst, n * 4);
+    const std::uint64_t hash = meshhash::Bytes(dst, n * 4);   // equal hashes: equal pictures
     std::string imagePath;
     if (o.images) {
         std::error_code ec;
@@ -352,7 +330,7 @@ int main(int argc, char** argv) {
         if (a == "--list") list = true;
         else if (a == "--no-images") o.images = false;
         else if (a == "--renderer" && next(v)) o.renderer = v;
-        else if (a == "--scenes" && next(v)) o.scenes = Split(v, ',');
+        else if (a == "--scenes" && next(v)) o.scenes = okay::str::SplitTrimmed(v, ',');
         else if (a == "--frames" && next(v)) o.frames = std::max(1, std::atoi(v.c_str()));
         else if (a == "--warmup" && next(v)) o.warmup = std::max(0, std::atoi(v.c_str()));
         else if (a == "--out" && next(v)) o.outDir = v;

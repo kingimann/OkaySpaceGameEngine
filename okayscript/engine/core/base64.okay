@@ -114,13 +114,34 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
     // The fast path's room is checked once: it writes 3 bytes for 4 characters, so w + 3 <= DecodedLimit(n) <= out.length
     // whenever n - i >= 4; it reads through the pointers (i + 3 < n, table indexes are bytes, below 256).
     if (n >= 4 && out.length < DecodedLimit(n)) { panic("base64.DecodeLenient: `out` has too little room (DecodedLimit)") }
+    unsigned long last = if (n >= 4) n - 3 else 0  // a whole group of four is left while i < last (i + 4 <= n)
     while (i < n) {
         if (bits == 0) {
             unsafe {
                 ptr<unsigned char> t = text.Data()
                 ptr<unsigned char> o = out.Data()
                 ptr<signed char> tp = tab.Data()
-                while (n - i >= 4) {
+                // Two groups of four a turn while eight characters are left (half the loop's own steps), then one.
+                while (i + 4 < last) {
+                    long v = (tp[t[i] as unsigned long] as long) << 18
+                    v = v | ((tp[t[i + 1] as unsigned long] as long) << 12)
+                    v = v | ((tp[t[i + 2] as unsigned long] as long) << 6)
+                    v = v | (tp[t[i + 3] as unsigned long] as long)
+                    long u = (tp[t[i + 4] as unsigned long] as long) << 18
+                    u = u | ((tp[t[i + 5] as unsigned long] as long) << 12)
+                    u = u | ((tp[t[i + 6] as unsigned long] as long) << 6)
+                    u = u | (tp[t[i + 7] as unsigned long] as long)
+                    if ((v | u) < 0) { break }
+                    o[w] = (v >> 16) as unsigned char
+                    o[w + 1] = (v >> 8) as unsigned char
+                    o[w + 2] = v as unsigned char
+                    o[w + 3] = (u >> 16) as unsigned char
+                    o[w + 4] = (u >> 8) as unsigned char
+                    o[w + 5] = u as unsigned char
+                    w += 6
+                    i += 8
+                }
+                while (i < last) {
                     // The four values in one signed number: a character outside the alphabet is -1 in the table,
                     // and -1 shifted left keeps every high bit set, so the sum is negative exactly when one of the
                     // four is not in the alphabet (fewer values live at once than four separate ones).
@@ -129,9 +150,9 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
                     v = v | ((tp[t[i + 2] as unsigned long] as long) << 6)
                     v = v | (tp[t[i + 3] as unsigned long] as long)
                     if (v < 0) { break }
-                    o[w] = ((v >> 16) & 255) as unsigned char
-                    o[w + 1] = ((v >> 8) & 255) as unsigned char
-                    o[w + 2] = (v & 255) as unsigned char
+                    o[w] = (v >> 16) as unsigned char  // `as` keeps the low 8 bits
+                    o[w + 1] = (v >> 8) as unsigned char
+                    o[w + 2] = v as unsigned char
                     w += 3
                     i += 4
                 }

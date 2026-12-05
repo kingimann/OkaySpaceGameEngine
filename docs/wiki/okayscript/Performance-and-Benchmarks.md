@@ -243,7 +243,7 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
 - **Fewer values alive at once in the hottest loop.** Values that do not fit the 11 general registers wait in memory;
   `engine/core/base64.okay` joins four table values into one number as it reads them (a value outside the alphabet
   is -1, which keeps the sum negative) instead of keeping all four; its lenient decoder went from 1.6x to 0.85x the
-  C++ time on its author's machine (re-measured on another, busier one on 2026-12-05: 1.4x, so the engine keeps the
+  C++ time on its author's machine (re-measured on another, busier one on 2026-12-05: 1.2-1.3x after two groups a turn, so the engine keeps the
   C++ lenient decoder for now).
 - **`switch` on close-together values** becomes a jump table (one compare and one jump).
 - **Avoid function values in the hottest loop** when a direct call would do: calls through a function value are not

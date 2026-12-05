@@ -182,8 +182,8 @@ inline std::string Encode(const std::vector<std::uint8_t>& b, Alphabet a = Alpha
 
 /// Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to `out`. Whole groups of four
 /// alphabet characters go through a fast path, so large embedded files decode quickly.
-/// This one stays C++ in every build: the OkayScript version (okay_base64_decode_lenient, the same bytes) took 1.4x the
-/// C++ time on 1 MiB (docs/status/okayscript_migration.md), and no engine path may get slower.
+/// This one stays C++ in every build: the OkayScript version (okay_base64_decode_lenient, the same bytes) took 1.2x to 1.3x
+/// the C++ time on 1 MiB (docs/status/okayscript_migration.md), and no engine path may get slower.
 inline void DecodeLenient(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
     DecodeLenientCpp(text, n, out, a);
 }

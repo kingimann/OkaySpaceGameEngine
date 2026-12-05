@@ -945,7 +945,7 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate imports engine.core.checksum (CRC-32 and Adler-32): with CHECKSUMS off, that module is in the runtime.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
-# Base64: encoding and the strict decoders (the lenient decoder stays C++ in okay/Core/Base64.hpp: 1.4x its time).
+# Base64: encoding and the strict decoders (the lenient decoder stays C++ in okay/Core/Base64.hpp: 1.2-1.3x its time).
 okay_okayscript_system(okay_engine NAME BASE64 SOURCE okayscript/engine/core/base64.okay)
 # UTF-8: the whole-text functions (okay/Core/Utf8.hpp says which); the ones called once per character stay C++. Off by
 # default: the same strings as the C++, but 1.3x to 1.9x its time (docs/status/okayscript_migration.md); the Windows

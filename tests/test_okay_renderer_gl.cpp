@@ -13,6 +13,7 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/GLRenderer.hpp"
+#include "okay/Debug/GpuTimer.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -202,6 +203,246 @@ int main() {
         // Both faces of the glass box blend (no culling, as the GL renderer): 0.5 blue over 0.5 blue over red.
         CHECK(std::abs((int)px[centre] - 64) <= 4 && px[centre + 1] <= 4 && std::abs((int)px[centre + 2] - 191) <= 4);
     }
+
+    // ---- stage 2: the rest of the old renderers' look, each against the old OpenGL renderer's frame of the same scene ----
+    std::unique_ptr<platform::Window> glWin;
+    const bool haveGl = gltest::OpenContext("okr-stage2", 64, 64, glWin) == 0;
+    std::unique_ptr<GLRenderer> oldGl;
+    if (haveGl) { oldGl.reset(new GLRenderer()); platform::Default()->ReleaseCurrent(); }
+    else std::printf("  (old OpenGL renderer not available here: the stage-2 reference comparisons are not run)\n");
+    // The old renderer's frame (rows top-down, as OkayRenderer's).
+    auto oldFrame = [&](const Scene& sc, const Mat4& vp, const Vec3& eye, int w, int h, int samples, bool particles) {
+        std::vector<std::uint8_t> out;
+        if (!oldGl || !glWin->MakeCurrent()) return out;
+        oldGl->SetDrawParticles(particles);
+        const std::uint32_t* px = oldGl->RenderToPixels(sc, vp, eye, w, h, samples, 0, 0, 0, 0, nullptr);
+        if (px) out = rhitest::Bytes(px, w, h);
+        platform::Default()->ReleaseCurrent();
+        return out;
+    };
+    auto compare = [&](const char* what, const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& ref,
+                       double maxMean, int maxBigPermille) {
+        if (ref.empty()) { std::printf("  %s: no reference frame\n", what); return; }
+        int big = 0;
+        const double mean = MeanAbs(a, ref, &big);
+        int px = 0;
+        for (std::size_t i = 3; i < ref.size(); i += 4) px += ref[i] > 0 || a[i] > 0;
+        std::printf("  %s against the old GL renderer: mean difference %.2f, off by more than 40: %d of %d\n", what, mean, big, px);
+        CHECK(mean < maxMean);
+        CHECK(big * 1000 <= px * maxBigPermille);
+    };
+    auto groundScene = [](Scene& sc) {
+        GameObject* floor = sc.CreateGameObject("Floor");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(190, 190, 190);
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{14, 0.2f, 14};
+        GameObject* box = sc.CreateGameObject("Box");
+        auto* bm = box->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Cube(1.0f);
+        bm->color = Color::FromBytes(230, 120, 60);
+        bm->emissive = Color{1.6f, 0.9f, 0.3f, 1.0f};   // bright: bloom has something to spread
+        box->transform->localPosition = Vec3{0, 0.8f, 0};
+        GameObject* sun = sc.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(50.0f, 30.0f, 0);
+    };
+    const int SW = 160, SH = 96;
+    const Vec3 sEye{0, 3.0f, 7.0f};
+    const Mat4 sVp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 200.0f) * Mat4::LookAt(sEye, Vec3{0, 1.0f, 0}, Vec3{0, 1, 0});
+
+    TEST_STEP("the procedural sky drawn behind the meshes (both renderers' sky pass)");
+    {
+        Scene s{"sky"};
+        groundScene(s);
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyProcedural;
+        s.renderSettings.cloudCover = 0.5f;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        SkyPassEnabled() = true;
+        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear), SW, SH);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        CHECK(st.sky);
+        int sky = 0;
+        for (int x = 0; x < SW; ++x) sky += px[((std::size_t)2 * SW + x) * 4 + 3] == 255;   // the top row: all sky, opaque
+        CHECK(sky == SW);
+        compare("procedural sky", px, oldFrame(s, sVp, sEye, SW, SH, 1, false), 4.0, 30);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_sky.png", rhitest::FlipRows(px.data(), SW, SH), SW, SH);
+    }
+
+    TEST_STEP("the post chain: filmic HDR, bloom, grading, vignette, ambient occlusion, depth of field, edge smoothing");
+    {
+        Scene s{"post"};
+        groundScene(s);
+        auto& rs = s.renderSettings;
+        rs.skybox = true;
+        rs.tonemap = true;
+        rs.post.tonemap = Scene::RenderSettings::PostSettings::TonemapFilmic;
+        rs.post.exposure = 1.2f;
+        rs.post.bloom = true; rs.post.bloomThreshold = 0.8f; rs.post.bloomIntensity = 0.8f;
+        rs.post.grading = true; rs.post.saturation = 1.3f; rs.post.contrast = 1.1f; rs.post.temperature = 0.2f;
+        rs.vignette = 0.4f;
+        rs.post.ssao = true;
+        rs.post.dof = true; rs.post.dofFocus = 7.0f; rs.post.dofRange = 3.0f;
+        rs.post.fxaa = true;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear), SW, SH);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        std::printf("  post chain: %u passes, hdr %d, sky %d\n", st.postPasses, (int)st.hdr, (int)st.sky);
+        CHECK(st.postChain && st.hdr && st.postPasses >= 15);
+        compare("post chain", px, oldFrame(s, sVp, sEye, SW, SH, 1, false), 5.0, 40);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_post.png", rhitest::FlipRows(px.data(), SW, SH), SW, SH);
+    }
+
+    TEST_STEP("MSAA: 4 samples smooth the box's edges");
+    {
+        Scene s{"msaa"};
+        groundScene(s);
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const std::vector<std::uint8_t> one = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear, nullptr, 1), SW, SH);
+        const std::vector<std::uint8_t> four = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear, nullptr, 4), SW, SH);
+        CHECK(r->Scene3D()->LastStats().samples == 4);
+        // Edge pixels against the empty background: partly covered (alpha strictly between 0 and 255) only with MSAA.
+        int partial1 = 0, partial4 = 0;
+        for (std::size_t i = 3; i < one.size(); i += 4) { partial1 += one[i] > 0 && one[i] < 255; partial4 += four[i] > 0 && four[i] < 255; }
+        const std::vector<std::uint8_t> ref4 = oldFrame(s, sVp, sEye, SW, SH, 4, false);
+        int partialGl = 0;
+        for (std::size_t i = 3; i < ref4.size(); i += 4) partialGl += ref4[i] > 0 && ref4[i] < 255;
+        std::printf("  partly covered pixels: %d with 1 sample, %d with 4 (device max %u samples); the old GL renderer at 4: %d\n",
+                    partial1, partial4, (unsigned)r->GetDevice()->GetCaps().maxSamples, partialGl);
+        CHECK(partial1 == 0);
+        if (r->GetDevice()->GetCaps().maxSamples >= 4) CHECK(partial4 > 20);
+        compare("MSAA x4", four, ref4, 3.0, 20);
+    }
+
+    TEST_STEP("particles inside the frame: depth-tested against the meshes");
+    {
+        rhitest::FrameParticleScene ps;
+        r->SetDrawParticles(false);
+        const std::vector<std::uint8_t> base = rhitest::Bytes(r->RenderScene(ps.s, ps.vp, ps.eye, ps.W, ps.H, clear), ps.W, ps.H);
+        r->SetDrawParticles(true);
+        const std::vector<std::uint8_t> with = rhitest::Bytes(r->RenderScene(ps.s, ps.vp, ps.eye, ps.W, ps.H, clear), ps.W, ps.H);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        r->SetDrawParticles(false);
+        std::printf("  particles %u in %u batches\n", st.particles, st.particleBatches);
+        CHECK(st.particles == 15 && st.particleBatches == 3);
+        ps.Check(rhitest::FlipRows(base.data(), ps.W, ps.H), rhitest::FlipRows(with.data(), ps.W, ps.H));
+        compare("particles", with, oldFrame(ps.s, ps.vp, ps.eye, ps.W, ps.H, 1, true), 4.0, 40);
+    }
+
+    TEST_STEP("spot and point light shadows (the local shadow tiles)");
+    {
+        Scene s{"local shadows"};
+        GameObject* floor = s.CreateGameObject("Floor");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(220, 220, 220);
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{14, 0.2f, 14};
+        GameObject* pillar = s.CreateGameObject("Pillar");
+        pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        pillar->transform->localPosition = Vec3{0, 1.0f, 0};
+        pillar->transform->localScale = Vec3{0.6f, 2.0f, 0.6f};
+        GameObject* spot = s.CreateGameObject("Spot");
+        auto* sl = spot->AddComponent<Light>();
+        sl->type = Light::Type::Spot; sl->spotAngle = 80.0f; sl->range = 14.0f; sl->intensity = 3.0f;
+        spot->transform->localPosition = Vec3{-3.0f, 3.0f, 0};
+        spot->transform->LookAt(Vec3{1.0f, 0, 0});
+        GameObject* lamp = s.CreateGameObject("Lamp");
+        auto* pl = lamp->AddComponent<Light>();
+        pl->type = Light::Type::Point; pl->range = 8.0f; pl->intensity = 2.0f;
+        lamp->transform->localPosition = Vec3{2.5f, 2.0f, 2.5f};
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 8, 7};
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
+            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
+            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const std::vector<std::uint8_t> on = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        const std::vector<std::uint8_t> ref = oldFrame(s, vp, eye, SW, SH, 1, false);
+        ShadowsEnabled() = false;
+        const std::vector<std::uint8_t> off = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
+        ShadowsEnabled() = wasOn;
+        const Vec3 behind{1.8f, 0.0f, 0.0f};   // the floor behind the pillar, seen from the spot light
+        std::printf("  local tiles %u; behind the pillar %.1f (shadows off %.1f)\n", st.localShadowTiles, Luma(on, pix(behind)), Luma(off, pix(behind)));
+        CHECK(st.localShadowTiles == 7);   // one spot tile + six point-light faces
+        CHECK(Luma(on, pix(behind)) < Luma(off, pix(behind)) - 15.0f);
+        compare("local shadows", on, ref, 4.0, 30);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_local.png", rhitest::FlipRows(on.data(), SW, SH), SW, SH);
+    }
+
+    TEST_STEP("shading modes and a custom .okayshader surface");
+    {
+        Scene s{"modes"};
+        groundScene(s);
+        s.renderSettings.skybox = false;
+        GameObject* toon = s.CreateGameObject("Toon");
+        auto* tm = toon->AddComponent<MeshRenderer>();
+        tm->mesh = Mesh::Sphere(0.7f, 16, 12);
+        tm->shader = MeshRenderer::Shader::Toon; tm->toonBands = 3;
+        toon->transform->localPosition = Vec3{-2.0f, 0.8f, 0};
+        GameObject* grad = s.CreateGameObject("Gradient");
+        auto* gm = grad->AddComponent<MeshRenderer>();
+        gm->mesh = Mesh::Sphere(0.7f, 16, 12);
+        gm->shader = MeshRenderer::Shader::Gradient;
+        grad->transform->localPosition = Vec3{2.0f, 0.8f, 0};
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear), SW, SH);
+        compare("toon and gradient", px, oldFrame(s, sVp, sEye, SW, SH, 1, false), 4.0, 30);
+
+        // A custom surface: an unlit flat green written by the surface.
+        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        const std::string path = dir + "/okr_test_green.okayshader";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fputs("shader \"okr test green\";\nmode unlit;\nproperty color tint = (0.0, 1.0, 0.0);\nsurface {\n  albedo = tint;\n  emission = vec3(0.0);\n}\n", f);
+            std::fclose(f);
+        }
+        Scene c{"custom"};
+        GameObject* q = c.CreateGameObject("Q");
+        auto* qm = q->AddComponent<MeshRenderer>();
+        qm->mesh = Mesh::Cube(2.0f);
+        qm->shader = MeshRenderer::Shader::Custom;
+        qm->customShader = path;
+        qm->shaderParams = "tint=0.2,0.8,0.4";
+        c.Start(); c.Update(0.0f); ApplySceneLight(c);
+        const Vec3 eye{0, 0, 6};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const std::vector<std::uint8_t> cp = rhitest::Bytes(r->RenderScene(c, vp, eye, 64, 64, clear), 64, 64);
+        const std::size_t centre = ((std::size_t)32 * 64 + 32) * 4;
+        std::printf("  custom surface pixel %d %d %d\n", cp[centre], cp[centre + 1], cp[centre + 2]);
+        CHECK(std::abs((int)cp[centre] - 51) <= 3 && std::abs((int)cp[centre + 1] - 204) <= 3 && std::abs((int)cp[centre + 2] - 102) <= 3);
+        std::remove(path.c_str());
+    }
+
+    TEST_STEP("statistics and the GPU frame timer");
+    {
+        const okr::FrameStats f = r->GetDevice()->LastFrame();
+        std::printf("  last frame: %u draws, %llu triangles, %u uploads, %u read-backs, gpu %.3f ms (frame %llu)\n", f.draws,
+                    (unsigned long long)f.triangles, f.uploads, f.readbacks, f.gpuMs, (unsigned long long)f.gpuFrame);
+        CHECK(f.draws > 0 && f.triangles > 0 && f.readbacks == 1);
+        GpuTimer* t = r->HardwareTimer();
+        CHECK(t != nullptr);
+        if (t) {
+            SetActiveGpuTimer(t);
+            rhitest::BoxScene bb;
+            for (int i = 0; i < 4; ++i) r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear);
+            GpuFrameTiming gt;
+            int got = 0;
+            while (t->Poll(gt)) { ++got; CHECK(gt.fromHardware && gt.totalMs >= 0.0); }
+            SetActiveGpuTimer(nullptr);
+            std::printf("  GPU timer: %d frames answered (timer queries %s)\n", got, r->GetDevice()->GetCaps().gpuTiming ? "on" : "not offered");
+            if (r->GetDevice()->GetCaps().gpuTiming) CHECK(got >= 1);
+        }
+    }
+    if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
+    oldGl.reset();
+    glWin.reset();
 
     TEST_STEP("shut down");
     r.reset();

@@ -246,6 +246,20 @@ bool SceneRenderer::Init() {
     const std::uint8_t white[4] = {255, 255, 255, 255};
     TextureDesc td; td.width = td.height = 1;
     m_white = m_dev.CreateTexture(td, white);
+    // The frame passes, all built now: making a program runs a device frame (to surface driver errors), which must never
+    // happen in the middle of a scene's submission. One that cannot be built is reported once and left out (the frame is
+    // complete without it), as the old renderers do with their RHI passes.
+    auto pass = [&](bool& tried, bool& ok, const char* what, bool built, const std::string& why) {
+        tried = true;
+        ok = built;
+        if (!ok) Log::Warning("[OkayRenderer] ", what, ": ", why.empty() ? m_dev.LastError() : why, " (left out)");
+    };
+    const bool quad = m_quad.Make(m_dev);
+    pass(m_skyTried, m_skyOk, "sky pass", quad && m_sky.Init(m_dev), m_sky.Error());
+    pass(m_postTried, m_postOk, "post chain", quad && m_post.Init(m_dev), m_post.Error());
+    pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
+    pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
+    pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
     // A shadow-map stand-in for frames without the sun's atlas: OpenGL refuses a draw whose 2D and shadow samplers both
     // read texture unit 0, which an unbound shadow sampler would do.
     RenderTargetDesc sd;
@@ -599,6 +613,11 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
 
     visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
     const visibility::Frame& vis = visibility::Current();
+    // Custom surfaces' programs are built (or rebuilt after an edit) before anything of this frame is submitted: making a
+    // program runs a device frame to surface driver errors, which must not cut this frame in two.
+    for (const visibility::Item& it : vis.items)
+        if (it.mr && it.mesh && it.mr->shader == MeshRenderer::Shader::Custom)
+            CustomFor(it.mr->customShader, it.go && GpuSkin(it.go, *it.mesh, it.batched) != nullptr);
 
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
     std::vector<LightSample> lights = SceneLights::List();
@@ -740,19 +759,19 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         lcol[i * 4 + 0] = ls.color.x; lcol[i * 4 + 1] = ls.color.y; lcol[i * 4 + 2] = ls.color.z; lcol[i * 4 + 3] = (float)ls.falloff;
         lcone[i * 4 + 0] = ls.cosOuter; lcone[i * 4 + 1] = ls.cosInner;
     }
-    // Rectangle panels and light masks: half sizes, mask row (-1: none) and scale, the light's axes (okay::Lighting).
+    // Rectangle panels and light masks: half sizes, mask row + 1 (0: none) and scale, the light's axes (okay::Lighting).
     float lrect[16 * 4], lright[16 * 4], lup[16 * 4];
     std::memset(lright, 0, sizeof lright); std::memset(lup, 0, sizeof lup);
     bool anyMask = false;
     for (int i = 0; i < 16; ++i) {
         lrect[i * 4 + 0] = lrect[i * 4 + 1] = lrect[i * 4 + 3] = 0.0f;
-        lrect[i * 4 + 2] = -1.0f;
+        lrect[i * 4 + 2] = 0.0f;
         if (i >= (int)lights.size()) continue;
         const LightSample& ls = lights[(std::size_t)i];
         lrect[i * 4 + 0] = ls.halfW; lrect[i * 4 + 1] = ls.halfH;
-        lrect[i * 4 + 2] = (ls.cookie >= 0 && ls.cookie < kMaskRows) ? (float)ls.cookie : -1.0f;
+        lrect[i * 4 + 2] = (ls.cookie >= 0 && ls.cookie < kMaskRows) ? (float)(ls.cookie + 1) : 0.0f;
         lrect[i * 4 + 3] = ls.cookieScale;
-        if (lrect[i * 4 + 2] >= 0.0f) anyMask = true;
+        if (lrect[i * 4 + 2] > 0.5f) anyMask = true;
         lright[i * 4 + 0] = ls.right.x; lright[i * 4 + 1] = ls.right.y; lright[i * 4 + 2] = ls.right.z;
         lup[i * 4 + 0] = ls.up.x; lup[i * 4 + 1] = ls.up.y; lup[i * 4 + 2] = ls.up.z;
     }

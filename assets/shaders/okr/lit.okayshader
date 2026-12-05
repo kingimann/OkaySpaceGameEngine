@@ -81,7 +81,7 @@ uniform mat4 u_localMatrix[16];   // world -> a local shadow tile's (u, v, depth
 uniform vec4 u_localShadow[16];   // per light: x first tile (-1: no shadow), y strength, z bias scale, w texel size at 1 m
 uniform vec4 u_localAtlas;
 uniform vec4 u_lightRect[16];     // per light: x panel half width, y half height (an Area light with both > 0 is a
-                                  // rectangle), z light-mask row in lightMasks (-1: none), w mask scale (sun)
+                                  // rectangle), z light-mask row in lightMasks plus one (0: none, so unset means none), w mask scale (sun)
 uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
 uniform vec4 u_lightUp[16];       // xyz the light's up axis
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
@@ -366,7 +366,7 @@ fragment {
                     at = 1.0;
                 }
                 if (toon) ndl = ceil(ndl * toonBands) / toonBands;
-                if (lrc.z > -0.5 && (lp.w < 0.5 || (lp.w > 1.5 && lp.w < 2.5))) {
+                if (lrc.z > 0.5 && (lp.w < 0.5 || (lp.w > 1.5 && lp.w < 2.5))) {
                     // A light mask (cookie): laid across the world for a sun (repeating), fitted to the cone for a spot.
                     float mask = 1.0;
                     vec2 muv = vec2(0.5);
@@ -384,7 +384,7 @@ fragment {
                     }
                     if (inside) {
                         muv = clamp(muv, vec2(0.0078125), vec2(0.9921875));
-                        mask = sample(lightMasks, vec2(muv.x, (lrc.z + muv.y) / max(u_lightMasks.x, 1.0))).r;
+                        mask = sample(lightMasks, vec2(muv.x, (lrc.z - 1.0 + muv.y) / max(u_lightMasks.x, 1.0))).r;
                     } else {
                         mask = 0.0;
                     }

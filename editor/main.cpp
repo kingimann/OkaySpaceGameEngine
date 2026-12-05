@@ -1230,7 +1230,7 @@ static okay::okr::OkayRenderer* OkayRendererForViews() {
     static okay::okr::OkayRenderer* r = nullptr;
     if (!asked) {
         asked = true;
-        if (std::getenv("OKAY_RENDERER")) {
+        if (okay::okr::RendererWanted()) {   // OKAY_RENDERER, or on by default (OKAY_RENDERER=legacy: the old renderers)
             okay::platform::Backend* glb = okay::platform::Default();
             const okay::platform::GLCurrent prevGL = glb->CurrentGL();
             glb->ReleaseCurrent();

@@ -295,9 +295,28 @@ namespace {
 std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r; return r; }
 }
 
-OkayRenderer* FromEnvironment() {
+// Stage 2 (docs/rendering/okay_renderer.md, "On by default"): whether the editor and the player draw through OkayRenderer
+// when OKAY_RENDERER is not set. OKAY_RENDERER=legacy brings the old renderers back either way.
+constexpr bool kOnByDefault = false;
+
+bool OnByDefault() { return kOnByDefault; }
+
+namespace {
+bool AsksForLegacy(const char* e) {
+    std::string v(e);
+    for (char& c : v) c = (char)std::tolower((unsigned char)c);
+    return v == "legacy" || v == "old" || v == "off" || v == "0";
+}
+}
+
+bool RendererWanted() {
     const char* e = std::getenv("OKAY_RENDERER");
-    if (!e || !*e) return nullptr;
+    if (!e || !*e) return kOnByDefault;
+    return !AsksForLegacy(e);
+}
+
+OkayRenderer* FromEnvironment() {
+    if (!RendererWanted()) return nullptr;
     std::unique_ptr<OkayRenderer>& r = Shared();
     if (!r) r = OkayRenderer::Create(Config{});
     return r.get();

@@ -122,8 +122,14 @@ private:
     std::unique_ptr<FrameTimer> m_timer;
 };
 
-/// The renderer the editor and player share when OKAY_RENDERER is set (made on first use, on the calling thread, which
-/// must then be the only thread that draws with it). Null when OKAY_RENDERER is not set: they keep their old renderers.
+/// Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
+bool OnByDefault();
+/// Whether the editor and the player draw through OkayRenderer: OKAY_RENDERER=legacy (also "old", "off", "0") keeps the old
+/// renderers (GLRenderer, D3D11Renderer, D3D12Renderer); any other value asks for OkayRenderer with that backend; not set
+/// means OnByDefault().
+bool RendererWanted();
+/// The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
+/// then be the only thread that draws with it). Null when the old renderers were asked for.
 OkayRenderer* FromEnvironment();
 /// Drop the shared renderer (program exit; tests).
 void ShutdownShared();

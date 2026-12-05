@@ -145,7 +145,7 @@ std::uint64_t SamplerFlags(const SamplerDesc& s) {
 }
 
 std::uint64_t StateBits(const RenderState& s) {
-    std::uint64_t st = 0;
+    std::uint64_t st = BGFX_STATE_MSAA;   // multisampled rasterization (it only matters on a multisampled target)
     if (s.colorWrite) st |= BGFX_STATE_WRITE_RGB;
     if (s.alphaWrite) st |= BGFX_STATE_WRITE_A;
     if (s.depthWrite) st |= BGFX_STATE_WRITE_Z;
@@ -512,7 +512,10 @@ public:
         static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         ToDeviceDepth(d.camera ? d.proj : kIdentity, proj, m_caps.homogeneousDepth);
         bgfx::setViewTransform(v, d.camera ? d.view : kIdentity, proj);
-        bgfx::touch(v);   // a view with only a clear still clears
+        // A view with only a clear must still clear: it gets an empty draw (bgfx::touch) just before the frame runs. Not
+        // here: bgfx's touch is a submit, and the uniforms set since the last submit would go to that empty draw and be lost
+        // for the draw they were set for.
+        m_touch.push_back(v);
         if (view + 1u > m_viewsUsed) m_viewsUsed = view + 1u;
     }
 
@@ -602,6 +605,8 @@ public:
 
 private:
     std::uint32_t RunFrame() {
+        for (const bgfx::ViewId v : m_touch) bgfx::touch(v);
+        m_touch.clear();
         if (m_gl) m_guard.Enter();
         const std::uint32_t n = bgfx::frame();
         if (m_gl) m_guard.Leave();
@@ -679,6 +684,7 @@ private:
     std::unordered_map<std::uint16_t, bool> m_index32;
     std::vector<std::uint8_t> m_readScratch;
     std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0;
+    std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
     std::uint64_t m_uploadBytes = 0;
     struct GpuResult { std::uint64_t frame = 0; double ms = 0.0; };
     static constexpr std::size_t kGpuRing = 16;

@@ -45,6 +45,29 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
    (`okayversions::kToolAssets`, `okayupdater::PlanTools`). A version whose list does not name one (made before it shipped) installs
    without it, never as a failure; the Versions page names it as missing and says Repair cannot get it, only a newer version.
 
+8. **Only what changed is downloaded (owner, 2026-12-05).** A newer version number alone is not a reason to download. Before anything is
+   fetched, the published SHA-256 of each program (the editor, the player, the launcher and the tool programs the list has) is compared with
+   the installed file. One shared rule does this for the launcher, the editor and OkayInstaller: `okaychanged::Decide` in
+   `shared/ChangedFiles.hpp` (the launcher and the editor reach it through `okayupdater::ChangedPrograms` / `InstalledState` in
+   `launcher/UpdaterCore.hpp`; OkayInstaller's `Update` in `installer/core/src/Operations.cpp`).
+   * **Nothing changed:** no notification, no prompt and no download. The installed version label (`VERSION.txt`, and a test build's
+     marker) moves forward quietly, so "Skip this version" and "your test build is newer" keep comparing against the right version. The
+     update window (after "Check for updates") says "Nothing to download: vX has no changed program files, so you already have it."
+   * **Some changed:** only those are downloaded, each still staged and checked against its SHA-256 (rules 1 to 3).
+   * **The list is missing or wrong** (no `versions.json`, the version is not in it, a program without a usable SHA-256, a refused
+     signature): the decision is "unknown" and the update goes on exactly as before (and rule 1 refuses it when checksums are missing). It
+     is never a silent skip.
+   * It covers releases and test builds (`dev/versions.json`) alike. It is not used for the way back from a test build (that always
+     replaces everything) or for Repair.
+   * Every check writes one line to `okay_update.log`: `update check: vX has no changed program files; nothing to download`,
+     `update check: vX changes 2 program files: OkayEngine.exe, OkaySpace.exe`, or `update check: vX could not be compared (...); asking as before`.
+   * A program that a release left unchanged keeps its old label inside the file. It is not reported as "another version" when its bytes
+     are the published file of the installed version (the launcher's mismatch check and Repair skip it).
+   * **Limit today:** every program carries the version it was built for (its version resource), so a build with a new version number
+     has new bytes in every program and is still downloaded. This check saves the download only when a published build's programs are
+     byte for byte the installed ones. The other half, not starting a test build for changes that do not touch the engine, is
+     `scripts/engine_changed.py` (PR #1571).
+
 ## What the person sees
 
 | Situation | Message (update dialog + sidebar note; same text in `okay_update.log`) |

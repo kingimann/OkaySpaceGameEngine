@@ -10,6 +10,7 @@
 #include "AppRestart.hpp"
 #include "TestBuild.hpp"   // DisplayVersion: "v2.903.8.115 (test build)"
 #include "LongPathForm.hpp"   // SysPath: install folders over 260 characters on Windows (stage 8)
+#include "ChangedFiles.hpp"   // shared/: okaychanged::Decide, the one "did the programs change?" rule (launcher, editor, OkayInstaller)
 
 #include <cctype>
 #include <cstdint>
@@ -397,6 +398,49 @@ inline Offer DecideOffer(const OfferInputs& in) {
     }
     o.kind = Offer::Install;
     return o;
+}
+
+// ---- only update when the programs changed (owner, 2026-12-05) ----------------------------------------------------------------
+// A newer version number alone is not a reason to download: the published SHA-256 of each program is compared with the installed file
+// (okaychanged::Decide, shared/ChangedFiles.hpp, the same rule OkayInstaller's Update uses). Nothing differs: no prompt and no download, and
+// the installed version label moves forward quietly. Some differ: only those are downloaded. A list that is missing or has no usable
+// checksum for a program is Unknown: the update goes on exactly as before (it is then refused by IndexProblem / RequireChecksum as always).
+
+/// The program files of `entry` the updater replaces, for okaychanged::Decide: the editor, the player and the launcher always (one without a
+/// usable checksum makes the decision Unknown), and each tool program the entry lists with a usable checksum (PlanTools' rule).
+inline std::vector<okaychanged::Published> PublishedPrograms(const okayversions::Entry* entry) {
+    std::vector<okaychanged::Published> out;
+    if (!entry) return out;
+    for (const char* name : {"OkayEngine.exe", "OkaySpacePlayer.exe", "OkaySpace.exe"}) {
+        okaychanged::Published p;
+        p.name = name;
+        if (const auto it = entry->files.find(name); it != entry->files.end()) { p.size = it->second.size; p.sha256 = it->second.sha256; }
+        out.push_back(p);
+    }
+    for (okayversions::Asset a : okayversions::kToolAssets) {
+        const std::string name = okayversions::IndexName(a);
+        const auto it = entry->files.find(name);
+        if (it == entry->files.end() || !RequireChecksum(name, &it->second).empty()) continue;
+        out.push_back({name, it->second.size, it->second.sha256});
+    }
+    return out;
+}
+
+/// The installed file at `path` against a published one, by okayversions::VerifyFile (size, then SHA-256). "" path = not installed.
+inline okaychanged::FileState InstalledState(const fs::path& path, const okaychanged::Published& p) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_regular_file(okaylongpath::SysPath(path), ec)) return okaychanged::FileState::Missing;
+    return okayversions::VerifyFile(path, p.size, p.sha256).empty() ? okaychanged::FileState::Same : okaychanged::FileState::Changed;
+}
+
+/// Whether `version` (its `entry` in `index`) changes any installed program. `locate` gives the installed path of a published name ("" = not
+/// installed). Unknown when the index is not a usable checksum list for that version.
+inline okaychanged::Decision ChangedPrograms(const okayversions::Index& index, const okayversions::Entry* entry,
+                                             const std::function<fs::path(const std::string& name)>& locate) {
+    const bool usable = index.ok && !index.fallback && !index.signatureRefused && entry;
+    return okaychanged::Decide(PublishedPrograms(usable ? entry : nullptr), usable, [&](const okaychanged::Published& p) {
+        return InstalledState(locate ? locate(p.name) : fs::path(), p);
+    });
 }
 
 }  // namespace okayupdater

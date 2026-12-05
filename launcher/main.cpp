@@ -807,6 +807,51 @@ static okayupdater::Offer OfferFor(UpdateTarget& t, const okayversions::Settings
     return okayupdater::DecideOffer(in);
 }
 
+// ---- only update when the programs changed (owner, 2026-12-05) ----
+// Whether `version` (in `index`) changes any program of this install (okayupdater::ChangedPrograms: the published SHA-256 of the editor,
+// the player, the launcher and the listed tool programs against the files here). Unknown when the list is not usable: then everything
+// goes on as before.
+static okaychanged::Decision ProgramsChangedBy(const okayversions::Index& index, const std::string& version) {
+    const okayversions::Entry* e = index.ok ? index.Find(version) : nullptr;
+    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(e, fs::path(g_exeDir), false);
+    return okayupdater::ChangedPrograms(index, e, [&](const std::string& name) -> fs::path {
+        if (name == "OkaySpace.exe") return SelfProgramPath();
+        for (const okayupdater::ToolDownload& t : tools) if (t.name == name) return t.dest;   // (where it is now; not there = Missing)
+        const std::string found = FindExe({name.c_str()});
+        return found.empty() ? fs::path() : fs::path(found);
+    });
+}
+// Nothing to download: the installed version label moves forward quietly (VERSION.txt, and which test build it is), so "Skip this version"
+// and "your test build is newer" compare against the version the person really has.
+static void MoveLabelForward(const std::string& version, const UpdateTarget& target, const okayversions::Index& index) {
+    const fs::path dir(g_exeDir);
+    std::ofstream(dir / "VERSION.txt") << version << "\n";
+    if (target.test) {
+        okay::testbuild::Marker m;
+        m.version = version;
+        if (const okayversions::Entry* e = index.ok ? index.Find(version) : nullptr) { m.branch = e->branch; m.sha = e->sha; m.note = e->note; }
+        okay::testbuild::WriteMarker(dir, m);
+    } else {
+        okay::testbuild::RemoveMarker(dir);
+    }
+}
+// The programs in `progs` that are another version by their own label but byte for byte the published file of `version`: a release that
+// left a program unchanged ships it with its old label, and downloading it again would change nothing. They are taken out.
+static void DropPublishedSame(std::vector<std::pair<std::string, std::string>>& progs, const okayversions::Index& index, const std::string& version) {
+    if (progs.empty() || !index.ok) return;
+    const okayversions::Entry* e = index.Find(version);
+    if (!e) return;
+    std::vector<std::pair<std::string, std::string>> keep;
+    for (const auto& p : progs) {
+        const auto it = e->files.find(p.first);
+        const std::string found = FindExe({p.first.c_str()});
+        const bool same = it != e->files.end() && !found.empty() && okaychanged::IsSha256Text(it->second.sha256) &&
+                          okayupdater::InstalledState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::FileState::Same;
+        if (!same) keep.push_back(p);
+    }
+    progs.swap(keep);
+}
+
 // What an update check found, for the main thread (the periodic look below, or RunUpdateCheck when it does not install): the version, a test
 // build's title, and what DecideOffer said. Guarded by g_upPollMutex (made by the main thread before any worker starts).
 static okay::thr::Mutex* g_upPollMutex = nullptr;
@@ -953,7 +998,9 @@ int RunUpdateCheck(void*) {
     // (e.g. the editor was never installed). Never downloads anything older.
     // A program that is another version than the launcher (the editor still on 114 under a launcher on 115) is repaired like a missing one:
     // downloaded again for THIS version, with the same checksum rules. Before, that install was "Up to date" for ever.
-    const auto skewed = okayupdater::MismatchedPrograms(local, InstalledProgramVersions());
+    auto skewed = okayupdater::MismatchedPrograms(local, InstalledProgramVersions());
+    if (!skewed.empty() && !newer)   // a program left unchanged by a release keeps its old label: byte for byte the published file is not "another version"
+        DropPublishedSame(skewed, target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile), local);
     auto isSkewed = [&](const char* name) { for (const auto& p : skewed) if (p.first == name) return true; return false; };
     const bool repair = (g_upRepairMissing || !skewed.empty()) && !newer && !latest.empty() && CompareVersions(local, latest) == 0;
     if (!skewed.empty()) okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okayupdater::MismatchSentence(local, skewed));
@@ -1004,8 +1051,8 @@ int RunUpdateCheck(void*) {
     };
     // The Browser, Script Editor and Visual Script programs: each one this version lists with a checksum (a repair: each one that is missing).
     // An older list without them installs without them, never an error.
-    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
-    const int kSteps = 3 + (int)tools.size();
+    std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
+    int kSteps = 3 + (int)tools.size();
     if (const std::string why = okayupdater::IndexProblem(vindex, ventry, latest); !why.empty()) {
         UpFail(why);
         if (newer) RecordSelfUpdate(local, latest, false, why);
@@ -1013,6 +1060,31 @@ int RunUpdateCheck(void*) {
         SetUpStep("Update refused: no checksums", 0, kSteps);
         SetState(Up_Failed);
         return 0;
+    }
+    // Only the programs that changed (owner, 2026-12-05): the published SHA-256 of each program against the file here
+    // (okayupdater::ChangedPrograms, the rule OkayInstaller's Update shares). Nothing changed: nothing is downloaded, the label moves forward
+    // quietly. Some changed: only those are downloaded. Unknown (a program without a usable checksum): everything, as before (and refused
+    // by the checksum rules below). Not for the way back from a test build: that always replaces everything.
+    okaychanged::Decision changes;
+    if (newer && !target.goBack) {
+        changes = ProgramsChangedBy(vindex, latest);
+        okay::restart::AppendLog(dir / "okay_update.log", okaychanged::LogLine(latest, changes));
+        if (changes.verdict == okaychanged::Verdict::NothingChanged) {
+            MoveLabelForward(latest, target, vindex);
+            SetUpVers(latest, latest);
+            SetUpMsg("Nothing to download: " + okay::testbuild::DisplayVersion(latest) + " has no changed program files, so you already have it.");
+            SetUpStep("Nothing to download", 1, 1);
+            SetState(Up_UpToDate);
+            return 0;
+        }
+    }
+    const bool onlyChanged = changes.verdict == okaychanged::Verdict::SomeChanged;
+    auto wanted = [&](const std::string& name) { return !onlyChanged || changes.Changed(name); };
+    if (onlyChanged) {
+        std::vector<okayupdater::ToolDownload> keepTools;
+        for (const okayupdater::ToolDownload& t : tools) if (wanted(t.name)) keepTools.push_back(t);
+        tools.swap(keepTools);
+        kSteps = 3 + (int)tools.size();
     }
     // Keep the editor this update replaces, so projects made with it can still be opened (Versions page). Never blocks the update.
     std::string keepNote;
@@ -1036,14 +1108,14 @@ int RunUpdateCheck(void*) {
             std::string found = FindExe({name});
             return found.empty() ? (dir / name) : fs::path(found);
         };
-        if (!repair || FindExe({"OkayEngine.exe"}).empty() || isSkewed("OkayEngine.exe")) {
+        if (repair ? (FindExe({"OkayEngine.exe"}).empty() || isSkewed("OkayEngine.exe")) : wanted("OkayEngine.exe")) {
             SetUpMsg("Downloading engine v" + latest + "...");
             SetUpStep("Downloading editor (OkayEngine)", 0, kSteps);
             const fs::path d = destOf("OkayEngine.exe");
             if (StageFile("OkayEngine.exe", base + "OkayEngine.exe", d, true, checkFor("OkayEngine.exe"))) items.push_back({"OkayEngine.exe", d, false});
             else ok = false;
         }
-        if (ok && (!repair || FindExe({"OkaySpacePlayer.exe"}).empty() || isSkewed("OkaySpacePlayer.exe"))) {
+        if (ok && (repair ? (FindExe({"OkaySpacePlayer.exe"}).empty() || isSkewed("OkaySpacePlayer.exe")) : wanted("OkaySpacePlayer.exe"))) {
             SetUpMsg("Downloading player runtime v" + latest + "...");
             SetUpStep("Downloading game runtime (OkaySpacePlayer)", 1, kSteps);
             const fs::path d = destOf("OkaySpacePlayer.exe");
@@ -1061,7 +1133,7 @@ int RunUpdateCheck(void*) {
         }
     }
     // Only self-update the launcher on a genuine version bump.
-    if (ok && newer) {
+    if (ok && newer && wanted("OkaySpace.exe")) {
         SetUpMsg("Updating launcher...");
         SetUpStep("Updating launcher (OkaySpace)", kSteps - 1, kSteps);
         const fs::path selfExe = SelfProgramPath();
@@ -1125,7 +1197,8 @@ int RunUpdateCheck(void*) {
             okayversions::Prune(dir, g_upSettings.keepPrevious, vindex.ok && !vindex.lts.empty() ? vindex.lts : g_upSettings.ltsLine, guards);
         }
         // Ask the programs which version they are now: an update that left one behind is said plainly, with what fixes it, never "complete".
-        const auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+        auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+        DropPublishedSame(behind, vindex, latest);   // (an unchanged program keeps its old label: not "behind")
         const std::string behindNote = okayupdater::MismatchSentence(latest, behind);
         // A tool program still missing now is one this version does not publish (OkayConsole in a version made before it shipped): say so.
         const std::string notInNote = okayupdater::NotInVersionSentence(latest, okayupdater::ToolsNotInVersion(ventry, dir));
@@ -1135,7 +1208,8 @@ int RunUpdateCheck(void*) {
                                : "Update complete", kSteps, kSteps);
         SetUpMsg((launcherOk
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
-            : (newer ? "Updated engine & player to v" + latest + "."
+            : (newer ? (onlyChanged ? "Updated to v" + latest + ": downloaded only the programs that changed (" + std::to_string(items.size()) + ")."
+                                    : "Updated engine & player to v" + latest + ".")
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
                      : items.empty()   ? "Nothing to download: no missing program is part of " + okay::testbuild::DisplayVersion(local) + "."
                                        : "Downloaded the missing programs (v" + local + ").")) +
@@ -1329,6 +1403,22 @@ static int UpdatePollWorker(void*) {
     std::string base; bool fromSupabase = false;
     UpdateTarget target = ResolveTarget(g_pollSettings, base, fromSupabase);   // by channel; "" = nothing to offer in place
     const okayupdater::Offer offer = OfferFor(target, g_pollSettings, "", false);   // skipped / already had / ask: the main thread shows it accordingly
+    // A newer version that would be offered, but whose programs are the ones installed (okayupdater::ChangedPrograms): no notification and no
+    // prompt; the label moves forward quietly, so the main thread sees nothing newer. An unusable list (Unknown) is offered as before.
+    if (!target.version.empty() && !target.goBack && (offer.kind == okayupdater::Offer::Install || offer.kind == okayupdater::Offer::Ask) &&
+        CompareVersions(LocalVersion(), target.version) < 0) {
+        if (!target.test && !target.index.ok) target.index = okayversions::LoadIndex(VersionSources(), FetchTextFile);
+        const okayversions::Index& idx = target.test ? target.devIndex : target.index;
+        const okaychanged::Decision d = ProgramsChangedBy(idx, target.version);
+        okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::LogLine(target.version, d));
+        if (d.verdict == okaychanged::Verdict::NothingChanged) {
+            MoveLabelForward(target.version, target, idx);
+            okayupdater::Offer none;   // (Nothing: the main thread compares with the moved label and shows nothing)
+            PostFound(target.version, std::string(), none, false);
+            g_upPollBusy = false;
+            return 0;
+        }
+    }
     PostFound(target.version, target.test ? target.title : std::string(), offer, false);
     g_upPollBusy = false;
     return 0;

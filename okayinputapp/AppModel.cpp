@@ -30,7 +30,6 @@ bool WriteText(const std::string& path, const std::string& text) {
     f << text;
     return (bool)f.flush();
 }
-std::string Lower(const std::string& s) { return okay::str::LowerAscii(s); }
 } // namespace
 
 std::string AutostartCommand(const std::string& exePath) {
@@ -153,13 +152,13 @@ void AppModel::RescanProfiles() {
     for (fs::directory_iterator it(fs::u8path(m_cfg.dataDir + "profiles"), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         const fs::path& p = it->path();
-        if (Lower(p.extension().u8string()) != kExt) continue;
+        if (str::LowerAscii(p.extension().u8string()) != kExt) continue;
         const std::string name = p.stem().u8string();
         if (!ValidProfileName(name)) continue;
         m_profiles.push_back({name, p.u8string()});
     }
     std::sort(m_profiles.begin(), m_profiles.end(),
-              [](const ProfileEntry& a, const ProfileEntry& b) { return Lower(a.name) < Lower(b.name); });
+              [](const ProfileEntry& a, const ProfileEntry& b) { return str::LowerAscii(a.name) < str::LowerAscii(b.name); });
     m_profile = -1;
     for (size_t i = 0; i < m_profiles.size(); ++i)
         if (m_profiles[i].name == keep) m_profile = (int)i;
@@ -216,7 +215,7 @@ bool AppModel::NewProfile(const std::string& name, std::string* error) {
         return false;
     }
     for (const ProfileEntry& e : m_profiles)
-        if (Lower(e.name) == Lower(name)) { if (error) *error = "a profile called " + e.name + " is already there"; return false; }
+        if (str::LowerAscii(e.name) == str::LowerAscii(name)) { if (error) *error = "a profile called " + e.name + " is already there"; return false; }
     PadRemapProfile p;
     p.name = name;
     if (!WriteText(m_cfg.dataDir + "profiles/" + name + kExt, WritePadRemap(p))) {
@@ -312,7 +311,7 @@ bool AppModel::Autostart() const {
     if (!AutostartSupported()) return false;
     std::string cmd;
     if (!m_cfg.autostart->Read(cmd)) return false;
-    return Lower(cmd) == Lower(AutostartCommand(m_cfg.exePath));
+    return str::LowerAscii(cmd) == str::LowerAscii(AutostartCommand(m_cfg.exePath));
 }
 
 bool AppModel::SetAutostart(bool on, std::string* error) {

@@ -282,9 +282,9 @@
  },
  "clones": {
   "min_tokens": 80,
-  "exact_pairs": 3054,
+  "exact_pairs": 2992,
   "per_language": {
-   "C/C++": 2916,
+   "C/C++": 2854,
    "CMake": 2,
    "Python": 32,
    "SQL": 19,

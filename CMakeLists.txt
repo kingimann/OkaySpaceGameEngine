@@ -565,6 +565,11 @@ if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(tools/okaytexture)
 endif()
 
+# ---- okay-render-bench: the renderer benchmark (docs/rendering/benchmarks.md) -------------------------------------------
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
+    add_subdirectory(tools/render_bench)
+endif()
+
 # ---- Xbox One Developer Mode export (experimental, OFF by default) -----
 # iOS: always added so its pure, Apple-free headers are tested on Linux; the Objective-C++ app and the player only on an iOS toolchain.
 add_subdirectory(platform/ios)

@@ -231,15 +231,16 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.11.2 Data layers - (#574) `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Debug/FrameHistory`, `Debug/MemoryTracker`, `Debug/DebugStatsOverlay`: GPU scopes with a CPU-fence fallback, per-frame render counters, a one-frame draw list, memory categories and an overlay text builder
   - 38.11.3 Renderer hooks - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/RHI/RHI` - `RenderFrameMarks` per frame with pass scopes (Shadows, Sky, Meshes, Post, Readback); draws, uploads and bytes, per-object constants, switches and read-backs counted; `TimestampGpuTimer` ring with `GLRenderer::HardwareTimer` (GL timestamp queries) and `D3D11Renderer::HardwareTimer` (compile-checked only)
   - 38.11.4 GPU frame benchmark - `tests/bench_gpu_frame.cpp` - four fixed scenes through the OpenGL renderer: counts, CPU ms, GPU ms; the `gpu_frame_bench` test gates the counts against `tests/gpu_frame_bench_baseline.txt`
+  - 38.11.5 Renderer benchmark (okay-render-bench) - `tools/render_bench/`, `Debug/RenderStats` - nine fixed scenes (simple, many objects, many lights, shadows, terrain, water, particles, post, sky and fog) with the same frames, camera path and size on any renderer by name (`--renderer software | gl | d3d11 | d3d12`, OkayRenderer through one adapter file): FPS, CPU and process CPU ms, GPU ms (timestamp queries, or "not available" with the reason), first frame, shader builds and their time (`ShaderBuildScope`), memory, draw calls and state changes, a picture per scene; `compare_runs.py` diffs two runs (numbers and pictures with a tolerance); baselines in `tests/render_bench/baseline/`; inventory and migration matrix in `docs/rendering/renderer_inventory.md`
 - **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Render/GLRenderer`, `Render/D3D11Renderer`
-- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`
+- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`, `ShaderBuildsSoFar`, `ShaderBuildScope`, `renderbench::RenderBenchBackend`
 - **Editor:** Stats and Profiler windows (editor/main.cpp)
-- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round")
-- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`
+- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round"), `docs/rendering/benchmarks.md`, `docs/rendering/renderer_inventory.md`
+- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`, `render_bench_smoke`
 - **Status:** Partial - the OpenGL and Direct3D 11 renderers and the RHI feed the render stats and GPU timer scopes; GL timestamps run on Mesa llvmpipe here (software GL, not real GPU numbers); Direct3D 11 is compile-checked only; the editor and player do not show the hardware timer yet (their "GPU" number is still the synchronous render-time proxy)
 - **Open:** show `HardwareTimer` results in the editor Stats window and the player overlay; Direct3D 12 timer; run the Direct3D 11 timer on Windows; a frame debugger window (area 23)
 - **Related:** 1.10, 23, 38.9
-- **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw
+- **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw, render benchmark, okay-render-bench, renderer comparison, shader compile time
 - **Seen as:** cannot tell whether the CPU or GPU is the bottleneck
 - **Ask me like:** "Show draw calls and triangles per frame on a debug overlay"
 

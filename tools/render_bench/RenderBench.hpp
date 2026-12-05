@@ -62,6 +62,16 @@ struct FrameCounters {
     std::int64_t uniformSets = -1, bufferUploads = -1, uploadBytes = -1, readbacks = -1;
     std::int64_t gpuTextureBytes = -1, gpuMeshBytes = -1;   ///< the renderer's own estimate of what it holds on the GPU
     std::int64_t meshesDrawn = -1, meshesCulled = -1;       ///< objects, where the backend reports culling
+    std::int64_t instancedDraws = -1, instances = -1;       ///< draws that drew many copies of one mesh, and the copies
+    std::int64_t presents = -1;                             ///< frames shown in a window without a read-back
+};
+
+/// The time one pass of the frame took (per-pass timing, where the backend measures it): "shadows", "colour", "depth",
+/// "post", "present", "readback". GPU time negative when the API did not answer.
+struct PassTime {
+    std::string pass;
+    double cpuMs = 0.0;
+    double gpuMs = -1.0;
 };
 
 class RenderBenchBackend {
@@ -75,6 +85,15 @@ public:
     /// TOP row first, or null on failure. The pixels stay valid until the next call. Transparent where nothing was drawn.
     virtual const std::uint32_t* Render(const BenchScene& scene, const okay::Mat4& vp, const okay::Vec3& eye,
                                         int width, int height) = 0;
+    /// `--present window`: draw the frame straight into a window of width x height with no read-back. False when this
+    /// backend has no such path (`why` says why); then the run reads every frame back as usual. Called once per scene before
+    /// its frames; Present then draws each measured frame and Render draws one more, untimed, for the picture.
+    virtual bool CanPresent(int width, int height, std::string& why) { (void)width; (void)height; why = "this renderer has no window path in the bench"; return false; }
+    virtual bool Present(const BenchScene& scene, const okay::Mat4& vp, const okay::Vec3& eye, int width, int height) {
+        (void)scene; (void)vp; (void)eye; (void)width; (void)height; return false;
+    }
+    /// Per-pass times of the frame just drawn (empty where the backend does not measure them).
+    virtual std::vector<PassTime> PassTimes() const { return {}; }
     /// Counters of the frame just drawn (see FrameCounters).
     virtual FrameCounters Counters() const = 0;
     /// A GPU timer that the frame stamps (timestamp queries), or null; `why` explains a null.
@@ -107,6 +126,13 @@ struct RegisterBackend {
     static ::renderbench::RegisterBackend OKAY_RENDER_BENCH_CAT(g_renderBenchBackend_, __LINE__)(name, about, __VA_ARGS__)
 
 // ---- small shared helpers ---------------------------------------------------------------------------------------------
+
+/// Samples per pixel asked of every renderer this run (`--samples N`, default 1). What a renderer really draws with is its
+/// own business: the old OpenGL renderer's multisampled target of "1" sample is 4 samples on Mesa llvmpipe (the
+/// renderbuffer rounds up), so its baselines are anti-aliased; OkayRenderer takes the count as asked.
+int& Samples();
+/// `--present window`: measured frames go to a window instead of being read back (false: read back, the default).
+bool& PresentToWindow();
 
 /// Resident and peak memory of this process in bytes (-1 when the platform does not say).
 std::int64_t ProcessResidentBytes();

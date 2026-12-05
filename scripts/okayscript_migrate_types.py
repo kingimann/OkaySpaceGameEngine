@@ -674,7 +674,7 @@ WRAP_OP = {"Add": "+%", "Sub": "-%", "Mul": "*%"}
 WRAP_REFUSED = "OS2109"
 
 
-def _call_args(text, i):
+def _args_of_call(text, i):
     """text[i] is just after an opening '('. Returns ([argument texts], index after the closing ')') or None."""
     depth, args, start, j, n = 0, [], i, i, len(text)
     while j < n:
@@ -718,7 +718,7 @@ def wrapping_code(src):
         if not m:
             out.append(src[pos:])
             return "".join(out)
-        got = _call_args(src, m.end())
+        got = _args_of_call(src, m.end())
         if not got or len(got[0]) != 2:
             out.append(src[pos:m.end()])
             pos = m.end()

@@ -1284,57 +1284,36 @@ private:
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
     StmtP MatchStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Match, at);
-        Next();
-        Expect(Tok::LParen);
-        ++depth_;
-        s->expr = Expression();
-        --depth_;
-        Expect(Tok::RParen);
-        Expect(Tok::LBrace);
-        int saved = depth_;
-        bool savedArm = inArm_;
-        depth_ = 0;
-        while (!Is(Tok::RBrace)) {
-            if (Is(Tok::End)) Expected("'}'");
-            MatchArm arm;
-            arm.line = Peek().line;
-            arm.col = Peek().column;
-            arm.pattern = PatternAt();
-            if (Is(Tok::If)) {
-                Next();
-                ++depth_;
-                bool saved = noLambda_;
-                noLambda_ = true;
-                arm.guard = Expression();
-                noLambda_ = saved;
-                --depth_;
-            }
-            if (!Is(Tok::Arrow)) Expected("'=>'");
-            Next();
-            inArm_ = true;
-            arm.body = Statement();
-            inArm_ = savedArm;
-            if (Is(Tok::Comma)) Next();
-            s->arms.push_back(std::move(arm));
-        }
-        depth_ = saved;
-        Next();
-        if (s->arms.empty()) Fail("OS1002", s->line, s->col, "a `match` needs at least one arm");
+        s->expr = MatchArms(*s, [&](MatchArm& arm) { arm.body = Statement(); });
         return s;
     }
 
-    // match (value) { pattern [if guard] => value ... } as a value (round E1, X6): the arms give values instead of
-    // running statements; they end at a new line or a ','.
+    // match (value) { pattern [if guard] => value ... } as a value (round E1, X6): the arms give values (kept as the
+    // Expr's kids after the value matched) instead of running statements; they end at a new line or a ','.
     ExprP MatchExpression(const Token& at) {
         ExprP e = NewExpr(ExprKind::MatchExpr, at.line, at.column);
         auto s = std::make_shared<Stmt>();
         s->kind = StmtKind::Match;
         s->line = at.line;
         s->col = at.column;
+        e->kids.push_back(nullptr);
+        ExprP value = MatchArms(*s, [&](MatchArm&) {
+            e->kids.push_back(Expression());
+            if (!Is(Tok::Comma) && !Is(Tok::RBrace) && !AtLineStart()) Expected("',', a new line or '}' after the arm's value");
+        });
+        e->kids[0] = std::move(value);
+        e->stmt = std::move(s);
+        return e;
+    }
+
+    // `match (value) { arms }` from the word `match` on, for both forms: the arms go into s (`body` reads what follows
+    // each arm's `=>`); gives the value matched.
+    template <class Body>
+    ExprP MatchArms(Stmt& s, Body body) {
         Next();  // match
         Expect(Tok::LParen);
         ++depth_;
-        e->kids.push_back(Expression());
+        ExprP value = Expression();
         --depth_;
         Expect(Tok::RParen);
         Expect(Tok::LBrace);
@@ -1359,17 +1338,15 @@ private:
             if (!Is(Tok::Arrow)) Expected("'=>'");
             Next();
             inArm_ = true;
-            e->kids.push_back(Expression());
+            body(arm);
             inArm_ = savedArm;
             if (Is(Tok::Comma)) Next();
-            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',', a new line or '}' after the arm's value");
-            s->arms.push_back(std::move(arm));
+            s.arms.push_back(std::move(arm));
         }
         depth_ = saved;
         Next();
-        if (s->arms.empty()) Fail("OS1002", at.line, at.column, "a `match` needs at least one arm");
-        e->stmt = std::move(s);
-        return e;
+        if (s.arms.empty()) Fail("OS1002", s.line, s.col, "a `match` needs at least one arm");
+        return value;
     }
 
     Pattern PatternAt() {

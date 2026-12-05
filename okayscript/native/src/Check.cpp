@@ -6270,14 +6270,9 @@ private:
         const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
-            const std::string& n = e.fieldNames[i];
-            const FieldInfo* f = nullptr;
-            for (const FieldInfo& fi : si.fields)
-                if (fi.name == n) f = &fi;
-            if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
-            if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+            const FieldInfo* f = NamedField(e, i, si, seen);
             if (f->type->kind == Type::Kind::Weak)
-                Fail("OS2107", e.fieldLines[i], e.fieldCols[i], "`" + n + "` is a `weak` field: set it with `=` after the copy");
+                Fail("OS2107", e.fieldLines[i], e.fieldCols[i], "`" + f->name + "` is a `weak` field: set it with `=` after the copy");
             Expr& v = *e.kids[i + 1];
             Require(v, Check(v, f->type), f->type);
             Consume(v, true);
@@ -6357,18 +6352,24 @@ private:
         }
         return StructFields(e, *found);
     }
+    // The field named by e.fieldNames[i] of a struct literal or a `with` (OS2010 when si has none, OS2004 when it is
+    // named twice; `seen` keeps the names so far).
+    const FieldInfo* NamedField(const Expr& e, std::size_t i, const StructInfo& si, std::set<std::string>& seen) {
+        const std::string& n = e.fieldNames[i];
+        const FieldInfo* f = nullptr;
+        for (const FieldInfo& fi : si.fields)
+            if (fi.name == n) f = &fi;
+        if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
+        if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+        return f;
+    }
     // The fields of a struct literal (or of `P(a, b)` made from the fields, round E1): each given value moves in; a
     // field left out takes its starting value.
     const Type* StructFields(Expr& e, const StructInfo& si) {
         if (si.isClass) MakesObject(si.type);  // `C { a = .. }`: a new object with these fields, Init not run (38.7)
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
-            const std::string& n = e.fieldNames[i];
-            const FieldInfo* f = nullptr;
-            for (const FieldInfo& fi : si.fields)
-                if (fi.name == n) f = &fi;
-            if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
-            if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+            const FieldInfo* f = NamedField(e, i, si, seen);
             if (f->type->kind == Type::Kind::Weak) {  // a weak field: given the object (or a `T?`) it refers to
                 const Type* opt = OptionalOf(f->type->elem, e.line, e.col);
                 const Type* rt = Check(*e.kids[i], opt);

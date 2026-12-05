@@ -122,5 +122,7 @@ Each step needs the handover branches merged first, so nobody edits the same fil
 
 ## Duplicate counts (dup_lint)
 
-`python3 scripts/dup_lint.py scan` (exact copy-paste pairs of 80+ tokens, the whole tree): before 3,618 at f898a4893;
-after: see the branch report (the merge only removes pairs).
+`python3 scripts/dup_lint.py scan` (exact copy-paste pairs of 80+ tokens, the whole tree): 3,618 before (f898a4893),
+3,607 after the deletions and merges (C/C++: 3,481 to 3,470). The pairs counted are 80+ token runs, so the five-line box
+loop (R5) did not count as a pair before; the 1,921 Vulkan and 990 Direct3D 12 lines had few pasted twins because they
+were the only copies of their kind. `dup_lint check` on the branch: 0 errors, 0 pasted copies.

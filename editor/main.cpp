@@ -1320,9 +1320,13 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
         okay::platform::Backend* glb = okay::platform::Default();
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
-        px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore);
+        okr->SetDrawParticles(true);   // particles inside the frame, as the GL renderer here (g_view3DGpuParticles)
+        px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore, 4);   // 4x MSAA, as the GL and Direct3D 11 views
         glb->RestoreGL(prevGL);
-        if (px) okay::FrameOverlay::RendererName() = okr->FrameLabel();
+        if (px) {
+            okay::FrameOverlay::RendererName() = okr->FrameLabel();
+            g_view3DGpuParticles = okr->GetDevice() != nullptr;   // the software fallback leaves them to the overlay
+        }
     }
     if (!px && g_gpuRender && okay::platform::TicksMs32() >= s_gpuRetryAt) {
 #if defined(_WIN32)
@@ -1463,11 +1467,12 @@ const std::uint32_t* Render3DPassPixels(const Scene& scene, const okay::CameraPa
         okay::platform::Backend* glb = okay::platform::Default();
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         glb->ReleaseCurrent();
-        px = okr->RenderScene(scene, pass.vp, pass.eye, rw, rh, clearP, pass.ignore);
+        okr->SetDrawParticles(false);   // a camera stack is composited on the CPU: the views draw its particles over it
+        px = okr->RenderScene(scene, pass.vp, pass.eye, rw, rh, clearP, pass.ignore, 4);
         glb->RestoreGL(prevGL);
     }
 #if defined(_WIN32)
-    if (tryGpu && g_d3dReady && g_d3dRenderer) {
+    if (!px && tryGpu && g_d3dReady && g_d3dRenderer) {
         g_d3dRenderer->SetReadbackStream(-1);
         px = g_d3dRenderer->RenderToPixels(scene, pass.vp, pass.eye, rw, rh, 4,
                                            pass.clearR, pass.clearG, pass.clearB, pass.clearA, pass.ignore);

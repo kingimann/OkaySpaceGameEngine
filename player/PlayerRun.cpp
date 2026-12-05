@@ -3073,11 +3073,17 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                     const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     const okay::platform::GLCurrent prevGL = pb->CurrentGL();
                     pb->ReleaseCurrent();
-                    px = okRenderer->RenderScene(scene, vp, camPos, vw, vh, clear0, ignore);
+                    // As the GL and Direct3D 11 renderers: 4x MSAA, particles inside the frame for a single full camera
+                    // (on the device; the software fallback leaves them to the CPU billboards below).
+                    okRenderer->SetDrawParticles(stackPlan.singleFullFrame);
+                    px = okRenderer->RenderScene(scene, vp, camPos, vw, vh, clear0, ignore, 4);
                     pb->RestoreGL(prevGL);
                     static std::string okLabel;
                     okLabel = okRenderer->FrameLabel();
-                    if (px) rendererUsed = okLabel.c_str();
+                    if (px) {
+                        rendererUsed = okLabel.c_str();
+                        gpuParticles = stackPlan.singleFullFrame && okRenderer->GetDevice() != nullptr;
+                    }
                 }
                 if (!direct && !px && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)

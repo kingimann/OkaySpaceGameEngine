@@ -406,18 +406,7 @@ private:
         char iso[32]; std::time_t tt = (std::time_t)t; std::tm* g = std::gmtime(&tt);
         return (g && std::strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", g)) ? iso : "";
     }
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                        &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
-    }
+    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
     static std::string Trim(const std::string& s) {
         std::size_t a = 0, e = s.size();
         while (a < e && std::isspace((unsigned char)s[a])) ++a;
@@ -425,20 +414,7 @@ private:
         return s.substr(a, e - a);
     }
     // Top-level JSON objects, skipping braces inside strings.
-    static std::vector<std::string> SplitObjects(const std::string& json) {
-        std::vector<std::string> out; int depth = 0; bool str = false;
-        std::size_t start = std::string::npos;
-        for (std::size_t i = 0; i < json.size(); ++i) {
-            char c = json[i];
-            if (str) { if (c == '\\') ++i; else if (c == '"') str = false; continue; }
-            if (c == '"') str = true;
-            else if (c == '{') { if (depth++ == 0) start = i; }
-            else if (c == '}' && depth > 0) {
-                if (--depth == 0 && start != std::string::npos) { out.push_back(json.substr(start, i - start + 1)); start = std::string::npos; }
-            }
-        }
-        return out;
-    }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
     static std::size_t ValueAt(const std::string& obj, const std::string& key) {
         std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k); if (p == std::string::npos) return p;

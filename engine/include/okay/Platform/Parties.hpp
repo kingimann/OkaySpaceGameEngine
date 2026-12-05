@@ -157,28 +157,8 @@ private:
         }
         return false;
     }
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
-    }
-    static std::vector<std::string> SplitObjects(const std::string& json) {
-        std::vector<std::string> out; int depth = 0; std::size_t start = 0; bool inStr = false;
-        for (std::size_t i = 0; i < json.size(); ++i) {
-            const char c = json[i];
-            if (inStr) { if (c == '\\') ++i; else if (c == '"') inStr = false; continue; }
-            if (c == '"') inStr = true;
-            else if (c == '{') { if (depth++ == 0) start = i; }
-            else if (c == '}' && depth > 0 && --depth == 0) out.push_back(json.substr(start, i - start + 1));
-        }
-        return out;
-    }
+    static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k);

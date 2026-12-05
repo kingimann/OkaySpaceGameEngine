@@ -944,61 +944,13 @@ private:
         std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
         return buf;
     }
-
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
-    }
+static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 public:
     // Tiny JSON helpers (also used by the launcher's emoji/GIF code).
     // Top-level JSON objects. Braces inside strings ("a { in a message") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) {
-        std::vector<std::string> out; int depth = 0; std::size_t start = std::string::npos;
-        bool inStr = false;
-        for (std::size_t i = 0; i < json.size(); ++i) {
-            char c = json[i];
-            if (inStr) { if (c == '\\') ++i; else if (c == '"') inStr = false; continue; }
-            if (c == '"') inStr = true;
-            else if (c == '{') { if (depth == 0) start = i; ++depth; }
-            else if (c == '}' && depth > 0) { if (--depth == 0 && start != std::string::npos) { out.push_back(json.substr(start, i - start + 1)); start = std::string::npos; } }
-        }
-        return out;
-    }
-    static std::string Field(const std::string& obj, const std::string& key) {
-        std::string k = "\"" + key + "\"";
-        std::size_t p = obj.find(k); if (p == std::string::npos) return "";
-        p = obj.find(':', p + k.size()); if (p == std::string::npos) return "";
-        ++p; while (p < obj.size() && obj[p] == ' ') ++p;
-        if (p >= obj.size()) return "";
-        if (obj[p] == '"') {
-            std::string v; ++p;
-            while (p < obj.size() && obj[p] != '"') {
-                if (obj[p] == '\\' && p + 1 < obj.size()) { ++p; char e = obj[p]; v += (e=='n'?'\n':e=='t'?'\t':e); }
-                else v += obj[p];
-                ++p;
-            }
-            return v;
-        }
-        std::size_t e = p; while (e < obj.size() && obj[e] != ',' && obj[e] != '}') ++e;
-        std::string v = obj.substr(p, e - p);
-        while (!v.empty() && v.back() == ' ') v.pop_back();
-        return v == "null" ? "" : v;
-    }
-    static std::string JStr(const std::string& s) {
-        std::string o = "\""; for (char c : s) {
-            if (c == '"' || c == '\\') { o += '\\'; o += c; }
-            else if (c == '\n') o += "\\n"; else if (c == '\t') o += "\\t";
-            else if (c == '\r') {} else o += c;
-        } o += "\""; return o;
-    }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
+    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 /// New group chat messages since the last look, for desktop notifications (okay::chat::Event::Kind::GroupMessage).

@@ -177,18 +177,7 @@ public:
 
 private:
     static constexpr const char* kBasicColumns = "id,name,room,host_addr,port,players,max_players,region";
-
-    static std::vector<std::string> SplitObjects(const std::string& json) {
-        std::vector<std::string> out; int depth = 0; std::size_t start = 0; bool inStr = false;
-        for (std::size_t i = 0; i < json.size(); ++i) {
-            const char c = json[i];
-            if (inStr) { if (c == '\\') ++i; else if (c == '"') inStr = false; continue; }
-            if (c == '"') inStr = true;
-            else if (c == '{') { if (depth++ == 0) start = i; }
-            else if (c == '}' && depth > 0 && --depth == 0) out.push_back(json.substr(start, i - start + 1));
-        }
-        return out;
-    }
+static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
     // A field's value from one flat object: strings unescaped, others as written ("" for null).
     static std::string Raw(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";

@@ -352,10 +352,7 @@ public:
     // own folder) and return its public URL ("" on failure, with *err set).
     std::string UploadFile(const std::string& localPath, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to publish."; return ""; }
-        std::string enc; for (char c : acct_.CurrentSession().username) {
-            if (std::isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') enc += c;
-            else { char b[4]; std::snprintf(b, sizeof(b), "%%%02X", (unsigned char)c); enc += b; } }
-        auto me = acct_.Api("/rest/v1/profiles?select=id&username=eq." + enc, "GET");
+        auto me = acct_.Api("/rest/v1/profiles?select=id&username=eq." + Url(acct_.CurrentSession().username), "GET");   // '~' now stays '~' (was %7E: the same name to the server)
         auto mo = me.ok ? SplitObjects(me.body) : std::vector<std::string>();
         const std::string uid = mo.empty() ? std::string() : Field(mo[0], "id");
         if (uid.empty()) { if (err) *err = "Couldn't resolve your account."; return ""; }
@@ -381,14 +378,7 @@ private:
     okay::account::AccountService& acct_;
     std::string myUid_;
 
-    static std::string Url(const std::string& v) {
-        std::string o;
-        for (unsigned char c : v) {
-            if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
-            else { char b[4]; std::snprintf(b, sizeof(b), "%%%02X", c); o += b; }
-        }
-        return o;
-    }
+    static std::string Url(const std::string& v) { return okay::account::detail::PercentEncode(v); }
     // My user id (looked up by username once). "-" when unknown, so a scoped
     // delete matches nothing rather than everything.
     std::string MyUid() {
@@ -398,34 +388,11 @@ private:
         }
         return myUid_.empty() ? std::string("-") : myUid_;
     }
-
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
-    }
+static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
 public:
     // Tiny JSON helpers (public so the tests can reach them).
     // Top-level JSON objects. Braces inside strings ("a { in a description") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) {
-        std::vector<std::string> out; int depth = 0; std::size_t start = std::string::npos;
-        bool inStr = false;
-        for (std::size_t i = 0; i < json.size(); ++i) {
-            char c = json[i];
-            if (inStr) { if (c == '\\') ++i; else if (c == '"') inStr = false; continue; }
-            if (c == '"') inStr = true;
-            else if (c == '{') { if (depth == 0) start = i; ++depth; }
-            else if (c == '}' && depth > 0) { if (--depth == 0 && start != std::string::npos) { out.push_back(json.substr(start, i - start + 1)); start = std::string::npos; } }
-        }
-        return out;
-    }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
     /// One top-level field of a JSON object, read with okay::json by its exact key (#888 F9: the hand-written reader took the
     /// first "key" text anywhere, so a title "storage_path" made the description the download link). Strings come back
     /// decoded, numbers as their whole-number text when they have no fraction, true/false as words, null and anything
@@ -448,15 +415,7 @@ public:
             default: return "";
         }
     }
-    static std::string JStr(const std::string& s) {
-        std::string o = "\""; for (char c : s) {
-            if (c == '"' || c == '\\') { o += '\\'; o += c; }
-            else if (c == '\n') o += "\\n";
-            else if (c == '\t') o += "\\t";
-            else if (c == '\r') {}
-            else o += c;
-        } o += "\""; return o;
-    }
+    static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };
 
 } // namespace okay

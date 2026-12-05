@@ -125,7 +125,7 @@ public:
     }
     const std::uint32_t* Render(const BenchScene& b, const Mat4& vp, const Vec3& eye, int w, int h) override {
         m_gl->SetDrawParticles(b.hasParticles);
-        return m_gl->RenderToPixels(*b.scene, vp, eye, w, h, 1, 0, 0, 0, 0);
+        return m_gl->RenderToPixels(*b.scene, vp, eye, w, h, Samples(), 0, 0, 0, 0);
     }
     FrameCounters Counters() const override { return FromCollector(); }
     GpuTimer* Timer(std::string& why) override {
@@ -160,7 +160,7 @@ public:
     }
     const std::uint32_t* Render(const BenchScene& b, const Mat4& vp, const Vec3& eye, int w, int h) override {
         m_r->SetDrawParticles(b.hasParticles);
-        return m_r->RenderToPixels(*b.scene, vp, eye, w, h, 1, 0, 0, 0, 0);
+        return m_r->RenderToPixels(*b.scene, vp, eye, w, h, Samples(), 0, 0, 0, 0);
     }
     FrameCounters Counters() const override { return FromCollector(); }
     GpuTimer* Timer(std::string& why) override {
@@ -186,7 +186,7 @@ public:
         return true;
     }
     const std::uint32_t* Render(const BenchScene& b, const Mat4& vp, const Vec3& eye, int w, int h) override {
-        return m_r->RenderToPixels(*b.scene, vp, eye, w, h, 1, 0, 0, 0, 0);
+        return m_r->RenderToPixels(*b.scene, vp, eye, w, h, Samples(), 0, 0, 0, 0);
     }
     FrameCounters Counters() const override { return FromCollector(); }   // it brackets its frame with RenderFrameMarks too
     GpuTimer* Timer(std::string& why) override {

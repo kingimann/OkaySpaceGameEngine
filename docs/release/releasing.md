@@ -6,7 +6,7 @@
 >
 > **Last checked:** 2026-11-29 (against `release.yml`, `dev-build.yml`, `test-build-on-push.yml`, `fast-release.yml`, the launcher's update source and CLAUDE.md rule 11).
 >
-> **When:** test builds start by themselves on every push to main and on every pull request whose checks finish green
+> **When:** test builds start by themselves on every push to main and on every pull request whose checks finish green, when the change touches what ships
 > (`test-build-on-push.yml` dispatches `dev-build.yml`). A release (`release.yml`, or the fast release) is made only when the owner
 > says "release" for it (CLAUDE.md rule 11), from a main commit whose full run is green.
 
@@ -76,7 +76,7 @@ and checks the result. The by-hand way below keeps working. Everything: [fast_re
 ### Try a branch before it is released (test builds)
 
 Test builds start by themselves (`.github/workflows/test-build-on-push.yml`): one of main on every push to main, and one of a pull
-request's branch whenever that PR's CI run finishes green. For anything else, start the **Test build (dev channel)** workflow (`gh workflow run dev-build.yml
+request's branch whenever that PR's CI run finishes green. Only when the change can alter what ships (owner, 2026-12-05): `scripts/engine_changed.py` reads the changed files, and a change of docs, tests, CI configuration or check scripts only starts no test build, so the launcher offers nothing new. For anything else, start the **Test build (dev channel)** workflow (`gh workflow run dev-build.yml
 --ref main -f ref=<branch> -f note="<what to try>"`). It publishes to the `dev/` folder only, with its own script (`scripts/publish-supabase-dev.sh`),
 and never touches `VERSION.txt`, `versions.json` or the GitHub release. Everything about it, including the number it gets and how the owner switches it
 on, is in [release_channels.md](release_channels.md#test-builds-for-the-owner-to-try-a-branch-not-a-channel-for-players).

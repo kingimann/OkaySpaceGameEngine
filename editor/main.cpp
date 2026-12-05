@@ -45706,7 +45706,11 @@ int main(int argc, char** argv) {
             if (g_gpuRender && g_glReady && g_glRenderer && g_glRenderer->SupportsGpuSkinning()) {
                 gpuSkin = true; maxJoints = g_glRenderer->GpuSkinJoints();
             }
-            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING") && !OkayRendererForViews();   // OkayRenderer skins on the CPU (stage 1)
+            if (okay::okr::OkayRenderer* okr = OkayRendererForViews()) {   // OkayRenderer draws the views: its own skinning
+                gpuSkin = okr->SupportsGpuSkinning();
+                maxJoints = okr->GpuSkinJoints();
+            }
+            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING");
             okay::SkinnedMesh::GpuMaxJoints() = maxJoints;
             static int s_skinWas = -1;   // say once when it changes
             const int now = okay::SkinnedMesh::GpuSkinning() ? 1 : 0;

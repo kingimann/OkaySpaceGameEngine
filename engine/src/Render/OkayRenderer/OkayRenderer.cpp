@@ -241,6 +241,9 @@ void OkayRenderer::DropToSoftware(const std::string& why) {
     m_choice.active = Backend::Software;
 }
 
+bool OkayRenderer::SupportsGpuSkinning() const { return m_scene && m_device && m_scene->SupportsGpuSkinning(); }
+int OkayRenderer::GpuSkinJoints() const { return m_scene ? m_scene->GpuSkinJoints() : 0; }
+
 void OkayRenderer::SetDrawParticles(bool on) {
     m_drawParticles = on;
     if (m_scene) m_scene->SetDrawParticles(on);

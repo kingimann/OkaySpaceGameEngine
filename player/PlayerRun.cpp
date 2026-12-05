@@ -2757,7 +2757,10 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         // full mesh re-upload. (D3D12 and the software fallback skin on the CPU.)
         {
             bool gpuSkin = false; int maxJoints = okay::SkinnedMesh::kMaxGpuJoints;
-            if (cfg.gpu && gpuFails < 3 && !okRenderer) {   // OkayRenderer skins on the CPU (stage 1)
+            if (okRenderer) {   // OkayRenderer draws the frame: it skins in the vertex stage when its device built the programs
+                gpuSkin = okRenderer->SupportsGpuSkinning();
+                maxJoints = okRenderer->GpuSkinJoints();
+            } else if (cfg.gpu && gpuFails < 3) {
 #if defined(_WIN32)
                 if (d3d12Ready) gpuSkin = false;
                 else if (d3dReady && d3dRenderer) gpuSkin = d3dRenderer->SupportsGpuSkinning();

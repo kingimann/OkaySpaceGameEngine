@@ -91,6 +91,10 @@ public:
                                      const float clear[4], const GameObject* ignore = nullptr, int samples = 1);
     /// Particle Systems inside the frame (SceneRenderer::SetDrawParticles); off by default, as the old renderers.
     void SetDrawParticles(bool on);
+    /// Whether skinned meshes can deform in the vertex stage (the device runs and built the SKINNED programs), and for
+    /// how many joints: what the host gives SkinnedMesh::GpuSkinning / GpuMaxJoints while this renderer draws.
+    bool SupportsGpuSkinning() const;
+    int GpuSkinJoints() const;
     /// The device's GPU frame timer (Debug/GpuTimer.hpp): whole frames from the API's timer queries, a frame or two late.
     /// Null on the software renderer and on Noop. RenderScene stamps whatever ActiveGpuTimer() is (as GLRenderer does).
     GpuTimer* HardwareTimer();

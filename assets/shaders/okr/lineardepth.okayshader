@@ -2,19 +2,29 @@
 // (the OpenGL renderer's depth pre-pass, GLRendererShaders.cpp kSsaoDepthFrag: our own maths kept). The distance over
 // u_ldEye.w (the chain's far distance, ssao::kFar) is packed in two 8-bit channels: r the coarse value, g the
 // remainder times 255, so the passes read r + g / 255 with 16 bits of precision from an RGBA8 picture.
+// Defines: SKINNED (1: skinned on the GPU, the world position blended from four of bgfx's u_model matrices).
 shader "Okay/LinearDepth";
 program;
+define SKINNED = 0;
 
 attribute vec3 a_position;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
 varying vec3 v_world;
 
-uniform mat4 u_ldMvp;     // the object's clip matrix in the device's clip space
-uniform mat4 u_ldModel;   // object -> world
-uniform vec4 u_ldEye;     // xyz camera position, w the far distance depth 1.0 stands for
+uniform mat4 u_ldViewProj;   // the camera's view-projection in the device's clip space
+uniform mat4 u_ldModel;      // object -> world (not used when SKINNED)
+uniform vec4 u_ldEye;        // xyz camera position, w the far distance depth 1.0 stands for
 
 vertex {
-    v_world = (u_ldModel * vec4(a_position, 1.0)).xyz;
-    clip = u_ldMvp * vec4(a_position, 1.0);
+    vec4 p = vec4(a_position, 1.0);
+    vec4 world = u_ldModel * p;
+    if (SKINNED > 0.5) {
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+    }
+    v_world = world.xyz;
+    clip = u_ldViewProj * world;
 }
 fragment {
     float d = clamp(length(u_ldEye.xyz - v_world) / u_ldEye.w, 0.0, 1.0);

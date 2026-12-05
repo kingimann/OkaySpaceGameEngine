@@ -164,7 +164,12 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_shadow);
     m_dev.Destroy(m_noShadow);
     for (auto& kv : m_custom) m_dev.Destroy(kv.second.prog);
-    m_dev.Destroy(m_masks);
+    m_dev.Destroy(m_masks);   // the light-mask atlas
+    for (auto& kv : m_skinMeshes) m_dev.Destroy(kv.second.vb);
+    m_dev.Destroy(m_skinProg);
+    m_dev.Destroy(m_skinShadowProg);
+    m_skinDepthProg.Destroy();
+    m_skinContactProg.Destroy();
     m_dev.Destroy(m_prog);
     m_dev.Destroy(m_shadowProg);
 }
@@ -216,6 +221,28 @@ bool SceneRenderer::Init() {
         for (int i = 0; i < 2; ++i)
             if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false;
     }
+    // The SKINNED variants (GPU skinning). Without them skinned meshes are drawn deformed on the CPU, as before; the
+    // host asks for GPU skinning only when SupportsGpuSkinning() says so.
+    {
+        oshader::ProgramOptions so;
+        so.defines = {{"SKINNED", 1.0f}};
+        so.spirv = m_target == ShaderTarget::Spirv;
+        std::string src2, path2;
+        if (EngineShaderSource("lit", src2, &path2)) {
+            const ProgramBinaries b = BuildProgram(src2, so, m_target, "lit.okayshader (SKINNED)");
+            if (b.ok) m_skinProg = m_dev.CreateProgram(ToProgramDesc(b));
+            if (!m_skinProg.Valid()) Log::Warning("[OkayRenderer] skinned lit program: ", b.ok ? m_dev.LastError() : b.error, " (skinning stays on the CPU)");
+        }
+        if (EngineShaderSource("shadow", src2, &path2)) {
+            const ProgramBinaries b = BuildProgram(src2, so, m_target, "shadow.okayshader (SKINNED)");
+            if (b.ok) m_skinShadowProg = m_dev.CreateProgram(ToProgramDesc(b));
+        }
+        if (!m_skinShadowProg.Valid() || !m_skinDepthProg.Build(m_dev, "lineardepth", std::string(), so.defines) ||
+            !m_skinContactProg.Build(m_dev, "contactshadow", std::string(), so.defines)) {
+            m_dev.Destroy(m_skinProg);   // all or nothing: a skinned mesh must look the same in every pass
+            m_skinProg = ProgramHandle{};
+        }
+    }
     const std::uint8_t white[4] = {255, 255, 255, 255};
     TextureDesc td; td.width = td.height = 1;
     m_white = m_dev.CreateTexture(td, white);
@@ -244,9 +271,9 @@ void SceneRenderer::Bind(const char* sampler, TextureHandle tex, const SamplerDe
     m_dev.SetTexture(st->second, uh, tex, s);
 }
 
-SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path) {
+SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path, bool skinned) {
     const oshader::ShaderFile sf = oshader::LoadShaderFile(path);
-    CustomLit& c = m_custom[path];
+    CustomLit& c = m_custom[skinned ? path + "\n(skinned)" : path];
     if (c.generation == sf.generation) return c.failed ? nullptr : &c;
     if (c.prog.Valid()) m_dev.Destroy(c.prog);
     c = CustomLit{};
@@ -262,6 +289,7 @@ SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path) {
     oshader::ProgramOptions opt;
     opt.surface = ss.str();
     opt.spirv = m_target == ShaderTarget::Spirv;
+    if (skinned) opt.defines = {{"SKINNED", 1.0f}};
     const ProgramBinaries b = BuildProgram(litSrc, opt, m_target, path);
     if (!b.ok) { Log::Error("[OkayRenderer] custom shader ", path, ": ", b.error, " (drawn with the Standard material)"); return nullptr; }
     c.prog = m_dev.CreateProgram(ToProgramDesc(b));
@@ -349,6 +377,74 @@ TextureHandle SceneRenderer::MaskAtlas() {
     return m_masks.Valid() ? m_masks : m_white;
 }
 
+// ---- GPU skinning ----------------------------------------------------------------------------------------------------
+
+const SkinnedMesh* SceneRenderer::GpuSkin(GameObject* go, const Mesh& mesh, bool batched) const {
+    if (batched || !go || !m_skinProg.Valid()) return nullptr;
+    if (go->GetComponent<Character>() != nullptr) return nullptr;   // a Character deforms on the CPU
+    const SkinnedMesh* skin = go->GetComponent<SkinnedMesh>();
+    if (!skin || !skin->UsesGpuSkinning() || skin->palette.empty()) return nullptr;
+    if (skin->palette.size() > m_dev.GetCaps().maxTransforms) return nullptr;
+    if (skin->jointIdx.size() != mesh.vertices.size() || skin->jointWt.size() != mesh.vertices.size()) return nullptr;
+    return skin;
+}
+
+bool SceneRenderer::BindSkinned(const SkinnedMesh& skin, const Mesh& mesh, const Mat4* pre) {
+    SkinEntry& e = m_skinMeshes[&mesh];
+    e.lastUse = m_frame;
+    bool same = e.vb.Valid() && e.vp == mesh.vertices.data() && e.vn == mesh.vertices.size() &&
+                e.tp == mesh.triangles.data() && e.tn == mesh.triangles.size() && e.bindVersion == skin.bindVersion;
+    std::uint64_t sample = 0;
+    if (same) { sample = meshhash::MeshSample(mesh); same = sample == e.sampleHash; }
+    if (!same) {
+        m_dev.Destroy(e.vb);
+        e.vb = VertexBufferHandle{};
+        // The bind pose expanded as for every mesh, then four joint indices and four weights per corner, in the same
+        // triangle order (an index outside the palette reads joint 0 with no weight, as the GL renderer clamps it).
+        ExpandMesh(mesh, m_scratch);
+        const std::size_t corners = m_scratch.size() / kFloatsPerVertex;
+        std::vector<float> out;
+        out.reserve(corners * (kFloatsPerVertex + 8));
+        const auto& T = mesh.triangles;
+        const int nv = (int)mesh.vertices.size();
+        const int maxJ = (int)skin.palette.size() - 1;
+        std::size_t c = 0;
+        for (std::size_t t = 0; t + 2 < T.size() && c < corners; t += 3) {
+            const int tri[3] = {T[t], T[t + 1], T[t + 2]};
+            bool ok = true;
+            for (int k = 0; k < 3; ++k) ok = ok && tri[k] >= 0 && tri[k] < nv;
+            if (!ok) continue;   // ExpandMesh skipped it too
+            for (int k = 0; k < 3; ++k, ++c) {
+                const float* v = &m_scratch[c * kFloatsPerVertex];
+                out.insert(out.end(), v, v + kFloatsPerVertex);
+                const auto& ji = skin.jointIdx[(std::size_t)tri[k]];
+                const auto& jw = skin.jointWt[(std::size_t)tri[k]];
+                for (int j = 0; j < 4; ++j) out.push_back((float)(ji[j] < 0 ? 0 : ji[j] > maxJ ? maxJ : ji[j]));
+                for (int j = 0; j < 4; ++j) out.push_back(ji[j] < 0 || ji[j] > maxJ ? 0.0f : jw[j]);
+            }
+        }
+        VertexLayout L = SceneVertexLayout();
+        L.Add(Attrib::Indices, 4).Add(Attrib::Weight, 4);
+        e.vertexCount = (std::uint32_t)(out.size() / (kFloatsPerVertex + 8));
+        if (e.vertexCount) e.vb = m_dev.CreateVertexBuffer(L, out.data(), e.vertexCount);
+        e.vp = mesh.vertices.data(); e.vn = mesh.vertices.size();
+        e.tp = mesh.triangles.data(); e.tn = mesh.triangles.size();
+        e.bindVersion = skin.bindVersion;
+        e.sampleHash = sample ? sample : meshhash::MeshSample(mesh);
+        ++m_stats.meshUploads;
+    }
+    if (!e.vb.Valid()) return false;
+    m_dev.SetVertexBuffer(e.vb);
+    const std::size_t n = skin.palette.size();
+    m_jointScratch.resize(n * 16);
+    for (std::size_t j = 0; j < n; ++j) {
+        const Mat4 m = pre ? *pre * skin.palette[j] : skin.palette[j];
+        std::memcpy(&m_jointScratch[j * 16], m.m, sizeof(float) * 16);
+    }
+    m_dev.SetTransform(m_jointScratch.data(), (std::uint16_t)n);
+    return true;
+}
+
 TextureHandle SceneRenderer::TextureForCb(void* self, const std::string& name) {
     return static_cast<SceneRenderer*>(self)->TextureFor(name);
 }
@@ -386,15 +482,17 @@ void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Ve
         if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
-        if (!BindDrawGeometry(go, mesh, it.batched)) continue;
-        const Mat4 mvp = DeviceClip(vp * it.model, caps);
-        m_depthProg.Uniform("u_ldMvp", mvp.m);
-        m_depthProg.Uniform("u_ldModel", it.model.m);
-        m_depthProg.Uniform4("u_ldEye", eye.x, eye.y, eye.z, ssao::kFar);
+        const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
+        PassProgram& prog = skin ? m_skinDepthProg : m_depthProg;
+        if (skin ? !BindSkinned(*skin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched)) continue;
+        const Mat4 clipVp = DeviceClip(vp, caps);
+        prog.Uniform("u_ldViewProj", clipVp.m);
+        prog.Uniform("u_ldModel", it.model.m);
+        prog.Uniform4("u_ldEye", eye.x, eye.y, eye.z, ssao::kFar);
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         st.cull = RenderState::Cull::None;
-        m_depthProg.Submit(kDepthView, st);
+        prog.Submit(kDepthView, st);
     }
 }
 
@@ -493,6 +591,10 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
             if (m_frame - it->second.lastUse > 300u) { m_dev.Destroy(it->second.vb); it = m_meshes.erase(it); }
             else ++it;
         }
+        for (auto it = m_skinMeshes.begin(); it != m_skinMeshes.end();) {
+            if (m_frame - it->second.lastUse > 300u) { m_dev.Destroy(it->second.vb); it = m_skinMeshes.erase(it); }
+            else ++it;
+        }
     }
 
     visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
@@ -532,24 +634,17 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
                     GameObject* go = up.get();
                     const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr);   // the casters every GPU renderer draws
                     if (!mesh) continue;
-                    const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
-                    const MeshEntry* e = MeshFor(*mesh, dynamic);
-                    if (dynamic) {
-                        ExpandMesh(*mesh, m_scratch);
-                        if (m_scratch.empty() || !m_dev.SetTransientVertices(SceneVertexLayout(), m_scratch.data(),
-                                                                            (std::uint32_t)(m_scratch.size() / kFloatsPerVertex))) continue;
-                    } else {
-                        if (!e) continue;
-                        m_dev.SetVertexBuffer(e->vb);
-                    }
-                    const Mat4 dmvp = toDevice * (plan.cascade[c].vp * go->transform->LocalToWorldMatrix());
+                    const Mat4 casterModel = go->transform->LocalToWorldMatrix();
+                    const SkinnedMesh* skin = GpuSkin(go, *mesh, false);
+                    if (skin ? !BindSkinned(*skin, *mesh, &casterModel) : !BindDrawGeometry(go, *mesh, false)) continue;
+                    const Mat4 dmvp = skin ? toDevice * plan.cascade[c].vp : toDevice * (plan.cascade[c].vp * casterModel);
                     m_dev.SetUniform(m_uShadowDepthMvp, dmvp.m);
                     RenderState st;
                     st.colorWrite = false; st.alphaWrite = false;
                     st.depth = RenderState::Depth::LessEqual;
                     st.cull = RenderState::Cull::None;   // both faces: thin and open meshes still cast
                     m_dev.SetState(st);
-                    m_dev.Submit((std::uint16_t)c, m_shadowProg);
+                    m_dev.Submit((std::uint16_t)c, skin ? m_skinShadowProg : m_shadowProg);
                     ++m_stats.shadowCasters;
                 }
             }
@@ -581,15 +676,17 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
                         if (!mesh) continue;
                         Vec3 cc; float cr;
                         if (ObjectWorldSphere(go, cmr, cc, cr) && !CasterInLightRange(L[ls.light], cc, cr)) continue;
-                        if (!BindDrawGeometry(go, *mesh, false)) continue;
-                        const Mat4 dmvp = toDevice * (ls.vp[f] * go->transform->LocalToWorldMatrix());
+                        const Mat4 casterModel = go->transform->LocalToWorldMatrix();
+                        const SkinnedMesh* skin = GpuSkin(go, *mesh, false);
+                        if (skin ? !BindSkinned(*skin, *mesh, &casterModel) : !BindDrawGeometry(go, *mesh, false)) continue;
+                        const Mat4 dmvp = skin ? toDevice * ls.vp[f] : toDevice * (ls.vp[f] * casterModel);
                         m_dev.SetUniform(m_uShadowDepthMvp, dmvp.m);
                         RenderState st;
                         st.colorWrite = false; st.alphaWrite = false;
                         st.depth = RenderState::Depth::LessEqual;
                         st.cull = RenderState::Cull::None;
                         m_dev.SetState(st);
-                        m_dev.Submit(view, m_shadowProg);
+                        m_dev.Submit(view, skin ? m_skinShadowProg : m_shadowProg);
                         ++m_stats.shadowCasters;
                     }
                 }
@@ -714,13 +811,14 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         const MeshEntry* entry = nullptr;
-        if (!BindDrawGeometry(go, mesh, it.batched, &entry)) continue;
+        const SkinnedMesh* gpuSkin = GpuSkin(go, mesh, it.batched);
+        if (gpuSkin ? !BindSkinned(*gpuSkin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched, &entry)) continue;
         const Mat4 model = it.model;
         const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit;
         float tr = 1, tg = 1, tb = 1;
         if (it.lod >= 0) if (auto* lg = go->GetComponent<LODGroup>()) lg->DebugTint(it.lod, tr, tg, tb);
         // A custom surface: its own lit program (a file that does not compile draws with the Standard material).
-        CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader) : nullptr;
+        CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader, gpuSkin != nullptr) : nullptr;
         const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
         const TextureHandle tex = custBad ? TextureHandle{} : TextureFor(mr->texture);
         const float alpha = mr->color.a;
@@ -836,7 +934,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
             if (alpha < 0.999f || (cust && cust->writesAlpha)) { st.alphaBlend = true; st.depthWrite = false; }
             st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
             m_dev.SetState(st);
-            m_dev.Submit(kColorView, cust ? cust->prog : m_prog);
+            m_dev.Submit(kColorView, cust ? cust->prog : (gpuSkin ? m_skinProg : m_prog));
         };
         if (entry && !entry->slotRanges.empty() && !mr->slotTextures.empty() && !custBad) {
             // Material slots with their own pictures (MeshRenderer::slotTextures): each slot's triangles drawn with its
@@ -863,15 +961,16 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         if (planarShadows && !go->firstPersonOnly && mr->groundShadow && mr->castShadows && mr->groundShadowStrength > 0.001f &&
             ensure(m_contactTried, m_contactOk, "contact shadows",
                    [&](std::string& why) { const bool k = m_contactProg.Build(m_dev, "contactshadow"); if (!k) why = m_contactProg.Error(); return k; }) &&
-            BindDrawGeometry(go, mesh, it.batched)) {
+            (gpuSkin ? BindSkinned(*gpuSkin, mesh, nullptr) : BindDrawGeometry(go, mesh, it.batched))) {
+            PassProgram& cp = gpuSkin ? m_skinContactProg : m_contactProg;
             const Mat4 smvp = toDevice * (vp * (Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model));
-            m_contactProg.Uniform("u_csMvp", smvp.m);
-            m_contactProg.Uniform4("u_csAlpha", mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
+            cp.Uniform("u_csMvp", smvp.m);
+            cp.Uniform4("u_csAlpha", mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
             RenderState cs;
             cs.depth = RenderState::Depth::Less;
             cs.blend = RenderState::Blend::Alpha;
             cs.cull = RenderState::Cull::None;
-            m_contactProg.Submit(kColorView, cs);
+            cp.Submit(kColorView, cs);
             ++m_stats.contactShadows;
         }
     }

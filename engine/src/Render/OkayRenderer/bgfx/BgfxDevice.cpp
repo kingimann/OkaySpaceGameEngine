@@ -112,6 +112,8 @@ bgfx::Attrib::Enum ToBgfx(Attrib a) {
         case Attrib::Color0:    return bgfx::Attrib::Color0;
         case Attrib::TexCoord0: return bgfx::Attrib::TexCoord0;
         case Attrib::TexCoord1: return bgfx::Attrib::TexCoord1;
+        case Attrib::Indices:   return bgfx::Attrib::Indices;
+        case Attrib::Weight:    return bgfx::Attrib::Weight;
         default:                return bgfx::Attrib::Count;
     }
 }
@@ -311,6 +313,7 @@ public:
         m_caps.maxViews = c->limits.maxViews;
         m_caps.maxTextureSamplers = c->limits.maxTextureSamplers;
         m_caps.maxSamples = (c->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MSAA) ? 16 : 1;   // bgfx lowers it to the API's limit
+        m_caps.maxTransforms = 32;   // u_model[32]: the size our shader compiler declares (OkayShader.cpp); bgfx uploads at most that
         m_caps.instancing = c->limits.maxInstanceData >= 4;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
         switch (m_caps.backend) {
             case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
@@ -543,7 +546,9 @@ public:
         Upload((std::uint64_t)count * stride);
         return true;
     }
-    void SetTransform(const float* model) override { if (model) bgfx::setTransform(model); }
+    void SetTransform(const float* model, std::uint16_t count) override {
+        if (model && count > 0) bgfx::setTransform(model, count > m_caps.maxTransforms ? m_caps.maxTransforms : count);
+    }
     void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first, std::uint32_t count) override {
         if (ib.Valid()) bgfx::setIndexBuffer(bgfx::IndexBufferHandle{ib.id}, first, count == 0xffffffffu ? UINT32_MAX : count);
     }

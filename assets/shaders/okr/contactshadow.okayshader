@@ -1,16 +1,25 @@
 // OkayRenderer: the ground contact shadow, drawn when the sun casts but shadow maps are off (the OpenGL renderer's
 // planar fallback): the object's own mesh flattened onto its ground plane along the light (Mat4::PlanarShadow, folded
 // into u_csMvp by the renderer) as translucent black.
+// Defines: SKINNED (1: the mesh is skinned on the GPU; u_model holds the joints' skin matrices in the mesh's own space).
 shader "Okay/ContactShadow";
 program;
+define SKINNED = 0;
 
 attribute vec3 a_position;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
 
 uniform mat4 u_csMvp;      // the flattened object's clip matrix in the device's clip space
 uniform vec4 u_csAlpha;    // x how dark (MeshRenderer::groundShadowStrength, 0..1)
 
 vertex {
-    clip = u_csMvp * vec4(a_position, 1.0);
+    vec4 p = vec4(a_position, 1.0);
+    if (SKINNED > 0.5) {
+        p = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+          + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+    }
+    clip = u_csMvp * p;
 }
 fragment {
     color = vec4(0.0, 0.0, 0.0, u_csAlpha.x);

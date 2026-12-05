@@ -38,6 +38,7 @@ namespace okay {
 class Scene;
 class GameObject;
 class Mesh;
+class SkinnedMesh;
 
 namespace okr {
 
@@ -72,6 +73,9 @@ public:
     /// Draw the scene's Particle Systems inside the frame (depth-tested, after the meshes), as GLRenderer::SetDrawParticles.
     /// Off: the host paints them over the frame itself (the old renderers' default).
     void SetDrawParticles(bool on) { m_drawParticles = on; }
+    /// GPU skinning (SkinnedMesh::GpuSkinning): the SKINNED programs were built; rigs up to GpuSkinJoints() joints.
+    bool SupportsGpuSkinning() const { return m_skinProg.Valid(); }
+    int GpuSkinJoints() const { return (int)m_dev.GetCaps().maxTransforms; }
     bool DrawParticles() const { return m_drawParticles; }
 
     struct Stats {
@@ -126,8 +130,25 @@ private:
         bool failed = false;
         bool writesAlpha = false;
     };
-    CustomLit* CustomFor(const std::string& path);
+    CustomLit* CustomFor(const std::string& path, bool skinned = false);
     TextureHandle MaskAtlas();
+    // GPU skinning (SkinnedMesh::UsesGpuSkinning): the bind pose with four joint indices and weights per vertex in one
+    // static buffer, the joints' matrices per draw (bgfx's u_model, at most Caps::maxTransforms), and the SKINNED variants
+    // of the programs.
+    struct SkinEntry {
+        VertexBufferHandle vb;
+        std::uint32_t vertexCount = 0;
+        const void* vp = nullptr; std::size_t vn = 0;
+        const void* tp = nullptr; std::size_t tn = 0;
+        std::uint64_t bindVersion = 0, sampleHash = 0, lastUse = 0;
+    };
+    const SkinnedMesh* GpuSkin(GameObject* go, const Mesh& mesh, bool batched) const;
+    /// Bind `skin`'s skinned buffer and its joints (`pre` times each skin matrix; null: the skin matrices alone).
+    bool BindSkinned(const SkinnedMesh& skin, const Mesh& mesh, const Mat4* pre);
+    std::unordered_map<const Mesh*, SkinEntry> m_skinMeshes;
+    ProgramHandle m_skinProg, m_skinShadowProg;
+    PassProgram m_skinDepthProg, m_skinContactProg;
+    std::vector<float> m_jointScratch;
     static constexpr int kMaskRows = 8;   // light masks in the atlas (the OpenGL renderer's limit)
     TextureHandle m_masks;
     std::size_t m_maskCount = 0;

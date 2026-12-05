@@ -58,6 +58,7 @@ struct Caps {
     std::uint8_t maxSamples = 1;            ///< the most samples per pixel a render target can have (MSAA)
     bool gpuTiming = false;                 ///< FrameStats::gpuMs is measured (timer queries)
     bool instancing = false;                ///< SetTransientInstances works
+    std::uint16_t maxTransforms = 1;        ///< matrices one SetTransform may give a draw (u_model's size)
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -68,7 +69,8 @@ struct RenderTargetHandle { std::uint16_t id = 0xffff; bool Valid() const { retu
 struct ProgramHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
 struct UniformHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
 
-enum class Attrib : std::uint8_t { Position, Normal, Tangent, Color0, TexCoord0, TexCoord1, Count };
+/// Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
+enum class Attrib : std::uint8_t { Position, Normal, Tangent, Color0, TexCoord0, TexCoord1, Indices, Weight, Count };
 
 /// One vertex stream: float attributes, packed in order.
 struct VertexLayout {
@@ -231,8 +233,9 @@ public:
     /// multiple of 16, at most 64), read by the vertex stage as i_data0, i_data1, ... (one vec4 per 16 bytes). The
     /// draw is repeated once per record. False when the frame's space ran out or instancing is missing.
     virtual bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) = 0;
-    /// The object's matrix (column-major) for programs that read bgfx's u_model / u_modelViewProj.
-    virtual void SetTransform(const float* model) = 0;
+    /// The object's matrix (column-major) for programs that read bgfx's u_model / u_modelViewProj; `count` > 1 fills
+    /// u_model[0..count-1] (GPU skinning: one matrix per joint, at most Caps::maxTransforms).
+    virtual void SetTransform(const float* model, std::uint16_t count = 1) = 0;
     virtual void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu) = 0;
     virtual void SetState(const RenderState& s) = 0;
     virtual void Submit(std::uint16_t view, ProgramHandle program) = 0;

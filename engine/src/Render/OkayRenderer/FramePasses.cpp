@@ -1,0 +1,287 @@
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's frame passes besides the lit material: the program helper, the sky and the particles inside the frame
+// (FramePasses.hpp; docs/rendering/okay_renderer.md, "Stage 2"). Written only against okr::Device; no graphics API here.
+// The sky follows the OpenGL renderer's sky pass (GLRenderer.cpp RenderFrame, "The sky as a fullscreen pass"): the same
+// uniforms from the same engine helpers (SkyPaletteFor, SunDirection, WindVector). The particles reuse the RHI particle
+// pass's gathering and sorting on the CPU (rhi::ParticlePass::AddScene) and draw its instances with bgfx instancing.
+// Our own code.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/FramePasses.hpp"
+
+#include "okay/Core/Log.hpp"
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/Atmosphere.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Scene/Scene.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+
+namespace okay {
+namespace okr {
+
+Mat4 DeviceClip(const Mat4& m, const Caps& caps) {
+    Mat4 out = m;
+    if (!caps.homogeneousDepth)
+        for (int c = 0; c < 4; ++c) out.m[c * 4 + 2] = 0.5f * (m.m[c * 4 + 2] + m.m[c * 4 + 3]);
+    return out;
+}
+
+// ---- PassProgram --------------------------------------------------------------------------------------------------------
+
+bool PassProgram::Build(Device& dev, const char* builtin, const std::string& surface,
+                        const std::vector<std::pair<std::string, float>>& defines) {
+    Destroy();
+    m_dev = &dev;
+    m_error.clear();
+    std::string text, path;
+    if (!builtin || !EngineShaderSource(builtin, text, &path)) {
+        m_error = std::string("no engine program '") + (builtin ? builtin : "") + "'";
+        return false;
+    }
+    ShaderTarget target;
+    if (!ShaderTargetFor(dev.GetCaps().backend, target)) {
+        m_error = std::string(BackendName(dev.GetCaps().backend)) + " takes no bgfx shader files";
+        return false;
+    }
+    oshader::ProgramOptions opt;
+    opt.surface = surface;
+    opt.defines = defines;
+    opt.spirv = target == ShaderTarget::Spirv;
+    const ProgramBinaries b = BuildProgram(text, opt, target, path.empty() ? std::string("assets/shaders/okr/") + builtin + ".okayshader" : path);
+    if (!b.ok) { m_error = b.error; return false; }
+    m_info = b.info;
+    m_prog = dev.CreateProgram(ToProgramDesc(b));
+    if (!m_prog.Valid()) { m_error = std::string(builtin) + ": " + dev.LastError(); return false; }
+    return true;
+}
+
+void PassProgram::Destroy() {
+    if (m_dev && m_prog.Valid()) m_dev->Destroy(m_prog);
+    m_prog = ProgramHandle{};
+    m_u.clear();
+}
+
+UniformHandle PassProgram::Find(const std::string& name) {
+    auto it = m_u.find(name);
+    if (it != m_u.end()) return it->second;
+    const UniformHandle h = m_dev && m_prog.Valid() ? m_dev->FindUniform(m_prog, name) : UniformHandle{};
+    m_u[name] = h;
+    return h;
+}
+
+void PassProgram::Prop(const char* name, float x, float y, float z, float w) {
+    const float v[4] = {x, y, z, w};
+    const UniformHandle h = Find(std::string("okp_") + name);
+    if (h.Valid()) m_dev->SetUniform(h, v, 1);
+}
+
+void PassProgram::Uniform(const char* name, const float* v, std::uint16_t count) {
+    const UniformHandle h = Find(name);
+    if (h.Valid()) m_dev->SetUniform(h, v, count);
+}
+
+void PassProgram::Uniform4(const char* name, float x, float y, float z, float w) {
+    const float v[4] = {x, y, z, w};
+    Uniform(name, v, 1);
+}
+
+bool PassProgram::Texture(const char* name, TextureHandle tex, const SamplerDesc& s) {
+    for (std::size_t i = 0; i < m_info.textures.size(); ++i) {
+        if (m_info.textures[i].name != name) continue;
+        const UniformHandle h = Find("s_" + m_info.textures[i].name);
+        if (!h.Valid()) return false;
+        m_dev->SetTexture((std::uint8_t)i, h, tex, s);
+        return true;
+    }
+    return false;
+}
+
+void PassProgram::Submit(std::uint16_t view, const RenderState& st) {
+    if (!m_dev || !m_prog.Valid()) return;
+    m_dev->SetState(st);
+    m_dev->Submit(view, m_prog);
+}
+
+// ---- ScreenQuad ---------------------------------------------------------------------------------------------------------
+
+bool ScreenQuad::Make(Device& dev) {
+    Destroy();
+    m_dev = &dev;
+    static const float kCorners[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};   // two counter-clockwise triangles
+    VertexLayout L;
+    L.Add(Attrib::Position, 2);
+    m_vb = dev.CreateVertexBuffer(L, kCorners, 6);
+    return m_vb.Valid();
+}
+
+void ScreenQuad::Destroy() {
+    if (m_dev && m_vb.Valid()) m_dev->Destroy(m_vb);
+    m_vb = VertexBufferHandle{};
+}
+
+void ScreenQuad::Bind() const { if (m_dev) m_dev->SetVertexBuffer(m_vb); }
+
+// ---- SkyPass ------------------------------------------------------------------------------------------------------------
+
+bool SkyPass::Init(Device& dev) { return m_prog.Build(dev, "sky"); }
+void SkyPass::Destroy() { m_prog.Destroy(); }
+
+bool SkyPass::Wanted(const Scene& scene, bool postChain) {
+    const auto& rs = scene.renderSettings;
+    const bool procedural = rs.skyMode == Scene::RenderSettings::SkyProcedural;
+    return rs.skybox && SkyPassEnabled() && (procedural || postChain);
+}
+
+void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
+                   const ScreenQuad& quad) {
+    if (!m_prog.Valid() || !quad.Valid()) return;
+    const auto& rs = scene.renderSettings;
+    const bool procedural = rs.skyMode == Scene::RenderSettings::SkyProcedural;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!m_clockSet) { m_clock0 = now; m_clockSet = true; }
+    const float t = (float)(now - m_clock0);
+    const float dt = t - m_time;
+    m_time = t;
+    // The clouds drift with the wind (and a little on their own), as a running offset so a new speed never jumps.
+    const Vec3 wind = WindVector();
+    m_cloud[0] += (0.012f * rs.cloudSpeed + wind.x * 0.004f) * dt;
+    m_cloud[1] += (0.005f * rs.cloudSpeed + wind.z * 0.004f) * dt;
+    const Vec3 sun = SunDirection();
+    const SkyPalette pal = SkyPaletteFor(sun.y);
+    const Mat4 inv = vp.Inverse();
+    m_prog.Uniform("u_skyInvVP", inv.m);
+    m_prog.Uniform4("u_eye", eye.x, eye.y, eye.z, t);
+    m_prog.Uniform4("u_sunDir", sun.x, sun.y, sun.z, 0.0f);
+    if (procedural) m_prog.Uniform4("u_sunColor", pal.sun.x, pal.sun.y, pal.sun.z, 0.0f);
+    else m_prog.Uniform4("u_sunColor", rs.skySunColor.r, rs.skySunColor.g, rs.skySunColor.b, 0.0f);
+    m_prog.Uniform4("u_skyZenith", pal.zenith.x, pal.zenith.y, pal.zenith.z, 0.0f);
+    m_prog.Uniform4("u_skyHorizon", pal.horizon.x, pal.horizon.y, pal.horizon.z, 0.0f);
+    m_prog.Uniform4("u_skyGround", pal.ground.x, pal.ground.y, pal.ground.z, 0.0f);
+    m_prog.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, pal.sunDisc, rs.skyHaze);
+    m_prog.Uniform4("u_skyNight", pal.night, rs.skyStarDensity, rs.skyStarBright, rs.skyStars ? 1.0f : 0.0f);
+    m_prog.Uniform4("u_skyClouds", rs.cloudCover, rs.cloudDensity, rs.cloudScale, linearOut ? 1.0f : 0.0f);
+    m_prog.Uniform4("u_cloudOffset", m_cloud[0], m_cloud[1], 0.0f, 0.0f);
+    m_prog.Uniform4("u_skyMode", procedural ? 1.0f : 0.0f, rs.skyHorizonPos, rs.skySun ? 1.0f : 0.0f, rs.skySunSize);
+    m_prog.Uniform4("u_gradTop", rs.skyTop.r, rs.skyTop.g, rs.skyTop.b, 0.0f);
+    m_prog.Uniform4("u_gradHorizon", rs.skyHorizon.r, rs.skyHorizon.g, rs.skyHorizon.b, 0.0f);
+    m_prog.Uniform4("u_gradBottom", rs.skyBottom.r, rs.skyBottom.g, rs.skyBottom.b, 0.0f);
+    m_prog.Uniform4("u_gradSun", rs.skySunX, rs.skySunY, (float)w, (float)h);
+    quad.Bind();
+    RenderState st;
+    st.depth = RenderState::Depth::Off;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    m_prog.Submit(view, st);
+}
+
+// ---- ParticleFramePass --------------------------------------------------------------------------------------------------
+
+struct ParticleFramePass::Impl {
+    rhi::ParticlePass gather;                  // only Begin / AddScene: the CPU gathering and back-to-front sorting
+    std::vector<TextureHandle> pictures;       // rhi handle id - 1 -> our texture (this frame)
+    std::vector<float> records;                // 16 floats per particle (i_data0..3)
+    std::vector<std::size_t> order;
+};
+
+ParticleFramePass::ParticleFramePass() : m_impl(new Impl()) {}
+ParticleFramePass::~ParticleFramePass() { Destroy(); delete m_impl; }
+
+bool ParticleFramePass::Init(Device& dev) {
+    Destroy();
+    m_dev = &dev;
+    m_error.clear();
+    if (!dev.GetCaps().instancing) { m_error = "the device has no instancing"; return false; }
+    if (!m_prog.Build(dev, "particles")) { m_error = m_prog.Error(); return false; }
+    static const float kCorners[8] = {-1, -1, 1, -1, 1, 1, -1, 1};
+    static const std::uint32_t kIdx[6] = {0, 1, 2, 0, 2, 3};
+    VertexLayout L;
+    L.Add(Attrib::Position, 2);
+    m_corners = dev.CreateVertexBuffer(L, kCorners, 4);
+    m_indices = dev.CreateIndexBuffer(kIdx, 6);
+    const std::uint8_t white[4] = {255, 255, 255, 255};
+    TextureDesc td; td.width = td.height = 1;
+    m_white = dev.CreateTexture(td, white);
+    if (!m_corners.Valid() || !m_indices.Valid() || !m_white.Valid()) { m_error = dev.LastError(); Destroy(); return false; }
+    return true;
+}
+
+void ParticleFramePass::Destroy() {
+    m_prog.Destroy();
+    if (m_dev) {
+        if (m_corners.Valid()) m_dev->Destroy(m_corners);
+        if (m_indices.Valid()) m_dev->Destroy(m_indices);
+        if (m_white.Valid()) m_dev->Destroy(m_white);
+    }
+    m_corners = VertexBufferHandle{};
+    m_indices = IndexBufferHandle{};
+    m_white = TextureHandle{};
+}
+
+std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
+                                    const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user) {
+    m_lastBatches = 0;
+    if (!m_dev || !m_prog.Valid()) return 0;
+    Impl& I = *m_impl;
+    const rhi::ParticleView pv = rhi::ParticleView::FromCamera(vp, eye, linearOut);
+    I.gather.Begin(pv);
+    I.pictures.clear();
+    I.gather.AddScene(scene, [&](const std::string& name) {
+        const TextureHandle t = textureFor ? textureFor(user, name) : TextureHandle{};
+        if (!t.Valid()) return rhi::TextureHandle{};
+        for (std::size_t i = 0; i < I.pictures.size(); ++i)
+            if (I.pictures[i].id == t.id) { rhi::TextureHandle h; h.id = (std::uint32_t)i + 1; return h; }
+        I.pictures.push_back(t);
+        rhi::TextureHandle h; h.id = (std::uint32_t)I.pictures.size();
+        return h;
+    }, ignore);
+    const std::vector<rhi::ParticleInstance>& inst = I.gather.InstanceData();
+    const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
+    if (inst.empty() || batches.empty()) return 0;
+    // Batches far to near (alpha batches blend over what is behind them), as the RHI pass records them.
+    I.order.resize(batches.size());
+    for (std::size_t i = 0; i < batches.size(); ++i) I.order[i] = i;
+    std::stable_sort(I.order.begin(), I.order.end(), [&](std::size_t a, std::size_t b) { return batches[a].depth > batches[b].depth; });
+    std::size_t drawn = 0;
+    for (std::size_t bi : I.order) {
+        const rhi::ParticlePass::Batch& b = batches[bi];
+        if (b.count == 0) continue;
+        I.records.resize((std::size_t)b.count * 16u);
+        for (std::uint32_t k = 0; k < b.count; ++k) {
+            const rhi::ParticleInstance& q = inst[b.first + k];
+            float* r = &I.records[(std::size_t)k * 16u];
+            std::memcpy(r, q.pos, sizeof(float) * 3); r[3] = q.halfSize;
+            std::memcpy(r + 4, q.stretch, sizeof(float) * 3); r[7] = q.rotation;
+            std::memcpy(r + 8, q.uv, sizeof(float) * 4);
+            for (int c = 0; c < 4; ++c) r[12 + c] = (float)q.color[c] * (1.0f / 255.0f);
+        }
+        if (!m_dev->SetTransientInstances(I.records.data(), b.count, 64)) {
+            m_error = "the frame's instance space ran out";
+            break;
+        }
+        const TextureHandle pic = b.picture ? I.pictures[b.picture.id - 1] : TextureHandle{};
+        const Mat4 clipVp = DeviceClip(vp, m_dev->GetCaps());
+        m_prog.Uniform("u_viewProjection", clipVp.m);
+        m_prog.Uniform4("u_eye", pv.eye.x, pv.eye.y, pv.eye.z, 0.0f);
+        m_prog.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
+        m_prog.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);
+        m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, 0.0f, 0.0f);
+        SamplerDesc lin; lin.clamp = true;
+        m_prog.Texture("picture", pic.Valid() ? pic : m_white, lin);
+        m_dev->SetVertexBuffer(m_corners);
+        m_dev->SetIndexBuffer(m_indices);
+        RenderState st;
+        st.depth = RenderState::Depth::LessEqual;
+        st.depthWrite = false;
+        st.cull = RenderState::Cull::None;
+        st.blend = b.blend == rhi::ParticleBlend::Additive ? RenderState::Blend::Add : RenderState::Blend::Over;
+        m_prog.Submit(view, st);
+        drawn += b.count;
+        ++m_lastBatches;
+    }
+    return drawn;
+}
+
+} // namespace okr
+} // namespace okay

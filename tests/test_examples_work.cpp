@@ -198,8 +198,14 @@ int main() {
         if (!done.ok) std::fprintf(stderr, "  okayscript_old_project: the upgrade failed: %s\n", done.error.c_str());
     }
     std::vector<fs::path> scenes;
-    for (const auto& e : fs::recursive_directory_iterator(copy, ec))
+    // Hidden folders are not scenes a person opens: the upgrade above leaves its backup of the old files in
+    // okayscript_old_project/.okayscript-backup/<time>/, which is old syntax on purpose.
+    for (auto it = fs::recursive_directory_iterator(copy, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const fs::directory_entry& e = *it;
+        const std::string name = e.path().filename().string();
+        if (e.is_directory() && !name.empty() && name[0] == '.') { it.disable_recursion_pending(); continue; }
         if (e.is_regular_file() && e.path().extension() == ".okayscene") scenes.push_back(e.path());
+    }
     std::sort(scenes.begin(), scenes.end());
     CHECK(scenes.size() >= 40);   // the examples are there (52 at the time of writing)
 

@@ -80,6 +80,26 @@ bool Exists(const std::string& path) {
     return fs::exists(fs::symlink_status(P(path), ec));
 }
 
+// A typed name without its leading and trailing spaces.
+std::string TrimSpaces(std::string nm) {
+    while (!nm.empty() && nm.front() == ' ') nm.erase(nm.begin());
+    while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+    return nm;
+}
+
+// A free name in folder `dest` for `from` (a file keeps its extension): its own name, else "name 2", "name 3", ...
+// A name is taken when it is on disk (with or without ".okaymeta") or already in `taken` (case-folded), which gains it.
+std::string FreeNameIn(const std::string& dest, const std::string& from, std::set<std::string>& taken) {
+    std::error_code ec;
+    const std::string name = FileNameOf(from);
+    std::string stem = name, ext;
+    if (!fs::is_directory(P(from), ec)) { ext = ExtOf(name); stem = name.substr(0, name.size() - ext.size()); }
+    std::string cand = name;
+    for (int n = 2; Exists(dest + "/" + cand) || Exists(dest + "/" + cand + ".okaymeta") || taken.count(Fold(cand)); ++n) cand = stem + " " + std::to_string(n) + ext;
+    taken.insert(Fold(cand));
+    return cand;
+}
+
 } // namespace
 
 ctx::Kind MenuKind(const std::string& path, bool isDir) {
@@ -1210,9 +1230,7 @@ Result Browser::CreateFolder(const std::string& dir, const std::string& name) {
     Result r;
     if (std::string e = ValidateName(name); !e.empty()) { r.error = e; return r; }
     if (std::string e = CheckInside(dir, true); !e.empty()) { r.error = e; return r; }
-    std::string nm = name;
-    while (!nm.empty() && nm.front() == ' ') nm.erase(nm.begin());
-    while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+    const std::string nm = TrimSpaces(name);
     const std::string path = Norm(dir) + "/" + nm;
     if (Exists(path)) { r.error = "\"" + nm + "\" already exists here."; return r; }
     Tx tx(*this);
@@ -1232,9 +1250,7 @@ Result Browser::CreateFolders(const std::string& dir, const std::vector<std::str
     int existed = 0;
     for (const std::string& name : names) {
         if (std::string e = ValidateName(name); !e.empty()) { r.error = e; return r; }
-        std::string nm = name;
-        while (!nm.empty() && nm.front() == ' ') nm.erase(nm.begin());
-        while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+        const std::string nm = TrimSpaces(name);
         const std::string path = Norm(dir) + "/" + nm;
         if (Exists(path)) { ++existed; continue; }
         todo.push_back(path);
@@ -1254,9 +1270,7 @@ Result Browser::MakeFile(const std::string& dir, const std::string& fileName, co
     Result r;
     if (std::string e = ValidateName(fileName); !e.empty()) { r.error = e; return r; }
     if (std::string e = CheckInside(dir, true); !e.empty()) { r.error = e; return r; }
-    std::string nm = fileName;
-    while (!nm.empty() && nm.front() == ' ') nm.erase(nm.begin());
-    while (!nm.empty() && nm.back() == ' ') nm.pop_back();
+    const std::string nm = TrimSpaces(fileName);
     const std::string path = Norm(dir) + "/" + nm;
     if (Exists(path)) { r.error = "\"" + nm + "\" already exists here."; return r; }
     Tx tx(*this);
@@ -1374,14 +1388,8 @@ Result Browser::Move(const std::vector<std::string>& pathsIn, const std::string&
     std::set<std::string> taken;
     for (const std::string& from : Outermost(pathsIn)) {
         if (std::string e = CheckInside(from, false); !e.empty()) { r.error = e; return r; }
-        const std::string name = FileNameOf(from);
         if (Fold(ParentOf(from)) == Fold(dest)) continue;   // already there
-        std::string stem = name, ext;
-        if (!fs::is_directory(P(from), ec)) { ext = ExtOf(name); stem = name.substr(0, name.size() - ext.size()); }
-        std::string cand = name;
-        for (int n = 2; Exists(dest + "/" + cand) || Exists(dest + "/" + cand + ".okaymeta") || taken.count(Fold(cand)); ++n) cand = stem + " " + std::to_string(n) + ext;
-        taken.insert(Fold(cand));
-        items.emplace_back(from, dest + "/" + cand);
+        items.emplace_back(from, dest + "/" + FreeNameIn(dest, from, taken));
     }
     return MoveCore(items, "Move", true);
 }
@@ -1423,14 +1431,8 @@ Result Browser::Copy(const std::vector<std::string>& pathsIn, const std::string&
     for (const std::string& from : Outermost(pathsIn)) {
         if (std::string e = CheckInside(from, false); !e.empty()) { r.error = e; return r; }
         if (!Exists(from)) { r.error = "\"" + FileNameOf(from) + "\" is not there any more."; return r; }
-        const std::string name = FileNameOf(from);
-        std::string stem = name, ext;
-        if (!fs::is_directory(P(from), ec)) { ext = ExtOf(name); stem = name.substr(0, name.size() - ext.size()); }
-        std::string cand = name;
-        for (int n = 2; Exists(dest + "/" + cand) || Exists(dest + "/" + cand + ".okaymeta") || taken.count(Fold(cand)); ++n) cand = stem + " " + std::to_string(n) + ext;
-        taken.insert(Fold(cand));
         src.push_back(from);
-        dst.push_back(dest + "/" + cand);
+        dst.push_back(dest + "/" + FreeNameIn(dest, from, taken));
     }
     if (src.empty()) { r.ok = true; return r; }
     return CopyCore(src, dst, "Copy");

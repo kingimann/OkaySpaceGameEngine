@@ -6186,6 +6186,54 @@ void ChatReactionPills(ImDrawList* dl, const std::map<std::string, long>& counts
     ImGui::PopStyleVar();
 }
 
+// One line of an empty page's message, centred in a column `aw` wide (dim for the second, smaller-print line).
+static void CenteredEmptyLine(const char* s, bool dim, float aw) {
+    float tw = ImGui::CalcTextSize(s).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (aw - tw) * 0.5f));
+    if (dim) ImGui::TextDisabled("%s", s); else ImGui::TextUnformatted(s);
+}
+// A sideways-scrolling strip of closable tabs (the chat tabs and the server-channel tabs): opens the strip's child
+// window, lets the mouse wheel scroll it sideways, and returns its draw list. TabStripEnd closes it.
+static ImDrawList* TabStripBegin(const char* id, float tabH) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f);
+    ImGui::BeginChild(id, ImVec2(0, tabH + 6), false,
+                      ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f)
+        ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * 48.0f);
+    return ImGui::GetWindowDrawList();
+}
+// One tab's background (lighter when hovered, lightest when open) and the accent bar under the open tab.
+static void TabStripTabBg(ImDrawList* td, ImVec2 p, float tw, float tabH, bool active, bool hov) {
+    td->AddRectFilled(p, ImVec2(p.x + tw, p.y + tabH),
+                      active ? okaytheme::Ink(26) : hov ? okaytheme::Ink(15) : okaytheme::Ink(7), 8.0f);
+    if (active) td->AddRectFilled(ImVec2(p.x + 10, p.y + tabH - 2.5f), ImVec2(p.x + tw - 10, p.y + tabH),
+                                  ImGui::GetColorU32(kAccent), 1.5f);
+}
+// A tab's close cross at its right edge (drawn while the tab is open or hovered): true when clicked.
+static bool TabStripClose(ImDrawList* td, ImVec2 p, float tw, float tabH, float closeW, bool active, bool hov,
+                          ImU32 cText, ImU32 cDim) {
+    ImVec2 xp(p.x + tw - closeW - 6.0f, p.y + (tabH - closeW) * 0.5f);
+    ImGui::SetCursorScreenPos(xp);
+    const bool clicked = ImGui::InvisibleButton("##x", ImVec2(closeW, closeW));
+    const bool xh = ImGui::IsItemHovered();
+    if (xh) ImGui::SetTooltip("Close  (Ctrl+W)");
+    if (active || hov || xh) {
+        ImVec2 xc(xp.x + closeW * 0.5f, xp.y + closeW * 0.5f);
+        if (xh) td->AddCircleFilled(xc, closeW * 0.5f, okaytheme::Ink(30), 16);
+        const ImU32 xcCol = xh ? cText : cDim;
+        td->AddLine(ImVec2(xc.x - 3.5f, xc.y - 3.5f), ImVec2(xc.x + 3.5f, xc.y + 3.5f), xcCol, 1.5f);
+        td->AddLine(ImVec2(xc.x + 3.5f, xc.y - 3.5f), ImVec2(xc.x - 3.5f, xc.y + 3.5f), xcCol, 1.5f);
+    }
+    return clicked;
+}
+// Ends a TabStripBegin strip whose tabs ended at x: the content width that makes it scroll sideways.
+static void TabStripEnd(ImVec2 start, float x, float tabH) {
+    ImGui::SetCursorScreenPos(start);
+    ImGui::Dummy(ImVec2(x - start.x, tabH));
+    ImGui::EndChild();
+}
+
 // Closes ChatBeginBubble (the item is then the whole bubble, for GetItemRectMin / Max).
 void ChatEndBubble(bool mine, bool bare) {
     ImGui::PopStyleVar();                       // ItemSpacing
@@ -8006,13 +8054,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 if (ImGui::IsKeyPressed(ImGuiKey_W, false) && curIdx >= 0) closeIdx = curIdx;
             }
             const float tabH = 32.0f;
-            ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f);
-            ImGui::BeginChild("##chattabs", ImVec2(0, tabH + 6), false,
-                              ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::PopStyleVar();
-            if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f)   // wheel scrolls the strip sideways
-                ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * 48.0f);
-            ImDrawList* td = ImGui::GetWindowDrawList();
+            ImDrawList* td = TabStripBegin("##chattabs", tabH);
             const ImVec2 start = ImGui::GetCursorScreenPos();
             const float th = ImGui::GetTextLineHeight();
             float x = start.x;
@@ -8043,10 +8085,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 const bool hov = ImGui::IsItemHovered();
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Middle)) closeIdx = (int)i;
                 if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                td->AddRectFilled(p, ImVec2(p.x + tw, p.y + tabH),
-                                  active ? okaytheme::Ink(26) : hov ? okaytheme::Ink(15) : okaytheme::Ink(7), 8.0f);
-                if (active) td->AddRectFilled(ImVec2(p.x + 10, p.y + tabH - 2.5f), ImVec2(p.x + tw - 10, p.y + tabH),
-                                              ImGui::GetColorU32(kAccent), 1.5f);
+                TabStripTabBg(td, p, tw, tabH, active, hov);
                 // Mini avatar.
                 const float A = 20.0f;
                 ImVec2 ac(p.x + 8.0f + A * 0.5f, p.y + tabH * 0.5f);
@@ -8072,24 +8111,11 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 td->AddText(ImVec2(p.x + A + 16.0f, p.y + (tabH - th) * 0.5f), (active || hov) ? cText : cDim,
                             FitText(nm, nameMax).c_str());
                 if (un) DrawCountBadge(td, p.x + tw - closeW - 8.0f, p.y + tabH * 0.5f, unN);   // the unread number
-                ImVec2 xp(p.x + tw - closeW - 6.0f, p.y + (tabH - closeW) * 0.5f);
-                ImGui::SetCursorScreenPos(xp);
-                if (ImGui::InvisibleButton("##x", ImVec2(closeW, closeW))) closeIdx = (int)i;
-                const bool xh = ImGui::IsItemHovered();
-                if (xh) ImGui::SetTooltip("Close  (Ctrl+W)");
-                if (active || hov || xh) {
-                    ImVec2 xc(xp.x + closeW * 0.5f, xp.y + closeW * 0.5f);
-                    if (xh) td->AddCircleFilled(xc, closeW * 0.5f, okaytheme::Ink(30), 16);
-                    ImU32 xcCol = xh ? cText : cDim;
-                    td->AddLine(ImVec2(xc.x - 3.5f, xc.y - 3.5f), ImVec2(xc.x + 3.5f, xc.y + 3.5f), xcCol, 1.5f);
-                    td->AddLine(ImVec2(xc.x + 3.5f, xc.y - 3.5f), ImVec2(xc.x - 3.5f, xc.y + 3.5f), xcCol, 1.5f);
-                }
+                if (TabStripClose(td, p, tw, tabH, closeW, active, hov, cText, cDim)) closeIdx = (int)i;
                 ImGui::PopID();
                 x += tw + 4.0f;
             }
-            ImGui::SetCursorScreenPos(start);
-            ImGui::Dummy(ImVec2(x - start.x, tabH));   // content width -> horizontal scrolling
-            ImGui::EndChild();
+            TabStripEnd(start, x, tabH);
             ImGui::Dummy(ImVec2(0, 4));
             if (closeIdx >= 0) closeTab((std::size_t)closeIdx);
             else if (openIdx >= 0 && openIdx != curIdx) {
@@ -10633,6 +10659,26 @@ static void ChatHostSaveGeometry() {
                                                     lw::IsMinimized(g_chatHost.win), x, y, w, h);   // (a minimized position is meaningless)
     g_chatWinX = g.x; g_chatWinY = g.y; g_chatWinW = g.w; g_chatWinH = g.h;
 }
+// A file dropped on the chat: sent to the open conversation unless it is a folder, over 25 MB, or another upload
+// is still running (each case says why in a toast). The main window and the pop-out chat window both use it.
+static void SendDroppedChatFile(const std::string& dropped) {
+    std::error_code fec;
+    auto fsz = fs::file_size(fs::path(dropped), fec);
+    if (fec || fs::is_directory(dropped, fec)) Toast("Only files can be sent", 2);
+    else if ((unsigned long long)fsz > kMaxChatUpload) Toast("Files are limited to 25 MB", 2);
+    else if (g_attBusy) Toast("An upload is already in progress", 2);
+    else { StartChatUpload(dropped, g_chatDropUid, g_chatDropGroup); Toast("Sending " + fs::path(dropped).filename().string(), 1); }
+}
+// The launcher's fonts in the current ImGui context's atlas: the embedded Roboto Medium (the editor's font, so the
+// launcher and editor read as one product), and the JetBrains Mono it returns (the script editor's, for `code` in chat).
+// The main window and the pop-out chat window each call it, as each renderer needs its own atlas texture.
+static ImFont* AddLauncherFonts() {
+    ImFontConfig fc;
+    fc.OversampleH = 2; fc.OversampleV = 2; fc.PixelSnapH = true;
+    if (!okf::AddToAtlas(ImGui::GetIO().Fonts, okf::RobotoMediumTtf(), 17.0f, fc))
+        ImGui::GetIO().Fonts->AddFontDefault();
+    return okf::AddToAtlas(ImGui::GetIO().Fonts, okf::JetBrainsMonoTtf(), 16.0f, fc);
+}
 static bool ChatHostCreate() {
     if (g_chatHost.win) return true;
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
@@ -10656,13 +10702,7 @@ static bool ChatHostCreate() {
     ImGui::SetCurrentContext(g_chatHost.ctx);
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().ConfigDebugHighlightIdConflicts = false;
-    {   // same fonts as the launcher (each renderer needs its own atlas texture)
-        ImFontConfig fc;
-        fc.OversampleH = 2; fc.OversampleV = 2; fc.PixelSnapH = true;
-        if (!okf::AddToAtlas(ImGui::GetIO().Fonts, okf::RobotoMediumTtf(), 17.0f, fc))
-            ImGui::GetIO().Fonts->AddFontDefault();
-        g_chatHost.mono = okf::AddToAtlas(ImGui::GetIO().Fonts, okf::JetBrainsMonoTtf(), 16.0f, fc);
-    }
+    g_chatHost.mono = AddLauncherFonts();   // same fonts as the launcher (each renderer needs its own atlas texture)
     {
         okay::platform::Window* feedWin = g_chatHostOwner;
         g_imguiChatFeed.Init(ImGui::GetIO(), feedWin->Id(), okay::imguifeed::FeedHost::FromPlatform(okay::platform::Default(), feedWin));
@@ -10895,11 +10935,7 @@ static bool ChatHostEvent(const okay::platform::Event& e) {
         if (e.text.empty()) return true;
         std::string dropped = e.text;
         if (!g_chatDropOk || (g_chatDropUid.empty() && g_chatDropGroup <= 0)) { Toast("Open a conversation to send a file", 2); return true; }
-        std::error_code fec; auto fsz = fs::file_size(fs::path(dropped), fec);
-        if (fec || fs::is_directory(dropped, fec)) Toast("Only files can be sent", 2);
-        else if ((unsigned long long)fsz > kMaxChatUpload) Toast("Files are limited to 25 MB", 2);
-        else if (g_attBusy) Toast("An upload is already in progress", 2);
-        else { StartChatUpload(dropped, g_chatDropUid, g_chatDropGroup); Toast("Sending " + fs::path(dropped).filename().string(), 1); }
+        SendDroppedChatFile(dropped);
         return true;
     }
     ImGuiContext* mainCtx = ImGui::GetCurrentContext();
@@ -13378,16 +13414,7 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr; // the launcher has a fixed layout
     ImGui::GetIO().ConfigDebugHighlightIdConflicts = false; // hide dev-only ID warnings
-    // Same embedded Roboto Medium font as the editor, so the launcher and editor
-    // read as one product (crisp, modern text instead of the tiny bitmap default).
-    {
-        ImFontConfig fc;
-        fc.OversampleH = 2; fc.OversampleV = 2; fc.PixelSnapH = true;
-        if (!okf::AddToAtlas(ImGui::GetIO().Fonts, okf::RobotoMediumTtf(), 17.0f, fc))
-            ImGui::GetIO().Fonts->AddFontDefault();
-        // JetBrains Mono (same as the editor's script editor) for `code` in chat.
-        g_fontMono = okf::AddToAtlas(ImGui::GetIO().Fonts, okf::JetBrainsMonoTtf(), 16.0f, fc);
-    }
+    g_fontMono = AddLauncherFonts();
     okay::StartupMark("[startup] launcher", "fonts loaded");
     ApplyAccent(g_accentIndex);  // applies the saved accent/theme (calls DarkTheme)
     // The UI's input is our own okay::platform feed on every backend (no gamepad navigation; keys, text, mouse, wheel, focus,
@@ -13618,12 +13645,7 @@ int main(int argc, char** argv) {
                     toChat = mx >= g_chatDropMin.x && mx <= g_chatDropMax.x && my >= g_chatDropMin.y && my <= g_chatDropMax.y;
                 }
                 if (toChat) {
-                    std::error_code fec;
-                    auto fsz = fs::file_size(fs::path(dropped), fec);
-                    if (fec || fs::is_directory(dropped, fec)) Toast("Only files can be sent", 2);
-                    else if ((unsigned long long)fsz > kMaxChatUpload) Toast("Files are limited to 25 MB", 2);
-                    else if (g_attBusy) Toast("An upload is already in progress", 2);
-                    else { StartChatUpload(dropped, g_chatDropUid, g_chatDropGroup); Toast("Sending " + fs::path(dropped).filename().string(), 1); }
+                    SendDroppedChatFile(dropped);
                     continue;
                 }
                 std::string ext;
@@ -18733,11 +18755,7 @@ int main(int argc, char** argv) {
                 dl->AddCircleFilled(c, 30.0f, okaytheme::Ink(12), 40);
                 DrawNavIcon(dl, 5, c, cDim);
                 ImGui::Dummy(ImVec2(0, 70));
-                auto centered = [&](const char* s, bool dim) {
-                    float tw = ImGui::CalcTextSize(s).x;
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (aw - tw) * 0.5f));
-                    if (dim) ImGui::TextDisabled("%s", s); else ImGui::TextUnformatted(s);
-                };
+                auto centered = [&](const char* s, bool dim) { CenteredEmptyLine(s, dim, aw); };
                 if (achs.empty()) {
                     centered("No achievements yet", false);
                     centered("Games award them with the \"Unlock Achievement\" action. Go play something!", true);
@@ -20515,11 +20533,7 @@ int main(int argc, char** argv) {
                     ImGui::GetWindowDrawList()->AddCircleFilled(c, 34.0f, okaytheme::Ink(12), 40);
                     DrawNavIcon(ImGui::GetWindowDrawList(), 8, c, cDim);
                     ImGui::Dummy(ImVec2(0, 80));
-                    auto centered = [&](const char* s, bool dim) {
-                        float tw = ImGui::CalcTextSize(s).x;
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (aw - tw) * 0.5f));
-                        if (dim) ImGui::TextDisabled("%s", s); else ImGui::TextUnformatted(s);
-                    };
+                    auto centered = [&](const char* s, bool dim) { CenteredEmptyLine(s, dim, aw); };
                     centered("You're not in any servers yet", false);
                     centered("Create one for your team, or join with an invite code.", true);
                     ImGui::Dummy(ImVec2(0, 10));
@@ -20726,13 +20740,7 @@ int main(int argc, char** argv) {
                         }
                         if (svTabs.size() > 1 || (svTabs.size() == 1 && curIdx < 0)) {
                             const float tabH = 30.0f;
-                            ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f);
-                            ImGui::BeginChild("##svtabs", ImVec2(0, tabH + 6), false,
-                                              ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                            ImGui::PopStyleVar();
-                            if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f)
-                                ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * 48.0f);
-                            ImDrawList* td = ImGui::GetWindowDrawList();
+                            ImDrawList* td = TabStripBegin("##svtabs", tabH);
                             const ImVec2 start = ImGui::GetCursorScreenPos();
                             const float th = ImGui::GetTextLineHeight();
                             float x = start.x;
@@ -20749,10 +20757,7 @@ int main(int argc, char** argv) {
                                 const bool hov = ImGui::IsItemHovered();
                                 if (ImGui::IsItemClicked(ImGuiMouseButton_Middle)) closeIdx = (int)i;
                                 if (hov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip("#%s  \xC2\xB7  %s", t.chanName.c_str(), t.srvName.c_str()); }
-                                td->AddRectFilled(p, ImVec2(p.x + tw, p.y + tabH),
-                                                  active ? okaytheme::Ink(26) : hov ? okaytheme::Ink(15) : okaytheme::Ink(7), 8.0f);
-                                if (active) td->AddRectFilled(ImVec2(p.x + 10, p.y + tabH - 2.5f), ImVec2(p.x + tw - 10, p.y + tabH),
-                                                              ImGui::GetColorU32(kAccent), 1.5f);
+                                TabStripTabBg(td, p, tw, tabH, active, hov);
                                 // Server badge: its colour + initial.
                                 ImVec2 bc(p.x + 17.0f, p.y + tabH * 0.5f);
                                 ImVec4 nc = NameColor(t.srvName);
@@ -20765,23 +20770,11 @@ int main(int argc, char** argv) {
                                 const float closeW = 16.0f;
                                 td->AddText(ImVec2(p.x + 32.0f, p.y + (tabH - th) * 0.5f), (active || hov) ? cText : cDim,
                                             FitText(lbl, tw - 32.0f - closeW - 12.0f).c_str());
-                                ImVec2 xp(p.x + tw - closeW - 6.0f, p.y + (tabH - closeW) * 0.5f);
-                                ImGui::SetCursorScreenPos(xp);
-                                if (ImGui::InvisibleButton("##x", ImVec2(closeW, closeW))) closeIdx = (int)i;
-                                const bool xh = ImGui::IsItemHovered();
-                                if (xh) ImGui::SetTooltip("Close  (Ctrl+W)");
-                                if (active || hov || xh) {
-                                    ImVec2 xc(xp.x + closeW * 0.5f, xp.y + closeW * 0.5f);
-                                    if (xh) td->AddCircleFilled(xc, closeW * 0.5f, okaytheme::Ink(30), 16);
-                                    td->AddLine(ImVec2(xc.x - 3.5f, xc.y - 3.5f), ImVec2(xc.x + 3.5f, xc.y + 3.5f), xh ? cText : cDim, 1.5f);
-                                    td->AddLine(ImVec2(xc.x + 3.5f, xc.y - 3.5f), ImVec2(xc.x - 3.5f, xc.y + 3.5f), xh ? cText : cDim, 1.5f);
-                                }
+                                if (TabStripClose(td, p, tw, tabH, closeW, active, hov, cText, cDim)) closeIdx = (int)i;
                                 ImGui::PopID();
                                 x += tw + 4.0f;
                             }
-                            ImGui::SetCursorScreenPos(start);
-                            ImGui::Dummy(ImVec2(x - start.x, tabH));
-                            ImGui::EndChild();
+                            TabStripEnd(start, x, tabH);
                             ImGui::Dummy(ImVec2(0, 2));
                         }
                         // Switch to a tab: same server -> just the channel; another server -> select it too.
@@ -22235,11 +22228,7 @@ int main(int argc, char** argv) {
                     dl->AddCircleFilled(c, 30.0f, okaytheme::Ink(12), 40);
                     DrawNavIcon(dl, 9, c, cDim);
                     ImGui::Dummy(ImVec2(0, 70));
-                    auto centered = [&](const char* s, bool dim) {
-                        float tw = ImGui::CalcTextSize(s).x;
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (aw - tw) * 0.5f));
-                        if (dim) ImGui::TextDisabled("%s", s); else ImGui::TextUnformatted(s);
-                    };
+                    auto centered = [&](const char* s, bool dim) { CenteredEmptyLine(s, dim, aw); };
                     if (g_foFetching && ftCache.empty()) centered("Loading discussions\xE2\x80\xA6", true);
                     else if (!q.empty() || !foCat.empty()) { centered("Nothing matches", false); centered("Try another topic or search.", true); }
                     else if (!fo.Available()) { centered("Sign in to join the conversation", false); centered("Read, post and vote with your OkaySpace account.", true); }

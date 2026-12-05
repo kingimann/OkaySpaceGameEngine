@@ -1437,6 +1437,23 @@ void TestChatAgent(Driver& d) {
         CHECK(u.input == 400 && u.cacheRead == 1000 && u.output == 9);
         CHECK(a.history().array.size() == 4);   // the answer is kept for the next follow-up
     }
+    // The lag fix: looking for Claude Code (a program start, slow) runs on a worker; the frame that asks never waits.
+    {
+        oked::automation::EditorAgent& ea = oked::automation::TheEditorAgent();
+        const auto oldCheck = ea.checkClaudeCode;
+        ea.checkClaudeCode = [] { okay::account::detail::NapMs(400); oked::automation::ClaudeCodeStatus s; s.message = "slow check"; return s; };
+        ea.claudeChecked = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        ea.CheckBackendsAsync();
+        ea.PollBackends();
+        const double askMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(askMs < 100.0 && ea.checkingBackends() && !ea.claudeChecked);
+        for (int i = 0; i < 2000 && ea.checkingBackends(); ++i) { ea.PollBackends(); okay::account::detail::NapMs(2); }
+        CHECK(ea.claudeChecked && ea.claude.message == "slow check");
+        std::cout << "  Claude Code check: the frame waited " << askMs << " ms (the check itself took 400 ms on a worker)\n";
+        ea.checkClaudeCode = oldCheck;
+        ea.claudeChecked = false;
+    }
     // The editor's chats: Send, a follow-up, Retry, Edit; the chat holds the bubbles and the usage.
     {
         oked::automation::EditorAgent& ea = oked::automation::TheEditorAgent();

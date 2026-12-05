@@ -1,0 +1,23 @@
+// OkayRenderer: the opaque meshes' distance from the camera, for the post chain's ambient occlusion and depth of field
+// (the OpenGL renderer's depth pre-pass, GLRendererShaders.cpp kSsaoDepthFrag: our own maths kept). The distance over
+// u_ldEye.w (the chain's far distance, ssao::kFar) is packed in two 8-bit channels: r the coarse value, g the
+// remainder times 255, so the passes read r + g / 255 with 16 bits of precision from an RGBA8 picture.
+shader "Okay/LinearDepth";
+program;
+
+attribute vec3 a_position;
+varying vec3 v_world;
+
+uniform mat4 u_ldMvp;     // the object's clip matrix in the device's clip space
+uniform mat4 u_ldModel;   // object -> world
+uniform vec4 u_ldEye;     // xyz camera position, w the far distance depth 1.0 stands for
+
+vertex {
+    v_world = (u_ldModel * vec4(a_position, 1.0)).xyz;
+    clip = u_ldMvp * vec4(a_position, 1.0);
+}
+fragment {
+    float d = clamp(length(u_ldEye.xyz - v_world) / u_ldEye.w, 0.0, 1.0);
+    float hi = floor(d * 255.0) / 255.0;
+    color = vec4(hi, fract(d * 255.0), 0.0, 1.0);
+}

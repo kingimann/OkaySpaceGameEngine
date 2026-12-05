@@ -61,7 +61,7 @@ int main() {
         Device& dev = *r->GetDevice();
         int made = 0;
         std::vector<std::pair<std::string, std::string>> cases;   // program, surface
-        for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles"}) cases.push_back({n, ""});
+        for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth"}) cases.push_back({n, ""});
         cases.push_back({"lit", ReadFile(kDir + "terrain.okayshader")});
         cases.push_back({"lit", ReadFile(kDir + "water.okayshader")});
         for (const rhi::PostSource& ps : rhi::PostSources()) cases.push_back({"post", ps.text});

@@ -2,16 +2,23 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // OkayRenderer's scene path: a Scene drawn through an okr::Device (docs/rendering/okay_renderer.md, "Stage 1").
 //
-// Written only against Device.hpp: no graphics API and no bgfx here. Per frame:
-//   view 0..n-1  the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
-//   view 4       the colour pass: every visible item (visibility::Build), opaque first, then transparent;
-//   view 5       the read-back copy (inside the device).
+// Written only against Device.hpp: no graphics API and no bgfx here. Per frame (the OpenGL renderer's frame plan):
+//   views 0..3    the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
+//   views 4..19   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas;
+//   view 20       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
+//                 item (visibility::Build), then the particles inside the frame (SetDrawParticles);
+//   view 21       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
+//   views 22..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
+//   the last view the read-back copy (inside the device).
+// The colour pass is RGBA16F (linear light) when the post chain runs with filmic tone mapping, multisampled when asked.
 // The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,
 // hemisphere ambient, up to 16 directional / point / spot lights with the same attenuation and cone, Blinn-Phong highlights
 // tinted by metalness, sky reflection, emission, fog, the filmic (ACES) path and unlit materials.
 // Shaders: SceneShaders.cpp (GLSL 4.30 and HLSL 5, the same maths).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/FramePasses.hpp"
+#include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
 
@@ -48,8 +55,14 @@ public:
     const std::string& Error() const { return m_error; }
 
     /// Draw into the renderer's own w*h target and read it back into `rgbaTopDown` (w*h*4 bytes). False on failure.
+    /// `samples` > 1 multisamples the colour pass (MSAA; lowered to what the device can do).
     bool Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
-                const GameObject* ignore, std::uint8_t* rgbaTopDown);
+                const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples = 1);
+
+    /// Draw the scene's Particle Systems inside the frame (depth-tested, after the meshes), as GLRenderer::SetDrawParticles.
+    /// Off: the host paints them over the frame itself (the old renderers' default).
+    void SetDrawParticles(bool on) { m_drawParticles = on; }
+    bool DrawParticles() const { return m_drawParticles; }
 
     struct Stats {
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
@@ -58,6 +71,14 @@ public:
         std::uint32_t lights = 0;
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device
+        std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
+        bool sky = false;                  ///< the sky pass ran
+        bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
+        std::uint32_t postPasses = 0;
+        bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
+        std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
+        std::uint32_t particles = 0;       ///< particles drawn inside the frame
+        std::uint32_t particleBatches = 0;
     };
     const Stats& LastStats() const { return m_stats; }
 
@@ -74,7 +95,12 @@ private:
     };
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
-    bool EnsureTargets(int w, int h);
+    static TextureHandle TextureForCb(void* self, const std::string& name);
+    bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
+    bool EnsureDepthTarget(int w, int h);
+    bool EnsureLocalAtlas(int size);
+    bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched);
+    void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
 
@@ -89,6 +115,22 @@ private:
     TextureHandle m_white;
     RenderTargetHandle m_target, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
+    bool m_tHdr = false, m_tOut = false;
+    int m_tSamples = 1;
+    RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
+    RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
+    int m_dw = 0, m_dh = 0;
+    RenderTargetHandle m_local;               // spot / point / area shadow tiles
+    int m_localSize = 0;
+    // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
+    ScreenQuad m_quad;
+    SkyPass m_sky;
+    PostPasses m_post;
+    ParticleFramePass m_particles;
+    PassProgram m_depthProg;
+    bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
+    bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
+    bool m_drawParticles = false;
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
     Stats m_stats;

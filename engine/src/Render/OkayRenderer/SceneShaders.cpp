@@ -10,7 +10,7 @@
 //
 // Uniform blocks (all vec4 / mat4, so they map 1:1 onto a Direct3D constant buffer):
 //   u_mvp, u_object          the object
-//   u_frame[4]   [0] depth scale, depth bias, shadow v sign, 0   [1] eye.xyz, filmic (1/0)
+//   u_frame[4]   [0] depth scale, depth bias, shadow v sign, linear out (1: the HDR post chain tones it)   [1] eye.xyz, filmic (1/0)
 //                [2] ambient sky.rgb, sky reflection on          [3] ambient ground.rgb, light count
 //   u_sky[3]     top, horizon, bottom (sky colours for reflections)
 //   u_fog[3]     [0] colour.rgb, on   [1] start, end, mode, density   [2] height, falloff
@@ -121,7 +121,7 @@ void main() {
     if (lin) emis = pow(max(emis, vec3(0.0)), vec3(2.2));
     if (u_mat[1].w > 0.5) {
         vec3 uc = base + emis;
-        if (lin) uc = pow(max(uc, vec3(0.0)), vec3(1.0 / 2.2));
+        if (lin && u_frame[0].w < 0.5) uc = pow(max(uc, vec3(0.0)), vec3(1.0 / 2.2));
         bgfx_FragColor = vec4(uc, alpha);
         return;
     }
@@ -201,7 +201,7 @@ void main() {
         if (lin) fc = pow(max(fc, vec3(0.0)), vec3(2.2));
         col = mix(col, fc, ff);
     }
-    if (lin) { col = aces(col); col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)); }
+    if (lin && u_frame[0].w < 0.5) { col = aces(col); col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)); }
     bgfx_FragColor = vec4(col, alpha);
 }
 )";
@@ -307,7 +307,7 @@ float4 main(VSOut i) : SV_Target {
     if (lin) emis = pow(max(emis, 0.0), 2.2);
     if (u_mat[1].w > 0.5) {
         float3 uc = base + emis;
-        if (lin) uc = pow(max(uc, 0.0), 1.0 / 2.2);
+        if (lin && u_frame[0].w < 0.5) uc = pow(max(uc, 0.0), 1.0 / 2.2);
         return float4(uc, alpha);
     }
     float specK = u_mat[2].x, shiny = u_mat[2].y, metalK = u_mat[2].z;
@@ -384,7 +384,7 @@ float4 main(VSOut i) : SV_Target {
         if (lin) fc = pow(max(fc, 0.0), 2.2);
         col = lerp(col, fc, ff);
     }
-    if (lin) { col = aces(col); col = pow(max(col, 0.0), 1.0 / 2.2); }
+    if (lin && u_frame[0].w < 0.5) { col = aces(col); col = pow(max(col, 0.0), 1.0 / 2.2); }
     return float4(col, alpha);
 }
 )";

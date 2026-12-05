@@ -30,6 +30,7 @@ namespace okay {
 
 class Scene;
 class GameObject;
+class GpuTimer;
 
 namespace okr {
 
@@ -85,8 +86,14 @@ public:
     /// Draw `scene` from `vp` / `eye` at w*h, the background `clear` (alpha 0 lets the host's sky show through).
     /// Returns w*h RGBA8 pixels, rows top-down, owned here until the next call; null only when w or h is 0.
     /// A device that fails falls back to the software renderer for this and every later frame (FellBack() says why).
+    /// `samples` > 1: multisampled colour pass (MSAA) on the device; the software renderer ignores it.
     const std::uint32_t* RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
-                                     const float clear[4], const GameObject* ignore = nullptr);
+                                     const float clear[4], const GameObject* ignore = nullptr, int samples = 1);
+    /// Particle Systems inside the frame (SceneRenderer::SetDrawParticles); off by default, as the old renderers.
+    void SetDrawParticles(bool on);
+    /// The device's GPU frame timer (Debug/GpuTimer.hpp): whole frames from the API's timer queries, a frame or two late.
+    /// Null on the software renderer and on Noop. RenderScene stamps whatever ActiveGpuTimer() is (as GLRenderer does).
+    GpuTimer* HardwareTimer();
     /// Name for the frame overlay ("OkayRenderer: OpenGL (GPU)", "OkayRenderer: software (CPU)").
     std::string FrameLabel() const;
     bool FellBack() const { return !m_fallbackWhy.empty(); }
@@ -104,8 +111,11 @@ private:
     std::string m_fallbackWhy;
     std::vector<std::uint32_t> m_pixels;
     std::uint64_t m_gpuFrames = 0, m_softFrames = 0;
+    bool m_drawParticles = false;
     struct SoftState;
     std::unique_ptr<SoftState> m_soft;
+    class FrameTimer;
+    std::unique_ptr<FrameTimer> m_timer;
 };
 
 /// The renderer the editor and player share when OKAY_RENDERER is set (made on first use, on the calling thread, which

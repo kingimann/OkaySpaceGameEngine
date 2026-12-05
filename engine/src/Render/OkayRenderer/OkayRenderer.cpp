@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Debug/GpuTimer.hpp"
 
 #include "okay/Core/Log.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -108,8 +109,9 @@ std::vector<Backend> CandidateOrder(Backend requested, Os os) {
 std::string CheckCaps(const Caps& caps) {
     if (caps.backend == Backend::Noop) return {};   // draws nothing: nothing to check
     if (caps.maxTextureSize < 2048) return "textures up to " + std::to_string(caps.maxTextureSize) + " pixels (2048 needed)";
-    if (caps.maxViews < 8) return "only " + std::to_string(caps.maxViews) + " views (8 needed)";
-    if (caps.maxTextureSamplers < 2) return "fewer than 2 texture samplers";
+    // Shadow views 0..19, the colour pass, the linear depth, up to 22 post passes and the read-back copy (SceneRenderer.hpp).
+    if (caps.maxViews < 64) return "only " + std::to_string(caps.maxViews) + " views (64 needed)";
+    if (caps.maxTextureSamplers < 4) return "fewer than 4 texture samplers";
     if (caps.shaderLanguage == ShaderLanguage::SpirV || caps.shaderLanguage == ShaderLanguage::Msl || caps.shaderLanguage == ShaderLanguage::None)
         return std::string("the scene program has no ") + ShaderLanguageName(caps.shaderLanguage) + " version yet";
     return {};
@@ -129,6 +131,50 @@ std::string Choice::Summary() const {
     if (!badRequest.empty()) s += "; OKAY_RENDERER=\"" + badRequest + "\" is not a backend, so auto";
     for (const Attempt& a : attempts) s += std::string("; ") + BackendName(a.backend) + ": " + a.result;
     return s + ")";
+}
+
+// The GPU timer of a device (Debug/GpuTimer.hpp): one whole-frame time per RenderScene, from the API's timer queries
+// (bgfx's frame timer), handed out once the device has it. Scopes are not timed one by one (bgfx times whole frames
+// unless its profiler is on); each frame reports its total only.
+class OkayRenderer::FrameTimer final : public GpuTimer {
+public:
+    explicit FrameTimer(Device& d) : m_dev(d) {}
+    const char* Name() const override { return "okayrenderer"; }
+    bool IsHardware() const override { return true; }
+    void SetEnabled(bool on) override { m_on = on; if (!on) m_pending.clear(); }
+    bool Enabled() const override { return m_on; }
+    void BeginFrame() override { if (m_on) ++m_frame; }
+    void BeginScope(const char*) override {}
+    void EndScope() override {}
+    void EndFrame() override {
+        if (!m_on) return;
+        m_pending.push_back({m_frame, m_dev.LastFrame().apiFrame});
+        if (m_pending.size() > 16) m_pending.erase(m_pending.begin());   // never answered (no timer): forget it
+    }
+    bool Poll(GpuFrameTiming& out) override {
+        for (std::size_t i = 0; i < m_pending.size(); ++i) {
+            double ms = 0.0;
+            if (!m_dev.GpuTime(m_pending[i].second, ms)) continue;
+            out = GpuFrameTiming{};
+            out.frame = m_pending[i].first;
+            out.totalMs = ms;
+            out.fromHardware = true;
+            m_pending.erase(m_pending.begin(), m_pending.begin() + (std::ptrdiff_t)i + 1);   // older ones will not come
+            return true;
+        }
+        return false;
+    }
+private:
+    Device& m_dev;
+    bool m_on = true;
+    std::uint64_t m_frame = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> m_pending;   // (timer frame, API frame)
+};
+
+GpuTimer* OkayRenderer::HardwareTimer() {
+    if (!m_device || m_device->GetCaps().backend == Backend::Noop) return nullptr;
+    if (!m_timer) m_timer = std::make_unique<FrameTimer>(*m_device);
+    return m_timer.get();
 }
 
 struct OkayRenderer::SoftState {
@@ -174,6 +220,8 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
 }
 
 OkayRenderer::~OkayRenderer() {
+    if (m_timer && ActiveGpuTimer() == m_timer.get()) SetActiveGpuTimer(nullptr);
+    m_timer.reset();
     m_scene.reset();    // its resources go before the device
     m_device.reset();
 }
@@ -182,19 +230,31 @@ void OkayRenderer::DropToSoftware(const std::string& why) {
     m_fallbackWhy = why;
     Log::Warning("[OkayRenderer] ", BackendName(m_choice.active), " failed (", why, "); using the software renderer from now on");
     m_choice.attempts.push_back({m_choice.active, "failed while drawing: " + why});
+    if (m_timer && ActiveGpuTimer() == m_timer.get()) SetActiveGpuTimer(nullptr);
+    m_timer.reset();
     m_scene.reset();
     m_device.reset();
     m_choice.active = Backend::Software;
 }
 
+void OkayRenderer::SetDrawParticles(bool on) {
+    m_drawParticles = on;
+    if (m_scene) m_scene->SetDrawParticles(on);
+}
+
 const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
-                                               const float clear[4], const GameObject* ignore) {
+                                               const float clear[4], const GameObject* ignore, int samples) {
     if (w <= 0 || h <= 0) return nullptr;
     const float zero[4] = {0, 0, 0, 0};
     if (!clear) clear = zero;
     m_pixels.assign((std::size_t)w * (std::size_t)h, 0u);
     if (m_scene && m_device) {
-        if (m_scene->Render(scene, vp, eye, w, h, clear, ignore, reinterpret_cast<std::uint8_t*>(m_pixels.data()))) {
+        m_scene->SetDrawParticles(m_drawParticles);
+        GpuTimer* timer = ActiveGpuTimer();
+        if (timer) timer->BeginFrame();
+        const bool ok = m_scene->Render(scene, vp, eye, w, h, clear, ignore, reinterpret_cast<std::uint8_t*>(m_pixels.data()), samples);
+        if (timer) timer->EndFrame();
+        if (ok) {
             ++m_gpuFrames;
             return m_pixels.data();
         }

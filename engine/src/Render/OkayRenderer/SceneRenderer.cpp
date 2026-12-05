@@ -8,12 +8,15 @@
 #include "okay/Components/Character.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/Culling.hpp"
 #include "okay/Render/Lighting.hpp"
 #include "okay/Render/MeshHash.hpp"
+#include "okay/Render/RHI/PostChain.hpp"     // PostSettingsFor: the chain's settings from the scene, as the old renderers
+#include "okay/Render/SsaoMath.hpp"           // ssao::kFar
 #include "okay/Render/ShadowSetup.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"   // the shared texture cache, EnvSky, shadow settings, SceneAmbientColors
 #include "okay/Render/TextureAsset.hpp"
@@ -30,7 +33,10 @@ namespace okay {
 namespace okr {
 
 namespace {
-constexpr std::uint16_t kColorView = 4;   // views 0..3: the sun's cascades
+// Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
+constexpr std::uint16_t kColorView = 20;
+constexpr std::uint16_t kDepthView = 21;   // linear depth for the post chain
+constexpr std::uint16_t kPostView = 22;    // the post chain's first pass
 constexpr int kFloatsPerVertex = 12;      // SceneVertexLayout: position 3, normal 3, uv 2, colour 4
 }
 
@@ -78,7 +84,15 @@ SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) {}
 SceneRenderer::~SceneRenderer() {
     for (auto& kv : m_meshes) m_dev.Destroy(kv.second.vb);
     for (auto& kv : m_textures) m_dev.Destroy(kv.second);
+    m_sky.Destroy();
+    m_post.Destroy();
+    m_particles.Destroy();
+    m_depthProg.Destroy();
+    m_quad.Destroy();
     m_dev.Destroy(m_white);
+    m_dev.Destroy(m_out);
+    m_dev.Destroy(m_depthRt);
+    m_dev.Destroy(m_local);
     m_dev.Destroy(m_target);
     m_dev.Destroy(m_shadow);
     m_dev.Destroy(m_noShadow);
@@ -110,15 +124,89 @@ void SceneRenderer::Uniform(const char* name, const float* v, std::uint16_t n) {
     if (it != m_u.end()) m_dev.SetUniform(it->second, v, n);
 }
 
-bool SceneRenderer::EnsureTargets(int w, int h) {
-    if (m_target.Valid() && m_tw == w && m_th == h) return true;
-    m_dev.Destroy(m_target);
+// The colour pass's target (RGBA16F for the HDR chain, multisampled when asked) and, while the post chain runs, the RGBA8
+// picture it writes (the one read back).
+bool SceneRenderer::EnsureTargets(int w, int h, bool hdr, int samples, bool needOut) {
+    if (!(m_target.Valid() && m_tw == w && m_th == h && m_tHdr == hdr && m_tSamples == samples)) {
+        m_dev.Destroy(m_target);
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.depth = true;
+        d.colorFormat = hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
+        d.readBack = !hdr;                     // an HDR frame is only ever read through the chain
+        d.samples = (std::uint8_t)samples;
+        m_target = m_dev.CreateRenderTarget(d);
+        m_tw = w; m_th = h; m_tHdr = hdr; m_tSamples = samples;
+        m_dev.Destroy(m_out);
+        m_out = RenderTargetHandle{};
+        if (!m_target.Valid()) return false;
+    }
+    if (needOut && !m_out.Valid()) {
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.depth = false; d.readBack = true;
+        m_out = m_dev.CreateRenderTarget(d);
+        if (!m_out.Valid()) return false;
+    }
+    return true;
+}
+
+bool SceneRenderer::EnsureDepthTarget(int w, int h) {
+    if (m_depthRt.Valid() && m_dw == w && m_dh == h) return true;
+    m_dev.Destroy(m_depthRt);
     RenderTargetDesc d;
     d.width = w; d.height = h;
-    d.color = true; d.depth = true; d.readBack = true;
-    m_target = m_dev.CreateRenderTarget(d);
-    m_tw = w; m_th = h;
-    return m_target.Valid();
+    d.color = true; d.depth = true;
+    m_depthRt = m_dev.CreateRenderTarget(d);
+    m_dw = w; m_dh = h;
+    return m_depthRt.Valid();
+}
+
+TextureHandle SceneRenderer::TextureForCb(void* self, const std::string& name) {
+    return static_cast<SceneRenderer*>(self)->TextureFor(name);
+}
+
+// The vertices of one item for the next draw: a cached static buffer, or this frame's expansion of a deformed mesh.
+bool SceneRenderer::BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched) {
+    const bool dynamic = !batched && (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr);
+    if (dynamic) {
+        ExpandMesh(mesh, m_scratch);
+        return !m_scratch.empty() && m_dev.SetTransientVertices(SceneVertexLayout(), m_scratch.data(),
+                                                                 (std::uint32_t)(m_scratch.size() / kFloatsPerVertex));
+    }
+    const MeshEntry* e = MeshFor(mesh, false);
+    if (!e) return false;
+    m_dev.SetVertexBuffer(e->vb);
+    return true;
+}
+
+// Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
+// the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
+void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h) {
+    (void)scene;
+    ViewDesc v;
+    v.target = m_depthRt;
+    v.width = w; v.height = h;
+    v.clearColor = true; v.clear[0] = 1.0f; v.clear[1] = 1.0f; v.clear[2] = 0.0f; v.clear[3] = 1.0f;
+    v.clearDepth = true;
+    m_dev.SetView(kDepthView, v);
+    const Caps& caps = m_dev.GetCaps();
+    for (const visibility::Item& it : visibility::Current().items) {
+        GameObject* go = it.go;
+        MeshRenderer* mr = it.mr;
+        if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;
+        const Mesh& mesh = *it.mesh;
+        if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
+        if (!BindDrawGeometry(go, mesh, it.batched)) continue;
+        const Mat4 mvp = DeviceClip(vp * it.model, caps);
+        m_depthProg.Uniform("u_ldMvp", mvp.m);
+        m_depthProg.Uniform("u_ldModel", it.model.m);
+        m_depthProg.Uniform4("u_ldEye", eye.x, eye.y, eye.z, ssao::kFar);
+        RenderState st;
+        st.depth = RenderState::Depth::LessEqual;
+        st.cull = RenderState::Cull::None;
+        m_depthProg.Submit(kDepthView, st);
+    }
 }
 
 bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
@@ -174,13 +262,37 @@ TextureHandle SceneRenderer::TextureFor(const std::string& name) {
 }
 
 bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
-                           const GameObject* ignore, std::uint8_t* rgbaTopDown) {
+                           const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples) {
     m_error.clear();
     m_stats = Stats{};
     ++m_frame;
     if (!m_prog.Valid()) { m_error = "Init() did not succeed"; return false; }
-    if (w <= 0 || h <= 0 || !EnsureTargets(w, h)) { m_error = "the colour target could not be made: " + m_dev.LastError(); return false; }
     const Caps& caps = m_dev.GetCaps();
+    const auto& rs = scene.renderSettings;
+    if (samples < 1) samples = 1;
+    if (samples > caps.maxSamples) samples = caps.maxSamples;
+
+    // The frame passes, made on first use. One that cannot be built is reported once and left out from then on (the frame
+    // is complete without it), as the old renderers do with their RHI passes.
+    auto ensure = [&](bool& tried, bool& ok, const char* what, auto&& make) {
+        if (tried) return ok;
+        tried = true;
+        std::string why;
+        ok = (m_quad.Valid() || m_quad.Make(m_dev)) && make(why);
+        if (!ok) Log::Error("[OkayRenderer] ", what, ": ", why.empty() ? m_dev.LastError() : why);
+        return ok;
+    };
+    // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
+    // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
+    const bool chain = PostActive(rs) &&
+        ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; });
+    const bool hdr = chain && rs.tonemap;
+    if (w <= 0 || h <= 0 || !EnsureTargets(w, h, hdr, samples, chain)) {
+        m_error = "the colour target could not be made: " + m_dev.LastError();
+        return false;
+    }
+    m_stats.hdr = hdr;
+    m_stats.samples = (std::uint32_t)samples;
     // Clip depth -w..w (our matrices) to the device's range; the shadow atlas' v runs the device's way.
     const float frame0[4] = {caps.homogeneousDepth ? 1.0f : 0.5f, caps.homogeneousDepth ? 0.0f : 0.5f,
                              caps.originBottomLeft ? 1.0f : -1.0f, 0.0f};
@@ -262,10 +374,18 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
     cv.width = w; cv.height = h;
     cv.clearColor = true; cv.clearDepth = true;
     for (int i = 0; i < 4; ++i) cv.clear[i] = clear ? clear[i] : 0.0f;
+    cv.camera = true;   // the particles read bgfx's u_viewProj
+    std::memcpy(cv.proj, vp.m, sizeof cv.proj);
     m_dev.SetView(kColorView, cv);
 
+    // The sky first, behind everything (no depth): the procedural sky, or the Colour gradient while the chain runs.
+    if (SkyPass::Wanted(scene, chain) &&
+        ensure(m_skyTried, m_skyOk, "sky pass", [&](std::string& why) { const bool k = m_sky.Init(m_dev); if (!k) why = m_sky.Error(); return k; })) {
+        m_sky.Draw(kColorView, scene, vp, eye, w, h, hdr, m_quad);
+        m_stats.sky = true;
+    }
+
     // Frame-wide values.
-    const auto& rs = scene.renderSettings;
     Vec3 amb = SceneLights::AmbientColor();
     if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
     Vec3 ambSky, ambGround;
@@ -273,7 +393,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
     EnvSky().enabled = rs.skybox;
     EffectiveSkyColors(rs, EnvSky().top, EnvSky().horizon, EnvSky().bottom);
     const EnvSkyData& sky = EnvSky();
-    float frame[16] = {frame0[0], frame0[1], frame0[2], frame0[3],
+    float frame[16] = {frame0[0], frame0[1], frame0[2], hdr ? 1.0f : 0.0f,
                        eye.x, eye.y, eye.z, rs.tonemap ? 1.0f : 0.0f,
                        ambSky.x, ambSky.y, ambSky.z, sky.enabled ? 1.0f : 0.0f,
                        ambGround.x, ambGround.y, ambGround.z, (float)lights.size()};
@@ -316,16 +436,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         if (!go || !mr || !it.mesh) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
-        const bool dynamic = !it.batched && (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr);
-        if (dynamic) {
-            ExpandMesh(mesh, m_scratch);
-            if (m_scratch.empty() || !m_dev.SetTransientVertices(SceneVertexLayout(), m_scratch.data(),
-                                                                (std::uint32_t)(m_scratch.size() / kFloatsPerVertex))) continue;
-        } else {
-            const MeshEntry* e = MeshFor(mesh, false);
-            if (!e) continue;
-            m_dev.SetVertexBuffer(e->vb);
-        }
+        if (!BindDrawGeometry(go, mesh, it.batched)) continue;
         const Mat4 model = it.model;
         const Mat4 mvp = vp * model;
         const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit;
@@ -367,8 +478,64 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
     }
     m_stats.textures = (std::uint32_t)m_textures.size();
 
+    // ---- particles inside the frame (after the meshes, depth-tested against them) -------------------------------------
+    if (m_drawParticles) {
+        bool any = false;   // nothing is made for a scene without live particles
+        for (const auto& up : scene.Objects()) {
+            const ParticleSystem* ps = up ? up->GetComponent<ParticleSystem>() : nullptr;
+            if (ps && ps->enabled && ps->AliveCount() > 0) { any = true; break; }
+        }
+        if (any && ensure(m_particlesTried, m_particlesOk, "particle pass",
+                          [&](std::string& why) { const bool k = m_particles.Init(m_dev); if (!k) why = m_particles.Error(); return k; })) {
+            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, vp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this);
+            m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
+        }
+    }
+
+    // ---- post-processing ----------------------------------------------------------------------------------------------
+    RenderTargetHandle readFrom = m_target;
+    PostTargets pt;
+    pt.frame = m_target; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
+    const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
+    auto withDepth = [&]() {
+        if (!ensure(m_depthTried, m_depthOk, "linear depth pass",
+                    [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; }))
+            return false;
+        if (!EnsureDepthTarget(hw, hh)) return false;
+        DrawLinearDepth(scene, vp, eye, hw, hh);
+        pt.depth = m_dev.RenderTargetColor(m_depthRt);
+        pt.dw = hw; pt.dh = hh;
+        return true;
+    };
+    PostVignetteHandled() = chain && rs.vignette + rs.vignettePulse > 0.0f;
+    if (chain) {
+        const rhi::PostChainSettings ps = rhi::PostSettingsFor(rs, hdr);
+        if (ps.ao || ps.dof) withDepth();
+        const std::uint16_t end = m_post.Apply(kPostView, pt, ps);
+        if (end == kPostView) { m_error = "post chain: " + m_post.Error(); return false; }
+        m_stats.postChain = true;
+        m_stats.postPasses = (std::uint32_t)m_post.LastPasses();
+        readFrom = m_out;
+    } else {
+        // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
+        // old renderers. Any failure skips the effect (the frame is complete without it).
+        std::uint16_t view = kPostView;
+        const bool wantAo = SSAOEnabled(), wantBloom = BloomEnabled();
+        if ((wantAo || wantBloom) &&
+            ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; })) {
+            if (wantAo && withDepth()) {
+                view = m_post.ApplyAo(view, pt, SSAORadius(), SSAOStrength(), 1.0f, ssao::kFar);
+                m_stats.postPasses += (std::uint32_t)m_post.LastPasses();
+            }
+            if (wantBloom) {
+                view = m_post.ApplyBloom(view, pt, BloomThreshold(), BloomIntensity());
+                m_stats.postPasses += (std::uint32_t)m_post.LastPasses();
+            }
+        }
+    }
+
     // Draw and copy the picture back (the device runs the frames this takes).
-    if (!m_dev.ReadRenderTarget(m_target, rgbaTopDown)) { m_error = m_dev.LastError(); return false; }
+    if (!m_dev.ReadRenderTarget(readFrom, rgbaTopDown)) { m_error = m_dev.LastError(); return false; }
     if (m_dev.Failed()) { m_error = m_dev.LastError(); return false; }
     return true;
 }

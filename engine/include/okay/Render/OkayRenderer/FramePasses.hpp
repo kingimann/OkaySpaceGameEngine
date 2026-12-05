@@ -1,0 +1,131 @@
+#pragma once
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's frame passes besides the lit material (docs/rendering/okay_renderer.md, "Stage 2"): the sky, the opaque
+// meshes' linear depth for the post chain, and the particles inside the frame. Each is an .okayshader program of
+// assets/shaders/okr/ (embedded in the engine: BuiltinProgram), built for the running device's target by the shader
+// pipeline (ShaderCompile.hpp BuildProgram) and drawn through okr::Device only: no graphics API here.
+// The post chain is PostPasses.hpp.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Math/Mat4.hpp"
+#include "okay/Math/Vec3.hpp"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace okay {
+
+class Scene;
+class GameObject;
+
+namespace okr {
+
+/// The text of assets/shaders/okr/<name>.okayshader as it was when the engine was built ("" for an unknown name).
+const char* BuiltinProgram(const char* name);
+
+/// `m` (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
+/// where it runs 0..w (Direct3D, Vulkan, Metal). For programs that write `clip` from a matrix the renderer gives them.
+Mat4 DeviceClip(const Mat4& m, const Caps& caps);
+
+/// One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
+/// Uniforms are found by name: Prop("x") sets the material property "okp_x", Uniform("u_x") a declared uniform, and
+/// Texture("t") binds the texture slot "t" (sampler "s_t") at its own stage.
+class PassProgram {
+public:
+    PassProgram() = default;
+    ~PassProgram() { Destroy(); }
+    PassProgram(const PassProgram&) = delete;
+    PassProgram& operator=(const PassProgram&) = delete;
+
+    /// Build `builtin` (BuiltinProgram name) with `surface` (surface text, may be empty) and `defines`. False with Error().
+    bool Build(Device& dev, const char* builtin, const std::string& surface = std::string(),
+               const std::vector<std::pair<std::string, float>>& defines = {});
+    void Destroy();
+    bool Valid() const { return m_prog.Valid(); }
+    ProgramHandle Handle() const { return m_prog; }
+    const ProgramInfo& Info() const { return m_info; }
+    const std::string& Error() const { return m_error; }
+
+    void Prop(const char* name, float x, float y = 0.0f, float z = 0.0f, float w = 0.0f);
+    void Uniform(const char* name, const float* v, std::uint16_t count = 1);
+    void Uniform4(const char* name, float x, float y = 0.0f, float z = 0.0f, float w = 0.0f);
+    /// False when the program has no texture slot of that name.
+    bool Texture(const char* name, TextureHandle tex, const SamplerDesc& s);
+    void Submit(std::uint16_t view, const RenderState& st);
+
+private:
+    UniformHandle Find(const std::string& name);
+    Device* m_dev = nullptr;
+    ProgramHandle m_prog;
+    ProgramInfo m_info;
+    std::unordered_map<std::string, UniformHandle> m_u;
+    std::string m_error;
+};
+
+/// The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+class ScreenQuad {
+public:
+    ~ScreenQuad() { Destroy(); }
+    bool Make(Device& dev);
+    void Destroy();
+    void Bind() const;   ///< set it as the draw's vertex buffer
+    bool Valid() const { return m_vb.Valid(); }
+private:
+    Device* m_dev = nullptr;
+    VertexBufferHandle m_vb;
+};
+
+/// The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
+/// runs (as the OpenGL renderer). Owns its clock and the clouds' drift.
+class SkyPass {
+public:
+    bool Init(Device& dev);
+    void Destroy();
+    /// Whether the scene wants the sky drawn in the frame this frame (skybox on, sky pass on, procedural or `postChain`).
+    static bool Wanted(const Scene& scene, bool postChain);
+    /// Submit the sky as the first draw of `view` (depth test off, nothing written but colour). `linearOut`: the frame is
+    /// linear light (HDR chain).
+    void Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
+              const ScreenQuad& quad);
+    const std::string& Error() const { return m_prog.Error(); }
+private:
+    PassProgram m_prog;
+    bool m_clockSet = false;
+    double m_clock0 = 0.0;
+    float m_time = 0.0f;
+    float m_cloud[2] = {0.0f, 0.0f};
+};
+
+/// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+/// quad, one instanced draw per system, alpha blended back to front, depth-tested against the frame's depth without
+/// writing it (the RHI particle pass's rules; the gathering and sorting is rhi::ParticlePass's, run on the CPU).
+class ParticleFramePass {
+public:
+    ParticleFramePass();
+    ~ParticleFramePass();
+    bool Init(Device& dev);
+    void Destroy();
+    /// Gather and submit into `view` (after the meshes). textureFor: the picture of a ParticleSystem::texture name
+    /// (invalid: the soft round puff). Returns the particles drawn.
+    std::size_t Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
+                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user);
+    std::size_t LastBatches() const { return m_lastBatches; }
+    const std::string& Error() const { return m_error; }
+private:
+    struct Impl;
+    Impl* m_impl = nullptr;
+    PassProgram m_prog;
+    Device* m_dev = nullptr;
+    VertexBufferHandle m_corners;
+    IndexBufferHandle m_indices;
+    TextureHandle m_white;
+    std::size_t m_lastBatches = 0;
+    std::string m_error;
+};
+
+} // namespace okr
+} // namespace okay

@@ -13,6 +13,11 @@ struct UIInspectorHooks {
     void (*anchorCombo)(const char* id, okay::UIAnchor& anchor, okay::editor::EditorState& ed);
 };
 
+/// A colour field for a UI component's inspector; marks the scene changed when edited.
+bool UIEditColor(const char* label, okay::Color& c, okay::editor::EditorState& ed);
+/// A one-line text field (up to maxChars characters, at most 511) with an optional hover tip; marks the scene changed.
+bool UIEditText(const char* label, std::string& s, okay::editor::EditorState& ed, const char* tip = nullptr, std::size_t maxChars = 511);
+
 /// Draw the inspector for `comp` if it is a UI Frame, UI Flex Item, UI Mask or UI List View.
 void DrawUILayoutComponentInspector(okay::Component* comp, okay::editor::EditorState& ed,
                                     okay::Component** toRemove, const UIInspectorHooks& hooks);

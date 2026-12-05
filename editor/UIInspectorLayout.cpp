@@ -1,5 +1,6 @@
 #include "UIInspectorLayout.hpp"
 #include "imgui.h"
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -7,6 +8,27 @@ using namespace okay;
 using okay::editor::EditorState;
 
 namespace oked {
+
+bool UIEditColor(const char* label, okay::Color& c, okay::editor::EditorState& ed) {
+    float v[4] = {c.r, c.g, c.b, c.a};
+    if (!ImGui::ColorEdit4(label, v)) return false;
+    c = {v[0], v[1], v[2], v[3]};
+    ed.dirty = true;
+    return true;
+}
+
+bool UIEditText(const char* label, std::string& s, okay::editor::EditorState& ed, const char* tip, std::size_t maxChars) {
+    char buf[512];
+    const std::size_t cap = std::min<std::size_t>(maxChars + 1, sizeof(buf));
+    std::strncpy(buf, s.c_str(), cap - 1);
+    buf[cap - 1] = '\0';
+    const bool changed = ImGui::InputText(label, buf, cap);
+    if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    if (!changed) return false;
+    s = buf;
+    ed.dirty = true;
+    return true;
+}
 
 void DrawLayoutGroupFlexFields(UILayoutGroup& lg, EditorState& ed) {
     if (!lg.IsFlex()) return;

@@ -9,23 +9,6 @@ using okay::editor::EditorState;
 namespace oked {
 
 namespace {
-bool EditColor(const char* label, Color& c, EditorState& ed) {
-    float v[4] = {c.r, c.g, c.b, c.a};
-    if (!ImGui::ColorEdit4(label, v)) return false;
-    c = {v[0], v[1], v[2], v[3]};
-    ed.dirty = true;
-    return true;
-}
-
-bool EditText(const char* label, std::string& s, EditorState& ed) {
-    char buf[256];
-    std::strncpy(buf, s.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    if (!ImGui::InputText(label, buf, sizeof(buf))) return false;
-    s = buf;
-    ed.dirty = true;
-    return true;
-}
-
 // One line per entry in a multiline box ("-" = separator).
 void EditLines(const char* label, std::vector<std::string>& lines, EditorState& ed) {
     std::string joined;
@@ -48,7 +31,7 @@ void DrawUIOverlayComponentInspector(Component* comp, EditorState& ed, Component
     if (auto* md = dynamic_cast<UIModal*>(comp)) {
         if (hooks.header("UI Modal", md, toRemove, true)) {
             if (ImGui::Checkbox("Dim Background##umd", &md->dimBackground)) ed.dirty = true;
-            if (md->dimBackground) EditColor("Dim Color##umd", md->dimColor, ed);
+            if (md->dimBackground) UIEditColor("Dim Color##umd", md->dimColor, ed);
             if (ImGui::Checkbox("Escape / B Closes##umd", &md->closeOnCancel)) ed.dirty = true;
             if (ImGui::Checkbox("Click Outside Closes##umd", &md->closeOnClickOutside)) ed.dirty = true;
             ImGui::TextDisabled("While shown, only widgets inside this object take input.");
@@ -60,15 +43,15 @@ void DrawUIOverlayComponentInspector(Component* comp, EditorState& ed, Component
                 ImGui::SetTooltip("Restyle children named Card, Title, Message, ConfirmButton and CancelButton.");
             if (md->styleCard) {
                 if (ImGui::DragFloat("Card Radius##umd", &md->cardRadius, 0.2f, 0.0f, 80.0f)) ed.dirty = true;
-                EditColor("Card##umd", md->cardColor, ed);
-                EditColor("Title Color##umd", md->titleColor, ed);
-                EditColor("Body Color##umd", md->bodyColor, ed);
-                EditColor("Confirm Color##umd", md->confirmColor, ed);
-                EditColor("Cancel Color##umd", md->cancelColor, ed);
-                EditText("Title Text##umd", md->titleText, ed);
-                EditText("Message Text##umd", md->bodyText, ed);
-                EditText("Confirm Label##umd", md->confirmText, ed);
-                EditText("Cancel Label##umd", md->cancelText, ed);
+                UIEditColor("Card##umd", md->cardColor, ed);
+                UIEditColor("Title Color##umd", md->titleColor, ed);
+                UIEditColor("Body Color##umd", md->bodyColor, ed);
+                UIEditColor("Confirm Color##umd", md->confirmColor, ed);
+                UIEditColor("Cancel Color##umd", md->cancelColor, ed);
+                UIEditText("Title Text##umd", md->titleText, ed, nullptr, 255);
+                UIEditText("Message Text##umd", md->bodyText, ed, nullptr, 255);
+                UIEditText("Confirm Label##umd", md->confirmText, ed, nullptr, 255);
+                UIEditText("Cancel Label##umd", md->cancelText, ed, nullptr, 255);
                 ImGui::TextDisabled("Empty text leaves the label that was already on the widget.");
             }
         }
@@ -99,9 +82,9 @@ void DrawUIOverlayComponentInspector(Component* comp, EditorState& ed, Component
             if (ImGui::DragFloat("Width##ucm", &cm->width, 1.0f, 40.0f, 1000.0f)) ed.dirty = true;
             if (ImGui::DragFloat("Item Height##ucm", &cm->itemHeight, 0.5f, 10.0f, 200.0f)) ed.dirty = true;
             if (ImGui::DragFloat("Text Size##ucm", &cm->textSize, 0.05f, 0.5f, 8.0f)) ed.dirty = true;
-            EditColor("Background##ucm", cm->background, ed);
-            EditColor("Hover##ucm", cm->hoverColor, ed);
-            EditColor("Text##ucm", cm->textColor, ed);
+            UIEditColor("Background##ucm", cm->background, ed);
+            UIEditColor("Hover##ucm", cm->hoverColor, ed);
+            UIEditColor("Text##ucm", cm->textColor, ed);
             ImGui::TextDisabled("script: on_context_select (Prefs ui_context_index / ui_context_item)");
         }
         return;
@@ -111,7 +94,7 @@ void DrawUIOverlayComponentInspector(Component* comp, EditorState& ed, Component
             float pos[2] = {kb->position.x, kb->position.y}, sz[2] = {kb->size.x, kb->size.y};
             if (ImGui::DragFloat2("Pos (px)##ukb", pos, 1.0f)) { kb->position = {pos[0], pos[1]}; ed.dirty = true; }
             if (ImGui::DragFloat2("Size (px)##ukb", sz, 1.0f, 8.0f, 4000.0f)) { kb->size = {sz[0], sz[1]}; ed.dirty = true; }
-            EditText("Action##ukb", kb->action, ed);
+            UIEditText("Action##ukb", kb->action, ed, nullptr, 255);
             // Rebind a game action (InputActions) rather than a plain key.
             {
                 const auto& actions = InputActions::All();
@@ -141,17 +124,17 @@ void DrawUIOverlayComponentInspector(Component* comp, EditorState& ed, Component
             }
             if (kb->inputAction.empty()) {
                 std::string keyName = Input::KeyName(kb->key), defName = Input::KeyName(kb->defaultKey);
-                if (EditText("Key##ukb", keyName, ed)) kb->key = Input::KeyFromName(keyName);
+                if (UIEditText("Key##ukb", keyName, ed, nullptr, 255)) kb->key = Input::KeyFromName(keyName);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A key name: a letter or digit, Space, Enter, Shift, Ctrl, Tab...");
-                if (EditText("Default Key##ukb", defName, ed)) kb->defaultKey = Input::KeyFromName(defName);
-                EditText("Save As (Prefs)##ukb", kb->prefKey, ed);
+                if (UIEditText("Default Key##ukb", defName, ed, nullptr, 255)) kb->defaultKey = Input::KeyFromName(defName);
+                UIEditText("Save As (Prefs)##ukb", kb->prefKey, ed, nullptr, 255);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Prefs name the binding is saved under, so it survives restarts (empty = not saved).");
             }
             if (ImGui::DragFloat("Text Size##ukb", &kb->textSize, 0.05f, 0.5f, 8.0f)) ed.dirty = true;
-            EditColor("Background##ukb", kb->background, ed);
-            EditColor("Key Color##ukb", kb->keyColor, ed);
-            EditColor("Listening Color##ukb", kb->listenColor, ed);
-            EditColor("Text##ukb", kb->textColor, ed);
+            UIEditColor("Background##ukb", kb->background, ed);
+            UIEditColor("Key Color##ukb", kb->keyColor, ed);
+            UIEditColor("Listening Color##ukb", kb->listenColor, ed);
+            UIEditColor("Text##ukb", kb->textColor, ed);
             if (ImGui::Checkbox("Interactable##ukb", &kb->interactable)) ed.dirty = true;
             ImGui::SameLine();
             if (ImGui::Checkbox("Focusable##ukb", &kb->focusable)) ed.dirty = true;

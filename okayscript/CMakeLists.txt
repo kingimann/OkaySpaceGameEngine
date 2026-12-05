@@ -15,6 +15,7 @@ add_library(okayscript_lang STATIC
     src/Instantiate.cpp
     src/Stdlib.cpp
     src/Complete.cpp
+    src/Migrate.cpp      # `okayscript migrate` and the editor's script upgrade (rules: src/MigrateRules.inc)
 )
 target_include_directories(okayscript_lang PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okayscript_lang PUBLIC cxx_std_17)

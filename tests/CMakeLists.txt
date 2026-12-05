@@ -1343,7 +1343,7 @@ endif()
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language migrate)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1394,6 +1394,13 @@ foreach(_n IN LISTS _oks_names)
                          -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
     endif()
 endforeach()
+# `okayscript migrate` against scripts/okayscript_migrate_types.py (the same rules give the same text: the script's
+# self-test inputs and examples/okayscript_old_project) and the command's safety (dry run, backup, idempotent, refusals).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME okayscript_migrate_matches_script
+             COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_okayscript_migrate_cmd.py $<TARGET_FILE:okayscript_cli>)
+endif()
 # The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
 # from its bytecode file, as the try-it steps promise.
 foreach(_bc OFF ON)

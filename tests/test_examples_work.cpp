@@ -20,6 +20,9 @@
 // And the packaging: every folder a menu entry needs is in the Windows release's example list (scripts/build-windows-dist.sh),
 // so File > Examples is not empty on the release.
 //
+// examples/okayscript_old_project is OkayScript in the older syntax on purpose (what `okayscript migrate` and File > Project
+// Upgrade... upgrade, docs/try_it/okayscript-migrate.md): its copy is upgraded first, with the same code, and then plays.
+//
 // A scene that cannot run in a plain headless build goes in kSkips with its REASON; the list is printed every run. It is
 // meant to stay empty or tiny. Not covered: a real window, pixels, Windows, audio output.
 #include "test_framework.hpp"
@@ -28,6 +31,7 @@
 #include "EditorState.hpp"
 #include "ExampleScenes.hpp"
 #include "NodePlayground.hpp"
+#include "okayscript/Migrate.hpp"
 #include "VsPlayground.hpp"
 #include "../shared/ProjectCreate.hpp"
 #include <Okay.hpp>
@@ -186,6 +190,13 @@ int main() {
     const fs::path copy = sandbox.Dir() / "examples";
     fs::copy(OKAY_EXAMPLES_DIR, copy, fs::copy_options::recursive, ec);
     CHECK(!ec);
+    {   // the old-syntax example: upgraded as a person would (okayscript migrate --apply), then played like the others
+        const okayscript::migrate::ProjectResult up = okayscript::migrate::ScanProject((copy / "okayscript_old_project").string());
+        CHECK(up.error.empty() && up.refused == 0 && up.changes >= 3);
+        const okayscript::migrate::ApplyResult done = okayscript::migrate::ApplyProject(up);
+        CHECK(done.ok && done.written == up.changes);
+        if (!done.ok) std::fprintf(stderr, "  okayscript_old_project: the upgrade failed: %s\n", done.error.c_str());
+    }
     std::vector<fs::path> scenes;
     for (const auto& e : fs::recursive_directory_iterator(copy, ec))
         if (e.is_regular_file() && e.path().extension() == ".okayscene") scenes.push_back(e.path());

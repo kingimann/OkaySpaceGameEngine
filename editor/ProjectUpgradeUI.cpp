@@ -9,7 +9,10 @@
 #include "ProjectUpgrade.hpp"
 #include "ProjectState.hpp"
 #include "AppRestart.hpp"
+#include "okayscript/Migrate.hpp"   // the OkayScript upgrade (okayscript migrate): File > Project Upgrade... > Upgrade scripts
 
+#include <cstdlib>
+#include <future>
 #include <optional>
 
 namespace oked {
@@ -41,6 +44,49 @@ struct OutsideSave {                              // Save Scene As picked a plac
     std::function<void(const std::string&)> save;
 };
 OutsideSave g_outside;
+
+// ---- OkayScript in the older syntax (okayscript/src/Migrate.cpp, the code of `okayscript migrate`) ----------------------
+// When a project opens, its .okay files and scene scripts are looked at on a worker thread (nothing is written). When some
+// are in the older syntax the Console says so and the editor offers the upgrade once; File > Project Upgrade... lists them
+// and "Upgrade scripts" writes them after a backup in <project>/.okayscript-backup/<time>/. OKAY_NO_SCRIPT_UPGRADE_OFFER=1:
+// the Console line only, no window.
+struct ScriptUpgrade {
+    std::string dir;                                        // the project the scan is for
+    std::future<okayscript::migrate::ProjectResult> pending;
+    bool have = false;                                      // scan holds a finished look
+    okayscript::migrate::ProjectResult scan;
+    bool announced = false;                                 // the Console line and the offer were given for this project
+    bool offer = false;                                     // the "OkayScript upgrade" question is due
+    std::string result;                                     // what the last upgrade did ("" = none)
+    std::string backupDir;
+};
+ScriptUpgrade g_scripts;
+
+void StartScriptScan(const std::string& dir) {
+    g_scripts.dir = dir;
+    g_scripts.have = false;
+    g_scripts.pending = std::async(std::launch::async, [dir] { return okayscript::migrate::ScanProject(dir); });
+}
+
+// Picks up a finished scan; on the first one for a project, the Console line and the offer.
+void PollScriptScan() {
+    if (!g_scripts.pending.valid() || g_scripts.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    g_scripts.scan = g_scripts.pending.get();
+    g_scripts.have = true;
+    const auto& sc = g_scripts.scan;
+    if (g_scripts.announced || !sc.error.empty()) return;
+    g_scripts.announced = true;
+    if (sc.changes) {
+        ConsoleLog("OkayScript: " + std::to_string(sc.changes) + (sc.changes == 1 ? " file" : " files") +
+                       " in this project use the older syntax. File > Project Upgrade... > Upgrade scripts upgrades them (a backup is made first).",
+                   1);
+        const char* no = std::getenv("OKAY_NO_SCRIPT_UPGRADE_OFFER");
+        g_scripts.offer = !(no && no[0] && no[0] != '0');
+    }
+    if (sc.refused)
+        ConsoleLog("OkayScript: " + std::to_string(sc.refused) + (sc.refused == 1 ? " file" : " files") +
+                       " could not be checked for the older syntax (File > Project Upgrade... says why).", 1);
+}
 
 const ImVec4 kRed(0.96f, 0.55f, 0.50f, 1.0f), kAmber(0.95f, 0.80f, 0.35f, 1.0f), kGreen(0.45f, 0.82f, 0.56f, 1.0f);
 
@@ -381,6 +427,86 @@ void DoRestore(okay::editor::EditorState& ed, const okayup::BackupInfo& b) {
     g_restoreSummary = r.note;
 }
 
+// The scripts part of File > Project Upgrade...: what the scan found, and "Upgrade scripts".
+void DrawScriptSection(okay::editor::EditorState& ed, float textW) {
+    namespace mig = okayscript::migrate;
+    ImGui::TextDisabled("OKAYSCRIPT IN THIS PROJECT");
+    if (!g_scripts.have) {
+        ImGui::TextDisabled("  Looking at the project's .okay files and scene scripts...");
+        return;
+    }
+    const mig::ProjectResult& sc = g_scripts.scan;
+    if (!sc.error.empty()) { ImGui::TextColored(kAmber, "%s", sc.error.c_str()); return; }
+    if (!sc.changes && !sc.refused) ImGui::TextColored(kGreen, "Up to date: %d OkayScript file(s), none in the older syntax.", (int)sc.scanned);
+    if (sc.changes)
+        ImGui::TextColored(kAmber, "%d file(s) use the older OkayScript syntax (type names like i32, `void F()` declarations, std. modules...).", (int)sc.changes);
+    if (sc.refused) ImGui::TextColored(kRed, "%d file(s) are not understood by the upgrade and stay as they are.", (int)sc.refused);
+    if (sc.changes || sc.refused) {
+        ImGui::BeginChild("##scriptfiles", ImVec2(0, std::min(150.0f, 22.0f * (float)(sc.changes + sc.refused) + 8.0f)), true);
+        for (const mig::FileResult& f : sc.files) {
+            if (f.state == mig::FileResult::State::Changes) {
+                std::string steps;
+                for (const std::string& n : mig::StepNames(f.steps)) steps += (steps.empty() ? "" : ", ") + n;
+                ImGui::TextWrapped("%s  (%s)", FitEnd(f.path, textW - 40).c_str(), steps.c_str());
+            } else if (f.state == mig::FileResult::State::Refused) {
+                ImGui::TextColored(kRed, "%s: %s", f.path.c_str(), f.reason.c_str());
+            }
+        }
+        ImGui::EndChild();
+    }
+    if (!g_scripts.result.empty()) ImGui::TextWrapped("%s", g_scripts.result.c_str());
+    const bool can = sc.changes && !ed.isPlaying() && !g_gate.Busy();
+    ImGui::BeginDisabled(!can);
+    const bool go = Accent("Upgrade scripts");
+    ImGui::EndDisabled();
+    if (!can && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(sc.changes ? "Stop Play first." : "No file needs the upgrade.");
+    ImGui::SameLine();
+    if (ImGui::Button("Look again")) StartScriptScan(ed.projectDir());
+    if (!g_scripts.backupDir.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Open scripts backup")) OpenFolder(g_scripts.backupDir);
+    }
+    ImGui::TextDisabled("A copy of each file is kept in .okayscript-backup first; the same as `okayscript migrate <folder> --apply`.");
+    if (go) {
+        RunAfterSavePrompt(ed, "upgrading the scripts", [&ed] {
+            const mig::ProjectResult before = g_scripts.scan;
+            const mig::ApplyResult a = mig::ApplyProject(before, "", true);   // the refused files stay as they are
+            if (!a.ok) {
+                g_scripts.result = "The upgrade stopped: " + a.error;
+                ConsoleLog("OkayScript upgrade: " + a.error, 2);
+            } else {
+                g_scripts.backupDir = a.backupDir;
+                g_scripts.result = "Upgraded " + std::to_string(a.written) + " file(s). The old files are in " + a.backupDir + ".";
+                ConsoleLog("OkayScript upgrade: " + std::to_string(a.written) + " file(s) upgraded; the old files are in " + a.backupDir);
+            }
+            StartScriptScan(ed.projectDir());
+            const std::string open = ed.path();   // the open scene's scripts may have been rewritten: open it again
+            std::error_code ec;
+            std::string err;
+            if (a.written && !open.empty() && fs::exists(open, ec) && !ed.Load(open, &err)) ShowErrorPopup("Couldn't reopen the scene", err);
+        });
+    }
+}
+
+// Asked once per project, when it opens with scripts in the older syntax.
+void DrawScriptOffer() {
+    if (!g_scripts.offer || g_gate.Busy()) return;
+    if (!okayed::modalguard::OpenModalWhenFree("OkayScript upgrade")) return;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal("OkayScript upgrade", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
+    Heading("This project's scripts use the older OkayScript syntax.", kAmber);
+    ImGui::TextWrapped("%d file(s) can be upgraded to today's syntax (type names such as i32 become int, `void F()` becomes "
+                       "`function F()`, std. modules become okay. ...). Nothing is changed until you choose to; a copy of each "
+                       "file is kept first.", (int)g_scripts.scan.changes);
+    ImGui::Dummy(ImVec2(0, 8));
+    bool first = true;
+    if (Btn("Show and upgrade...", first, true)) { g_scripts.offer = false; g_openWindow = true; ImGui::CloseCurrentPopup(); }
+    if (Btn("Not now", first)) { g_scripts.offer = false; ImGui::CloseCurrentPopup(); }
+    ImGui::EndPopup();
+}
+
 void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     if (g_openWindow) { g_openWindow = false; ImGui::OpenPopup("Project Upgrade"); }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -433,6 +559,11 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     }
     if (!canUpgrade && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(d == okayver::FormatDecision::Same ? "The project already uses this editor's project format." : "A project in a newer format is not upgraded by an older editor.");
+
+    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, 4));
+    DrawScriptSection(ed, textW);
 
     ImGui::Dummy(ImVec2(0, 8));
     ImGui::Separator();
@@ -658,6 +789,12 @@ void DrawOutsideSave() {
 void ProjectUpgradeDraw(okay::editor::EditorState& ed) {
     g_gate.Tick(std::chrono::milliseconds(10));
     DrawGatePrompt();
+    // a project opened (or another one): look at its OkayScript once the version question is answered
+    const std::string dir = ed.projectDir();
+    const bool newProject = !dir.empty() && dir != g_scripts.dir && !g_gate.Busy();
+    if (newProject) { g_scripts = ScriptUpgrade(); StartScriptScan(dir); }
+    PollScriptScan();
+    DrawScriptOffer();
     DrawUpgradeWindow(ed);
     DrawRestored();
     DrawOutsideSave();

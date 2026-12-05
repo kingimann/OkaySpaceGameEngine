@@ -24,35 +24,33 @@ with the real compiler on 2026-12-04. When this page and the compiler disagree, 
 
 ## First: which OkayScript
 
-There are two languages under one name. Decide which one you are writing before anything else.
+There are two languages under one name. Decide which one you are writing before anything else. Since 2026-12-05 the
+**command** decides, not the file (design note 65).
 
-| | Module file (this wiki) | Script file (engine game scripts) |
+| | Native program or module (this wiki) | Script (engine game scripts) |
 |---|---|---|
-| First line | `module name` | anything else |
 | Typed | yes, static types, checked before running | no, dynamic values |
-| Runs with | `okayscript run f.okay` / `okayscript build f.okay` (native code) | `okayscript f.okay` (the bytecode VM) |
+| Runs with | `okayscript run f.okay` / `build` / `check` (native code) | `okayscript script f.okay` (the bytecode VM) |
+| Files | a program file (no `module` line, top-level statements) or a module file (`module name`, declarations only) | no `module` line |
 | Docs | this wiki | `docs/scripting/okayscript.md` |
 
-`okayscript f.okay` on a module file does **not** compile it: the dynamic VM runs it with different meanings (no
-integer widths, no overflow checks) and may print a wrong answer without an error. Always use `run`, `build` or
-`check` for module files.
+`okayscript f.okay` (no command) is `okayscript script f.okay`: the dynamic VM runs it with different meanings (no
+integer widths, no overflow checks, `7 / 2` is `3.5`, top-level variables are globals) and may print a different
+answer without an error. Always write the command: `run`, `build` or `check` for native code.
 
 ## Program skeleton
 
 ```okayscript run
-module example
-import std.math
+import okay.math
 
-// A function: result type first, then the name.
-long Square(long x) {
+// A function: `function`, the name, the parameters, then `->` and the result type.
+function Square(long x) -> long {
     return x * x
 }
 
-void main() {
-    long n = 12
-    print(Square(n))
-    print(math.Sqrt(2.0))
-}
+long n = 12
+print(Square(n))
+print(math.Sqrt(2.0))
 ```
 
 ```output
@@ -60,10 +58,15 @@ void main() {
 1.4142135623730951
 ```
 
-- One module per file. The first line is `module name` (dotted names allowed: `module game.physics`).
-- `main` takes no parameters and returns nothing (exit code 0) or `int` (the exit code). Command-line arguments come
-  from `std.os`'s `os.Args()`.
-- The prelude (`std.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
+- A program file has no `module` line and no `main`: its top-level statements run in written order, mixed with
+  declarations in any order. A top-level `return n` (an `int`) is the exit code; `throw`/`try` work at the top level.
+  A function cannot use a top-level variable (OS2112): pass it, or make it `const`. An explicit `function main()`
+  (no parameters, nothing or `int`) is allowed instead of top-level statements, never with them (OS2110).
+- A file that is imported is a module file: first line `module name` (dotted names allowed: `module game.physics`),
+  declarations only (a statement there is OS2111). One module per file. A program that needs mutable module
+  variables shared by its functions is written as a module file with `function main()`.
+- Command-line arguments come from `okay.os`'s `os.Args()`.
+- The prelude (`okay.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
   `ParseI64`, `ParseF64`, `LiveBlocks`.
 
 ## Grammar summary
@@ -72,19 +75,23 @@ The real grammar is the parser (`okayscript/native/src/ModuleParser.cpp`); this 
 zero or more, `[x]` optional.
 
 ```text
-file       = "module" path NEWLINE { import } { item }
-import     = "import" path [ "as" ident ]                       // std.math, geo, std.arch.linux_x64 as sys
+file       = program | module
+program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
+module     = "module" path NEWLINE { import } { item }           // declarations only
+import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
 item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
            | "export" "\"C\"" func                               // linux-x64 programs, or --emit obj
-func       = [ "unsafe" ] ( type | "void" | "ref" type ) ident [ "<" tparam { "," tparam } ">" ]
-             "(" [ param { "," param } ] ")" [ "throws" type ] block
+func       = [ "unsafe" ] "function" ident [ "<" tparam { "," tparam } ">" ]
+             "(" [ param { "," param } ] ")" [ "->" [ "ref" ] type ] [ "throws" type ] block   // no "->": no result
+ctor       = "constructor" "(" [ param { "," param } ] ")" block   // in a struct or class; no "this", no result
+dtor       = "destructor" "(" ")" block                            // in a struct or class; runs when the value ends
 tparam     = ident [ ":" ident { "+" ident } ]                   // T, T: Shape, T: Shape + Named
 param      = [ "ref" | "own" ] type ident [ "=" expr ]          // default values allowed
            | [ "ref" ] "this"                                    // first parameter of a method
-struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func } "}"
-class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func } "}"
+struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func | ctor | dtor } "}"
+class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func | ctor | dtor } "}"
 field      = [ "weak" ] type ident [ "=" expr ]                  // fields may be separated by ";" on one line
 enum       = "enum" ident [ tparams ] "{" case { "," case } [ "," ] "}"
 case       = ident [ "(" type ident { "," type ident } ")" ] [ "=" number ]
@@ -150,7 +157,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Literals | take the type the place needs and must fit (`unsigned char x = 300` is OS2003); with nothing to decide, `int` (integers) or `double` |
 | Mixing types | two integers of one signedness widen to the wider type; signed with unsigned, integer with float: write `as` (OS2012) |
 | Narrowing | needs `as` (`(300 as unsigned int) as unsigned char` is 44); `long` to `int` without `as` is OS2002 |
-| Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; `math.WrappingAdd/Sub/Mul` always wrap |
+| Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; the operators `+%`, `-%`, `*%` (and `+%=` ..) always wrap (`math.WrappingAdd/Sub/Mul` are OS2109) |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
 | `print` | exactly one argument (integer, float, bool, char, `string_view`) and a newline; `print()` prints only the newline |
@@ -159,13 +166,16 @@ string escapes `\n \t \" \\ \u{...}`.
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
-| Methods | inside the struct, or added later with `extend T { .. }`; first parameter `this` (read) or `ref this` (change); fields named directly |
-| Constructors | a struct literal `P { x = 1, y = 2 }` (every field without a starting value set), or `P(args)` calling `Init(ref this, ...)` |
-| Cleanup | `void Cleanup(ref this)` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice |
+| Functions | `function Name(T a, U b) -> R { .. }`; no `->` for no result; `-> ref T` for a place in a parameter; `throws E` after the result. `R Name(..)` (the result type first) is OS2101 |
+| Methods | `function` inside the struct, or added later with `extend T { .. }`; first parameter `this` (read) or `ref this` (change); fields named directly |
+| Constructors | a struct literal `P { x = 1, y = 2 }` (every field without a starting value set), or `P(args)` running `constructor(params) { .. }` (no `this`: it fills in the new value; one per type) |
+| Destructors | `destructor() { .. }` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice; never called by hand |
 | Moves | a value needing cleanup moves on assignment, `own` argument, field store, return; the old name is dead (OS2059) |
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
-| Optional | `T?`, made by `Optional<T>.Has(v)` / `Optional<T>.None`, read with `match` (`Has(v) =>`, `None =>`) |
-| Errors | `T F() throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
+| Optional | `T?`; a `T` where a `T?` is wanted is wrapped, `None` alone, `a ?? b`, `a?.b`, `if (x is Has(v))` (native compiler, round E1); also `Optional<T>.Has(v)` / `Optional<T>.None` and `match` |
+| Values from branches | `if (c) a else b`, `match (v) { p => value }`, `throw E.X` as a branch; `P(a, b)` for a struct without a constructor; `v with { f = x }`; `F() catch return v` (native compiler, round E1) |
+| Generic maths and order | `math.Abs/Min/Max/Clamp/Sin/...` are generics: one name for `float` and `double` (and every number type where it means something); the `...F32` names are OS2120. Constraints the built-in types meet: `Ordered` (prelude), `math.Number`, `math.Integer`, `math.Floating`; `when T == float { } else { }` inside a generic; `Self` in an interface and a type's methods; `<` and `Compare` on `string_view` and `string` (native compiler, round E2) |
+| Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
 | Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
@@ -182,7 +192,7 @@ shown; the `text` block under it is the real first line of the compiler's messag
 ```okayscript error=OS2012
 module m
 
-void main() {
+function main() {
     List<long> l = List<long>()
     l.Push(1)
     foreach (v in l) {
@@ -200,7 +210,7 @@ main.okay:6:19: error OS2012: `foreach` needs an array, a slice, a string_view o
 ```okayscript error=OS1002
 module m
 
-void main() {
+function main() {
     int[3] xs = [1, 2, 3]
     for (x in xs) {
         print(x)
@@ -217,7 +227,7 @@ main.okay:5:12: error OS1002: expected the end of the statement, found 'in'
 ```okayscript error=OS2012
 module m
 
-void main() {
+function main() {
     long total = 5
     string_view s = "abc"
     print(total + s.length)
@@ -233,11 +243,11 @@ main.okay:6:17: error OS2012: `+` mixes long and unsigned long: convert one side
 ```okayscript error=OS2006
 module m
 
-void Bump(int n) {
+function Bump(int n) {
     n = n + 1
 }
 
-void main() {
+function main() {
     Bump(1)
 }
 ```
@@ -251,11 +261,11 @@ main.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`r
 ```okayscript error=OS2048
 module m
 
-void Bump(ref int n) {
+function Bump(ref int n) {
     n += 1
 }
 
-void main() {
+function main() {
     int x = 1
     Bump(x)
     print(x)
@@ -271,7 +281,7 @@ main.okay:9:10: error OS2048: `Bump` changes this argument: write `ref` before i
 ```okayscript error=OS2059
 module m
 
-void main() {
+function main() {
     string s = string("a")
     string t = s
     print(s.Length())
@@ -289,11 +299,11 @@ module m
 
 enum E { Bad }
 
-long F() throws E {
+function F() -> long throws E {
     throw E.Bad
 }
 
-void main() {
+function main() {
     print(F())
 }
 ```
@@ -307,19 +317,19 @@ main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be igno
 ```okayscript error=OS2008
 module m
 
-long Sign(long x) {
+function Sign(long x) -> long {
     if (x > 0) {
         return 1
     }
 }
 
-void main() {
+function main() {
     print(Sign(2))
 }
 ```
 
 ```text
-main.okay:3:6: error OS2008: `Sign` can reach its end without returning a value
+main.okay:3:10: error OS2008: `Sign` can reach its end without returning a value
 ```
 
 **9. A struct literal that leaves out a field** (give the field a starting value, or set it).
@@ -329,7 +339,7 @@ module m
 
 struct P { int x; int y }
 
-void main() {
+function main() {
     P p = P { x = 1 }
     print(p.x)
 }
@@ -346,11 +356,14 @@ thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable*
 `--emit obj`). **15. More than one argument to `print`** (OS2005). **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
-variable twice to be changed in one call** (OS2049). **21. `math.WrappingMul` (and its siblings) with only number literals as arguments** types them as `int`
-(OS2003 "does not fit in int" for a big one): make at least one argument a typed variable. **22. A type name OkayScript does
+variable twice to be changed in one call** (OS2049). **21. A wrapping operator (`+%`, `-%`, `*%`) with only number literals on both sides** types them as `int`
+(OS2003 "does not fit in int" for a big one): make at least one side a typed variable. **22. A type name OkayScript does
 not have** (OS2100): the names used before 2026-12-04 (`i32` is now `int`, `u8` `unsigned char`, `i64` `long`, `u64`
 and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `string`), and C++ spellings outside the
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
+**23. The result type before the name** (OS2101): `long Add(long a)` is `function Add(long a) -> long` since
+2026-12-05 (OS2101), `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
+`destructor()`.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
 for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`. Every code has at least one test in
@@ -359,13 +372,12 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-module idioms
-import std.math
+import okay.math
 
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.
-long Parse(string_view s) throws ParseError {
+function Parse(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -379,45 +391,43 @@ long Parse(string_view s) throws ParseError {
 struct Stats {
     long count
     long total
-    void Add(ref this, long x) {
+    function Add(ref this, long x) {
         count += 1
         total += x
     }
 }
 
-void main() {
-    // Build text with string, print it with AsStr().
-    string line = string("sum=")
-    // Index loop over a List.
-    List<string_view> words = List<string_view>()
-    words.Push("10")
-    words.Push("x")
-    words.Push("32")
-    Stats st = Stats { count = 0, total = 0 }
-    for (unsigned long i = 0; i < words.Length(); i++) {
-        st.Add(Parse(words[i]) catch 0)
-    }
-    line.AppendI64(st.total)
-    print(line.AsStr())
-    // Map: Has before Get (Get of a missing key panics).
-    Map<string_view, long> seen = Map<string_view, long>()
-    seen.Set("a", 1)
-    if (seen.Has("a")) {
-        seen.At("a") += 1
-    }
-    print(seen.Get("a"))
-    // Converting between number types: always `as`.
-    unsigned long n = words.Length()
-    long count = n as long
-    double avg = (st.total as double) / (count as double)
-    print(avg)
-    // Wrapping arithmetic on purpose (hashes, random numbers).
-    // (With only literals as arguments, WrappingMul reads them as int: give it a typed variable.)
-    unsigned long basis = 14695981039346656037
-    unsigned long prime = 1099511628211
-    unsigned long h = math.WrappingMul(basis, prime)
-    print(h)
+// Build text with string, print it with AsStr().
+string line = string("sum=")
+// Index loop over a List.
+List<string_view> words = List<string_view>()
+words.Push("10")
+words.Push("x")
+words.Push("32")
+Stats st = Stats { count = 0, total = 0 }
+for (unsigned long i = 0; i < words.Length(); i++) {
+    st.Add(Parse(words[i]) catch 0)
 }
+line.AppendI64(st.total)
+print(line.AsStr())
+// Map: Has before Get (Get of a missing key panics).
+Map<string_view, long> seen = Map<string_view, long>()
+seen.Set("a", 1)
+if (seen.Has("a")) {
+    seen.At("a") += 1
+}
+print(seen.Get("a"))
+// Converting between number types: always `as`.
+unsigned long n = words.Length()
+long count = n as long
+double avg = (st.total as double) / (count as double)
+print(avg)
+// Wrapping arithmetic on purpose (hashes, random numbers).
+// (With only literals on both sides, `*%` reads them as int: give it a typed variable.)
+unsigned long basis = 14695981039346656037
+unsigned long prime = 1099511628211
+unsigned long h = basis *% prime
+print(h)
 ```
 
 ```output
@@ -453,13 +463,16 @@ Writing these gives an error; the compiler names a later stage for some of them.
   generic interfaces do exist since 2026-12-03.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
 - `const` generic parameters (`<const unsigned long N>`), template specialization.
-- Throwing from `Init`, `Cleanup`, `export "C"`/`extern "C"` functions, C function pointers or a function started with
+- Throwing from a constructor, a destructor, `export "C"`/`extern "C"` functions, C function pointers or a function started with
   `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
   says `throws E`.)
 - Spawning a lambda or a method (OS2080); write a function that takes its value with `own`.
 - Arrays over 1 MiB (OS2021).
 - `long long`, `short int`, `long double`, `signed`/`unsigned` alone, and the old names `i32`, `u8`, `f64`, `str`,
   `String`, `usize`, `byte`, `uint` (OS2100). `long` is 64-bit everywhere, also where C++ makes it 32-bit (Windows).
+- The result type before the name (`long F()`, `void F()`: OS2101), and methods named `Init` or `Cleanup` for the
+  constructor and the destructor (OS2101 too, since 2026-12-05): write `function F() -> long`, `function F()`, `constructor(..)`,
+  `destructor()`.
 
 ## How to verify OkayScript you wrote
 
@@ -477,7 +490,7 @@ $OK build prog.okay --target windows-x64 --windows-stand-ins -o w && ./w        
 ```
 
 For a program that allocates, end `main` with `print(LiveBlocks())` (and `mem.LiveObjects()` for classes, after
-`import std.mem`) and check it prints `0`: that is how the tests prove nothing leaked.
+`import okay.mem`) and check it prints `0`: that is how the tests prove nothing leaked.
 
 Never trust output you did not see. Copy outputs from real runs.
 
@@ -494,7 +507,7 @@ Never trust output you did not see. Copy outputs from real runs.
 | Targets, system call table | `okayscript/native/src/Target.cpp`; Windows layer `WindowsOs.cpp` |
 | Language server | `okayscript/native/src/Lsp.cpp` |
 | Back end (IR, optimizer, x86-64, AArch64, ELF/PE/COFF) | `tools/okaycodegen/` (shared with okay-cc) |
-| Standard library | `okayscript/std/*.okay`, `okayscript/std/os/{linux,windows,cmdline}.okay` (built into the compiler) |
+| Standard library | `okayscript/okay/*.okay`, `okayscript/okay/os/{linux,windows,cmdline}.okay` (built into the compiler) |
 | Tests | `okayscript/native/tests/`: `run/`, `panic/`, `bad/`, `interop/`, `math/`, `compare/`, `bench/`, `lsp/`, `fuzz/` |
 | Self-hosted lexer | `okayscript/native/selfhost/lexer.okay` |
 | VS Code extension | `tools/okayscript-vscode/` |
@@ -514,13 +527,13 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    (`bad/NAME.okay:4:16: error OS2002: ...`). A panic gets `panic/NAME.okay` with `panic/NAME.err` (the whole panic
    text) and `.out` if it printed first. A program of several files is a folder `NAME/` with `main.okay`.
 3. **New error codes** take the next free number: `grep -o '"OS2[0-9]*"' okayscript/native/src/*.cpp | sort -u |
-   tail -1` (OS2099 was the highest on 2026-12-04; OS1001 to OS1003 are the lexer and parser). Messages say what is
+   tail -1` (OS2101 was the highest on 2026-12-05; OS1001 to OS1003 are the lexer and parser). Messages say what is
    wrong and what to write instead, in plain words.
 4. **Run everything:** `bash okayscript/native/build.sh --test` (all three targets, interop, selfhost, thread stress,
-   std.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)
+   okay.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)
    per target. `SAN=1` runs it under AddressSanitizer and UBSan. A change to `tools/okaycodegen/` also runs
    `bash tools/okaycodegen/build.sh --test` and okay-cc's tests.
-5. **Speed (rule 2b).** A change to the compiler, OkayCodegen or `okayscript/std` must keep
+5. **Speed (rule 2b).** A change to the compiler, OkayCodegen or `okayscript/okay` must keep
    `python3 okayscript/native/tests/bench/bench_check.py` passing (no benchmark more than 2% above its baseline);
    `--update-baseline` only in a change that says why.
 6. **Our own code (rule 19a).** Write from specifications, manuals and papers; never from GCC, LLVM, Rust, Go or any
@@ -530,7 +543,7 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    tests as run, speed, security, not done, written from), the OkayScript line of `STATUS.md`, and the wiki pages
    (next section).
 8. **Before pushing:** `bash scripts/precheck.sh --build <dir> --tests` (rule 6/7a); it runs the benchmark check when
-   `okayscript/native/`, `okayscript/std/` or `tools/okaycodegen/` changed.
+   `okayscript/native/`, `okayscript/okay/` or `tools/okaycodegen/` changed.
 9. **Windows build rule (21a):** the compiler is also cross-compiled with MinGW's win32 thread model
    (`build.sh --windows`): no `<thread>`, `<mutex>` or `std::condition_variable` in its sources.
 
@@ -576,7 +589,7 @@ and every page that mentions it (`grep -rn 'Planned' docs/wiki/okayscript/`).
 - [ ] `okayscript check` passes for every target the code is meant for.
 - [ ] `okayscript run` output was seen, with and without `--release` (and `--no-opt` for compiler changes).
 - [ ] Allocating programs end with `LiveBlocks()` at 0.
-- [ ] Compiler or std change: a test that failed before the change; `build.sh --test` passes; `bench_check.py` passes.
+- [ ] Compiler or library change: a test that failed before the change; `build.sh --test` passes; `bench_check.py` passes.
 - [ ] Wiki pages updated; `python3 scripts/wiki_examples.py` prints "N of N examples give what the pages say".
 - [ ] Report says exactly what was run and what was not (unverified on Windows or ARM64 hardware unless
       `okaycodegen-run` ran it).

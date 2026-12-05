@@ -1,0 +1,1 @@
+bad/old_std_type.okay:4:5: error OS2102: `std.collections` is now `okay.collections`: write `import okay.collections`

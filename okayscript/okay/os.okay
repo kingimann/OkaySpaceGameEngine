@@ -1,0 +1,177 @@
+module okay.os
+import okay.arch.linux_x64 as sys
+import okay.os.layer as layer
+import okay.os.cmdline as cmdline
+
+// The process (design note 8, okay.os; design note 28): its arguments, its environment, clocks, sleeping, ending it,
+// running other programs, the current folder and the CPU count. The same on linux-x64, linux-arm64 and windows-x64:
+// the work is done by okay.os.layer, one file per operating system (okay/os/linux.okay, okay/os/windows.okay).
+// A failure is an IoError (design note 35): the functions that can fail say `throws IoError`, and the caller writes
+// `try` (pass it on) or `catch` (handle it). okay.os.layer reports a failure as a negative Linux error number on every
+// target (it turns Windows error codes into them, design note 28); ErrorFromNumber makes the IoError of one, and
+// ErrorText says an IoError in words. Our own code.
+
+// The program's arguments as Strings: [0] the program as it was started, then each argument. Linux: the bytes the OS
+// gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (okay.os.cmdline), as UTF-8.
+// Empty in an object linked into a C or C++ program (`--emit obj`) on Linux, whose main is the host's.
+public function Args() -> List<string> {
+    return layer.Args()
+}
+
+// All of `text` to file descriptor `fd` (1 standard output, 2 standard error), with no newline added.
+public function Write(long fd, string_view text) {
+    unsafe {
+        WriteAll(fd, text.Data(), text.Length())
+    }
+}
+
+// The value of environment variable `name` appended to `out`; false when it is not set. Linux compares names exactly,
+// Windows without regard to case (as each system does).
+public function Env(string_view name, ref string out) -> bool {
+    return layer.Env(name, ref out)
+}
+
+// Every variable of the environment as "NAME=value", in the order the system keeps them. (Windows keeps a few hidden
+// ones whose names start with '=', for the current folder of each drive; they are left out.)
+public function EnvList() -> List<string> {
+    return layer.Environment()
+}
+
+// Nanoseconds on a clock that never goes back, from a fixed point: for measuring how long something takes.
+public function MonotonicNs() -> long {
+    return layer.MonotonicNs()
+}
+
+// The wall clock: nanoseconds since 1970-01-01 00:00:00 UTC (Unix time; it can jump when the system clock is set).
+public function UnixTimeNs() -> long {
+    return layer.UnixTimeNs()
+}
+
+// Wait `ms` milliseconds (0 or less: return at once).
+public function SleepMs(long ms) {
+    if (ms > 0) {
+        layer.SleepMs(ms)
+    }
+}
+
+// End the program now with exit code `code` (0 to 255 on Linux, a 32-bit code on Windows). Nothing is cleaned up;
+// output already written is not lost (writes are not buffered).
+public function Exit(int code) {
+    unsafe {
+        sys.Syscall1(sys.EXIT_GROUP, code as long)
+    }
+}
+
+// Run `program` with `args`, wait for it and return its exit code; IoError.NotFound when there is no such program,
+// another IoError when it could not be started. Its standard input, output and error are this program's. Linux finds a program without a '/'
+// through PATH; Windows (CreateProcessW) looks beside this program, in the current folder, the system folders and
+// PATH, and adds ".exe" when the name has no extension. A program ended by a signal (Linux) gives 128 + the signal.
+public function Run(string_view program, List<string> args) -> long throws IoError {
+    string none = string("")
+    return try Checked(layer.Run(program, args, false, ref none))
+}
+
+// Run as Run does, but what the program writes to its standard output is appended to `output`.
+public function RunCapture(string_view program, List<string> args, ref string output) -> long throws IoError {
+    return try Checked(layer.Run(program, args, true, ref output))
+}
+
+// The current folder (a full path).
+public function CurrentDir() -> string throws IoError {
+    string out = string("")
+    try Checked(layer.CurrentDir(ref out))
+    return out
+}
+
+// How many CPUs this program can run on (at least 1).
+public function CpuCount() -> long {
+    return layer.CpuCount()
+}
+
+// The Windows command line of `program` and `args` (okay.os.cmdline.Join), what Run hands CreateProcessW on Windows.
+public function CommandLine(string_view program, List<string> args) -> string {
+    return cmdline.Join(program, args)
+}
+
+// ---- errors (design note 35)
+
+// What went wrong in okay.os or okay.fs. okay.os.layer gives a negative Linux error number on every target (Windows error
+// codes are turned into those first, design note 28: the Windows codes are named below); ErrorFromNumber picks the case.
+public enum IoError {
+    NotFound,         // no such file, folder or program (Linux 2; Windows 2, 3, 15)
+    NotAllowed,       // permission denied, or not allowed (Linux 13 and 1; Windows 5)
+    AlreadyExists,    // (Linux 17; Windows 80, 183)
+    NotAFolder,       // a folder was needed (Linux 20; Windows 267)
+    IsAFolder,        // a file was needed (Linux 21)
+    FolderNotEmpty,   // (Linux 39; Windows 145)
+    InUse,            // (Linux 16; Windows 32, 33)
+    InvalidArgument,  // for example a path with a 0 byte in it, or not valid text (Linux 22; Windows 87, 123)
+    NameTooLong,      // (Linux 36; Windows 206)
+    NotOpen,          // the file is not open (Linux 9; Windows 6)
+    NotAProgram,      // not a program that can be run (Linux 8; Windows 193)
+    OtherDrive,       // a rename to another drive or file system (Linux 18; Windows 17)
+    NoSpace,          // no space left (Linux 28; Windows 112)
+    OutOfMemory,      // (Linux 12; Windows 8, 14)
+    TooManyOpen,      // too many open files (Linux 24 and 23; Windows 4)
+    PipeClosed,       // the other end of the pipe is closed (Linux 32; Windows 109)
+    DeviceFailed,     // an input/output error, or a write that wrote nothing (Linux 5; any other Windows code)
+    Other(int number) // any other Linux error number
+}
+
+// The IoError of a negative Linux error number (what okay.os.layer gives).
+public function ErrorFromNumber(long number) -> IoError {
+    match (-number) {
+        2 => return IoError.NotFound
+        1 => return IoError.NotAllowed
+        13 => return IoError.NotAllowed
+        17 => return IoError.AlreadyExists
+        20 => return IoError.NotAFolder
+        21 => return IoError.IsAFolder
+        39 => return IoError.FolderNotEmpty
+        16 => return IoError.InUse
+        22 => return IoError.InvalidArgument
+        36 => return IoError.NameTooLong
+        9 => return IoError.NotOpen
+        8 => return IoError.NotAProgram
+        18 => return IoError.OtherDrive
+        28 => return IoError.NoSpace
+        12 => return IoError.OutOfMemory
+        23 => return IoError.TooManyOpen
+        24 => return IoError.TooManyOpen
+        32 => return IoError.PipeClosed
+        5 => return IoError.DeviceFailed
+        _ => return IoError.Other((-number) as int)
+    }
+}
+
+// A result of okay.os.layer: the number itself when it is 0 or more, else its error.
+public function Checked(long result) -> long throws IoError {
+    if (result < 0) {
+        throw ErrorFromNumber(result)
+    }
+    return result
+}
+
+// An IoError in words.
+public function ErrorText(IoError e) -> string_view {
+    match (e) {
+        NotFound => return "no such file or folder"
+        NotAllowed => return "permission denied"
+        AlreadyExists => return "already there"
+        NotAFolder => return "not a folder"
+        IsAFolder => return "a folder"
+        FolderNotEmpty => return "folder not empty"
+        InUse => return "in use"
+        InvalidArgument => return "invalid argument"
+        NameTooLong => return "name too long"
+        NotOpen => return "not an open file"
+        NotAProgram => return "not a program that can be run"
+        OtherDrive => return "on another drive or file system"
+        NoSpace => return "no space left"
+        OutOfMemory => return "out of memory"
+        TooManyOpen => return "too many open files"
+        PipeClosed => return "the other end of the pipe is closed"
+        DeviceFailed => return "input/output error"
+        Other(_) => return "error"
+    }
+}

@@ -28,7 +28,7 @@ int main() {
         auto* st = orc->AddComponent<Stats>(); st->defense = 0;
         auto* sc = Load(hero,
             "var a = 0\nvar b = 0\nvar c = 0\nvar d = 1\nvar lv = 0\nvar dead0 = 1\nvar dead1 = 0\n"
-            "func on_start() {\n"
+            "function on_start() {\n"
             "  hurt(\"Orc\", 30)\n a = get_hp(\"Orc\")\n"
             "  heal(\"Orc\", 10)\n b = get_hp(\"Orc\")\n"
             "  c = get_max_hp(\"Orc\")\n"
@@ -51,7 +51,7 @@ int main() {
     { // SurvivalStats
         Scene s; auto* hero = s.CreateGameObject("Hero"); auto* t = s.CreateGameObject("Tank");
         auto* sv = t->AddComponent<SurvivalStats>(); sv->armor = 0; sv->publishPrefs = false; sv->publishBars = false;
-        auto* sc = Load(hero, "var dd = 1\nfunc on_start() { hurt(\"Tank\", 40)\n heal(\"Tank\", 5)\n dd = is_dead(\"Tank\") }\n");
+        auto* sc = Load(hero, "var dd = 1\nfunction on_start() { hurt(\"Tank\", 40)\n heal(\"Tank\", 5)\n dd = is_dead(\"Tank\") }\n");
         CHECK(sc != nullptr);
         if (sc) { s.Start(); Run(s, 1); CHECK_NEAR(sv->health, 65.0f, 0.01f); CHECK_NEAR(sc->VM()->GetGlobal("dd").AsFloat(), 0.0f, 0.01f); }
     }
@@ -61,7 +61,7 @@ int main() {
         g1->transform->SetParent(ship->transform, true); g2->transform->SetParent(ship->transform, true);
         auto* sc = Load(hero,
             "var n = 0\nvar c0 = \"\"\nvar c1 = \"\"\nvar c2 = \"x\"\nvar p = \"\"\nvar p0 = \"x\"\n"
-            "func on_start() {\n n = child_count(\"Ship\")\n c0 = get_child(\"Ship\", 0)\n c1 = get_child(\"Ship\", 1)\n"
+            "function on_start() {\n n = child_count(\"Ship\")\n c0 = get_child(\"Ship\", 0)\n c1 = get_child(\"Ship\", 1)\n"
             " c2 = get_child(\"Ship\", 2)\n p = parent_of(\"Gun2\")\n p0 = parent_of(\"Ship\")\n}\n");
         CHECK(sc != nullptr);
         if (sc) {
@@ -78,7 +78,7 @@ int main() {
         Scene s; auto* hero = s.CreateGameObject("Hero"); auto* lamp = s.CreateGameObject("Lamp");
         auto* l = lamp->AddComponent<Light>();
         auto* sc = Load(hero,
-            "func on_start() {\n set_light_intensity(\"Lamp\", 2.5)\n set_light_range(\"Lamp\", 33)\n"
+            "function on_start() {\n set_light_intensity(\"Lamp\", 2.5)\n set_light_range(\"Lamp\", 33)\n"
             " set_light_angle(\"Lamp\", 60)\n set_light_color(\"Lamp\", 1, 0.5, 0.25)\n}\n");
         CHECK(sc != nullptr);
         if (sc) {
@@ -93,10 +93,10 @@ int main() {
         auto* sc = Load(hero,
             "using System.Collections;\npublic class P : Component {\n"
             "  bool gate; bool wdone; bool udone; bool early; bool wgate; int frames;\n"
-            "  void U() { yield return wait_until(() => gate); udone = true; }\n"
-            "  void W() { yield return wait_while(() => !wgate); wdone = true; }\n"
-            "  void on_start() { start_routine(U()); start_routine(W()); }\n"
-            "  void on_update() { frames++; if (frames == 5) { early = udone || wdone; gate = true; wgate = true; } }\n"
+            "  function U() { yield return wait_until(() => gate); udone = true; }\n"
+            "  function W() { yield return wait_while(() => !wgate); wdone = true; }\n"
+            "  function on_start() { start_routine(U()); start_routine(W()); }\n"
+            "  function on_update() { frames++; if (frames == 5) { early = udone || wdone; gate = true; wgate = true; } }\n"
             "}\n");
         CHECK(sc != nullptr);
         if (sc) {

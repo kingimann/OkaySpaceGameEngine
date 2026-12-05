@@ -1,8 +1,8 @@
 module inference
 
-long big() { return 5000000000 }
+function big() -> long { return 5000000000 }
 
-void main() {
+function main() {
     var a = 5
     var b = a + 1
     print(b)

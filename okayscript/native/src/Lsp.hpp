@@ -14,7 +14,7 @@
 //   textDocument/hover                the type of a variable, field or expression name, a function's signature, a
 //                                     struct's fields, a constant's value
 //   textDocument/definition           where a variable, function, struct, enum, case, field, constant or module is
-//                                     declared (standard library files when the std/ folder is found, see StdDir)
+//                                     declared (standard library files when the okay/ folder is found, see StdDir)
 //   textDocument/completion           names in scope (locals, parameters, the file's names, the prelude's public
 //                                     names, keywords and types), after `alias.` a module's public names, after
 //                                     `value.` a struct's fields and methods, after `Enum.` its cases; after `import`

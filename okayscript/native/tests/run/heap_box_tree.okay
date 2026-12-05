@@ -1,6 +1,6 @@
 module heap_box_tree
 
-// std.mem's Box<T> (section 22): a binary tree of Boxes through an enum (a recursive type needs the Box), built,
+// okay.mem's Box<T> (section 22): a binary tree of Boxes through an enum (a recursive type needs the Box), built,
 // summed, changed in place through `ref` results, and taken apart with Take. Then LiveBlocks() is 0.
 
 enum Tree {
@@ -8,7 +8,7 @@ enum Tree {
     Node(long value, Box<Tree> left, Box<Tree> right),
 }
 
-Tree Build(long lo, long hi) {
+function Build(long lo, long hi) -> Tree {
     if (lo > hi) {
         return Tree.Leaf
     }
@@ -16,14 +16,14 @@ Tree Build(long lo, long hi) {
     return Tree.Node(mid, Box<Tree>(Build(lo, mid - 1)), Box<Tree>(Build(mid + 1, hi)))
 }
 
-long Sum(Tree t) {
+function Sum(Tree t) -> long {
     match (t) {
         Leaf => return 0
         Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
     }
 }
 
-long Depth(Tree t) {
+function Depth(Tree t) -> long {
     match (t) {
         Leaf => return 0
         Node(_, l, r) => {
@@ -42,7 +42,7 @@ struct Counter {
     long[4] slots
 }
 
-void Work() {
+function Work() {
     Tree t = Build(1, 1000)
     print(Sum(t))
     print(Depth(t))
@@ -63,7 +63,7 @@ void Work() {
     print(nested.Get().Get())
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

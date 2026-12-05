@@ -4,15 +4,15 @@ class Inner {
 }
 class Outer {
     Inner inner
-    void Init(ref this) {
+    constructor() {
         inner = Inner()
     }
 }
-void Replace(ref Outer o, ref long v) {
+function Replace(ref Outer o, ref long v) {
     o = Outer()
     v = 1
 }
-void main() {
+function main() {
     Outer o = Outer()
     Replace(ref o, ref o.inner.v)
 }

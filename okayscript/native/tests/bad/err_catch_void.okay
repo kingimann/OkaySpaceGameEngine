@@ -5,10 +5,10 @@ enum E {
     Fail,
 }
 
-void Save() throws E {
+function Save() throws E {
     throw E.Fail
 }
 
-void main() {
+function main() {
     Save() catch 0
 }

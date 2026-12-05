@@ -1,0 +1,46 @@
+module byte_literals
+
+// Round E1 (X24): an ASCII character literal (below 128) where an unsigned char is wanted is that byte; and an
+// unsigned char or unsigned short shifted left past its width where a wider unsigned type is wanted is widened first.
+
+function IsDigit(unsigned char c) -> bool {
+    return c >= '0' && c <= '9'
+}
+
+function Value(string_view s) -> long {
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == '_') {
+            continue
+        }
+        v = v * 10 + (c - '0') as long      // `c - '0'`: two bytes
+    }
+    return v
+}
+
+function Classify(unsigned char c) -> int {
+    switch (c) {
+    case '+', '-': return 1
+    case '*', '/': return 2
+    default: return 0
+    }
+}
+
+function main() {
+    print(IsDigit('7'))                      // true
+    print(IsDigit('x'))                      // false
+    print(Value("1_024"))                    // 1024
+    print(Classify('-'))                     // 1
+    print(Classify('/'))                     // 2
+    print(Classify('a'))                     // 0
+    unsigned char[3] abc = ['a', 'b', 'c']
+    print(abc[2])                            // 99
+    print('a' == abc[0])                     // true: the literal on the left too
+    string_view s = "\u{1}\u{2}\u{3}\u{4}"
+    unsigned int word = s[0] << 24 | s[1] << 16 | s[2] << 8 | s[3]   // widened to unsigned int
+    print(word)                              // 16909060
+    unsigned short h = 0x1234
+    unsigned long wide = h << 40
+    print(wide)                              // 5123724185436160
+}

@@ -1,0 +1,1 @@
+bad/self_interface_value.okay:13:18: error OS2122: Joinable is a constraint only (its methods take or give `Self`, the type that implements it): write a generic, `function F<T: Joinable>(T x)`

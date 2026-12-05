@@ -1,9 +1,9 @@
 module lib
 
-public int pick(int[3] a, int i) {
+public function pick(int[3] a, int i) -> int {
     return a[i]
 }
 
-public int twice(int[3] a, int i) {
+public function twice(int[3] a, int i) -> int {
     return pick(a, i) * 2
 }

@@ -2,6 +2,6 @@ module b25
 
 const LIMIT = 10
 
-void main() {
+function main() {
     int LIMIT = 3
 }

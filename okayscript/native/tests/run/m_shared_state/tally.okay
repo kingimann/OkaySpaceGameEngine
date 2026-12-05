@@ -2,6 +2,6 @@ module tally
 
 public int count = 0
 
-public void bump() {
+public function bump() {
     count += 1
 }

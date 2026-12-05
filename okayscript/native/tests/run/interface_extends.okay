@@ -1,56 +1,56 @@
 module interface_extends
-import std.mem
+import okay.mem
 
 // An interface that extends another (design note 2.3): a Solid has Shape's methods and its own; a Solid value can be
 // used where a Shape is wanted, and a struct that implements Solid implements Shape too.
 interface Shape {
-    double Area(this)
-    string_view Name(this) {
+    function Area(this) -> double
+    function Name(this) -> string_view {
         return "shape"
     }
 }
 
 interface Solid : Shape {
-    double Volume(this)
-    double Density(this) {
+    function Volume(this) -> double
+    function Density(this) -> double {
         return Volume() / Area()        // a default may call the base interface's methods
     }
 }
 
 interface Labeled : Solid {
-    string_view Label(this) {
+    function Label(this) -> string_view {
         return Name()
     }
 }
 
 struct Cube : Labeled {
     double s
-    double Area(this) {
+    function Area(this) -> double {
         return 6.0 * s * s
     }
-    double Volume(this) {
+    function Volume(this) -> double {
         return s * s * s
     }
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "cube"
     }
 }
 
 struct Flat : Shape {
-    double Area(this) {
+    function Area(this) -> double {
         return 1.0
     }
 }
 
-double AreaOf(Shape s) {
+function AreaOf(Shape s) -> double {
     return s.Area()
 }
 
-double Heavy<T: Solid>(T x) {
+function Heavy<T: Solid>(T x) -> double {
     return x.Density() + x.Area()       // a constraint by Solid reaches Shape's methods
 }
 
-void Run() {
+function Run() {
     Cube c = Cube { s = 2.0 }
     Solid so = c
     print(so.Volume())
@@ -78,6 +78,6 @@ void Run() {
     print(t)                            // 1 + 24 + 6
 }
 
-void main() {
+function main() {
     Run()
 }

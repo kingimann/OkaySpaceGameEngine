@@ -1,0 +1,2 @@
+// A `throw` in the top-level code still needs an error type: an enum (design note 35 and 65).
+throw 5

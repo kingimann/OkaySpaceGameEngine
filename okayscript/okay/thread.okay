@@ -1,0 +1,207 @@
+module okay.thread
+import okay.arch.linux_x64 as sys
+import okay.mem
+import okay.sync
+
+// Threads (design note 5 and 30). `spawn F(args)` (the compiler) makes a block for the new thread with SpawnBlock,
+// puts F's arguments into it, and starts the thread with SpawnStart at an entry function of its own that calls
+// ThreadEnter, F, then ThreadLeave. The value of `spawn` is a Handle<R>: Join() waits for the thread and gives F's
+// result; a Handle that ends without Join waits for its thread then (so a thread never outlives what it was given).
+// Our own code, written from the design note and the Linux clone(2), futex(2), mmap(2), mprotect(2) and
+// arch_prctl(2) manual pages; on Windows the compiler's OS layer uses CreateThread and the TLS functions instead.
+//
+// A thread's block: [0] its own address (the thread pointer points here: fs on x86-64 Linux, TPIDR_EL0 on arm64, a TLS
+// slot on Windows), [8] the tid word (Linux: not 0 while the thread lives; the kernel clears it and wakes it when the
+// thread ends, CLONE_CHILD_CLEARTID), [12] the done word (Windows), [16] the thread's number, [24] and [32] its stack
+// mapping (Linux), [40] the block's size; then from byte 64 the thread-local variables (ThreadLocalSize bytes, a copy of
+// their starting values), then the payload: F's result at its start, F's arguments after it.
+//
+// A thread's stack (Linux): 1 MiB from mmap, with a 1 MiB guard below it that has no access (mprotect), so running off
+// the end faults (SIGSEGV) instead of overwriting other memory. OkayCodegen does not probe the stack on Linux, so the
+// guard is as large as the gap Linux keeps below the main thread's stack (stack_guard_gap, 256 pages): a frame larger
+// than 1 MiB could still jump over it, on any thread. On Windows CreateThread gives the stack (the program's
+// default size, 8 MiB reserved) with Windows' own guard page. On linux-x64 the mapping has kSignalStack more above the
+// stack: the stack okay.core's stack overflow handler runs on for this thread (set in ThreadEnter), so running off the
+// end is a panic with a message (exit code 70), as on the main thread.
+// A panic on any thread prints that thread's message and stack trace ("panic in thread N: ...") and ends the whole
+// process with exit code 70 (okay.core's PanicSite), like an uncaught exception that ends a C++ program.
+
+const unsigned long kHeader = 64
+const unsigned long kStack = 1048576
+const unsigned long kGuard = 1048576  // no access: costs address space only, no memory
+const unsigned long kSignalStack = 65536  // okay.core's kSignalStackBytes
+
+unsigned long started = 0  // threads started so far (atomic): the next one's number
+
+// What Join gives for a function that returns nothing.
+public struct NoResult {
+    unsigned char unused
+}
+
+public struct Handle<T> {
+    unsigned long block
+
+    // Wait until the thread ends; F's result.
+    public function Join(own this) -> T {
+        unsafe {
+            WaitFor(block)
+            T value = *(Payload(block) as ptr<T>)
+            Release(block)
+            block = 0
+            return value
+        }
+    }
+    // The thread's number: 1 for the first thread started, 2 for the next ... (the main thread is 0).
+    public function Number(this) -> unsigned long {
+        unsafe {
+            return (block as ptr<unsigned long>)[2]
+        }
+    }
+    destructor() {
+        if (block != 0) {
+            unsafe {
+                WaitFor(block)
+                CleanupAt(Payload(block) as ptr<T>)
+                Release(block)
+            }
+            block = 0
+        }
+    }
+}
+
+// The number of the thread that runs this: 0 on the main thread.
+public function Current() -> unsigned long {
+    unsafe {
+        unsigned long tp = sys.ThreadPointer()
+        return if (tp == 0) 0 else (tp as ptr<unsigned long>)[2]
+    }
+}
+
+unsafe function Payload(unsigned long block) -> unsigned long {
+    return block + kHeader + sys.ThreadLocalSize()
+}
+
+// A new thread's block with `payload` bytes after its thread-local variables (the compiler's `spawn` calls this).
+public unsafe function SpawnBlock(unsigned long payload) -> unsigned long {
+    unsigned long tls = sys.ThreadLocalSize()
+    unsigned long size = kHeader + tls + payload
+    ptr<unsigned char> b = mem.Alloc(size)
+    unsigned long i = 0
+    while (i < size) {
+        (b as ptr<unsigned long>)[i / 8] = 0
+        i = i + 8
+    }
+    if (tls > 0) {
+        mem.CopyBytes(b + kHeader, sys.ThreadLocalImage() as ptr<unsigned char>, tls)
+    }
+    ptr<unsigned long> w = b as ptr<unsigned long>
+    w[0] = b as unsigned long
+    w[5] = size
+    return b as unsigned long
+}
+
+// Start the thread of `block` at `entry` (the compiler's entry function for the spawned function).
+public unsafe function SpawnStart(unsigned long block, unsigned long entry) {
+    mem.ShareHeap()
+    ptr<unsigned long> w = block as ptr<unsigned long>
+    w[2] = sys.AtomicAdd(&started, 1) + 1
+    if (sys.OnWindows()) {
+        if (sys.StartThread(entry, block, 0, 0) <= 0) {
+            panic("a thread could not be started")
+        }
+        return
+    }
+    // PROT_READ | PROT_WRITE (3), MAP_PRIVATE | MAP_ANONYMOUS (0x22); then the guard at the bottom PROT_NONE
+    long at = sys.Syscall6(sys.MMAP, 0, (kStack + kGuard + kSignalStack) as long, 3, 34, -1, 0)
+    if (at <= 0) {
+        panic("out of memory for a thread's stack")
+    }
+    if (sys.Syscall3(sys.MPROTECT, at, kGuard as long, 0) != 0) {
+        panic("a thread's guard page could not be made")
+    }
+    w[3] = at as unsigned long
+    w[4] = kStack + kGuard + kSignalStack
+    ((block + 8) as ptr<unsigned int>)[0] = 1
+    if (sys.StartThread(entry, block, (at as unsigned long) + kStack + kGuard, block + 8) <= 0) {
+        panic("a thread could not be started")
+    }
+}
+
+// The first thing a new thread does: its block becomes the thread pointer.
+public unsafe function ThreadEnter(unsigned long block) {
+    sys.SetThreadPointer(block)
+    when os == linux && arch == x64 {
+        StackGuardStart((block as ptr<unsigned long>)[3] + kGuard + kStack)
+    }
+}
+
+// The last thing a thread does. Linux: exit (this thread only); the kernel clears the tid word and wakes the joiner
+// once the thread no longer uses its stack. Windows: the done word, then ExitThread.
+public unsafe function ThreadLeave(unsigned long block) {
+    if (sys.OnWindows()) {
+        sys.AtomicStore((block + 12) as ptr<unsigned int>, 1)
+        sys.Syscall6(sys.FUTEX, (block + 12) as long, 129, 2147483647, 0, 0, 0)
+    }
+    sys.EndThread(0)
+}
+
+// Wait until the thread of `block` has ended.
+unsafe function WaitFor(unsigned long block) {
+    if (sys.OnWindows()) {
+        ptr<unsigned int> done = (block + 12) as ptr<unsigned int>
+        while (sys.AtomicLoad(done) == 0) {
+            sys.Syscall6(sys.FUTEX, (block + 12) as long, 128, 0, 0, 0, 0)
+        }
+        return
+    }
+    ptr<unsigned int> tid = (block + 8) as ptr<unsigned int>
+    while (true) {
+        unsigned int t = sys.AtomicLoad(tid)
+        if (t == 0) {
+            return
+        }
+        // FUTEX_WAIT (0), not the private one: the kernel's wake at the thread's end is a shared one
+        sys.Syscall6(sys.FUTEX, (block + 8) as long, 0, t as long, 0, 0, 0)
+    }
+}
+
+unsafe function Release(unsigned long block) {
+    ptr<unsigned long> w = block as ptr<unsigned long>
+    if (w[3] != 0) {
+        sys.Syscall2(sys.MUNMAP, w[3] as long, w[4] as long)
+    }
+    mem.Free(block as ptr<unsigned char>, w[5])
+}
+
+// ---- ParallelFor: job.Get().Run(first, end) over 0..count cut into `parts` ranges of nearly equal length, each on
+// its own thread; returns when all are done. J is any struct with a `void Run(this, unsigned long first, unsigned long end)` method; it
+// is read by every thread at once (Shared), so its results go into what it holds (an Atomic, a Mutex). When closures
+// are in the language, a form that takes a function value will sit next to this one.
+public function ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned long parts) {
+    unsigned long n = parts
+    if (n == 0) {
+        n = 1
+    }
+    if (count > 0 && n > count) {
+        n = count
+    }
+    List<Handle<NoResult>> running = List<Handle<NoResult>>()
+    unsigned long each = count / n
+    unsigned long extra = count % n
+    unsigned long first = 0
+    for (unsigned long i = 0; i < n; i++) {
+        unsigned long len = each
+        if (i < extra) {
+            len++
+        }
+        running.Push(spawn RunPart(job.Clone(), first, first + len))
+        first = first + len
+    }
+    while (running.Length() > 0) {
+        running.Pop().Join()
+    }
+}
+
+function RunPart<J>(own sync.Shared<J> job, unsigned long first, unsigned long end) {
+    job.Get().Run(first, end)
+}

@@ -1,0 +1,4 @@
+module std.mine
+// OS2102: a module line under the library's old name
+
+function main() { }

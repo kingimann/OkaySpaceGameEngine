@@ -1,0 +1,18 @@
+// The top-level code takes the type of the first error that leaves it (design note 65); a second type is refused.
+enum ReadError {
+    Missing,
+}
+enum ParseError {
+    Bad,
+}
+
+function Read() -> int throws ReadError {
+    return 1
+}
+function Parse() -> int throws ParseError {
+    return 2
+}
+
+int a = try Read()
+int b = try Parse()
+print(a + b)

@@ -1,0 +1,6 @@
+// The old declaration form at the top of a program file is refused as a declaration, not read as a call statement.
+int Add(int a, int b) {
+    return a + b
+}
+
+print(Add(1, 2))

@@ -1,9 +1,9 @@
 module fs_walk
-import std.os
-import std.fs
-import std.math as math
+import okay.os
+import okay.fs
+import okay.math as math
 
-// The comparison of std.fs and std.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
+// The comparison of okay.fs and okay.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
 // <fstream>, and run_fs_compare.sh requires the two outputs to be equal, byte for byte, on every target.
 //   fs_walk ROOT SCRATCH
 // Every file under ROOT (folders in byte order, `build` and `build-san` left out: they hold this machine's build
@@ -22,11 +22,11 @@ struct Totals {
     unsigned long largest
 }
 
-bool IsSpace(unsigned char c) {
+function IsSpace(unsigned char c) -> bool {
     return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
 }
 
-void Hex(ref string out, unsigned long v) {
+function Hex(ref string out, unsigned long v) {
     string_view digits = "0123456789abcdef"
     long shift = 60
     while (shift >= 0) {
@@ -35,7 +35,7 @@ void Hex(ref string out, unsigned long v) {
     }
 }
 
-void Walk(string_view dir, string_view shown, ref Totals t, ref string largest) throws os.IoError {
+function Walk(string_view dir, string_view shown, ref Totals t, ref string largest) throws os.IoError {
     List<string> names = try fs.ListDir(dir)
     t.folders++
     for (unsigned long i = 0; i < names.Length(); i++) {
@@ -71,7 +71,7 @@ void Walk(string_view dir, string_view shown, ref Totals t, ref string largest) 
                 inWord = true
                 words++
             }
-            hash = math.WrappingMul(hash ^ (c as unsigned long), 1099511628211)
+            hash = (hash ^ (c as unsigned long)) *% 1099511628211
         }
         if (d.length == 0) {
             hash = 0
@@ -100,7 +100,7 @@ void Walk(string_view dir, string_view shown, ref Totals t, ref string largest) 
     }
 }
 
-void main() {
+function main() {
     List<string> args = os.Args()
     if (args.Length() != 3) {
         os.Write(2, "usage: fs_walk ROOT SCRATCH\n")
@@ -116,7 +116,7 @@ void main() {
     }
 }
 
-void Run(ref List<string> args) throws os.IoError {
+function Run(ref List<string> args) throws os.IoError {
     var t = Totals { files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0 }
     string largest = string("")
     try Walk(args.Get(1).AsStr(), "", ref t, ref largest)

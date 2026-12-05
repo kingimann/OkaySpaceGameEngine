@@ -2,6 +2,6 @@ module m
 
 struct Pair<A, B> { A a; B b }
 
-void main() {
+function main() {
     Pair<int> p
 }

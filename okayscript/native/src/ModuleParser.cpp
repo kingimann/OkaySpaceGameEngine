@@ -10,7 +10,9 @@
 
 #include "Diag.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/TypeNames.hpp"  // the messages for the old declaration forms (shared with the script VM)
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -42,26 +44,34 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
-        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (std.core)
-        // `dynamic` (design note 62): std.dynamic's type, loaded only for programs that write the word
+        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
+        // `dynamic` (design note 62): okay.dynamic's type, loaded only for programs that write the word
         types_.insert("dynamic");
         for (const Token& tk : t_)
             if (tk.type == Tok::Ident && tk.text == "dynamic") usesDynamic_ = true;
     }
 
-    ModuleFile File(const std::string& path) {
+    ModuleFile File(const std::string& path, FileRole role, const std::string& importedAs) {
         ModuleFile m;
         m.path = path;
         m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
-        if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
-              Peek(1).line == first.line))
-            Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
         m.line = first.line;
         m.col = first.column;
-        Next();
-        m.name = Next().text;
-        EndOfStatement();
+        if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
+              Peek(1).line == first.line)) {
+            if (role == FileRole::Import)
+                Fail("OS1003", first.line, first.column,
+                     "an imported file starts with `module <name>` (this file is imported as `" + importedAs +
+                         "`); a file without `module` is a program and cannot be imported");
+            if (role != FileRole::Program) Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
+            m.isProgram = true;  // design note 65: a program file
+        } else {
+            Next();
+            if (IsOldLibraryName(Peek().text)) Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text, "module"));
+            m.name = Next().text;
+            EndOfStatement();
+        }
         while (IsWord("import")) {
             ImportDecl im;
             im.line = Peek().line;
@@ -69,6 +79,8 @@ public:
             Next();
             if (Peek().type == Tok::String)
                 Fail("OS2011", Peek().line, Peek().column, "import a module by its name (`import util.text`), not by a file path");
+            if (Is(Tok::Ident) && IsOldLibraryName(Peek().text))  // owner, 2026-12-05: the library is okay.*, not std.*
+                Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text));
             im.path = ExpectIdent("a module name");
             if (IsWord("as") && !AtLineStart()) {
                 Next();
@@ -77,7 +89,14 @@ public:
             EndOfStatement();
             m.imports.push_back(std::move(im));
         }
-        while (Peek().type != Tok::End) TopItem(m);
+        if (!m.isProgram) {
+            while (Peek().type != Tok::End) TopItem(m);
+            return m;
+        }
+        m.name = ProgramName(path, m.imports);
+        std::vector<StmtP> body;
+        while (Peek().type != Tok::End) TopLevel(m, body);
+        GeneratedMain(m, body);
         return m;
     }
 
@@ -124,6 +143,15 @@ public:
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
         const bool isOs = name.text == "os";
+        if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
+            static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
+                                                          "string_view", "signed", "unsigned"};
+            if (builtin.count(Peek(1).text) || types_.count(Peek(1).text))  // round E2: a type choice outside a generic
+                Fail("OS2123", name.line, name.column,
+                     "`" + name.text + "` is not a type parameter here: `when " + name.text + " == " + Peek(1).text +
+                         "` chooses by type only in a generic function or struct that has the type parameter `" +
+                         name.text + "`");
+        }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
                  "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
@@ -141,6 +169,108 @@ public:
         const bool same = value.text == (isOs ? build_.os : build_.arch);
         return eq ? same : !same;
     }
+    // ---- `when T == float { } else { }` (round E2, design note 66): a choice made per type a generic is used with.
+    // The checker keeps the block of the first condition that holds for the instance it checks (the others are not
+    // checked or compiled there), so one generic body can do what each type needs. A condition compares a type
+    // parameter of the function or struct with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; build
+    // constants (`os`, `arch`, `release`, `debug`) may be mixed in and are decided here.
+    struct TypeScope {  // the type parameters of the generic being read, while its body is read
+        Parser& p;
+        std::size_t n;
+        TypeScope(Parser& parser, const std::vector<TypeParam>& tps) : p(parser), n(parser.typeScope_.size()) {
+            for (const TypeParam& tp : tps) p.typeScope_.push_back(tp.name);
+        }
+        TypeScope(const TypeScope&) = delete;
+        TypeScope& operator=(const TypeScope&) = delete;
+        ~TypeScope() { p.typeScope_.resize(n); }
+    };
+    bool IsTypeParamName(const Token& tk) const {
+        return tk.type == Tok::Ident && std::find(typeScope_.begin(), typeScope_.end(), tk.text) != typeScope_.end();
+    }
+    // `when` at a statement whose condition names a type parameter before its block.
+    bool WhenTestsType() const {
+        if (typeScope_.empty()) return false;
+        for (int o = 1;; ++o) {
+            const Token& tk = Peek(o);
+            if (tk.type == Tok::LBrace || tk.type == Tok::End) return false;
+            if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne)) return true;
+        }
+    }
+    ExprP ChoiceOr() {
+        ExprP v = ChoiceAnd();
+        while (Is(Tok::Or)) {
+            const Token& at = Next();
+            ExprP b = NewExpr(ExprKind::Binary, at.line, at.column);
+            b->op = "||";
+            b->kids.push_back(std::move(v));
+            b->kids.push_back(ChoiceAnd());
+            v = std::move(b);
+        }
+        return v;
+    }
+    ExprP ChoiceAnd() {
+        ExprP v = ChoiceNot();
+        while (Is(Tok::And)) {
+            const Token& at = Next();
+            ExprP b = NewExpr(ExprKind::Binary, at.line, at.column);
+            b->op = "&&";
+            b->kids.push_back(std::move(v));
+            b->kids.push_back(ChoiceNot());
+            v = std::move(b);
+        }
+        return v;
+    }
+    ExprP ChoiceNot() {
+        const Token& at = Peek();
+        if (Is(Tok::Not)) {
+            Next();
+            ExprP u = NewExpr(ExprKind::Unary, at.line, at.column);
+            u->op = "!";
+            u->kids.push_back(ChoiceNot());
+            return u;
+        }
+        if (Is(Tok::LParen)) {
+            Next();
+            ExprP v = ChoiceOr();
+            Expect(Tok::RParen);
+            return v;
+        }
+        if (!IsTypeParamName(at)) {  // a build constant, decided now
+            ExprP b = NewExpr(ExprKind::Bool, at.line, at.column);
+            b->boolValue = WhenNot();
+            return b;
+        }
+        Next();
+        if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after the type parameter `" + at.text + "`");
+        ExprP t = NewExpr(ExprKind::Binary, at.line, at.column);
+        t->op = Is(Tok::Eq) ? "==" : "!=";
+        Next();
+        ExprP name = NewExpr(ExprKind::Name, at.line, at.column);
+        name->text = at.text;
+        t->kids.push_back(std::move(name));
+        t->type = Type(false);
+        return t;
+    }
+    StmtP TypeChoice() {
+        StmtP s = NewStmt(StmtKind::TypeChoice, Peek());
+        Next();  // when
+        ++depth_;
+        s->choice = ChoiceOr();
+        --depth_;
+        if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+        s->thenS = Block();
+        if (Is(Tok::Else)) {
+            Next();
+            if (AtWhen()) {
+                s->elseS = WhenTestsType() ? TypeChoice() : Statement();
+            } else {
+                if (!Is(Tok::LBrace)) Expected("'{' after `else`");
+                s->elseS = Block();
+            }
+        }
+        return s;
+    }
+
     // Reads `when c { A } else when d { B } else { C }`, calling branch(chosen) for each block in turn; exactly one
     // call (or none, with no else) gets chosen = true.
     template <class Branch>
@@ -162,20 +292,161 @@ public:
     }
     void TopItem(ModuleFile& m) {
         if (!AtWhen()) {
+            MisplacedImport();
+            CheckLaterStage(Peek());  // `async function F()`: OS2011, not "a statement"
+            if (!AtDeclaration() && !Is(Tok::Var) && !StartsDeclaration())
+                Fail("OS2111", Peek().line, Peek().column,
+                     "a module file holds declarations only; statements at the top level are for a program file (no "
+                     "`module` line): move this into a function");
             Item(m);
             return;
         }
         WhenChain([&](bool chosen) {
             ModuleFile skipped;
             ModuleFile& into = chosen ? m : skipped;
-            Expect(Tok::LBrace);
-            while (!Is(Tok::RBrace)) {
-                if (Is(Tok::End)) Expected("'}'");
-                if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
-                TopItem(into);
-            }
-            Next();
+            WhenBlock([&] { TopItem(into); });
         });
+    }
+    // The `{ ... }` of a top-level `when` branch: `item()` reads each thing in it (no `import` there).
+    template <class Read>
+    void WhenBlock(Read item) {
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
+            item();
+        }
+        Next();
+    }
+
+    // ---- program files (design note 65): no `module` line; declarations and statements mixed at the top level.
+    // A declaration word starts a declaration (it belongs to the file, as in a module file); anything else is a
+    // statement of the generated `main`, in written order.
+    bool AtDeclaration() const {
+        if (Is(Tok::Function)) return true;
+        if ((IsWord("struct") || IsWord("class") || IsWord("enum") || IsWord("interface") || IsWord("extend") ||
+             IsWord("threadlocal") || IsWord("const")) &&
+            Peek(1).type == Tok::Ident)
+            return true;
+        if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (IsWord("public")) return true;
+        if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
+        if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
+        return false;
+    }
+    void MisplacedImport() {
+        if (IsWord("import") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
+            Fail("OS1002", Peek().line, Peek().column, "`import` lines go at the top of the file, before everything else");
+    }
+    void TopLevel(ModuleFile& m, std::vector<StmtP>& body) {
+        MisplacedImport();
+        if (AtWhen()) {
+            // `when` at the top level: its declarations belong to the file; its statements run as one block (their names
+            // end with it), where the `when` is written.
+            const Token& at = Peek();
+            WhenChain([&](bool chosen) {
+                ModuleFile skipped;
+                std::vector<StmtP> stmts;
+                WhenBlock([&] { TopLevel(chosen ? m : skipped, stmts); });
+                if (!chosen || stmts.empty()) return;
+                StmtP b = NewStmt(StmtKind::Block, at);
+                b->body = std::move(stmts);
+                body.push_back(std::move(b));
+            });
+            return;
+        }
+        if (AtDeclaration()) {
+            Item(m);
+            return;
+        }
+        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
+        if (StartsDeclaration()) {
+            const std::size_t start = pos_;
+            if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
+            if (IsWord("void")) Next();
+            else Type();
+            if (Is(Tok::Ident) && (Peek(1).type == Tok::LParen || Peek(1).type == Tok::Lt)) OldFunction(start, pos_, false);
+            pos_ = start;
+        }
+        body.push_back(Statement());
+    }
+    // The program's module name (symbols, traces): the file's stem when it is a plain name that is not a word of the
+    // language, a type or an imported module's, else `program`.
+    static std::string ProgramName(const std::string& path, const std::vector<ImportDecl>& imports) {
+        std::size_t slash = path.find_last_of("/\\");
+        std::string stem = slash == std::string::npos ? path : path.substr(slash + 1);
+        std::size_t dot = stem.find('.');
+        if (dot != std::string::npos) stem = stem.substr(0, dot);
+        bool plain = !stem.empty() && !std::isdigit(static_cast<unsigned char>(stem[0]));
+        for (char c : stem)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') plain = false;
+        if (plain) {
+            try {
+                std::vector<Token> toks = LexModule(stem);
+                plain = toks.size() == 2 && toks[0].type == Tok::Ident && toks[0].text == stem;
+            } catch (const CompileError&) {
+                plain = false;
+            }
+        }
+        static const std::set<std::string> taken = {"module", "import", "okay", "std", "string", "void", "var",
+                                                    "ptr", "ref", "own", "this", "main", "program"};
+        if (plain && (taken.count(stem) || IsPrimitiveWord(stem))) plain = false;
+        for (const ImportDecl& im : imports)
+            if (im.path == stem || im.alias == stem || im.path.compare(0, stem.size() + 1, stem + ".") == 0) plain = false;
+        return plain ? stem : "program";
+    }
+    // The program's `main`, made from its top-level statements: `int` when a top-level `return` (not one inside a
+    // lambda) gives a value, so that value is the exit code (a bare `return` then gives 0); else void.
+    static void Returns(Stmt& s, std::vector<Stmt*>& out) {
+        if (s.kind == StmtKind::Return) out.push_back(&s);
+        for (StmtP& k : s.body)
+            if (k) Returns(*k, out);
+        for (Stmt* k : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (k) Returns(*k, out);
+        for (MatchArm& a : s.arms)
+            if (a.body) Returns(*a.body, out);
+    }
+    void GeneratedMain(ModuleFile& m, std::vector<StmtP>& body) {
+        if (body.empty()) return;  // only declarations: an explicit `main`, or nothing to run (the checker says)
+        const Stmt& first = *body.front();
+        for (const FuncDecl& f : m.funcs)
+            if (f.name == "main")
+                Fail("OS2110", first.line, first.col,
+                     "this file has `function main()` and statements at the top level: put the statements inside "
+                     "`main`, or delete `main` (the top-level statements are then the program)");
+        FuncDecl g;
+        g.name = "main";
+        g.line = first.line;
+        g.col = first.col;
+        g.generated = true;
+        for (const StmtP& s : body)
+            if (s->kind == StmtKind::VarDecl) m.topVars.push_back(s->name);
+        g.body = std::make_unique<Stmt>();
+        g.body->kind = StmtKind::Block;
+        g.body->line = first.line;
+        g.body->col = first.col;
+        g.body->body = std::move(body);
+        std::vector<Stmt*> returns;
+        Returns(*g.body, returns);
+        bool value = false;
+        for (Stmt* r : returns)
+            if (r->expr) value = true;
+        if (value) {
+            g.result = std::make_unique<TypeRef>();
+            g.result->name = "int";
+            g.result->line = first.line;
+            g.result->col = first.col;
+            for (Stmt* r : returns)
+                if (!r->expr) {
+                    r->expr = std::make_unique<Expr>();
+                    r->expr->kind = ExprKind::Int;
+                    r->expr->text = "0";
+                    r->expr->line = r->line;
+                    r->expr->col = r->col;
+                }
+        }
+        m.funcs.push_back(std::move(g));
+        m.generatedMain = true;
     }
 
 private:
@@ -207,10 +478,12 @@ private:
     };
     std::set<std::string> structs_;
     std::set<std::string> types_;
-    bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads std.dynamic)
+    bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
+    std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
+    int hidden_ = 0;  // `a?.b`: the names `$o1`, `$o2`, ... of what the `T?` holds (no name of the program has a `$`)
 
     const Token& Peek(int o = 0) const {
         std::size_t i = pos_ + static_cast<std::size_t>(o);
@@ -262,13 +535,54 @@ private:
         Expected("the end of the statement");
     }
     void CheckLaterStage(const Token& tk) {
-        std::string word = tk.text;
-        if (tk.type == Tok::Function) word = "function";
-        else if (tk.type != Tok::Ident) return;
-        if (word == "function")
-            Fail("OS2011", tk.line, tk.column, "`function` is for script files; a module file writes the result type");
-        if (const char* stage = LaterStage(word))
-            Fail("OS2011", tk.line, tk.column, "`" + word + "` is not in the language yet (" + stage + ")");
+        if (tk.type != Tok::Ident) return;
+        if (const char* stage = LaterStage(tk.text))
+            Fail("OS2011", tk.line, tk.column, "`" + tk.text + "` is not in the language yet (" + stage + ")");
+    }
+
+    // ---- the old declaration forms (2026-12-05: `function Name(params) -> T`, `constructor`, `destructor`)
+    // The source text of tokens [from, to), for messages: `unsigned long`, `List<int>`, `(int) => bool`.
+    std::string Spell(std::size_t from, std::size_t to) const {
+        std::string s;
+        bool word = false;  // the last token was a name or a number
+        for (std::size_t i = from; i < to && i < t_.size(); ++i) {
+            const Token& tk = t_[i];
+            const bool w = tk.type == Tok::Ident || tk.type == Tok::Number;
+            std::string text = w ? tk.text : tk.type == Tok::String ? "\"" + tk.text + "\"" : TokName(tk.type);
+            if (!w && tk.type != Tok::String && text.size() >= 2 && text.front() == '\'') text = text.substr(1, text.size() - 2);
+            if (tk.type == Tok::Comma) text += " ";
+            if (tk.type == Tok::Arrow) text = " => ";
+            if ((w || tk.type == Tok::String || tk.type == Tok::LParen) && word) s += " ";
+            s += text;
+            word = w || tk.type == Tok::String;
+        }
+        return s;
+    }
+    // A function written the old way, result type first (`long Add(long a)`, `void Run()`, `ref long At(..)`): refused
+    // with what to write. `start` is its first token (`ref`, `void` or the type), `nameAt` its name.
+    [[noreturn]] void OldFunction(std::size_t start, std::size_t nameAt, bool method) {
+        const Token& at = t_[start];
+        const std::string name = t_[nameAt].text;
+        const bool isRef = t_[start].type == Tok::Ident && t_[start].text == "ref";
+        const std::size_t typeFrom = isRef ? start + 1 : start;
+        const std::string type = Spell(typeFrom, nameAt);
+        if (method && (name == "Init" || name == "Cleanup")) OldSpecial(at, name);
+        Fail("OS2101", at.line, at.column, OldFunctionMessage(name, (isRef ? "ref " : "") + type, method));
+    }
+    // `Init` and `Cleanup` were the constructor and the destructor before 2026-12-05.
+    [[noreturn]] void OldSpecial(const Token& at, const std::string& name) {
+        Fail("OS2101", at.line, at.column, OldConstructorMessage(name, name == "Cleanup", false));
+    }
+    // At a member that does not start with `function`: read `[ref] T Name` or `void Name` and refuse it as the old
+    // form when a `(` or `<` follows; otherwise say what was expected.
+    [[noreturn]] void NotAFunction(const char* what) {
+        const std::size_t start = pos_;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
+        if (IsWord("void")) Next();
+        else Type();
+        const std::size_t nameAt = pos_;
+        if (Is(Tok::Ident) && (Peek(1).type == Tok::LParen || Peek(1).type == Tok::Lt)) OldFunction(start, nameAt, true);
+        Fail("OS1002", t_[start].line, t_[start].column, std::string("expected ") + what + ", found " + Describe(t_[start]));
     }
 
     // ---- types
@@ -321,7 +635,7 @@ private:
             ty->name = word;
             if (Is(Tok::Lt) && Peek().line == ty->line) TypeArgs(ty->args);
         }
-        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: std.core's Optional<T> (design note 2.1)
+        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: okay.core's Optional<T> (design note 2.1)
             Next();
             auto opt = std::make_unique<TypeRef>();
             opt->line = ty->line;
@@ -434,6 +748,10 @@ private:
                     p.mode = ParamMode::Own;
                 }
                 if (IsWord("this") && (Peek(1).type == Tok::Comma || Peek(1).type == Tok::RParen)) {
+                    if (f.isMethod && (f.name == "Init" || f.name == "Cleanup"))
+                        Fail("OS2055", Peek().line, Peek().column,
+                             f.name == "Init" ? "a constructor has no `this` parameter: it always fills in the value being made"
+                                              : "a destructor has no `this` parameter: it always works on the value that ends");
                     if (!f.isMethod)
                         Fail("OS2055", Peek().line, Peek().column,
                              "`this` is a parameter of methods only (functions written inside a struct)");
@@ -459,6 +777,18 @@ private:
             }
         }
         Expect(Tok::RParen);
+        if (Is(Tok::ResultArrow)) {  // `-> T`, `-> ref T`: the result (none written: the function returns nothing)
+            const Token& arrow = Next();
+            if (IsWord("ref") && Peek(1).type == Tok::Ident) {  // `-> ref T`: a place in one of the parameters
+                Next();
+                f.refResult = true;
+            }
+            if (IsWord("void"))
+                Fail("OS2101", Peek().line, Peek().column,
+                     "leave out `-> void`: a function with nothing after its parameters returns nothing");
+            if (Peek().line != arrow.line) Expected("the result type after `->`");
+            f.result = Type();
+        }
         if (IsWord("throws") && !AtLineStart()) {  // `throws E` (design note 35)
             const Token& w = Next();
             if (f.cExtern)
@@ -511,6 +841,12 @@ private:
                 Next();
                 while (!Is(Tok::RParen)) {
                     FieldDecl fd;
+                    // `Parse(from ParseError e)`: the error ParseError of a `try` call becomes this case (round E1)
+                    if (IsWord("from") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+                        Peek(2).type != Tok::Comma && Peek(2).type != Tok::RParen) {
+                        Next();
+                        fd.isFrom = true;
+                    }
                     fd.type = Type();
                     fd.line = Peek().line;
                     fd.col = Peek().column;
@@ -633,10 +969,21 @@ private:
         f.isUnsafe = isUnsafe;
         f.cExport = c == 1;
         f.cExtern = c == 2;
-        std::unique_ptr<TypeRef> declType;
+        if (Is(Tok::Function)) {  // `function Name<T>(params) -> R throws E { body }`
+            if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
+            Next();
+            f.line = Peek().line;
+            f.col = Peek().column;
+            f.name = ExpectPlainIdent("a function name");
+            if (Is(Tok::Lt)) f.typeParams = TypeParams();
+            TypeScope scope(*this, f.typeParams);
+            FuncRest(f);
+            m.funcs.push_back(std::move(f));
+            return;
+        }
+        const std::size_t start = pos_;
         bool isVar = false;
         if (IsWord("ref") && Peek(1).type == Tok::Ident) {
-            // `ref T Name(..)`: a function whose result is a place in one of its parameters
             Next();
             f.refResult = true;
             f.result = Type();
@@ -646,15 +993,15 @@ private:
             Next();
             isVar = true;
         } else {
-            declType = Type();
-            f.result = std::move(declType);
+            f.result = Type();
         }
         f.line = Peek().line;
         f.col = Peek().column;
-        f.name = ExpectPlainIdent("a function name");
-        if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
-        if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
-        if (!Is(Tok::LParen)) {
+        const std::size_t nameAt = pos_;
+        f.name = ExpectPlainIdent(c != 0 ? "`function`" : "a variable name");
+        if (!isVar && (Is(Tok::LParen) || Is(Tok::Lt))) OldFunction(start, nameAt, false);
+        if (f.refResult) Fail("OS1002", t_[start].line, t_[start].column, "only a function can have a `ref` result");
+        {
             // A module-level variable: `int count = 0`, `var total = 5`, or `int[8] cells` (zero until set).
             if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
@@ -674,35 +1021,49 @@ private:
             }
             EndOfStatement();
             m.globals.push_back(std::move(g));
-            return;
         }
-        if (isVar) Expected("a type before the function name");
-        if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
-        FuncRest(f);
-        if (f.cExtern) {
-            m.funcs.push_back(std::move(f));
-            return;
-        }
-        m.funcs.push_back(std::move(f));
     }
 
-    // `[ref] R Name(params) { body }` inside a struct, or without the body inside an interface.
+    // `function Name(params) -> R { body }` inside a struct, a class or `extend`, or without the body inside an interface.
     FuncDecl Method(bool isPublic, bool isUnsafe, bool bodyless) {
+        if (!Is(Tok::Function)) NotAFunction("`function`, `constructor` or `destructor`");
+        Next();
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
-        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
-            Next();
-            f.refResult = true;
-        }
-        if (IsWord("void") && !f.refResult) Next();
-        else f.result = Type();
         f.line = Peek().line;
         f.col = Peek().column;
         f.name = ExpectPlainIdent("a method name");
+        if (f.name == "Init" || f.name == "Cleanup") OldSpecial(t_[pos_ - 1], f.name);
+        if (f.name == "constructor" || f.name == "destructor")
+            Fail("OS2101", f.line, f.col, "a " + f.name + " is written without `function`: `" + f.name + "(...) { ... }`");
         if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
         FuncRest(f, bodyless);
+        return f;
+    }
+    // `constructor(params) { body }` or `destructor() { body }` in a struct, a class or `extend`. Inside the compiler
+    // they are the methods named Init and Cleanup (names nobody can write any more), which take `ref this`.
+    bool AtSpecial() const { return (IsWord("constructor") || IsWord("destructor")) && Peek(1).type == Tok::LParen; }
+    FuncDecl Special(bool isPublic, bool isUnsafe) {
+        const Token& w = Next();
+        const bool ctor = w.text == "constructor";
+        FuncDecl f;
+        f.isMethod = true;
+        f.isPublic = isPublic;
+        f.isUnsafe = isUnsafe;
+        f.line = w.line;
+        f.col = w.column;
+        f.name = ctor ? "Init" : "Cleanup";
+        f.thisMode = ParamMode::Ref;
+        const Token& open = Peek();
+        FuncRest(f);
+        if (f.result)
+            Fail("OS2046", f.result->line, f.result->col,
+                 std::string("a ") + w.text + " has no result type: it " +
+                     (ctor ? "fills in the value being made" : "runs when the value ends"));
+        if (!ctor && (!f.params.empty() || f.variadic))
+            Fail("OS2046", open.line, open.column, "a destructor takes no parameters: `destructor() { ... }`");
         return f;
     }
     // interface Name { R Method(this, T a) ... } (section 29): method declarations without bodies.
@@ -728,6 +1089,8 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            if (AtSpecial())
+                Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
             if (f.refResult) Fail("OS2063", f.line, f.col, "an interface method cannot return a `ref` place");
             d.methods.push_back(std::move(f));
@@ -767,7 +1130,8 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             const bool memberPublic = TakeWord("public");
-            d.methods.push_back(Method(memberPublic, TakeWord("unsafe"), false));
+            const bool memberUnsafe = TakeWord("unsafe");
+            d.methods.push_back(AtSpecial() ? Special(memberPublic, memberUnsafe) : Method(memberPublic, memberUnsafe, false));
         }
         Next();
         m.extends.push_back(std::move(d));
@@ -783,6 +1147,7 @@ private:
         s.col = Peek().column;
         s.name = ExpectPlainIdent(isClass ? "a class name" : "a struct name");
         if (Is(Tok::Lt)) s.typeParams = TypeParams();
+        TypeScope scope(*this, s.typeParams);
         s.implements = Implemented();
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
@@ -801,30 +1166,24 @@ private:
                 Next();
                 memberUnsafe = true;
             }
-            if (!weak && (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
+            if (!weak && AtSpecial()) {
+                s.methods.push_back(Special(memberPublic, memberUnsafe));
+                continue;
+            }
+            if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
                 continue;
             }
             FieldDecl fd;
             fd.isWeak = weak;
+            const std::size_t start = pos_;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
+            const std::size_t nameAt = pos_;
             fd.name = ExpectPlainIdent("a field name");
-            if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
-                FuncDecl f;
-                f.isMethod = true;
-                f.isPublic = memberPublic;
-                f.result = std::move(fd.type);
-                f.line = fd.line;
-                f.col = fd.col;
-                f.name = fd.name;
-                if (Is(Tok::Lt))
-                    Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
-                FuncRest(f);
-                s.methods.push_back(std::move(f));
-                continue;
-            }
+            if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
+                OldFunction(start, nameAt, true);
             if (Is(Tok::Assign)) {  // a starting value
                 Next();
                 fd.init = Expression();
@@ -936,6 +1295,18 @@ private:
     // An assignment, `++`/`--`, or a call; with `terminated` the statement's end is consumed.
     StmtP SimpleStatement(const Token& at, bool terminated) {
         ExprP e = Expression();
+        if (WrapAssign(Tok::Plus) || WrapAssign(Tok::Minus) || WrapAssign(Tok::Star)) {  // a +%= b (round E1, X23)
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Tok k = Next().type;
+            Next();
+            s->op = k == Tok::Plus ? "+%=" : k == Tok::Minus ? "-%=" : "*%=";
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
             Is(Tok::PercentEq)) {
             StmtP s = NewStmt(StmtKind::Assign, at);
@@ -984,6 +1355,7 @@ private:
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
+        if (AtWhen() && WhenTestsType()) return TypeChoice();
         if (AtWhen()) {  // the chosen block, as a block of its own (its names end with it); an empty one if none is chosen
             StmtP kept = NewStmt(StmtKind::Block, at);
             WhenChain([&](bool chosen) {
@@ -1190,10 +1562,36 @@ private:
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
     StmtP MatchStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Match, at);
-        Next();
+        s->expr = MatchArms(*s, [&](MatchArm& arm) { arm.body = Statement(); });
+        return s;
+    }
+
+    // match (value) { pattern [if guard] => value ... } as a value (round E1, X6): the arms give values (kept as the
+    // Expr's kids after the value matched) instead of running statements; they end at a new line or a ','.
+    ExprP MatchExpression(const Token& at) {
+        ExprP e = NewExpr(ExprKind::MatchExpr, at.line, at.column);
+        auto s = std::make_shared<Stmt>();
+        s->kind = StmtKind::Match;
+        s->line = at.line;
+        s->col = at.column;
+        e->kids.push_back(nullptr);
+        ExprP value = MatchArms(*s, [&](MatchArm&) {
+            e->kids.push_back(Expression());
+            if (!Is(Tok::Comma) && !Is(Tok::RBrace) && !AtLineStart()) Expected("',', a new line or '}' after the arm's value");
+        });
+        e->kids[0] = std::move(value);
+        e->stmt = std::move(s);
+        return e;
+    }
+
+    // `match (value) { arms }` from the word `match` on, for both forms: the arms go into s (`body` reads what follows
+    // each arm's `=>`); gives the value matched.
+    template <class Body>
+    ExprP MatchArms(Stmt& s, Body body) {
+        Next();  // match
         Expect(Tok::LParen);
         ++depth_;
-        s->expr = Expression();
+        ExprP value = Expression();
         --depth_;
         Expect(Tok::RParen);
         Expect(Tok::LBrace);
@@ -1209,24 +1607,24 @@ private:
             if (Is(Tok::If)) {
                 Next();
                 ++depth_;
-                bool saved = noLambda_;
+                bool savedNo = noLambda_;
                 noLambda_ = true;
                 arm.guard = Expression();
-                noLambda_ = saved;
+                noLambda_ = savedNo;
                 --depth_;
             }
             if (!Is(Tok::Arrow)) Expected("'=>'");
             Next();
             inArm_ = true;
-            arm.body = Statement();
+            body(arm);
             inArm_ = savedArm;
             if (Is(Tok::Comma)) Next();
-            s->arms.push_back(std::move(arm));
+            s.arms.push_back(std::move(arm));
         }
         depth_ = saved;
         Next();
-        if (s->arms.empty()) Fail("OS1002", s->line, s->col, "a `match` needs at least one arm");
-        return s;
+        if (s.arms.empty()) Fail("OS1002", s.line, s.col, "a `match` needs at least one arm");
+        return value;
     }
 
     Pattern PatternAt() {
@@ -1240,6 +1638,18 @@ private:
             ++depth_;
             p.literal = Unary();
             --depth_;
+            if (IsRange()) {  // 'a'..='z', 0..10: a range of numbers or characters (round E1, X6)
+                Next();
+                Next();
+                if (Is(Tok::Assign) && Peek().line == p.line) {
+                    Next();
+                    p.inclusive = true;
+                }
+                p.kind = Pattern::Kind::Range;
+                ++depth_;
+                p.high = Unary();
+                --depth_;
+            }
             return p;
         }
         p.name = ExpectIdent("a pattern: `_`, a name, a literal or a case");
@@ -1297,7 +1707,30 @@ private:
     ExprP Expression() {
         Deeper deeper(*this);
         deeper.Add();
-        return Or();
+        return Coalesce();
+    }
+
+    // a ?? b (round E1, X13): the value inside the `T?` a, or b when a is None. Below `||`; `a ?? b ?? c` is
+    // a ?? (b ?? c).
+    ExprP Coalesce() {
+        ExprP l = Or();
+        if (Is(Tok::QuestionQuestion) && Continues()) {
+            Token op = Next();
+            ExprP e = NewExpr(ExprKind::Coalesce, op.line, op.column);
+            e->kids.push_back(std::move(l));
+            e->kids.push_back(Coalesce());
+            return e;
+        }
+        return l;
+    }
+    // `+%`, `-%`, `*%` (round E1, X23): the operator token k and a '%' side by side; `+%=` the same with '%='.
+    bool WrapOp(Tok k) const {
+        return Peek().type == k && Peek(1).type == Tok::Percent && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
+    }
+    bool WrapAssign(Tok k) const {
+        return Peek().type == k && Peek(1).type == Tok::PercentEq && Peek(1).line == Peek().line &&
+               Peek(1).column == Peek().column + 1;
     }
 
     ExprP Or() {
@@ -1386,20 +1819,24 @@ private:
     ExprP Additive() {
         ExprP l = Multiplicative();
         Deeper chain(*this);
-        while ((Is(Tok::Plus) || Is(Tok::Minus)) && Continues()) {
+        while ((Is(Tok::Plus) || Is(Tok::Minus)) && !WrapAssign(Tok::Plus) && !WrapAssign(Tok::Minus) && Continues()) {
+            bool wrap = WrapOp(Tok::Plus) || WrapOp(Tok::Minus);
             Token op = Next();
+            if (wrap) Next();
             chain.Add();
-            l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", Multiplicative());
+            l = Binary(std::move(l), op, std::string(op.type == Tok::Plus ? "+" : "-") + (wrap ? "%" : ""), Multiplicative());
         }
         return l;
     }
     ExprP Multiplicative() {
         ExprP l = AsCast();
         Deeper chain(*this);
-        while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && Continues()) {
+        while ((Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) && !WrapAssign(Tok::Star) && Continues()) {
+            bool wrap = WrapOp(Tok::Star);
             Token op = Next();
+            if (wrap) Next();
             chain.Add();
-            l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
+            l = Binary(std::move(l), op, wrap ? "*%" : op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", AsCast());
         }
         return l;
     }
@@ -1412,6 +1849,12 @@ private:
             const bool isIs = op.type == Tok::Is || op.text == "is";
             ExprP e = NewExpr(isIs ? ExprKind::IsType : ExprKind::Cast, op.line, op.column);
             e->kids.push_back(std::move(l));
+            if (isIs && Is(Tok::Ident) && Peek(1).type == Tok::LParen && Peek(1).line == Peek().line) {
+                // `x is Has(v)`, `t is Token.Number(n)`: a pattern on an enum value (round E1, X13)
+                e->pattern = std::make_shared<Pattern>(PatternAt());
+                l = std::move(e);
+                continue;
+            }
             e->type = Type(false);
             if (isIs && Is(Tok::Ident) && !IsWord("as") && Continues()) {  // `x is Circle c`
                 e->text = Peek().text;
@@ -1544,10 +1987,79 @@ private:
                 if (e->kind != ExprKind::Call || e->parens)
                     Fail("OS2089", cw.line, cw.column, "`catch` goes after a call of a function that can fail: F(x) catch 0");
                 ++depth_;
-                e->orElse = Unary();
+                if (Is(Tok::Return) || Is(Tok::Break) || Is(Tok::Continue)) {
+                    // `F(x) catch return v`, `catch continue`, `catch break` (round E1, X14): the error is dropped and
+                    // the code leaves that way
+                    const Token& w = Next();
+                    ExprP lv = NewExpr(ExprKind::Leave, w.line, w.column);
+                    auto st = std::make_shared<Stmt>();
+                    st->kind = w.type == Tok::Return ? StmtKind::Return : w.type == Tok::Break ? StmtKind::Break : StmtKind::Continue;
+                    st->line = w.line;
+                    st->col = w.column;
+                    if (w.type == Tok::Return && Peek().line == w.line && !Is(Tok::RParen) && !Is(Tok::RBrace) &&
+                        !Is(Tok::Comma) && !Is(Tok::Semicolon) && !Is(Tok::End))
+                        st->expr = Expression();
+                    lv->stmt = std::move(st);
+                    e->orElse = std::move(lv);
+                } else {
+                    e->orElse = Unary();
+                }
                 --depth_;
                 e->tryKind = 2;
                 return e;
+            } else if (Is(Tok::QuestionDot) && Continues()) {
+                // `a?.b`, `a?.M(x)` (round E1, X13): read as `if (a is Has($o)) $o.b else None`, so the rest of the
+                // chain runs only when a holds a value
+                const Token& q = Next();
+                if (!Is(Tok::Ident)) Expected("a field or method name after '?.'");
+                const Token& name = Next();
+                const std::string hid = "$o" + std::to_string(++hidden_);
+                ExprP holder = NewExpr(ExprKind::Name, q.line, q.column);
+                holder->text = hid;
+                ExprP rest = Postfix(FieldChain(std::move(holder), name.text, name.line, name.column));
+                ExprP test = NewExpr(ExprKind::IsType, q.line, q.column);
+                test->kids.push_back(std::move(e));
+                auto pat = std::make_shared<Pattern>();
+                pat->kind = Pattern::Kind::Variant;
+                pat->name = "Has";
+                pat->hasParens = true;
+                pat->line = q.line;
+                pat->col = q.column;
+                Pattern bind;
+                bind.kind = Pattern::Kind::Bind;
+                bind.name = hid;
+                bind.line = q.line;
+                bind.col = q.column;
+                pat->subs.push_back(std::move(bind));
+                test->pattern = std::move(pat);
+                ExprP none = NewExpr(ExprKind::Name, q.line, q.column);
+                none->text = "None";
+                ExprP ie = NewExpr(ExprKind::IfExpr, q.line, q.column);
+                ie->op = "?.";
+                ie->kids.push_back(std::move(test));
+                ie->kids.push_back(std::move(rest));
+                ie->kids.push_back(std::move(none));
+                return ie;
+            } else if (IsWord("with") && Peek(1).type == Tok::LBrace && Peek(1).line == Peek().line && !AtLineStart()) {
+                // `v with { y = 0.0 }` (round E1, X3): a copy of v with those fields changed
+                const Token& w = Next();
+                ExprP we = NewExpr(ExprKind::With, w.line, w.column);
+                we->kids.push_back(std::move(e));
+                Next();  // {
+                ++depth_;
+                while (!Is(Tok::RBrace)) {
+                    we->fieldLines.push_back(Peek().line);
+                    we->fieldCols.push_back(Peek().column);
+                    we->fieldNames.push_back(ExpectPlainIdent("a field name"));
+                    Expect(Tok::Assign);
+                    we->kids.push_back(Expression());
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+                --depth_;
+                Expect(Tok::RBrace);
+                if (we->fieldNames.empty()) Fail("OS1002", w.line, w.column, "`with { }` needs at least one field to change");
+                e = std::move(we);
             } else if (Is(Tok::Dot) && Peek(1).type != Tok::Dot) {
                 Next();
                 if (!Is(Tok::Ident)) Expected("a field name after '.'");
@@ -1579,6 +2091,36 @@ private:
 
     ExprP Primary() {
         const Token& at = Peek();
+        if (at.type == Tok::If) {  // if (c) a else b as a value (round E1, X6)
+            ExprP e = NewExpr(ExprKind::IfExpr, at.line, at.column);
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            e->kids.push_back(Expression());
+            --depth_;
+            Expect(Tok::RParen);
+            e->kids.push_back(Expression());
+            if (!Is(Tok::Else))
+                Fail("OS2103", at.line, at.column,
+                     "an `if` that gives a value needs `else` with the value for the other case: if (c) a else b");
+            Next();
+            e->kids.push_back(Expression());
+            return e;
+        }
+        if (at.type == Tok::Ident && at.text == "match" && Peek(1).type == Tok::LParen) return MatchExpression(at);
+        if (at.type == Tok::Ident && at.text == "throw" && Peek(1).line == at.line &&
+            (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen)) {
+            // `throw E.Case` where a value is wanted (round E1, X6): that branch gives no value
+            Next();
+            ExprP e = NewExpr(ExprKind::Leave, at.line, at.column);
+            auto st = std::make_shared<Stmt>();
+            st->kind = StmtKind::Throw;
+            st->line = at.line;
+            st->col = at.column;
+            st->expr = Unary();
+            e->stmt = std::move(st);
+            return e;
+        }
         switch (at.type) {
         case Tok::Number: {
             Next();
@@ -2018,11 +2560,12 @@ static void MergeTypeWords(std::vector<Token>& toks) {
     toks.swap(out);
 }
 
-ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build, FileRole role,
+                       const std::string& importedAs) {
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
-    return p.File(path);
+    return p.File(path, role, importedAs);
 }
 
 bool IsModuleSource(const std::string& source) {

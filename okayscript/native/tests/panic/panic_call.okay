@@ -3,14 +3,14 @@ module panic_call
 // panic("message") ends the program with that message and the frames (section 22); a function may end with it
 // instead of a return.
 
-int Pick(int n) {
+function Pick(int n) -> int {
     if (n < 3) {
         return n
     }
     panic("n is too big")
 }
 
-void main() {
+function main() {
     print(Pick(2))
     print(Pick(5))
 }

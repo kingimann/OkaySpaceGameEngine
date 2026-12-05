@@ -1,6 +1,6 @@
 module b16
 
-void main() {
+function main() {
     int[2] a = [1, 2]
     foreach (x in a) {
         x = 5

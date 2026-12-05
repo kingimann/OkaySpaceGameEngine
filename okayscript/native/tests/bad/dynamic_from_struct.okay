@@ -5,6 +5,6 @@ struct Point {
     int y
 }
 
-void main() {
+function main() {
     dynamic d = Point { x = 1, y = 2 }
 }

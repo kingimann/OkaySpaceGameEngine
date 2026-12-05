@@ -1,20 +1,20 @@
 module string_bench
-import std.math
-import std.text
+import okay.math
+import okay.text
 
 // Comparative test (section 22, 32): the same work as string_bench.cpp, same checksums. A log line built 200,000
 // times from text and numbers in a string that is cleared and reused (as a game's HUD or log code does), then a hash
 // of its bytes and its length; and one long string grown to about 3 MB. Our own code.
 
-unsigned long Fnv(string_view s) {
+function Fnv(string_view s) -> unsigned long {
     unsigned long h = 14695981039346656037
     for (unsigned long i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
+        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
     }
     return h
 }
 
-void main() {
+function main() {
     string line = string("")
     unsigned long total = 0
     unsigned long mix = 0
@@ -29,7 +29,7 @@ void main() {
         line.PushByte(44)
         line.AppendU64(i * 17 % 768)
         total = total + line.Length()
-        mix = mix ^ math.WrappingAdd(Fnv(line.AsStr()), i)
+        mix = mix ^ (Fnv(line.AsStr()) +% i)
     }
     print(total)
     print(mix)

@@ -1,0 +1,13 @@
+module m
+import okay.text
+// OS2108 (round E1): a branch's string_view would look into a string made in the branch, which ends with it
+
+function Make() -> string {
+    return string("made")
+}
+
+function main() {
+    bool c = true
+    string_view v = if (c) Make().AsStr() else "x"
+    print(v)
+}

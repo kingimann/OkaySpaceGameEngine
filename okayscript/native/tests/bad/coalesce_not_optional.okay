@@ -1,0 +1,7 @@
+module m
+// OS2002 (round E1, X13): `??` needs a `T?` on its left
+
+function main() {
+    long x = 3
+    print(x ?? 0)
+}

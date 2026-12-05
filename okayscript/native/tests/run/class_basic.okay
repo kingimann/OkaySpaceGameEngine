@@ -1,5 +1,5 @@
 module class_basic
-import std.mem
+import okay.mem
 
 // Classes (design note 38): an object on the heap with a reference count. Copying a reference adds one, a reference
 // that ends takes one, and at zero Cleanup runs and the block is freed. Fields and methods work as for structs.
@@ -7,33 +7,33 @@ class Counter {
     long id
     long hits = 10
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Hit(ref this) {
+    function Hit(ref this) {
         hits += 1
     }
-    long Hits() {
+    function Hits() -> long {
         return hits
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id * 100 + hits)
     }
 }
 
-void HitTwice(Counter c) {
+function HitTwice(Counter c) {
     c.Hit()
     c.Hit()
 }
 
-Counter Pick(Counter a, Counter b, bool first) {
+function Pick(Counter a, Counter b, bool first) -> Counter {
     if (first) {
         return a
     }
     return b
 }
 
-void Run() {
+function Run() {
     Counter a = Counter(1)
     Counter b = a          // the same object: two references
     b.Hit()
@@ -56,7 +56,7 @@ void Run() {
     print(mem.LiveObjects())  // 1: object 4 (d, e, a and b)
 }                          // object 4 ends: 410
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

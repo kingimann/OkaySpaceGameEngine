@@ -58,7 +58,7 @@ unlike C++ on Windows, where `long` is 32-bit.
 ```okayscript error=OS2100
 module oldname
 
-void main() {
+function main() {
     unsigned long n = 5
     i32 count = 3
 }
@@ -77,21 +77,17 @@ A whole-number literal takes the type of the place it goes to; with nothing to d
 that type (OS2003). See [Language Reference](Language-Reference#literals).
 
 ```okayscript run
-module ints
-
-void main() {
-    signed char small = -5
-    int mid = 1000
-    print(small + mid)
-    unsigned char byteValue = 200
-    unsigned long wide = 1
-    print(byteValue + wide)
-    long big = 9223372036854775807
-    print(big)
-    print(-7 / 2)
-    print(-7 % 3)
-    print(-16 >> 2)
-}
+signed char small = -5
+int mid = 1000
+print(small + mid)
+unsigned char byteValue = 200
+unsigned long wide = 1
+print(byteValue + wide)
+long big = 9223372036854775807
+print(big)
+print(-7 / 2)
+print(-7 % 3)
+print(-16 >> 2)
 ```
 
 ```output
@@ -111,33 +107,25 @@ In a normal build, `+`, `-`, `*`, unary `-`, `++`, `--` and `+= -= *=` check tha
 the program panics (exit code 70):
 
 ```okayscript panic
-module overflow
-
-void main() {
-    signed char a = 127
-    signed char b = 1
-    print(a + b)
-}
+signed char a = 127
+signed char b = 1
+print(a + b)
 ```
 
 ```text
 panic: integer overflow in signed char addition
-  at main (main.okay:6:13)
+  at main (main.okay:3:9)
 ```
 
 With `okayscript build --release` these operations wrap around instead (two's complement):
 
 ```okayscript run flags=--release
-module wraps
-
-void main() {
-    int a = 2147483647
-    a++
-    print(a)
-    unsigned char b = 255
-    b += 1
-    print(b)
-}
+int a = 2147483647
+a++
+print(a)
+unsigned char b = 255
+b += 1
+print(b)
 ```
 
 ```output
@@ -147,18 +135,18 @@ void main() {
 
 Some checks stay on in every build: division and remainder by zero, `MIN / -1` (for example the smallest `long`
 divided by `-1`), and a shift count equal to or bigger than the width (`1 << 40` on an `int`). To wrap on purpose in a
-normal build, use `math.WrappingAdd`, `math.WrappingSub` and `math.WrappingMul` from `std.math` (two values of one
-integer type):
+normal build, use the wrapping operators `a +% b`, `a -% b` and `a *% b` (and `+%=`, `-%=`, `*%=`; **Implemented**,
+native compiler, all three targets, expressiveness round E1). They take whole numbers with the same rules as `+`
+(the narrower side widens; a float is OS2012) and cut the result to the type's width (two's complement). They replace
+`math.WrappingAdd`, `WrappingSub` and `WrappingMul`, which are refused with OS2109; `scripts/okayscript_migrate_types.py`
+rewrites old calls. The script VM does not have them.
 
 ```okayscript run
-module wrapping
-import std.math
+import okay.math
 
-void main() {
-    unsigned int h = 4000000000
-    print(math.WrappingAdd(h, 500000000 as unsigned int))
-    print(math.WrappingMul(h, 3 as unsigned int))
-}
+unsigned int h = 4000000000
+print(h +% 500000000)
+print(h *% 3)
 ```
 
 ```output
@@ -179,7 +167,7 @@ Status: **Implemented**.
 ```okayscript error=OS2012
 module mixed
 
-void main() {
+function main() {
     int a = 1
     unsigned int b = 2
     var c = a + b
@@ -212,24 +200,20 @@ unless the place it goes to is `float`.
   -5 to 16 are written plainly (`1.0`, `0.00001`); others in scientific form (`1e-6`, `1.2345678901234568e17`).
 
 ```okayscript run
-module floats
-
-void main() {
-    double x = 3.7
-    print(x as int)
-    print(1e300 as int)
-    float y = 1.1
-    print(y)
-    print(y as double)
-    print(10 as double / 4.0)
-    print(0.1 + 0.2)
-    double zero = 0.0
-    print(1.0 / zero)
-    print(zero / zero)
-    print(-0.0)
-    print(0.00001)
-    print(0.000001)
-}
+double x = 3.7
+print(x as int)
+print(1e300 as int)
+float y = 1.1
+print(y)
+print(y as double)
+print(10 as double / 4.0)
+print(0.1 + 0.2)
+double zero = 0.0
+print(1.0 / zero)
+print(zero / zero)
+print(-0.0)
+print(0.00001)
+print(0.000001)
 ```
 
 ```output
@@ -276,19 +260,15 @@ This is not C++'s `char`: there `char` is one byte and may be signed or unsigned
 - `print` writes a `char` as UTF-8.
 
 ```okayscript run
-module chars
-
-void main() {
-    char c = 'é'
-    print(c as unsigned int)
-    print(65 as char)
-    unsigned int v = 66
-    print(v as char)
-    print('\u{1F600}')
-    print('z' > 'a')
-    unsigned char b = 66
-    print(b)
-}
+char c = 'é'
+print(c as unsigned int)
+print(65 as char)
+unsigned int v = 66
+print(v as char)
+print('\u{1F600}')
+print('z' > 'a')
+unsigned char b = 66
+print(b)
 ```
 
 ```output
@@ -322,20 +302,16 @@ A `string_view` cannot be changed (`s[0] = 65` is OS2019). There is no `+` on st
 [`string`](#string).
 
 ```okayscript run
-module strs
-
-void main() {
-    string_view s = "héllo"
-    print(s.length)
-    print(s[0])
-    print(s[0..1])
-    print(s.startsWith("hé"))
-    print(s.find("llo"))
-    print(s == "héllo")
-    foreach (i, c in "aé!") {
-        print(i)
-        print(c)
-    }
+string_view s = "héllo"
+print(s.length)
+print(s[0])
+print(s[0..1])
+print(s.startsWith("hé"))
+print(s.find("llo"))
+print(s == "héllo")
+foreach (i, c in "aé!") {
+    print(i)
+    print(c)
 }
 ```
 
@@ -357,17 +333,13 @@ a
 Cutting a character in two panics:
 
 ```okayscript panic
-module cut
-
-void main() {
-    string_view s = "héllo"
-    print(s[0..2])
-}
+string_view s = "héllo"
+print(s[0..2])
 ```
 
 ```text
 panic: string slice not on a character boundary (range 0..2, length 6)
-  at main (cut.okay:5:12)
+  at main (cut.okay:2:8)
 ```
 
 **Incomplete:** a `string_view` taken from a `string` (`AsStr()`, `Slice()`) points into the `string`'s memory, and the
@@ -376,7 +348,7 @@ compiler does not yet check that it is not used after the `string` changes or en
 
 ## string
 
-Status: **Implemented**. `string` is in `std.text` and needs no import. (Before 2026-12-04 it was called `String`;
+Status: **Implemented**. `string` is in `okay.text` and needs no import. (Before 2026-12-04 it was called `String`;
 that name is now refused with OS2100.)
 
 `string` owns a growable UTF-8 buffer on the heap. It is cleaned up (its memory freed) when its variable ends.
@@ -394,26 +366,23 @@ that name is now refused with OS2100.)
 | `Equals(string)`, `Hash()` | so a `string` can be a `Map` key |
 | `Clear()`, `Reserve(n)` | empties it; makes room for `n` bytes |
 
-`text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import std.text`) turn text into numbers and
+`text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import okay.text`) turn text into numbers and
 return `false` for text that is not a number. Full list: [Standard Library Reference](Standard-Library-Reference).
 
 ```okayscript run
-module strings
-import std.text
+import okay.text
 
-void main() {
-    string s = string("score: ")
-    s.AppendI64(42)
-    s.Push('!')
-    print(s.AsStr())
-    print(s.Length())
-    long n = 0
-    if (text.ParseI64("-17", ref n)) {
-        print(n)
-    }
-    double f = 0.0
-    print(text.ParseF64("not a number", ref f))
+string s = string("score: ")
+s.AppendI64(42)
+s.Push('!')
+print(s.AsStr())
+print(s.Length())
+long n = 0
+if (text.ParseI64("-17", ref n)) {
+    print(n)
 }
+double f = 0.0
+print(text.ParseF64("not a number", ref f))
 ```
 
 ```output
@@ -427,13 +396,11 @@ false
 
 Status: **Implemented**.
 
-There is no `null`. A value that may be missing has the type `T?`, which is `Optional<T>` from `std.core`: an enum
+There is no `null`. A value that may be missing has the type `T?`, which is `Optional<T>` from `okay.core`: an enum
 with the cases `None` and `Has(T value)`. Take it apart with `match`:
 
 ```okayscript run
-module optional
-
-int? Find(int[4] items, int wanted) {
+function Find(int[4] items, int wanted) -> int? {
     foreach (i, v in items) {
         if (v == wanted) {
             return Optional<int>.Has(i as int)
@@ -442,16 +409,14 @@ int? Find(int[4] items, int wanted) {
     return Optional<int>.None
 }
 
-void main() {
-    int[4] items = [5, 8, 13, 21]
-    match (Find(items, 13)) {
-        Has(at) => print(at)
-        None => print("not found")
-    }
-    match (Find(items, 4)) {
-        Has(at) => print(at)
-        None => print("not found")
-    }
+int[4] items = [5, 8, 13, 21]
+match (Find(items, 13)) {
+    Has(at) => print(at)
+    None => print("not found")
+}
+match (Find(items, 4)) {
+    Has(at) => print(at)
+    None => print("not found")
 }
 ```
 
@@ -462,6 +427,68 @@ not found
 
 `T?` is also what `x as SomeStruct` gives on an interface value and what reading a `weak` field gives
 ([Structures and Objects](Structures-and-Objects)).
+
+### Shorter optionals
+
+Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
+(2026-12-05). The script VM does not have these forms.
+
+- A `T` where a `T?` is wanted becomes `Has(it)`: `return i`, `T? x = v`, an argument, a field. A value that needs
+  cleanup moves in, as it would into `Optional<T>.Has(v)`.
+- `None` alone where a `T?` is wanted (`return None`, `long? x = None`). With nothing to say which `T?`, it is OS2053.
+- `a ?? b`: the value inside `a`, or `b` when `a` is None. `b` is worked out only then; it may be a `T` (the result is a
+  `T`), a `T?` (the result is a `T?`) or `throw E.Case`. The value inside `a` moves out of it.
+- `a?.field`, `a?.Method(..)`: the field or the method's result as a `U?`, None when `a` is None (the rest of the chain
+  is not run). When the field or result is a `U?` already, it is not wrapped twice. A method that gives nothing runs only
+  when `a` holds a value.
+- `x is Has(v)` and `x is None` test an optional (any enum: `t is Token.Number(n)`). A pattern that names a value (`v`)
+  may stand only as a test of an `if` or `while` condition, alone or joined with `&&`; the name is seen by the tests after
+  it and by the part the condition guards (OS2104 elsewhere). The name points into `x`: once `x` is changed, moved or lent
+  with `ref`, the name cannot be used any more (OS2059).
+
+```okayscript run
+module optional_sugar
+
+function Find(int[4] items, int wanted) -> int? {
+    foreach (i, v in items) {
+        if (v == wanted) {
+            return i as int
+        }
+    }
+    return None
+}
+
+struct Box2 {
+    long w
+    long h
+    function Area() -> long {
+        return w * h
+    }
+}
+
+function main() {
+    int[4] items = [5, 8, 13, 21]
+    print(Find(items, 13) ?? -1)
+    print(Find(items, 4) ?? -1)
+    if (Find(items, 21) is Has(at) && at > 1) {
+        print(at)
+    }
+    Box2? b = Box2 { w = 3, h = 4 }
+    print(b?.Area() ?? 0)
+    Box2? none = None
+    print(none?.w ?? -1)
+    print(none is None)
+}
+```
+
+```output
+2
+-1
+3
+12
+-1
+true
+```
 
 ## dynamic: values whose kind is known while running
 
@@ -480,13 +507,13 @@ values. Everything else in a module keeps its fixed type.
 - **Reading it:** `d as long`, `d as int` (any whole number type), `d as double`, `d as float`, `d as bool`,
   `d as string_view` check the kind while running and panic when it is wrong (a double converts to a whole number only
   when it has no fraction; a number outside the type's range panics). `d.Kind()` gives a `DynamicKind`
-  (`Null`, `Bool`, `Long`, `Double`, `String`, `List`, `Map`), `d.KindName()` the same as a word, and `IsNull()`,
+  (`Null`, `Bool`, `Long`, `Double`, `Text`, `List`, `Map`), `d.KindName()` the same as a word, and `IsNull()`,
   `IsBool()`, `IsLong()`, `IsDouble()`, `IsNumber()`, `IsString()`, `IsList()`, `IsMap()` ask without panicking.
 - **Lists and maps:** `d[i]` is item `i` of a list (any whole number type), `d["key"]` the value of a key of a map (a
   `string_view` or a `string`); both can be read and changed (`d[0] = 5`, `d["a"]["b"] += 1`). Writing a key the map
   does not have adds it; writing a key into a null makes it a map. Reading a missing key or an index out of range
   panics; `d.Has(key)` and `d.Count()` ask first. `Push`, `Pop`, `RemoveAt`, `Set`, `Remove`, `KeyAt`: see
-  [Standard Library Reference](Standard-Library-Reference#stddynamic).
+  [Standard Library Reference](Standard-Library-Reference#okaydynamic).
 - **foreach:** `foreach (v in d)` walks a list's items or a map's values in order; `foreach (i, v in d)` also gives
   the position `i` (an `unsigned long`; a map's key is `d.KeyAt(i)`). The dynamic being walked cannot be changed or
   moved inside the loop (OS2006, OS2057). Any other kind panics.
@@ -503,7 +530,7 @@ values. Everything else in a module keeps its fixed type.
 ```okayscript run
 module dyn
 
-void main() {
+function main() {
     dynamic player = DynamicMap()
     player["name"] = "Ann"
     player["level"] = 3
@@ -544,7 +571,7 @@ A wrong kind is a panic, as an index out of range is:
 ```okayscript panic
 module wrongkind
 
-void main() {
+function main() {
     dynamic d = "four"
     print(d as long)
 }
@@ -552,8 +579,8 @@ void main() {
 
 ```text
 panic: the dynamic value is a string, not the kind this needs
-  at std.dynamic.NotKind (std/dynamic.okay:...)
-  at std.dynamic.dynamic.AsLong (std/dynamic.okay:...)
+  at okay.dynamic.NotKind (okay/dynamic.okay:...)
+  at okay.dynamic.dynamic.AsLong (okay/dynamic.okay:...)
   at main (wrongkind.okay:5:11)
 ```
 
@@ -570,7 +597,7 @@ reads back as exactly the same value (NaN and infinities, which JSON cannot hold
 ```okayscript run
 module json
 
-void Read(string_view text) {
+function Read(string_view text) {
     try {
         dynamic doc = try ParseJson(text)
         long total = 0
@@ -585,7 +612,7 @@ void Read(string_view text) {
     }
 }
 
-void main() {
+function main() {
     Read("{\"name\": \"caf\\u00e9\", \"scores\": [10, 20, 12], \"ratio\": 0.1}")
     Read("{\"name\": \"x\",\n \"scores\": [1, 2,]}")
 }
@@ -630,7 +657,7 @@ x86-64 processor has SSE2); on ARM64, NEON.
 ```okayscript run
 module vectors
 
-void main() {
+function main() {
     f32x4 a = f32x4(1.0, 2.0, 3.0, 4.0)
     f32x4 b = f32x4(4.0, 3.0, 2.0, 1.0)
     f32x4 c = a * b + f32x4(0.5)
@@ -660,7 +687,7 @@ false
 10
 ```
 
-Not done yet: conversions between `u64` lanes and floats, from floats to `u32`/`u64` lanes and between `f32x4` and
+Not done yet: conversions between `unsigned long` lanes and floats, from floats to `unsigned int`/`unsigned long` lanes and between `f32x4` and
 `f64x2`; `~` on a vector (`Not()` does it); array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
 code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
 min and max) go one lane at a time on x86-64 and are slower there.
@@ -688,22 +715,18 @@ Signed integers are two's complement. `SizeOf<T>()` gives the size of a type in 
 while compiling.
 
 ```okayscript run
-module sizes
-
-void main() {
-    print(SizeOf<signed char>())
-    print(SizeOf<long>())
-    print(SizeOf<bool>())
-    print(SizeOf<char>())
-    print(SizeOf<float>())
-    print(SizeOf<string_view>())
-    print(SizeOf<ptr<unsigned char>>())
-    print(SizeOf<int[]>())
-    print(SizeOf<int?>())
-    print(SizeOf<string>())
-    print(SizeOf<List<int>>())
-    print(SizeOf<(int) => int>())
-}
+print(SizeOf<signed char>())
+print(SizeOf<long>())
+print(SizeOf<bool>())
+print(SizeOf<char>())
+print(SizeOf<float>())
+print(SizeOf<string_view>())
+print(SizeOf<ptr<unsigned char>>())
+print(SizeOf<int[]>())
+print(SizeOf<int?>())
+print(SizeOf<string>())
+print(SizeOf<List<int>>())
+print(SizeOf<(int) => int>())
 ```
 
 ```output
@@ -742,7 +765,7 @@ var name = value    a variable whose type is the value's type
 ```okayscript error=OS2004
 module noshadow
 
-void main() {
+function main() {
     int x = 1
     {
         int x = 2
@@ -766,7 +789,7 @@ A variable declared without a value must be set on **every** path before it is r
 ```okayscript error=OS2007
 module beforeset
 
-void main() {
+function main() {
     int x
     int y = 2
     if (y > 1) {
@@ -799,19 +822,15 @@ compiling: literals, other constants, arithmetic, `SizeOf<T>()`. A constant cann
 - Array sizes and `case` values must be constants.
 
 ```okayscript run
-module consts
-
 const N = 3
 const long KB = 1 << 10
 const LIMIT = N * 100
 
-void main() {
-    int[N] cells = [1, 2, 3]
-    print(cells[N - 1])
-    print(KB * 4)
-    unsigned short limit = LIMIT
-    print(limit)
-}
+int[N] cells = [1, 2, 3]
+print(cells[N - 1])
+print(KB * 4)
+unsigned short limit = LIMIT
+print(limit)
 ```
 
 ```output
@@ -824,7 +843,11 @@ void main() {
 
 Status: **Implemented**.
 
-A variable declared outside any function belongs to the module and lives as long as the program.
+A variable declared outside any function **in a module file** (one that starts with `module name`) belongs to the
+module and lives as long as the program. In a program file (no `module` line) a variable written at the top level is
+a local of the program's top-level code instead: any type works and it is cleaned up at the end, but functions cannot
+use it (OS2112); see [Language Reference](Language-Reference#program-files). So the example below, whose functions
+change module variables, stays a module file with `function main()`.
 
 - `T name = value`, `T name` (starts as zero), or `var name = value`. The starting value must be known while compiling
   (OS2020): a constant expression, or a whole call of a function of the program, which the compiler runs while
@@ -845,12 +868,12 @@ module globals
 int calls
 long[4] history
 
-void Note(long v) {
+function Note(long v) {
     history[calls] = v
     calls += 1
 }
 
-void main() {
+function main() {
     Note(10)
     Note(20)
     print(calls)
@@ -876,7 +899,7 @@ lookup tables of a file format) are made this way.
 ```okayscript run
 module tables
 
-unsigned int[256] MakeCrcTable() {
+function MakeCrcTable() -> unsigned int[256] {
     unsigned int[256] t
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n
@@ -894,7 +917,7 @@ unsigned int[256] MakeCrcTable() {
 
 unsigned int[256] crcTable = MakeCrcTable()
 
-void main() {
+function main() {
     print(crcTable[1])
     print(crcTable[255])
 }
@@ -914,7 +937,7 @@ more than 20,000,000 steps. Only a whole call is run: `five() + 1` is still OS20
 ```okayscript error=OS2020
 module forever
 
-long Spin() {
+function Spin() -> long {
     long n = 0
     while (true) {
         n += 1
@@ -924,7 +947,7 @@ long Spin() {
 
 long value = Spin()
 
-void main() {
+function main() {
     print(value)
 }
 ```
@@ -938,22 +961,18 @@ literal `char`, a string literal `string_view`, `true`/`false` `bool`. Write the
 (`long total = 0`, `unsigned char b = 7`). `var` needs a value: `var x` alone is OS1002.
 
 ```okayscript run
-module inference
-
-void main() {
-    var a = 5
-    var b = 1.5
-    var c = 'x'
-    var d = "hi"
-    var e = true
-    var f = a as long * 3000000000
-    print(a)
-    print(b)
-    print(c)
-    print(d)
-    print(e)
-    print(f)
-}
+var a = 5
+var b = 1.5
+var c = 'x'
+var d = "hi"
+var e = true
+var f = a as long * 3000000000
+print(a)
+print(b)
+print(c)
+print(d)
+print(e)
+print(f)
 ```
 
 ```output
@@ -966,9 +985,9 @@ true
 ```
 
 Sources: `okayscript/native/src/Check.cpp` (types, `Resolve`, `Cast`, literal fitting, definite assignment),
-`okayscript/native/src/Lower.cpp` (overflow checks), `okayscript/std/core.okay` (printing, `Optional`),
-`okayscript/std/text.okay` (`string`, parsing), `okayscript/std/math.okay` (wrapping operations),
-`okayscript/std/dynamic.okay` (`dynamic`, JSON),
+`okayscript/native/src/Lower.cpp` (overflow checks), `okayscript/okay/core.okay` (printing, `Optional`),
+`okayscript/okay/text.okay` (`string`, parsing), `okayscript/okay/math.okay` (wrapping operations),
+`okayscript/okay/dynamic.okay` (`dynamic`, JSON),
 `okayscript/native/tests/run/` (`ints_*`, `float_*`, `char_*`, `str_*`, `string_basic`, `widening`, `casts`,
 `release_wrap`, `dynamic_*`), `okayscript/native/tests/panic/`, `okayscript/native/tests/bad/`, and
 `docs/scripting/okayscript_systems_design.md` sections 15.3, 16, 19, 22 and 62.

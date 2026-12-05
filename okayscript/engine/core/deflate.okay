@@ -29,7 +29,7 @@ const unsigned long kBlockTokens = 65536
 // the base tables from the top (LenCode, DistCode); these tables hold the same answers, computed while compiling
 // (design note 57). A distance up to 256 is looked up directly, a larger one by (distance - 1) >> 7, which is exact
 // because from code 16 on every code covers whole runs of 128.
-unsigned char[259] MakeLenCodes() {
+function MakeLenCodes() -> unsigned char[259] {
     unsigned int[29] base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
     unsigned char[259] t
     for (unsigned long len = 0; len < 259; len++) {
@@ -43,7 +43,7 @@ unsigned char[259] MakeLenCodes() {
 }
 unsigned char[259] lenCodes = MakeLenCodes()
 
-unsigned char[512] MakeDistCodes() {
+function MakeDistCodes() -> unsigned char[512] {
     unsigned int[30] base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
     unsigned char[512] t
     for (unsigned long i = 0; i < 512; i++) {
@@ -61,10 +61,10 @@ unsigned char[512] MakeDistCodes() {
 }
 unsigned char[512] distCodes = MakeDistCodes()
 
-unsigned long LenCode(unsigned long len) {
+function LenCode(unsigned long len) -> unsigned long {
     return lenCodes[len] as unsigned long
 }
-unsigned long DistCode(unsigned long dist) {
+function DistCode(unsigned long dist) -> unsigned long {
     if (dist <= 256) {
         return distCodes[dist] as unsigned long
     }
@@ -81,7 +81,7 @@ struct Writer {
     ptr<unsigned char> ctx
     extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
-    unsafe void Room(ref this, unsigned long extra) {
+    unsafe function Room(ref this, unsigned long extra) {
         unsigned long need = size + extra
         if (need <= room) {
             return
@@ -96,14 +96,14 @@ struct Writer {
         data = grow(ctx, want)
         room = want
     }
-    unsafe void Byte(ref this, unsigned long b) {
+    unsafe function Byte(ref this, unsigned long b) {
         if (size == room) {
             Room(1)
         }
         data[size] = (b & 255) as unsigned char
         size++
     }
-    unsafe void Put(ref this, unsigned long value, unsigned long bits) {
+    unsafe function Put(ref this, unsigned long value, unsigned long bits) {
         acc = acc | (value << nbits)
         nbits += bits
         while (nbits >= 8) {
@@ -113,17 +113,17 @@ struct Writer {
         }
     }
     // Huffman codes go most significant bit first: reversed, then put.
-    unsafe void PutCode(ref this, unsigned long code, unsigned long len) {
+    unsafe function PutCode(ref this, unsigned long code, unsigned long len) {
         Put(Reversed(code, len), len)
     }
-    unsafe void Flush(ref this) {
+    unsafe function Flush(ref this) {
         if (nbits > 0) {
             Byte(acc)
             acc = 0
             nbits = 0
         }
     }
-    unsafe void Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
+    unsafe function Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
         Room(n)
         for (unsigned long i = 0; i < n; i++) {
             data[size + i] = from[i]
@@ -137,7 +137,7 @@ struct Writer {
 // with two queues: the leaves sorted by weight, then by symbol, and the merged nodes in the order they are made; each
 // step merges the two lightest fronts, taking the leaf on a tie. Too deep: the frequencies are halved and it starts
 // again.
-unsafe void BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned long maxBits, ptr<unsigned char> lens) {
+unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned long maxBits, ptr<unsigned char> lens) {
     unsigned int[286] freq
     for (unsigned long i = 0; i < n; i++) {
         freq[i] = freqIn[i]
@@ -230,7 +230,7 @@ unsafe void BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned lon
 }
 
 // Canonical codes from lengths (RFC 1951 section 3.2.2).
-unsafe void BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigned int> codes) {
+unsafe function BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigned int> codes) {
     unsigned int[16] count
     unsigned int[16] next
     for (unsigned long b = 0; b < 16; b++) {
@@ -259,7 +259,7 @@ unsafe void BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigned in
 
 // ---- one dynamic-Huffman block of tokens (a token: the literal or length in the low 16 bits, the distance above; 0 for
 // a literal)
-unsafe void WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long ntok, bool last) {
+unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long ntok, bool last) {
     unsigned int[286] lf
     unsigned int[30] df
     for (unsigned long i = 0; i < 286; i++) {
@@ -476,7 +476,7 @@ unsafe void WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long ntok
 }
 
 // The low `len` bits of `code` in reverse order (Huffman codes go most significant bit first).
-unsigned long Reversed(unsigned long code, unsigned long len) {
+function Reversed(unsigned long code, unsigned long len) -> unsigned long {
     unsigned long r = 0
     unsigned long c = code
     for (unsigned long i = 0; i < len; i++) {
@@ -487,7 +487,7 @@ unsigned long Reversed(unsigned long code, unsigned long len) {
 }
 
 // A stored block's header after the 3 block bits: LEN and NLEN, little-endian (RFC 1951 section 3.2.4).
-unsafe void StoredHeader(ref Writer bw, unsigned long n) {
+unsafe function StoredHeader(ref Writer bw, unsigned long n) {
     bw.Byte(n & 255)
     bw.Byte(n >> 8)
     bw.Byte((n ^ 0xFFFF) & 255)
@@ -495,7 +495,7 @@ unsafe void StoredHeader(ref Writer bw, unsigned long n) {
 }
 
 // The hash of the 3 bytes at p (a multiplicative hash, the top kHashBits bits of a 32-bit product).
-unsafe unsigned long HashAt(ptr<unsigned char> d, unsigned long p) {
+unsafe function HashAt(ptr<unsigned char> d, unsigned long p) -> unsigned long {
     unsigned long x = ((d[p] as unsigned long) << 10) ^ ((d[p + 1] as unsigned long) << 5) ^ (d[p + 2] as unsigned long)
     return ((x * 2654435761) & 0xFFFFFFFF) >> (32 - kHashBits)
 }
@@ -503,7 +503,7 @@ unsafe unsigned long HashAt(ptr<unsigned char> d, unsigned long p) {
 // How many bytes from `at` equal those from `pos`, at most maxLen (pos + maxLen <= the input's size): the C++ compares
 // a byte at a time; this compares 8 at a time while 8 are left, and on a difference counts its equal low bytes (the
 // input is read little-endian, so the first byte is the lowest). The same result.
-unsafe unsigned long MatchLength(ptr<unsigned char> data, unsigned long at, unsigned long pos, unsigned long maxLen) {
+unsafe function MatchLength(ptr<unsigned char> data, unsigned long at, unsigned long pos, unsigned long maxLen) -> unsigned long {
     unsigned long l = 0
     while (l + 8 <= maxLen) {
         unsigned long x = ((data + at + l) as ptr<unsigned long>)[0] ^ ((data + pos + l) as ptr<unsigned long>)[0]
@@ -525,13 +525,13 @@ unsafe unsigned long MatchLength(ptr<unsigned char> data, unsigned long at, unsi
 // ---- the C interface (section 21)
 // Bytes of scratch memory okay_deflate needs for `size` input bytes: the hash heads, a chain link per input byte and
 // a block of tokens, 4 bytes each.
-export "C" unsigned long okay_deflate_scratch(unsigned long size) {
+export "C" function okay_deflate_scratch(unsigned long size) -> unsigned long {
     return 4 * ((1 << kHashBits) + size + kBlockTokens)
 }
 
 // Raw DEFLATE (RFC 1951) of `size` bytes at `data`, into the caller's buffer through grow(ctx, want); the result is the
 // number of bytes written. `scratch` is okay_deflate_scratch(size) bytes, 4-byte aligned.
-export "C" unsigned long okay_deflate(ptr<unsigned char> data, unsigned long size, ptr<unsigned char> scratch, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow) {
+export "C" function okay_deflate(ptr<unsigned char> data, unsigned long size, ptr<unsigned char> scratch, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow) -> unsigned long {
     unsafe {
         var bw = Writer { data = 0 as ptr<unsigned char>, room = 0, size = 0, acc = 0, nbits = 0, ctx = ctx, grow = grow }
         if (size == 0) {   // one empty stored block

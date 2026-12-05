@@ -1,6 +1,6 @@
 module pointers
 
-void main() {
+function main() {
     int x = 5
     unsafe {
         ptr<int> p = &x

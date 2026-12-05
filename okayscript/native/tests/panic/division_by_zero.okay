@@ -1,6 +1,6 @@
 module p6
 
-void main() {
+function main() {
     int a = 10
     int b = 0
     print(a)

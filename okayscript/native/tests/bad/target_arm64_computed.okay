@@ -1,8 +1,8 @@
 module armcomputed
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 // On linux-arm64 the number is turned into the arm64 one while compiling, so it must be known then.
-void main() {
+function main() {
     long n = 1
     string_view msg = "hi\n"
     unsafe {

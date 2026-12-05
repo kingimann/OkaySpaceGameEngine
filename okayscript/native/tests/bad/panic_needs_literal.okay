@@ -2,7 +2,7 @@ module panic_needs_literal
 
 // panic takes a string_view literal: the message is written into the program.
 
-void main() {
+function main() {
     string_view m = "no"
     panic(m)
 }

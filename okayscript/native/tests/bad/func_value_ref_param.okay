@@ -1,8 +1,8 @@
 module func_value_ref_param
 // A function value has read parameters only (section 29).
-void Bump(ref int x) {
+function Bump(ref int x) {
     x += 1
 }
-void main() {
+function main() {
     (int) => void f = Bump
 }

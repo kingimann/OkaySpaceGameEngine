@@ -1,10 +1,10 @@
 module err_not_enum
 
 // An error type is an enum whose cases say what went wrong: `throws int` is refused (OS2093).
-int Get() throws int {
+function Get() -> int throws int {
     return 1
 }
 
-void main() {
+function main() {
     print(Get() catch 0)
 }

@@ -8,11 +8,11 @@ enum High {
     Failed,
 }
 
-int Read() throws Low {
+function Read() -> int throws Low {
     throw Low.Gone
 }
 
-void main() {
+function main() {
     try {
         print(try Read())
     } catch (High e) {

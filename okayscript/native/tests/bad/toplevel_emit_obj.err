@@ -1,0 +1,1 @@
+bad/toplevel_emit_obj.okay:6:1: error OS2113: an object for a C or C++ program has no main of its own, so top-level statements would never run: put them in an `export "C"` function

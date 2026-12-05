@@ -1,7 +1,7 @@
 module old_type_unsigned
 
 // u8 .. u64 are refused; here u16, as a generic's type argument
-void main() {
+function main() {
     List<u16> l = List<unsigned short>()
     print(l.Length())
 }

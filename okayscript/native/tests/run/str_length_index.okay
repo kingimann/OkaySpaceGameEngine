@@ -1,6 +1,6 @@
 module str_length_index
 
-void main() {
+function main() {
     string_view s = "héllo"
     print(s.length)
     print(s.Length())

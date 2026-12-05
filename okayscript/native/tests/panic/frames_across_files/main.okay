@@ -1,12 +1,12 @@
 module pf5
 import lib
 
-int run(int i) {
+function run(int i) -> int {
     int[3] a = [4, 5, 6]
     return lib.twice(a, i)
 }
 
-void main() {
+function main() {
     print(run(2))
     print(run(3))
 }

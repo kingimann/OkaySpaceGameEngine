@@ -8,6 +8,6 @@ struct Grid {
 
 Grid grid = Grid()
 
-void main() {
+function main() {
     print(grid.width)
 }

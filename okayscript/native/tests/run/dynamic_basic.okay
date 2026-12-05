@@ -4,7 +4,7 @@ module dynamic_basic
 // methods, lists and maps built with Push, `d[i]`, `d["key"]` and Set, foreach over both, Copy, and `print(d)`
 // (its JSON text). Every heap block is given back at the end (LiveBlocks() is 0).
 
-long Sum(dynamic list) {
+function Sum(dynamic list) -> long {
     long total = 0
     foreach (v in list) {
         total += v as long
@@ -12,7 +12,7 @@ long Sum(dynamic list) {
     return total
 }
 
-void Run() {
+function Run() {
     dynamic n = 5
     dynamic big = 3000000000
     dynamic f = 2.5
@@ -92,7 +92,7 @@ void Run() {
     print(moved.Count())
 }
 
-void main() {
+function main() {
     Run()
     print(LiveBlocks())
 }

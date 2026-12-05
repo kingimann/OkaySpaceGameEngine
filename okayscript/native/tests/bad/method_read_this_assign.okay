@@ -2,8 +2,8 @@ module m
 
 struct P {
     int x
-    void Set(int v) { x = v }
+    function Set(int v) { x = v }
 }
 
-void main() {
+function main() {
 }

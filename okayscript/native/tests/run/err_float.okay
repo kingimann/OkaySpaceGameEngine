@@ -7,7 +7,7 @@ enum MathError {
     Domain(int code),
 }
 
-double Root(double x) throws MathError {
+function Root(double x) -> double throws MathError {
     if (x < 0.0) {
         throw MathError.Domain(1)
     }
@@ -18,18 +18,18 @@ double Root(double x) throws MathError {
     return r
 }
 
-float Inverse(float x) throws MathError {
+function Inverse(float x) -> float throws MathError {
     if (x == 0.0) {
         throw MathError.Domain(2)
     }
     return 1.0 / x
 }
 
-double Hyp(double a, double b) throws MathError {
+function Hyp(double a, double b) -> double throws MathError {
     return try Root(a * a + b * b)
 }
 
-void main() {
+function main() {
     print(Root(2.0) catch -1.0)
     print(Root(-2.0) catch -1.0)
     print(Hyp(3.0, 4.0) catch 0.0)

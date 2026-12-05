@@ -282,7 +282,7 @@ void emitLongjmp(Image& im) {
 // returns the old value. Scratch: x2 to x4.
 bool emitAtomic(Image& im, const std::string& name) {
     static const std::string kPrefix = "__okay_atomic_";
-    // Threads (OkayScript's std.sync and std.thread, design note 30), from the Arm ARM: MRS and MSR of TPIDR_EL0 (op0 3,
+    // Threads (OkayScript's okay.sync and okay.thread, design note 30), from the Arm ARM: MRS and MSR of TPIDR_EL0 (op0 3,
     // op1 3, CRn 13, CRm 0, op2 2; the thread pointer the program may set itself), YIELD (a hint), and clone (220).
     if (name == "__okay_tp_get") {
         emit32(im, 0xD53BD040u);  // mrs x0, tpidr_el0

@@ -1,6 +1,6 @@
 module str_compare
 
-void main() {
+function main() {
     string_view a = "apple"
     string_view b = "apple"
     string_view c = "apply"

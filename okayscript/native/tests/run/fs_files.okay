@@ -1,27 +1,27 @@
 module fs_files
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
-// std.fs on every target (design note 28): whole files, an open File, appending, Stat, folders made, listed (sorted),
+// okay.fs on every target (design note 28): whole files, an open File, appending, Stat, folders made, listed (sorted),
 // renamed and removed, and the errors (os.IoError, design note 35), all inside a fresh folder under $OKAY_TEST_DIR (the
 // exit test sets it; else the current folder), which is removed at the end. Each step that can fail runs in its own
 // `try` block, so a failure prints the step and the error in words and the next step goes on. The expected output is
 // the same on linux-x64, linux-arm64 and windows-x64.
 
-void Done(string_view what) {
+function Done(string_view what) {
     string line = string(what)
     line.Append(": ok")
     print(line.AsStr())
 }
 
-void Failed(string_view what, os.IoError e) {
+function Failed(string_view what, os.IoError e) {
     string line = string(what)
     line.Append(": ")
     line.Append(os.ErrorText(e))
     print(line.AsStr())
 }
 
-void main() {
+function main() {
     string base = string("")
     if (!os.Env("OKAY_TEST_DIR", ref base)) {
         base.Append(".")
@@ -144,7 +144,7 @@ void main() {
     try { try fs.RemoveAll(root.AsStr()); Done("RemoveAll") } catch (os.IoError e) { Failed("RemoveAll", e) }
     print(fs.Exists(root.AsStr()))
 
-    // the numbers std.os.layer gives, as IoErrors
+    // the numbers okay.os.layer gives, as IoErrors
     match (os.ErrorFromNumber(-11)) {
         Other(n) => print(n)
         _ => print("wrong case")

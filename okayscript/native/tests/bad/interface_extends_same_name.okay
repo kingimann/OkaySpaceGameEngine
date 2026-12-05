@@ -1,9 +1,9 @@
 module interface_extends_same_name
 // An interface cannot list again a method of the interface it extends.
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 interface Solid : Shape {
-    double Area(this)
+    function Area(this) -> double
 }
-void main() {}
+function main() {}

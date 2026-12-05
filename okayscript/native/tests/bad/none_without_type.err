@@ -1,0 +1,1 @@
+bad/none_without_type.okay:5:13: error OS2053: `None` alone needs a `T?` where it goes, to say which one: write `T? x = None`, or Optional<T>.None

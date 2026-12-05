@@ -1,7 +1,7 @@
 module assignparam
 
-void f(int n) {
+function f(int n) {
     n = 1
 }
 
-void main() { f(2) }
+function main() { f(2) }

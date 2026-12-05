@@ -1,0 +1,7 @@
+module struct_lists_number
+import okay.math
+// Round E2: only the built-in number types are math.Number (OS2125).
+struct Money : math.Number {
+    long cents
+}
+function main() {}

@@ -1,0 +1,13 @@
+module m
+// OS2001 (round E1, X13): the name an `is` test gives is seen only where the condition holds
+
+function Half(long n) -> long? {
+    return if (n % 2 == 0) n / 2 else None
+}
+
+function main() {
+    if (Half(10) is Has(v)) {
+        print(v)
+    }
+    print(v)
+}

@@ -1,0 +1,7 @@
+module math_old_name
+import okay.math
+// Round E2: the float names ending in F32 are gone; one generic name serves float and double (OS2120).
+function main() {
+    float x = -2.5
+    print(math.AbsF32(x))
+}

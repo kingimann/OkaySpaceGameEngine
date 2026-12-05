@@ -1,0 +1,34 @@
+// An error that leaves the top-level code ends the program as from a `main` that throws (design notes 51 and 65):
+// the generated `main` takes the type of the error, values are cleaned up first, the error is named on standard
+// error and the exit code is 1. A caught one goes on as usual.
+enum LoadError {
+    Missing,
+    TooBig(int size),
+}
+
+class Note {
+    destructor() {
+        print("cleaned up")
+    }
+}
+
+function Load(int n) -> int throws LoadError {
+    if (n > 3) {
+        throw LoadError.TooBig(n)
+    }
+    return n * 10
+}
+
+Note note = Note()
+int v = Load(5) catch -1
+print(v)
+try {
+    int w = try Load(9)
+    print(w)
+} catch (LoadError e) {
+    print("caught")
+}
+int x = try Load(2)
+print(x)
+int y = try Load(7)
+print(y)

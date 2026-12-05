@@ -1,0 +1,5 @@
+function Add(int a, int b) -> int {
+    return a + b
+}
+int result = Add(10, 20)
+print(result)

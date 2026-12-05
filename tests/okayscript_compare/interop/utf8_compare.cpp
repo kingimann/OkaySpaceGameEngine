@@ -1,6 +1,6 @@
 // A comparative port (docs/scripting/okayscript_systems_design.md section 59): the engine's UTF-8 helpers
 // (engine/include/okay/Core/Utf8.hpp, okay::utf8) against their OkayScript port (okayscript/engine/core/utf8.okay,
-// compiled with `okayscript build --emit obj` and linked here; it decodes and encodes through std.core's Utf8Decode
+// compiled with `okayscript build --emit obj` and linked here; it decodes and encodes through okay.core's Utf8Decode
 // and Utf8Encode, the language's one copy). Random text: well-formed characters of every length, mixed with the
 // broken kinds (a continuation byte alone, a sequence cut short, overlong forms, encoded surrogates, values above
 // U+10FFFF, C0/C1/F5..FF) and plain random bytes. Every function must give the same code points, offsets, lengths and

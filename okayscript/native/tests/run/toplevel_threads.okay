@@ -1,0 +1,23 @@
+// Threads started from the top-level code (design note 65): spawn, Join and a threadlocal (a declaration, so it
+// belongs to the file and the threads' functions can use it; each thread has its own copy).
+import okay.thread
+
+threadlocal long counter = 5
+
+function Count(long n) -> long {
+    for (long i = 0; i < n; i++) {
+        counter++
+    }
+    return counter
+}
+
+var a = spawn Count(1000)
+var b = spawn Count(2000)
+print(a.Join())
+print(b.Join())
+print(counter)
+counter = 100
+int local = 7
+var c = spawn Count(local as long)
+print(c.Join())
+print(Count(1))

@@ -5,7 +5,7 @@ module old_words_as_names
 
 struct String { int n }
 
-void main() {
+function main() {
     String s = String { n = 4 }
     print(s.n)
     long byte = 3

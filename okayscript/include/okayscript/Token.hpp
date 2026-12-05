@@ -17,7 +17,9 @@ enum class Tok {
     PercentEq, BitAnd, BitOr, BitXor, Arrow,  // Arrow: '=>' (lambdas)
     // Added 2026-11-30 (bytecode format 3). Shl and Shr are never made by the lexer (`>>` would break generics such as
     // List<List<int>>): the parser joins two touching '<' or '>' into one. Is: `value is Type`.
-    BitNot, Shl, Shr, Is
+    BitNot, Shl, Shr, Is,
+    // Added 2026-12-05: '->' before a function's result type (`function Add(int a, int b) -> int`).
+    ResultArrow
 };
 
 struct Token {

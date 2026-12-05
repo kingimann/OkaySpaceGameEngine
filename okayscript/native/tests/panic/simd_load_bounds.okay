@@ -1,7 +1,7 @@
 module simd_load_bounds
 
 // T.Load reads lanes i to i + 3: with i = 3 the last one would be data[6], past the end (index 3, length 6).
-void main() {
+function main() {
     float[6] data
     long i = 0
     while (i < 3) { i += 1 }

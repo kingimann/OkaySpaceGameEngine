@@ -1,5 +1,5 @@
 module util.nums
 
-public int sum3(int a, int b, int c) {
+public function sum3(int a, int b, int c) -> int {
     return a + b + c
 }

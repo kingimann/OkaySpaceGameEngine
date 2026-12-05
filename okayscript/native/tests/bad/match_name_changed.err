@@ -1,0 +1,1 @@
+bad/match_name_changed.okay:10:19: error OS2059: `v` points into `s`, which was changed, moved or lent on line 9: it cannot be used after that (what it pointed at may be gone)

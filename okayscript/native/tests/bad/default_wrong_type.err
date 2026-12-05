@@ -1,1 +1,1 @@
-bad/default_wrong_type.okay:2:19: error OS2002: expected int, found string_view
+bad/default_wrong_type.okay:2:24: error OS2002: expected int, found string_view

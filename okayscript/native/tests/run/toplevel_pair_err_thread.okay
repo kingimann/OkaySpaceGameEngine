@@ -1,0 +1,44 @@
+// run/err_thread.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+import okay.thread
+import okay.sync
+
+// Threads and typed errors (design note 35): a spawned function cannot throw (its error would have no one to go to),
+// but it can call functions that do and handle them; every thread's errors stay its own (the error travels in a
+// register, so threads never share it).
+
+enum Bad {
+    Seven(int at),
+}
+
+function Check(long v) -> long throws Bad {
+    if (v % 7 == 0) {
+        throw Bad.Seven(v as int)
+    }
+    return v
+}
+
+function Work(long from) -> long {
+    long good = 0
+    long bad = 0
+    for (long i = from; i < from + 10000; i++) {
+        try {
+            good = good + try Check(i)
+        } catch (Bad e) {
+            match (e) {
+                Seven(at) => bad = bad + at as long
+            }
+        }
+    }
+    return good - bad
+}
+
+List<thread.Handle<long>> hs = List<thread.Handle<long>>()
+for (long t = 0; t < 4; t++) {
+    hs.Push(spawn Work(t * 10000))
+}
+long total = 0
+while (hs.Length() > 0) {
+    total += hs.Pop().Join()
+}
+print(total)
+print(Work(0) + Work(10000) + Work(20000) + Work(30000))  // the same on one thread

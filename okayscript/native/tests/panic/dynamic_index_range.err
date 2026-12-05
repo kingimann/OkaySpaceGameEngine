@@ -1,3 +1,3 @@
 panic: index out of bounds (index 2, length 2)
-  at std.dynamic.dynamic.Get (std/dynamic.okay:269:13)
+  at okay.dynamic.dynamic.Get (okay/dynamic.okay:269:13)
   at main (panic/dynamic_index_range.okay:10:12)

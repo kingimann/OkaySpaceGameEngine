@@ -1,1 +1,1 @@
-bad/class_c_boundary.okay:5:25: error OS2041: a reference to a class object (Node) cannot cross the C boundary: C does not keep the object's count; pass numbers or a struct of them (design note 38)
+bad/class_c_boundary.okay:5:29: error OS2041: a reference to a class object (Node) cannot cross the C boundary: C does not keep the object's count; pass numbers or a struct of them (design note 38)

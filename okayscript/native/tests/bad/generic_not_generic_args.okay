@@ -1,7 +1,7 @@
 module m
 
-int Twice(int x) { return x * 2 }
+function Twice(int x) -> int { return x * 2 }
 
-void main() {
+function main() {
     print(Twice<int>(2))
 }

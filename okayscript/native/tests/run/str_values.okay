@@ -1,11 +1,11 @@
 module strs
 
-void show(string_view s) {
+function show(string_view s) {
     print(s)
     print(s.Length())
 }
 
-void main() {
+function main() {
     string_view s = "hello"
     print(s.Length())
     print(s)

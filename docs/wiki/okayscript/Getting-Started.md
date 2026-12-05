@@ -15,7 +15,7 @@ Contents
 - [Targets](#targets)
 - [Arguments and exit codes](#arguments-and-exit-codes)
 - [Several files](#several-files)
-- [Module files and script files](#module-files-and-script-files)
+- [Program files, module files and script mode](#program-files-module-files-and-script-mode)
 - [Editor support](#editor-support)
 - [Next steps](#next-steps)
 
@@ -56,41 +56,36 @@ or call it with its full path. The rest of this page writes plain `okayscript`.
 
 ## The first program
 
-A module file starts with `module` and a name. `main` is where the program starts.
+Status: **Implemented** (top-level statements, design note 65).
+
+A program is a file of statements. They run from top to bottom; there is no `main` to write and no `module` line.
+This one line is a whole program:
 
 ```okayscript run
-module hello
-
-void main() {
-    print("Hello, world!")
-}
+print("Hello, world!")
 ```
 
 ```output
 Hello, world!
 ```
 
-- `module hello` names the module. It must be the first thing in the file (comments may come before it).
-- `void main()` takes nothing. It returns nothing (exit code 0) or an `int` (the exit code).
 - `print(x)` writes one number, `bool`, `char` or `string_view` and then a newline. `print()` writes only a newline.
+- Save it as `hello.okay` and run it with `okayscript run hello.okay`.
 
-A slightly bigger program with a function, a loop and a variable:
+Declarations (functions, structs, classes, enums, constants) can stand anywhere between the statements, before or
+after the code that uses them. A slightly bigger program with a function, a loop and a variable:
 
 ```okayscript run
-module squares
-
-int Square(int n) {
+function Square(int n) -> int {
     return n * n
 }
 
-void main() {
-    int total = 0
-    for (int i = 1; i <= 4; i++) {
-        print(Square(i))
-        total += Square(i)
-    }
-    print(total)
+int total = 0
+for (int i = 1; i <= 4; i++) {
+    print(Square(i))
+    total += Square(i)
 }
+print(total)
 ```
 
 ```output
@@ -130,17 +125,13 @@ The compiler stops at the first mistake. It prints the file, line and column, an
 source line and a caret under the column, and ends with exit code 2.
 
 ```okayscript error=OS2002
-module oops
-
-void main() {
-    int count = true
-}
+int count = true
 ```
 
 ```text
-oops.okay:4:17: error OS2002: expected int, found bool
-        int count = true
-                    ^
+oops.okay:1:13: error OS2002: expected int, found bool
+    int count = true
+                ^
 ```
 
 The codes are explained on [Common Errors and Solutions](Common-Errors-and-Solutions). A mistake found while the
@@ -148,18 +139,14 @@ program runs (an index out of range, an integer overflow, a division by zero) is
 `panic: ...` and where it happened, and ends with exit code 70.
 
 ```okayscript panic
-module bounds
-
-void main() {
-    int[3] a = [1, 2, 3]
-    int i = 5
-    print(a[i])
-}
+int[3] a = [1, 2, 3]
+int i = 5
+print(a[i])
 ```
 
 ```text
 panic: index out of bounds (index 5, length 3)
-  at main (bounds.okay:6:12)
+  at main (bounds.okay:3:8)
 ```
 
 ## Targets
@@ -186,31 +173,25 @@ them.
 
 ## Arguments and exit codes
 
-`main` can return an `int`: that number is the program's exit code.
+A `return` with an `int` at the top level ends the program with that number as its exit code (`return` alone, or
+the end of the file, gives 0).
 
 ```okayscript run exit=3
-module three
-
-int main() {
-    print("leaving with 3")
-    return 3
-}
+print("leaving with 3")
+return 3
 ```
 
 ```output
 leaving with 3
 ```
 
-Command-line arguments come from `std.os`. `os.Args()` gives a `List<string>`; item 0 is the program's own path.
+Command-line arguments come from `okay.os`. `os.Args()` gives a `List<string>`; item 0 is the program's own path.
 
 ```okayscript run
-module args
-import std.os
+import okay.os
 
-void main() {
-    List<string> a = os.Args()
-    print(a.Length())
-}
+List<string> a = os.Args()
+print(a.Length())
 ```
 
 ```output
@@ -242,11 +223,11 @@ public struct Point {
     int y
 }
 
-public int Dist(Point a, Point b) {
+public function Dist(Point a, Point b) -> int {
     return Abs(a.x - b.x) + Abs(a.y - b.y)
 }
 
-int Abs(int v) {
+function Abs(int v) -> int {
     if (v < 0) {
         return -v
     }
@@ -255,28 +236,34 @@ int Abs(int v) {
 ```
 
 ```okayscript run
-module main
 import geo
 
-void main() {
-    var p = geo.Point { x = 1, y = 2 }
-    var q = geo.Point { x = 4, y = 6 }
-    print(geo.Dist(p, q))
-}
+var p = geo.Point { x = 1, y = 2 }
+var q = geo.Point { x = 4, y = 6 }
+print(geo.Dist(p, q))
 ```
 
 ```output
 7
 ```
 
-Build the main file only (`okayscript build main.okay`); the compiler finds the others through `import`. The rules are
-on [Language Reference](Language-Reference#modules-and-imports).
+Build the main file only (`okayscript build main.okay`); the compiler finds the others through `import`. An imported
+file always starts with `module` and its name and holds only declarations, so importing it never runs anything. The
+rules are on [Language Reference](Language-Reference#modules-and-imports).
 
-## Module files and script files
+## Program files, module files and script mode
 
-The same `okayscript` command has a second mode. A `.okay` file **without** a `module` line is a *script file*: plain
-`okayscript file.okay` runs it on the OkayScript virtual machine, the dynamic scripting mode the engine uses for game
-scripts (numbers are 32-bit floats there, variables hold any value, `function` declares a function).
+Status: **Implemented**.
+
+- A **program file** has no `module` line. Its top-level statements are the program. It may also have an explicit
+  `function main()` instead of top-level statements (not both: OS2110).
+- A **module file** starts with `module name`. It holds declarations only (a statement at its top level is OS2111)
+  and is meant to be imported. The file you build may also be a module file with a `function main()`; that is the
+  older form of a program and still works.
+- The **command** says how a file runs, not the file: `build`, `run` and `check` use the native compiler;
+  `okayscript script file.okay` runs the file on the OkayScript virtual machine, the dynamic scripting mode the engine
+  uses for game scripts (numbers are 32-bit floats there, variables hold any value, `function` declares a function).
+  `okayscript file.okay` with no command is the same as `okayscript script file.okay`.
 
 ```okayscript vm
 var x = 2
@@ -290,9 +277,10 @@ print("hi " + "there")
 hi there
 ```
 
-The two modes do not mix: `okayscript file.okay` on a module file gives a VM parse error, and `okayscript build` on a
-script file gives `error OS1003: a module file starts with \`module name\``. This wiki documents module files; the
-script mode is described in `docs/scripting/okayscript.md`.
+The same text can mean different things in the two modes: `7 / 2` is `3` natively (integer division) and `3.5` on the
+VM, and a top-level variable is a local of the program natively but a global on the VM. So always say which one you
+want: `okayscript run` or `okayscript script`. `okayscript script` on a module file is refused ("this is a module
+file"). This wiki documents the native compiler; the script mode is described in `docs/scripting/okayscript.md`.
 
 ## Editor support
 
@@ -311,4 +299,4 @@ definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Det
 
 Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output
 names), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
-`okayscript/std/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.
+`okayscript/okay/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.

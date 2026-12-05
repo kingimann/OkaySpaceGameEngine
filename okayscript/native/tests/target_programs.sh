@@ -6,7 +6,7 @@
 # Writes <out dir>/<target>/NAME(.exe), NAME.out (standard output), NAME.err (standard error) and expect.txt, one
 # "NAME exit-code" line per program. The programs: hello, float printing, an exit code from main and from a system
 # call, a raw write, imports (a program of two files), long output, deep recursion, and panics with their stack traces
-# (also across files) and exit code 70, and std.os/std.fs (design note 28: the Windows command-line rules, clocks and
+# (also across files) and exit code 70, and okay.os/okay.fs (design note 28: the Windows command-line rules, clocks and
 # the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
 # starting itself with arguments that need quoting), and the thread programs. Their expected files are the exit test's own (run/, panic/).
 set -euo pipefail
@@ -22,7 +22,7 @@ PROGRAMS=(run/hello run/float_print_shortest run/float_basic run/float_functions
 # real clone/futex (ARM64 Linux) and CreateThread/SRW lock (Windows) paths the simulator and stand-ins only model.
 for f in run/thread_*.okay; do PROGRAMS+=("${f%.okay}"); done
 PROGRAMS+=(panic/thread_panic)
-# std.dylib in a Windows program (design note 60): kernel32.dll loaded and called through pointers (Windows only, .targets).
+# okay.dylib in a Windows program (design note 60): kernel32.dll loaded and called through pointers (Windows only, .targets).
 PROGRAMS+=(run/dylib_windows)
 for t in windows-x64 linux-arm64; do
   mkdir -p "$OUT/$t"

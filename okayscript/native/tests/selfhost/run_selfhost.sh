@@ -7,9 +7,9 @@
 # Both lexers dump every token (kind, name, line:column, suffix and L flags, the f64 bits of the number, the text) or
 # the first error (code, line:column, message) of: every .okay file in the repository, random sources made by
 # lexdump_cpp --gen (pieces of the language with random gaps, random bytes, long numbers, repository files with bytes
-# changed or cut short) and, for std.text's ParseF64Status against C's strtod, a file of number texts (status and bits).
-# The dumps must be byte for byte the same, for Scan (--raw) and for LexModule (--module). linux-x64 only (std.os's
-# Args and std.fs's ReadAll are not done on windows-x64 yet). RANDOM_COUNT and SEED change the random part.
+# changed or cut short) and, for okay.text's ParseF64Status against C's strtod, a file of number texts (status and bits).
+# The dumps must be byte for byte the same, for Scan (--raw) and for LexModule (--module). linux-x64 only (okay.os's
+# Args and okay.fs's ReadAll are not done on windows-x64 yet). RANDOM_COUNT and SEED change the random part.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"

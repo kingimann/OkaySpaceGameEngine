@@ -1,6 +1,6 @@
 module broken
 
-void main() {
+function main() {
     int a = 1
     print(a + missing)
 }

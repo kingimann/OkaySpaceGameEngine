@@ -7,7 +7,7 @@ enum E {
 
 struct Door {
     bool shut
-    public void Open(ref this) throws E {
+    public function Open(ref this) throws E {
         if (!shut) {
             throw E.Fail
         }
@@ -15,7 +15,7 @@ struct Door {
     }
 }
 
-void main() {
+function main() {
     var d = Door { shut = true }
     d.Open()
 }

@@ -30,24 +30,24 @@ const std::vector<OsCall>& OsCalls() {
         {"WRITE", 1, 64, "__okay_os_write", 3, nullptr},
         {"OPEN", 2, -1, nullptr, 3, "arm64 has only openat"},
         {"CLOSE", 3, 57, nullptr, 1, nullptr},
-        // openat(dirfd, path, flags, mode): std.os.layer's Linux file opens files and folders with it (AT_FDCWD -100
-        // for a path from the current folder); x86-64 257, arm64 56. Windows: CreateFileW in std/os/windows.okay.
+        // openat(dirfd, path, flags, mode): okay.os.layer's Linux file opens files and folders with it (AT_FDCWD -100
+        // for a path from the current folder); x86-64 257, arm64 56. Windows: CreateFileW in okay/os/windows.okay.
         {"OPENAT", 257, 56, nullptr, 4, nullptr},
         {"WRITEV", 20, 66, "__okay_os_writev", 3, nullptr},
         {"GETPID", 39, 172, "__okay_os_getpid", 0, nullptr},
         {"EXIT", 60, 93, "__okay_os_exit", 1, nullptr},
         {"EXIT_GROUP", 231, 94, "__okay_os_exit", 1, nullptr},
-        // the heap's pages (std.mem): mmap(addr, length, prot, flags, fd, offset) and munmap(addr, length)
+        // the heap's pages (okay.mem): mmap(addr, length, prot, flags, fd, offset) and munmap(addr, length)
         {"MMAP", 9, 222, "__okay_os_mmap", 6, nullptr},
         {"MUNMAP", 11, 215, "__okay_os_munmap", 2, nullptr},
-        // threads (std.sync, std.thread; design note 30): futex(addr, op, value, timeout, addr2, value3),
+        // threads (okay.sync, okay.thread; design note 30): futex(addr, op, value, timeout, addr2, value3),
         // sched_yield(), mprotect(addr, length, prot) for a thread stack's guard page. On windows-x64 these come with
         // the thread part of the OS layer (WindowsOs.cpp): futex with slim reader/writer locks and condition variables.
         {"FUTEX", 202, 98, "__okay_os_futex", 6, nullptr},
         {"SCHED_YIELD", 24, 124, "__okay_os_yield", 0, nullptr},
         {"MPROTECT", 10, 226, "__okay_os_mprotect", 3, nullptr},
-        // std.os.layer's Linux file (okayscript/std/os/linux.okay, design note 28): files, folders, clocks, processes.
-        // Windows does these through kernel32 in the layer's Windows file (std/os/windows.okay), so they have no
+        // okay.os.layer's Linux file (okayscript/okay/os/linux.okay, design note 28): files, folders, clocks, processes.
+        // Windows does these through kernel32 in the layer's Windows file (okay/os/windows.okay), so they have no
         // Windows function here. Calls arm64 lacks are not used: fork (clone with SIGCHLD does it on both), dup2
         // (dup3), renameat (renameat2), stat/newfstatat (statx: one layout on every architecture).
         {"GETDENTS64", 217, 61, nullptr, 3, nullptr},
@@ -64,7 +64,7 @@ const std::vector<OsCall>& OsCalls() {
         {"CLONE", 56, 220, nullptr, 5, nullptr},
         {"EXECVE", 59, 221, nullptr, 3, nullptr},
         {"WAIT4", 61, 260, nullptr, 4, nullptr},
-        // the stack overflow handler of std.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
+        // the stack overflow handler of okay.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
         // old, 8), sigaltstack(new, old), kill(pid, sig)
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
         {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},

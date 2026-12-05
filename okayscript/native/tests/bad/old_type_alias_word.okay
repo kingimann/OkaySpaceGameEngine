@@ -1,6 +1,6 @@
 module old_type_alias_word
 
 // the old alias words sbyte, byte, ushort, uint and ulong are refused; here uint, in a construction call
-void main() {
+function main() {
     print(uint())
 }

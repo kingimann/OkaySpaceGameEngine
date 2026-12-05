@@ -1,0 +1,1 @@
+bad/toplevel_var_in_function.okay:5:11: error OS2112: `count` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a `const`

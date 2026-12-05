@@ -1,6 +1,6 @@
 module casts
 
-void main() {
+function main() {
     int x = 300
     print(x as unsigned char)
     print(x as signed char)

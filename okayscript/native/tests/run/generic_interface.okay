@@ -1,12 +1,12 @@
 module generic_interface
-import std.mem
+import okay.mem
 
 // Generic interfaces (design note 47): `Source<T>` is one interface per type argument; structs, generic structs and
 // constraints use them, and a default body reads T as the instance's argument.
 interface Source<T> {
-    bool Next(ref this, ref T out)
-    T Blank(this)                        // a starting value (a T has no zero of its own)
-    unsigned long Drain(ref this) {
+    function Next(ref this, ref T out) -> bool
+    function Blank(this) -> T                        // a starting value (a T has no zero of its own)
+    function Drain(ref this) -> unsigned long {
         unsigned long n = 0
         T v = Blank()
         while (Next(ref v)) {
@@ -17,20 +17,20 @@ interface Source<T> {
 }
 
 interface Keyed<K, V> {
-    V Lookup(this, K key)
+    function Lookup(this, K key) -> V
 }
 
 interface Sink<T> : Source<T> {
-    void Put(ref this, T v)
+    function Put(ref this, T v)
 }
 
 struct Range : Source<long> {
     long at
     long end
-    long Blank(this) {
+    function Blank(this) -> long {
         return 0
     }
-    bool Next(ref this, ref long out) {
+    function Next(ref this, ref long out) -> bool {
         if (at >= end) {
             return false
         }
@@ -43,13 +43,13 @@ struct Range : Source<long> {
 struct Queue<T> : Sink<T> {
     List<T> items
     unsigned long head
-    T Blank(this) {
+    function Blank(this) -> T {
         return items.Get(0)
     }
-    void Put(ref this, T v) {
+    function Put(ref this, T v) {
         items.Push(v)
     }
-    bool Next(ref this, ref T out) {
+    function Next(ref this, ref T out) -> bool {
         if (head >= items.Length()) {
             return false
         }
@@ -60,13 +60,13 @@ struct Queue<T> : Sink<T> {
 }
 
 struct Squares : Keyed<long, long> {
-    long Lookup(this, long key) {
+    function Lookup(this, long key) -> long {
         return key * key
     }
 }
 
 struct Names : Keyed<int, string_view> {
-    string_view Lookup(this, int key) {
+    function Lookup(this, int key) -> string_view {
         if (key == 1) {
             return "one"
         }
@@ -74,7 +74,7 @@ struct Names : Keyed<int, string_view> {
     }
 }
 
-long Sum(ref Source<long> s) {
+function Sum(ref Source<long> s) -> long {
     long total = 0
     long v = 0
     while (s.Next(ref v)) {
@@ -83,11 +83,11 @@ long Sum(ref Source<long> s) {
     return total
 }
 
-V Pick<K, V, M: Keyed<K, V>>(M m, K k) {
+function Pick<K, V, M: Keyed<K, V>>(M m, K k) -> V {
     return m.Lookup(k)
 }
 
-void Run() {
+function Run() {
     Source<long> r = Range { at = 1, end = 5 }
     print(Sum(ref r))                        // 1 + 2 + 3 + 4
     Queue<string_view> q = Queue<string_view> { items = List<string_view>(), head = 0 }
@@ -110,6 +110,6 @@ void Run() {
     print(plain.Drain())                  // the default called on the struct
 }
 
-void main() {
+function main() {
     Run()
 }

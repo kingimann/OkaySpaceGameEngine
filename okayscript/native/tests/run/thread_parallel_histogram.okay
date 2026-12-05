@@ -1,30 +1,30 @@
 module thread_parallel_histogram
-import std.thread
-import std.sync
-import std.math
+import okay.thread
+import okay.sync
+import okay.math
 
 // A histogram of 400000 pseudo-random values in 16 buckets, made by 6 threads into Atomics, and once more on the
 // main thread alone: the two must be the same, bucket for bucket.
 sync.Atomic<long>[16] buckets
 
-unsigned long Value(unsigned long i) {
-    unsigned long x = math.WrappingMul(i + 1, 6364136223846793005)
+function Value(unsigned long i) -> unsigned long {
+    unsigned long x = (i + 1) *% 6364136223846793005
     x = x ^ (x >> 29)
-    x = math.WrappingMul(x, 1442695040888963407)
+    x *%= 1442695040888963407
     return x >> 60
 }
 
 struct HistJob {
     unsigned char unused
 
-    void Run(this, unsigned long first, unsigned long end) {
+    function Run(this, unsigned long first, unsigned long end) {
         for (unsigned long i = first; i < end; i++) {
             buckets[Value(i)].Add(1, sync.Order.Relaxed)
         }
     }
 }
 
-void main() {
+function main() {
     thread.ParallelFor(sync.Shared<HistJob>(HistJob()), 400000 as unsigned long, 6 as unsigned long)
     long[16] alone
     for (unsigned long i = 0; i < 400000; i++) {

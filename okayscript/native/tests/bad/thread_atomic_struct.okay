@@ -1,11 +1,11 @@
 module thread_atomic_struct
-import std.sync
+import okay.sync
 
 struct Pair {
     long a
     long b
 }
 
-void main() {
+function main() {
     sync.Atomic<Pair> p = sync.Atomic<Pair>(Pair())
 }

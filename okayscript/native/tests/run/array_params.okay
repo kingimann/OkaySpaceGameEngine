@@ -1,22 +1,22 @@
 module arrparams
 
-int total(int[4] a) {
+function total(int[4] a) -> int {
     int s = 0
     foreach (x in a) s += x
     return s
 }
 
-int[3] triple(int x) {
+function triple(int x) -> int[3] {
     return [x, x * 2, x * 3]
 }
 
-int modify(int[3] a) {
+function modify(int[3] a) -> int {
     int[3] mine = a
     mine[0] = 99
     return mine[0] + a[0]
 }
 
-void main() {
+function main() {
     int[4] a = [1, 2, 3, 4]
     print(total(a))              // 10
     var t = triple(5)

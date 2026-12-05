@@ -1,7 +1,7 @@
 module export_generic
 
-export "C" T Twice<T>(T x) {
+export "C" function Twice<T>(T x) -> T {
     return x + x
 }
 
-void main() {}
+function main() {}

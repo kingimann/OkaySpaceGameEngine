@@ -7,17 +7,17 @@ enum E {
 }
 
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 struct Square : Shape {
     double side
-    public double Area(this) throws E {
+    public function Area(this) -> double throws E {
         return side * side
     }
 }
 
-void main() {
+function main() {
     var s = Square { side = 2.0 }
     print(s.Area() catch 0.0)
 }

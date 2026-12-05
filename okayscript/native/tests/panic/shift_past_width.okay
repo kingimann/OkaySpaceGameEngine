@@ -1,6 +1,6 @@
 module p9
 
-void main() {
+function main() {
     int s = 40
     print(1 << s)
 }

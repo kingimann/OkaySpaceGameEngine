@@ -20,7 +20,7 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 - [Exclusive change](#exclusive-change)
 - [ref results](#ref-results)
 - [Module variables](#module-variables)
-- [The heap: std.mem](#the-heap-stdmem)
+- [The heap: okay.mem](#the-heap-okaymem)
 - [Box](#box)
 - [unsafe and raw pointers](#unsafe-and-raw-pointers)
 - [Classes: shared objects with reference counts](#classes-shared-objects-with-reference-counts)
@@ -53,7 +53,7 @@ stand-ins of the Windows functions in the tests here, and on real machines in a 
 
 ## Values that need cleanup
 
-A type **needs cleanup** when it has a `Cleanup` method or holds a value that needs cleanup. The standard library's
+A type **needs cleanup** when it has a destructor or holds a value that needs cleanup. The standard library's
 `string`, `List<T>`, `Map<K, V>`, `Box<T>`, `fs.File`, `sync.Mutex<T>`, `sync.Channel<T>`, `dynamic` and every class
 reference need cleanup. Numbers, `bool`, `char`, `string_view`, raw pointers, plain enums, and structs and arrays made only of those do
 not.
@@ -64,8 +64,9 @@ The difference matters for one thing: **a value that needs cleanup moves; every 
 
 **Status: Implemented** on all three targets.
 
-A struct can have one cleanup method, written exactly `void Cleanup(ref this)`. The compiler calls it; calling it by
-hand is refused (OS2045). A value is cleaned up:
+A struct or class can have one destructor, written `destructor() { ... }` in its declaration (no `function`, no
+`this`, no parameters; before 2026-12-05 it was a method `void Cleanup(ref this)`, now OS2101). The compiler calls it;
+calling it by hand is refused (OS2045). A value is cleaned up:
 
 - when the block that declared its variable ends (the newest variable first);
 - when its variable is given a new value (the old value is cleaned up first);
@@ -73,14 +74,17 @@ hand is refused (OS2045). A value is cleaned up:
 - on `return`, `break` and `continue`, for the variables they leave;
 - on the error path of a [typed error](Functions-and-Control-Flow), exactly as on `return`.
 
-A struct's own `Cleanup` runs first, then its fields are cleaned up in the order they are declared.
+The variables of a program file's top-level code (design note 65) are locals of the program's `main`: they end in
+the reverse order of their declarations after the last statement, at a top-level `return`, or when an error leaves the
+top-level code; then the module variables of the imported modules that hold a class reference, then (in a debug
+build) the leak report. A panic ends the program without cleanup, as anywhere.
+
+A struct's own destructor runs first, then its fields are cleaned up in the order they are declared.
 
 ```okayscript run
-module main
-
 struct Noisy {
     string_view name
-    void Cleanup(ref this) {
+    destructor() {
         print(name)
     }
 }
@@ -88,18 +92,16 @@ struct Noisy {
 struct Pair {
     Noisy first
     Noisy second
-    void Cleanup(ref this) {
+    destructor() {
         print("pair")
     }
 }
 
-void main() {
-    Pair p = Pair { first = Noisy { name = "first" }, second = Noisy { name = "second" } }
-    Noisy a = Noisy { name = "a" }
-    Noisy b = Noisy { name = "b" }
-    b = Noisy { name = "new b" }
-    print("end of main")
-}
+Pair p = Pair { first = Noisy { name = "first" }, second = Noisy { name = "second" } }
+Noisy a = Noisy { name = "a" }
+Noisy b = Noisy { name = "b" }
+b = Noisy { name = "new b" }
+print("end of main")
 ```
 
 ```output
@@ -112,26 +114,31 @@ first
 second
 ```
 
-`Cleanup` cannot be called by hand:
+A destructor cannot be called by hand:
 
 ```okayscript error=OS2045
 module main
 
-void main() {
-    string s = string("x")
-    s.Cleanup()
+struct Temp {
+    long id
+    destructor() { print(id) }
+}
+
+function main() {
+    Temp t = Temp { id = 1 }
+    t.destructor()
 }
 ```
 
 ```text
-main.okay:5:7: error OS2045: Cleanup runs by itself when the owner of the value ends; it is not called by hand
-        s.Cleanup()
+main.okay:10:7: error OS2045: the destructor runs by itself when the owner of the value ends; it is not called by hand
+        t.destructor()
           ^
 ```
 
-A value that needs cleanup must be valid as all zero bytes, and `Cleanup` of an all-zero value must do nothing:
+A value that needs cleanup must be valid as all zero bytes, and the destructor of an all-zero value must do nothing:
 arrays, fields and `T()` start as zeros, and such a value may be cleaned up without ever being set to anything else.
-The standard library's types follow this rule; your own `Cleanup` methods must too (for example, test a pointer field
+The standard library's types follow this rule; your own destructors must too (for example, test a pointer field
 for 0 before freeing it).
 
 ## Moves
@@ -145,7 +152,7 @@ refused until it is given a value again:
 ```okayscript error=OS2059
 module main
 
-void main() {
+function main() {
     string a = string("hello")
     string b = a
     print(a.AsStr())
@@ -174,7 +181,7 @@ The rules the checker applies:
 ```okayscript error=OS2058
 module main
 
-void main() {
+function main() {
     List<string> names = List<string>()
     names.Push(string("ann"))
     string first = names[0]
@@ -188,27 +195,25 @@ main.okay:6:20: error OS2058: a string cannot move out of a field, an element or
 ```
 
 This program shows moves into a function, out of a function, on one path of an `if`, and in a loop. `LiveBlocks()`
-(from `std.mem`, always available) counts the heap blocks still in use; 0 at the end means nothing leaked.
+(from `okay.mem`, always available) counts the heap blocks still in use; 0 at the end means nothing leaked.
 
 ```okayscript run
-module main
-
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
 
-Res Make(int id) {
+function Make(int id) -> Res {
     return Res { id = id }
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
     print(r.id)
 }
 
-void Maybe(bool give) {
+function Maybe(bool give) {
     Res a = Make(30)
     if (give) {
         Keep(own a)
@@ -216,21 +221,19 @@ void Maybe(bool give) {
     print(0)
 }
 
-void main() {
-    Res a = Make(1)
-    Res b = a              // moves: only b is cleaned up
-    Maybe(true)            // a moves into Keep, which cleans it up
-    Maybe(false)           // a stays, and is cleaned up at the end of Maybe
-    for (int i = 0; i < 2; i++) {
-        Res r = Make(100 + i)
-        Keep(own r)        // moved out every round
-    }
-    List<string> words = List<string>()
-    words.Push(string("kept"))
-    string last = words.Pop()
-    print(last.AsStr())
-    print(words.Length())
+Res a = Make(1)
+Res b = a              // moves: only b is cleaned up
+Maybe(true)            // a moves into Keep, which cleans it up
+Maybe(false)           // a stays, and is cleaned up at the end of Maybe
+for (int i = 0; i < 2; i++) {
+    Res r = Make(100 + i)
+    Keep(own r)        // moved out every round
 }
+List<string> words = List<string>()
+words.Push(string("kept"))
+string last = words.Pop()
+print(last.AsStr())
+print(words.Length())
 ```
 
 ```output
@@ -252,20 +255,16 @@ Values that do not need cleanup are copied. A struct of numbers can be used afte
 copy does not change the original:
 
 ```okayscript run
-module main
-
 struct Point {
     int x
     int y
 }
 
-void main() {
-    Point a = Point { x = 1, y = 2 }
-    Point b = a
-    b.x = 10
-    print(a.x)
-    print(b.x)
-}
+Point a = Point { x = 1, y = 2 }
+Point b = a
+b.x = 10
+print(a.x)
+print(b.x)
 ```
 
 ```output
@@ -294,19 +293,17 @@ Every parameter has one of three modes. The mode is written before the parameter
   element, a `ref` result), not a constant (OS2022).
 - `own` at the call is optional; it documents the move.
 - A `ref` parameter cannot have a default value (OS2066).
-- Methods use the same words for `this`: `void M(this)` reads, `void M(ref this)` changes, `T M(own this)` takes
+- Methods use the same words for `this`: `function M(this)` reads, `function M(ref this)` changes, `function M(own this) -> T` takes
   (see [Structures and Objects](Structures-and-Objects#methods)).
 
 ```okayscript run
-module main
-
-void Grow(ref List<int> list, int n) {
+function Grow(ref List<int> list, int n) {
     for (int i = 0; i < n; i++) {
         list.Push(i)
     }
 }
 
-int Sum(List<int> list) {
+function Sum(List<int> list) -> int {
     int total = 0
     for (unsigned long i = 0; i < list.Length(); i++) {
         total += list[i]
@@ -314,17 +311,15 @@ int Sum(List<int> list) {
     return total
 }
 
-void Consume(own List<int> list) {
+function Consume(own List<int> list) {
     print(list.Length())
 }                                  // list is cleaned up here
 
-void main() {
-    List<int> numbers = List<int>()
-    Grow(ref numbers, 5)
-    print(Sum(numbers))
-    Consume(own numbers)
-    print(LiveBlocks())
-}
+List<int> numbers = List<int>()
+Grow(ref numbers, 5)
+print(Sum(numbers))
+Consume(own numbers)
+print(LiveBlocks())
 ```
 
 ```output
@@ -336,9 +331,9 @@ void main() {
 ```okayscript error=OS2048
 module main
 
-void Inc(ref int n) { n += 1 }
+function Inc(ref int n) { n += 1 }
 
-void main() {
+function main() {
     int a = 1
     Inc(a)
 }
@@ -358,11 +353,11 @@ struct Point {
     int y
 }
 
-void Show(Point p) {
+function Show(Point p) {
     p.x = 5
 }
 
-void main() {
+function main() {
     Point p = Point { x = 1, y = 2 }
     Show(p)
 }
@@ -377,13 +372,13 @@ main.okay:9:5: error OS2006: `p` is a parameter: it can be read, not changed (`r
 ```okayscript error=OS2057
 module main
 
-void Keep(own string s) { print(s.AsStr()) }
+function Keep(own string s) { print(s.AsStr()) }
 
-void Use(string s) {
+function Use(string s) {
     Keep(own s)
 }
 
-void main() {
+function main() {
     string s = string("x")
     Use(s)
 }
@@ -409,13 +404,13 @@ two different elements or two different fields are allowed.
 ```okayscript error=OS2049
 module main
 
-void Swap(ref int a, ref int b) {
+function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-void main() {
+function main() {
     int x = 1
     Swap(ref x, ref x)
 }
@@ -439,32 +434,28 @@ A function may return `ref T`: a place inside one of its parameters, not a copy.
 statement (read, assigned, passed as `ref`, or used to call a method); it cannot be stored. `List.At(i)` and
 `Map.At(key)` work this way, and so does `list[i] = v`.
 
-- `ref T At(ref this, ...)`: the place can be changed.
-- `ref T Get(this, ...)` (no `ref` parameter): the place can only be read (OS2006 if written).
+- `function At(ref this, ...) -> ref T`: the place can be changed.
+- `function Get(this, ...) -> ref T` (no `ref` parameter): the place can only be read (OS2006 if written).
 - The place must be inside a `ref` parameter, a read parameter, memory behind a raw pointer in `unsafe`, or another
   `ref` result of those. A `ref` result into a local is refused (OS2061).
 
 ```okayscript run
-module main
-
 struct Scores {
     int[4] values
 
-    ref int At(ref this, unsigned long i) {
+    function At(ref this, unsigned long i) -> ref int {
         return values[i]
     }
-    ref int Get(this, unsigned long i) {
+    function Get(this, unsigned long i) -> ref int {
         return values[i]
     }
 }
 
-void main() {
-    Scores s = Scores { values = [1, 2, 3, 4] }
-    s.At(2) = 30
-    s.At(1) += 5
-    print(s.Get(2))
-    print(s.Get(1))
-}
+Scores s = Scores { values = [1, 2, 3, 4] }
+s.At(2) = 30
+s.At(1) += 5
+print(s.Get(2))
+print(s.Get(1))
 ```
 
 ```output
@@ -475,12 +466,12 @@ void main() {
 ```okayscript error=OS2061
 module main
 
-ref int Bad() {
+function Bad() -> ref int {
     int x = 5
     return x
 }
 
-void main() {
+function main() {
     print(Bad())
 }
 ```
@@ -497,14 +488,16 @@ main.okay:5:12: error OS2061: `x` is a local: it ends when the function returns,
 
 A module variable (a variable written outside any function) starts as zeros or with a value known while compiling.
 It cannot hold a value that needs cleanup (OS2060), with one exception: a class reference written `C?` (it starts as
-`None` and is cleaned up when `main` ends). Keep a `List` or a `string` in `main` and lend it with `ref`.
+`None` and is cleaned up when `main` ends). Keep a `List` or a `string` in `main` (or in the top-level code of a
+program file, where any type works) and lend it with `ref`. A program file has no module variables of its own besides
+`const` and `threadlocal` ones: its top-level variables are locals of its `main`.
 
 ```okayscript error=OS2060
 module main
 
 List<int> numbers
 
-void main() {
+function main() {
 }
 ```
 
@@ -516,23 +509,23 @@ main.okay:3:11: error OS2060: a module variable cannot hold a List<int>: it need
 
 A module variable holding `C?` is still refused in a program that starts threads (OS2060).
 
-## The heap: std.mem
+## The heap: okay.mem
 
 **Status: Implemented** on all three targets.
 
-`std.mem` (the file `okayscript/std/mem.okay`) is the allocator, written in OkayScript. Its public names can be used
-without an `import` (it is part of the prelude); write `import std.mem` to call them as `mem.Alloc`. The functions that
+`okay.mem` (the file `okayscript/okay/mem.okay`) is the allocator, written in OkayScript. Its public names can be used
+without an `import` (it is part of the prelude); write `import okay.mem` to call them as `mem.Alloc`. The functions that
 hand out raw memory are `unsafe`:
 
 | Function | What it does |
 |---|---|
-| `unsafe ptr<unsigned char> Alloc(unsigned long size)` | `size` bytes (at least 1), 16-byte aligned, **not cleared**. Out of memory is a panic. |
-| `unsafe void Free(ptr<unsigned char> p, unsigned long size)` | gives back a block; `size` must be the size it was allocated with. Free of a null pointer does nothing. |
-| `unsafe ptr<unsigned char> Realloc(ptr<unsigned char> p, unsigned long oldSize, unsigned long newSize)` | the same block if both sizes round to the same size class, else a new block with the first `min(oldSize, newSize)` bytes copied and the old one freed |
-| `unsafe void CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes; the two ranges must not overlap |
-| `unsafe void MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes when the ranges may overlap |
-| `long LiveBlocks()` | blocks handed out and not freed: 0 at the end of a program that cleaned up everything |
-| `long LiveObjects()` | class objects alive (debug builds; always 0 in release builds) |
+| `unsafe function Alloc(unsigned long size) -> ptr<unsigned char>` | `size` bytes (at least 1), 16-byte aligned, **not cleared**. Out of memory is a panic. |
+| `unsafe function Free(ptr<unsigned char> p, unsigned long size)` | gives back a block; `size` must be the size it was allocated with. Free of a null pointer does nothing. |
+| `unsafe function Realloc(ptr<unsigned char> p, unsigned long oldSize, unsigned long newSize) -> ptr<unsigned char>` | the same block if both sizes round to the same size class, else a new block with the first `min(oldSize, newSize)` bytes copied and the old one freed |
+| `unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes; the two ranges must not overlap |
+| `unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)` | copies n bytes when the ranges may overlap |
+| `function LiveBlocks() -> long` | blocks handed out and not freed: 0 at the end of a program that cleaned up everything |
+| `function LiveObjects() -> long` | class objects alive (debug builds; always 0 in release builds) |
 
 How it works: blocks of up to 4096 bytes come from nine size classes (16 to 4096 bytes) with free lists, refilled from
 1 MiB chunks taken from the operating system; a larger block is its own mapping and goes back to the system when freed.
@@ -544,26 +537,23 @@ it is undefined (the program may crash or read garbage). That is why these funct
 `string`, `List`, `Map`, `Box` and classes, which call them correctly.
 
 ```okayscript run
-module main
-import std.mem
+import okay.mem
 
-unsafe void Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
+unsafe function Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
     for (unsigned long i = 0; i < n; i++) {
         p[i] = v
     }
 }
 
-void main() {
-    unsafe {
-        ptr<unsigned char> block = mem.Alloc(16)
-        Fill(block, 16, 7)
-        block = mem.Realloc(block, 16, 64)
-        print(block[15])
-        print(mem.LiveBlocks())
-        mem.Free(block, 64)
-    }
+unsafe {
+    ptr<unsigned char> block = mem.Alloc(16)
+    Fill(block, 16, 7)
+    block = mem.Realloc(block, 16, 64)
+    print(block[15])
     print(mem.LiveBlocks())
+    mem.Free(block, 64)
 }
+print(mem.LiveBlocks())
 ```
 
 ```output
@@ -583,21 +573,19 @@ or enum that contains itself directly is refused with OS2018).
 | Member | What it does |
 |---|---|
 | `Box<T>(value)` | makes a Box holding `value` (moved in) |
-| `ref T Get(this)` | the T, to read, inside one statement (`b.Get().x`) |
-| `ref T At(ref this)` | the T, to change, inside one statement (`b.At().x = 5`) |
-| `T Take(own this)` | the T, moved out; the Box ends |
+| `function Get(this) -> ref T` | the T, to read, inside one statement (`b.Get().x`) |
+| `function At(ref this) -> ref T` | the T, to change, inside one statement (`b.At().x = 5`) |
+| `function Take(own this) -> T` | the T, moved out; the Box ends |
 
 A long chain of Boxes (a million nodes) is cleaned up with a loop, not recursion, so it does not run out of stack.
 
 ```okayscript run
-module main
-
 enum Tree {
     Leaf,
     Node(long value, Box<Tree> left, Box<Tree> right),
 }
 
-Tree Build(long lo, long hi) {
+function Build(long lo, long hi) -> Tree {
     if (lo > hi) {
         return Tree.Leaf
     }
@@ -605,14 +593,14 @@ Tree Build(long lo, long hi) {
     return Tree.Node(mid, Box<Tree>(Build(lo, mid - 1)), Box<Tree>(Build(mid + 1, hi)))
 }
 
-long Sum(Tree t) {
+function Sum(Tree t) -> long {
     match (t) {
         Leaf => return 0
         Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
     }
 }
 
-void Work() {
+function Work() {
     Tree t = Build(1, 100)
     print(Sum(t))
     print(LiveBlocks())
@@ -622,10 +610,8 @@ void Work() {
     print(plain)
 }
 
-void main() {
-    Work()
-    print(LiveBlocks())
-}
+Work()
+print(LiveBlocks())
 ```
 
 ```output
@@ -650,7 +636,7 @@ needs an `unsafe { ... }` block or an `unsafe` function; using it elsewhere is r
 | `p[i]` | the i-th T after p (no bounds check) |
 | `p + n`, `p - n` | n T's further or back (the address moves by `n * SizeOf<T>()`) |
 | `p as unsigned long`, `n as ptr<T>`, `p as ptr<U>` | casts between pointers and whole numbers, and between pointer types |
-| calling an `unsafe` function | `unsafe void Poke(ptr<int> p) { ... }` |
+| calling an `unsafe` function | `unsafe function Poke(ptr<int> p) { ... }` |
 | calling an `extern "C"` function or a C function pointer | see [Native Library Interoperability](Native-Library-Interoperability) |
 | `CleanupAt(p)`, `CleanupAndFree(p, size)` | run the cleanup of the value p points at (and free its block): what `List` and `Box` use |
 
@@ -658,8 +644,6 @@ There is no `null` keyword: a null pointer is `0 as ptr<T>`. Nothing checks a po
 stale pointer crashes the program with a segmentation fault (no panic message), or reads garbage.
 
 ```okayscript run
-module main
-
 struct Four {
     int a
     int b
@@ -667,33 +651,31 @@ struct Four {
     int d
 }
 
-unsafe void Poke(ptr<int> p, int v) {
+unsafe function Poke(ptr<int> p, int v) {
     *p = v
 }
 
-void main() {
-    int x = 5
-    unsafe {
-        ptr<int> p = &x
-        *p = 42
-        Poke(p, *p + 1)
-    }
-    print(x)
-
-    var f = Four { a = 0, b = 0, c = 0, d = 0 }
-    unsafe {
-        ptr<int> q = &f as ptr<int>
-        for (int i = 0; i < 4; i++) {
-            q[i] = (i + 1) * 10
-        }
-        ptr<int> last = q + 3
-        print(*last)
-        unsigned int v = 16909060
-        ptr<unsigned char> bytes = &v as ptr<unsigned char>
-        print(bytes[0])
-    }
-    print(f.b)
+int x = 5
+unsafe {
+    ptr<int> p = &x
+    *p = 42
+    Poke(p, *p + 1)
 }
+print(x)
+
+var f = Four { a = 0, b = 0, c = 0, d = 0 }
+unsafe {
+    ptr<int> q = &f as ptr<int>
+    for (int i = 0; i < 4; i++) {
+        q[i] = (i + 1) * 10
+    }
+    ptr<int> last = q + 3
+    print(*last)
+    unsigned int v = 16909060
+    ptr<unsigned char> bytes = &v as ptr<unsigned char>
+    print(bytes[0])
+}
+print(f.b)
 ```
 
 ```output
@@ -706,7 +688,7 @@ void main() {
 ```okayscript error=OS2009
 module main
 
-void main() {
+function main() {
     int x = 5
     ptr<int> p = &x
 }
@@ -728,12 +710,12 @@ up. The collections are written to avoid this; your own `unsafe` code must too.
 **Status: Implemented** on all three targets (design note section 38).
 
 A `class` is a type whose values are **references** to one object on the heap. Copying a reference adds one to the
-object's count; a reference that ends takes one away; when the count reaches zero the object's `Cleanup` runs, its
+object's count; a reference that ends takes one away; when the count reaches zero the object's destructor runs, its
 fields are cleaned up and its block is freed. There is no tracing garbage collector.
 
 - A class reference is 8 bytes and never empty. A reference that may be missing is written `C?` (see
   [Weak fields](#weak-fields) and [Structures and Objects](Structures-and-Objects#optional-values)).
-- `C(args)` makes an object (its `Init` runs, as for a struct). `C { field = value }` also makes one, without `Init`.
+- `C(args)` makes an object (its constructor runs, as for a struct). `C { field = value }` also makes one, without it.
 - A read parameter (and every method's `this`) borrows the reference without changing the count, so calling a method
   costs a pointer argument. A borrowed reference that is kept (stored, returned, captured) is counted then.
 - Fields can be changed through any reference, also through a read parameter: an object is shared on purpose.
@@ -741,30 +723,29 @@ fields are cleaned up and its block is freed. There is no tracing garbage collec
 - Returning a local or passing with `own` moves the reference (no count change).
 
 ```okayscript run
-module main
-import std.mem
+import okay.mem
 
 class Counter {
     long id
     long hits = 10
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Hit(ref this) {
+    function Hit(ref this) {
         hits += 1
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id * 100 + hits)
     }
 }
 
-void HitTwice(Counter c) {
+function HitTwice(Counter c) {
     c.Hit()
     c.Hit()
 }
 
-void Run() {
+function Run() {
     Counter a = Counter(1)
     Counter b = a          // the same object: two references
     b.Hit()
@@ -772,15 +753,13 @@ void Run() {
     print(a.hits)          // 13: every reference sees the change
     print(a == b)
     Counter d = Counter(2)
-    d = Counter(3)         // object 2 has no reference left: its Cleanup prints 210
+    d = Counter(3)         // object 2 has no reference left: its destructor prints 210
     print(mem.LiveObjects())
 }                          // object 3 (310), then object 1 (113)
 
-void main() {
-    Run()
-    print(mem.LiveObjects())
-    print(mem.LiveBlocks())
-}
+Run()
+print(mem.LiveObjects())
+print(mem.LiveBlocks())
 ```
 
 ```output
@@ -809,7 +788,7 @@ to reach an object in that call (OS2049).
 
 **Threads.** An ordinary class's count is not atomic, so its objects cannot go to another thread (OS2082, OS2083).
 A `shareable class` counts with atomic operations and may; its fields must be safe to share (OS2097) and are set only in
-`Init` (OS2098). See [Multithreading and Async](Multithreading-and-Async#shareable-classes).
+the constructor (OS2098). See [Multithreading and Async](Multithreading-and-Async#shareable-classes).
 
 **Cost.** A class object has a 16-byte header (strong count, weak count, busy word); in a debug build 8 more bytes
 point at the record of the place that made it (for the leak report). A program that uses no class compiles to the same
@@ -828,45 +807,42 @@ child pointing back at its parent) are written without leaking.
 - Weak fields work in structs too; such a struct then needs cleanup.
 
 ```okayscript run
-module main
-import std.mem
+import okay.mem
 
 class Node {
     long id
     weak Node parent
     List<Node> children
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Add(Node c) {
+    function Add(Node c) {
         children.Push(c)
         c.parent = this
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
 
-long ParentId(Node n) {
+function ParentId(Node n) -> long {
     match (n.parent) {
         Has(p) => return p.id
         None => return -1
     }
 }
 
-void main() {
-    Node leaf = Node(3)
-    {
-        Node root = Node(1)
-        Node mid = Node(2)
-        root.Add(mid)
-        mid.Add(leaf)
-        print(ParentId(leaf))
-        print(mem.LiveObjects())
-    }                            // root ends, then mid: leaf is still held here
+Node leaf = Node(3)
+{
+    Node root = Node(1)
+    Node mid = Node(2)
+    root.Add(mid)
+    mid.Add(leaf)
     print(ParentId(leaf))
-}
+    print(mem.LiveObjects())
+}                            // root ends, then mid: leaf is still held here
+print(ParentId(leaf))
 ```
 
 ```output
@@ -888,24 +864,20 @@ a report to **standard error**, with the class and the place (file, line, column
 would have (the exit code is not changed). Release builds count nothing and print nothing.
 
 ```okayscript run
-module main
-
 class Person {
     string_view name
     Person? friend
 
-    void Init(ref this, string_view n) {
+    constructor(string_view n) {
         name = n
     }
 }
 
-void main() {
-    Person a = Person("Ann")
-    Person b = Person("Bob")
-    a.friend = Optional<Person>.Has(b)
-    b.friend = Optional<Person>.Has(a)
-    print("end of main")
-}
+Person a = Person("Ann")
+Person b = Person("Bob")
+a.friend = Optional<Person>.Has(b)
+b.friend = Optional<Person>.Has(a)
+print("end of main")
 ```
 
 ```output
@@ -916,8 +888,8 @@ Standard error of the debug build:
 
 ```text
 leak check: 2 class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)
-  1 Person made at main.okay:13:16
-  1 Person made at main.okay:14:16
+  1 Person made at main.okay:10:12
+  1 Person made at main.okay:11:12
 ```
 
 The fix is to make one side `weak` (for example `weak Person friend`), or to cut the link by hand before the objects
@@ -937,34 +909,30 @@ panics:
 | `Pop on an empty List` | `List.Pop()` with no items |
 | `the Map has no such key` | `Map.Get(key)` / `Map.At(key)` for a missing key |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | the class "busy" check above |
-| ``Machine.Init did not set `main` (a reference to a class object is never empty)`` | an `Init` that left a class-reference field unset |
-| `out of memory` | `std.mem` could not get more memory from the operating system |
+| ``the constructor of Machine did not set `main` (a reference to a class object is never empty)`` | a constructor that left a class-reference field unset |
+| `out of memory` | `okay.mem` could not get more memory from the operating system |
 | `this slot of the Map is empty` | `Map.KeyAt(s)` / `Map.ValueAt(s)` of a slot that holds nothing |
 | `integer overflow in int addition` (and the other operations) | debug builds only; see [Data Types and Variables](Data-Types-and-Variables) |
 
 ```okayscript panic
-module main
-
-void main() {
-    List<int> list = List<int>()
-    list.Push(1)
-    list.Push(2)
-    list.Push(3)
-    print(list[3])
-}
+List<int> list = List<int>()
+list.Push(1)
+list.Push(2)
+list.Push(3)
+print(list[3])
 ```
 
 ```text
 panic: index out of bounds (index 3, length 3)
-  at std.collections.List<int>.Get (std/collections.okay:89:9)
-  at main (main.okay:8:15)
+  at okay.collections.List<int>.Get (okay/collections.okay:89:9)
+  at main (main.okay:5:11)
 ```
 
 A stack overflow (very deep recursion) is a panic on **linux-x64** (since 2026-12-04): `panic: stack overflow: the
 calls went too deep (does a function call itself without end?)`, then the function that ran out (at its first row of
 code: the exact place in it depends on where the stack started), `...`, and the call that began the deep calls (in
 `main`, or in the function a thread was spawned with), exit code 70. On a spawned thread the first line says `panic in
-thread N:`. How: std.core gives each thread a small stack of its own for a SIGSEGV handler (`sigaltstack`) at the start
+thread N:`. How: okay.core gives each thread a small stack of its own for a SIGSEGV handler (`sigaltstack`) at the start
 of `main` and of every spawned thread; a SIGSEGV that is not at the stack pointer (a bad pointer in `unsafe` code) still
 ends the program as before (exit status 139). With mutual recursion (`A` calls `B` calls `A`) the first frame may name
 either function.
@@ -977,22 +945,18 @@ Windows the system gives each thread its stack and guard page. A single frame la
 locals) could jump over it, as OkayCodegen does not probe the stack on Linux.
 
 ```okayscript panic
-module deep
-
-long Deeper(long n) {
+function Deeper(long n) -> long {
     return Deeper(n + 1) + 1
 }
 
-void main() {
-    print(Deeper(0))
-}
+print(Deeper(0))
 ```
 
 ```text
 panic: stack overflow: the calls went too deep (does a function call itself without end?)
-  at deep.Deeper (main.okay:4:21)
+  at program.Deeper (main.okay:2:21)
   ...
-  at main (main.okay:8:11)
+  at main (main.okay:5:7)
 ```
 
 ## What is not checked yet
@@ -1006,7 +970,7 @@ These are real gaps. Code that runs into them compiles and may misbehave.
 - **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
   points at freed memory (design note 30.6).
 - **Stack overflow** gives no message (above).
-- A nested struct field of a class object that holds a class reference is not checked after `Init` (only the object's
+- A nested struct field of a class object that holds a class reference is not checked after the constructor (only the object's
   own class fields are).
 
 ## Planned
@@ -1019,7 +983,7 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   while, to catch `unsafe` mistakes (section 3.3; listed as not done in 22.6).
 - **`--deny-unsafe`**, an option that makes a package refuse `unsafe` (section 3.1 rule 7). `okayscript build` has no
   such option.
-- **`volatile` reads and writes and CPU instructions (`std.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
+- **`volatile` reads and writes and CPU instructions (`okay.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
   not a word of the language today.
 - **Checked borrows of a `string_view` from a `string`** (section 22.6).
 - **A message for stack overflow** (section 3.2 plans a guard page reported by the panic handler; today the process
@@ -1031,8 +995,8 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   30.6 (threads and memory), 38 (classes).
 - Compiler: `okayscript/native/src/Check.cpp` (moves, borrows, error codes), `okayscript/native/src/Lower.cpp` (drop
   flags, cleanup code, counts).
-- Standard library: `okayscript/std/mem.okay` (the heap, `Box`, `LiveBlocks`, `LiveObjects`),
-  `okayscript/std/core.okay` (`ClassLeakCheck`).
+- Standard library: `okayscript/okay/mem.okay` (the heap, `Box`, `LiveBlocks`, `LiveObjects`),
+  `okayscript/okay/core.okay` (`ClassLeakCheck`).
 - Tests: `okayscript/native/tests/run/own_*.okay`, `heap_box_tree.okay`, `class_*.okay`, `pointers.okay`,
   `pointer_arith.okay`; `tests/panic/` (with `.err` files); `tests/bad/` (with `.err` files: the exact first error
   line of every refusal).

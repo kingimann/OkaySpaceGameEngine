@@ -1,16 +1,16 @@
 module slices
 
-void fill(int[] s, int v) {
+function fill(int[] s, int v) {
     for (unsigned long i = 0; i < s.length; i++) { s[i] = v + (i as int) }
 }
 
-int sum(int[] s) {
+function sum(int[] s) -> int {
     int t = 0
     foreach (x in s) t += x
     return t
 }
 
-void main() {
+function main() {
     int[6] a
     int[] all = a            // a view of the whole array
     print(all.length)        // 6

@@ -1,18 +1,18 @@
 module div_by_constant
-import std.math
+import okay.math
 
 // Unsigned division and remainder by a constant (OkayCodegen x64/select.cpp turns them into a multiply by a
 // "magic" number, design note 32) against the same division by a divisor the compiler cannot see (read from a List):
 // both must agree for every value, edge values included. 7 takes the 65-bit form; 10 and 1000000007 the 64-bit one.
 
-unsigned long Same(unsigned long x, unsigned long d, unsigned long q, unsigned long r) {
+function Same(unsigned long x, unsigned long d, unsigned long q, unsigned long r) -> unsigned long {
     if (q == x / d && r == x % d) {
         return 0
     }
     return 1
 }
 
-void main() {
+function main() {
     List<unsigned long> ds = List<unsigned long>()
     ds.Push(3)
     ds.Push(5)
@@ -37,7 +37,7 @@ void main() {
     xs.Push(9223372036854775807)
     unsigned long seed = 12345
     for (unsigned long i = 0; i < 20000; i++) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         xs.Push(seed >> (i % 64))
         xs.Push(i)
     }

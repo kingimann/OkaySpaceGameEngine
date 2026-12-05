@@ -351,6 +351,38 @@ public:
     V CallMethod(const V& inst, const std::string& method, std::vector<V>& args, bool external);
     V MakeInstance(const std::string& type, std::vector<V>& args);
 
+    // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
+    /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).
+    /// An object of a class with a destructor is made with a deleter that moves its fields here; the runtime runs the
+    /// destructors when a call returns and when the top-level code ends (RunDestructors). A spin lock, as a host may
+    /// drop values on another thread (no <mutex> here: CLAUDE.md rule 21a).
+    struct Dying {
+        std::atomic<bool> lock{false};
+        std::atomic<bool> any{false};
+        std::vector<typename V::Map> list;
+        void Add(typename V::Map&& fields) {
+            while (lock.exchange(true, std::memory_order_acquire)) {}
+            list.push_back(std::move(fields));
+            any.store(true, std::memory_order_release);
+            lock.store(false, std::memory_order_release);
+        }
+        bool Take(typename V::Map& out) {
+            while (lock.exchange(true, std::memory_order_acquire)) {}
+            const bool got = !list.empty();
+            if (got) { out = std::move(list.back()); list.pop_back(); }
+            if (list.empty()) any.store(false, std::memory_order_release);
+            lock.store(false, std::memory_order_release);
+            return got;
+        }
+    };
+    std::shared_ptr<Dying> dying = std::make_shared<Dying>();
+    bool runningDestructors = false;
+    /// Whether class c or a class it extends has a destructor.
+    bool HasDestructor(const UserClass* c) const;
+    /// Runs the destructor of every object waiting in `dying` (and of the objects those destructors let go of).
+    void RunDestructors() { if (dying->any.load(std::memory_order_acquire) && !runningDestructors) RunDestructorsNow(); }
+    void RunDestructorsNow();
+
     // ---- `static` variables: one copy shared by every run of the same source (SharedStatics) ----
     std::shared_ptr<Env> statics;
     void DefineStatic(const std::string& n, const V& v, unsigned char kind);
@@ -402,6 +434,7 @@ public:
     /// Call a function value: a lambda, {"__fn": name}, or a function's name as text.
     V CallValue(const V& fn, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
     V CallLambda(const V& f, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
+    V CallLambdaBody(const V& f, std::vector<V>& args, const std::vector<std::string>* names);   // CallLambda without the destructors after it
     static bool IsLambda(const V& v);
 
     /// Dotted names: a property of a variable (`xs.Count`, `m.key`), or the host's. `ok` is false when unknown.
@@ -505,6 +538,7 @@ public:
 
     /// Call the script function fn with argc arguments (the bytecode Call's fast path: no argument list made).
     V Invoke(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names);
+    V InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names);   // Invoke without the destructors after it
     /// Changes whenever the script functions are (re)defined: cached call targets are then stale (Chunk::calls).
     unsigned long long callEpoch = NextVarEpoch();
     void BumpCalls() { callEpoch = NextVarEpoch(); BumpGlobals(); }

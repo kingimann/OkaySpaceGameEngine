@@ -6,11 +6,11 @@ class Doc {
     string? title
 }
 
-void Clear(Doc d) {
+function Clear(Doc d) {
     d.title = Optional<string>.None
 }
 
-void main() {
+function main() {
     Doc d = Doc()
     d.title = Optional<string>.Has(string("hello"))
     Doc other = d

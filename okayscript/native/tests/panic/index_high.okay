@@ -1,6 +1,6 @@
 module p1
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     int i = 5
     print(a[0])

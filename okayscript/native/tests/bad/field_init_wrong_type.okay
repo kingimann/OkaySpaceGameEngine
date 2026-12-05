@@ -2,7 +2,7 @@ module field_init_wrong_type
 struct S {
     int hp = true
 }
-void main() {
+function main() {
     S s = S()
     print(s.hp)
 }

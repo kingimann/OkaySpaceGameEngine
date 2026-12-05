@@ -1,7 +1,7 @@
 module checkspass
 
 // Values at the edge that must NOT panic.
-void main() {
+function main() {
     int big = 2147483647
     int low = -2147483647
     print(big - 1)

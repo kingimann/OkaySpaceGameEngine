@@ -1,5 +1,5 @@
 module simd_convert_wrong
 
-void main() {
+function main() {
     f32x4 a = u8x16().ToF32x4()
 }

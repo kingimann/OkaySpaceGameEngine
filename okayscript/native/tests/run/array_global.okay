@@ -4,9 +4,9 @@ int[5] scores
 unsigned char[3] grid = [1, 2, 3]
 int[2][2] cells
 
-void add(int slot, int amount) { scores[slot] += amount }
+function add(int slot, int amount) { scores[slot] += amount }
 
-int best() {
+function best() -> int {
     int m = scores[0]
     foreach (s in scores) {
         if (s > m) { m = s }
@@ -14,7 +14,7 @@ int best() {
     return m
 }
 
-void main() {
+function main() {
     add(0, 5); add(3, 40); add(3, 2); add(4, -7)
     print(best())          // 42
     print(scores[3])       // 42

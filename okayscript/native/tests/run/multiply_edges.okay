@@ -1,6 +1,6 @@
 module muledges
 
-void main() {
+function main() {
     long a = 3037000499
     print(a * a)                      // the largest square that fits
     long m = -9223372036854775807 - 1

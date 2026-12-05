@@ -1,0 +1,1 @@
+okayscript: this okayscript has only the script VM, so `build` is not here: use the okayscript built by okayscript/native/build.sh, or `okayscript script <file>`

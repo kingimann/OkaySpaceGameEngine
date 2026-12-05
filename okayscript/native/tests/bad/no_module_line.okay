@@ -1,4 +1,0 @@
-// a script file, not a module file
-void main() {
-    print(1)
-}

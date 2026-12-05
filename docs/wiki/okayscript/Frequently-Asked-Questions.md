@@ -30,7 +30,7 @@ hold any value and scoping is dynamic. In a module file every value has a fixed 
 module files; the script mode is in `docs/scripting/okayscript.md`.
 
 **Does it look like C, C++ or C#?**
-The surface is C-family and type-first (`int Add(int a, int b) { .. }`, `for`, `while`, `switch`), with optional
+The surface is C-family and type-first (`function Add(int a, int b) -> int { .. }`, `for`, `while`, `switch`), with optional
 semicolons. The rules are its own: parameter modes (`ref`, `own`), no `null`, no implicit narrowing, `switch` without
 fall-through, `match` that must cover every case, typed errors. The
 [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide) maps C++ habits to OkayScript.
@@ -77,7 +77,7 @@ compared bit for bit with their C++ versions, but the engine keeps its C++ code 
 (`docs/scripting/okayscript_systems_design.md` section 23.3).
 
 **How do I read command-line arguments, environment variables, files?**
-`std.os` (`os.Args()`, `os.Env(..)`, clocks, `os.Run` for child processes) and `std.fs` (read, write, list, stat,
+`okay.os` (`os.Args()`, `os.Env(..)`, clocks, `os.Run` for child processes) and `okay.fs` (read, write, list, stat,
 make and remove files and folders). See [Standard Library Reference](Standard-Library-Reference). There is no
 ready-made "read a line from standard input" function yet; reading standard input needs the raw `READ` system call in
 `unsafe` code.
@@ -85,7 +85,7 @@ ready-made "read a line from standard input" function yet; reading standard inpu
 ## Memory, safety and errors
 
 **Is there a garbage collector?**
-No. Every value has one owner and is cleaned up when the owner ends (a `Cleanup` method runs by itself, then the
+No. Every value has one owner and is cleaned up when the owner ends (a destructor runs by itself, then the
 fields are cleaned up). Values move instead of being copied when they own memory, and the compiler refuses using a
 moved value (OS2059). `class` objects are shared and reference-counted; there is no cycle collector, so use `weak`
 fields for back links. See [Memory Management](Memory-Management).
@@ -106,11 +106,11 @@ Standard error has `panic: <message>` and a stack trace with file, line and colu
 
 **Does integer overflow wrap?**
 In a normal build, overflow of `+ - *`, unary `-`, `++` and `--` panics. With `okayscript build --release` it wraps
-(two's complement). `math.WrappingAdd`, `WrappingSub` and `WrappingMul` wrap in every build. Division by zero and
+(two's complement). The operators `+%`, `-%` and `*%` wrap in every build. Division by zero and
 shifts past the width always panic.
 
 **Are there exceptions?**
-No exceptions and no unwinding. Errors are typed values: `R F(..) throws E`, `throw`, `try F(..)`, `F(..) catch v`,
+No exceptions and no unwinding. Errors are typed values: `function F(..) -> R throws E`, `throw`, `try F(..)`, `F(..) catch v`,
 `try { } catch (E e) { }`, and the compiler refuses an ignored error (OS2090). Panics are for bugs and cannot be
 caught. See [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 
@@ -120,7 +120,7 @@ caught. See [Functions and Control Flow](Functions-and-Control-Flow#typed-errors
 The project's target is: with `--release`, within 2x of `g++ -O2` on every benchmark in
 `okayscript/native/tests/bench/` and 1.3x on their geometric mean, with the same output bit for bit. It was met on
 2026-12-03 (geometric mean about 1.05x), and every change to the compiler or standard library is checked against
-stored instruction counts so it does not get slower. `std.math` functions are still slower than the C library's
+stored instruction counts so it does not get slower. `okay.math` functions are still slower than the C library's
 (about 2.1x in wall clock on 2026-12-04; the goal is 2x). Numbers and method: [Performance and Benchmarks](Performance-and-Benchmarks).
 
 **What does `--release` change?**
@@ -203,6 +203,6 @@ as the C++ one. The rest of the compiler follows the plan in `docs/scripting/oka
 The compiler and its tests (`okayscript/native/tests/`). Every example on these pages is compiled and run by
 `python3 scripts/wiki_examples.py`, so the examples cannot drift; the prose can, and should then be fixed.
 
-Sources: `okayscript/native/src/Driver.cpp`, `okayscript/native/build.sh`, `okayscript/std/`,
+Sources: `okayscript/native/src/Driver.cpp`, `okayscript/native/build.sh`, `okayscript/okay/`,
 `docs/scripting/okayscript_systems_design.md` (sections 1, 9, 20, 23, 31, 32, 35, 38), `CLAUDE.md` rule 2b (the speed
 target), `.github/workflows/okaycodegen-run.yml`.

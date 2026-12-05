@@ -1,0 +1,22 @@
+// The top-level code reads the program's arguments (design note 65: the generated `main` gets them as an explicit
+// `main` does): the program starts itself again with arguments and prints what the child got.
+import okay.os
+
+List<string> args = os.Args()
+if (args.Length() >= 2) {
+    string line = string("child got")
+    for (unsigned long i = 1; i < args.Length(); i++) {
+        line.Append(" [")
+        line.Append(args.Get(i).AsStr())
+        line.Append("]")
+    }
+    print(line.AsStr())
+    return 5
+}
+List<string> childArgs = List<string>()
+childArgs.Push(string("one"))
+childArgs.Push(string("two words"))
+string out = string("")
+long code = os.RunCapture(args.Get(0).AsStr(), childArgs, ref out) catch -1
+print(code)
+os.Write(1, out.AsStr())

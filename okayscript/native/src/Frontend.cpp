@@ -36,8 +36,8 @@ std::string RelativePath(std::string module) {
 }
 
 // The operating system layer (design note 8 and 28): one module name, one file per operating system; the target picks
-// the file. std.os and std.fs import it and never name an OS.
-const char* const kOsLayer = "std.os.layer";
+// the file. okay.os and okay.fs import it and never name an OS.
+const char* const kOsLayer = "okay.os.layer";
 
 // `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
 bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir, Target target,
@@ -47,12 +47,12 @@ bool FindModule(const std::string& module, const std::string& importer, const st
         path = dir + rel;
         if (read(path, text)) return true;
     }
-    if (module.compare(0, 4, "std.") == 0) {
-        std::string stdRel = rel.substr(4);
+    if (IsLibraryModule(module)) {
+        std::string stdRel = rel.substr(5);
         if (module == kOsLayer) stdRel = target == Target::WindowsX64 ? "os/windows.okay" : "os/linux.okay";
         for (const StdFile& f : StdFiles())
             if (stdRel == f.name) {
-                path = "std/" + stdRel;
+                path = "okay/" + stdRel;
                 text = f.text;
                 return true;
             }
@@ -97,7 +97,8 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
         const int self = static_cast<int>(files.size()) - 1;
         try {
             files[static_cast<std::size_t>(self)].tree = std::make_unique<ModuleFile>(
-                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path, build));
+                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path, build,
+                            FileRole::Import, im.path));
         } catch (const CompileError& e) {
             throw LoadFailure{self, e};
         }
@@ -134,18 +135,20 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
     if (!core) {
         r.status = 70;
-        r.message = "the prelude std/core.okay is missing from this build";
+        r.message = "the prelude okay/core.okay is missing from this build";
         return r;
     }
     std::vector<SourceFile>& files = r.files;
     files.resize(2);
     files[0].path = path;
     files[0].source = source;
-    files[1].path = "std/core.okay";
+    files[1].path = "okay/core.okay";
     files[1].source = core->text;
     for (std::size_t i = 0; i < 2; ++i) {
         try {
-            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path, build));
+            // files[0] may be a program file (no `module` line, design note 65); okay.core is a module file
+            files[i].tree = std::make_unique<ModuleFile>(
+                ParseModule(files[i].source, files[i].path, build, i == 0 ? FileRole::Program : FileRole::Module));
         } catch (const CompileError& e) {
             SetError(r, static_cast<int>(i), e);
             return r;
@@ -155,14 +158,14 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
         std::vector<std::string> chain;
         LoadImports(files, 0, DirectoryOf(path), target, read, chain, build);
         chain.clear();
-        // A program that writes the word `dynamic` gets std.dynamic in the prelude, as std.core's own imports are
+        // A program that writes the word `dynamic` gets okay.dynamic in the prelude, as okay.core's own imports are
         // (design note 62); other programs never read it.
         bool dynamic = false;
         for (const SourceFile& f : files)
             if (f.tree && f.tree->usesDynamic) dynamic = true;
         if (dynamic) {
             ImportDecl im;
-            im.path = "std.dynamic";
+            im.path = "okay.dynamic";
             im.alias = "dynamic";
             im.line = 1;
             im.col = 1;

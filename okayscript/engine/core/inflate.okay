@@ -1,5 +1,5 @@
 module engine.core.inflate
-import std.mem
+import okay.mem
 
 // The engine's DEFLATE decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
 // 59) of okay::inflate in engine/include/okay/Core/Inflate.hpp: raw DEFLATE (RFC 1951), zlib (RFC 1950) and one gzip
@@ -10,13 +10,13 @@ import std.mem
 // 10 bits, a slower search by code length for longer codes). Our own code.
 
 // ---- RFC 1951 section 3.2.5: length and distance symbols, derived from the rule (computed while compiling, note 57)
-unsigned int LenExtraOf(unsigned int i) {
+function LenExtraOf(unsigned int i) -> unsigned int {
     if (i < 8 || i == 28) {
         return 0
     }
     return i / 4 - 1
 }
-unsigned int LenBaseOf(unsigned int i) {
+function LenBaseOf(unsigned int i) -> unsigned int {
     if (i == 28) {
         return 258   // the one exception: 285 means exactly 258, not 227 + 32
     }
@@ -26,41 +26,41 @@ unsigned int LenBaseOf(unsigned int i) {
     }
     return b
 }
-unsigned int DistExtraOf(unsigned int j) {
+function DistExtraOf(unsigned int j) -> unsigned int {
     if (j < 4) {
         return 0
     }
     return j / 2 - 1
 }
-unsigned int DistBaseOf(unsigned int j) {
+function DistBaseOf(unsigned int j) -> unsigned int {
     unsigned int b = 1
     for (unsigned int k = 0; k < j; k++) {
         b += 1 << DistExtraOf(k)
     }
     return b
 }
-unsigned int[29] MakeLenExtra() {
+function MakeLenExtra() -> unsigned int[29] {
     unsigned int[29] t
     for (unsigned int i = 0; i < 29; i++) {
         t[i] = LenExtraOf(i)
     }
     return t
 }
-unsigned int[29] MakeLenBase() {
+function MakeLenBase() -> unsigned int[29] {
     unsigned int[29] t
     for (unsigned int i = 0; i < 29; i++) {
         t[i] = LenBaseOf(i)
     }
     return t
 }
-unsigned int[30] MakeDistExtra() {
+function MakeDistExtra() -> unsigned int[30] {
     unsigned int[30] t
     for (unsigned int j = 0; j < 30; j++) {
         t[j] = DistExtraOf(j)
     }
     return t
 }
-unsigned int[30] MakeDistBase() {
+function MakeDistBase() -> unsigned int[30] {
     unsigned int[30] t
     for (unsigned int j = 0; j < 30; j++) {
         t[j] = DistBaseOf(j)
@@ -95,7 +95,7 @@ struct BitReader {
     unsigned long cnt
     bool starved
 
-    unsafe void Refill(ref this) {
+    unsafe function Refill(ref this) {
         if (cnt <= 56 && len - pos >= 8) {   // whole bytes at once while 8 input bytes remain
             unsigned long w = ((src + pos) as ptr<unsigned long>)[0]   // little-endian, as everywhere in the engine
             unsigned long take = (63 - cnt) >> 3   // bytes that fit above `cnt`: 0 to 7
@@ -111,7 +111,7 @@ struct BitReader {
         }
     }
     // The next n bits (n <= 16), or 0 and `starved` when the input has fewer.
-    unsafe unsigned long Take(ref this, unsigned long n) {
+    unsafe function Take(ref this, unsigned long n) -> unsigned long {
         if (cnt < n) {
             Refill()
             if (cnt < n) {
@@ -125,19 +125,19 @@ struct BitReader {
         return v
     }
     // Throw away the rest of the current byte, and hand whole unread bytes back to the input.
-    void AlignToByte(ref this) {
+    function AlignToByte(ref this) {
         pos -= cnt >> 3
         buf = 0
         cnt = 0
     }
     // Input bytes used once the stream is over (a partly used byte counts as used).
-    unsigned long BytesUsed(this) {
+    function BytesUsed(this) -> unsigned long {
         return pos - (cnt >> 3)
     }
 }
 
 // The low `bits` bits of v (bits <= 16) in reverse order.
-unsigned int Reverse(unsigned int x, unsigned int bits) {
+function Reverse(unsigned int x, unsigned int bits) -> unsigned int {
     unsigned int v = x & ((1 << bits) - 1)
     v = ((v >> 1) & 0x5555) | ((v & 0x5555) << 1)
     v = ((v >> 2) & 0x3333) | ((v & 0x3333) << 2)
@@ -161,7 +161,7 @@ struct Decoder {
     unsigned int used                  // symbols that have a code
 
     // `widest`: the most table bits (10 for literal/length and distance codes, 7 for the code-length code).
-    unsafe int Build(ref this, ptr<unsigned char> lens, unsigned int n, int role, unsigned long widest) {
+    unsafe function Build(ref this, ptr<unsigned char> lens, unsigned int n, int role, unsigned long widest) -> int {
         for (unsigned long l = 0; l <= 15; l++) {
             countOf[l] = 0
         }
@@ -249,7 +249,7 @@ struct Decoder {
     }
 
     // The symbol, kBadCode (no such code) or kStarved (the input ends inside the code).
-    unsafe int Next(this, ref BitReader br) {
+    unsafe function Next(this, ref BitReader br) -> int {
         if (br.cnt < 15) {
             br.Refill()
         }
@@ -287,7 +287,7 @@ struct Decoder {
 // The fixed codes of RFC 1951 section 3.2.6. Built by each stream that has a fixed block (in RawInto, once per stream):
 // the compile-time evaluator does not run pointer code, and a module variable filled on first use would be shared
 // between threads unguarded.
-unsafe void BuildFixed(ref Decoder lit, ref Decoder dist) {
+unsafe function BuildFixed(ref Decoder lit, ref Decoder dist) {
     unsigned char[288] l
     for (unsigned long i = 0; i < 288; i++) {
         if (i < 144) {
@@ -311,7 +311,7 @@ unsafe void BuildFixed(ref Decoder lit, ref Decoder dist) {
 // ---- the output: the caller's own buffer, grown through its function, only up to the cap
 // grow(ctx, want) makes the caller's buffer `want` bytes long, keeping the bytes already in it, and gives its address.
 // The memory is the caller's (a std::vector in the engine): OkayScript's own heap is not used here, because the engine
-// calls this from several of its own threads at once and std.mem's lock covers only threads that OkayScript started.
+// calls this from several of its own threads at once and okay.mem's lock covers only threads that OkayScript started.
 struct Output {
     ptr<unsigned char> data
     unsigned long room      // bytes the caller's buffer holds
@@ -322,7 +322,7 @@ struct Output {
     extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
     // Room for `extra` more bytes (the caller has already checked size + extra <= limit).
-    unsafe void Room(ref this, unsigned long extra) {
+    unsafe function Room(ref this, unsigned long extra) {
         unsigned long need = size + extra
         if (need <= room) {
             return
@@ -355,7 +355,7 @@ struct Options {
 }
 
 // A match of `length` bytes that starts `back` bytes behind `d` (back >= 1; overlapping repeats the last `back` bytes).
-unsafe void CopyMatch(ptr<unsigned char> d, unsigned long back, unsigned long length) {
+unsafe function CopyMatch(ptr<unsigned char> d, unsigned long back, unsigned long length) {
     ptr<unsigned char> s = d - back
     if (back >= length) {
         mem.CopyBytes(d, s, length)
@@ -377,7 +377,7 @@ unsafe void CopyMatch(ptr<unsigned char> d, unsigned long back, unsigned long le
 // CopyMatch for the fast path, where the output has at least `length + 8` and at least 16 bytes of room: it may write
 // up to 13 bytes past the end of the match (overwritten by what follows, or cut off at the end). Each 8-byte step reads
 // only bytes that are already final.
-unsafe void CopyMatchFast(ptr<unsigned char> d, unsigned long back, unsigned long length) {
+unsafe function CopyMatchFast(ptr<unsigned char> d, unsigned long back, unsigned long length) {
     ptr<unsigned char> s = d - back
     if (back >= 8) {
         (d as ptr<unsigned long>)[0] = (s as ptr<unsigned long>)[0]
@@ -443,7 +443,7 @@ const int kGzipHeader = 23
 const int kGzipTrailing = 24
 const int kGzipChecksum = 25
 
-public string_view Message(int code) {
+public function Message(int code) -> string_view {
     switch (code) {
         case 1: return "deflate data ends early"
         case 2: return "invalid deflate code"
@@ -474,7 +474,7 @@ public string_view Message(int code) {
     }
 }
 
-int SymbolError(int sym) {
+function SymbolError(int sym) -> int {
     if (sym == kStarved) {
         return kEndsEarly
     }
@@ -482,7 +482,7 @@ int SymbolError(int sym) {
 }
 
 // ---- one Huffman-coded block, until its end-of-block symbol
-unsafe int RunBlock(ref BitReader br, Decoder lit, Decoder dist, ref Output out, Options op) {
+unsafe function RunBlock(ref BitReader br, Decoder lit, Decoder dist, ref Output out, Options op) -> int {
     while (true) {
         // The fast path, while at least 8 input bytes are left and the output has room for the longest match (258
         // bytes, plus 8 for CopyMatchFast) without growing. The bit buffer is topped up to at least 56 bits before each
@@ -692,7 +692,7 @@ unsafe int RunBlock(ref BitReader br, Decoder lit, Decoder dist, ref Output out,
 }
 
 // ---- the three block kinds
-unsafe int StoredBlock(ref BitReader br, ref Output out) {
+unsafe function StoredBlock(ref BitReader br, ref Output out) -> int {
     br.AlignToByte()
     if (br.len - br.pos < 4) {
         return kEndsEarly
@@ -718,7 +718,7 @@ unsafe int StoredBlock(ref BitReader br, ref Output out) {
     return kOk
 }
 
-unsafe int DynamicBlock(ref BitReader br, ref Output out, Options op) {
+unsafe function DynamicBlock(ref BitReader br, ref Output out, Options op) -> int {
     unsigned int hlit = br.Take(5) as unsigned int + 257
     unsigned int hdist = br.Take(5) as unsigned int + 1
     unsigned int hclen = br.Take(4) as unsigned int + 4
@@ -808,7 +808,7 @@ unsafe int DynamicBlock(ref BitReader br, ref Output out, Options op) {
 }
 
 // ---- raw DEFLATE: the error code (kOk on success); `out` holds the bytes, `consumed` the input bytes used
-unsafe int RawInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op, ref unsigned long consumed) {
+unsafe function RawInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op, ref unsigned long consumed) -> int {
     var br = BitReader { src = input, len = n, pos = 0, buf = 0, cnt = 0, starved = false }
     if (op.hint != 0) {
         // the first allocation is only a guess: never more than DEFLATE could produce (at most 1032:1)
@@ -863,18 +863,18 @@ unsafe int RawInto(ptr<unsigned char> input, unsigned long n, ref Output out, Op
     return kOk
 }
 
-unsigned int Le32(ptr<unsigned char> p) {
+function Le32(ptr<unsigned char> p) -> unsigned int {
     unsafe {
         return (p[0] as unsigned int) | ((p[1] as unsigned int) << 8) | ((p[2] as unsigned int) << 16) | ((p[3] as unsigned int) << 24)
     }
 }
 
 // The engine's checksums (CRC-32 and Adler-32 are ported in checksum.okay; these are its C names).
-extern "C" unsigned int okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc)
-extern "C" unsigned int okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler)
+extern "C" function okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) -> unsigned int
+extern "C" function okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) -> unsigned int
 
 // zlib (RFC 1950). With checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
-unsafe int ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op) {
+unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op) -> int {
     unsigned int cmf = 0
     unsigned int flg = 0
     if (n > 0) {
@@ -907,7 +907,7 @@ unsafe int ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, O
 }
 
 // One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
-unsafe int GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, Options op) {
+unsafe function GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, Options op) -> int {
     // RFC 1952 section 2.3: ID1 ID2 CM FLG MTIME(4) XFL OS, then optional fields, then data, CRC32, ISIZE
     if (n < 18 || p[0] != 0x1F || p[1] != 0x8B || p[2] != 8) {
         return kNotGzip
@@ -961,7 +961,7 @@ unsafe int GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, Optio
 // kind: 0 raw DEFLATE, 1 zlib, 2 gzip. flags: 1 stopAtMax, 2 strictCodes, 4 checkTrailer. The decoded bytes go into the
 // caller's buffer through grow(ctx, want) (see Output); on success *outLen of them are the result and *consumed is the
 // input used (raw DEFLATE); the result is 0, or an error code whose text okay_inflate_message gives.
-export "C" int okay_inflate(int kind, ptr<unsigned char> input, unsigned long n, unsigned long maxOutput, unsigned long hint, unsigned int flags, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow, ptr<unsigned long> outLen, ptr<unsigned long> consumed) {
+export "C" function okay_inflate(int kind, ptr<unsigned char> input, unsigned long n, unsigned long maxOutput, unsigned long hint, unsigned int flags, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow, ptr<unsigned long> outLen, ptr<unsigned long> consumed) -> int {
     unsafe {
         var op = Options { maxOutput = maxOutput, hint = hint, stopAtMax = (flags & 1) != 0, strictCodes = (flags & 2) != 0, checkTrailer = (flags & 4) != 0 }
         var out = Output { data = 0 as ptr<unsigned char>, room = 0, size = 0, limit = maxOutput, capped = false, ctx = ctx, grow = grow }
@@ -985,7 +985,7 @@ export "C" int okay_inflate(int kind, ptr<unsigned char> input, unsigned long n,
 }
 
 // The text of an error code, written into `buf` (at most `cap` bytes); the result is its full length.
-export "C" unsigned long okay_inflate_message(int code, ptr<unsigned char> buf, unsigned long cap) {
+export "C" function okay_inflate_message(int code, ptr<unsigned char> buf, unsigned long cap) -> unsigned long {
     string_view m = Message(code)
     unsafe {
         unsigned long n = m.length

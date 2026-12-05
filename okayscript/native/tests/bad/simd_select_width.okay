@@ -1,6 +1,6 @@
 module simd_select_width
 
-void main() {
+function main() {
     i32x4 m = i32x4(1).Equal(i32x4(1))
     f64x2 a = m.Select(f64x2(1.0), f64x2(2.0))
 }

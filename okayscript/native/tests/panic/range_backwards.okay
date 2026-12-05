@@ -1,6 +1,6 @@
 module p5
 
-void main() {
+function main() {
     int[6] a
     int lo = 4
     int hi = 2

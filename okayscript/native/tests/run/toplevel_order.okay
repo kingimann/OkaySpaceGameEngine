@@ -1,0 +1,71 @@
+// Top-level statements run in written order, with declarations mixed between them (design note 65). Each function,
+// type and constant belongs to the file, so the statements above its declaration can use it too.
+print("one")
+int total = Sum(4)             // Sum is declared below
+print(total)
+const int Limit = 3            // a file constant: functions can use it
+
+function Sum(int n) -> int {
+    int s = 0
+    for (int i = 1; i <= n; i++) {
+        s += i
+    }
+    return s + Limit
+}
+
+print("two")
+Point p = Point { x = 2, y = 5 }
+print(p.Area())
+Shape sh = Shape.Square(3)
+print(Size(sh))
+
+struct Point {
+    int x
+    int y
+    function Area() -> int {
+        return x * y
+    }
+}
+
+enum Shape {
+    Dot,
+    Square(int side),
+}
+
+function Size(Shape s) -> int {
+    match (s) {
+        Dot => return 0,
+        Square(side) => return side * side,
+    }
+}
+
+interface Named {
+    function Name(this) -> string_view
+}
+extend Point : Named {
+    function Name(this) -> string_view {
+        return "point"
+    }
+}
+print(p.Name())
+
+class Counter {
+    int n = 0
+    function Bump(ref this) {
+        n++
+    }
+}
+Counter c = Counter()
+c.Bump()
+c.Bump()
+print(c.n)
+total = total + Limit           // top-level variables stay in scope to the end
+print(total)
+{
+    int inner = 7               // a block of its own: its names end with it
+    print(inner)
+}
+for (int i = 0; i < 2; i++) {
+    print(i)
+}
+print("three")

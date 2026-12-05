@@ -1,6 +1,6 @@
 module str_search
 
-void main() {
+function main() {
     string_view s = "hello world"
     print(s.find("o w"))
     print(s.find("zzz"))

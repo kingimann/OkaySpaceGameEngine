@@ -1,0 +1,1 @@
+bad/old_std_import.okay:3:8: error OS2102: `std.math` is now `okay.math`: write `import okay.math`

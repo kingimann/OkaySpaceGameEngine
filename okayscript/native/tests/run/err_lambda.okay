@@ -7,18 +7,18 @@ enum Bad {
     Odd(int v),
 }
 
-int Half(int v) throws Bad {
+function Half(int v) -> int throws Bad {
     if (v % 2 != 0) {
         throw Bad.Odd(v)
     }
     return v / 2
 }
 
-int Apply((int) => int f, int v) {
+function Apply((int) => int f, int v) -> int {
     return f(v)
 }
 
-void main() {
+function main() {
     int fallback = -1
     (int) => int half = (int v) => Half(v) catch fallback
     print(Apply(half, 10))

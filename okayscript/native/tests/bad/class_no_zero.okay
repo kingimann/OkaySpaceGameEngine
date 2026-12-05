@@ -5,6 +5,6 @@ class Part {
 class Machine {
     Part main
 }
-void main() {
+function main() {
     Machine m = Machine()
 }

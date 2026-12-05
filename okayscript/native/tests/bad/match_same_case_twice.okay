@@ -2,7 +2,7 @@ module m
 
 enum Color { Red, Green }
 
-void main() {
+function main() {
     var c = Color.Red
     match (c) {
         Red => print(1)

@@ -1,5 +1,5 @@
 module b9
 
-void main() {
+function main() {
     int[0] a
 }

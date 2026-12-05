@@ -1,0 +1,5 @@
+module old_function_result
+// okayscript-migrate: keep (a test of a refused old form)
+// since 2026-12-05 a function is written `function Name(params) -> result`; the old form names what to write
+long Add(long a, long b) { return a + b }
+function main() { print(Add(1, 2)) }

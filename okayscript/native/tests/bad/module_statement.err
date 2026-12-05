@@ -1,0 +1,1 @@
+bad/module_statement.okay:8:1: error OS2111: a module file holds declarations only; statements at the top level are for a program file (no `module` line): move this into a function

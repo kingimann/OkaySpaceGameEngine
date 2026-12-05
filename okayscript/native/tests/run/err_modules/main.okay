@@ -10,7 +10,7 @@ enum AppError {
     Broken(int code),
 }
 
-long Price(string_view item) throws AppError {
+function Price(string_view item) -> long throws AppError {
     try {
         return try store.Get(item)
     } catch (store.StoreError e) {
@@ -21,11 +21,11 @@ long Price(string_view item) throws AppError {
     }
 }
 
-long Basket(string_view a, string_view b) throws AppError {
+function Basket(string_view a, string_view b) -> long throws AppError {
     return try Price(a) + try Price(b)
 }
 
-void Show(string_view a, string_view b) {
+function Show(string_view a, string_view b) {
     try {
         print(try Basket(a, b))
     } catch (AppError e) {
@@ -36,7 +36,7 @@ void Show(string_view a, string_view b) {
     }
 }
 
-void main() {
+function main() {
     Show("apple", "pear")   // 3 + 5
     Show("apple", "kiwi")   // not there
     Show("melon", "pear")   // Failed(Busy) = 16

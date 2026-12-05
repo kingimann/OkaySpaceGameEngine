@@ -1,7 +1,7 @@
 module old_type_int
 
 // the old integer names are refused with the new spelling (OS2100); here i32, in a variable
-void main() {
+function main() {
     i32 x = 5
     print(x)
 }

@@ -1,6 +1,6 @@
 module b11
 
-void main() {
+function main() {
     int x = 3
     print(x[0])
 }

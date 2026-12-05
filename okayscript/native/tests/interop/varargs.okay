@@ -6,16 +6,16 @@ module varargs
 // makes the same calls itself; both answers must agree.
 
 extern "C" {
-    double host_mix(int count, ptr<unsigned char> kinds, ...)
-    long host_ints(int n, ...)
+    function host_mix(int count, ptr<unsigned char> kinds, ...) -> double
+    function host_ints(int n, ...) -> long
 }
 
-export "C" double okay_mix_small() {
+export "C" function okay_mix_small() -> double {
     string_view k = "idd"
     unsafe { return host_mix(3, k.Data(), 7, 1.5, 2.25) }
 }
 
-export "C" double okay_mix_promoted() {
+export "C" function okay_mix_promoted() -> double {
     string_view k = "iiiidp"
     signed char a = -5
     unsigned char b = 200
@@ -28,7 +28,7 @@ export "C" double okay_mix_promoted() {
 
 // 9 integers and 11 doubles after two named arguments: the System V registers run out (6 integer, 8 vector) and the
 // rest go on the stack in order; on Windows every position from the fifth on is on the stack.
-export "C" double okay_mix_many() {
+export "C" function okay_mix_many() -> double {
     string_view k = "lldddddlllldddiiidddd"
     unsafe {
         return host_mix(21, k.Data(), 100000000000, -2 as long, 0.5, 1.5, 2.5, 3.5, 4.5, 3 as long, 4 as long,
@@ -37,7 +37,7 @@ export "C" double okay_mix_many() {
     }
 }
 
-export "C" long okay_ints() {
+export "C" function okay_ints() -> long {
     short s = -300
     unsigned short w = 65000
     unsafe { return host_ints(4, 1, s, w, 2147483647) }

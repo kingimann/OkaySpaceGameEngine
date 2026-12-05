@@ -1,5 +1,5 @@
 module hex_bad_digit
 
-void main() {
+function main() {
     print(0x12G4)
 }

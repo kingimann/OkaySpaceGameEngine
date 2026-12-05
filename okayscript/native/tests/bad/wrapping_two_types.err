@@ -1,1 +1,0 @@
-bad/wrapping_two_types.okay:7:16: error OS2012: `math.WrappingAdd` takes two values of one type, found unsigned int and unsigned long

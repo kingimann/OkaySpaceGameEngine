@@ -7,7 +7,7 @@ struct Share {
     int each = 100 / parts
 }
 
-void main() {
+function main() {
     print(1)
     Share s = Share()
     print(s.each)

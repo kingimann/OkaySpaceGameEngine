@@ -1,0 +1,163 @@
+module okay.os.cmdline
+
+// The Windows command line (design note 28): Windows gives a program one line of text (kernel32's GetCommandLineW),
+// not a list of arguments, and a program that starts another hands it one line (CreateProcessW). These are the rules
+// that split the line into arguments and the inverse that writes arguments so they split back the same. They are plain
+// text work, so they are here, where every target can run their tests (run/os_cmdline); okay.os.layer's Windows file
+// uses them, and so do the kernel32 stand-ins of the tests. Our own code, written from Microsoft's documentation
+// "Parsing C command-line arguments" (the rules of the Microsoft C runtime since 2008) and CreateProcessW's page.
+
+function IsBlank(unsigned char c) -> bool {
+    return c == 32 || c == 9  // space, tab
+}
+
+// The arguments of a command line, the program first. The program is everything up to the first space or tab, or, when
+// the line starts with ", up to the next " (no backslash rules inside it). Then, between spaces and tabs:
+// - 2n backslashes and a " give n backslashes, and the " starts or ends a quoted part (where spaces do not split);
+// - 2n+1 backslashes and a " give n backslashes and a ";
+// - inside a quoted part, "" gives one " and the part goes on;
+// - other backslashes are themselves.
+// "" alone is an empty argument.
+public function Split(string_view line) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long i = 0
+    unsigned long n = line.length
+    // the program
+    string first = string("")
+    if (n > 0 && line[0] == 34) {
+        i = 1
+        while (i < n && line[i] != 34) {
+            first.PushByte(line[i])
+            i++
+        }
+        if (i < n) {
+            i++
+        }
+    } else {
+        while (i < n && !IsBlank(line[i])) {
+            first.PushByte(line[i])
+            i++
+        }
+    }
+    out.Push(first)
+    while (true) {
+        while (i < n && IsBlank(line[i])) {
+            i++
+        }
+        if (i >= n) {
+            break
+        }
+        string arg = string("")
+        bool quoted = false
+        while (i < n) {
+            unsigned char c = line[i]
+            if (c == 92) {  // backslashes: count them, then see what follows
+                unsigned long slashes = 0
+                while (i < n && line[i] == 92) {
+                    slashes++
+                    i++
+                }
+                if (i < n && line[i] == 34) {
+                    for (unsigned long k = 0; k < slashes / 2; k++) {
+                        arg.PushByte(92)
+                    }
+                    if (slashes % 2 == 1) {
+                        arg.PushByte(34)
+                        i++
+                    }
+                    // an even count: the " is handled as a quote below
+                } else {
+                    for (unsigned long k = 0; k < slashes; k++) {
+                        arg.PushByte(92)
+                    }
+                }
+                continue
+            }
+            if (c == 34) {
+                if (quoted && i + 1 < n && line[i + 1] == 34) {
+                    arg.PushByte(34)
+                    i = i + 2
+                    continue
+                }
+                quoted = !quoted
+                i++
+                continue
+            }
+            if (!quoted && IsBlank(c)) {
+                break
+            }
+            arg.PushByte(c)
+            i++
+        }
+        out.Push(arg)
+    }
+    return out
+}
+
+// Append `arg` to `line` so that Split gives it back as one argument: as it is when it has no space, tab, newline,
+// vertical tab or ", else in quotes with each " and the backslashes before it (and those at the end) escaped.
+public function AppendArgument(ref string line, string_view arg) {
+    bool plain = arg.length > 0
+    for (unsigned long i = 0; i < arg.length; i++) {
+        unsigned char c = arg[i]
+        if (c == 32 || c == 9 || c == 10 || c == 11 || c == 34) {
+            plain = false
+        }
+    }
+    if (plain) {
+        line.Append(arg)
+        return
+    }
+    line.PushByte(34)
+    unsigned long i = 0
+    while (i < arg.length) {
+        unsigned long slashes = 0
+        while (i < arg.length && arg[i] == 92) {
+            slashes++
+            i++
+        }
+        if (i == arg.length) {
+            for (unsigned long k = 0; k < slashes * 2; k++) {  // before the closing quote: each one doubled
+                line.PushByte(92)
+            }
+            break
+        }
+        if (arg[i] == 34) {
+            for (unsigned long k = 0; k < slashes * 2 + 1; k++) {
+                line.PushByte(92)
+            }
+            line.PushByte(34)
+        } else {
+            for (unsigned long k = 0; k < slashes; k++) {
+                line.PushByte(92)
+            }
+            line.PushByte(arg[i])
+        }
+        i++
+    }
+    line.PushByte(34)
+}
+
+// The command line of `program` and `args`: the program in quotes when it has a space or a tab (its rule has no
+// escapes, so a program name cannot hold a "), then each argument after a space.
+public function Join(string_view program, List<string> args) -> string {
+    string line = string("")
+    bool blank = false
+    for (unsigned long i = 0; i < program.length; i++) {
+        if (IsBlank(program[i])) {
+            blank = true
+        }
+    }
+    if (blank || program.length == 0) {
+        line.PushByte(34)
+        line.Append(program)
+        line.PushByte(34)
+    } else {
+        line.Append(program)
+    }
+    for (unsigned long i = 0; i < args.Length(); i++) {
+        line.PushByte(32)
+        AppendArgument(ref line, args.Get(i).AsStr())
+    }
+    return line
+}

@@ -1,5 +1,5 @@
 module b11
 
-void main() {
+function main() {
     char c = '\q'
 }

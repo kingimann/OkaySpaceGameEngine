@@ -6,11 +6,11 @@ enum E {
     Fail,
 }
 
-int Get() throws E {
+function Get() -> int throws E {
     throw E.Fail
 }
 
-void main() {
+function main() {
     int v
     try {
         try Get()

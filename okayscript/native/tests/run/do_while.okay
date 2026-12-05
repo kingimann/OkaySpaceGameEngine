@@ -2,12 +2,12 @@ module dowhile
 
 // do <body> while (condition): the body runs once before the condition is first tested.
 int calls = 0
-bool tick(bool v) {
+function tick(bool v) -> bool {
     calls += 1
     return v
 }
 
-long digits(long v) {
+function digits(long v) -> long {
     long n = v
     long count = 0
     do {
@@ -17,7 +17,7 @@ long digits(long v) {
     return count
 }
 
-void main() {
+function main() {
     // Runs once although the condition is false from the start.
     int a = 10
     do {

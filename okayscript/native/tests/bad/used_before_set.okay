@@ -1,6 +1,6 @@
 module beforeset
 
-void main() {
+function main() {
     int x
     int y = 2
     if (y > 1) {

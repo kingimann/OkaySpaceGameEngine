@@ -1,0 +1,1 @@
+old_function_form.okay:5:1: error OS2101: a function is written `function Name(parameters) -> result`: write `function Half(...) -> float`

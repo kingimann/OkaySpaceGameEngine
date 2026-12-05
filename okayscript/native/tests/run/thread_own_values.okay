@@ -1,12 +1,12 @@
 module thread_own_values
-import std.thread
+import okay.thread
 
 // Owned values move into a thread and back out: a string in, its length out; a List in, a bigger List out.
-long Length(own string s) {
+function Length(own string s) -> long {
     return s.Length() as long
 }
 
-List<long> Doubled(own List<long> l) {
+function Doubled(own List<long> l) -> List<long> {
     List<long> out = List<long>()
     for (unsigned long i = 0; i < l.Length(); i++) {
         out.Push(l.Get(i) * 2)
@@ -15,7 +15,7 @@ List<long> Doubled(own List<long> l) {
     return out
 }
 
-void main() {
+function main() {
     var h = spawn Length(string("hello, threads"))
     List<long> l = List<long>()
     l.Push(1)

@@ -1,11 +1,11 @@
-// math_ref: the <cmath> side of the std.math comparison (run_math.sh, docs/scripting/okayscript_systems_design.md 24).
-//   math_ref <id>                          read records of three u64 (argument bits, argument bits, std.math's result
+// math_ref: the <cmath> side of the okay.math comparison (run_math.sh, docs/scripting/okayscript_systems_design.md 24).
+//   math_ref <id>                          read records of three u64 (argument bits, argument bits, okay.math's result
 //                                          bits) from standard input, compute g++'s <cmath> result for each, print
 //   math_ref --bench <id> <lo> <hi> <reps> <seed>
 //                                          time <cmath> on the inputs bench.okay makes (same generator), ns per call
 // Ids: 0..27 f64 (the table in run_math.sh), 32..59 the f32 functions. Our own code; the reference is the C++ library
 // g++ links on this machine (glibc's libm), and long double functions estimate each side's true error.
-// Min and max follow IEEE 754-2019 minimumNumber / maximumNumber for two zeros (-0 below +0), as std.math documents;
+// Min and max follow IEEE 754-2019 minimumNumber / maximumNumber for two zeros (-0 below +0), as okay.math documents;
 // glibc's fmin/fmax return their first argument there and NaN for a signalling NaN, so there the IEEE answer is the
 // reference. Likewise pow(1, y), pow(x, 0) and hypot(inf, y) follow C Annex F (1, 1, +inf) also when the other argument
 // is a signalling NaN, where glibc's powf and hypotf return NaN.
@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
             }
         }
         if (u > 1) ++over1;
-        // A failure: more than 1 ulp from <cmath>, unless std.math is the closer one to the true value.
+        // A failure: more than 1 ulp from <cmath>, unless okay.math is the closer one to the true value.
         if (u > 1 && !(teOurs >= 0 && teOurs <= teRef)) {
             ++worse;
             if (shown++ < 5)

@@ -1,16 +1,16 @@
 module map_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22): the same work as map_bench.cpp (std::unordered_map), same checksums. 1,000,000
 // pseudo-random keys set, all looked up, 1,000,000 keys looked up that are not there, every second key removed, all
 // looked up again.
 
-unsigned long Step(unsigned long x) {
+function Step(unsigned long x) -> unsigned long {
     // a linear congruential step (Knuth's MMIX constants), wrapping
-    return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
+    return (x *% 6364136223846793005) +% 1442695040888963407
 }
 
-void main() {
+function main() {
     unsigned long n = 1000000
     Map<unsigned long, unsigned long> m = Map<unsigned long, unsigned long>()
     unsigned long seed = 1
@@ -27,7 +27,7 @@ void main() {
         unsigned long k = seed >> 20
         if (m.Has(k)) {
             found++
-            sum = math.WrappingAdd(sum, m.Get(k))
+            sum +%= m.Get(k)
         }
     }
     print(found)
@@ -57,7 +57,7 @@ void main() {
         seed = Step(seed)
         unsigned long k = seed >> 20
         if (m.Has(k)) {
-            sum = math.WrappingAdd(sum, m.Get(k))
+            sum +%= m.Get(k)
         }
     }
     print(sum)

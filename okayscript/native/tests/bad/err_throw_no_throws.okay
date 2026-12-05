@@ -5,12 +5,12 @@ enum E {
     Fail,
 }
 
-void Check(int v) {
+function Check(int v) {
     if (v < 0) {
         throw E.Fail
     }
 }
 
-void main() {
+function main() {
     Check(1)
 }

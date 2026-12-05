@@ -1,5 +1,5 @@
 module lexbad
 
-void main() {
+function main() {
     int x = 5 ` 3
 }

@@ -1,0 +1,1 @@
+bad/is_pattern_changed.okay:9:15: error OS2059: `v` points into `s`, which was changed, moved or lent on line 8: it cannot be used after that (what it pointed at may be gone)

@@ -1,5 +1,5 @@
 module raster_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32; design note 61): the same work as
 // tests/okayscript_compare/bench/raster_bench.cpp (outside okayscript/: it includes an engine header), same checksums. The engine's
@@ -9,23 +9,23 @@ import std.math
 
 float[65536] depthBuf
 
-double MaxD(double a, double b) {  // std::max: b when a < b
+function MaxD(double a, double b) -> double {  // std::max: b when a < b
     if (a < b) { return b }
     return a
 }
-double MinD(double a, double b) {  // std::min: b when b < a
+function MinD(double a, double b) -> double {  // std::min: b when b < a
     if (b < a) { return b }
     return a
 }
-double AbsD(double a) {
+function AbsD(double a) -> double {
     if (a < 0.0) { return -a }
     return a
 }
-float MinF(float a, float b) {
+function MinF(float a, float b) -> float {
     if (b < a) { return b }
     return a
 }
-float MaxF(float a, float b) {
+function MaxF(float a, float b) -> float {
     if (a < b) { return b }
     return a
 }
@@ -43,7 +43,7 @@ struct TriangleRows {
     double slope0
     double slope1
 
-    bool Setup(ref this, float[3] sx, float[3] sy, float inv, float edgeMinF, int minx, int maxx) {
+    function Setup(ref this, float[3] sx, float[3] sy, float inv, float edgeMinF, int minx, int maxx) -> bool {
         valid = false
         for (int k = 0; k < 3; k++) {
             if (!(AbsD(sx[k] as double) < 10000000.0) || !(AbsD(sy[k] as double) < 10000000.0)) { return false }
@@ -66,7 +66,7 @@ struct TriangleRows {
         return true
     }
 
-    void Row(this, int row, ref int xa, ref int xb) {
+    function Row(this, int row, ref int xa, ref int xb) {
         if (!valid) { return }
         double py = row as double + 0.5
         double v0 = y[0] - py
@@ -108,7 +108,7 @@ struct TriangleRows {
     }
 }
 
-void RasterDepthTriangle(float[] depth, int S, float[3] sx, float[3] sy, float[3] sz) {
+function RasterDepthTriangle(float[] depth, int S, float[3] sx, float[3] sy, float[3] sz) {
     int minx = math.Floor(MinF(sx[0], MinF(sx[1], sx[2]))) as int
     int maxx = math.Ceil(MaxF(sx[0], MaxF(sx[1], sx[2])) as double) as int
     int miny = math.Floor(MinF(sy[0], MinF(sy[1], sy[2]))) as int
@@ -176,7 +176,7 @@ void RasterDepthTriangle(float[] depth, int S, float[3] sx, float[3] sy, float[3
     }
 }
 
-void main() {
+function main() {
     int S = 256
     unsigned int seed = 12345
     unsigned long sum = 0
@@ -189,23 +189,23 @@ void main() {
         for (int t = 0; t < 20000; t++) {
             float size = 12.0
             if (t % 8 == 0) { size = 160.0 }
-            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            seed = (seed *% 1664525) +% 1013904223
             float cx = (seed >> 8) as float * 0.0000000596046448 * 256.0
-            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            seed = (seed *% 1664525) +% 1013904223
             float cy = (seed >> 8) as float * 0.0000000596046448 * 256.0
             for (int k = 0; k < 3; k++) {
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sx[k] = cx + ((seed >> 8) as float * 0.0000000596046448 - 0.5) * size
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sy[k] = cy + ((seed >> 8) as float * 0.0000000596046448 - 0.5) * size
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sz[k] = (seed >> 8) as float * 0.0000000596046448
             }
             RasterDepthTriangle(depthBuf, S, sx, sy, sz)
         }
         covered = 0
         for (int i = 0; i < S * S; i++) {
-            sum = math.WrappingAdd(sum, math.BitsF32(depthBuf[i]) as unsigned long)
+            sum +%= math.Bits(depthBuf[i]) as unsigned long
             if (depthBuf[i] < 1.0) { covered++ }
         }
     }

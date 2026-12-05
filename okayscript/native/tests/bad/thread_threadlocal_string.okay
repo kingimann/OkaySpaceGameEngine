@@ -2,5 +2,5 @@ module thread_threadlocal_string
 
 threadlocal string name = string("x")
 
-void main() {
+function main() {
 }

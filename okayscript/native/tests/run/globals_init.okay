@@ -11,7 +11,7 @@ long limit = SIZE * 1000 - 1
 unsigned short mask = 65535
 signed char low = -128
 
-void main() {
+function main() {
     print(greeting)
     print(greeting.Length())     // 5
     int sum = 0

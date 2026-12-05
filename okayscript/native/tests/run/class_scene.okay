@@ -1,5 +1,5 @@
 module class_scene
-import std.mem
+import okay.mem
 
 // A small scene graph (design note 38): children are held by strong references, the parent by a weak one, so a
 // subtree ends when the last strong reference to its root does, with no cycle to collect.
@@ -9,11 +9,11 @@ class Node {
     weak Node parent
     List<Node> children
 
-    void Init(ref this, long i, double px) {
+    constructor(long i, double px) {
         id = i
         x = px
     }
-    void Add(Node c) {
+    function Add(Node c) {
         match (c.parent) {
             Has(old) => old.Remove(c)
             None => {}
@@ -21,7 +21,7 @@ class Node {
         children.Push(c)
         c.parent = this
     }
-    void Remove(Node c) {
+    function Remove(Node c) {
         for (unsigned long i = 0; i < children.Length(); i++) {
             if (children.Get(i) == c) {
                 Node gone = children.RemoveAt(i)
@@ -30,26 +30,26 @@ class Node {
             }
         }
     }
-    double WorldX() {
+    function WorldX() -> double {
         match (parent) {
             Has(p) => return x + p.WorldX()
             None => return x
         }
         return x
     }
-    long Count() {
+    function Count() -> long {
         long n = 1
         for (unsigned long i = 0; i < children.Length(); i++) {
             n += children.Get(i).Count()
         }
         return n
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
 
-void Run() {
+function Run() {
     Node root = Node(1, 10.0)
     Node a = Node(2, 1.0)
     Node b = Node(3, 2.0)
@@ -69,7 +69,7 @@ void Run() {
     print(mem.LiveObjects())        // 3: root, b, leaf
 }
 
-void main() {
+function main() {
     Run()                           // leaf's local, a and b's references, then root: 1, 3, 5
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

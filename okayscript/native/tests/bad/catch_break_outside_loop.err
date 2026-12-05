@@ -1,0 +1,1 @@
+bad/catch_break_outside_loop.okay:11:24: error OS2024: `break` is only allowed inside a loop or a switch

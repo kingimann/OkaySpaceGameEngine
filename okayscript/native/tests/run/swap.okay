@@ -1,12 +1,12 @@
 module swap
 
-unsafe void swap(ptr<long> a, ptr<long> b) {
+unsafe function swap(ptr<long> a, ptr<long> b) {
     long t = *a
     *a = *b
     *b = t
 }
 
-void main() {
+function main() {
     long x = 1
     long y = 2
     unsafe { swap(&x, &y) }

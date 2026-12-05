@@ -1,0 +1,3 @@
+panic: integer overflow in int subtraction
+  at if_expr_branch.Step (panic/if_expr_branch.okay:5:33)
+  at main (panic/if_expr_branch.okay:10:11)

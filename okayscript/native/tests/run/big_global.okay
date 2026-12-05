@@ -14,7 +14,7 @@ struct Grid {
 Grid grid
 
 // A large array lent with `ref`: only its address is passed.
-long Sum(ref long[300000] t, long count) {
+function Sum(ref long[300000] t, long count) -> long {
     long total = 0
     for (long i = 0; i < count; i++) {
         total += t[i]
@@ -22,7 +22,7 @@ long Sum(ref long[300000] t, long count) {
     return total
 }
 
-void main() {
+function main() {
     print(buffer[16777215])                   // 0: it starts as zeros
     for (long i = 0; i < 16777216; i += 4096) {
         buffer[i] = (i / 4096) as unsigned char

@@ -1,6 +1,6 @@
 module dynamic_as_char
 
-void main() {
+function main() {
     dynamic d = "a"
     char c = d as char
 }

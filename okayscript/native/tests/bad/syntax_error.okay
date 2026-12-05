@@ -1,5 +1,5 @@
 module synbad
 
-void main() {
+function main() {
     int x = (1 + 2
 }

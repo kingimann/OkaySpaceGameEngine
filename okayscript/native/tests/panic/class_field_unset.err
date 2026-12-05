@@ -1,2 +1,2 @@
-panic: Machine.Init did not set `main` (a reference to a class object is never empty)
+panic: the constructor of Machine did not set `main` (a reference to a class object is never empty)
   at main (panic/class_field_unset.okay:19:17)

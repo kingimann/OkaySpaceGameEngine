@@ -487,8 +487,8 @@ static int RunSelfTest() {
         GameObject* mover = ped.scene().CreateGameObject("Mover");
         auto* sc = mover->AddComponent<ScriptComponent>("okayscript");
         std::string serr;
-        check(sc->LoadSource("on_update(dt) { set_pos(1, 0); }\n", &serr), "old script loads");
-        SetCodeBuffer(sc, "on_update(dt) { set_pos(9, 0); }\n");
+        check(sc->LoadSource("function on_update(dt) { set_pos(1, 0); }\n", &serr), "old script loads");
+        SetCodeBuffer(sc, "function on_update(dt) { set_pos(9, 0); }\n");
         CompileOpenScriptBuffers(ped.scene());
         ped.Play();
         ped.Tick(1.0f / 60.0f);
@@ -586,13 +586,13 @@ static int RunSelfTest() {
         check(w2.size() == 1 && w2[0].msg.find("argument") != std::string::npos, "lint: too many args");
         check(AnalyzeScriptWarnings("// spinn(90)\nx = \"spinn(1)\"\n", known, maxA).empty(),
               "lint: comments/strings skipped");
-        check(AnalyzeScriptWarnings("greet(\"bob\")\ngreet(name) {\n    print(name)\n}\n", known, maxA).empty(),
+        check(AnalyzeScriptWarnings("greet(\"bob\")\nfunction greet(name) {\n    print(name)\n}\n", known, maxA).empty(),
               "lint: file-defined fn ok (use before def)");
-        auto w3 = AnalyzeScriptWarnings("greet(a) { }\ngreet(1, 2)\n", known, maxA);
+        auto w3 = AnalyzeScriptWarnings("function greet(a) { }\ngreet(1, 2)\n", known, maxA);
         check(w3.size() == 1 && w3[0].line == 2, "lint: file fn arity");
         check(AnalyzeScriptWarnings("obj.foo(1)\n", known, maxA).empty(), "lint: member calls skipped");
         check(AnalyzeScriptWarnings("if (x) { spin(90) }\n", known, maxA).empty(), "lint: keywords skipped");
-        check(AnalyzeScriptWarnings("update(dt) {\n    move(1, 2)\n}\n", known, maxA).empty(),
+        check(AnalyzeScriptWarnings("function update(dt) {\n    move(1, 2)\n}\n", known, maxA).empty(),
               "lint: bare event definition ok");
         // '#' is a line comment too, and an apostrophe in a comment must not open a
         // phantom string that swallows the rest of the file.
@@ -601,7 +601,7 @@ static int RunSelfTest() {
         auto w4 = AnalyzeScriptWarnings("# don't move yet\nmove(1, 2, 3, 4)\n", known, maxA);
         check(w4.size() == 1 && w4[0].line == 2, "lint: apostrophe in comment doesn't hide code");
         // A trailing comment between ')' and '{' is still a definition.
-        check(AnalyzeScriptWarnings("respawn(x) // resets\n{\n    print(x)\n}\nrespawn(3)\n", known, maxA).empty(),
+        check(AnalyzeScriptWarnings("function respawn(x) // resets\n{\n    print(x)\n}\nrespawn(3)\n", known, maxA).empty(),
               "lint: def with trailing comment before brace");
         // Comments inside a call's argument list: commas/parens there don't count.
         check(AnalyzeScriptWarnings("move(1,   // dx, in units\n     2)\n", known, maxA).empty(),

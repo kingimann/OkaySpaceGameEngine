@@ -2,7 +2,7 @@ module shapes
 
 // A public class used from another module (design note 38): its fields, methods and Cleanup work there as here.
 public interface Named {
-    long Code(this)
+    function Code(this) -> long
 }
 
 public class Box : Named {
@@ -11,21 +11,21 @@ public class Box : Named {
     long secret = 3
     public weak Box twin
 
-    public void Init(ref this, long a, long b) {
+    public constructor(long a, long b) {
         w = a
         h = b
     }
-    public long Area() {
+    public function Area() -> long {
         return w * h + secret - 3
     }
-    public long Code(this) {
+    public function Code(this) -> long {
         return w * 10 + h
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(Code())
     }
 }
 
-public Box Square(long s) {
+public function Square(long s) -> Box {
     return Box(s, s)
 }

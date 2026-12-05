@@ -1,3 +1,3 @@
 panic: `+` on dynamic values needs two numbers or two strings
-  at std.dynamic.dynamic.Plus (std/dynamic.okay:459:9)
+  at okay.dynamic.dynamic.Plus (okay/dynamic.okay:459:9)
   at main (panic/dynamic_add_kinds.okay:9:13)

@@ -8,7 +8,7 @@ enum Shape {
     Dot
 }
 
-long Area(Shape s) {
+function Area(Shape s) -> long {
     match (s) {
         Circle(r) => return 3 * r * r
         Shape.Rect(w, h) if w == h => return w * w
@@ -17,7 +17,7 @@ long Area(Shape s) {
     }
 }
 
-string_view Name(Color c) {
+function Name(Color c) -> string_view {
     match (c) {
         Red => return "red"
         Color.Green => return "green"
@@ -25,7 +25,7 @@ string_view Name(Color c) {
     }
 }
 
-void main() {
+function main() {
     print(Area(Shape.Circle(2)))
     print(Area(Shape.Rect(3, 3)))
     print(Area(Shape.Rect(2, 5)))

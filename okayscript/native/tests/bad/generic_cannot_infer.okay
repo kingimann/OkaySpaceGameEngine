@@ -1,7 +1,7 @@
 module m
 
-T Zero<T>() { return T() }
+function Zero<T>() -> T { return T() }
 
-void main() {
+function main() {
     print(Zero())
 }

@@ -1,5 +1,5 @@
 #pragma once
-// The standard library's module files (okayscript/std/*.okay) as text inside the compiler. build.sh writes their
+// The standard library's module files (okayscript/okay/*.okay) as text inside the compiler. build.sh writes their
 // definition (build/gen/StdFiles.cpp) from the files, so the compiler needs nothing on disk at run time.
 #include <vector>
 
@@ -13,7 +13,7 @@ struct StdFile {
 
 const std::vector<StdFile>& StdFiles();
 
-// okayscript/native/src/kernel32_standins.okay: the OkayScript stand-ins of the kernel32 functions std.os.layer's Windows
+// okayscript/native/src/kernel32_standins.okay: the OkayScript stand-ins of the kernel32 functions okay.os.layer's Windows
 // file imports, for `--windows-stand-ins` builds only (Driver.cpp, AddStandIns; design note 28).
 const char* StandInSource();
 

@@ -1,5 +1,5 @@
 module engine.core.rng
-import std.math
+import okay.math
 
 // The engine's deterministic random numbers (engine/include/okay/Core/Rng.hpp, okay::Rng) in OkayScript, a comparative
 // port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). The generator is PCG32 (M. E. O'Neill,
@@ -9,41 +9,41 @@ import std.math
 // function, names are hashed with FNV-1a (64-bit), and the state is saved as the same text as the C++
 // ("pcg32:<state>:<inc>:<seed>:<stream>", 16 hex digits each). tests/okayscript_compare/interop/rng_compare.cpp checks
 // that every function gives the same numbers as the C++ (bit for bit; Gaussian, which goes through log, cos and sqrt,
-// within 1 ulp, because std.math's Log and Cos are not the C library's). Our own code. The C++ header stays the
+// within 1 ulp, because okay.math's Log and Cos are not the C library's). Our own code. The C++ header stays the
 // engine's code until the owner decides to switch.
 
 const unsigned long MULT = 6364136223846793005    // the LCG multiplier
 const unsigned long GOLDEN = 0x9E3779B97F4A7C15   // 2^64 divided by the golden ratio, made odd (SplitMix64's step)
 
 // The SplitMix64 finalizer: a bijection that spreads every input bit over the output.
-unsigned long Mix(unsigned long z0) {
-    unsigned long z = math.WrappingAdd(z0, GOLDEN)
-    z = math.WrappingMul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
-    z = math.WrappingMul(z ^ (z >> 27), 0x94D049BB133111EB)
+function Mix(unsigned long z0) -> unsigned long {
+    unsigned long z = z0 +% GOLDEN
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
     return z ^ (z >> 31)
 }
 
 // FNV-1a (64-bit) over the bytes of `name`.
-public unsigned long Fnv1a(string_view name) {
+public function Fnv1a(string_view name) -> unsigned long {
     unsafe {
         return FnvBytes(name.Data(), name.length)
     }
 }
-unsafe unsigned long FnvBytes(ptr<unsigned char> p, unsigned long n) {
+unsafe function FnvBytes(ptr<unsigned char> p, unsigned long n) -> unsigned long {
     unsigned long h = 0xCBF29CE484222325
     for (unsigned long i = 0; i < n; i++) {
-        h = math.WrappingMul(h ^ (p[i] as unsigned long), 0x100000001B3)
+        h = (h ^ (p[i] as unsigned long)) *% 0x100000001B3
     }
     return h
 }
 
-unsigned char HexDigit(unsigned long v) {
+function HexDigit(unsigned long v) -> unsigned char {
     if (v < 10) { return (48 + v) as unsigned char }
     return (87 + v) as unsigned char  // 'a' - 10
 }
 
 // The value of a hex digit, or -1.
-int HexValue(unsigned char c) {
+function HexValue(unsigned char c) -> int {
     int v = c as int
     if (v >= 48 && v <= 57) { return v - 48 }
     if (v >= 97 && v <= 102) { return v - 87 }
@@ -61,60 +61,60 @@ public struct Rng {
     unsigned long stream
 
     // Rng(seed, stream): start the sequence of `seed` on `stream`.
-    public void Init(ref this, unsigned long seedValue, unsigned long streamValue = 0) { Seed(seedValue, streamValue) }
+    public constructor(unsigned long seedValue, unsigned long streamValue = 0) { Seed(seedValue, streamValue) }
 
-    public void Seed(ref this, unsigned long seedValue, unsigned long streamValue = 0) {
+    public function Seed(ref this, unsigned long seedValue, unsigned long streamValue = 0) {
         seed = seedValue
         stream = streamValue
         state = 0
         inc = (streamValue << 1) | 1
         NextUInt32()
-        state = math.WrappingAdd(state, seedValue)
+        state +%= seedValue
         NextUInt32()
     }
 
     // ---- raw output
-    public unsigned int NextUInt32(ref this) {
+    public function NextUInt32(ref this) -> unsigned int {
         unsigned long old = state
-        state = math.WrappingAdd(math.WrappingMul(old, MULT), inc)
+        state = (old *% MULT) +% inc
         unsigned int xorshifted = (((old >> 18) ^ old) >> 27) as unsigned int
         unsigned int rot = (old >> 59) as unsigned int
-        return (xorshifted >> rot) | (xorshifted << (math.WrappingSub(0 as unsigned int, rot) & 31))
+        return (xorshifted >> rot) | (xorshifted << ((0 as unsigned int -% rot) & 31))
     }
-    public unsigned long NextUInt64(ref this) {
+    public function NextUInt64(ref this) -> unsigned long {
         unsigned long hi = NextUInt32() as unsigned long
         return (hi << 32) | (NextUInt32() as unsigned long)
     }
 
     // ---- values
     // A float in [0, 1): the top 24 bits.
-    public float Value(ref this) { return ((NextUInt32() >> 8) as float) * 0.000000059604644775390625 }
+    public function Value(ref this) -> float { return ((NextUInt32() >> 8) as float) * 0.000000059604644775390625 }
     // A double in [0, 1): 53 bits.
-    public double ValueDouble(ref this) { return ((NextUInt64() >> 11) as double) * 0.00000000000000011102230246251565404236316680908203125 }
+    public function ValueDouble(ref this) -> double { return ((NextUInt64() >> 11) as double) * 0.00000000000000011102230246251565404236316680908203125 }
     // A float in [min, max).
-    public float RangeF32(ref this, float min, float max) { return min + Value() * (max - min) }
+    public function RangeF32(ref this, float min, float max) -> float { return min + Value() * (max - min) }
     // An integer in [min, max): max is not included; max <= min gives min. No modulo bias.
-    public int RangeI32(ref this, int min, int max) {
+    public function RangeI32(ref this, int min, int max) -> int {
         if (max <= min) { return min }
         unsigned long span = ((max as long) - (min as long)) as unsigned long  // 1 .. 2^32 - 1
         return ((min as long) + (Below(span as unsigned int) as long)) as int
     }
     // A whole number in [0, n) (n of 0 or 1 gives 0): values below 2^32 mod n are drawn again, so each result is as
     // likely as the others.
-    public unsigned int Below(ref this, unsigned int n) {
+    public function Below(ref this, unsigned int n) -> unsigned int {
         if (n <= 1) { return 0 }
-        unsigned int threshold = math.WrappingSub(0 as unsigned int, n) % n
+        unsigned int threshold = (0 as unsigned int -% n) % n
         while (true) {
             unsigned int r = NextUInt32()
             if (r >= threshold) { return r % n }
         }
         return 0
     }
-    public bool Bool(ref this) { return (NextUInt32() & 1) != 0 }
+    public function Bool(ref this) -> bool { return (NextUInt32() & 1) != 0 }
     // True with probability p.
-    public bool Chance(ref this, float p) { return Value() < p }
+    public function Chance(ref this, float p) -> bool { return Value() < p }
     // Normal distribution (Box-Muller); takes exactly two draws.
-    public float Gaussian(ref this, float mean = 0.0, float stddev = 1.0) {
+    public function Gaussian(ref this, float mean = 0.0, float stddev = 1.0) -> float {
         double u1 = 1.0 - ValueDouble()  // in (0, 1], so the log is finite
         double u2 = ValueDouble()
         double r = math.Sqrt(-2.0 * math.Log(u1))
@@ -123,7 +123,7 @@ public struct Rng {
 
     // ---- collections
     // Shuffle `n` numbers at `p` in place (Fisher-Yates).
-    public unsafe void ShuffleI32(ref this, ptr<int> p, unsigned long n) {
+    public unsafe function ShuffleI32(ref this, ptr<int> p, unsigned long n) {
         if (n < 2) { return }
         unsigned long i = n - 1
         while (i > 0) {
@@ -136,7 +136,7 @@ public struct Rng {
     }
     // An index chosen with probability in proportion to weights[i] (negative and NaN weights count as 0); -1 when no
     // weight is positive.
-    public unsafe int WeightedIndex(ref this, ptr<float> weights, unsigned long n) {
+    public unsafe function WeightedIndex(ref this, ptr<float> weights, unsigned long n) -> int {
         double total = 0.0
         for (unsigned long i = 0; i < n; i++) {
             if (weights[i] > 0.0) { total += weights[i] as double }
@@ -157,16 +157,16 @@ public struct Rng {
     // ---- streams
     // A new generator on its own stream, made from this one's seed and stream (not its position), so forking does not
     // change this one and gives the same result in any order.
-    public Rng Fork(this, unsigned long id) {
-        Rng r = Rng(Mix(seed ^ Mix(math.WrappingAdd(id, GOLDEN))),
-                    Mix(math.WrappingAdd(math.WrappingAdd(math.WrappingMul(stream, 0xD1342543DE82EF95), id), 1)))
+    public function Fork(this, unsigned long id) -> Rng {
+        Rng r = Rng(Mix(seed ^ Mix(id +% GOLDEN)),
+                    Mix(((stream *% 0xD1342543DE82EF95) +% id) +% 1))
         return r
     }
-    public Rng ForkNamed(this, string_view name) { return Fork(Fnv1a(name)) }
+    public function ForkNamed(this, string_view name) -> Rng { return Fork(Fnv1a(name)) }
 
     // ---- state (save games, replays)
     // The state as text into `out` (STATE_TEXT_LENGTH bytes); returns the length.
-    public unsafe unsigned long GetState(this, ptr<unsigned char> out) {
+    public unsafe function GetState(this, ptr<unsigned char> out) -> unsigned long {
         string_view prefix = "pcg32:"
         ptr<unsigned char> pre = prefix.Data()
         for (unsigned long i = 0; i < 6; i++) { out[i] = pre[i] }
@@ -188,7 +188,7 @@ public struct Rng {
     }
     // Restore from GetState text (`n` bytes at `text`). False, and nothing changed, when it is not such text (also when
     // the increment is even, which no generator has).
-    public unsafe bool SetState(ref this, ptr<unsigned char> text, unsigned long n) {
+    public unsafe function SetState(ref this, ptr<unsigned char> text, unsigned long n) -> bool {
         string_view prefix = "pcg32:"
         ptr<unsigned char> pre = prefix.Data()
         if (n < 6) { return false }
@@ -221,67 +221,67 @@ public struct Rng {
         stream = v[3]
         return true
     }
-    public bool Equals(this, Rng o) { return state == o.state && inc == o.inc }
+    public function Equals(this, Rng o) -> bool { return state == o.state && inc == o.inc }
 }
 
 // ---- the C interface (section 21): an Rng is four unsigned long (32 bytes) the C++ side keeps; every call takes a pointer to it.
-export "C" void okay_rng_seed(ptr<Rng> r, unsigned long seed, unsigned long stream) {
+export "C" function okay_rng_seed(ptr<Rng> r, unsigned long seed, unsigned long stream) {
     unsafe { r[0].Seed(seed, stream) }
 }
-export "C" unsigned int okay_rng_next_u32(ptr<Rng> r) {
+export "C" function okay_rng_next_u32(ptr<Rng> r) -> unsigned int {
     unsafe { return r[0].NextUInt32() }
 }
-export "C" unsigned long okay_rng_next_u64(ptr<Rng> r) {
+export "C" function okay_rng_next_u64(ptr<Rng> r) -> unsigned long {
     unsafe { return r[0].NextUInt64() }
 }
-export "C" float okay_rng_value(ptr<Rng> r) {
+export "C" function okay_rng_value(ptr<Rng> r) -> float {
     unsafe { return r[0].Value() }
 }
-export "C" double okay_rng_value_double(ptr<Rng> r) {
+export "C" function okay_rng_value_double(ptr<Rng> r) -> double {
     unsafe { return r[0].ValueDouble() }
 }
-export "C" float okay_rng_range_f32(ptr<Rng> r, float min, float max) {
+export "C" function okay_rng_range_f32(ptr<Rng> r, float min, float max) -> float {
     unsafe { return r[0].RangeF32(min, max) }
 }
-export "C" int okay_rng_range_i32(ptr<Rng> r, int min, int max) {
+export "C" function okay_rng_range_i32(ptr<Rng> r, int min, int max) -> int {
     unsafe { return r[0].RangeI32(min, max) }
 }
-export "C" unsigned int okay_rng_below(ptr<Rng> r, unsigned int n) {
+export "C" function okay_rng_below(ptr<Rng> r, unsigned int n) -> unsigned int {
     unsafe { return r[0].Below(n) }
 }
-export "C" bool okay_rng_bool(ptr<Rng> r) {
+export "C" function okay_rng_bool(ptr<Rng> r) -> bool {
     unsafe { return r[0].Bool() }
 }
-export "C" bool okay_rng_chance(ptr<Rng> r, float p) {
+export "C" function okay_rng_chance(ptr<Rng> r, float p) -> bool {
     unsafe { return r[0].Chance(p) }
 }
-export "C" float okay_rng_gaussian(ptr<Rng> r, float mean, float stddev) {
+export "C" function okay_rng_gaussian(ptr<Rng> r, float mean, float stddev) -> float {
     unsafe { return r[0].Gaussian(mean, stddev) }
 }
-export "C" void okay_rng_shuffle_i32(ptr<Rng> r, ptr<int> p, unsigned long n) {
+export "C" function okay_rng_shuffle_i32(ptr<Rng> r, ptr<int> p, unsigned long n) {
     unsafe { r[0].ShuffleI32(p, n) }
 }
-export "C" int okay_rng_weighted_index(ptr<Rng> r, ptr<float> weights, unsigned long n) {
+export "C" function okay_rng_weighted_index(ptr<Rng> r, ptr<float> weights, unsigned long n) -> int {
     unsafe { return r[0].WeightedIndex(weights, n) }
 }
-export "C" Rng okay_rng_fork(ptr<Rng> r, unsigned long id) {
+export "C" function okay_rng_fork(ptr<Rng> r, unsigned long id) -> Rng {
     unsafe { return r[0].Fork(id) }
 }
 // `name` is `n` bytes of UTF-8 (no 0 at the end needed).
-export "C" Rng okay_rng_fork_named(ptr<Rng> r, ptr<unsigned char> name, unsigned long n) {
+export "C" function okay_rng_fork_named(ptr<Rng> r, ptr<unsigned char> name, unsigned long n) -> Rng {
     unsafe { return r[0].Fork(FnvBytes(name, n)) }
 }
-export "C" unsigned long okay_rng_get_state(ptr<Rng> r, ptr<unsigned char> out) {
+export "C" function okay_rng_get_state(ptr<Rng> r, ptr<unsigned char> out) -> unsigned long {
     unsafe { return r[0].GetState(out) }
 }
-export "C" bool okay_rng_set_state(ptr<Rng> r, ptr<unsigned char> text, unsigned long n) {
+export "C" function okay_rng_set_state(ptr<Rng> r, ptr<unsigned char> text, unsigned long n) -> bool {
     unsafe { return r[0].SetState(text, n) }
 }
 // A loop on the OkayScript side, for the timing: `n` draws of NextUInt32, summed.
-export "C" unsigned int okay_rng_bench(ptr<Rng> r, int n) {
+export "C" function okay_rng_bench(ptr<Rng> r, int n) -> unsigned int {
     unsigned int sum = 0
     unsafe {
-        for (int i = 0; i < n; i++) { sum = math.WrappingAdd(sum, r[0].NextUInt32()) }
+        for (int i = 0; i < n; i++) { sum = sum +% r[0].NextUInt32() }
     }
     return sum
 }

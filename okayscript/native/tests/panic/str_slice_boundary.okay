@@ -1,6 +1,6 @@
 module ps2
 
-void main() {
+function main() {
     string_view s = "aé"
     print(s[0..1])
     unsigned long cut = 2

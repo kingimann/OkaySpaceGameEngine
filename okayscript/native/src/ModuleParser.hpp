@@ -31,7 +31,14 @@ struct BuildConstants {
     bool panicHook = false;    // `okayscript build --emit obj --panic-hook`: the host program handles panics (design note 58)
 };
 
-ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build = BuildConstants());
+// What the file is to the program (design note 65). Module: a module file (`module name`, declarations only; the
+// prelude). Program: the file given to build/run/check: without a `module` line it is a program file, whose top-level
+// statements run in written order as a `main` the parser makes; with one it is a module file that has `function main()`.
+// Import: a file another file imports as `importedAs`: it must start with `module`, so it never runs statements.
+enum class FileRole { Module, Program, Import };
+
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build = BuildConstants(),
+                       FileRole role = FileRole::Module, const std::string& importedAs = std::string());
 
 // True when the source's first token is `module` followed by a name on the same line (design note 1.1: a script
 // whose first line is `module = 5` stays a script). False also when the lexer refuses the source.

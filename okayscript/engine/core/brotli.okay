@@ -1,5 +1,5 @@
 module engine.core.brotli
-import std.mem
+import okay.mem
 
 // The engine's Brotli decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 59)
 // of okay::brotli::DecodeCpp in engine/src/Core/Brotli.cpp (RFC 7932, used by WOFF2 web fonts): the same result, error
@@ -14,19 +14,19 @@ import std.mem
 //
 // Memory: the output goes into the caller's buffer through grow(outCtx, want), and the prefix codes of a meta-block go
 // into a second caller buffer (poolCtx) through the same function: OkayScript's heap is not used, because the engine
-// decodes on several of its own threads at once and std.mem's lock covers only threads that OkayScript started.
+// decodes on several of its own threads at once and okay.mem's lock covers only threads that OkayScript started.
 
 // ---- sections 5 and 6: length codes. Each code covers 2^extra lengths and the next starts where it ends.
 // (The tables below are computed while compiling, design note 57, and use no shift: the compile-time evaluator reads an
 // `int` shift count with 32 stray bits on top, OS2020 "shift past the width"; reported in design note 59.10.)
-unsigned long Pow2(unsigned long k) {
+function Pow2(unsigned long k) -> unsigned long {
     unsigned long v = 1
     for (unsigned long i = 0; i < k; i++) {
         v = v * 2
     }
     return v
 }
-unsigned long InsExtraOf(unsigned long c) {
+function InsExtraOf(unsigned long c) -> unsigned long {
     if (c < 6) {
         return 0
     }
@@ -44,7 +44,7 @@ unsigned long InsExtraOf(unsigned long c) {
     }
     return 24
 }
-unsigned long CopyExtraOf(unsigned long c) {
+function CopyExtraOf(unsigned long c) -> unsigned long {
     if (c < 8) {
         return 0
     }
@@ -56,7 +56,7 @@ unsigned long CopyExtraOf(unsigned long c) {
     }
     return 24
 }
-unsigned long BlkExtraOf(unsigned long c) {
+function BlkExtraOf(unsigned long c) -> unsigned long {
     if (c < 16) {
         return 2 + c / 4
     }
@@ -68,21 +68,21 @@ unsigned long BlkExtraOf(unsigned long c) {
     }
     return 24
 }
-unsigned long InsBaseOf(unsigned long c) {
+function InsBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 0
     for (unsigned long k = 0; k < c; k++) {
         b += Pow2(InsExtraOf(k))
     }
     return b
 }
-unsigned long CopyBaseOf(unsigned long c) {
+function CopyBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 2
     for (unsigned long k = 0; k < c; k++) {
         b += Pow2(CopyExtraOf(k))
     }
     return b
 }
-unsigned long BlkBaseOf(unsigned long c) {
+function BlkBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 1
     for (unsigned long k = 0; k < c; k++) {
         b += Pow2(BlkExtraOf(k))
@@ -93,7 +93,7 @@ unsigned long BlkBaseOf(unsigned long c) {
 // Each insert-and-copy symbol (0..703) in one word: insert base (bits 0-24), insert extra bits (25-29), copy base
 // (32-56), copy extra bits (57-61), and bit 63 when the symbol also means "distance symbol 0" (the first two cells).
 // The 64-symbol cells (section 5) by their first insert code and first copy code.
-unsigned long[704] MakeCommands() {
+function MakeCommands() -> unsigned long[704] {
     unsigned long[11] cellIns = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16]
     unsigned long[11] cellCopy = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
     unsigned long[704] t
@@ -111,14 +111,14 @@ unsigned long[704] MakeCommands() {
 }
 unsigned long[704] commands = MakeCommands()
 
-unsigned int[26] MakeBlkBase() {
+function MakeBlkBase() -> unsigned int[26] {
     unsigned int[26] t
     for (unsigned long c = 0; c < 26; c++) {
         t[c] = BlkBaseOf(c) as unsigned int
     }
     return t
 }
-unsigned int[26] MakeBlkExtra() {
+function MakeBlkExtra() -> unsigned int[26] {
     unsigned int[26] t
     for (unsigned long c = 0; c < 26; c++) {
         t[c] = BlkExtraOf(c) as unsigned int
@@ -129,12 +129,12 @@ unsigned int[26] blkBase = MakeBlkBase()
 unsigned int[26] blkExtra = MakeBlkExtra()
 
 // ---- section 7.1: the literal context lookups, worked out from what the RFC's tables group together (as the C++)
-bool IsVowel(unsigned long c) {
+function IsVowel(unsigned long c) -> bool {
     return c == 97 || c == 101 || c == 105 || c == 111 || c == 117   // a e i o u
 }
 // Lut0 (UTF8 mode, the last byte): ASCII sorted into classes, continuation bytes 0 / 1 and lead bytes 2 / 3 by their
 // lowest bit.
-unsigned long Lut0Of(unsigned long c) {
+function Lut0Of(unsigned long c) -> unsigned long {
     if (c >= 0xC0) {
         return 2 + (c & 1)
     }
@@ -190,7 +190,7 @@ unsigned long Lut0Of(unsigned long c) {
 }
 // Lut1 (UTF8 mode, the byte before): 0 control, space and continuation bytes, 1 punctuation, 2 digits, upper case and
 // the three- and four-byte lead bytes, 3 lower case.
-unsigned long Lut1Of(unsigned long c) {
+function Lut1Of(unsigned long c) -> unsigned long {
     if (c >= 0xE0) {
         return 2
     }
@@ -206,7 +206,7 @@ unsigned long Lut1Of(unsigned long c) {
     return 1
 }
 // Lut2 (Signed mode): the size class of the byte read as a small signed number.
-unsigned long Lut2Of(unsigned long c) {
+function Lut2Of(unsigned long c) -> unsigned long {
     if (c == 0) {
         return 0
     }
@@ -233,7 +233,7 @@ unsigned long Lut2Of(unsigned long c) {
 // The context of a literal is ctxLast[mode * 256 + p1] | ctxBefore[mode * 256 + p2] for the four modes: LSB6 (p1 & 63),
 // MSB6 (p1 >> 2), UTF8 (Lut0[p1] | Lut1[p2]) and Signed (Lut2[p1] << 3 | Lut2[p2]). One form for all four: no branch
 // on the mode for each literal.
-unsigned char[1024] MakeCtxLast() {
+function MakeCtxLast() -> unsigned char[1024] {
     unsigned char[1024] t
     for (unsigned long c = 0; c < 256; c++) {
         t[c] = (c & 63) as unsigned char
@@ -243,7 +243,7 @@ unsigned char[1024] MakeCtxLast() {
     }
     return t
 }
-unsigned char[1024] MakeCtxBefore() {
+function MakeCtxBefore() -> unsigned char[1024] {
     unsigned char[1024] t
     for (unsigned long c = 0; c < 256; c++) {
         t[c] = 0
@@ -298,7 +298,7 @@ const int kMapCutOff = 34
 const int kMapRunLong = 35
 const int kMapMissingTree = 36
 
-public string_view Message(int code) {
+public function Message(int code) -> string_view {
     switch (code) {
         case 1: return "brotli: empty input"
         case 2: return "brotli: large-window streams (window bits above 24) are not RFC 7932"
@@ -351,7 +351,7 @@ struct Bits {
     unsigned long buf      // loaded bits, the oldest in bit 0
     unsigned long have     // bits in buf
 
-    unsafe void Load(ref this) {
+    unsafe function Load(ref this) {
         if (next + 8 <= n) {
             buf = buf | (((src + next) as ptr<unsigned long>)[0] << have)
             next += (63 - have) >> 3
@@ -366,7 +366,7 @@ struct Bits {
             have += 8
         }
     }
-    unsafe unsigned long Get(ref this, unsigned long k) {   // k <= 24
+    unsafe function Get(ref this, unsigned long k) -> unsigned long {   // k <= 24
         if (have < k) {
             Load()
         }
@@ -375,18 +375,18 @@ struct Bits {
         have -= k
         return v
     }
-    unsigned long BitsUsed(this) {
+    function BitsUsed(this) -> unsigned long {
         return next * 8 - have
     }
-    bool Overrun(this) {
+    function Overrun(this) -> bool {
         return next * 8 - have > n * 8
     }
     // Moves to the next byte boundary; false when a skipped bit is not zero.
-    unsafe bool ToByteBoundary(ref this) {
+    unsafe function ToByteBoundary(ref this) -> bool {
         return Get((8 - (next * 8 - have) % 8) % 8) == 0
     }
     // At a byte boundary: drops the loaded bytes, so that `next` is the input position.
-    void Unload(ref this) {
+    function Unload(ref this) {
         next = (next * 8 - have) / 8
         buf = 0
         have = 0
@@ -394,7 +394,7 @@ struct Bits {
 }
 
 // The low `bits` bits of x (bits <= 16) in reverse order.
-unsigned long Reverse(unsigned long x, unsigned long bits) {
+function Reverse(unsigned long x, unsigned long bits) -> unsigned long {
     unsigned long v = x & ((1 << bits) - 1)
     v = ((v >> 1) & 0x5555) | ((v & 0x5555) << 1)
     v = ((v >> 2) & 0x3333) | ((v & 0x3333) << 2)
@@ -420,7 +420,7 @@ struct Pool {
     ptr<unsigned char> ctx
     extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
-    unsafe void Reserve(ref this, unsigned long words) {
+    unsafe function Reserve(ref this, unsigned long words) {
         unsigned long need = len + words
         if (need <= room) {
             return
@@ -438,7 +438,7 @@ struct Pool {
 }
 
 // A code of one symbol, which takes no bits: its T.
-unsafe unsigned long LoneCode(unsigned long symbol, ref Pool p) {
+unsafe function LoneCode(unsigned long symbol, ref Pool p) -> unsigned long {
     p.Reserve(kHead + 1)
     unsigned long t = p.len + kHead
     p.w[p.len] = 0
@@ -448,7 +448,7 @@ unsafe unsigned long LoneCode(unsigned long symbol, ref Pool p) {
 }
 
 // Builds a code from lengths (0 = unused) into the pool: its T, or -1 unless the lengths make a complete prefix code.
-unsafe long BuildCode(ptr<unsigned char> lens, unsigned long size, ref Pool p) {
+unsafe function BuildCode(ptr<unsigned char> lens, unsigned long size, ref Pool p) -> long {
     unsigned long[16] count
     unsigned long[16] first
     unsigned long[16] start
@@ -536,7 +536,7 @@ unsafe long BuildCode(ptr<unsigned char> lens, unsigned long size, ref Pool p) {
 
 // A code longer than the table: the next 15 bits (`look`, first bit lowest) against each length's range. The symbol
 // (its bits taken from `b`), or -1 (not reached for a complete code).
-unsafe long SlowSymbol(ptr<unsigned int> w, unsigned long t, unsigned long look, ref Bits b) {
+unsafe function SlowSymbol(ptr<unsigned int> w, unsigned long t, unsigned long look, ref Bits b) -> long {
     unsigned long head = w[t - kHead] as unsigned long
     unsigned long bits = head & 255
     unsigned long longest = head >> 8
@@ -557,7 +557,7 @@ unsafe long SlowSymbol(ptr<unsigned int> w, unsigned long t, unsigned long look,
     return -1
 }
 
-unsafe long ReadSymbol(ptr<unsigned int> w, unsigned long t, ref Bits b) {
+unsafe function ReadSymbol(ptr<unsigned int> w, unsigned long t, ref Bits b) -> long {
     unsigned long mask = (1 << ((w[t - kHead] as unsigned long) & 255)) - 1
     if (b.have < 15) {
         b.Load()
@@ -573,7 +573,7 @@ unsafe long ReadSymbol(ptr<unsigned int> w, unsigned long t, ref Bits b) {
     return SlowSymbol(w, t, look, ref b)
 }
 
-unsigned long BitsFor(unsigned long alphabet) {   // the smallest width that holds every symbol 0..alphabet-1 (section 3.4)
+function BitsFor(unsigned long alphabet) -> unsigned long {   // the smallest width that holds every symbol 0..alphabet-1 (section 3.4)
     unsigned long w = 0
     while (((1 as unsigned long) << w) < alphabet) {
         w++
@@ -582,7 +582,7 @@ unsigned long BitsFor(unsigned long alphabet) {   // the smallest width that hol
 }
 
 // Section 3.5: a code-length code's own length, in the fixed variable-length code.
-unsafe long ReadLengthOfLength(ref Bits b) {
+unsafe function ReadLengthOfLength(ref Bits b) -> long {
     if (b.Get(1) == 0) {
         if (b.Get(1) != 0) {
             return 3
@@ -602,7 +602,7 @@ unsafe long ReadLengthOfLength(ref Bits b) {
 }
 
 // Reads one prefix code over an alphabet of `size` symbols (section 3.4 simple, 3.5 complex): its T, or minus an error.
-unsafe long ReadCode(unsigned long size, ref Pool p, ref Bits b) {
+unsafe function ReadCode(unsigned long size, ref Pool p, ref Bits b) -> long {
     unsigned char[704] lens
     for (unsigned long i = 0; i < size; i++) {
         lens[i] = 0
@@ -731,7 +731,7 @@ unsafe long ReadCode(unsigned long size, ref Pool p, ref Bits b) {
 }
 
 // Section 9.2: the 1..11-bit count of block types or of trees (1..256).
-unsafe unsigned long ReadCount256(ref Bits b) {
+unsafe function ReadCount256(ref Bits b) -> unsigned long {
     if (b.Get(1) == 0) {
         return 1
     }
@@ -753,7 +753,7 @@ struct Blocks {
 }
 
 // A block count, or -1.
-unsafe long ReadBlockCount(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
+unsafe function ReadBlockCount(ref Blocks k, ptr<unsigned int> w, ref Bits b) -> long {
     long s = ReadSymbol(w, k.countCode, ref b)
     if (s < 0 || s > 25) {
         return -1
@@ -761,7 +761,7 @@ unsafe long ReadBlockCount(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
     return (blkBase[s as unsigned long] as unsigned long + b.Get(blkExtra[s as unsigned long] as unsigned long)) as long
 }
 
-unsafe int ReadBlockSetup(ref Blocks k, ref Pool p, ref Bits b) {
+unsafe function ReadBlockSetup(ref Blocks k, ref Pool p, ref Bits b) -> int {
     k.types = ReadCount256(ref b)
     k.type = 0
     k.previous = 1
@@ -788,7 +788,7 @@ unsafe int ReadBlockSetup(ref Blocks k, ref Pool p, ref Bits b) {
 }
 
 // A new block when the current one is used up (the caller has seen types >= 2 and left == 0). False on a bad switch.
-unsafe bool SwitchBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
+unsafe function SwitchBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) -> bool {
     long s = ReadSymbol(w, k.typeCode, ref b)
     if (s < 0) {
         return false
@@ -818,7 +818,7 @@ unsafe bool SwitchBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
 }
 
 // Called before each element of the category.
-unsafe bool NextInBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
+unsafe function NextInBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) -> bool {
     if (k.types < 2) {
         return true
     }
@@ -832,7 +832,7 @@ unsafe bool NextInBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) {
 }
 
 // ---- context maps (section 7.3): an error code
-unsafe int ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsigned long size, ref Pool p, ref Bits b) {
+unsafe function ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsigned long size, ref Pool p, ref Bits b) -> int {
     for (unsigned long i = 0; i < size; i++) {
         map[i] = 0
     }
@@ -904,7 +904,7 @@ struct Output {
     extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
     // Room for `need` bytes in all (the caller has checked need <= limit): geometric growth, never past the cap.
-    unsafe void Room(ref this, unsigned long need) {
+    unsafe function Room(ref this, unsigned long need) {
         if (need <= room) {
             return
         }
@@ -922,7 +922,7 @@ struct Output {
 
 // A copy of `length` bytes from `back` bytes behind `d` (overlapping repeats the last `back` bytes); writes exactly
 // `length` bytes.
-unsafe void CopyBack(ptr<unsigned char> d, unsigned long back, unsigned long length) {
+unsafe function CopyBack(ptr<unsigned char> d, unsigned long back, unsigned long length) {
     ptr<unsigned char> s = d - back
     unsigned long i = 0
     if (back >= 8) {
@@ -953,12 +953,12 @@ struct Meta {
     unsigned int[256] distMask
 }
 
-unsafe unsigned int MaskOf(ptr<unsigned int> w, unsigned long t) {
+unsafe function MaskOf(ptr<unsigned int> w, unsigned long t) -> unsigned int {
     return ((1 << ((w[t - kHead] as unsigned long) & 255)) - 1) as unsigned int
 }
 
 // ---- the stream (sections 9 and 10): an error code; on success out.data holds `outSize` bytes
-unsafe int DecodeInto(ptr<unsigned char> input, unsigned long n, bool allowTrailing, ref Output out, ref Pool pool, ref Meta m, extern "C" (unsigned long, unsigned long, ptr<unsigned char>) => int word, ref unsigned long outSize, ref unsigned long consumed) {
+unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allowTrailing, ref Output out, ref Pool pool, ref Meta m, extern "C" (unsigned long, unsigned long, ptr<unsigned char>) => int word, ref unsigned long outSize, ref unsigned long consumed) -> int {
     var bits = Bits { src = input, n = n, next = 0, buf = 0, have = 0 }
     if (n == 0) {
         return kEmpty
@@ -1005,11 +1005,11 @@ unsafe int DecodeInto(ptr<unsigned char> input, unsigned long n, bool allowTrail
             unsigned long skipBytes = bits.Get(2)
             unsigned long skip = 0
             for (unsigned long k = 0; k < skipBytes; k++) {
-                unsigned long byte = bits.Get(8)
-                if (k == skipBytes - 1 && skipBytes > 1 && byte == 0) {
+                unsigned long value = bits.Get(8)
+                if (k == skipBytes - 1 && skipBytes > 1 && value == 0) {
                     return kMetaZeroByte
                 }
-                skip = skip | (byte << (8 * k))
+                skip = skip | (value << (8 * k))
             }
             if (skipBytes != 0) {
                 skip++
@@ -1404,7 +1404,7 @@ unsafe int DecodeInto(ptr<unsigned char> input, unsigned long n, bool allowTrail
 // (detail::DictionaryWord: its length, -1 for a length outside 4..24, -2 for a transform above 120). On success *outLen
 // bytes are the result; *consumed is the input used (also set when only trailing bytes are refused, as in the C++).
 // The result is 0 or an error code whose text okay_brotli_message gives.
-export "C" int okay_brotli_decode(ptr<unsigned char> input, unsigned long n, unsigned long maxOutput, unsigned int flags, ptr<unsigned char> outCtx, ptr<unsigned char> poolCtx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow, extern "C" (unsigned long, unsigned long, ptr<unsigned char>) => int word, ptr<unsigned long> outLen, ptr<unsigned long> consumed) {
+export "C" function okay_brotli_decode(ptr<unsigned char> input, unsigned long n, unsigned long maxOutput, unsigned int flags, ptr<unsigned char> outCtx, ptr<unsigned char> poolCtx, extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow, extern "C" (unsigned long, unsigned long, ptr<unsigned char>) => int word, ptr<unsigned long> outLen, ptr<unsigned long> consumed) -> int {
     unsafe {
         var out = Output { data = 0 as ptr<unsigned char>, room = 0, limit = maxOutput, ctx = outCtx, grow = grow }
         var pool = Pool { w = 0 as ptr<unsigned int>, len = 0, room = 0, ctx = poolCtx, grow = grow }
@@ -1423,7 +1423,7 @@ export "C" int okay_brotli_decode(ptr<unsigned char> input, unsigned long n, uns
 }
 
 // The text of an error code, written into `buf` (at most `cap` bytes); the result is its full length.
-export "C" unsigned long okay_brotli_message(int code, ptr<unsigned char> buf, unsigned long cap) {
+export "C" function okay_brotli_message(int code, ptr<unsigned char> buf, unsigned long cap) -> unsigned long {
     string_view m = Message(code)
     unsafe {
         unsigned long n = m.length

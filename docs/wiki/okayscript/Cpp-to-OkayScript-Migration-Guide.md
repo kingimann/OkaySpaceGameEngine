@@ -13,7 +13,7 @@ first if you have never built an OkayScript program.
 - [Variables, numbers and casts](#variables-numbers-and-casts)
 - [Structs and methods](#structs-and-methods)
 - [Classes: shared objects (shared_ptr)](#classes-shared-objects-shared_ptr)
-- [RAII and destructors: Cleanup](#raii-and-destructors-cleanup)
+- [RAII and destructors](#raii-and-destructors)
 - [unique_ptr and moves: Box and own](#unique_ptr-and-moves-box-and-own)
 - [References and const references: ref and plain parameters](#references-and-const-references-ref-and-plain-parameters)
 - [Templates: generics](#templates-generics)
@@ -35,7 +35,8 @@ first if you have never built an OkayScript program.
 
 | C++ | OkayScript | Note |
 |---|---|---|
-| `#include`, namespaces | `module name` first line, `import a.b [as x]` | one module per file; names are used as `x.Name` |
+| `#include`, namespaces | `import a.b [as x]`; an imported file starts with `module name` | one module per file; names are used as `x.Name` |
+| `int main() { ... }` | the statements at the top of the program file (or `function main()`) | no `main` needed; a top-level `return n` is the exit code |
 | `int`, `long long`, `size_t` | `int`, `long`, `unsigned long` (also `signed char`, `short`, `unsigned char`, `unsigned short`, `unsigned int`, `float`, `double`, `bool`, `char`) | the C++ names, but the sizes are fixed on every target: `long` is 64-bit (also on Windows); [details below](#type-names-the-same-words-fixed-sizes) |
 | `auto x = e;` | `var x = e` | semicolons are optional; a newline ends a statement |
 | `const T&` parameter | a plain parameter `T x` | lent to read: no copy for big values, cannot be changed |
@@ -44,14 +45,15 @@ first if you have never built an OkayScript program.
 | struct / class by value | `struct` | copied on assignment; methods inside |
 | `std::shared_ptr<T>`, `weak_ptr` | `class`, `weak` field | counted references; no cycle collector |
 | `std::unique_ptr<T>` | `Box<T>` | one owner, freed at its end |
-| destructor | `void Cleanup(ref this)` | runs at scope end, newest first |
-| constructor | `void Init(ref this, ...)`, called as `T(args)` | or a literal `T { a = 1, b = 2 }` |
-| templates | generics `T Max<T>(T a, T b)`, constraints `<T: Shape>` | one compiled copy per type |
+| `R F(A a)` | `function F(A a) -> R` | the result type after `->`; nothing after the parameters for `void` (`R F(..)` in OkayScript is OS2101) |
+| destructor `~T()` | `destructor() { .. }` | runs at scope end, newest first |
+| constructor `T(..)` | `constructor(..) { .. }`, called as `T(args)` | or a literal `T { a = 1, b = 2 }`; one per type |
+| templates | generics `function Max<T>(T a, T b) -> T`, constraints `<T: Shape>` | one compiled copy per type |
 | virtual functions | `interface` + `struct S : I` | no inheritance of fields; an interface method may have a default body |
 | `#ifdef _WIN32` | `when os == windows { .. }` | only the kept branch is checked; no text preprocessor |
 | `do { } while (c);` | `do { } while (c)` | the same meaning |
 | `std::vector`, `std::unordered_map`, `std::string` | `List<T>`, `Map<K, V>`, `string` (and `string_view` for borrowed text) | in the prelude, no import needed |
-| exceptions | `T F() throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are enums (with data); no unwinding |
+| exceptions | `function F() -> T throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are enums (with data); no unwinding |
 | `std::thread`, `std::mutex`, `std::atomic` | `spawn F(x)`, `Join()`, `sync.Mutex<T>`, `sync.Atomic<T>` | data races are compile errors |
 | undefined behaviour (overflow, out of bounds) | a panic with a stack trace (exit code 70) | overflow wraps with `--release` |
 | `std::cout << a << b` | `print(x)`: one value and a newline | build text with `string.Append...` |
@@ -67,18 +69,15 @@ int main() {
 ```
 
 ```okayscript run
-module hello
-
-void main() {
-    print("Hello, world!")
-}
+print("Hello, world!")
 ```
 
 ```output
 Hello, world!
 ```
 
-`main` returns nothing (exit code 0) or `int` (the exit code). `print` takes one value (an integer, float, `bool`,
+There is no `main` to write: the program's top-level statements run in order, and `return n` there gives the exit
+code (an explicit `function main()` returning nothing or `int` also works). `print` takes one value (an integer, float, `bool`,
 `char` or `string_view`) and adds a newline; it is always there, no import.
 
 ## Variables, numbers and casts
@@ -121,19 +120,15 @@ double d = a / 2;            // 3.0: integer division first
 ```
 
 ```okayscript run
-module numbers
-
-void main() {
-    int a = 7
-    long b = a                // widening within one signedness is implicit
-    unsigned char c = (300 as unsigned int) as unsigned char
-    double d = (a / 2) as double
-    var e = 2.5              // var: the type comes from the value (double)
-    print(b)
-    print(c)
-    print(d)
-    print(e * 2.0)
-}
+int a = 7
+long b = a                // widening within one signedness is implicit
+unsigned char c = (300 as unsigned int) as unsigned char
+double d = (a / 2) as double
+var e = 2.5              // var: the type comes from the value (double)
+print(b)
+print(c)
+print(d)
+print(e * 2.0)
 ```
 
 ```output
@@ -164,29 +159,25 @@ v.Scale(2);
 ```
 
 ```okayscript run
-module vec
-
 struct Vec2 {
     float x
     float y
-    float Length2(this) {
+    function Length2(this) -> float {
         return x * x + y * y
     }
-    void Scale(ref this, float s) {
+    function Scale(ref this, float s) {
         x *= s
         y *= s
     }
 }
 
-void main() {
-    Vec2 v = Vec2 { x = 3.0, y = 4.0 }
-    print(v.Length2())
-    v.Scale(2.0)
-    print(v.x)
-    Vec2 w = v               // a copy
-    w.x = 0.0
-    print(v.x)
-}
+Vec2 v = Vec2 { x = 3.0, y = 4.0 }
+print(v.Length2())
+v.Scale(2.0)
+print(v.x)
+Vec2 w = v               // a copy
+w.x = 0.0
+print(v.x)
 ```
 
 ```output
@@ -196,15 +187,16 @@ void main() {
 ```
 
 `this` reads (C++'s `const` method); `ref this` may change the struct. Fields are named directly inside methods.
-A struct literal must set every field that has no starting value (`float x = 1.0` gives one). A constructor is a method
-named `Init`; then `Vec2(1.0, 2.0)` calls it.
+A struct literal must set every field that has no starting value (`float x = 1.0` gives one). A constructor is written
+`constructor(float x0, float y0) { x = x0; y = y0 }` in the struct (no `this`, no result); then `Vec2(1.0, 2.0)` runs
+it. C++'s `float Length2() const` is `function Length2(this) -> float`: the result type comes after the parameters.
 
 ## Classes: shared objects (shared_ptr)
 
 **Status: Implemented** (all three targets).
 
 A `class` is an object on the heap with a reference count, like `std::shared_ptr<T>`: copying a reference adds one,
-a reference that ends takes one, and at zero `Cleanup` runs and the memory is freed. A `weak` field is a
+a reference that ends takes one, and at zero the destructor runs and the memory is freed. A `weak` field is a
 `std::weak_ptr`: it reads as `T?`. There is no cycle collector: two objects that hold each other strongly stay alive
 until a link is cut.
 
@@ -215,25 +207,24 @@ b->Hit();
 ```
 
 ```okayscript run
-module shared
-import std.mem
+import okay.mem
 
 class Counter {
     long id
     long hits = 10
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Hit(ref this) {
+    function Hit(ref this) {
         hits += 1
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id * 100 + hits)
     }
 }
 
-void Run() {
+function Run() {
     Counter a = Counter(1)
     Counter b = a          // the same object: two references
     b.Hit()
@@ -241,14 +232,12 @@ void Run() {
     print(a == b)          // the same object
     {
         Counter c = Counter(2)
-    }                      // c ends: Cleanup prints 210
+    }                      // c ends: its destructor prints 210
     print(mem.LiveObjects())
-}                          // a and b end: Cleanup prints 111
+}                          // a and b end: the destructor prints 111
 
-void main() {
-    Run()
-    print(mem.LiveObjects())
-}
+Run()
+print(mem.LiveObjects())
 ```
 
 ```output
@@ -262,9 +251,9 @@ true
 
 A plain `class` cannot go to another thread (OS2082); write `shareable class` for atomic counts.
 
-## RAII and destructors: Cleanup
+## RAII and destructors
 
-**Status: Implemented.** A struct with a `Cleanup(ref this)` method is cleaned up when its owner ends: at the end of
+**Status: Implemented.** A struct with a `destructor() { .. }` (C++'s `~T()`) is cleaned up when its owner ends: at the end of
 the scope (newest first), when it is overwritten, at `break` and `return`. A value that was moved away is not cleaned
 up twice (the compiler tracks moves that happen on some paths only).
 
@@ -276,28 +265,24 @@ struct File {
 ```
 
 ```okayscript run
-module raii
-
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
 
-Res Make(int id) {
+function Make(int id) -> Res {
     return Res { id = id }
 }
 
-void main() {
-    Res a = Make(1)
-    Res b = Make(2)
-    a = Make(3)              // the old a (1) is cleaned up first
-    for (int i = 0; i < 2; i++) {
-        Res t = Make(10 + i)
-    }                        // each t ends at the end of its turn
-    print(0)
-}                            // b ends, then a (newest declared first)
+Res a = Make(1)
+Res b = Make(2)
+a = Make(3)              // the old a (1) is cleaned up first
+for (int i = 0; i < 2; i++) {
+    Res t = Make(10 + i)
+}                        // each t ends at the end of its turn
+print(0)
 ```
 
 ```output
@@ -309,8 +294,8 @@ void main() {
 -3
 ```
 
-`List`, `Map`, `string` and `Box` all have Cleanup, so a struct holding them needs nothing written: its fields end
-with it. `std.mem`'s `LiveBlocks()` counts the heap blocks still in use; tests end with it at 0.
+`List`, `Map`, `string` and `Box` all have destructors, so a struct holding them needs nothing written: its fields end
+with it. `okay.mem`'s `LiveBlocks()` counts the heap blocks still in use; tests end with it at 0.
 
 ## unique_ptr and moves: Box and own
 
@@ -324,16 +309,14 @@ to a new variable, passed to an `own` parameter, stored in a field or returned; 
 is set again (OS2059).
 
 ```okayscript run
-module moves
-
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
     print(r.id)
 }                            // r ends here
 
@@ -342,19 +325,17 @@ enum Tree {
     Node(long value, Box<Tree> left, Box<Tree> right),
 }
 
-long Sum(Tree t) {
+function Sum(Tree t) -> long {
     match (t) {
         Leaf => return 0
         Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
     }
 }
 
-void main() {
-    Res a = Res { id = 5 }
-    Keep(own a)
-    Tree t = Tree.Node(1, Box<Tree>(Tree.Node(2, Box<Tree>(Tree.Leaf), Box<Tree>(Tree.Leaf))), Box<Tree>(Tree.Leaf))
-    print(Sum(t))
-}
+Res a = Res { id = 5 }
+Keep(own a)
+Tree t = Tree.Node(1, Box<Tree>(Tree.Node(2, Box<Tree>(Tree.Leaf), Box<Tree>(Tree.Leaf))), Box<Tree>(Tree.Leaf))
+print(Sum(t))
 ```
 
 ```output
@@ -370,14 +351,14 @@ module usemoved
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
     }
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
 }
 
-void main() {
+function main() {
     Res a = Res { id = 5 }
     Keep(own a)
     print(a.id)
@@ -392,10 +373,10 @@ main.okay:15:11: error OS2059: `a` was moved on line 14: it cannot be used until
 
 | C++ | OkayScript |
 |---|---|
-| `void F(const Big& b)` | `void F(Big b)`: lent to read; a big struct is passed by address, not copied |
-| `void F(Big& b)` | `void F(ref Big b)`, called `F(ref x)` |
-| `int& At(size_t i)` | `ref int At(ref this, unsigned long i)`: a `ref` result is a place (`h.At(2) = 30`) |
-| `void F(Big b)` (a copy to change) | copy it into a local: `Big c = b` |
+| `function F(const Big& b)` | `function F(Big b)`: lent to read; a big struct is passed by address, not copied |
+| `function F(Big& b)` | `function F(ref Big b)`, called `F(ref x)` |
+| `int& At(size_t i)` | `function At(ref this, unsigned long i) -> ref int`: a `ref` result is a place (`h.At(2) = 30`) |
+| `function F(Big b)` (a copy to change) | copy it into a local: `Big c = b` |
 
 A plain parameter cannot be changed (OS2006); the caller must write `ref` at the call, so every change is visible
 where it happens.
@@ -405,21 +386,17 @@ void Swap(int& a, int& b) { int t = a; a = b; b = t; }
 ```
 
 ```okayscript run
-module refs
-
-void Swap(ref int a, ref int b) {
+function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-void main() {
-    int x = 1
-    int y = 2
-    Swap(ref x, ref y)
-    print(x)
-    print(y)
-}
+int x = 1
+int y = 2
+Swap(ref x, ref y)
+print(x)
+print(y)
 ```
 
 ```output
@@ -442,9 +419,7 @@ template <class A, class B> struct Pair { A first; B second; };
 ```
 
 ```okayscript run
-module gen
-
-T Max<T>(T a, T b) {
+function Max<T>(T a, T b) -> T {
     if (a > b) return a
     return b
 }
@@ -454,14 +429,12 @@ struct Pair<A, B> {
     B second
 }
 
-void main() {
-    print(Max(3, 7))
-    print(Max(2.5, 1.5))
-    print(Max<long>(10, -2))
-    var p = Pair<int, string_view> { first = 1, second = "one" }
-    print(p.second)
-    print(int())             // T() is the zero value
-}
+print(Max(3, 7))
+print(Max(2.5, 1.5))
+print(Max<long>(10, -2))
+var p = Pair<int, string_view> { first = 1, second = "one" }
+print(p.second)
+print(int())             // T() is the zero value
 ```
 
 ```output
@@ -491,33 +464,29 @@ std::vector<std::unique_ptr<Shape>> shapes;
 ```
 
 ```okayscript run
-module shapes
-
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 struct Circle : Shape {
     double r
-    double Area(this) { return 3.0 * r * r }
+    function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) { return side * side }
+    function Area(this) -> double { return side * side }
 }
 
-void main() {
-    List<Shape> shapes = List<Shape>()
-    shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Square { side = 2.0 })
-    double total = 0.0
-    for (unsigned long i = 0; i < shapes.Length(); i++) {
-        total = total + shapes[i].Area()
-    }
-    print(total)
-    print(shapes[1] is Square)
+List<Shape> shapes = List<Shape>()
+shapes.Push(Circle { r = 1.0 })
+shapes.Push(Square { side = 2.0 })
+double total = 0.0
+for (unsigned long i = 0; i < shapes.Length(); i++) {
+    total = total + shapes[i].Area()
 }
+print(total)
+print(shapes[1] is Square)
 ```
 
 ```output
@@ -544,32 +513,28 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 | `std::stoll(s)` | `ParseI64(text, ref n)` (returns bool) |
 
 ```okayscript run
-module coll
-
-void main() {
-    List<long> l = List<long>()
-    for (long i = 0; i < 5; i++) {
-        l.Push(i * i)
-    }
-    l.At(0) = 100
-    l.Sort()
-    print(l[0])
-    print(l.Length())
-
-    Map<string_view, int> words = Map<string_view, int>()
-    words.Set("cat", 1)
-    words.Set("dog", 2)
-    words.At("cat") += 10
-    print(words.Get("cat"))
-    print(words.Has("bird"))
-
-    string s = string("n=")
-    s.AppendI64(42)
-    s.Append(", pi=")
-    s.AppendF64(3.25)
-    print(s.AsStr())
-    print(s.Length())
+List<long> l = List<long>()
+for (long i = 0; i < 5; i++) {
+    l.Push(i * i)
 }
+l.At(0) = 100
+l.Sort()
+print(l[0])
+print(l.Length())
+
+Map<string_view, int> words = Map<string_view, int>()
+words.Set("cat", 1)
+words.Set("dog", 2)
+words.At("cat") += 10
+print(words.Get("cat"))
+print(words.Has("bird"))
+
+string s = string("n=")
+s.AppendI64(42)
+s.Append(", pi=")
+s.AppendF64(3.25)
+print(s.AsStr())
+print(s.Length())
 ```
 
 ```output
@@ -592,15 +557,13 @@ changes or ends; the compiler does not check this yet (see the last section).
 place that must handle it.
 
 ```okayscript run
-module shapes2
-
 enum Shape {
     Circle(long r),
     Rect(long w, long h),
     Dot
 }
 
-long Area(Shape s) {
+function Area(Shape s) -> long {
     match (s) {
         Circle(r) => return 3 * r * r
         Rect(w, h) if w == h => return w * w
@@ -609,15 +572,13 @@ long Area(Shape s) {
     }
 }
 
-void main() {
-    print(Area(Shape.Circle(2)))
-    print(Area(Shape.Rect(2, 5)))
-    int day = 3
-    switch (day) {
-        case 1: print("one")
-        case 3: print("three")
-        default: print("other")
-    }
+print(Area(Shape.Circle(2)))
+print(Area(Shape.Rect(2, 5)))
+int day = 3
+switch (day) {
+    case 1: print("one")
+    case 3: print("three")
+    default: print("other")
 }
 ```
 
@@ -635,9 +596,7 @@ three
 reference that may be missing is written `Node?`.
 
 ```okayscript run
-module opt
-
-long? Find(long[4] xs, long want) {
+function Find(long[4] xs, long want) -> long? {
     for (unsigned long i = 0; i < 4; i++) {
         if (xs[i] == want) {
             return Optional<long>.Has(i as long)
@@ -646,16 +605,14 @@ long? Find(long[4] xs, long want) {
     return Optional<long>.None
 }
 
-void main() {
-    long[4] xs = [5, 7, 9, 11]
-    match (Find(xs, 9)) {
-        Has(i) => print(i)
-        None => print("missing")
-    }
-    match (Find(xs, 4)) {
-        Has(i) => print(i)
-        None => print("missing")
-    }
+long[4] xs = [5, 7, 9, 11]
+match (Find(xs, 9)) {
+    Has(i) => print(i)
+    None => print("missing")
+}
+match (Find(xs, 4)) {
+    Has(i) => print(i)
+    None => print("missing")
 }
 ```
 
@@ -666,7 +623,7 @@ missing
 
 ## Exceptions: typed errors
 
-**Status: Implemented** (all three targets). A function that can fail says so: `T F(...) throws E`, where E is an
+**Status: Implemented** (all three targets). A function that can fail says so: `function F(...) -> T throws E`, where E is an
 enum (its cases may carry data, of any size, and may own a `string` or a `Box`). A small error comes back in a register
 next to the result, a larger one in a slot the caller gives: there are no tables, no unwinding and no cost on the path
 that works. Every call that can fail must be marked:
@@ -680,14 +637,12 @@ that works. Every call that can fail must be marked:
 | `catch (...)` | none: the error type is always known |
 
 ```okayscript run
-module errors
-
 enum DivError {
     ByZero,
     Negative,
 }
 
-long Div(long a, long b) throws DivError {
+function Div(long a, long b) -> long throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -697,23 +652,21 @@ long Div(long a, long b) throws DivError {
     return a / b
 }
 
-long Mean(long sum, long count) throws DivError {
+function Mean(long sum, long count) -> long throws DivError {
     return try Div(sum, count)
 }
 
-void main() {
-    try {
-        print(try Mean(10, 2))
-        print(try Mean(10, 0))
-        print(99)                // skipped: the line above failed
-    } catch (DivError e) {
-        match (e) {
-            ByZero => print("by zero")
-            Negative => print("negative")
-        }
+try {
+    print(try Mean(10, 2))
+    print(try Mean(10, 0))
+    print(99)                // skipped: the line above failed
+} catch (DivError e) {
+    match (e) {
+        ByZero => print("by zero")
+        Negative => print("negative")
     }
-    print(Div(-1, 1) catch -1)
 }
+print(Div(-1, 1) catch -1)
 ```
 
 ```output
@@ -729,11 +682,11 @@ module forgot
 
 enum E { Bad }
 
-long F() throws E {
+function F() -> long throws E {
     throw E.Bad
 }
 
-void main() {
+function main() {
     print(F())
 }
 ```
@@ -743,7 +696,7 @@ main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be igno
 ```
 
 What C++ exceptions do that typed errors do not: there is no `catch (...)` and no base class of errors (each function
-names one error enum); `Init`, `Cleanup`, `export "C"` and `extern "C"` functions and the function `spawn` starts
+names one error enum); constructors, destructors, `export "C"` and `extern "C"` functions and the function `spawn` starts
 cannot throw (OS2095). `main`, interface methods, lambdas and function values may throw when they say `throws E`; full
 rules: [Typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch). Bugs (out of bounds, overflow) are **panics**, not errors: they end the
 program with a stack trace, and no `catch` sees them.
@@ -755,26 +708,22 @@ cannot outlive them, like a `[&]` lambda that the compiler checks; `own (..) => 
 that need cleanup are moved in) and can be returned or stored.
 
 ```okayscript run
-module lambdas
-
-int Apply((int, int) => int f, int x, int y) {
+function Apply((int, int) => int f, int x, int y) -> int {
     return f(x, y)
 }
 
-(int) => int MakeAdder(int n) {
+function MakeAdder(int n) -> (int) => int {
     return own (int x) => x + n
 }
 
-void main() {
-    print(Apply((a, b) => a * b, 4, 5))
-    int count = 0
-    (int) => void bump = (int k) => { count += k }
-    bump(3)
-    bump(4)
-    print(count)
-    (int) => int add5 = MakeAdder(5)
-    print(add5(10))
-}
+print(Apply((a, b) => a * b, 4, 5))
+int count = 0
+(int) => void bump = (int k) => { count += k }
+bump(3)
+bump(4)
+print(count)
+(int) => int add5 = MakeAdder(5)
+print(add5(10))
 ```
 
 ```output
@@ -793,23 +742,19 @@ integer), `Get` and `At` (`x[i]` to read and to change). There is no `operator=`
 conversion operator.
 
 ```okayscript run
-module ops
-
 struct V2 {
     float x
     float y
-    V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
-    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
-    bool Equals(this, V2 o) { return x == o.x && y == o.y }
+    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
-void main() {
-    V2 a = V2 { x = 1.0, y = 2.0 }
-    V2 b = a + a * 2.0
-    print(b.x)
-    print(b.y)
-    print(b == V2 { x = 3.0, y = 6.0 })
-}
+V2 a = V2 { x = 1.0, y = 2.0 }
+V2 b = a + a * 2.0
+print(b.x)
+print(b.y)
+print(b == V2 { x = 3.0, y = 6.0 })
 ```
 
 ```output
@@ -823,7 +768,7 @@ true
 **Status: Implemented** on linux-x64; windows-x64 and linux-arm64 checked with stand-ins and the simulator, and the
 thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` workflow.
 
-| C++ | OkayScript (`import std.thread`, `import std.sync`) |
+| C++ | OkayScript (`import okay.thread`, `import okay.sync`) |
 |---|---|
 | `std::thread t(F, x); t.join();` | `var t = spawn F(x)` then `t.Join()` (Join gives F's result) |
 | `std::mutex` + the data it guards | `sync.Mutex<T>`: the lock owns its data; `var g = m.Lock()`, then `g.At()` / `g.Get()` |
@@ -835,19 +780,19 @@ thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` 
 
 ```okayscript run
 module counter
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 sync.Mutex<long> total
 
-void Add(long n, long step) {
+function Add(long n, long step) {
     for (long i = 0; i < n; i++) {
         var g = total.Lock()
         g.At() += step
     }
 }
 
-void main() {
+function main() {
     var a = spawn Add(10000, 1)
     var b = spawn Add(10000, 2)
     Add(10000, 3)
@@ -867,15 +812,15 @@ is refused:
 
 ```okayscript error=OS2084
 module race
-import std.thread
+import okay.thread
 
 long counter = 0
 
-void Bump() {
+function Bump() {
     counter += 1
 }
 
-void main() {
+function main() {
     var t = spawn Bump()
     t.Join()
 }
@@ -895,23 +840,19 @@ Async](Multithreading-and-Async).
 pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
 
 ```okayscript run
-module ptrs
-
 struct Four { int a; int b; int c; int d }
 
-void main() {
-    var f = Four { a = 0, b = 0, c = 0, d = 0 }
-    unsafe {
-        ptr<int> p = &f as ptr<int>
-        for (int i = 0; i < 4; i++) {
-            p[i] = (i + 1) * 10
-        }
-        unsigned int v = 16909060
-        ptr<unsigned char> bytes = &v as ptr<unsigned char>
-        print(bytes[0])      // little-endian
+var f = Four { a = 0, b = 0, c = 0, d = 0 }
+unsafe {
+    ptr<int> p = &f as ptr<int>
+    for (int i = 0; i < 4; i++) {
+        p[i] = (i + 1) * 10
     }
-    print(f.c)
+    unsigned int v = 16909060
+    ptr<unsigned char> bytes = &v as ptr<unsigned char>
+    print(bytes[0])      // little-endian
 }
+print(f.c)
 ```
 
 ```output
@@ -919,7 +860,7 @@ void main() {
 30
 ```
 
-There is no `new`/`delete`, `malloc`/`free` for normal code: use values, `Box`, `List` and `class`. `std.mem` has
+There is no `new`/`delete`, `malloc`/`free` for normal code: use values, `Box`, `List` and `class`. `okay.mem` has
 `Alloc`/`Free` (unsafe) for code that manages raw memory itself.
 
 ## Undefined behaviour that becomes a panic
@@ -934,14 +875,10 @@ stack trace and ends with exit code 70):
 - `Get` of a missing key in a `Map`.
 
 ```okayscript panic
-module oob
-
-void main() {
-    int[3] a = [1, 2, 3]
-    int i = 5
-    print(a[0])
-    print(a[i])
-}
+int[3] a = [1, 2, 3]
+int i = 5
+print(a[0])
+print(a[i])
 ```
 
 ```output
@@ -950,7 +887,7 @@ void main() {
 
 ```text
 panic: index out of bounds (index 5, length 3)
-  at main (main.okay:7:12)
+  at main (main.okay:4:8)
 ```
 
 ## What has no equivalent yet
@@ -964,7 +901,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
 | Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
-| Networking (`std.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
+| Networking (`okay.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Planned** (23.2 row 21) | fill a table at start-up |
 | SIMD types and intrinsics | **Experimental**: `f32x4`, `i32x4` and eight more vector types with operators and methods, no intrinsic names ([Data Types and Variables](Data-Types-and-Variables#vectors-simd)) | scalar code where a conversion is missing |
 | `printf`-style formatting, `$"..."` interpolation | not done | `string.Append`, `AppendI64`, `AppendF64` |
@@ -973,7 +910,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Macros, the preprocessor | not in the language | functions and `const` |
 | Borrow check of a `string_view` taken from a `string` | **Incomplete**: not checked (design note 22.6) | do not keep `s.AsStr()` after `s` changes or ends |
 | Cycle collection for shared objects | not done | `weak` for back links |
-| A file read part by part at an offset (seek), buffered `std.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
+| A file read part by part at an offset (seek), buffered `okay.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
 | macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
@@ -1001,4 +938,4 @@ Details: [Native Library Interoperability](Native-Library-Interoperability).
 - Design and limits: `docs/scripting/okayscript_systems_design.md` sections 3 (memory), 22 (stages 4 and 5), 23.2 (what
   is missing), 29 (interfaces, closures, operators), 30 (threads), 35 (typed errors), 38 (classes), 47 (default bodies,
   `extend`, interface bases), 48 (`when`), 49 to 54 (the rest of typed errors).
-- The standard library: `okayscript/std/collections.okay`, `text.okay`, `mem.okay`, `sync.okay`, `thread.okay`.
+- The standard library: `okayscript/okay/collections.okay`, `text.okay`, `mem.okay`, `sync.okay`, `thread.okay`.

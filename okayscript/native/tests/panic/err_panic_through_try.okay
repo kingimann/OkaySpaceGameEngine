@@ -7,18 +7,18 @@ enum E {
     Fail,
 }
 
-long Divide(long a, long b) throws E {
+function Divide(long a, long b) -> long throws E {
     if (a < 0) {
         throw E.Fail
     }
     return a / b
 }
 
-long Ratio(long a, long b) throws E {
+function Ratio(long a, long b) -> long throws E {
     return try Divide(a, b) + 1
 }
 
-void main() {
+function main() {
     print(Ratio(6, 3) catch -1)
     print(Ratio(-6, 3) catch -1)
     print(Ratio(6, 0) catch -1)

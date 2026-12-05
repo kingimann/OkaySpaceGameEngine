@@ -1,17 +1,17 @@
 module thread_sum
-import std.thread
-import std.math
+import okay.thread
+import okay.math
 
 // Comparative test (design note 30): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values, in
 // 4 threads that each return their part (a List: the sum, then the buckets), joined and added up on the main thread.
 // thread_sum.cpp does the same with std::thread. Checksums: the sum and the buckets weighted by their index.
-unsigned long Value(unsigned long i) {
-    unsigned long x = math.WrappingMul(i ^ 0x9E3779B97F4A7C15, 0xD1B54A32D192ED03)
+function Value(unsigned long i) -> unsigned long {
+    unsigned long x = (i ^ 0x9E3779B97F4A7C15) *% 0xD1B54A32D192ED03
     x = x ^ (x >> 31)
     return x
 }
 
-List<unsigned long> Part(unsigned long first, unsigned long end) {
+function Part(unsigned long first, unsigned long end) -> List<unsigned long> {
     List<unsigned long> out = List<unsigned long>()
     for (unsigned long b = 0; b < 257; b++) {
         out.Push(0)
@@ -26,7 +26,7 @@ List<unsigned long> Part(unsigned long first, unsigned long end) {
     return out
 }
 
-void main() {
+function main() {
     unsigned long n = 200000000
     unsigned long parts = 4
     List<thread.Handle<List<unsigned long>>> hs = List<thread.Handle<List<unsigned long>>>()

@@ -1,6 +1,6 @@
 module err_thread
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // Threads and typed errors (design note 35): a spawned function cannot throw (its error would have no one to go to),
 // but it can call functions that do and handle them; every thread's errors stay its own (the error travels in a
@@ -10,14 +10,14 @@ enum Bad {
     Seven(int at),
 }
 
-long Check(long v) throws Bad {
+function Check(long v) -> long throws Bad {
     if (v % 7 == 0) {
         throw Bad.Seven(v as int)
     }
     return v
 }
 
-long Work(long from) {
+function Work(long from) -> long {
     long good = 0
     long bad = 0
     for (long i = from; i < from + 10000; i++) {
@@ -32,7 +32,7 @@ long Work(long from) {
     return good - bad
 }
 
-void main() {
+function main() {
     List<thread.Handle<long>> hs = List<thread.Handle<long>>()
     for (long t = 0; t < 4; t++) {
         hs.Push(spawn Work(t * 10000))

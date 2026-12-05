@@ -1,12 +1,12 @@
 module shapes
 
-import std.math
+import okay.math
 
 struct Point {
     int x
     int y
 
-    int Sum() {
+    function Sum() -> int {
         return x + y
     }
 }
@@ -18,14 +18,14 @@ enum Shape {
 
 const int LIMIT = 40
 
-int area(Shape s) {
+function area(Shape s) -> int {
     match (s) {
         Dot => { return 0 }
         Box(w, h) => { return w * h }
     }
 }
 
-void main() {
+function main() {
     Point p = Point { x = 3, y = 4 }
     int total = p.Sum() + LIMIT
     var b = Shape.Box(2, 5)
@@ -40,9 +40,11 @@ void main() {
 class Node {
     int depth
     weak Node up
+    constructor(int d) { depth = d }
+    destructor() { }
 }
 
-int climb(Node n) {
+function climb(Node n) -> int {
     Node m = n
     return m.depth
 }

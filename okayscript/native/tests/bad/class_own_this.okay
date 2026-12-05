@@ -1,9 +1,9 @@
 module class_own_this
 class Node {
     long v
-    long Take(own this) {
+    function Take(own this) -> long {
         return v
     }
 }
-void main() {
+function main() {
 }

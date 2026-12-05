@@ -1,6 +1,6 @@
 module p16
 
-void main() {
+function main() {
     unsigned char x = 254
     x += 1
     print(x)

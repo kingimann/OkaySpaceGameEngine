@@ -1,9 +1,9 @@
 module two_modules
 
-// Two OkayScript objects in one C++ program: each carries its own copy of the prelude std.core and its own module
+// Two OkayScript objects in one C++ program: each carries its own copy of the prelude okay.core and its own module
 // state. Only `export "C"` functions are global symbols, so nothing clashes at link time (section 21).
 unsigned long calls = 0
-export "C" unsigned long okay_first(unsigned long n) {
+export "C" function okay_first(unsigned long n) -> unsigned long {
     calls += 1
     print(n)
     return calls

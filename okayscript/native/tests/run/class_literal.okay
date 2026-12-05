@@ -1,5 +1,5 @@
 module class_literal
-import std.mem
+import okay.mem
 
 // `C { field = value, .. }` makes a class object with these fields (design note 38.7), as a struct literal makes a
 // struct: fields left out take their starting values, a weak field left out starts empty, and Init is not run.
@@ -9,7 +9,7 @@ class Item {
     long count = 1
     Item? next = Optional<Item>.None
     weak Item owner
-    void Cleanup(ref this) {
+    destructor() {
         print(name.AsStr())
     }
 }
@@ -18,26 +18,26 @@ class Box3 {
     long x
     long y
     long z
-    long Sum(this) { return x + y + z }
+    function Sum(this) -> long { return x + y + z }
 }
 
 enum Bad {
     No,
 }
 
-long Fails(bool bad) throws Bad {
+function Fails(bool bad) -> long throws Bad {
     if (bad) {
         throw Bad.No
     }
     return 5
 }
 
-long Make(bool bad) throws Bad {
+function Make(bool bad) -> long throws Bad {
     Item it = Item { name = string("temp"), count = try Fails(bad) }  // an error here lets the half-made object go
     return it.count
 }
 
-void Try(bool bad) {
+function Try(bool bad) {
     try {
         print(try Make(bad))
     } catch (Bad e) {
@@ -45,7 +45,7 @@ void Try(bool bad) {
     }
 }
 
-void Run() {
+function Run() {
     Box3 b = Box3 { x = 1, y = 2, z = 3 }
     print(b.Sum())                                            // 6
     Item a = Item { name = string("a") }
@@ -60,7 +60,7 @@ void Run() {
     print(mem.LiveObjects())                                  // 3
 }                                                             // c (and the a it holds), then b: c, a
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())                                  // 0
     print(mem.LiveBlocks())                                   // 0

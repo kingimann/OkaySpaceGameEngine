@@ -1,0 +1,1 @@
+bad/match_range_empty.okay:7:9: error OS2052: this range has no values (its low end is above its high end)

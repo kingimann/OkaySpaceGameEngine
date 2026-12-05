@@ -8,14 +8,14 @@ enum High {
     Failed,
 }
 
-int Read() throws Low {
+function Read() -> int throws Low {
     throw Low.Gone
 }
 
-int Load() throws High {
+function Load() -> int throws High {
     return try Read()
 }
 
-void main() {
+function main() {
     print(Load() catch 0)
 }

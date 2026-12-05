@@ -1,0 +1,267 @@
+module okay.mem
+import okay.arch.linux_x64 as sys
+
+// The heap (design note 3.3, section 22): memory from the OS, handed out in blocks, and Box<T>, one value on the heap
+// with one owner. Written in OkayScript on the OS layer: the only OS calls are MMAP and MUNMAP below, which go through
+// the compiler's one table of OS calls (okayscript/native/src/Target.cpp), so linux-x64, linux-arm64 and windows-x64
+// (VirtualAlloc/VirtualFree) all use this file unchanged. Our own code, written from the design note.
+//
+// How it works. Blocks of up to 4096 bytes come in nine sizes, 16, 32, 64 ... 4096 (each request is rounded up to the
+// next one). Each size keeps a list of its free blocks, linked through their first 8 bytes. An empty list is refilled
+// from the current chunk: 1 MiB from the OS, cut from the front. A freed block goes back on its size's list (chunks
+// are never given back: the program reuses them). A block over 4096 bytes is its own mapping, given back to the OS
+// when it is freed. The caller says the size again when it frees (Free(p, size)): no header in front of a block.
+// Out of memory is a panic (design note 3.3).
+
+const unsigned long kChunk = 1048576
+const unsigned long kLargest = 4096
+const unsigned long kClasses = 9
+
+// Threads (design note 30): once okay.thread starts a second thread (ShareHeap), Alloc and Free take a spin lock
+// while they change the lists. In a program that starts no thread, sys.ThreadsUsed() is the constant false and the
+// check is not in the code at all; in one that does, before the first thread the fast path is one load and one branch
+// with no call (heapShared is set only on the main thread, before its first new thread exists; the clone or CreateThread
+// that follows orders it for the new threads). The lock word holds the holder's thread pointer, so Alloc and Free run
+// their own code once the holder is inside: the locked path is SharedAlloc and SharedFree around them.
+unsigned int heapShared = 0
+unsigned long heapHolder = 0  // the thread pointer of the thread that holds the heap, 0 when free
+
+unsigned long[9] freeHeads    // per size: the address of the first free block, 0 when none
+unsigned long chunkNext = 0   // where the next new block of the current chunk starts
+unsigned long chunkEnd = 0
+long liveBlocks = 0  // blocks handed out and not freed yet (the leak count the tests check)
+
+// The OS: `bytes` (a multiple of 4096) of new zeroed memory, or a panic.
+function OsMap(unsigned long bytes) -> unsigned long {
+    long got = 0
+    unsafe {
+        // PROT_READ | PROT_WRITE (3), MAP_PRIVATE | MAP_ANONYMOUS (0x22), no file (-1)
+        got = sys.Syscall6(sys.MMAP, 0, bytes as long, 3, 34, -1, 0)
+    }
+    if (got <= 0) {
+        panic("out of memory")
+    }
+    return got as unsigned long
+}
+function OsUnmap(unsigned long at, unsigned long bytes) {
+    unsafe {
+        sys.Syscall2(sys.MUNMAP, at as long, bytes as long)
+    }
+}
+
+function RoundToPage(unsigned long n) -> unsigned long {
+    return (n + 4095) / 4096 * 4096
+}
+
+// The size class of a request: 0 for up to 16 bytes, 1 for up to 32 ... 8 for up to 4096.
+function ClassOf(unsigned long size) -> unsigned long {
+    unsigned long c = 0
+    unsigned long block = 16
+    while (block < size) {
+        block = block * 2
+        c++
+    }
+    return c
+}
+
+// The heap is shared by more than one thread from now on (okay.thread calls this before it starts a thread).
+public unsafe function ShareHeap() {
+    heapShared = 1
+}
+// Test-and-test-and-set: the compare-exchange only when the heap looked free; the wait reads and spins (PAUSE, YIELD).
+unsafe function LockHeap(unsigned long me) {
+    while (sys.AtomicCompareExchange(&heapHolder, 0, me) != 0) {
+        while (sys.AtomicLoad(&heapHolder) != 0) {
+            sys.SpinHint()
+        }
+    }
+}
+// `size` bytes (at least 1), 16-byte aligned, not cleared.
+public unsafe function Alloc(unsigned long size) -> ptr<unsigned char> {
+    if (sys.ThreadsUsed() && heapShared != 0) {
+        unsigned long got = SharedAlloc(size)
+        if (got != 0) {
+            return got as ptr<unsigned char>
+        }
+    }
+    liveBlocks++
+    if (size > kLargest) {
+        return OsMap(RoundToPage(size)) as ptr<unsigned char>
+    }
+    unsigned long c = ClassOf(size)
+    unsigned long head = freeHeads[c]
+    if (head != 0) {
+        freeHeads[c] = (head as ptr<unsigned long>)[0]
+        return head as ptr<unsigned char>
+    }
+    unsigned long block = 16 << c
+    if (chunkNext + block > chunkEnd) {
+        chunkNext = OsMap(kChunk)
+        chunkEnd = chunkNext + kChunk
+    }
+    unsigned long at = chunkNext
+    chunkNext = chunkNext + block
+    return at as ptr<unsigned char>
+}
+
+// With threads: 0 when this thread holds the heap (Alloc goes on), else the block, allocated under the lock.
+unsafe function SharedAlloc(unsigned long size) -> unsigned long {
+    unsigned long me = sys.ThreadPointer()
+    if (sys.AtomicLoad(&heapHolder) == me) {
+        return 0
+    }
+    LockHeap(me)
+    ptr<unsigned char> p = Alloc(size)
+    sys.AtomicStoreRelease(&heapHolder, 0)
+    return p as unsigned long
+}
+
+// Give back the block at p that Alloc(size) returned (the same size). A null p does nothing.
+public unsafe function Free(ptr<unsigned char> p, unsigned long size) {
+    if (sys.ThreadsUsed() && heapShared != 0 && SharedFree(p, size)) {
+        return
+    }
+    unsigned long at = p as unsigned long
+    if (at == 0) {
+        return
+    }
+    liveBlocks--
+    if (size > kLargest) {
+        OsUnmap(at, RoundToPage(size))
+        return
+    }
+    unsigned long c = ClassOf(size)
+    (at as ptr<unsigned long>)[0] = freeHeads[c]
+    freeHeads[c] = at
+}
+
+// With threads: false when this thread holds the heap (Free goes on), else true once p was freed under the lock.
+unsafe function SharedFree(ptr<unsigned char> p, unsigned long size) -> bool {
+    unsigned long me = sys.ThreadPointer()
+    if (sys.AtomicLoad(&heapHolder) == me) {
+        return false
+    }
+    LockHeap(me)
+    Free(p, size)
+    sys.AtomicStoreRelease(&heapHolder, 0)
+    return true
+}
+
+// The block at p (of oldSize bytes; null for none) made newSize bytes: the same block when both sizes round to the
+// same class, else a new one with the first min(oldSize, newSize) bytes copied and the old one freed.
+public unsafe function Realloc(ptr<unsigned char> p, unsigned long oldSize, unsigned long newSize) -> ptr<unsigned char> {
+    if (p as unsigned long == 0) {
+        return Alloc(newSize)
+    }
+    if (oldSize <= kLargest && newSize <= kLargest && ClassOf(oldSize) == ClassOf(newSize)) {
+        return p
+    }
+    ptr<unsigned char> q = Alloc(newSize)
+    unsigned long n = oldSize
+    if (newSize < n) {
+        n = newSize
+    }
+    CopyBytes(q, p, n)
+    Free(p, oldSize)
+    return q
+}
+
+// Copy n bytes from `from` to `to` (the two must not overlap), 8 at a time while it can.
+public unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    unsigned long i = 0
+    unsigned long words = n / 8
+    ptr<unsigned long> tw = to as ptr<unsigned long>
+    ptr<unsigned long> fw = from as ptr<unsigned long>
+    while (i < words) {
+        tw[i] = fw[i]
+        i++
+    }
+    i = words * 8
+    while (i < n) {
+        to[i] = from[i]
+        i++
+    }
+}
+
+// Move n bytes from `from` to `to` when the two may overlap (the copy runs backwards when `to` is after `from`).
+public unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    if (to as unsigned long <= from as unsigned long) {
+        unsigned long i = 0
+        while (i < n) {
+            to[i] = from[i]
+            i++
+        }
+        return
+    }
+    unsigned long j = n
+    while (j > 0) {
+        j--
+        to[j] = from[j]
+    }
+}
+
+// The address in slot `slot` of the table of function pointers that `object` starts with: how a COM object (and a C++
+// object of a class with virtual functions and one base) holds its methods (design note 60). Turn it into a C function
+// pointer whose first parameter is the object, and call it with the object first:
+//     var addRef = mem.TableSlot(device, 1) as extern "C" (ptr<unsigned char>) => unsigned int
+//     addRef(device)
+// Nothing checks the slot is inside the table, or that the object is one: as in C, it is the caller's word.
+public unsafe function TableSlot(ptr<unsigned char> object, unsigned long slot) -> ptr<unsigned char> {
+    ptr<ptr<unsigned char>> table = (object as ptr<ptr<ptr<unsigned char>>>)[0]
+    return table[slot]
+}
+
+// The blocks handed out and not freed yet: 0 at the end of a program that cleaned up everything it made.
+public function LiveBlocks() -> long {
+    return liveBlocks
+}
+
+// One T on the heap with one owner (design note 2.1, 3.1): moving a Box moves only the pointer; when the owner ends,
+// the T is cleaned up and its block freed. Box<T>(value) makes one.
+public struct Box<T> {
+    ptr<T> item
+
+    public constructor(own T value) {
+        unsafe {
+            item = Alloc(SizeOf<T>()) as ptr<T>
+            *item = value
+        }
+    }
+    // The T, to read (`b.Get().x`) or to change (`b.At().x = 5`), inside one statement.
+    public function Get(this) -> ref T {
+        unsafe {
+            return *item
+        }
+    }
+    public function At(ref this) -> ref T {
+        unsafe {
+            return *item
+        }
+    }
+    // The T, taken out of the Box (the Box ends).
+    public function Take(own this) -> T {
+        unsafe {
+            T value = *item
+            Free(item as ptr<unsigned char>, SizeOf<T>())
+            item = 0 as ptr<T>
+            return value
+        }
+    }
+    destructor() {
+        unsafe {
+            if (item as unsigned long != 0) {
+                CleanupAndFree(item, SizeOf<T>())  // a long chain of Boxes is cleaned up from a work list
+                item = 0 as ptr<T>
+            }
+        }
+    }
+}
+
+// Class objects made and not cleaned up yet (design note 38): debug builds count them in the code the compiler writes
+// for making and cleaning up an object, and okay.core reports what is left when main ends.
+long liveObjects = 0
+
+// The class objects made and not cleaned up yet (debug builds; 0 in release builds, which do not count them).
+public function LiveObjects() -> long {
+    return liveObjects
+}

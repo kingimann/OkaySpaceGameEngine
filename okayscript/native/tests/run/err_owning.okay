@@ -1,5 +1,5 @@
 module err_owning
-import std.mem
+import okay.mem
 
 // An error that owns something (design note 54): here a string. It travels in the caller's slot like an error over
 // 8 bytes, so it is moved, never copied as plain bytes: `catch value` drops the error it does not use, a `catch (E e)`
@@ -15,7 +15,7 @@ enum Tiny {
     Held(Box<long> v),
 }
 
-long Load(string_view path, long size) throws LoadError {
+function Load(string_view path, long size) -> long throws LoadError {
     if (size < 0) {
         throw LoadError.NotFound(string(path))
     }
@@ -25,18 +25,18 @@ long Load(string_view path, long size) throws LoadError {
     return size
 }
 
-long LoadTwice(string_view a, string_view b) throws LoadError {
+function LoadTwice(string_view a, string_view b) -> long throws LoadError {
     return (try Load(a, 10)) + (try Load(b, -1))
 }
 
-void Show(LoadError e) {
+function Show(LoadError e) {
     match (e) {
         NotFound(path) => print(path.AsStr())
         Short(got) => print(got)
     }
 }
 
-long Rethrow(string_view path) throws LoadError {
+function Rethrow(string_view path) -> long throws LoadError {
     try {
         return try Load(path, -1)
     } catch (LoadError e) {
@@ -45,14 +45,14 @@ long Rethrow(string_view path) throws LoadError {
     }
 }
 
-long Small(long n) throws Tiny {
+function Small(long n) -> long throws Tiny {
     if (n > 0) {
         throw Tiny.Held(Box<long>(n))
     }
     return 0
 }
 
-void main() {
+function main() {
     print(Load("a.txt", 8) catch -1)          // 8
     print(Load("b.txt", -1) catch -1)         // -1: the string is dropped
     try {

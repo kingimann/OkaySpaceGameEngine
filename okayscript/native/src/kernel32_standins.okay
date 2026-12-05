@@ -1,15 +1,15 @@
 module standins
-import std.arch.linux_x64 as sys
-import std.os.layer as linux
-import std.os.cmdline as cmdline
+import okay.arch.linux_x64 as sys
+import okay.os.layer as linux
+import okay.os.cmdline as cmdline
 
-// Stand-ins for the kernel32.dll functions std.os.layer's Windows file (okayscript/std/os/windows.okay) imports, so that
+// Stand-ins for the kernel32.dll functions okay.os.layer's Windows file (okayscript/okay/os/windows.okay) imports, so that
 // `okayscript build --target windows-x64 --windows-stand-ins` programs run on Linux for the tests (design note 28). The
 // compiler builds this file into itself and compiles it for linux-x64 into the stand-in program only
 // (okayscript/native/src/Driver.cpp, AddStandIns); the real .exe never holds it. OkayCodegen's stand-in for kernel32
 // function Name checks the Microsoft x64 convention (stack alignment, shadow space) and calls __okay_standin_Name with
 // the address of the argument slots, 8 bytes each (x64/windows_pe.hpp). Each does the documented job of the function
-// with Linux system calls (mostly through std.os.layer, which for linux-x64 is std/os/linux.okay), and sets the last
+// with Linux system calls (mostly through okay.os.layer, which for linux-x64 is okay/os/linux.okay), and sets the last
 // error as Windows would. Handles are Linux file descriptors (GetStdHandle's stand-in gives 0, 1 and 2); a process and
 // its thread get handles above 2^40 that hold the process id. What is not modelled: handle inheritance flags
 // (SetHandleInformation; every pipe end is closed in a started program except those put on its descriptors 0 to 2),
@@ -23,7 +23,7 @@ import std.os.cmdline as cmdline
 
 const unsigned long kProcess = 1099511627776   // 2^40: a process handle is this plus the process id
 const unsigned long kThread = 2199023255552    // 2^41: its thread's handle
-string_view LineVar() {
+function LineVar() -> string_view {
     return "OKAY_STANDIN_COMMAND_LINE"
 }
 
@@ -34,7 +34,7 @@ long[64] waitedPid       // processes waited for, and their exit codes
 long[64] waitedCode
 unsigned long waited = 0
 
-export "C" void __okay_standin_start(ptr<unsigned long> sp) {
+export "C" function __okay_standin_start(ptr<unsigned long> sp) {
     unsafe {
         startStack = sp as unsigned long
     }
@@ -43,7 +43,7 @@ export "C" void __okay_standin_start(ptr<unsigned long> sp) {
 // ---- helpers
 
 // A Linux error (negative) as the Windows error code kernel32 would set ("System Error Codes").
-unsigned long WinError(long e) {
+function WinError(long e) -> unsigned long {
     match (-e) {
         2 => return 2       // ERROR_FILE_NOT_FOUND
         1 => return 5       // ERROR_ACCESS_DENIED
@@ -66,17 +66,17 @@ unsigned long WinError(long e) {
     }
 }
 
-long Fail(unsigned long code) {
+function Fail(unsigned long code) -> long {
     lastError = code
     return 0
 }
 
-long FailErrno(long e) {
+function FailErrno(long e) -> long {
     lastError = WinError(e)
     return 0
 }
 
-unsafe unsigned long WideLength(ptr<unsigned short> p) {
+unsafe function WideLength(ptr<unsigned short> p) -> unsigned long {
     unsigned long n = 0
     while (p[n] != 0) {
         n++
@@ -85,7 +85,7 @@ unsafe unsigned long WideLength(ptr<unsigned short> p) {
 }
 
 // A UTF-16 path as UTF-8, with '\' as '/'.
-unsafe string Path(unsigned long w) {
+unsafe function Path(unsigned long w) -> string {
     string out = string("")
     ptr<unsigned short> p = w as ptr<unsigned short>
     out.AppendUtf16(p, WideLength(p))
@@ -102,7 +102,7 @@ unsafe string Path(unsigned long w) {
 }
 
 // `text` as UTF-16 and a 0 unit in a new block from the heap that is never freed (what Windows keeps for the process).
-unsafe unsigned long KeepWide(string_view text) {
+unsafe function KeepWide(string_view text) -> unsigned long {
     List<unsigned short> w = List<unsigned short>()
     AppendUtf16(ref w, text)
     w.Push(0 as unsigned short)
@@ -115,7 +115,7 @@ unsafe unsigned long KeepWide(string_view text) {
 
 // `text` as UTF-16 into the caller's buffer of `room` units: the length without the 0 when it fits, else the room it
 // needs with the 0 (GetCurrentDirectoryW's and GetEnvironmentVariableW's rule).
-unsafe long PutWide(string_view text, unsigned long buffer, unsigned long room) {
+unsafe function PutWide(string_view text, unsigned long buffer, unsigned long room) -> long {
     List<unsigned short> w = List<unsigned short>()
     AppendUtf16(ref w, text)
     if (w.Length() + 1 > room) {
@@ -129,14 +129,14 @@ unsafe long PutWide(string_view text, unsigned long buffer, unsigned long room) 
     return w.Length() as long
 }
 
-unsafe void Zero(unsigned long at, unsigned long n) {
+unsafe function Zero(unsigned long at, unsigned long n) {
     ptr<unsigned char> p = at as ptr<unsigned char>
     for (unsigned long i = 0; i < n; i++) {
         p[i] = 0
     }
 }
 
-unsafe void AppendCString(ref string out, ptr<unsigned char> p) {
+unsafe function AppendCString(ref string out, ptr<unsigned char> p) {
     unsigned long n = 0
     while (p[n] != 0) {
         n++
@@ -145,7 +145,7 @@ unsafe void AppendCString(ref string out, ptr<unsigned char> p) {
 }
 
 // The environment Linux started the program with ("NAME=value" texts).
-List<string> Environment() {
+function Environment() -> List<string> {
     List<string> out = List<string>()
     if (startStack == 0) {
         return out
@@ -164,7 +164,7 @@ List<string> Environment() {
 }
 
 // Is `entry` "NAME=..." for `name`, with ASCII letters compared without case (as Windows does)?
-bool IsVar(string_view entry, string_view name) {
+function IsVar(string_view entry, string_view name) -> bool {
     if (entry.length <= name.length || entry[name.length] != 61) {
         return false
     }
@@ -186,11 +186,11 @@ bool IsVar(string_view entry, string_view name) {
 
 // ---- the process
 
-export "C" long __okay_standin_GetLastError(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetLastError(ptr<unsigned long> a) -> long {
     return lastError as long
 }
 
-export "C" long __okay_standin_SetLastError(ptr<unsigned long> a) {
+export "C" function __okay_standin_SetLastError(ptr<unsigned long> a) -> long {
     unsafe {
         lastError = a[0] & 4294967295
     }
@@ -198,8 +198,8 @@ export "C" long __okay_standin_SetLastError(ptr<unsigned long> a) {
 }
 
 // The command line: the one the starting program gave (OKAY_STANDIN_COMMAND_LINE), else argv joined by the rules
-// std.os.cmdline.Split reads back.
-export "C" long __okay_standin_GetCommandLineW(ptr<unsigned long> a) {
+// okay.os.cmdline.Split reads back.
+export "C" function __okay_standin_GetCommandLineW(ptr<unsigned long> a) -> long {
     if (commandLine != 0) {
         return commandLine as long
     }
@@ -233,7 +233,7 @@ export "C" long __okay_standin_GetCommandLineW(ptr<unsigned long> a) {
 
 // "NAME=value" texts, each ended by a 0 unit, the last by two; the block's size is kept in front of it for
 // FreeEnvironmentStringsW.
-export "C" long __okay_standin_GetEnvironmentStringsW(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetEnvironmentStringsW(ptr<unsigned long> a) -> long {
     List<string> env = Environment()
     List<unsigned short> w = List<unsigned short>()
     for (unsigned long i = 0; i < env.Length(); i++) {
@@ -255,7 +255,7 @@ export "C" long __okay_standin_GetEnvironmentStringsW(ptr<unsigned long> a) {
     }
 }
 
-export "C" long __okay_standin_FreeEnvironmentStringsW(ptr<unsigned long> a) {
+export "C" function __okay_standin_FreeEnvironmentStringsW(ptr<unsigned long> a) -> long {
     unsafe {
         ptr<unsigned char> block = (a[0] - 16) as ptr<unsigned char>
         Free(block, (block as ptr<unsigned long>)[0])
@@ -263,7 +263,7 @@ export "C" long __okay_standin_FreeEnvironmentStringsW(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_GetEnvironmentVariableW(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetEnvironmentVariableW(ptr<unsigned long> a) -> long {
     string name = string("")
     unsafe {
         ptr<unsigned short> p = a[0] as ptr<unsigned short>
@@ -280,35 +280,35 @@ export "C" long __okay_standin_GetEnvironmentVariableW(ptr<unsigned long> a) {
     return Fail(203)  // ERROR_ENVVAR_NOT_FOUND
 }
 
-export "C" long __okay_standin_QueryPerformanceCounter(ptr<unsigned long> a) {
+export "C" function __okay_standin_QueryPerformanceCounter(ptr<unsigned long> a) -> long {
     unsafe {
         (a[0] as ptr<long>)[0] = linux.MonotonicNs()
     }
     return 1
 }
 
-export "C" long __okay_standin_QueryPerformanceFrequency(ptr<unsigned long> a) {
+export "C" function __okay_standin_QueryPerformanceFrequency(ptr<unsigned long> a) -> long {
     unsafe {
         (a[0] as ptr<long>)[0] = 1000000000  // the counter counts nanoseconds
     }
     return 1
 }
 
-export "C" long __okay_standin_GetSystemTimePreciseAsFileTime(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetSystemTimePreciseAsFileTime(ptr<unsigned long> a) -> long {
     unsafe {
         (a[0] as ptr<long>)[0] = linux.UnixTimeNs() / 100 + 116444736000000000
     }
     return 0
 }
 
-export "C" long __okay_standin_Sleep(ptr<unsigned long> a) {
+export "C" function __okay_standin_Sleep(ptr<unsigned long> a) -> long {
     unsafe {
         linux.SleepMs((a[0] & 4294967295) as long)
     }
     return 0
 }
 
-export "C" long __okay_standin_GetCurrentDirectoryW(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetCurrentDirectoryW(ptr<unsigned long> a) -> long {
     string cwd = string("")
     long r = linux.CurrentDir(ref cwd)
     if (r < 0) {
@@ -320,7 +320,7 @@ export "C" long __okay_standin_GetCurrentDirectoryW(ptr<unsigned long> a) {
 }
 
 // SYSTEM_INFO (48 bytes): dwPageSize at 4, dwNumberOfProcessors at 32 (here: the CPUs this process may use).
-export "C" long __okay_standin_GetSystemInfo(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetSystemInfo(ptr<unsigned long> a) -> long {
     unsafe {
         Zero(a[0], 48)
         ((a[0] + 4) as ptr<unsigned int>)[0] = 4096
@@ -331,7 +331,7 @@ export "C" long __okay_standin_GetSystemInfo(ptr<unsigned long> a) {
 
 // ---- files
 
-export "C" long __okay_standin_ReadFile(ptr<unsigned long> a) {
+export "C" function __okay_standin_ReadFile(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[4] != 0) {
             panic("ReadFile stand-in: overlapped reads are not modelled")
@@ -355,7 +355,7 @@ export "C" long __okay_standin_ReadFile(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_WriteFile(ptr<unsigned long> a) {
+export "C" function __okay_standin_WriteFile(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[4] != 0) {
             panic("WriteFile stand-in: overlapped writes are not modelled")
@@ -371,7 +371,7 @@ export "C" long __okay_standin_WriteFile(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_CloseHandle(ptr<unsigned long> a) {
+export "C" function __okay_standin_CloseHandle(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] >= kProcess) {
             return 1  // a process or thread handle: nothing to close here
@@ -386,7 +386,7 @@ export "C" long __okay_standin_CloseHandle(ptr<unsigned long> a) {
 
 // CreateFileW(name, access, share, security, disposition, flags, template) as openat(2). A folder cannot be opened
 // without FILE_FLAG_BACKUP_SEMANTICS (ERROR_ACCESS_DENIED), as on Windows.
-export "C" long __okay_standin_CreateFileW(ptr<unsigned long> a) {
+export "C" function __okay_standin_CreateFileW(ptr<unsigned long> a) -> long {
     unsafe {
         string path = Path(a[0])
         unsigned long access = a[1] & 4294967295
@@ -436,7 +436,7 @@ export "C" long __okay_standin_CreateFileW(ptr<unsigned long> a) {
 }
 
 // WIN32_FILE_ATTRIBUTE_DATA (36 bytes): attributes, three FILETIMEs (all the last write here), size high and low.
-export "C" long __okay_standin_GetFileAttributesExW(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetFileAttributesExW(ptr<unsigned long> a) -> long {
     unsafe {
         if ((a[1] & 4294967295) != 0) {
             return Fail(87)  // only GetFileExInfoStandard
@@ -465,7 +465,7 @@ export "C" long __okay_standin_GetFileAttributesExW(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_CreateDirectoryW(ptr<unsigned long> a) {
+export "C" function __okay_standin_CreateDirectoryW(ptr<unsigned long> a) -> long {
     unsafe {
         string path = Path(a[0])
         long r = linux.MakeDir(path.AsStr())
@@ -479,7 +479,7 @@ export "C" long __okay_standin_CreateDirectoryW(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_DeleteFileW(ptr<unsigned long> a) {
+export "C" function __okay_standin_DeleteFileW(ptr<unsigned long> a) -> long {
     unsafe {
         string path = Path(a[0])
         path.PushByte(0)
@@ -491,7 +491,7 @@ export "C" long __okay_standin_DeleteFileW(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_RemoveDirectoryW(ptr<unsigned long> a) {
+export "C" function __okay_standin_RemoveDirectoryW(ptr<unsigned long> a) -> long {
     unsafe {
         string path = Path(a[0])
         path.PushByte(0)
@@ -505,7 +505,7 @@ export "C" long __okay_standin_RemoveDirectoryW(ptr<unsigned long> a) {
 
 // MoveFileExW(from, to, flags): without MOVEFILE_REPLACE_EXISTING (1) an existing `to` is ERROR_ALREADY_EXISTS
 // (renameat2's RENAME_NOREPLACE).
-export "C" long __okay_standin_MoveFileExW(ptr<unsigned long> a) {
+export "C" function __okay_standin_MoveFileExW(ptr<unsigned long> a) -> long {
     unsafe {
         string from = Path(a[0])
         string to = Path(a[1])
@@ -528,7 +528,7 @@ const unsigned long kFindBytes = 8216
 
 // The next directory entry into WIN32_FIND_DATAW (592 bytes: attributes at 0, the name at 44, 260 units); false when
 // there are no more.
-unsafe bool NextEntry(ptr<unsigned long> find, unsigned long data) {
+unsafe function NextEntry(ptr<unsigned long> find, unsigned long data) -> bool {
     if (find[1] >= find[2]) {
         long n = sys.Syscall3(sys.GETDENTS64, find[0] as long, (find as unsigned long + 24) as long, 8192)
         if (n <= 0) {
@@ -557,7 +557,7 @@ unsafe bool NextEntry(ptr<unsigned long> find, unsigned long data) {
 }
 
 // FindFirstFileW(pattern, data): only the pattern "folder\*" (or "folder/*", or "*"), every name in the folder.
-export "C" long __okay_standin_FindFirstFileW(ptr<unsigned long> a) {
+export "C" function __okay_standin_FindFirstFileW(ptr<unsigned long> a) -> long {
     unsafe {
         string pattern = Path(a[0])
         string_view p = pattern.AsStr()
@@ -598,7 +598,7 @@ export "C" long __okay_standin_FindFirstFileW(ptr<unsigned long> a) {
     }
 }
 
-export "C" long __okay_standin_FindNextFileW(ptr<unsigned long> a) {
+export "C" function __okay_standin_FindNextFileW(ptr<unsigned long> a) -> long {
     unsafe {
         if (!NextEntry(a[0] as ptr<unsigned long>, a[1])) {
             return Fail(18)  // ERROR_NO_MORE_FILES
@@ -607,7 +607,7 @@ export "C" long __okay_standin_FindNextFileW(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_FindClose(ptr<unsigned long> a) {
+export "C" function __okay_standin_FindClose(ptr<unsigned long> a) -> long {
     unsafe {
         ptr<unsigned long> find = a[0] as ptr<unsigned long>
         linux.Close(find[0] as long)
@@ -618,7 +618,7 @@ export "C" long __okay_standin_FindClose(ptr<unsigned long> a) {
 
 // ---- processes
 
-export "C" long __okay_standin_CreatePipe(ptr<unsigned long> a) {
+export "C" function __okay_standin_CreatePipe(ptr<unsigned long> a) -> long {
     int[2] fds
     unsafe {
         long r = sys.Syscall2(sys.PIPE2, &fds[0] as long, 524288)  // O_CLOEXEC
@@ -631,12 +631,12 @@ export "C" long __okay_standin_CreatePipe(ptr<unsigned long> a) {
     return 1
 }
 
-export "C" long __okay_standin_SetHandleInformation(ptr<unsigned long> a) {
+export "C" function __okay_standin_SetHandleInformation(ptr<unsigned long> a) -> long {
     return 1  // inheritance is not modelled (see the top)
 }
 
 // The program a command line's first word names: a path as it is, else the first PATH folder that has it.
-string FindProgram(string_view name) {
+function FindProgram(string_view name) -> string {
     for (unsigned long i = 0; i < name.length; i++) {
         if (name[i] == 47) {
             return string(name)
@@ -667,10 +667,10 @@ string FindProgram(string_view name) {
 }
 
 // CreateProcessW(application, commandLine, ..., inherit, flags, environment, folder, startup, info): only a NULL
-// application, the caller's environment and folder. The command line is split by std.os.cmdline's rules into argv,
+// application, the caller's environment and folder. The command line is split by okay.os.cmdline's rules into argv,
 // and handed to the program whole in OKAY_STANDIN_COMMAND_LINE; with STARTF_USESTDHANDLES the three handles become its
 // descriptors 0, 1 and 2. clone(2) with SIGCHLD and execve(2); an execve failure comes back through a pipe.
-export "C" long __okay_standin_CreateProcessW(ptr<unsigned long> a) {
+export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] != 0 || a[6] != 0 || a[7] != 0) {
             return Fail(87)
@@ -767,7 +767,7 @@ export "C" long __okay_standin_CreateProcessW(ptr<unsigned long> a) {
 }
 
 // WaitForSingleObject(process, INFINITE): wait4(2), keeping the exit code for GetExitCodeProcess. WAIT_OBJECT_0 (0).
-export "C" long __okay_standin_WaitForSingleObject(ptr<unsigned long> a) {
+export "C" function __okay_standin_WaitForSingleObject(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] < kProcess || a[0] >= kThread || (a[1] & 4294967295) != 4294967295) {
             lastError = 87
@@ -796,7 +796,7 @@ export "C" long __okay_standin_WaitForSingleObject(ptr<unsigned long> a) {
     return 0
 }
 
-export "C" long __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) -> long {
     unsafe {
         long pid = (a[0] - kProcess) as long
         ptr<unsigned int> out = a[1] as ptr<unsigned int>
@@ -810,9 +810,9 @@ export "C" long __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) {
     return 1
 }
 
-// ---- libraries (std.dylib, design note 60)
+// ---- libraries (okay.dylib, design note 60)
 // The stand-ins load no files: only "kernel32.dll" (any case, with or without ".dll") can be loaded, and its
-// GetProcAddress gives the stand-ins of the four kernel32 functions every windows-x64 program imports and std.dylib's
+// GetProcAddress gives the stand-ins of the four kernel32 functions every windows-x64 program imports and okay.dylib's
 // test calls through pointers (GetStdHandle, WriteFile, GetLastError, GetCurrentProcessId): code that checks the
 // Microsoft x64 convention as every stand-in does, so a call through such a pointer is checked too. A file that exists
 // is "not a library" (ERROR_BAD_EXE_FORMAT, what Windows says of a file that is not a DLL); a name that is not a file
@@ -821,14 +821,14 @@ export "C" long __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) {
 const unsigned long kKernel32 = 4398046511104  // 2^42: the module handle of kernel32.dll here
 
 extern "C" {
-    unsigned long GetStdHandle(unsigned int which)
-    int WriteFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped)
-    unsigned int GetLastError()
-    unsigned int GetCurrentProcessId()
+    function GetStdHandle(unsigned int which) -> unsigned long
+    function WriteFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped) -> int
+    function GetLastError() -> unsigned int
+    function GetCurrentProcessId() -> unsigned int
 }
 
 // Is `name` kernel32 or kernel32.dll, ASCII letters compared without case?
-bool IsKernel32(string_view name) {
+function IsKernel32(string_view name) -> bool {
     string_view want = "kernel32.dll"
     if (name.length != 8 && name.length != 12) {
         return false
@@ -845,7 +845,7 @@ bool IsKernel32(string_view name) {
     return true
 }
 
-export "C" long __okay_standin_LoadLibraryW(ptr<unsigned long> a) {
+export "C" function __okay_standin_LoadLibraryW(ptr<unsigned long> a) -> long {
     unsafe {
         string path = Path(a[0])
         if (IsKernel32(path.AsStr())) {
@@ -861,7 +861,7 @@ export "C" long __okay_standin_LoadLibraryW(ptr<unsigned long> a) {
     return Fail(126)  // ERROR_MOD_NOT_FOUND
 }
 
-export "C" long __okay_standin_GetProcAddress(ptr<unsigned long> a) {
+export "C" function __okay_standin_GetProcAddress(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] != kKernel32) {
             return Fail(6)  // ERROR_INVALID_HANDLE
@@ -885,7 +885,7 @@ export "C" long __okay_standin_GetProcAddress(ptr<unsigned long> a) {
     return Fail(127)  // ERROR_PROC_NOT_FOUND
 }
 
-export "C" long __okay_standin_FreeLibrary(ptr<unsigned long> a) {
+export "C" function __okay_standin_FreeLibrary(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] != kKernel32) {
             return Fail(6)  // ERROR_INVALID_HANDLE

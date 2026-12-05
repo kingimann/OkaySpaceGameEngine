@@ -2,7 +2,7 @@ module memo
 
 long[60] memo
 
-long fib(int n) {
+function fib(int n) -> long {
     if (n < 2) { return n }
     if (memo[n] != 0) { return memo[n] }
     long r = fib(n - 1) + fib(n - 2)
@@ -10,7 +10,7 @@ long fib(int n) {
     return r
 }
 
-void main() {
+function main() {
     print(fib(50))
     print(fib(59))
 }

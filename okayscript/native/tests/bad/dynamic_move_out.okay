@@ -1,6 +1,6 @@
 module dynamic_move_out
 
-void main() {
+function main() {
     dynamic d = DynamicMap()
     d["a"] = 1
     dynamic x = d["a"]

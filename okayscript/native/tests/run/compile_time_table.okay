@@ -3,7 +3,7 @@ module compile_time_table
 // Module variables whose starting value is a call (design note 57): the compiler runs the call while compiling and
 // puts the result in the program's data, so nothing runs when the program starts.
 
-unsigned int[256] MakeCrcTable() {
+function MakeCrcTable() -> unsigned int[256] {
     unsigned int[256] t
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n
@@ -25,7 +25,7 @@ struct Limits {
     long squares
 }
 
-Limits MakeLimits(int count) {
+function MakeLimits(int count) -> Limits {
     long total = 0
     for (int i = 0; i < count; i++) {
         total += (i * i) as long
@@ -36,7 +36,7 @@ Limits MakeLimits(int count) {
 unsigned int[256] crcTable = MakeCrcTable()
 Limits limits = MakeLimits(10)
 
-unsigned int Crc32(ref unsigned char[5] bytes) {
+function Crc32(ref unsigned char[5] bytes) -> unsigned int {
     unsigned int c = 0xFFFFFFFF
     for (long i = 0; i < 5; i++) {
         c = crcTable[((c ^ bytes[i] as unsigned int) & 0xFF) as long] ^ (c >> 8)
@@ -44,7 +44,7 @@ unsigned int Crc32(ref unsigned char[5] bytes) {
     return c ^ 0xFFFFFFFF
 }
 
-void main() {
+function main() {
     print(crcTable[1])            // 1996959894
     print(crcTable[128])          // 3988292384
     print(crcTable[255])          // 755167117

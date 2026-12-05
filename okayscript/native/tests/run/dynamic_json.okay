@@ -7,7 +7,7 @@ module dynamic_json
 // and mistakes, each with its line and column (columns count characters). Doubles print as the shortest text that reads
 // back to the same double, so a number read and written reads back the same. Nothing leaks (LiveBlocks() is 0).
 
-void Show(string_view text) {
+function Show(string_view text) {
     try {
         dynamic v = try ParseJson(text)
         print(v)
@@ -18,7 +18,7 @@ void Show(string_view text) {
 }
 
 // The JSON text made of these bytes (to write bytes that are not UTF-8).
-void ShowBytes(unsigned char[4] bytes, unsigned long n) {
+function ShowBytes(unsigned char[4] bytes, unsigned long n) {
     string s = string("")
     s.PushByte(34)
     for (unsigned long i = 0; i < n; i++) {
@@ -28,7 +28,7 @@ void ShowBytes(unsigned char[4] bytes, unsigned long n) {
     Show(s.AsStr())
 }
 
-void Run() {
+function Run() {
     print("-- values")
     Show("  {\"a\": [1, 2.5, -3e2, true, false, null, \"x\"],\n\t\"b\": {}, \"c\": []}\r\n ")
     Show("42")
@@ -130,7 +130,7 @@ void Run() {
     print(odd)
 }
 
-void main() {
+function main() {
     Run()
     print(LiveBlocks())
 }

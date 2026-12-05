@@ -1,0 +1,5 @@
+module ordered_value
+// Round E2: Ordered is a constraint only; a number is not a value of it (OS2122).
+function main() {
+    Ordered o = 5
+}

@@ -1,6 +1,6 @@
 module dynamic_index_bool
 
-void main() {
+function main() {
     dynamic d = DynamicList()
     d.Push(1)
     print(d[true])

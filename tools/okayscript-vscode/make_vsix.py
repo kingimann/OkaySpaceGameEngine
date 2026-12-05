@@ -178,7 +178,7 @@ def check(path):
     if "okayscript" not in langs or ".okay" not in sum((lang.get("extensions", []) for lang in contributes.get("languages", [])), []):
         problems.append("package.json does not contribute the okayscript language for .okay files")
     commands = {c.get("command") for c in contributes.get("commands", [])}
-    for c in ("okayscript.build", "okayscript.run"):
+    for c in ("okayscript.build", "okayscript.run", "okayscript.check", "okayscript.runScript"):
         if c not in commands:
             problems.append("package.json has no command " + c)
     activation = set(pkg.get("activationEvents", []))
@@ -266,9 +266,9 @@ def colour_samples(grammar_path):
 
     samples = [
         ("module shapes.util", "shapes.util", "entity.name.namespace.okayscript"),
-        ("import std.math as m", "as", "keyword.other.as.okayscript"),
+        ("import okay.math as m", "as", "keyword.other.as.okayscript"),
         ("public struct Point {", "Point", "entity.name.type.okayscript"),
-        ("    i32 x", "i32", "support.type.primitive.okayscript"),
+        ("    int x", "int", "support.type.primitive.okayscript"),
         ("    if (a >= 0x1F) return 2.5e3", "0x1F", "constant.numeric.hex.okayscript"),
         ("    if (a >= 0x1F) return 2.5e3", "return", "keyword.control.okayscript"),
         ("    if (a >= 0x1F) return 2.5e3", "2.5e3", "constant.numeric.float.okayscript"),

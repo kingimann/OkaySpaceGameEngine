@@ -1,15 +1,15 @@
 module interface_not_implemented
 // A struct is an interface value only if it says it implements it (section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
 }
-void main() {
+function main() {
     Shape s = Rock { w = 1 }
 }

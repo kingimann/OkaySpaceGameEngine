@@ -1,1 +1,1 @@
-bad/generic_interface_args.okay:6:10: error OS2056: `Source` takes 1 type argument (Source<T>), got 0
+bad/generic_interface_args.okay:6:14: error OS2056: `Source` takes 1 type argument (Source<T>), got 0

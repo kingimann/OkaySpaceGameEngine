@@ -1,5 +1,5 @@
 module particles_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as particles_bench.cpp, same checksums. 20,000 particles (a struct
 // of position, velocity and life, float) in a List, updated in place 1,500 times: gravity, drag, a floor bounce, and a
@@ -15,7 +15,7 @@ struct Particle {
     float life
 
     // one step; true when the particle ran out of life and starts again
-    bool Step(ref this, float dt) {
+    function Step(ref this, float dt) -> bool {
         vy = vy - 9.81 * dt
         vx = vx * 0.999
         vz = vz * 0.999
@@ -38,11 +38,11 @@ struct Particle {
     }
 }
 
-void main() {
+function main() {
     List<Particle> ps = List<Particle>()
     unsigned int seed = 7
     for (int i = 0; i < 20000; i++) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+        seed = (seed *% 1664525) +% 1013904223
         float r = (seed >> 8) as float * 0.0000000596046448
         ps.Push(Particle { px = r * 10.0, py = 5.0, pz = r * -3.0, vx = r - 0.5, vy = r * 4.0, vz = 0.25 - r, life = 1.0 + r * 4.0 })
     }
@@ -62,6 +62,6 @@ void main() {
         sy = sy + ps[i].py
     }
     print(respawned)
-    print(math.BitsF32(sx))
-    print(math.BitsF32(sy))
+    print(math.Bits(sx))
+    print(math.Bits(sy))
 }

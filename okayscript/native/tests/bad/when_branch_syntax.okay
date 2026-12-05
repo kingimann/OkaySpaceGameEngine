@@ -1,6 +1,6 @@
 module when_branch_syntax
 // A branch that is not chosen is still parsed: it must be well formed.
-void main() {
+function main() {
     when os == windows {
         print(1 +)
     }

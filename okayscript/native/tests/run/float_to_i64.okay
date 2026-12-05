@@ -4,16 +4,16 @@ module floattoi64
 // only long's lowest value is checked further (Lower.cpp FloatToInt), so the values around the limits, the NaNs, the
 // infinities and -2^63 itself are what this tests; each is also compared with the same rule written as tests.
 
-long Conv(double x) { return x as long }
+function Conv(double x) -> long { return x as long }
 
-long Rule(double x) {
+function Rule(double x) -> long {
     if (x != x) { return 0 }
     if (x >= 9223372036854775808.0) { return 9223372036854775807 }
     if (x <= -9223372036854775808.0) { return -9223372036854775807 - 1 }
     return x as long
 }
 
-void main() {
+function main() {
     double[16] xs = [0.0, -0.0, 1.5, -1.5, 9223372036854775807.0, -9223372036854775808.0, 9.3e18, -9.3e18, 1.0e300,
                   -1.0e300, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 4.4e18, 9223372036854774784.0, -9223372036854774784.0]
     long i = 0

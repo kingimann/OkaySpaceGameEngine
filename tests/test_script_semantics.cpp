@@ -55,7 +55,7 @@ int main() {
         Run r("int half = 7 / 2;\n"
               "int lives = 3;\n"
               "float speed = 2.5;\n"
-              "void on_start() { lives += 0.9; speed += 0.25; }\n");
+              "function on_start() { lives += 0.9; speed += 0.25; }\n");
         CHECK(r.loaded);
         CHECK_NEAR(r.Get("half").AsFloat(), 3.0f, 1e-6f);     // 3.5 -> 3
         CHECK_NEAR(r.Get("lives").AsFloat(), 3.0f, 1e-6f);    // 3.9 -> 3
@@ -68,13 +68,13 @@ int main() {
     }
     // ---- wrong kinds of value are errors, not silent ----
     {
-        Run r("int lives = 3;\nvoid on_start() { lives = \"three\"; }\n");
+        Run r("int lives = 3;\nfunction on_start() { lives = \"three\"; }\n");
         CHECK(r.loaded);
         CHECK(AnyErrorContains("'lives' is an int, so it can't hold text"));
         CHECK_NEAR(r.Get("lives").AsFloat(), 3.0f, 1e-6f);    // unchanged
     }
     {
-        Run r("string title = \"a\";\nvoid on_start() { title = 5; }\n");
+        Run r("string title = \"a\";\nfunction on_start() { title = 5; }\n");
         CHECK(AnyErrorContains("'title' is a string"));
         CHECK(r.Get("title").AsString() == "a");
     }
@@ -91,12 +91,12 @@ int main() {
         CHECK(r.Get("count").IsNumber());
     }
     {   // var and other types hold anything
-        Run r("var x = 1;\nvoid on_start() { x = \"now text\"; }\n");
+        Run r("var x = 1;\nfunction on_start() { x = \"now text\"; }\n");
         CHECK(r.Get("x").AsString() == "now text");
         CHECK(g_errs.empty());
     }
     {   // locals are typed too
-        Run r("float result;\nvoid on_start() { int n = 9.99; result = n; }\n");
+        Run r("float result;\nfunction on_start() { int n = 9.99; result = n; }\n");
         CHECK_NEAR(r.Get("result").AsFloat(), 9.0f, 1e-6f);
     }
     {   // the Inspector writes through the type as well
@@ -108,24 +108,26 @@ int main() {
     // ---- function signatures are real ----
     {
         Run r("int dealt;\nint total;\nstring label;\n"
-              "void Hit(int dmg) { dealt = dmg; }\n"
-              "int Sum(float a, float b) { return a + b; }\n"
-              "void on_start() { Hit(7.9); total = Sum(1.25, 2.5); label = Describe(); }\n"
-              "string Describe() { return \"ok\"; }\n");
+              "function Hit(int dmg) { dealt = dmg; }\n"
+              "function Sum(float a, float b) -> int { return a + b; }\n"
+              "function on_start() { Hit(7.9); total = Sum(1.25, 2.5); label = Describe(); }\n"
+              "function Describe() -> string { return \"ok\"; }\n");
         CHECK_NEAR(r.Get("dealt").AsFloat(), 7.0f, 1e-6f);    // int parameter drops the fraction
         CHECK_NEAR(r.Get("total").AsFloat(), 3.0f, 1e-6f);    // int return: 3.75 -> 3
         CHECK(r.Get("label").AsString() == "ok");
         CHECK(g_errs.empty());
-        Run bad("void Hit(int dmg) { }\nvoid on_start() { Hit(\"lots\"); }\n");
+        Run bad("function Hit(int dmg) { }\nfunction on_start() { Hit(\"lots\"); }\n");
         CHECK(AnyErrorContains("'dmg' is an int"));
-        auto d = Check("void on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nvoid Ok() { var f = x => x + 1; return; }\n");
-        CHECK_EQ(Count(d, 0, "on_start() is void"), 1);
-        CHECK_EQ(Count(d, 0), 1);                              // lambdas and `return;` are fine
+        // A script function with no `->` returns what it is given (2026-12-05: no `void` in script files any more).
+        auto d = Check("function on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nfunction Ok() { var f = x => x + 1; return; }\n");
+        CHECK_EQ(Count(d, 0), 0);
+        auto old = Check("void on_start() { }\n");   // okayscript-migrate: keep
+        CHECK_EQ(Count(old, 0, "OS2101"), 1);
     }
 
     // ---- const / readonly ----
     {
-        Run r("const int MAX = 3;\nreadonly float RATE = 0.5;\nvoid on_start() { MAX = 4; }\nvoid on_update() { RATE = 1; }\n");
+        Run r("const int MAX = 3;\nreadonly float RATE = 0.5;\nfunction on_start() { MAX = 4; }\nfunction on_update() { RATE = 1; }\n");
         CHECK(r.loaded);
         r.Frames(1);
         CHECK(AnyErrorContains("'MAX' is const"));
@@ -136,7 +138,7 @@ int main() {
 
     // ---- static is shared by every object running the script ----
     {
-        const std::string src = "static int alive = 0;\nint seen;\nvoid on_start() { alive++; }\nvoid on_update() { seen = alive; }\n";
+        const std::string src = "static int alive = 0;\nint seen;\nfunction on_start() { alive++; }\nfunction on_update() { seen = alive; }\n";
         Scene s("statics");
         auto* a = s.CreateGameObject("A")->AddComponent<ScriptComponent>("okayscript");
         auto* b = s.CreateGameObject("B")->AddComponent<ScriptComponent>("okayscript");
@@ -147,7 +149,7 @@ int main() {
         CHECK_NEAR(a->VM()->GetGlobal("seen").AsFloat(), 3.0f, 1e-6f);
         CHECK_NEAR(c->VM()->GetGlobal("seen").AsFloat(), 3.0f, 1e-6f);
         // a different script has its own statics
-        Run other("static int alive = 0;\nint seen;\nvoid on_start() { alive += 10; }\nvoid on_update() { seen = alive; }\n// other\n");
+        Run other("static int alive = 0;\nint seen;\nfunction on_start() { alive += 10; }\nfunction on_update() { seen = alive; }\n// other\n");
         other.Frames(1);
         CHECK_NEAR(other.Get("seen").AsFloat(), 10.0f, 1e-6f);
     }
@@ -155,13 +157,13 @@ int main() {
     // ---- every lifecycle method runs ----
     {
         Run r("string order = \"\";\nint fixedSteps = 0;\n"
-              "void on_create() { order += \"A\"; }\nvoid on_switch_on() { order += \"E\"; }\nvoid on_start() { order += \"S\"; }\n"
-              "void on_step() { fixedSteps++; }\n");
+              "function on_create() { order += \"A\"; }\nfunction on_switch_on() { order += \"E\"; }\nfunction on_start() { order += \"S\"; }\n"
+              "function on_step() { fixedSteps++; }\n");
         CHECK(r.Get("order").AsString() == "AES");
         r.Frames(60);                                           // one second at 60 fps
         const float steps = r.Get("fixedSteps").AsFloat();
         CHECK(steps >= 49.0f && steps <= 51.0f);                // 50 fixed steps per second
-        Run slow("int fixedSteps = 0;\nvoid on_step() { fixedSteps++; }\n");
+        Run slow("int fixedSteps = 0;\nfunction on_step() { fixedSteps++; }\n");
         slow.Frames(10, 0.1f);                                  // 10 fps: 5 steps a frame
         CHECK(slow.Get("fixedSteps").AsFloat() >= 49.0f);
     }
@@ -169,7 +171,7 @@ int main() {
         Scene s("destroy");
         auto* go = s.CreateGameObject("Dies");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("void on_switch_off() { set(\"x\", 1); }\nvoid on_remove() { log_error(\"destroyed-ok\"); }\n"));
+        CHECK(sc->LoadSource("function on_switch_off() { set(\"x\", 1); }\nfunction on_remove() { log_error(\"destroyed-ok\"); }\n"));
         s.Start();
         g_errs.clear();
         s.Destroy(go);
@@ -188,8 +190,8 @@ int main() {
                        "    int bad = \"x\";\n"                 // 7: error
                        "    int half = 0.5;\n"                  // 8: warning
                        "    string s = 3;\n"                    // 9: error
-                       "    public override void on_start() { }\n" // 10: override
-                       "    void OnGUI() { }\n"                 // 11: never called
+                       "    public override function on_start() { }\n" // 10: override
+                       "    function OnGUI() { }\n"                 // 11: never called
                        "}\n}\n");
         auto at = [&](int line, int sev, const char* has) {
             return std::any_of(d.begin(), d.end(), [&](const ScriptDiagnostic& x) {
@@ -215,18 +217,18 @@ int main() {
                        "const float GRAVITY = 9.8;\n"
                        "static int spawned = 0;\n"
                        "bool grounded;\n"
-                       "void on_start() { spawned++; }\n"
-                       "void on_update() {\n"
+                       "function on_start() { spawned++; }\n"
+                       "function on_update() {\n"
                        "    float h = axis_x();\n"
                        "    transform.position += new Vector3(h, 0, 0) * speed * Okay.Time.delta();\n"
                        "}\n"
-                       "void Blink() { yield return wait_seconds(0.2); }\n");
+                       "function Blink() { yield return wait_seconds(0.2); }\n");
         CHECK_EQ(Count(d, 0), 0);
         CHECK_EQ(Count(d, 1), 0);
         for (auto& x : d) std::printf("  unexpected: line %d: %s\n", x.line, x.message.c_str());
     }
     {   // pasted C# with a wrapper still runs (just flagged)
-        Run r("using System;\npublic class P : Component {\n  public bool ok;\n  void on_start() { ok = true; }\n}\n");
+        Run r("using System;\npublic class P : Component {\n  public bool ok;\n  function on_start() { ok = true; }\n}\n");
         CHECK(r.loaded);
         CHECK(r.Get("ok").AsBool());
     }
@@ -237,8 +239,8 @@ int main() {
         s.runScripts = false;
         auto* go = s.CreateGameObject("G");
         auto* sc = go->AddComponent<ScriptComponent>("okayscript");
-        CHECK(sc->LoadSource("int starts = 0;\nint updates = 0;\nvoid on_start() { starts++; }\nvoid on_update() { updates++; }\n"
-                             "void on_pointer_press() { starts += 100; }\n"));
+        CHECK(sc->LoadSource("int starts = 0;\nint updates = 0;\nfunction on_start() { starts++; }\nfunction on_update() { updates++; }\n"
+                             "function on_pointer_press() { starts += 100; }\n"));
         s.Start();
         for (int i = 0; i < 5; ++i) s.Update(0.0f);   // the editor's edit-mode flushes
         sc->OnMouseDown();

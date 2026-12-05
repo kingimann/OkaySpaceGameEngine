@@ -1,0 +1,8 @@
+module ctor_throws
+
+enum Bad { No }
+struct P {
+    long x
+    constructor(long v) throws Bad { x = v }
+}
+function main() { }

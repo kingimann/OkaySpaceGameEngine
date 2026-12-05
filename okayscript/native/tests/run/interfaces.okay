@@ -4,28 +4,28 @@ module interfaces
 // interface value ends) and calls its methods through a vtable. `T: Shape` on a generic is checked once against the
 // interface and then compiled per type with direct calls. `x is S`, `if (x is S name)` and `x as S` (an S?) look
 // at which struct an interface value holds.
-import std.mem
+import okay.mem
 
 interface Shape {
-    double Area(this)
-    void Grow(ref this, double by)
+    function Area(this) -> double
+    function Grow(ref this, double by)
 }
 interface Named {
-    string_view Name(this)
+    function Name(this) -> string_view
 }
 struct Circle : Shape, Named {
     double r
-    double Area(this) { return 3.0 * r * r }
-    void Grow(ref this, double by) { r = r + by }
-    string_view Name(this) { return "circle" }
+    function Area(this) -> double { return 3.0 * r * r }
+    function Grow(ref this, double by) { r = r + by }
+    function Name(this) -> string_view { return "circle" }
 }
 struct Square : Shape {
     double side
     string label
-    double Area(this) { return side * side }
-    void Grow(ref this, double by) { side = side + by }
+    function Area(this) -> double { return side * side }
+    function Grow(ref this, double by) { side = side + by }
 }
-double Total(List<Shape> shapes) {
+function Total(List<Shape> shapes) -> double {
     double t = 0.0
     for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes[i].Area()
@@ -33,28 +33,28 @@ double Total(List<Shape> shapes) {
     return t
 }
 // static dispatch: one compiled copy per type, each with a direct call
-double AreaOf<T: Shape>(T s) {
+function AreaOf<T: Shape>(T s) -> double {
     return s.Area()
 }
-string_view Describe<T: Shape + Named>(T s) {
+function Describe<T: Shape + Named>(T s) -> string_view {
     return s.Name()
 }
 // a generic struct whose type parameter must implement Shape
 struct Pair<T: Shape> {
     T a
     T b
-    double Sum(this) { return a.Area() + b.Area() }
+    function Sum(this) -> double { return a.Area() + b.Area() }
 }
-double Look(Shape s) {
+function Look(Shape s) -> double {
     return s.Area()
 }
-Shape Make(bool round) {
+function Make(bool round) -> Shape {
     if (round) {
         return Circle { r = 1.0 }
     }
     return Square { side = 3.0, label = string("made") }
 }
-void main() {
+function main() {
     List<Shape> shapes = List<Shape>()
     shapes.Push(Circle { r = 1.0 })
     shapes.Push(Square { side = 2.0, label = string("sq") })

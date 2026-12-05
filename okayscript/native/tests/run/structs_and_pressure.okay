@@ -7,7 +7,7 @@ module pressure
 struct Big { long a; long b; long c; int d; unsigned char e }
 struct P2 { int x; int y }
 
-Big make(long n) {
+function make(long n) -> Big {
     if (n == 0) { return Big { a = 0, b = 0, c = 0, d = 0, e = 0 } }
     var prev = make(n - 1)
     prev.a += n
@@ -18,12 +18,12 @@ Big make(long n) {
     return prev
 }
 
-long sumBig(Big b) { return b.a + b.b + b.c + b.d + (b.e as long) }
-long passOn(Big b) { return sumBig(b) }
+function sumBig(Big b) -> long { return b.a + b.b + b.c + b.d + (b.e as long) }
+function passOn(Big b) -> long { return sumBig(b) }
 
-P2 swapP(P2 p) { return P2 { x = p.y, y = p.x } }
+function swapP(P2 p) -> P2 { return P2 { x = p.y, y = p.x } }
 
-long pressure(long a, long b, long c) {
+function pressure(long a, long b, long c) -> long {
     long x1 = a + 1
     long x2 = b + 2
     long x3 = c + 3
@@ -40,7 +40,7 @@ long pressure(long a, long b, long c) {
     return x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + x12 + y
 }
 
-void main() {
+function main() {
     var b = make(4)
     print(b.a)
     print(b.b)

@@ -1,0 +1,537 @@
+module okay.text
+import okay.math
+
+// string: text that owns its bytes on the heap and can grow (design note 8, section 22). UTF-8, like string_view. Our own
+// code, written from the design note; numbers are formatted by okay.core (the same text `print` shows) and parsed here.
+//
+// A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
+// unchanged. The compiler does not check that yet (section 22, "not done").
+public struct string : Ordered {
+    ptr<unsigned char> bytes
+    unsigned long count
+    unsigned long room
+
+    // A string holding a copy of `s`.
+    public constructor(string_view s) {
+        Append(s)
+    }
+    public function Length(this) -> unsigned long {
+        return count
+    }
+    public function Reserve(ref this, unsigned long need) {
+        if (need <= room) {
+            return
+        }
+        unsigned long next = room * 2
+        if (next < 16) {
+            next = 16
+        }
+        if (next < need) {
+            next = need
+        }
+        // a new block with only the `count` bytes in use copied (Realloc would copy all `room` bytes, and after a
+        // large Reserve most of them are unused)
+        unsafe {
+            ptr<unsigned char> grown = Alloc(next)
+            CopyBytes(grown, bytes, count)
+            Free(bytes, room)
+            bytes = grown
+        }
+        room = next
+    }
+    public function Append(ref this, string_view s) {
+        Reserve(count + s.length)
+        unsafe {
+            CopyBytes(bytes + count, s.Data(), s.length)
+        }
+        count = count + s.length
+    }
+    // `n` bytes from `p` (the caller makes sure they are there; okay.fs and okay.os read the OS's bytes with it).
+    // When p is already the end of the text (the OS wrote the bytes into the room Reserve made, as File.Read does),
+    // they are only counted.
+    public unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n) {
+        Reserve(count + n)
+        if (p as unsigned long != (bytes + count) as unsigned long) {
+            CopyBytes(bytes + count, p, n)
+        }
+        count = count + n
+    }
+    // `n` UTF-16 code units from `p` (RFC 2781; Windows text, design note 28) as UTF-8. A surrogate without its pair
+    // becomes U+FFFD (it has no UTF-8 form).
+    public unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n) {
+        unsigned long i = 0
+        while (i < n) {
+            unsigned int u = p[i] as unsigned int
+            i++
+            if (u >= 55296 && u <= 56319 && i < n && (p[i] as unsigned int) >= 56320 && (p[i] as unsigned int) <= 57343) {
+                u = 65536 + ((u - 55296) << 10) + ((p[i] as unsigned int) - 56320)  // a high and a low surrogate
+                i++
+            }  // a lone surrogate is not a scalar: Utf8Encode writes U+FFFD
+            Reserve(count + 4)
+            count = count + Utf8Encode(u, bytes + count)
+        }
+    }
+    // One char, as its UTF-8 bytes.
+    public function Push(ref this, char c) {
+        Reserve(count + 4)
+        unsafe {
+            count = count + Utf8Encode(c as unsigned int, bytes + count)
+        }
+    }
+    public function PushByte(ref this, unsigned char b) {
+        Reserve(count + 1)
+        unsafe {
+            bytes[count] = b
+        }
+        count++
+    }
+    public function AppendU64(ref this, unsigned long v) {
+        unsigned char[20] digits
+        unsigned long n = 0
+        unsigned long x = v
+        while (true) {
+            digits[n] = (48 + x % 10) as unsigned char
+            n++
+            x = x / 10
+            if (x == 0) {
+                break
+            }
+        }
+        Reserve(count + n)  // once, not once per digit
+        unsafe {
+            while (n > 0) {
+                n--
+                bytes[count] = digits[n]
+                count++
+            }
+        }
+    }
+    public function AppendI64(ref this, long v) {
+        if (v < 0) {
+            PushByte(45)
+            // the magnitude of the most negative long does not fit a long, but it does fit an unsigned long
+            AppendU64(0 as unsigned long -% v as unsigned long)
+            return
+        }
+        AppendU64(v as unsigned long)
+    }
+    // The shortest text that reads back as v (what `print` shows for a double).
+    public function AppendF64(ref this, double v) {
+        unsigned char[64] text
+        unsafe {
+            unsigned long n = FormatF64(v, &text[0])
+            Reserve(count + n)
+            CopyBytes(bytes + count, &text[0], n)
+            count = count + n
+        }
+    }
+    // The text, as a string_view (see the note at the top: it points into this string).
+    public function AsStr(this) -> string_view {
+        string_view s = ""
+        unsafe {
+            ptr<unsigned long> w = &s as ptr<unsigned long>
+            w[0] = bytes as unsigned long
+            w[1] = count
+        }
+        return s
+    }
+    // Bytes from..to of the text (a panic when the range is outside it), as a string_view that points into this string.
+    public function Slice(this, unsigned long from, unsigned long to) -> string_view {
+        return AsStr()[from..to]
+    }
+    public function Clear(ref this) {
+        count = 0
+    }
+    // a < b, <=, >, >= (core.Ordered, round E2): by bytes, which is the order of the characters (okay.core's StrCompare)
+    public function Compare(this, string other) -> int {
+        return StrCompare(AsStr(), other.AsStr())
+    }
+    public function Equals(this, string other) -> bool {
+        return AsStr() == other.AsStr()
+    }
+    public function Hash(this) -> unsigned long {
+        return HashStr(AsStr())
+    }
+    destructor() {
+        unsafe {
+            Free(bytes, room)
+            bytes = 0 as ptr<unsigned char>
+        }
+        room = 0
+        count = 0
+    }
+}
+
+// The whole number written in s (an optional - or +, then the digits 0-9), into `out`; false (and out unchanged) when
+// s is not one or it does not fit a long.
+public function ParseI64(string_view s, ref long out) -> bool {
+    unsigned long i = 0
+    bool negative = false
+    if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
+        negative = s[0] == 45
+        i = 1
+    }
+    if (i == s.length) {
+        return false
+    }
+    unsigned long limit = 9223372036854775807
+    if (negative) {
+        limit = limit + 1
+    }
+    unsigned long v = 0
+    while (i < s.length) {
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) {
+            return false
+        }
+        unsigned long d = (c - 48) as unsigned long
+        if (v > (limit - d) / 10) {
+            return false
+        }
+        v = v * 10 + d
+        i++
+    }
+    if (negative) {
+        out = (0 as unsigned long -% v) as long
+    } else {
+        out = v as long
+    }
+    return true
+}
+
+// A decimal number written in s (an optional sign, digits with an optional `.` and more digits, an optional exponent
+// `e` or `E` with an optional sign and digits) into `out`, rounded to the nearest double (ties to even), as C's strtod
+// does; false (and out unchanged) when s is not one. Too large gives +-inf, too close to zero the nearest subnormal or
+// +-0 (ParseF64Status says when that happened).
+public function ParseF64(string_view s, ref double out) -> bool {
+    return ParseF64Status(s, ref out) != 1
+}
+
+// ParseF64, and what it found: 0 a number in range; 1 not a number (out unchanged); 2 a number out of range, which is
+// exactly when C's strtod sets errno to ERANGE: the result overflowed to +-inf, or it is tiny (below the smallest
+// normal double after rounding to 53 bits) and not exact. `out` is set for 0 and 2.
+// How: the significant digits (the first 800 kept; a nonzero digit after them only matters as "there is more", which a
+// 1 in place 801 stands for, because a value halfway between two f64s has at most 767 significant digits) make a whole
+// number D, and the value is D * 10^exp10. When D is at most 2^53 and 10^|exp10| is an exact double (or D * 10^(exp10 -
+// 22) is still at most 2^53, Clinger's observation), one double multiply or divide gives the nearest double. The rest are
+// worked out exactly on big integers (okay.core's Big* helpers): D * 10^exp10 is divided by 10^-exp10 to a 54-bit
+// quotient and a remainder, which give the 53-bit result, the rounding bit and whether anything is left. Our own code,
+// from IEEE 754's rounding rule, the C standard's strtod (7.22.1.3) and W. D. Clinger, "How to read floating point
+// numbers accurately" (1990); long division one bit at a time.
+public function ParseF64Status(string_view s, ref double out) -> int {
+    unsigned long i = 0
+    bool negative = false
+    if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
+        negative = s[0] == 45
+        i = 1
+    }
+    unsigned long start = i       // where the digits begin (the exact path reads them again from there)
+    unsigned long n = 0           // significant digits kept (at most 800)
+    unsigned long whole = 0       // the first 19 of them as a whole number (below 10^19, so it fits)
+    long exp10 = 0       // the value is (the kept digits as a whole number) * 10^exp10
+    unsigned long digits = 0      // every digit written, zeros too
+    bool more = false   // a nonzero digit after the 800 kept
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        unsigned char d = s[i] - 48
+        if (n < 800) {
+            if (n > 0 || d != 0) {
+                if (n < 19) {
+                    whole = whole * 10 + d as unsigned long
+                }
+                n++
+            }
+        } else {
+            exp10++
+            if (d != 0) {
+                more = true
+            }
+        }
+        digits++
+        i++
+    }
+    if (i < s.length && s[i] == 46) {
+        i++
+        while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+            unsigned char d = s[i] - 48
+            if (n < 800) {
+                if (n > 0 || d != 0) {
+                    if (n < 19) {
+                        whole = whole * 10 + d as unsigned long
+                    }
+                    n++
+                }
+                exp10--
+            } else if (d != 0) {
+                more = true
+            }
+            digits++
+            i++
+        }
+    }
+    if (digits == 0) {
+        return 1
+    }
+    if (i < s.length && (s[i] == 101 || s[i] == 69)) {
+        i++
+        bool eneg = false
+        if (i < s.length && (s[i] == 45 || s[i] == 43)) {
+            eneg = s[i] == 45
+            i++
+        }
+        if (i == s.length) {
+            return 1
+        }
+        long e = 0
+        while (i < s.length) {
+            if (s[i] < 48 || s[i] > 57) {
+                return 1
+            }
+            if (e < 100000) {
+                e = e * 10 + (s[i] - 48) as long
+            }
+            i++
+        }
+        if (eneg) {
+            e = -e
+        }
+        exp10 = exp10 + e
+    }
+    if (i != s.length) {
+        return 1
+    }
+    int status = 0
+    unsigned long bits = 0
+    if (n > 0) {
+        unsigned long count = n
+        if (more) {
+            count++  // the 1 that stands for the digits after the 800th
+            exp10--
+        }
+        long top = (count as long) + exp10  // the value is below 10^top and at least 10^(top - 1)
+        unsigned long exactLimit = 9007199254740992  // 2^53: every whole number up to it is a double
+        if (top > 310) {
+            bits = 9218868437227405312  // inf
+            status = 2
+        } else if (top < -330) {
+            status = 2  // below 10^-330: nearer to 0 than to the smallest subnormal (about 4.9e-324)
+        } else if (count <= 19 && whole <= exactLimit && exp10 >= -22 && exp10 <= 37) {
+            // D is an exact double and so is 10^|exp10| (up to 10^22 = 2^22 * 5^22, 5^22 < 2^53): one rounding, so the
+            // nearest. Above 10^22, D * 10^(exp10 - 22) is worked out in integers first while it stays exact.
+            double v = 0.0
+            bool done = true
+            if (exp10 < 0) {
+                v = (whole as double) / kPow10[-exp10]
+            } else if (exp10 <= 22) {
+                v = (whole as double) * kPow10[exp10]
+            } else {
+                unsigned long w = whole
+                long k = exp10 - 22
+                while (k > 0 && w <= exactLimit) {
+                    w = w * 10  // no overflow: w <= 2^53 before, so below 2^57 after
+                    k--
+                }
+                if (w <= exactLimit) {
+                    v = (w as double) * kPow10[22]
+                } else {
+                    done = false
+                }
+            }
+            if (done) {
+                if (negative) {
+                    v = -v
+                }
+                out = v
+                return 0
+            }
+            bits = ExactF64Bits(s, start, n, more, exp10, ref status)
+        } else {
+            bits = ExactF64Bits(s, start, n, more, exp10, ref status)
+        }
+    }
+    if (negative) {
+        bits = bits | 9223372036854775808
+    }
+    double v = 0.0
+    unsafe {
+        (&v as ptr<unsigned long>)[0] = bits
+    }
+    out = v
+    return status
+}
+
+// The bits of the double nearest D * 10^exp10, D being the n significant digits written in s from `at` on (the first
+// nonzero digit and the n - 1 after it, a '.' skipped), followed by a 1 when `more`; status 2 when that is out of
+// range (see ParseF64Status). The big numbers get only the limbs the values can need: 10^d is below 2^(3.4 d), and
+// the scaling below adds at most 56 bits (at most 160 limbs, 5120 bits, for the inputs ParseF64Status sends here: at
+// most 801 digits, 10^-1131 < value < 10^310, about 3,800 bits).
+function ExactF64Bits(string_view s, unsigned long at, unsigned long n, bool more, long exp10, ref int status) -> unsigned long {
+    unsigned int[160] aWords
+    unsigned int[160] bWords
+    unsigned int[160] tWords
+    unsigned long count = n
+    if (more) {
+        count++
+    }
+    unsigned long digitsA = count
+    unsigned long digitsB = 0
+    if (exp10 >= 0) {
+        digitsA = digitsA + exp10 as unsigned long
+    } else {
+        digitsB = (-exp10) as unsigned long
+    }
+    unsigned long bitsMost = (34 * digitsA) / 10 + 2
+    if ((34 * digitsB) / 10 + 2 > bitsMost) {
+        bitsMost = (34 * digitsB) / 10 + 2
+    }
+    unsigned long limbs = (bitsMost + 56) / 32 + 2
+    if (limbs > 160) {
+        limbs = 160
+    }
+    unsigned long one = 1
+    unsafe {
+        ptr<unsigned int> a = &aWords[0]
+        ptr<unsigned int> b = &bWords[0]
+        ptr<unsigned int> t = &tWords[0]
+        BigSet(a, limbs, 0)
+        unsigned long i = at      // reading place in s
+        unsigned long taken = 0   // digits of D taken
+        bool started = false
+        while (taken < count) {  // D, nine digits at a time
+            unsigned long chunk = 0
+            unsigned long scale = 1
+            unsigned long k = 0
+            while (k < 9 && taken < count) {
+                unsigned long d = 1  // the digit after the 800th, when `more`
+                if (taken < n) {
+                    while (true) {
+                        unsigned char c = s[i]
+                        i++
+                        if (c != 46 && (started || c != 48)) {
+                            d = (c - 48) as unsigned long
+                            started = true
+                            break
+                        }
+                    }
+                }
+                chunk = chunk * 10 + d
+                scale = scale * 10
+                k++
+                taken++
+            }
+            BigMul(a, limbs, scale)
+            BigSet(t, limbs, chunk)
+            BigAdd(a, a, t, limbs)
+        }
+        BigSet(b, limbs, 1)
+        if (exp10 >= 0) {
+            BigMulPow10(a, limbs, exp10 as unsigned long)
+        } else {
+            BigMulPow10(b, limbs, (-exp10) as unsigned long)
+        }
+        // a / b is from 2^(d-1) up to 2^(d+1), d the difference of their bit lengths: scaled by 2^shift it is from 2^53
+        // up to 2^55, so the quotient holds the 53 bits, the rounding bit and maybe one more.
+        long shift = 54 - ((BigBitLength(a, limbs) as long) - (BigBitLength(b, limbs) as long))
+        if (shift >= 0) {
+            BigShl(a, limbs, shift as unsigned long)
+        } else {
+            BigShl(b, limbs, (-shift) as unsigned long)
+        }
+        BigShl(b, limbs, 55)
+        unsigned long q = 0
+        long bit = 55
+        while (bit >= 0) {
+            if (BigCmp(a, b, limbs) >= 0) {
+                BigSub(a, b, limbs)
+                q = q | (one << (bit as unsigned long))
+            }
+            BigShr1(b, limbs)
+            bit--
+        }
+        bool rest = BigBitLength(a, limbs) != 0  // the value is above q * 2^-shift
+        if (q >= (one << 54)) {
+            if ((q & 1) != 0) {
+                rest = true
+            }
+            q = q >> 1
+            shift--
+        }
+        return RoundedF64Bits(q, shift, rest, ref status)
+    }
+    return 0
+}
+
+// The bits of the double nearest q * 2^-shift (q from 2^53 up to 2^54; `rest`: the value is a little above that); status
+// 2 when it is out of range.
+function RoundedF64Bits(unsigned long q0, long shift, bool rest0, ref int status) -> unsigned long {
+    unsigned long q = q0
+    bool rest = rest0
+    unsigned long one = 1
+    // q is from 2^53 up to 2^54: the value is q * 2^-shift, its top bit worth 2^(53 - shift)
+    long e = 53 - shift
+    unsigned long m = q >> 1
+    if ((q & 1) != 0 && (rest || (m & 1) != 0)) {
+        m++
+    }
+    if (m == (one << 53)) {
+        m = m >> 1
+        e++
+    }
+    if (e > 1023) {
+        status = 2
+        return 9218868437227405312  // inf
+    }
+    if (e >= -1022) {
+        return (((e + 1023) as unsigned long) << 52) | (m - (one << 52))
+    }
+    // Tiny: a subnormal, a whole number of 2^-1074, so the low `drop` bits of q go (drop is at least 2 here).
+    unsigned long drop = (shift - 1074) as unsigned long
+    unsigned long sub = 0
+    bool inexact = true
+    if (drop < 64) {
+        sub = q >> drop
+        unsigned long half = (q >> (drop - 1)) & 1
+        bool below = (q & ((one << (drop - 1)) - 1)) != 0 || rest
+        inexact = half != 0 || below
+        if (half != 0 && (below || (sub & 1) != 0)) {
+            sub++
+        }
+    }
+    if (inexact) {
+        status = 2
+    }
+    return sub  // 2^52 here is the smallest normal number, which these bits also mean
+}
+
+// 10^k for k from 0 to 22: every one is exactly a double (10^22 = 2^22 * 5^22, and 5^22 < 2^53).
+double[23] kPow10 = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+    10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0,
+    10000000000000000.0, 100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,
+    1000000000000000000000.0, 10000000000000000000000.0]
+
+// The UTF-16 code units (RFC 2781) of the UTF-8 text `s`, appended to `out` (Windows text, design note 28); false when s
+// is not valid UTF-8 (out then holds the units before the bad byte). No 0 unit is added.
+public function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool {
+    unsigned long i = 0
+    unsigned int cp = 0
+    while (i < s.length) {
+        unsigned long n = 0
+        unsafe {
+            n = Utf8Decode(s.Data() + i, s.length - i, &cp)
+        }
+        bool real = false  // a real U+FFFD is EF BF BD; a broken sequence also reads as U+FFFD, in 1 to 3 bytes
+        unsafe {
+            real = n == 3 && s.Data()[i] == 239
+        }
+        if (cp == 65533 && !real) {
+            return false
+        }
+        i = i + n
+        if (cp < 65536) {
+            out.Push(cp as unsigned short)
+        } else {
+            out.Push((55296 + ((cp - 65536) >> 10)) as unsigned short)
+            out.Push((56320 + ((cp - 65536) & 1023)) as unsigned short)
+        }
+    }
+    return true
+}

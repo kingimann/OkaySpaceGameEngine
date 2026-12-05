@@ -1,0 +1,8 @@
+module wrapping_old_call
+// OS2109: math.WrappingAdd/Sub/Mul are the operators +% -% *% since round E1 (one spelling, the owner's default)
+import okay.math
+
+function main() {
+    unsigned int a = 5
+    print(math.WrappingAdd(a, 6))
+}

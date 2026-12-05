@@ -1,6 +1,6 @@
 module main
 import lib
 
-export "C" int okay_value() { return 1 }
+export "C" function okay_value() -> int { return 1 }
 
-void main() { print(lib.Other()) }
+function main() { print(lib.Other()) }

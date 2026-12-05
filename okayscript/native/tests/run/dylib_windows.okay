@@ -1,9 +1,9 @@
 module dylib_windows
-import std.dylib as dylib
-import std.fs as fs
-import std.os as os
+import okay.dylib as dylib
+import okay.fs as fs
+import okay.os as os
 
-// std.dylib in a windows-x64 program (design note 60): kernel32.dll loaded by name, three of its functions found by
+// okay.dylib in a windows-x64 program (design note 60): kernel32.dll loaded by name, three of its functions found by
 // name and called through C function pointers with the Microsoft x64 convention (WriteFile takes its fifth argument on
 // the stack, above the 32 bytes of shadow space; the stand-ins check both), then each error case. Windows only
 // (dylib_windows.only): a Linux program has no loader (bad/dylib_linux_program). With --windows-stand-ins the
@@ -11,14 +11,14 @@ import std.os as os
 // real .exe is checked by check_pe and runs on Windows in okaycodegen-run (target_programs.sh; unverified until it
 // runs there, where OKAY_TEST_DIR is not set and the text file is made in the current folder and removed).
 
-void Show(dylib.LibraryError e) {
+function Show(dylib.LibraryError e) {
     match (e) {
         Failed(why) => print(why.AsStr())
         _ => print(dylib.ErrorText(e))
     }
 }
 
-void main() throws dylib.LibraryError {
+function main() throws dylib.LibraryError {
     dylib.Library k = try dylib.Open("KERNEL32.DLL")
     print(k.IsOpen())                                  // true
     unsafe {

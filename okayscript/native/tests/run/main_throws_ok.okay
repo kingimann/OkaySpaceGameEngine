@@ -5,14 +5,14 @@ enum E {
     Bad,
 }
 
-int Half(int n) throws E {
+function Half(int n) -> int throws E {
     if (n % 2 != 0) {
         throw E.Bad
     }
     return n / 2
 }
 
-int main() throws E {
+function main() -> int throws E {
     int h = try Half(14)
     print(h)
     return h - 7

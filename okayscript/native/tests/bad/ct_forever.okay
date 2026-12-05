@@ -1,7 +1,7 @@
 module ct_forever
 
 // A call run while compiling that never ends stops at the step limit. OS2020.
-long Spin() {
+function Spin() -> long {
     long n = 0
     while (true) {
         n += 1
@@ -14,6 +14,6 @@ long Spin() {
 
 long value = Spin()
 
-void main() {
+function main() {
     print(value)
 }

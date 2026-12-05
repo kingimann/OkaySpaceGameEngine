@@ -1,6 +1,7 @@
 # Working Code Examples
 
-Fourteen complete OkayScript programs, from a few lines to about a hundred. Each one is a module file that the wiki
+Fourteen complete OkayScript programs, from a few lines to about a hundred, after the two shortest ones. Each one is
+a program file (no `module` line and no `main`: its top-level statements run in order, design note 65) that the wiki
 checker compiles with `okayscript build` and runs; the output shown under it is what it printed. Copy one into a file
 (for example `example.okay`) and run it with `okayscript run example.okay`, or build it with `okayscript build
 example.okay -o example` and run `./example`. Every program works on linux-x64, linux-arm64 and windows-x64 (build
@@ -9,6 +10,52 @@ run in the project's ARM64 simulator, and built for windows-x64 and run with the
 functions, and gave the same output. Real ARM64 and Windows machines were not used.
 
 Each program says which parts of the language it uses, with links to the pages that explain them.
+
+## The shortest programs
+
+A program needs nothing around its statements. This is a whole program:
+
+```okayscript run
+print("Hello World")
+```
+
+```output
+Hello World
+```
+
+And a function with code after it:
+
+```okayscript run
+function Add(int a, int b) -> int {
+    return a + b
+}
+int result = Add(10, 20)
+print(result)
+```
+
+```output
+30
+```
+
+The same program written the older way, as a module file with `function main()`, still works and compiles to the same
+machine code:
+
+```okayscript run
+module add
+
+function Add(int a, int b) -> int {
+    return a + b
+}
+
+function main() {
+    int result = Add(10, 20)
+    print(result)
+}
+```
+
+```output
+30
+```
 
 ## Contents
 
@@ -23,7 +70,7 @@ Each program says which parts of the language it uses, with links to the pages t
 9. [2D vectors with operators](#9-2d-vectors-with-operators)
 10. [Conway's Game of Life](#10-conways-game-of-life)
 11. [Shapes through an interface](#11-shapes-through-an-interface)
-12. [A file log with std.fs](#12-a-file-log-with-stdfs)
+12. [A file log with okay.fs](#12-a-file-log-with-okayfs)
 13. [Counting primes on several threads](#13-counting-primes-on-several-threads)
 14. [A scene graph of classes](#14-a-scene-graph-of-classes)
 
@@ -32,19 +79,15 @@ Each program says which parts of the language it uses, with links to the pages t
 Loops, `if`/`else`, `%`, `print`. See [Functions and Control Flow](Functions-and-Control-Flow).
 
 ```okayscript run
-module main
-
-void main() {
-    for (int i = 1; i <= 15; i++) {
-        if (i % 15 == 0) {
-            print("FizzBuzz")
-        } else if (i % 3 == 0) {
-            print("Fizz")
-        } else if (i % 5 == 0) {
-            print("Buzz")
-        } else {
-            print(i)
-        }
+for (int i = 1; i <= 15; i++) {
+    if (i % 15 == 0) {
+        print("FizzBuzz")
+    } else if (i % 3 == 0) {
+        print("Fizz")
+    } else if (i % 5 == 0) {
+        print("Buzz")
+    } else {
+        print(i)
     }
 }
 ```
@@ -73,9 +116,7 @@ A `List<bool>` of 100,000 entries, nested loops, a `string` built from numbers. 
 [Arrays and Collections](Arrays-and-Collections#list).
 
 ```okayscript run
-module main
-
-List<bool> Sieve(unsigned long limit) {
+function Sieve(unsigned long limit) -> List<bool> {
     List<bool> composite = List<bool>()
     composite.Reserve(limit + 1)
     for (unsigned long i = 0; i <= limit; i++) {
@@ -91,26 +132,24 @@ List<bool> Sieve(unsigned long limit) {
     return composite
 }
 
-void main() {
-    unsigned long limit = 100000
-    List<bool> composite = Sieve(limit)
-    unsigned long count = 0
-    unsigned long last = 0
-    string first = string("")
-    for (unsigned long n = 2; n <= limit; n++) {
-        if (!composite[n]) {
-            count++
-            last = n
-            if (count <= 10) {
-                first.AppendU64(n)
-                first.Push(' ')
-            }
+unsigned long limit = 100000
+List<bool> composite = Sieve(limit)
+unsigned long count = 0
+unsigned long last = 0
+string first = string("")
+for (unsigned long n = 2; n <= limit; n++) {
+    if (!composite[n]) {
+        count++
+        last = n
+        if (count <= 10) {
+            first.AppendU64(n)
+            first.Push(' ')
         }
     }
-    print(first.AsStr())
-    print(count)
-    print(last)
 }
+print(first.AsStr())
+print(count)
+print(last)
 ```
 
 ```output
@@ -126,25 +165,23 @@ then sorting the entries with `SortBy` (by count, then alphabetically). See
 [Arrays and Collections](Arrays-and-Collections#map).
 
 ```okayscript run
-module main
-
 struct Entry {
     string word
     long count
 }
 
-bool IsLetter(unsigned char b) {
+function IsLetter(unsigned char b) -> bool {
     return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 39
 }
 
-unsigned char Lower(unsigned char b) {
+function Lower(unsigned char b) -> unsigned char {
     if (b >= 65 && b <= 90) {
         return b + 32
     }
     return b
 }
 
-bool Before(Entry a, Entry b) {
+function Before(Entry a, Entry b) -> bool {
     if (a.count != b.count) {
         return a.count > b.count
     }
@@ -162,36 +199,34 @@ bool Before(Entry a, Entry b) {
     return x.length < y.length
 }
 
-void main() {
-    string_view text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs. A fox is quick!"
-    Map<string, long> counts = Map<string, long>()
-    string word = string("")
-    for (unsigned long i = 0; i <= text.length; i++) {
-        if (i < text.length && IsLetter(text[i])) {
-            word.PushByte(Lower(text[i]))
-        } else if (word.Length() > 0) {
-            if (counts.Has(word)) {
-                counts[word] += 1
-            } else {
-                counts.Set(string(word.AsStr()), 1)
-            }
-            word.Clear()
+string_view text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs. A fox is quick!"
+Map<string, long> counts = Map<string, long>()
+string word = string("")
+for (unsigned long i = 0; i <= text.length; i++) {
+    if (i < text.length && IsLetter(text[i])) {
+        word.PushByte(Lower(text[i]))
+    } else if (word.Length() > 0) {
+        if (counts.Has(word)) {
+            counts[word] += 1
+        } else {
+            counts.Set(string(word.AsStr()), 1)
         }
+        word.Clear()
     }
-    List<Entry> entries = List<Entry>()
-    for (unsigned long s = 0; s < counts.Slots(); s++) {
-        if (counts.Filled(s)) {
-            entries.Push(Entry { word = string(counts.KeyAt(s).AsStr()), count = counts.ValueAt(s) })
-        }
+}
+List<Entry> entries = List<Entry>()
+for (unsigned long s = 0; s < counts.Slots(); s++) {
+    if (counts.Filled(s)) {
+        entries.Push(Entry { word = string(counts.KeyAt(s).AsStr()), count = counts.ValueAt(s) })
     }
-    entries.SortBy(Before)
-    print(entries.Length())
-    for (unsigned long i = 0; i < 5; i++) {
-        string line = string(entries[i].word.AsStr())
-        line.Append(": ")
-        line.AppendI64(entries[i].count)
-        print(line.AsStr())
-    }
+}
+entries.SortBy(Before)
+print(entries.Length())
+for (unsigned long i = 0; i < 5; i++) {
+    string line = string(entries[i].word.AsStr())
+    line.Append(": ")
+    line.AppendI64(entries[i].count)
+    print(line.AsStr())
 }
 ```
 
@@ -211,9 +246,7 @@ with `Push`. Letters outside A-Z and a-z (like `é`) are kept as they are. See
 [Data Types and Variables](Data-Types-and-Variables).
 
 ```okayscript run
-module main
-
-char Shift(char c, unsigned int by) {
+function Shift(char c, unsigned int by) -> char {
     unsigned int code = c as unsigned int
     if (code >= 65 && code <= 90) {
         return (65 + (code - 65 + by) % 26) as char
@@ -224,7 +257,7 @@ char Shift(char c, unsigned int by) {
     return c
 }
 
-string Encode(string_view text, unsigned int by) {
+function Encode(string_view text, unsigned int by) -> string {
     string out = string("")
     foreach (c in text) {
         out.Push(Shift(c, by))
@@ -232,15 +265,13 @@ string Encode(string_view text, unsigned int by) {
     return out
 }
 
-void main() {
-    string_view message = "Hello, Wörld! Zebra crossing."
-    string secret = Encode(message, 3)
-    print(secret.AsStr())
-    string back = Encode(secret.AsStr(), 23)
-    print(back.AsStr())
-    print(back.AsStr() == message)
-    print(message.length)
-}
+string_view message = "Hello, Wörld! Zebra crossing."
+string secret = Encode(message, 3)
+print(secret.AsStr())
+string back = Encode(secret.AsStr(), 23)
+print(back.AsStr())
+print(back.AsStr() == message)
+print(message.length)
 ```
 
 ```output
@@ -257,8 +288,6 @@ with `try { } catch`, so one bad line does not stop the rest. Uses `ParseF64`, `
 See [Functions and Control Flow](Functions-and-Control-Flow).
 
 ```okayscript run
-module main
-
 enum CsvError {
     MissingComma(int line),
     BadNumber(int line),
@@ -270,7 +299,7 @@ struct Row {
     double score
 }
 
-Row ParseLine(string_view line, int number) throws CsvError {
+function ParseLine(string_view line, int number) -> Row throws CsvError {
     long comma = line.find(",")
     if (comma < 0) {
         throw CsvError.MissingComma(number)
@@ -286,29 +315,27 @@ Row ParseLine(string_view line, int number) throws CsvError {
     return Row { name = line[..at], score = score }
 }
 
-void main() {
-    string_view[6] lines = ["ann,91.5", "bob,78", "cy;88", ",70", "dee,ninety", "eve,100"]
-    double total = 0.0
-    int good = 0
-    foreach (i, line in lines) {
-        int number = (i + 1) as int
-        try {
-            Row r = try ParseLine(line, number)
-            total += r.score
-            good++
-            print(r.name)
-        } catch (CsvError e) {
-            match (e) {
-                MissingComma(n) => print("line has no comma:")
-                BadNumber(n) => print("line has a bad number:")
-                EmptyName(n) => print("line has no name:")
-            }
-            print(number)
+string_view[6] lines = ["ann,91.5", "bob,78", "cy;88", ",70", "dee,ninety", "eve,100"]
+double total = 0.0
+int good = 0
+foreach (i, line in lines) {
+    int number = (i + 1) as int
+    try {
+        Row r = try ParseLine(line, number)
+        total += r.score
+        good++
+        print(r.name)
+    } catch (CsvError e) {
+        match (e) {
+            MissingComma(n) => print("line has no comma:")
+            BadNumber(n) => print("line has a bad number:")
+            EmptyName(n) => print("line has no name:")
         }
+        print(number)
     }
-    print(good)
-    print(total / (good as double))
 }
+print(good)
+print(total / (good as double))
 ```
 
 ```output
@@ -331,8 +358,6 @@ A stack (`List<double>`) and an error enum. Tokens are separated by spaces; `+ -
 Every way it can fail is a case of `CalcError`, and `Eval(...) catch` gives a fallback value.
 
 ```okayscript run
-module main
-
 enum CalcError {
     StackEmpty,
     DivideByZero,
@@ -340,14 +365,14 @@ enum CalcError {
     LeftOver,
 }
 
-double Pop(ref List<double> stack) throws CalcError {
+function Pop(ref List<double> stack) -> double throws CalcError {
     if (stack.Length() == 0) {
         throw CalcError.StackEmpty
     }
     return stack.Pop()
 }
 
-double Apply(unsigned char op, double a, double b) throws CalcError {
+function Apply(unsigned char op, double a, double b) -> double throws CalcError {
     switch (op) {
         case 43: return a + b
         case 45: return a - b
@@ -361,7 +386,7 @@ double Apply(unsigned char op, double a, double b) throws CalcError {
     }
 }
 
-double Eval(string_view text) throws CalcError {
+function Eval(string_view text) -> double throws CalcError {
     List<double> stack = List<double>()
     unsigned long start = 0
     for (unsigned long i = 0; i <= text.length; i++) {
@@ -390,7 +415,7 @@ double Eval(string_view text) throws CalcError {
     return result
 }
 
-string_view Describe(string_view text) {
+function Describe(string_view text) -> string_view {
     try {
         try Eval(text)
         return "ok"
@@ -404,16 +429,14 @@ string_view Describe(string_view text) {
     }
 }
 
-void main() {
-    print(Eval("3 4 + 2 *") catch -1.0)
-    print(Eval("5 1 2 + 4 * + 3 -") catch -1.0)
-    print(Eval("2 0.5 /") catch -1.0)
-    print(Describe("1 +"))
-    print(Describe("1 0 /"))
-    print(Describe("1 x +"))
-    print(Describe("1 2"))
-    print(Describe("10 2 /"))
-}
+print(Eval("3 4 + 2 *") catch -1.0)
+print(Eval("5 1 2 + 4 * + 3 -") catch -1.0)
+print(Eval("2 0.5 /") catch -1.0)
+print(Describe("1 +"))
+print(Describe("1 0 /"))
+print(Describe("1 x +"))
+print(Describe("1 2"))
+print(Describe("10 2 /"))
 ```
 
 ```output
@@ -434,8 +457,6 @@ it with `match`. Shows owned values moving into enum cases, `ref` parameters for
 [Structures and Objects](Structures-and-Objects#enums-with-data) and [Memory Management](Memory-Management#box).
 
 ```okayscript run
-module main
-
 enum Token {
     Number(long value),
     Op(unsigned char symbol),
@@ -448,7 +469,7 @@ enum Expr {
     Bin(unsigned char op, Box<Expr> left, Box<Expr> right),
 }
 
-List<Token> Tokenize(string_view s) {
+function Tokenize(string_view s) -> List<Token> {
     List<Token> out = List<Token>()
     unsigned long i = 0
     while (i < s.length) {
@@ -474,14 +495,14 @@ List<Token> Tokenize(string_view s) {
     return out
 }
 
-int Precedence(unsigned char op) {
+function Precedence(unsigned char op) -> int {
     if (op == 42 || op == 47) {
         return 2
     }
     return 1
 }
 
-Expr Primary(List<Token> toks, ref unsigned long at) {
+function Primary(List<Token> toks, ref unsigned long at) -> Expr {
     match (toks[at]) {
         Number(v) => {
             at++
@@ -497,7 +518,7 @@ Expr Primary(List<Token> toks, ref unsigned long at) {
     }
 }
 
-Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
+function Parse(List<Token> toks, ref unsigned long at, int minPrec) -> Expr {
     Expr left = Primary(toks, ref at)
     while (at < toks.Length()) {
         unsigned char op = 0
@@ -515,7 +536,7 @@ Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
     return left
 }
 
-long Eval(Expr e) {
+function Eval(Expr e) -> long {
     match (e) {
         Num(v) => return v
         Bin(op, l, r) => {
@@ -529,20 +550,18 @@ long Eval(Expr e) {
     }
 }
 
-long Calc(string_view s) {
+function Calc(string_view s) -> long {
     List<Token> toks = Tokenize(s)
     unsigned long at = 0
     Expr tree = Parse(toks, ref at, 1)
     return Eval(tree)
 }
 
-void main() {
-    print(Calc("1 + 2 * 3"))
-    print(Calc("(1 + 2) * 3"))
-    print(Calc("100 / 7 - 2 * (3 - 10)"))
-    print(Calc("2 * 3 * 4 - 20 / 5 / 2"))
-    print(LiveBlocks())
-}
+print(Calc("1 + 2 * 3"))
+print(Calc("(1 + 2) * 3"))
+print(Calc("100 / 7 - 2 * (3 - 10)"))
+print(Calc("2 * 3 * 4 - 20 / 5 / 2"))
+print(LiveBlocks())
 ```
 
 ```output
@@ -559,9 +578,7 @@ Generic functions with type inference and slices: one `Search<T>` for numbers an
 sort on a slice of an array. See [Structures and Objects](Structures-and-Objects#generics).
 
 ```okayscript run
-module main
-
-void InsertionSort<T>(T[] items) {
+function InsertionSort<T>(T[] items) {
     for (unsigned long i = 1; i < items.length; i++) {
         T v = items[i]
         unsigned long j = i
@@ -573,7 +590,7 @@ void InsertionSort<T>(T[] items) {
     }
 }
 
-long Search<T>(T[] sorted, T want) {
+function Search<T>(T[] sorted, T want) -> long {
     unsigned long lo = 0
     unsigned long hi = sorted.length
     while (lo < hi) {
@@ -590,22 +607,20 @@ long Search<T>(T[] sorted, T want) {
     return -1
 }
 
-void main() {
-    int[8] nums = [42, 7, 19, -3, 88, 7, 0, 23]
-    InsertionSort(nums)
-    foreach (n in nums) {
-        print(n)
-    }
-    print(Search(nums, 23))
-    print(Search(nums, 5))
-    char[5] letters = ['q', 'a', 'z', 'm', 'c']
-    InsertionSort(letters)
-    print(Search(letters, 'm'))
-    print(letters[0])
-    double[3] values = [2.5, -1.0, 0.25]
-    InsertionSort(values[1..])
-    print(values[1])
+int[8] nums = [42, 7, 19, -3, 88, 7, 0, 23]
+InsertionSort(nums)
+foreach (n in nums) {
+    print(n)
 }
+print(Search(nums, 23))
+print(Search(nums, 5))
+char[5] letters = ['q', 'a', 'z', 'm', 'c']
+InsertionSort(letters)
+print(Search(letters, 'm'))
+print(letters[0])
+double[3] values = [2.5, -1.0, 0.25]
+InsertionSort(values[1..])
+print(values[1])
 ```
 
 ```output
@@ -630,18 +645,17 @@ A value struct with operator methods (`+`, `-`, `*`, unary `-`, `==`) used for a
 under gravity and bouncing off the floor. See [Structures and Objects](Structures-and-Objects#operators).
 
 ```okayscript run
-module main
-import std.math
+import okay.math
 
 struct Vec2 {
     double x
     double y
-    Vec2 Plus(this, Vec2 o) { return Vec2 { x = x + o.x, y = y + o.y } }
-    Vec2 Minus(this, Vec2 o) { return Vec2 { x = x - o.x, y = y - o.y } }
-    Vec2 Times(this, double s) { return Vec2 { x = x * s, y = y * s } }
-    Vec2 Negate(this) { return Vec2 { x = -x, y = -y } }
-    bool Equals(this, Vec2 o) { return x == o.x && y == o.y }
-    double Length(this) { return math.Sqrt(x * x + y * y) }
+    function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
+    function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
+    function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
+    function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
+    function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
+    function Length(this) -> double { return math.Sqrt(x * x + y * y) }
 }
 
 struct Ball {
@@ -649,7 +663,7 @@ struct Ball {
     Vec2 vel
 }
 
-void Step(ref Ball b, double dt) {
+function Step(ref Ball b, double dt) {
     Vec2 gravity = Vec2 { x = 0.0, y = -9.8 }
     b.vel += gravity * dt
     b.pos += b.vel * dt
@@ -659,25 +673,23 @@ void Step(ref Ball b, double dt) {
     }
 }
 
-void main() {
-    Ball b = Ball { pos = Vec2 { x = 0.0, y = 10.0 }, vel = Vec2 { x = 2.0, y = 0.0 } }
-    int bounces = 0
-    double lastVy = 0.0
-    for (int i = 0; i < 400; i++) {
-        Step(ref b, 0.01)
-        if (lastVy < 0.0 && b.vel.y > 0.0) {
-            bounces++
-        }
-        lastVy = b.vel.y
+Ball b = Ball { pos = Vec2 { x = 0.0, y = 10.0 }, vel = Vec2 { x = 2.0, y = 0.0 } }
+int bounces = 0
+double lastVy = 0.0
+for (int i = 0; i < 400; i++) {
+    Step(ref b, 0.01)
+    if (lastVy < 0.0 && b.vel.y > 0.0) {
+        bounces++
     }
-    print(bounces)
-    print(math.Round(b.pos.x * 100.0) / 100.0)
-    print(b.pos.y > 0.0)
-    Vec2 a = Vec2 { x = 3.0, y = 4.0 }
-    print(a.Length())
-    print(-a == Vec2 { x = -3.0, y = -4.0 })
-    print((a - a).Length())
+    lastVy = b.vel.y
 }
+print(bounces)
+print(math.Round(b.pos.x * 100.0) / 100.0)
+print(b.pos.y > 0.0)
+Vec2 a = Vec2 { x = 3.0, y = 4.0 }
+print(a.Length())
+print(-a == Vec2 { x = -3.0, y = -4.0 })
+print((a - a).Length())
 ```
 
 ```output
@@ -695,25 +707,23 @@ A grid in a fixed array inside a struct, copied whole for each generation (array
 A glider moves one cell down and to the right every 4 generations.
 
 ```okayscript run
-module main
-
 const W = 8
 const H = 8
 
 struct Grid {
     bool[64] cells
 
-    bool Get(this, int x, int y) {
+    function Get(this, int x, int y) -> bool {
         int cx = (x + W) % W
         int cy = (y + H) % H
         return cells[cy * W + cx]
     }
-    void Set(ref this, int x, int y, bool v) {
+    function Set(ref this, int x, int y, bool v) {
         cells[y * W + x] = v
     }
 }
 
-Grid Next(Grid g) {
+function Next(Grid g) -> Grid {
     Grid out = g
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
@@ -732,7 +742,7 @@ Grid Next(Grid g) {
     return out
 }
 
-void Show(Grid g) {
+function Show(Grid g) {
     for (int y = 0; y < 5; y++) {
         string row = string("")
         for (int x = 0; x < 6; x++) {
@@ -746,20 +756,18 @@ void Show(Grid g) {
     }
 }
 
-void main() {
-    Grid g = Grid()
-    g.Set(1, 0, true)
-    g.Set(2, 1, true)
-    g.Set(0, 2, true)
-    g.Set(1, 2, true)
-    g.Set(2, 2, true)
-    Show(g)
-    print("")
-    for (int i = 0; i < 4; i++) {
-        g = Next(g)
-    }
-    Show(g)
+Grid g = Grid()
+g.Set(1, 0, true)
+g.Set(2, 1, true)
+g.Set(0, 2, true)
+g.Set(1, 2, true)
+g.Set(2, 2, true)
+Show(g)
+print("")
+for (int i = 0; i < 4; i++) {
+    g = Next(g)
 }
+Show(g)
 ```
 
 ```output
@@ -782,61 +790,58 @@ A `List` of interface values holding different structs, dynamic dispatch, `is` t
 function with a constraint for static dispatch. See [Structures and Objects](Structures-and-Objects#interfaces).
 
 ```okayscript run
-module main
-import std.math
+import okay.math
 
 interface Shape {
-    double Area(this)
-    string_view Name(this)
+    function Area(this) -> double
+    function Name(this) -> string_view
 }
 
 struct Circle : Shape {
     double r
-    double Area(this) { return math.PI * r * r }
-    string_view Name(this) { return "circle" }
+    function Area(this) -> double { return math.PI * r * r }
+    function Name(this) -> string_view { return "circle" }
 }
 
 struct Rect : Shape {
     double w
     double h
-    double Area(this) { return w * h }
-    string_view Name(this) { return "rect" }
+    function Area(this) -> double { return w * h }
+    function Name(this) -> string_view { return "rect" }
 }
 
 struct Triangle : Shape {
     double base
     double height
-    double Area(this) { return base * height / 2.0 }
-    string_view Name(this) { return "triangle" }
+    function Area(this) -> double { return base * height / 2.0 }
+    function Name(this) -> string_view { return "triangle" }
 }
 
-double Twice<T: Shape>(T s) {
+function Twice<T: Shape>(T s) -> double {
     return s.Area() * 2.0
 }
 
-void main() {
-    List<Shape> shapes = List<Shape>()
-    shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Rect { w = 2.0, h = 3.0 })
-    shapes.Push(Triangle { base = 4.0, height = 5.0 })
-    shapes.Push(Rect { w = 1.5, h = 1.5 })
-    double total = 0.0
-    int rects = 0
-    unsigned long biggest = 0
-    for (unsigned long i = 0; i < shapes.Length(); i++) {
-        total += shapes[i].Area()
-        if (shapes[i] is Rect) {
-            rects++
-        }
-        if (shapes[i].Area() > shapes[biggest].Area()) {
-            biggest = i
-        }
+List<Shape> shapes = List<Shape>()
+shapes.Push(Circle { r = 1.0 })
+shapes.Push(Rect { w = 2.0, h = 3.0 })
+shapes.Push(Triangle { base = 4.0, height = 5.0 })
+shapes.Push(Rect { w = 1.5, h = 1.5 })
+double total = 0.0
+int rects = 0
+unsigned long biggest = 0
+for (unsigned long i = 0; i < shapes.Length(); i++) {
+    total += shapes[i].Area()
+    if (shapes[i] is Rect) {
+        rects++
     }
-    print(math.Round(total * 1000.0) / 1000.0)
-    print(rects)
-    print(shapes[biggest].Name())
-    print(Twice(Rect { w = 1.0, h = 4.0 }))
+    if (shapes[i].Area() > shapes[biggest].Area()) {
+        biggest = i
+    }
 }
+print(math.Round(total * 1000.0) / 1000.0)
+print(rects)
+print(shapes[biggest].Name())
+print(Twice(Rect { w = 1.0, h = 4.0 }))
 ```
 
 ```output
@@ -846,20 +851,19 @@ triangle
 8.0
 ```
 
-## 12. A file log with std.fs
+## 12. A file log with okay.fs
 
 Makes a folder, appends lines to a log file, reads it back and counts lines, writes a summary file, lists the folder
 (sorted), and removes everything. Each file operation can fail with `os.IoError`; this program passes every error up
-with `try` to one `catch` in `main`. It works inside the folder named by the environment variable `OKAY_TEST_DIR`
+with `try` to one `catch` in the top-level code. It works inside the folder named by the environment variable `OKAY_TEST_DIR`
 when it is set (the wiki checker sets it), else in the current folder. See
-[Standard Library Reference](Standard-Library-Reference#stdfs).
+[Standard Library Reference](Standard-Library-Reference#okayfs).
 
 ```okayscript run
-module main
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
-void Log(string_view path, string_view message, long n) throws os.IoError {
+function Log(string_view path, string_view message, long n) throws os.IoError {
     string line = string(message)
     line.Append(" #")
     line.AppendI64(n)
@@ -867,7 +871,7 @@ void Log(string_view path, string_view message, long n) throws os.IoError {
     try fs.Append(path, line.AsStr())
 }
 
-long CountLines(string_view text) {
+function CountLines(string_view text) -> long {
     long lines = 0
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 10) {
@@ -877,7 +881,7 @@ long CountLines(string_view text) {
     return lines
 }
 
-void Run(string_view base) throws os.IoError {
+function Run(string_view base) throws os.IoError {
     string dir = fs.Join(base, "logs")
     try fs.MakeDirs(dir.AsStr())
     string log = fs.Join(dir.AsStr(), "app.log")
@@ -912,18 +916,16 @@ void Run(string_view base) throws os.IoError {
     try fs.ReadAll(log.AsStr())
 }
 
-void main() {
-    string base = string("")
-    if (!os.Env("OKAY_TEST_DIR", ref base)) {
-        base.Append(".")
-    }
-    try {
-        try Run(base.AsStr())
-    } catch (os.IoError e) {
-        string msg = string("stopped: ")
-        msg.Append(os.ErrorText(e))
-        print(msg.AsStr())
-    }
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
+}
+try {
+    try Run(base.AsStr())
+} catch (os.IoError e) {
+    string msg = string("stopped: ")
+    msg.Append(os.ErrorText(e))
+    print(msg.AsStr())
 }
 ```
 
@@ -945,11 +947,10 @@ division and adds the count to an `Atomic`. Then the same with explicit `spawn` 
 with one thread. See [Multithreading and Async](Multithreading-and-Async).
 
 ```okayscript run
-module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
-bool IsPrime(unsigned long n) {
+function IsPrime(unsigned long n) -> bool {
     if (n < 2) {
         return false
     }
@@ -964,7 +965,7 @@ bool IsPrime(unsigned long n) {
     return true
 }
 
-unsigned long CountRange(unsigned long first, unsigned long end) {
+function CountRange(unsigned long first, unsigned long end) -> unsigned long {
     unsigned long c = 0
     for (unsigned long n = first; n < end; n++) {
         if (IsPrime(n)) {
@@ -977,30 +978,28 @@ unsigned long CountRange(unsigned long first, unsigned long end) {
 struct PrimeJob {
     sync.Atomic<unsigned long> found
 
-    void Run(this, unsigned long first, unsigned long end) {
+    function Run(this, unsigned long first, unsigned long end) {
         found.Add(CountRange(first, end), sync.Order.Relaxed)
     }
 }
 
-void main() {
-    unsigned long limit = 200000
-    var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<unsigned long>(0) })
-    thread.ParallelFor(job.Clone(), limit, 8 as unsigned long)
-    unsigned long parallel = job.Get().found.Load(sync.Order.SeqCst)
-    print(parallel)
+unsigned long limit = 200000
+var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<unsigned long>(0) })
+thread.ParallelFor(job.Clone(), limit, 8 as unsigned long)
+unsigned long parallel = job.Get().found.Load(sync.Order.SeqCst)
+print(parallel)
 
-    List<thread.Handle<unsigned long>> handles = List<thread.Handle<unsigned long>>()
-    unsigned long step = limit / 4
-    for (unsigned long i = 0; i < 4; i++) {
-        handles.Push(spawn CountRange(i * step, (i + 1) * step))
-    }
-    unsigned long total = 0
-    while (handles.Length() > 0) {
-        total += handles.Pop().Join()
-    }
-    print(total)
-    print(total == CountRange(0, limit))
+List<thread.Handle<unsigned long>> handles = List<thread.Handle<unsigned long>>()
+unsigned long step = limit / 4
+for (unsigned long i = 0; i < 4; i++) {
+    handles.Push(spawn CountRange(i * step, (i + 1) * step))
 }
+unsigned long total = 0
+while (handles.Length() > 0) {
+    total += handles.Pop().Join()
+}
+print(total)
+print(total == CountRange(0, limit))
 ```
 
 ```output
@@ -1016,25 +1015,24 @@ tree, moving a node to a new parent, removing a subtree, and `mem.LiveObjects()`
 See [Memory Management](Memory-Management#classes-shared-objects-with-reference-counts).
 
 ```okayscript run
-module main
-import std.mem
+import okay.mem
 
 class Node {
     string_view name
     weak Node parent
     List<Node> children
 
-    void Init(ref this, string_view n) {
+    constructor(string_view n) {
         name = n
     }
-    void Add(Node child) {
+    function Add(Node child) {
         Detach(child)
         children.Push(child)
         child.parent = this
     }
 }
 
-void Detach(Node child) {
+function Detach(Node child) {
     match (child.parent) {
         Has(p) => {
             for (unsigned long i = 0; i < p.children.Length(); i++) {
@@ -1049,7 +1047,7 @@ void Detach(Node child) {
     child.parent = Optional<Node>.None
 }
 
-long Count(Node n) {
+function Count(Node n) -> long {
     long c = 1
     for (unsigned long i = 0; i < n.children.Length(); i++) {
         c += Count(n.children[i])
@@ -1057,7 +1055,7 @@ long Count(Node n) {
     return c
 }
 
-void PrintTree(Node n, int depth) {
+function PrintTree(Node n, int depth) {
     string line = string("")
     for (int i = 0; i < depth; i++) {
         line.Append("  ")
@@ -1069,14 +1067,14 @@ void PrintTree(Node n, int depth) {
     }
 }
 
-string_view PathOf(Node n) {
+function PathOf(Node n) -> string_view {
     match (n.parent) {
         Has(p) => return p.name
         None => return "(root)"
     }
 }
 
-void Build() {
+function Build() {
     Node world = Node("world")
     Node house = Node("house")
     Node tree = Node("tree")
@@ -1096,11 +1094,9 @@ void Build() {
     print(mem.LiveObjects())       // still 5: the local variables hold them
 }
 
-void main() {
-    Build()
-    print(mem.LiveObjects())
-    print(mem.LiveBlocks())
-}
+Build()
+print(mem.LiveObjects())
+print(mem.LiveBlocks())
 ```
 
 ```output

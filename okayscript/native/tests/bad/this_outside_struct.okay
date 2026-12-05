@@ -1,6 +1,6 @@
 module m
 
-void F(ref this) { }
+function F(ref this) { }
 
-void main() {
+function main() {
 }

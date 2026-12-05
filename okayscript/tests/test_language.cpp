@@ -70,9 +70,9 @@ int main() {
     CHECK_EQ(Run("var s = \"hello\"\nprint(s[1], s[9] == \"\", len(s), \"apple\" < \"banana\")"), std::string("e true 5 true\n"));
 
     TEST("objects: classes, fields, methods, constructors, inheritance, statics, properties, is");
-    CHECK_EQ(Run("class Animal {\n  public var name = \"?\"\n  public Animal(n) { name = n }\n"
+    CHECK_EQ(Run("class Animal {\n  public var name = \"?\"\n  public constructor(n) { name = n }\n"
                  "  public function Speak() { return name + \" makes a sound\" }\n}\n"
-                 "class Dog : Animal {\n  public Dog(n) { super(n) }\n  public function Speak() { return super.Speak() + \": woof\" }\n}\n"
+                 "class Dog : Animal {\n  public constructor(n) { super(n) }\n  public function Speak() { return super.Speak() + \": woof\" }\n}\n"
                  "var d = new Dog(\"Rex\")\nprint(d.Speak(), d is Animal, d is Dog, d is string)"),
              std::string("Rex makes a sound: woof true true false\n"));
     CHECK_EQ(Run("class Counter { static var made = 0; public static function Make() { made += 1; return new Counter() } }\n"
@@ -90,7 +90,7 @@ int main() {
              std::string("f:orc l:orc l:elf  true\n"));
 
     TEST("events on objects: each object has its own listeners");
-    CHECK_EQ(Run("class Enemy {\n  public var name = \"?\"\n  public event Died\n  public Enemy(n) { name = n }\n"
+    CHECK_EQ(Run("class Enemy {\n  public var name = \"?\"\n  public event Died\n  public constructor(n) { name = n }\n"
                  "  public function Hit() { Died(name) }\n}\nvar a = new Enemy(\"orc\")\nvar b = new Enemy(\"elf\")\n"
                  "function Report(who) { print(\"report\", who) }\na.Died += who => print(\"a:\", who)\na.Died += Report\n"
                  "b.Died += who => print(\"b:\", who)\na.Hit()\nb.Hit()\na.Died -= Report\na.Died(\"again\")"),
@@ -213,7 +213,7 @@ int main() {
     CHECK_EQ(Run("float f = 1.5\ndouble d = 2.25\nbool ok = true\nchar c = 'x'\nstring s = \"hi\"\nstring_view v = s\n"
                  "print(f, d, ok, c, s, v)"),
              std::string("1.5 2.25 true x hi hi\n"));
-    CHECK_EQ(Run("unsigned int Twice(unsigned char x, signed char y) { return x * 2 + y }\nprint(Twice(20, -1))"), std::string("39\n"));
+    CHECK_EQ(Run("function Twice(unsigned char x, signed char y) -> unsigned int { return x * 2 + y }\nprint(Twice(20, -1))"), std::string("39\n"));
     CHECK_EQ(Run("print((unsigned int)7.9, (signed char)-2.5, (unsigned long)\"42\", (double)3, (string_view)5)"),
              std::string("7 -2 42 3 5\n"));
     CHECK_EQ(Run("List<unsigned char> xs = new List<unsigned char>()\nxs.Add(3)\nprint(xs.Count, 3 is unsigned int, 2.5 is long, \"a\" is string_view)"),

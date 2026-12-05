@@ -96,7 +96,7 @@ int main() {
     CHECK_EQ(Run("usize n = 1"), std::string("ERROR syntax 1: `usize` is not a type in OkayScript any more: write `unsigned long`"));
     CHECK_EQ(Run("decimal d = 1"), std::string("ERROR syntax 1: `decimal` is not a type in OkayScript any more: write `double`"));
     CHECK_EQ(Run("function f(byte b) { }"), std::string("ERROR syntax 1: `byte` is not a type in OkayScript any more: write `unsigned char`"));
-    CHECK_EQ(Run("ulong F() { return 1 }"), std::string("ERROR syntax 1: `ulong` is not a type in OkayScript any more: write `unsigned long`"));
+    CHECK_EQ(Run("function F() -> ulong { return 1 }"), std::string("ERROR syntax 1: `ulong` is not a type in OkayScript any more: write `unsigned long`"));
     CHECK_EQ(Run("var x = 300\nprint((ushort)x)"), std::string("ERROR syntax 2: `ushort` is not a type in OkayScript any more: write `unsigned short`"));
     CHECK_EQ(Run("var xs = new List<i64>()"), std::string("ERROR syntax 1: `i64` is not a type in OkayScript any more: write `long`"));
     CHECK_EQ(Run("List<sbyte> xs = new List<int>()"), std::string("ERROR syntax 1: `sbyte` is not a type in OkayScript any more: write `signed char`"));

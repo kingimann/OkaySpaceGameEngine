@@ -1,5 +1,5 @@
 module b12
 
-void main() {
+function main() {
     char c = '\u{D800}'
 }

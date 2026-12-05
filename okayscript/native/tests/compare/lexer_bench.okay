@@ -1,19 +1,19 @@
 module lexer_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as lexer_bench.cpp, same checksums. A hand-written scanner (as a
 // compiler's lexer is) over 2 MB of generated source text: identifiers, numbers, strings, line comments and one-
 // and two-character operators, counted by kind with a hash of every identifier. Our own code.
 
-bool IsIdStart(unsigned char c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
-bool IsDigit(unsigned char c) { return c >= 48 && c <= 57 }
+function IsIdStart(unsigned char c) -> bool { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
 
-void main() {
+function main() {
     // the source: pieces picked by a pseudo-random sequence
     List<unsigned char> src = List<unsigned char>()
     unsigned long seed = 99
     while (src.Length() < 2000000) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         unsigned long r = seed >> 33
         unsigned long kind = r % 8
         if (kind < 3) {
@@ -84,10 +84,10 @@ void main() {
             } else if (IsIdStart(c)) {
                 unsigned long h = 5381
                 while (i < n && (IsIdStart(src[i]) || IsDigit(src[i]))) {
-                    h = math.WrappingAdd(math.WrappingMul(h, 33), src[i] as unsigned long)
+                    h = (h *% 33) +% src[i] as unsigned long
                     i++
                 }
-                idHash = math.WrappingAdd(math.WrappingMul(idHash, 3), h)
+                idHash = (idHash *% 3) +% h
                 ids++
             } else if (IsDigit(c)) {
                 while (i < n && IsDigit(src[i])) {

@@ -1,0 +1,7 @@
+module ctor_result
+
+struct P {
+    long x
+    constructor(long v) -> P { x = v }
+}
+function main() { }

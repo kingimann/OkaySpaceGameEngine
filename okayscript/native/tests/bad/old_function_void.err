@@ -1,0 +1,1 @@
+bad/old_function_void.okay:3:1: error OS2101: a function is written `function Name(parameters) -> result`: write `function main(...)` (no result: nothing after the parameters)

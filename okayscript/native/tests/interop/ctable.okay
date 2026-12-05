@@ -1,5 +1,5 @@
 module ctable
-import std.mem as mem
+import okay.mem as mem
 
 // Calls through C function tables (design note 60): a COM-style object, whose first word is the address of its table
 // of methods and whose methods take the object first, called through mem.TableSlot; a plain table of function
@@ -8,13 +8,13 @@ import std.mem as mem
 // tables and checks each answer.
 
 extern "C" {
-    ptr<unsigned char> host_new_counter(long start)
-    unsigned int host_refs(ptr<unsigned char> counter)
-    ptr<ptr<unsigned char>> host_function_table()
+    function host_new_counter(long start) -> ptr<unsigned char>
+    function host_refs(ptr<unsigned char> counter) -> unsigned int
+    function host_function_table() -> ptr<ptr<unsigned char>>
 }
 
 // slots of the counter's table: 0 AddRef, 1 Release, 2 Add, 3 Mix (see ctable.cpp)
-export "C" long okay_use_counter() {
+export "C" function okay_use_counter() -> long {
     unsafe {
         ptr<unsigned char> c = host_new_counter(40)
         var addRef = mem.TableSlot(c, 0) as extern "C" (ptr<unsigned char>) => unsigned int
@@ -32,7 +32,7 @@ export "C" long okay_use_counter() {
 }
 
 // The table's 3 functions (0: a + b, 1: a * b, 2: a - b), each turned into a C function pointer and called.
-export "C" long okay_use_table(long a, long b) {
+export "C" function okay_use_table(long a, long b) -> long {
     unsafe {
         ptr<ptr<unsigned char>> t = host_function_table()
         long sum = 0
@@ -44,11 +44,11 @@ export "C" long okay_use_table(long a, long b) {
     }
 }
 
-export "C" long okay_triple(long x) { return x * 3 }
+export "C" function okay_triple(long x) -> long { return x * 3 }
 
 // An OkayScript `export "C"` function's address as a unsigned long and back, and one C function pointer type turned into
 // another and back again: the same code is called each time.
-export "C" long okay_round_trip(long x) {
+export "C" function okay_round_trip(long x) -> long {
     unsafe {
         unsigned long at = okay_triple as unsigned long
         var f = at as extern "C" (long) => long

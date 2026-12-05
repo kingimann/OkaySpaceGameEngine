@@ -1,5 +1,5 @@
 module hello
 
-void main() {
+function main() {
     print("Hello, world!")
 }

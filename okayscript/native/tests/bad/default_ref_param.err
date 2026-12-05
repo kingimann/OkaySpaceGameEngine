@@ -1,1 +1,1 @@
-bad/default_ref_param.okay:2:23: error OS2066: a `ref` parameter cannot have a default value: it lends a place the caller has
+bad/default_ref_param.okay:2:27: error OS2066: a `ref` parameter cannot have a default value: it lends a place the caller has

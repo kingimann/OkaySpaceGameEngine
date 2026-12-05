@@ -1,6 +1,6 @@
 module simd_order_operator
 
-void main() {
+function main() {
     f32x4 a = f32x4(1.0)
     bool less = a < f32x4(2.0)
 }

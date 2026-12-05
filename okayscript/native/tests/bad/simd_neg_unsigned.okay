@@ -1,5 +1,5 @@
 module simd_neg_unsigned
 
-void main() {
+function main() {
     u32x4 a = -u32x4(1)
 }

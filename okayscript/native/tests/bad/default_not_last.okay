@@ -1,7 +1,7 @@
 module default_not_last
-int Add(int a = 1, int b) {
+function Add(int a = 1, int b) -> int {
     return a + b
 }
-void main() {
+function main() {
     print(Add(1, 2))
 }

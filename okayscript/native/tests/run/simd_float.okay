@@ -1,25 +1,25 @@
 module simd_float
 
-import std.math
+import okay.math
 
 // f32x4 and f64x2 (design note 61): every operation, printed as a mix of the lanes' bits (h = h * 1000003 + bits,
 // as unsigned long, wrapping). The expected lines are the IEEE 754 results rounded to nearest, lane by lane; Min is
 // (a < b ? a : b) and Max (a > b ? a : b), so a NaN or equal lanes give b. NaN results are tested with Equal on
 // themselves (their bits differ between machines), and the integer conversions saturate (NaN gives 0).
 
-unsigned long Mix32(i32x4 v) {
+function Mix32(i32x4 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 4; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
-unsigned long Mix64(i64x2 v) {
+function Mix64(i64x2 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 2; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
-void Floats() {
+function Floats() {
     f32x4 a = f32x4(1.5, -2.25, 0.1, 1e+30)
     f32x4 b = f32x4(0.5, 3.0, 0.3, 1e-30)
     print(Mix32(i32x4.FromBits(a)))
@@ -56,7 +56,7 @@ void Floats() {
     print(Mix32(i32x4.FromBits(f32x4())))
 }
 
-void Floats2() {
+function Floats2() {
     f32x4 a = f32x4(3e+38, -0.0, 7.0, -5.5)
     f32x4 b = f32x4(3e+38, 4.0, -7.0, 2.0)
     print(Mix32(i32x4.FromBits(a)))
@@ -93,7 +93,7 @@ void Floats2() {
     print(Mix32(i32x4.FromBits(f32x4())))
 }
 
-void Doubles() {
+function Doubles() {
     f64x2 a = f64x2(1.5, 0.1)
     f64x2 b = f64x2(-3.0, 0.7)
     print(Mix64(i64x2.FromBits(a)))
@@ -130,7 +130,7 @@ void Doubles() {
     print(Mix64(i64x2.FromBits(f64x2())))
 }
 
-void Doubles2() {
+function Doubles2() {
     f64x2 a = f64x2(1e+308, -0.0)
     f64x2 b = f64x2(1e+308, 4.0)
     print(Mix64(i64x2.FromBits(a)))
@@ -167,7 +167,7 @@ void Doubles2() {
     print(Mix64(i64x2.FromBits(f64x2())))
 }
 
-void NaNs() {
+function NaNs() {
     float z = 0.0
     float nan = z / z
     f32x4 a = f32x4(nan, 1.0, 2.0, nan)
@@ -195,7 +195,7 @@ void NaNs() {
     print(i32x4.FromBits(pz.Max(nz))[2])  // -0.0
 }
 
-void Conversions() {
+function Conversions() {
     float z = 0.0
     float nan = z / z
     i32x4 i = i32x4(16777217, -16777217, 2147483647, (-2147483647 - 1))
@@ -219,7 +219,7 @@ void Conversions() {
     print(bytes[0] as unsigned int + bytes[4] + bytes[15])  // 1 + 2 + 255
 }
 
-void main() {
+function main() {
     Floats()
     Floats2()
     Doubles()

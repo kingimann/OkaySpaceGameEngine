@@ -2,9 +2,9 @@ module varargs_too_few
 
 // A C function with `...` still needs its named arguments (design note 40).
 extern "C" {
-    int host_log(int level, ptr<unsigned char> what, ...)
+    function host_log(int level, ptr<unsigned char> what, ...) -> int
 }
 
-export "C" int okay_log() {
+export "C" function okay_log() -> int {
     unsafe { return host_log(1) }
 }

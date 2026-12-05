@@ -1,14 +1,14 @@
 module acc
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 import fns
 import cfg
 
-// Accuracy run of one std.math function (run_math.sh): COUNT records of three unsigned long (the arguments' bits and the
+// Accuracy run of one okay.math function (run_math.sh): COUNT records of three unsigned long (the arguments' bits and the
 // result's bits) on standard output, read by math_ref, which compares them with <cmath>.
 unsigned long[3072] buf
 long used = 0
 
-void Flush() {
+function Flush() {
     long off = 0
     long len = used * 8
     while (off < len) {
@@ -24,7 +24,7 @@ void Flush() {
     used = 0
 }
 
-void main() {
+function main() {
     long f = cfg.FUNC
     bool two = fns.TwoArgs(f)
     long i = 0

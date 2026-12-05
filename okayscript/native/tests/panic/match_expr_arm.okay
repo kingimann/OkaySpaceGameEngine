@@ -1,0 +1,17 @@
+module match_expr_arm
+// Round E1 (X6): an index out of range in a `match` arm used as a value panics there; earlier arms ran as usual.
+
+function Pick(int[3] a, int k) -> int {
+    return match (k) {
+        0 => a[0]
+        1..=9 => a[k]
+        _ => -1
+    }
+}
+
+function main() {
+    int[3] a = [10, 20, 30]
+    print(Pick(a, 0))
+    print(Pick(a, 2))
+    print(Pick(a, 4))
+}

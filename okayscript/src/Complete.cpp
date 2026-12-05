@@ -14,7 +14,8 @@ namespace okayscript {
 const std::vector<std::string>& LanguageKeywords() {
     static const std::vector<std::string> k = {
         "var", "const", "static", "public", "function", "return", "if", "else", "while", "do", "for", "foreach", "in",
-        "break", "continue", "switch", "case", "default", "try", "catch", "finally", "throw", "class", "new", "this",
+        "break", "continue", "switch", "case", "default", "try", "catch", "finally", "throw", "class", "constructor",
+        "destructor", "new", "this",
         "super", "enum", "event", "import", "as", "is", "yield", "true", "false", "null", "int", "float", "bool",
         "string", "void", "long", "short", "double", "char", "signed", "unsigned", "string_view"};
     return k;

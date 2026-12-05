@@ -2279,7 +2279,7 @@ inline void VsEmitLatentDelay(const VsEditGraph& g, int nodeId, bool once,
     std::set<int> vis = visited;
     for (int nxt : VsExecTargets(g, nodeId, 0)) VsEmitChain(g, nxt, body, "        ", vis);
     if (VsExportFns* sink = VsExportFnSink())
-        sink->bodies.push_back("\n    void " + fn + "()\n    {\n" + body + "    }\n");
+        sink->bodies.push_back("\n    function " + fn + "()\n    {\n" + body + "    }\n");
 }
 inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
                        const std::string& ind, std::set<int>& visited) {
@@ -2692,7 +2692,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     };
     // Start: every On Start.
     if (auto v = ofType("OnStart"); !v.empty()) {
-        open("void on_start()");
+        open("function on_start()");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2700,7 +2700,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     {
         auto upd = ofType("OnUpdate"), keys = ofType("OnKey"), keysUp = ofType("OnKeyUp"), timers = ofType("OnTimer");
         if (!upd.empty() || !keys.empty() || !keysUp.empty() || !timers.empty()) {
-            open("void on_update(float dt)");
+            open("function on_update(float dt)");
             for (auto* n : upd) chain(n->id, "        ");
             for (auto* n : keys) {
                 out += "        if (key_pressed(" + VsStrLit(n->arg.empty() ? std::string("space") : n->arg) + ")) {\n";
@@ -2725,41 +2725,41 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // Collision / trigger / mouse events become the matching handlers.
     static const std::pair<const char*, const char*> kEvents[] = {
-        {"OnCollision",     "void on_hit_begin(string other)"},   // other = the other object's name
-        {"OnCollisionExit", "void on_hit_end(string other)"},
-        {"OnTrigger",       "void on_overlap_begin(string other)"},
-        {"OnTriggerExit",   "void on_overlap_end(string other)"},
-        {"OnClick",         "void on_pointer_press()"},
-        {"OnMouseEnter",    "void on_pointer_enter()"},
-        {"OnMouseExit",     "void on_pointer_leave()"},
-        {"OnMouseDown",     "void on_pointer_press()"},
-        {"OnMouseUp",       "void on_pointer_release()"},
-        {"OnMouseOver",     "void on_pointer_over()"},
-        {"OnCollisionStay", "void on_hit_continue(string other)"},
-        {"OnTriggerStay",   "void on_overlap_continue(string other)"},
-        {"OnLateUpdate",    "void on_after_update()"},
-        {"OnFixedUpdate",   "void on_step()"},
-        {"OnEnable",        "void on_switch_on()"},
-        {"OnDisable",       "void on_switch_off()"},
-        {"OnDestroy",       "void on_remove()"},
-        {"OnObjectPlaced",  "void on_object_placed(string name)"},    // name = the placed object's name
-        {"OnObjectRemoved", "void on_object_removed(string name)"},
-        {"OnLogicSignal",   "void on_logic_signal(string name)"},
+        {"OnCollision",     "function on_hit_begin(string other)"},   // other = the other object's name
+        {"OnCollisionExit", "function on_hit_end(string other)"},
+        {"OnTrigger",       "function on_overlap_begin(string other)"},
+        {"OnTriggerExit",   "function on_overlap_end(string other)"},
+        {"OnClick",         "function on_pointer_press()"},
+        {"OnMouseEnter",    "function on_pointer_enter()"},
+        {"OnMouseExit",     "function on_pointer_leave()"},
+        {"OnMouseDown",     "function on_pointer_press()"},
+        {"OnMouseUp",       "function on_pointer_release()"},
+        {"OnMouseOver",     "function on_pointer_over()"},
+        {"OnCollisionStay", "function on_hit_continue(string other)"},
+        {"OnTriggerStay",   "function on_overlap_continue(string other)"},
+        {"OnLateUpdate",    "function on_after_update()"},
+        {"OnFixedUpdate",   "function on_step()"},
+        {"OnEnable",        "function on_switch_on()"},
+        {"OnDisable",       "function on_switch_off()"},
+        {"OnDestroy",       "function on_remove()"},
+        {"OnObjectPlaced",  "function on_object_placed(string name)"},    // name = the placed object's name
+        {"OnObjectRemoved", "function on_object_removed(string name)"},
+        {"OnLogicSignal",   "function on_logic_signal(string name)"},
         // Inventory: the Event Name / Event Value nodes read these parameters.
-        {"OnItemAdded", "void on_item_added(string event_name, float value)"},
-        {"OnItemRemoved", "void on_item_removed(string event_name, float value)"},
-        {"OnInventoryFull", "void on_inventory_full(string event_name, float value)"},
-        {"OnItemUsed", "void on_item_used(string event_name)"},
-        {"OnEquip", "void on_equip(string event_name, string value)"},
-        {"OnCraft", "void on_craft(string event_name)"},
+        {"OnItemAdded", "function on_item_added(string event_name, float value)"},
+        {"OnItemRemoved", "function on_item_removed(string event_name, float value)"},
+        {"OnInventoryFull", "function on_inventory_full(string event_name, float value)"},
+        {"OnItemUsed", "function on_item_used(string event_name)"},
+        {"OnEquip", "function on_equip(string event_name, string value)"},
+        {"OnCraft", "function on_craft(string event_name)"},
         // Dialogue and quests: Event Name is the event / quest id, Event Value the objective or count.
-        {"OnDialogueEvent", "void OnDialogueEvent(string event_name)"},
-        {"OnDialogueEnd", "void OnDialogueEnd(string event_name)"},
-        {"OnQuestStarted", "void OnQuestStarted(string event_name)"},
-        {"OnQuestCompleted", "void OnQuestCompleted(string event_name, float value)"},
-        {"OnQuestFailed", "void OnQuestFailed(string event_name)"},
-        {"OnObjectiveCompleted", "void OnObjectiveCompleted(string event_name, float value)"},
-        {"OnQuestEvent", "void OnQuestEvent(string event_name)"}};
+        {"OnDialogueEvent", "function OnDialogueEvent(string event_name)"},
+        {"OnDialogueEnd", "function OnDialogueEnd(string event_name)"},
+        {"OnQuestStarted", "function OnQuestStarted(string event_name)"},
+        {"OnQuestCompleted", "function OnQuestCompleted(string event_name, float value)"},
+        {"OnQuestFailed", "function OnQuestFailed(string event_name)"},
+        {"OnObjectiveCompleted", "function OnObjectiveCompleted(string event_name, float value)"},
+        {"OnQuestEvent", "function OnQuestEvent(string event_name)"}};
     // Events sharing a handler (On Click + On Mouse Down) go into one method.
     std::set<std::string> doneSig;
     for (const auto& ev : kEvents) {
@@ -2778,7 +2778,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         std::map<std::string, std::vector<const VsEditNode*>> byName;
         for (auto* n : ofType("OnEvent")) byName[sanitize(n->arg)].push_back(n);
         for (auto& kv : byName) {
-            open("void OnEvent_" + kv.first + "(value)");
+            open("function OnEvent_" + kv.first + "(value)");
             for (auto* n : kv.second) chain(n->id, "        ");
             out += "    }\n";
         }
@@ -2786,24 +2786,24 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     // The easy layer's events: the engine calls on_player_joined(id, name),
     // on_player_left(id) and on_network_event(name, data, from) on every script.
     if (!ofType("OnPlayerJoined").empty()) {
-        open("void on_player_joined(value, event_name)");
+        open("function on_player_joined(value, event_name)");
         for (auto* n : ofType("OnPlayerJoined")) chain(n->id, "        ");
         out += "    }\n";
     }
     if (!ofType("OnPlayerLeft").empty()) {
-        open("void on_player_left(value)");
+        open("function on_player_left(value)");
         for (auto* n : ofType("OnPlayerLeft")) chain(n->id, "        ");
         out += "    }\n";
     }
     if (!ofType("OnHostMigrated").empty()) {   // on_host_migrated(previous id of the new host)
-        open("void on_host_migrated(value)");
+        open("function on_host_migrated(value)");
         for (auto* n : ofType("OnHostMigrated")) chain(n->id, "        ");
         out += "    }\n";
     }
     if (!ofType("OnNetworkEvent").empty()) {
         std::map<std::string, std::vector<const VsEditNode*>> byName;
         for (auto* n : ofType("OnNetworkEvent")) byName[n->arg.empty() ? std::string("event") : n->arg].push_back(n);
-        open("void on_network_event(event_name, data, sender)");
+        open("function on_network_event(event_name, data, sender)");
         for (auto& kv : byName) {
             std::string nm;   // the name as a string literal
             for (char c : kv.first) { if (c == '"' || c == '\\') nm += '\\'; nm += c; }
@@ -2818,7 +2818,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         std::map<std::string, std::vector<const VsEditNode*>> byName;
         for (auto* n : ofType("OnNetRpc")) byName[sanitize(n->arg)].push_back(n);
         for (auto& kv : byName) {
-            open("void OnNetRpc_" + kv.first + "(value)");
+            open("function OnNetRpc_" + kv.first + "(value)");
             for (auto* n : kv.second) chain(n->id, "        ");
             out += "    }\n";
         }
@@ -2828,7 +2828,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         bool opened = false;
         for (const auto& n : g.nodes) {
             if (n.type != "OnAnimEvent") continue;
-            if (!opened) { open("void on_anim_event()"); opened = true; }
+            if (!opened) { open("function on_anim_event()"); opened = true; }
             if (n.arg.empty()) chain(n.id, "        ");
             else {
                 out += "        if (anim_event == " + VsStrLit(n.arg) + ") {\n";   // brace on this line: the terminator pass would put a ; after a bare if (...)
@@ -2840,9 +2840,9 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // The device's events as typed-language handlers (the engine calls them by these names, okay/Scene/SceneDeviceEvents.hpp).
     {
-        static const char* const kDevice[][2] = {{"OnApplicationPause", "void on_application_pause(bool paused)"}, {"OnLowMemory", "void on_low_memory()"},
-            {"OnDeviceButton", "void on_device_button(string event_name)"}, {"OnPermissionResult", "void on_permission_result(string event_name)"},
-            {"OnOrientationChanged", "void on_orientation_changed(string event_name)"}, {"OnSafeAreaChanged", "void on_safe_area_changed()"}};
+        static const char* const kDevice[][2] = {{"OnApplicationPause", "function on_application_pause(bool paused)"}, {"OnLowMemory", "function on_low_memory()"},
+            {"OnDeviceButton", "function on_device_button(string event_name)"}, {"OnPermissionResult", "function on_permission_result(string event_name)"},
+            {"OnOrientationChanged", "function on_orientation_changed(string event_name)"}, {"OnSafeAreaChanged", "function on_safe_area_changed()"}};
         for (const auto& d : kDevice) {
             if (auto v = ofType(d[0]); !v.empty()) {
                 open(d[1]);
@@ -2853,7 +2853,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     }
     // A change of language: OnLanguageChanged(event_name), event_name = the new language's code.
     if (auto v = ofType("OnLanguageChanged"); !v.empty()) {
-        open("void on_language_changed(string event_name)");
+        open("function on_language_changed(string event_name)");
         for (auto* n : v) chain(n->id, "        ");
         out += "    }\n";
     }
@@ -2862,7 +2862,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         bool opened = false;
         for (const auto& n : g.nodes) {
             if (n.type != "OnSequenceEvent") continue;
-            if (!opened) { open("void on_sequence_event(string event_name)"); opened = true; }
+            if (!opened) { open("function on_sequence_event(string event_name)"); opened = true; }
             if (n.arg.empty()) chain(n.id, "        ");
             else {
                 out += "        if (event_name == " + VsStrLit(n.arg) + ") {\n";

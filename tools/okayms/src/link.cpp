@@ -217,9 +217,13 @@ bool parse_export(const std::string& spec, ExportEntry* out, std::string* error)
 //    each in an image section of its own full name, after the others; otherwise dropped. CodeView's ".debug$S" and
 //    ".debug$T" are always dropped (there is no PDB writer).
 // `drop` is set for a section that is not copied into the image.
+// `grouped` is set when the name has a '$': the contributions are in the order of their full names, so a plain ".tls"
+// comes before ".tls$" (a '$' with nothing after it) although both keys are empty (the MSVC runtime's `_tls_start` is
+// in ".tls" and cl puts thread_local variables in ".tls$").
 struct Placement {
     std::string image;
     std::string key;
+    bool grouped = false;
     bool drop = false;
     bool dwarf = false;
 };
@@ -229,6 +233,7 @@ Placement place_section(const std::string& name) {
     if (dollar != std::string::npos) {
         p.image = name.substr(0, dollar);
         p.key = name.substr(dollar + 1);
+        p.grouped = true;
     } else {
         p.image = name;
     }
@@ -1260,6 +1265,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         struct Item {
             size_t rank;
             std::string suffix;
+            bool grouped;
             size_t oi;
             size_t si;
         };
@@ -1274,12 +1280,14 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 // pieces of one DLL being kept together in member order: the head object, the functions, then the
                 // object that ends the lists. They are ordered by where they came from (library, then member name).
                 if (where.image == ".idata") where.key += std::string(1, '\0') + objects[oi].origin;
-                items.push_back({seen->second, std::move(where.key), oi, si});
+                items.push_back({seen->second, std::move(where.key), where.grouped, oi, si});
             }
         }
         std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
             if (a.rank != b.rank) return a.rank < b.rank;
-            return a.suffix < b.suffix;
+            // Same text after the '$' (or none): the name with no '$' first (".tls" before ".tls$").
+            if (a.suffix != b.suffix) return a.suffix < b.suffix;
+            return !a.grouped && b.grouped;
         });
         for (const Item& item : items) order.push_back({item.oi, item.si});
     }

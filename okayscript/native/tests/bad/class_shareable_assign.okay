@@ -1,11 +1,11 @@
 module class_shareable_assign
 shareable class Config {
     long level
-    void Init(ref this, long l) {
+    constructor(long l) {
         level = l
     }
 }
-void main() {
+function main() {
     Config c = Config(1)
     c.level = 2
 }

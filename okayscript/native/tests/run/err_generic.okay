@@ -7,14 +7,14 @@ enum LookupError {
     Missing(int index),
 }
 
-T At<T>(List<T> items, int i) throws LookupError {
+function At<T>(List<T> items, int i) -> T throws LookupError {
     if (i < 0 || i as unsigned long >= items.Length()) {
         throw LookupError.Missing(i)
     }
     return items.Get(i as unsigned long)
 }
 
-T Bigger<T: Ordered>(own T a, own T b) throws LookupError {
+function Bigger<T: Ordered>(own T a, own T b) -> T throws LookupError {
     if (a.Compare(b) == 0) {
         throw LookupError.Missing(-1)
     }
@@ -25,12 +25,12 @@ T Bigger<T: Ordered>(own T a, own T b) throws LookupError {
 }
 
 interface Ordered {
-    int Compare(this, Ordered other)
+    function Compare(this, Ordered other) -> int
 }
 
 struct Num : Ordered {
     long v
-    public int Compare(this, Ordered other) {
+    public function Compare(this, Ordered other) -> int {
         if (other is Num o) {
             if (v < o.v) {
                 return -1
@@ -43,13 +43,13 @@ struct Num : Ordered {
     }
 }
 
-long Missing(LookupError e) {
+function Missing(LookupError e) -> long {
     match (e) {
         Missing(i) => return i as long
     }
 }
 
-void main() {
+function main() {
     List<long> nums = List<long>()
     nums.Push(5)
     nums.Push(8)

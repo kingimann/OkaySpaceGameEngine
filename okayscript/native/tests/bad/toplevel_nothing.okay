@@ -1,0 +1,4 @@
+// A program file with only declarations: nothing to run (design note 65).
+function Helper() -> int {
+    return 1
+}

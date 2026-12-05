@@ -1,5 +1,5 @@
 module scene_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, design note 38): the same work as scene_bench.cpp (std::shared_ptr and std::weak_ptr,
 // or an intrusive count with -DOKAY_INTRUSIVE), same checksums. A scene graph of 100,000 class objects: children are
@@ -11,7 +11,7 @@ class Node {
     long value
     weak Node parent
     List<Node> children
-    void Init(ref this, long v) {
+    constructor(long v) {
         value = v
     }
 }
@@ -20,11 +20,11 @@ struct Ref {
     weak Node to
 }
 
-unsigned long Step(unsigned long x) {
-    return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
+function Step(unsigned long x) -> unsigned long {
+    return (x *% 6364136223846793005) +% 1442695040888963407
 }
 
-long Walk(Node n, long depth) {
+function Walk(Node n, long depth) -> long {
     long s = n.value * depth
     for (unsigned long i = 0; i < n.children.Length(); i++) {
         s += Walk(n.children.Get(i), depth + 1)
@@ -33,38 +33,30 @@ long Walk(Node n, long depth) {
 }
 
 // Is `a` above `b` (or b itself)? Walks up b's parents.
-bool Above(Node a, Node b) {
-    Node? at = Optional<Node>.Has(b)
-    while (true) {
-        match (at) {
-            Has(x) => {
-                if (x == a) {
-                    return true
-                }
-                at = x.parent
-            }
-            None => return false
+function Above(Node a, Node b) -> bool {
+    Node? at = b
+    while (at is Has(x)) {
+        if (x == a) {
+            return true
         }
+        at = x.parent
     }
     return false
 }
 
-void Detach(Node n) {
-    match (n.parent) {
-        Has(p) => {
-            for (unsigned long i = 0; i < p.children.Length(); i++) {
-                if (p.children.Get(i) == n) {
-                    Node gone = p.children.RemoveAt(i)
-                    gone.parent = Optional<Node>.None
-                    return
-                }
+function Detach(Node n) {
+    if (n.parent is Has(p)) {
+        for (unsigned long i = 0; i < p.children.Length(); i++) {
+            if (p.children.Get(i) == n) {
+                Node gone = p.children.RemoveAt(i)
+                gone.parent = None
+                return
             }
         }
-        None => {}
     }
 }
 
-void main() {
+function main() {
     unsigned long n = 100000
     unsigned long seed = 7
     Node root = Node(0)
@@ -72,15 +64,11 @@ void main() {
     all.Push(Ref { to = root })
     for (unsigned long i = 1; i < n; i++) {
         seed = Step(seed)
-        Node? p = all.Get((seed >> 33) % i).to
-        match (p) {
-            Has(parent) => {
-                Node c = Node(i as long)
-                c.parent = parent
-                parent.children.Push(c)
-                all.Push(Ref { to = c })
-            }
-            None => {}
+        if (all.Get((seed >> 33) % i).to is Has(parent)) {
+            Node c = Node(i as long)
+            c.parent = parent
+            parent.children.Push(c)
+            all.Push(Ref { to = c })
         }
     }
     print(Walk(root, 1))
@@ -90,21 +78,13 @@ void main() {
         unsigned long ai = 1 + (seed >> 33) % (n - 1)
         seed = Step(seed)
         unsigned long bi = (seed >> 33) % n
-        match (all.Get(ai).to) {
-            Has(a) => {
-                match (all.Get(bi).to) {
-                    Has(b) => {
-                        if (!Above(a, b)) {
-                            Detach(a)
-                            a.parent = b
-                            b.children.Push(a)
-                            moved += 1
-                        }
-                    }
-                    None => {}
-                }
+        if (all.Get(ai).to is Has(a)) {
+            if (all.Get(bi).to is Has(b) && !Above(a, b)) {
+                Detach(a)
+                a.parent = b
+                b.children.Push(a)
+                moved += 1
             }
-            None => {}
         }
     }
     print(moved)
@@ -112,16 +92,14 @@ void main() {
     for (unsigned long k = 0; k < n / 10; k++) {
         seed = Step(seed)
         unsigned long di = 1 + (seed >> 33) % (n - 1)
-        match (all.Get(di).to) {
-            Has(d) => Detach(d)
-            None => {}
+        if (all.Get(di).to is Has(d)) {
+            Detach(d)
         }
     }
     long alive = 0
     for (unsigned long i = 0; i < n; i++) {
-        match (all.Get(i).to) {
-            Has(x) => alive += 1
-            None => {}
+        if (all.Get(i).to is Has(_)) {
+            alive += 1
         }
     }
     print(alive)

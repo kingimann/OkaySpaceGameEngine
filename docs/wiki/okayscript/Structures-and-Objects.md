@@ -2,8 +2,8 @@
 
 OkayScript has two ways to group data. A **struct** is a value: it lives where it is declared (on the stack, inside
 another value, in an array), and assigning it copies it (or moves it, if it owns heap memory). A **class** is a shared
-object on the heap that is reached through counted references. Both can have methods, an `Init` method that makes a
-value, a `Cleanup` method that runs when it ends, operators and interfaces. **Enums** name a fixed set of cases, which
+object on the heap that is reached through counted references. Both can have methods, a `constructor` that makes a
+value, a `destructor` that runs when it ends, operators and interfaces. **Enums** name a fixed set of cases, which
 may carry data, and `match` takes them apart. **Generics** write a type or function once for many types; **interfaces**
 describe what a type can do and allow calls through a value whose exact type is known only while the program runs.
 
@@ -15,8 +15,8 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Structs](#structs)
 - [Field starting values](#field-starting-values)
 - [Methods](#methods)
-- [Init: making a value](#init-making-a-value)
-- [Cleanup](#cleanup)
+- [Constructor: making a value](#constructor-making-a-value)
+- [Destructor](#destructor)
 - [Layout and size](#layout-and-size)
 - [Enums](#enums)
 - [Enums with data](#enums-with-data)
@@ -43,8 +43,6 @@ as variables are. A **struct literal** `Name { field = value, ... }` makes a val
 has a [starting value](#field-starting-values) (OS2010 otherwise). Fields are read and changed with `.`.
 
 ```okayscript run
-module main
-
 struct Vec2 {
     double x
     double y
@@ -52,20 +50,18 @@ struct Vec2 {
 
 struct Rect { Vec2 min; Vec2 max }
 
-double Area(Rect r) {
+function Area(Rect r) -> double {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
 }
 
-void main() {
-    Vec2 a = Vec2 { x = 1.0, y = 2.0 }
-    var b = Vec2 { x = 4.0, y = 6.0 }      // `var`: the type comes from the value
-    Rect r = Rect { min = a, max = b }
-    print(Area(r))
-    Rect c = r                               // a copy
-    c.max.x = 10.0
-    print(r.max.x)
-    print(c.max.x)
-}
+Vec2 a = Vec2 { x = 1.0, y = 2.0 }
+var b = Vec2 { x = 4.0, y = 6.0 }      // `var`: the type comes from the value
+Rect r = Rect { min = a, max = b }
+print(Area(r))
+Rect c = r                               // a copy
+c.max.x = 10.0
+print(r.max.x)
+print(c.max.x)
 ```
 
 ```output
@@ -84,7 +80,7 @@ struct Vec2 {
     double y
 }
 
-void main() {
+function main() {
     Vec2 v = Vec2 { x = 1.0 }
 }
 ```
@@ -108,13 +104,11 @@ Rules:
 
 **Status: Implemented.**
 
-A field may have a starting value: `int hp = 100`. It is used by `T()`, by `T(args)` (before `Init` runs), by a struct
+A field may have a starting value: `int hp = 100`. It is used by `T()`, by `T(args)` (before the constructor runs), by a struct
 literal that leaves the field out, and by arrays and module variables that start without a value. The value is worked
 out where it is needed, in the struct's own module, so it may name that module's constants.
 
 ```okayscript run
-module main
-
 const BASE = 40
 
 struct Stats {
@@ -125,17 +119,15 @@ struct Stats {
     long kills
 }
 
-void main() {
-    Stats a = Stats()
-    print(a.hp)
-    print(a.name)
-    print(a.kills)
-    Stats b = Stats { hp = 5, name = "bob", kills = 3 }
-    print(b.hp)
-    print(b.speed)
-    Stats[3] many
-    print(many[2].hp)
-}
+Stats a = Stats()
+print(a.hp)
+print(a.name)
+print(a.kills)
+Stats b = Stats { hp = 5, name = "bob", kills = 3 }
+print(b.hp)
+print(b.speed)
+Stats[3] many
+print(many[2].hp)
 ```
 
 ```output
@@ -159,9 +151,9 @@ one of three modes (the same as other parameters, see [Memory Management](Memory
 
 | Written | Meaning |
 |---|---|
-| `T Name(this, ...)` or `T Name(...)` | reads the value; changing a field is refused (OS2006) |
-| `T Name(ref this, ...)` | may change the value's fields |
-| `T Name(own this, ...)` | takes the value (it moves into the method) |
+| `function Name(this, ...) -> T` or `function Name(...) -> T` | reads the value; changing a field is refused (OS2006) |
+| `function Name(ref this, ...) -> T` | may change the value's fields |
+| `function Name(own this, ...) -> T` | takes the value (it moves into the method) |
 
 Inside a method, fields and other methods are named on their own (`hp`, `Heal(5)`); `this` names the whole value.
 A method is called with `value.Name(args)`. Calls work on variables, fields, array elements, `ref` results and new
@@ -169,18 +161,16 @@ values (`MakeList().Length()`). A `ref this` method called on a variable changes
 write `ref`.
 
 ```okayscript run
-module main
-
 struct Counter {
     int hits
     int misses
 
-    void Hit(ref this) { hits++ }
-    void Miss(ref this, int n) {
+    function Hit(ref this) { hits++ }
+    function Miss(ref this, int n) {
         misses += n
     }
-    int Total() { return hits + misses }
-    Counter Reset(own this) {
+    function Total() -> int { return hits + misses }
+    function Reset(own this) -> Counter {
         return Counter { hits = 0, misses = 0 }
     }
 }
@@ -190,16 +180,14 @@ struct Pair {
     Counter right
 }
 
-void main() {
-    var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
-    p.left.Hit()
-    p.left.Hit()
-    p.right.Miss(3)
-    print(p.left.Total())
-    print(p.right.Total())
-    Counter c = p.right.Reset()
-    print(c.Total())
-}
+var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
+p.left.Hit()
+p.left.Hit()
+p.right.Miss(3)
+print(p.left.Total())
+print(p.right.Total())
+Counter c = p.right.Reset()
+print(c.Total())
 ```
 
 ```output
@@ -213,65 +201,66 @@ module main
 
 struct Counter {
     int hits
-    void Hit(this) { hits++ }
+    function Hit(this) { hits++ }
 }
 
-void main() {
+function main() {
     Counter c = Counter { hits = 0 }
     c.Hit()
 }
 ```
 
 ```text
-main.okay:5:22: error OS2006: this method borrows `this` to read: write `ref this` to change it
-        void Hit(this) { hits++ }
-                         ^
+main.okay:5:26: error OS2006: this method borrows `this` to read: write `ref this` to change it
+        function Hit(this) { hits++ }
+                             ^
 ```
 
 `this` exists only in methods (a parameter named `this` elsewhere is OS2055; the word used in a plain function is an unknown name, OS2001). There is no function overloading: two methods (or two functions) of one name
 are refused (OS2004); give them different names, or use [default argument values](Functions-and-Control-Flow).
 
-## Init: making a value
+## Constructor: making a value
 
-**Status: Implemented.**
+**Status: Implemented** (since 2026-12-05; before, a method named `Init` did this job).
 
-- `T()` on a struct without `Init` makes a value from zeros and the field starting values. It is refused when the type
-  cannot start as zeros (OS2054), for example a struct holding an interface value, a function value or a class
-  reference without `?`.
-- A method written exactly `void Init(ref this, ...)` makes `T(args)` possible: the value starts from zeros and the
-  starting values, then `Init` runs with the arguments. Once a struct has `Init`, every `T(...)` calls it, so `T()`
-  needs an `Init` without parameters (OS2005 otherwise: "`Account.Init` takes 2 arguments, got 0"). A wrong shape of
-  `Init` is OS2046. `T(args)` on a struct without `Init` is OS2005.
-- A struct literal (`T { ... }`) does not run `Init`; it must set every field that has no starting value (OS2010),
-  even one that could be zero.
-- `Init` cannot throw an error (OS2095): write a function that makes the value and throws.
+- `T()` on a struct without a constructor makes a value from zeros and the field starting values. It is refused when
+  the type cannot start as zeros (OS2054), for example a struct holding an interface value, a function value or a
+  class reference without `?`.
+- `constructor(parameters) { ... }`, written in the struct or class, makes `T(args)` possible: the value starts from
+  zeros and the starting values, then the constructor runs with the arguments. It has no `function` word, no result
+  type and no `this` parameter: it always changes the value being made, as a method with `ref this` would (OS2101,
+  OS2046, OS2055 otherwise). A type has one constructor (OS2004 for a second one); default values give it optional
+  parameters. Once a struct has a constructor, every `T(...)` calls it, so `T()` needs a constructor without
+  parameters (OS2005 otherwise: "`Account.constructor` takes 2 arguments, got 0"). `T(args)` on a struct without a
+  constructor is OS2005.
+- A struct literal (`T { ... }`) does not run the constructor; it must set every field that has no starting value
+  (OS2010), even one that could be zero.
+- A constructor cannot throw an error (OS2095): write a function that makes the value and throws. It is not called by
+  hand (`p.constructor(..)` is OS2045).
+- The old form, a method `void Init(ref this, ...)`, is OS2101 with what to write instead.
 - For built-in types, `int()` is 0, `bool()` is `false`, and so on.
 
 ```okayscript run
-module main
-
 struct Account {
     string_view owner
     long cents = 0
     int version = 1
 
-    void Init(ref this, string_view who, long start) {
+    constructor(string_view who, long start) {
         owner = who
         cents = start
     }
-    void Deposit(ref this, long amount) {
+    function Deposit(ref this, long amount) {
         cents += amount
     }
 }
 
-void main() {
-    Account a = Account("Ann", 500)
-    a.Deposit(250)
-    print(a.owner)
-    print(a.cents)
-    print(a.version)
-    print(int())
-}
+Account a = Account("Ann", 500)
+a.Deposit(250)
+print(a.owner)
+print(a.cents)
+print(a.version)
+print(int())
 ```
 
 ```output
@@ -281,6 +270,43 @@ Ann
 0
 ```
 
+### Made from the fields, and `with`
+
+**Status: Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). Not in the
+script VM.
+
+- A struct or class **without** a constructor is made from its fields in the order they are written: `Vec3(1.0, 2.0,
+  3.0)` is `Vec3 { x = 1.0, y = 2.0, z = 3.0 }` (the same code). Fields with a starting value may be left off the end;
+  more values than fields, or too few for the fields without a starting value, is OS2005. A generic struct takes its
+  type arguments from the values (`Pair(7, "seven")` is a `Pair<int, string_view>`). `T()` keeps its meaning.
+- `v with { y = 0.0 }` is a copy of the struct value `v` with those fields changed. A value that needs cleanup moves
+  into the copy (so `v` cannot be used after it until it is set again, OS2059); the old value of each changed field is
+  cleaned up. `with` on a class (its values refer to one shared object) or on a `weak` field is OS2107.
+
+```okayscript run
+module main
+
+struct Vec3 {
+    float x
+    float y
+    float z = 1.0
+}
+
+function main() {
+    Vec3 a = Vec3(1.0, 2.0)
+    Vec3 b = a with { y = 5.0 }
+    print(a.y)
+    print(b.y)
+    print(b.z)
+}
+```
+
+```output
+2.0
+5.0
+1.0
+```
+
 ```okayscript error=OS2005
 module main
 
@@ -288,24 +314,26 @@ struct P {
     int x
 }
 
-void main() {
-    P p = P(5)
+function main() {
+    P p = P(5, 6)
 }
 ```
 
 ```text
-main.okay:8:11: error OS2005: `P()` makes a value that starts as zeros and takes no arguments (P has no Init method)
-        P p = P(5)
+main.okay:8:11: error OS2005: `P(..)` is made from its fields in order (x): it takes at most 1 argument, got 2
+        P p = P(5, 6)
               ^
 ```
 
-## Cleanup
+## Destructor
 
-**Status: Implemented.**
+**Status: Implemented** (since 2026-12-05; before, a method named `Cleanup` did this job).
 
-A method written exactly `void Cleanup(ref this)` runs by itself when the value ends: at the end of its variable's
-block, when its variable is given a new value, or when the object's last reference ends (for a class). It is never
-called by hand (OS2045). After it, the fields are cleaned up in the order they are declared. The full rules are on
+`destructor() { ... }`, written in the struct or class, runs by itself when the value ends: at the end of its
+variable's block, when its variable is given a new value, or when the object's last reference ends (for a class). It
+takes no parameters and has no result (OS2046) and no `this` parameter (it works on the value that ends). It is never
+called by hand (OS2045). After it, the fields are cleaned up in the order they are declared. The old form, a method
+`void Cleanup(ref this)`, is OS2101. The full rules are on
 [Memory Management](Memory-Management#cleanup-when-a-value-ends).
 
 ## Layout and size
@@ -318,8 +346,6 @@ largest alignment, as C does on the same machine. `SizeOf<T>()` is the
 size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whether the type needs cleanup.
 
 ```okayscript run
-module main
-
 struct Mixed {
     unsigned char a
     long b
@@ -328,19 +354,17 @@ struct Mixed {
     unsigned int e
 }
 
-void main() {
-    var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
-    unsafe {
-        unsigned long base = &m as unsigned long
-        print((&m.b as unsigned long) - base)
-        print((&m.c as unsigned long) - base)
-        print((&m.d as unsigned long) - base)
-        print((&m.e as unsigned long) - base)
-    }
-    print(SizeOf<Mixed>())
-    print(NeedsCleanup<Mixed>())
-    print(NeedsCleanup<string>())
+var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
+unsafe {
+    unsigned long base = &m as unsigned long
+    print((&m.b as unsigned long) - base)
+    print((&m.c as unsigned long) - base)
+    print((&m.d as unsigned long) - base)
+    print((&m.e as unsigned long) - base)
 }
+print(SizeOf<Mixed>())
+print(NeedsCleanup<Mixed>())
+print(NeedsCleanup<string>())
 ```
 
 ```output
@@ -372,13 +396,11 @@ OS2003.
 - A plain enum can start as zeros only if one case is 0 (OS2054 otherwise).
 
 ```okayscript run
-module main
-
 enum Color { Red, Green = 5, Blue }
 
 enum Small : unsigned char { A, B, C = 200 }
 
-string_view Name(Color c) {
+function Name(Color c) -> string_view {
     switch (c) {
         case Color.Red: return "red"
         case Color.Green: return "green"
@@ -386,14 +408,12 @@ string_view Name(Color c) {
     }
 }
 
-void main() {
-    Color c = Color.Blue
-    print(Name(c))
-    print(c as int)
-    print(Small.C as unsigned char)
-    print(c == Color.Blue)
-    print(SizeOf<Small>())
-}
+Color c = Color.Blue
+print(Name(c))
+print(c as int)
+print(Small.C as unsigned char)
+print(c == Color.Blue)
+print(SizeOf<Small>())
 ```
 
 ```output
@@ -439,15 +459,13 @@ The checker proves two things:
 - **Every arm can be reached** (OS2051).
 
 ```okayscript run
-module main
-
 enum Shape {
     Circle(long r),
     Rect(long w, long h),
     Dot
 }
 
-long Area(Shape s) {
+function Area(Shape s) -> long {
     match (s) {
         Circle(r) => return 3 * r * r
         Rect(w, h) if w == h => return w * w
@@ -456,26 +474,24 @@ long Area(Shape s) {
     }
 }
 
-void main() {
-    Shape[4] all = [Shape.Circle(2), Shape.Rect(3, 3), Shape.Rect(2, 5), Shape.Dot]
-    long sum = 0
-    foreach (s in all) {
-        sum += Area(s)
+Shape[4] all = [Shape.Circle(2), Shape.Rect(3, 3), Shape.Rect(2, 5), Shape.Dot]
+long sum = 0
+foreach (s in all) {
+    sum += Area(s)
+}
+print(sum)
+match (sum) {
+    31 => print("thirty-one")
+    _ => print("something else")
+}
+string_view word = "beta"
+match (word) {
+    "alpha" => print(1)
+    "beta" => {
+        print(2)
+        print("found beta")
     }
-    print(sum)
-    match (sum) {
-        31 => print("thirty-one")
-        _ => print("something else")
-    }
-    string_view word = "beta"
-    match (word) {
-        "alpha" => print(1)
-        "beta" => {
-            print(2)
-            print("found beta")
-        }
-        _ => print(3)
-    }
+    _ => print(3)
 }
 ```
 
@@ -495,14 +511,14 @@ enum Shape {
     Dot
 }
 
-long Area(Shape s) {
+function Area(Shape s) -> long {
     match (s) {
         Circle(r) => return r
         Dot => return 0
     }
 }
 
-void main() {
+function main() {
     print(Area(Shape.Dot))
 }
 ```
@@ -519,16 +535,15 @@ value you own and copy what does not need cleanup, or restructure the data so th
 
 ## Optional values
 
-**Status: Implemented** (`T?` and `match`); `??`, `?.` are **Planned**.
+**Status: Implemented** (`T?`, `match`, and since round E1 `??`, `?.`, `x is Has(v)`, `None` alone and a `T` used
+as a `T?`; native compiler only).
 
 `T?` is a value that may be missing. It is the standard library's enum `Optional<T>` with two cases, `None` and
 `Has(T value)`. Make one with `Optional<T>.Has(v)` or `Optional<T>.None`; read it with `match`. Class references that
 may be missing, `weak` fields and `as` all use it.
 
 ```okayscript run
-module main
-
-int? Find(int[] xs, int want) {
+function Find(int[] xs, int want) -> int? {
     for (unsigned long i = 0; i < xs.length; i++) {
         if (xs[i] == want) {
             return Optional<int>.Has(i as int)
@@ -537,18 +552,16 @@ int? Find(int[] xs, int want) {
     return Optional<int>.None
 }
 
-void Show(int? r) {
+function Show(int? r) {
     match (r) {
         Has(i) => print(i)
         None => print("missing")
     }
 }
 
-void main() {
-    int[4] xs = [5, 6, 7, 8]
-    Show(Find(xs, 7))
-    Show(Find(xs, 9))
-}
+int[4] xs = [5, 6, 7, 8]
+Show(Find(xs, 7))
+Show(Find(xs, 9))
 ```
 
 ```output
@@ -556,8 +569,9 @@ void main() {
 missing
 ```
 
-The design's shorter forms, `a ?? b` (a value or a default) and `a?.b` (a field only when present), are not in the
-compiler (stage 4 of the design note lists them); `??` is refused by the parser (OS1002).
+The shorter forms (expressiveness round E1): `return i as int` and `return None` in `Find`, `Find(xs, 7) ?? -1`, `a?.b`
+and `if (r is Has(i))`; they are described with an example on
+[Data Types and Variables](Data-Types-and-Variables#shorter-optionals).
 
 ## Generics
 
@@ -565,7 +579,7 @@ compiler (stage 4 of the design note lists them); `??` is refused by the parser 
 
 A function, struct or enum can take type parameters in `< >`. The compiler makes one copy per distinct list of type
 arguments ("monomorphization"), so a generic costs nothing at run time. Type arguments are worked out from the
-arguments, from the type the value goes to, and from `Init`'s parameters; write them when they cannot be
+arguments, from the type the value goes to, and from the constructor's parameters; write them when they cannot be
 (`Zero<int>()`, OS2053 otherwise). A wrong number of type arguments is OS2056.
 
 Each copy is checked on its own: `Max<T>` that uses `>` works for numbers and chars, and `Max<bool>` is refused at the
@@ -573,9 +587,7 @@ call that makes it (OS2012, naming the copy). To check a generic once, against a
 [constraint](#constraints-generics-with-interfaces).
 
 ```okayscript run
-module main
-
-T Max<T>(T a, T b) {
+function Max<T>(T a, T b) -> T {
     if (a > b) {
         return a
     }
@@ -586,21 +598,21 @@ struct Pair<A, B> {
     A first
     B second
 
-    Pair<B, A> Swapped() {
+    function Swapped() -> Pair<B, A> {
         return Pair<B, A> { first = second, second = first }
     }
 }
 
 enum Maybe<T> { Some(T value), Nothing }
 
-T Or<T>(Maybe<T> m, T other) {
+function Or<T>(Maybe<T> m, T other) -> T {
     match (m) {
         Some(v) => return v
         Nothing => return other
     }
 }
 
-T Sum<T>(T[] xs) {
+function Sum<T>(T[] xs) -> T {
     T total = T()
     foreach (x in xs) {
         total += x
@@ -608,19 +620,17 @@ T Sum<T>(T[] xs) {
     return total
 }
 
-void main() {
-    print(Max(3, 7))
-    print(Max<long>(10, -2))
-    print(Max('a', 'z'))
-    var p = Pair<int, string_view> { first = 1, second = "one" }
-    var q = p.Swapped()
-    print(q.first)
-    print(Or(Maybe.Some(42), 0))
-    print(Or(Maybe<long>.Nothing, 9))
-    double[2] b = [0.5, 0.25]
-    print(Sum(b))
-    print(SizeOf<Pair<int, string_view>>())
-}
+print(Max(3, 7))
+print(Max<long>(10, -2))
+print(Max('a', 'z'))
+var p = Pair<int, string_view> { first = 1, second = "one" }
+var q = p.Swapped()
+print(q.first)
+print(Or(Maybe.Some(42), 0))
+print(Or(Maybe<long>.Nothing, 9))
+double[2] b = [0.5, 0.25]
+print(Sum(b))
+print(SizeOf<Pair<int, string_view>>())
 ```
 
 ```output
@@ -649,35 +659,33 @@ must have each method with the same `this` mode, parameters and result (OS2063).
 
 A variable whose type is an interface holds **any** struct that implements it, and its method calls go through a table
 of functions chosen while the program runs ("dynamic dispatch"). The interface value **owns** its struct in a heap
-block of its own (so the struct's `Cleanup` runs when the interface value ends). Given to a read parameter, a struct is
+block of its own (so the struct's destructor runs when the interface value ends). Given to a read parameter, a struct is
 only looked at, with no heap block.
 
 ```okayscript run
-module main
-
 interface Shape {
-    double Area(this)
-    void Grow(ref this, double by)
+    function Area(this) -> double
+    function Grow(ref this, double by)
 }
 
 interface Named {
-    string_view Name(this)
+    function Name(this) -> string_view
 }
 
 struct Circle : Shape, Named {
     double r
-    double Area(this) { return 3.0 * r * r }
-    void Grow(ref this, double by) { r = r + by }
-    string_view Name(this) { return "circle" }
+    function Area(this) -> double { return 3.0 * r * r }
+    function Grow(ref this, double by) { r = r + by }
+    function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) { return side * side }
-    void Grow(ref this, double by) { side = side + by }
+    function Area(this) -> double { return side * side }
+    function Grow(ref this, double by) { side = side + by }
 }
 
-double Total(List<Shape> shapes) {
+function Total(List<Shape> shapes) -> double {
     double t = 0.0
     for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes[i].Area()
@@ -685,22 +693,20 @@ double Total(List<Shape> shapes) {
     return t
 }
 
-Shape Make(bool round) {
+function Make(bool round) -> Shape {
     if (round) {
         return Circle { r = 1.0 }
     }
     return Square { side = 3.0 }
 }
 
-void main() {
-    List<Shape> shapes = List<Shape>()
-    shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Square { side = 2.0 })
-    shapes.Push(Make(false))
-    print(Total(shapes))
-    shapes.At(0).Grow(1.0)
-    print(Total(shapes))
-}
+List<Shape> shapes = List<Shape>()
+shapes.Push(Circle { r = 1.0 })
+shapes.Push(Square { side = 2.0 })
+shapes.Push(Make(false))
+print(Total(shapes))
+shapes.At(0).Grow(1.0)
+print(Total(shapes))
 ```
 
 ```output
@@ -711,7 +717,7 @@ void main() {
 Rules and limits:
 
 - Interface methods take `this` or `ref this`, never `own this` (OS2063), and cannot return a `ref` place (OS2063).
-- An interface method may throw (`double Area(this) throws E`); the struct's method that implements it must say the same
+- An interface method may throw (`function Area(this) -> double throws E`); the struct's method that implements it must say the same
   `throws E`, or neither throws (OS2095). See [typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - An interface value has no zero, so a struct holding one cannot be made with `T()` (OS2054).
 - A struct that does not say `: Shape` (or get it through [`extend`](#extend-adding-methods-and-interfaces-to-a-type))
@@ -731,45 +737,41 @@ gets the default; one that writes it keeps its own.
 - A struct that has a field with the method's name cannot take the default (OS2063).
 
 ```okayscript run
-module defaults
-
 interface Shape {
-    double Area(this)
-    string_view Name(this) {
+    function Area(this) -> double
+    function Name(this) -> string_view {
         return "shape"                   // a default body
     }
-    double Double(this) {
+    function Double(this) -> double {
         return Area() * 2.0              // a default may call the interface's other methods
     }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) {
+    function Area(this) -> double {
         return side * side
     }
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "square"                  // writes its own: the default is not used
     }
 }
 
 struct Dot : Shape {
-    double Area(this) {
+    function Area(this) -> double {
         return 0.0
     }                                    // takes both defaults
 }
 
-void Describe(Shape s) {
+function Describe(Shape s) {
     print(s.Name())
     print(s.Double())
 }
 
-void main() {
-    Describe(Square { side = 2.0 })
-    Describe(Dot {})
-    Dot d = Dot {}
-    print(d.Name())                      // also callable on the struct directly
-}
+Describe(Square { side = 2.0 })
+Describe(Dot {})
+Dot d = Dot {}
+print(d.Name())                      // also callable on the struct directly
 ```
 
 ```output
@@ -786,7 +788,7 @@ A default that reads a field of the struct:
 module defaultfield
 
 interface Named {
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return this.label
     }
 }
@@ -795,7 +797,7 @@ struct Tag : Named {
     string_view label
 }
 
-void main() {
+function main() {
     Tag t = Tag { label = "x" }
     print(t.Name())
 }
@@ -807,7 +809,7 @@ defaultfield.okay:5:21: error OS2063: a default body of Named sees only Named's 
                         ^
 ```
 
-Fix: add a method to the interface (`string_view Label(this)`) and call it from the default.
+Fix: add a method to the interface (`function Label(this) -> string_view`) and call it from the default.
 
 ### Interfaces that extend another
 
@@ -821,46 +823,42 @@ Shape too, and a type parameter `T: Solid` has Shape's methods. Chains are fine 
   Shape value where a Solid is wanted (OS2002).
 
 ```okayscript run
-module bases
-
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 interface Solid : Shape {
-    double Volume(this)
-    double Density(this) {
+    function Volume(this) -> double
+    function Density(this) -> double {
         return Volume() / Area()         // a default may use the base interface's methods
     }
 }
 
 struct Cube : Solid {
     double s
-    double Area(this) {
+    function Area(this) -> double {
         return 6.0 * s * s
     }
-    double Volume(this) {
+    function Volume(this) -> double {
         return s * s * s
     }
 }
 
-double AreaOf(Shape x) {
+function AreaOf(Shape x) -> double {
     return x.Area()
 }
 
-double Heavy<T: Solid>(T x) {
+function Heavy<T: Solid>(T x) -> double {
     return x.Density() + x.Area()        // a constraint by Solid has Shape's methods too
 }
 
-void main() {
-    Cube c = Cube { s = 3.0 }
-    Solid so = c
-    print(so.Volume())
-    Shape sh = so                        // a Solid value is a Shape value
-    print(sh.Area())
-    print(AreaOf(c))                     // Cube implements Shape through Solid
-    print(Heavy<Cube>(c))
-}
+Cube c = Cube { s = 3.0 }
+Solid so = c
+print(so.Volume())
+Shape sh = so                        // a Solid value is a Shape value
+print(sh.Area())
+print(AreaOf(c))                     // Cube implements Shape through Solid
+print(Heavy<Cube>(c))
 ```
 
 ```output
@@ -882,16 +880,15 @@ void main() {
   interface needs is refused where it is first used (OS2063, naming the instance).
 
 ```okayscript run
-module genericifaces
-import std.mem
+import okay.mem
 
 interface Source<T> {
-    bool Next(ref this, ref T out)
+    function Next(ref this, ref T out) -> bool
 }
 
 interface Sized {
-    unsigned long Count(this)
-    bool Empty(this) {
+    function Count(this) -> unsigned long
+    function Empty(this) -> bool {
         return Count() == 0
     }
 }
@@ -899,7 +896,7 @@ interface Sized {
 struct Range : Source<long> {
     long at
     long end
-    bool Next(ref this, ref long out) {
+    function Next(ref this, ref long out) -> bool {
         if (at >= end) {
             return false
         }
@@ -912,15 +909,15 @@ struct Range : Source<long> {
 // A generic struct that implements an interface: each instance (Stack<long>, Stack<str>) implements it.
 struct Stack<T> : Sized {
     List<T> items
-    void Push(ref this, T v) {
+    function Push(ref this, T v) {
         items.Push(v)
     }
-    unsigned long Count(this) {
+    function Count(this) -> unsigned long {
         return items.Length()
     }
 }
 
-long SumAll<S: Source<long>>(ref S src) {
+function SumAll<S: Source<long>>(ref S src) -> long {
     long total = 0
     long v = 0
     while (src.Next(ref v)) {
@@ -929,19 +926,17 @@ long SumAll<S: Source<long>>(ref S src) {
     return total
 }
 
-void main() {
-    Range r = Range { at = 1, end = 5 }
-    print(SumAll<Range>(ref r))
-    List<Sized> all = List<Sized>()
-    Stack<long> a = Stack<long>()
-    a.Push(4)
-    a.Push(5)
-    all.Push(a)
-    all.Push(Stack<string_view>())
-    for (unsigned long i = 0; i < all.Length(); i++) {
-        print(all.Get(i).Count())
-        print(all.Get(i).Empty())
-    }
+Range r = Range { at = 1, end = 5 }
+print(SumAll<Range>(ref r))
+List<Sized> all = List<Sized>()
+Stack<long> a = Stack<long>()
+a.Push(4)
+a.Push(5)
+all.Push(a)
+all.Push(Stack<string_view>())
+for (unsigned long i = 0; i < all.Length(); i++) {
+    print(all.Get(i).Count())
+    print(all.Get(i).Empty())
 }
 ```
 
@@ -963,48 +958,44 @@ direct calls (no table): "static dispatch". A type argument that does not implem
 Constraints work on generic functions and generic structs.
 
 ```okayscript run
-module main
-
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 interface Named {
-    string_view Name(this)
+    function Name(this) -> string_view
 }
 
 struct Circle : Shape, Named {
     double r
-    double Area(this) { return 3.0 * r * r }
-    string_view Name(this) { return "circle" }
+    function Area(this) -> double { return 3.0 * r * r }
+    function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) { return side * side }
+    function Area(this) -> double { return side * side }
 }
 
-double AreaOf<T: Shape>(T s) {
+function AreaOf<T: Shape>(T s) -> double {
     return s.Area()
 }
 
-string_view Describe<T: Shape + Named>(T s) {
+function Describe<T: Shape + Named>(T s) -> string_view {
     return s.Name()
 }
 
 struct Pair<T: Shape> {
     T a
     T b
-    double Sum(this) { return a.Area() + b.Area() }
+    function Sum(this) -> double { return a.Area() + b.Area() }
 }
 
-void main() {
-    print(AreaOf(Circle { r = 2.0 }))
-    print(AreaOf(Square { side = 1.5 }))
-    print(Describe(Circle { r = 1.0 }))
-    Pair<Square> p = Pair<Square> { a = Square { side = 1.0 }, b = Square { side = 2.0 } }
-    print(p.Sum())
-}
+print(AreaOf(Circle { r = 2.0 }))
+print(AreaOf(Square { side = 1.5 }))
+print(Describe(Circle { r = 1.0 }))
+Pair<Square> p = Pair<Square> { a = Square { side = 1.0 }, b = Square { side = 2.0 } }
+print(p.Sum())
 ```
 
 ```output
@@ -1018,26 +1009,26 @@ circle
 module main
 
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 struct Rock {
     double weight
 }
 
-double AreaOf<T: Shape>(T s) {
+function AreaOf<T: Shape>(T s) -> double {
     return s.Area()
 }
 
-void main() {
+function main() {
     print(AreaOf(Rock { weight = 1.0 }))
 }
 ```
 
 ```text
-main.okay:11:18: error OS2062: Rock does not implement Shape, which AreaOf needs of `T` (used at main.okay:16:11)
-    double AreaOf<T: Shape>(T s) {
-                     ^
+main.okay:11:20: error OS2062: Rock does not implement Shape, which AreaOf needs of `T` (used at main.okay:16:11)
+    function AreaOf<T: Shape>(T s) -> double {
+                       ^
 ```
 
 ## extend: adding methods and interfaces to a type
@@ -1059,8 +1050,8 @@ is how a library's type gets an interface the library never knew about.
 - With `: I`, the type must then have every method of I, its own, added in an `extend`, or a [default](#default-method-bodies)
   (OS2063 otherwise).
 - Refused: a type that is not a struct or class (OS2062), a generic type (OS2011, "extending a generic type is not in
-  the language yet"), a method the type already has (OS2004), and `Init` or `Cleanup` (OS2046: they belong in the
-  type's own declaration).
+  the language yet"), a method the type already has (OS2004), and a constructor or a destructor (OS2046: they belong
+  in the type's own declaration).
 
 ```okayscript file=geometry.okay
 module geometry
@@ -1069,7 +1060,7 @@ module geometry
 public struct Rect {
     public double w
     public double h
-    public double Area(this) {
+    public function Area(this) -> double {
         return w * h
     }
 }
@@ -1077,39 +1068,39 @@ public struct Rect {
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 import geometry
 
 interface Shape {
-    double Area(this)
-    string_view Name(this) {
+    function Area(this) -> double
+    function Name(this) -> string_view {
         return "shape"
     }
 }
 
 // Give the library's Rect this program's interface, and a new method.
 extend geometry.Rect : Shape {
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "rect"
     }
-    double Perimeter(this) {
+    function Perimeter(this) -> double {
         return 2.0 * (w + h)
     }
 }
 
 // An `extend` without an interface only adds methods; several may extend one type.
 extend geometry.Rect {
-    bool IsSquare(this) {
+    function IsSquare(this) -> bool {
         return w == h
     }
 }
 
-void Show(Shape s) {
+function Show(Shape s) {
     print(s.Name())
     print(s.Area())
 }
 
-void main() {
+function main() {
     geometry.Rect r = geometry.Rect { w = 2.0, h = 3.0 }
     print(r.Perimeter())
     print(r.IsSquare())
@@ -1124,7 +1115,7 @@ rect
 6.0
 ```
 
-`Init` and `Cleanup` cannot be added:
+A constructor and a destructor cannot be added:
 
 ```okayscript error=OS2046
 module extendbad
@@ -1134,17 +1125,17 @@ struct P {
 }
 
 extend P {
-    void Cleanup(ref this) {
+    destructor() {
     }
 }
 
-void main() {}
+function main() {}
 ```
 
 ```text
-extendbad.okay:8:10: error OS2046: `Cleanup` belongs in the declaration of P, not in `extend`
-        void Cleanup(ref this) {
-             ^
+extendbad.okay:8:5: error OS2046: the destructor belongs in the declaration of P, not in `extend`
+        destructor() {
+        ^
 ```
 
 ## is and as
@@ -1159,23 +1150,21 @@ On an interface value:
   would copy it); use `if (x is T name)` for those.
 
 ```okayscript run
-module main
-
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 struct Circle : Shape {
     double r
-    double Area(this) { return 3.0 * r * r }
+    function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Label : Shape {
     string text
-    double Area(this) { return 0.0 }
+    function Area(this) -> double { return 0.0 }
 }
 
-void Look(Shape s) {
+function Look(Shape s) {
     if (s is Label l) {
         print(l.text.AsStr())
     }
@@ -1186,14 +1175,12 @@ void Look(Shape s) {
     }
 }
 
-void main() {
-    Shape one = Circle { r = 2.0 }
-    Shape two = Label { text = string("hello") }
-    print(one is Circle)
-    print(two is Circle)
-    Look(one)
-    Look(two)
-}
+Shape one = Circle { r = 2.0 }
+Shape two = Label { text = string("hello") }
+print(one is Circle)
+print(two is Circle)
+Look(one)
+Look(two)
 ```
 
 ```output
@@ -1213,37 +1200,35 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 
 | Operator | Method | Shape |
 |---|---|---|
-| `a + b` | `Plus` | `T Plus(this, U other)` |
-| `a - b` | `Minus` | `T Minus(this, U other)` |
-| `a * b` | `Times` | `T Times(this, U other)` |
-| `a / b` | `Divide` | `T Divide(this, U other)` |
-| `a % b` | `Remainder` | `T Remainder(this, U other)` |
-| `-a` | `Negate` | `T Negate(this)` |
-| `a == b`, `a != b` | `Equals` | `bool Equals(this, T other)` (OS2065 for another result) |
+| `a + b` | `Plus` | `function Plus(this, U other) -> T` |
+| `a - b` | `Minus` | `function Minus(this, U other) -> T` |
+| `a * b` | `Times` | `function Times(this, U other) -> T` |
+| `a / b` | `Divide` | `function Divide(this, U other) -> T` |
+| `a % b` | `Remainder` | `function Remainder(this, U other) -> T` |
+| `-a` | `Negate` | `function Negate(this) -> T` |
+| `a == b`, `a != b` | `Equals` | `function Equals(this, T other) -> bool` (OS2065 for another result) |
 | `a < b`, `<=`, `>`, `>=` | `Compare` | a signed whole number: below 0, 0 or above 0 (OS2065 otherwise) |
-| `x[i]` (read) | `Get` | `ref T Get(this, I i)` |
-| `x[i] = v`, `x[i] += v` | `At` | `ref T At(ref this, I i)` |
+| `x[i]` (read) | `Get` | `function Get(this, I i) -> ref T` |
+| `x[i] = v`, `x[i] += v` | `At` | `function At(ref this, I i) -> ref T` |
 
 `a += b` means `a = a + b` (the same for the other compound operators). The other operand may be of another type
-(`V2 Times(this, float s)` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
+(`function Times(this, float s) -> V2` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
 `List` and `Map` have `Get` and `At`, so `list[i]` and `map[key] = v` work.
 
 ```okayscript run
-module main
-
 struct V2 {
     float x
     float y
-    V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
-    V2 Minus(this, V2 o) { return V2 { x = x - o.x, y = y - o.y } }
-    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
-    V2 Negate(this) { return V2 { x = -x, y = -y } }
-    bool Equals(this, V2 o) { return x == o.x && y == o.y }
+    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
+    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 struct Money {
     long cents
-    int Compare(this, Money o) {
+    function Compare(this, Money o) -> int {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
@@ -1252,26 +1237,24 @@ struct Money {
 
 struct Triple {
     int[3] v
-    ref int Get(this, unsigned long i) { return v[i] }
-    ref int At(ref this, unsigned long i) { return v[i] }
+    function Get(this, unsigned long i) -> ref int { return v[i] }
+    function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
-void main() {
-    V2 a = V2 { x = 1.0, y = 2.0 }
-    V2 b = V2 { x = 0.5, y = 4.0 }
-    V2 c = a + b * 2.0 - -a
-    print(c.x)
-    print(c.y)
-    print(a == a)
-    print(a != b)
-    c += a
-    print(c.x)
-    print(Money { cents = 150 } < Money { cents = 275 })
-    Triple t = Triple { v = [1, 2, 3] }
-    t[1] = 20
-    t[2] += 5
-    print(t[0] + t[1] + t[2])
-}
+V2 a = V2 { x = 1.0, y = 2.0 }
+V2 b = V2 { x = 0.5, y = 4.0 }
+V2 c = a + b * 2.0 - -a
+print(c.x)
+print(c.y)
+print(a == a)
+print(a != b)
+c += a
+print(c.x)
+print(Money { cents = 150 } < Money { cents = 275 })
+Triple t = Triple { v = [1, 2, 3] }
+t[1] = 20
+t[2] += 5
+print(t[0] + t[1] + t[2])
 ```
 
 ```output
@@ -1296,7 +1279,7 @@ counted: the object ends when its last reference ends. Copying a class variable 
 sees the same fields. Memory rules (counts, `weak` fields, the leak report) are on
 [Memory Management](Memory-Management#classes-shared-objects-with-reference-counts).
 
-What is the same as a struct: fields, field starting values, methods, `Init`, `Cleanup`, operators, interfaces,
+What is the same as a struct: fields, field starting values, methods, the constructor and the destructor, operators, interfaces,
 generics (`class Box2<T>`), `is`/`as`.
 
 What is different:
@@ -1313,45 +1296,41 @@ What is different:
 | crosses the C boundary | if made of numbers and pointers | never (OS2041) |
 | goes to another thread | if Transferable | only a `shareable class` |
 
-`C(args)` makes an object and runs `Init`; `C { field = value }` makes one without `Init` (a field left out takes its
+`C(args)` makes an object and runs its constructor; `C { field = value }` makes one without it (a field left out takes its
 starting value; a `weak` field left out starts empty).
 
 ```okayscript run
-module main
-
 interface Describes {
-    string_view Kind(this)
+    function Kind(this) -> string_view
 }
 
 class Account : Describes {
     string_view owner
     long cents
 
-    void Init(ref this, string_view who) {
+    constructor(string_view who) {
         owner = who
     }
-    void Deposit(ref this, long amount) {
+    function Deposit(ref this, long amount) {
         cents += amount
     }
-    string_view Kind(this) { return "account" }
+    function Kind(this) -> string_view { return "account" }
 }
 
-void PayInterest(Account a) {
+function PayInterest(Account a) {
     a.cents += a.cents / 10        // allowed: the object is shared
 }
 
-void main() {
-    Account mine = Account("Ann")
-    Account same = mine
-    same.Deposit(1000)
-    PayInterest(mine)
-    print(mine.cents)
-    print(mine == same)
-    Account other = Account { owner = "Bob", cents = 5 }
-    print(other == mine)
-    Describes d = other
-    print(d.Kind())
-}
+Account mine = Account("Ann")
+Account same = mine
+same.Deposit(1000)
+PayInterest(mine)
+print(mine.cents)
+print(mine == same)
+Account other = Account { owner = "Bob", cents = 5 }
+print(other == mine)
+Describes d = other
+print(d.Kind())
 ```
 
 ```output
@@ -1367,7 +1346,7 @@ account
 
 `shareable class` is a class whose reference count is changed with atomic CPU instructions, so its objects may be used
 by several threads at once. In exchange, every field must be safe to read from several threads (OS2097: numbers,
-`Atomic`, `Mutex`, `Channel`, `Shared`, other shareable classes, immutable data) and fields are set only in `Init` and
+`Atomic`, `Mutex`, `Channel`, `Shared`, other shareable classes, immutable data) and fields are set only in the constructor and
 by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` field. See
 [Multithreading and Async](Multithreading-and-Async#shareable-classes) for an example.
 
@@ -1386,14 +1365,14 @@ module geo
 public struct Vec2 {
     double x
     double y
-    double Length2(this) { return x * x + y * y }
+    function Length2(this) -> double { return x * x + y * y }
 }
 
-public Vec2 Make(double x, double y) {
+public function Make(double x, double y) -> Vec2 {
     return Vec2 { x = x, y = y }
 }
 
-double Helper() {
+function Helper() -> double {
     return 1.0
 }
 ```
@@ -1402,7 +1381,7 @@ double Helper() {
 module main
 import geo
 
-void main() {
+function main() {
     geo.Vec2 v = geo.Make(3.0, 4.0)
     print(v.Length2())
     print(v.x)
@@ -1416,12 +1395,11 @@ void main() {
 
 Fields and methods of a public struct can be used from any module whether or not they are marked `public` (the
 compiler accepts the word on them, but does not check it today). The prelude's public names (`print`, `List`, `Map`,
-`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `std.core`, `std.mem`, `std.collections` and `std.text`)
+`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `okay.core`, `okay.mem`, `okay.collections` and `okay.text`)
 are usable everywhere without an import or a module name.
 
 ## Not done yet
 
-- `??` and `?.` on optional values (stage 4 of the design note, section 11); use `match`.
 - `extend` of a generic type, an interface that extends more than one other, a constraint on an interface's own type
   parameter, and methods with type parameters of their own (each OS2011).
 - `const` generic parameters.
@@ -1436,7 +1414,7 @@ are usable everywhere without an import or a module name.
   interfaces).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
-- Standard library: `okayscript/std/core.okay` (`Optional<T>`).
+- Standard library: `okayscript/okay/core.okay` (`Optional<T>`).
 - Tests: `okayscript/native/tests/run/` `structs_basic`, `field_starting_values`, `methods_basic`, `enum_match`,
   `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
   `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; `tests/bad/` for the

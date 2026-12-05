@@ -1,5 +1,5 @@
 module thread_thread_results
-import std.thread
+import okay.thread
 
 // spawn with copied arguments and results of several kinds: a whole number, a float, a struct, nothing.
 struct Pair {
@@ -7,26 +7,26 @@ struct Pair {
     double b
 }
 
-long Square(long x) {
+function Square(long x) -> long {
     return x * x
 }
 
-double Half(double x, int n) {
+function Half(double x, int n) -> double {
     return x / 2.0 + (n as double)
 }
 
-Pair Make(long a, double b) {
+function Make(long a, double b) -> Pair {
     return Pair { a = a * 10, b = b * 3.0 }
 }
 
-long SumPair(Pair p) {
+function SumPair(Pair p) -> long {
     return p.a + (p.b as long)
 }
 
-void Nothing() {
+function Nothing() {
 }
 
-void main() {
+function main() {
     var h1 = spawn Square(7)
     var h2 = spawn Half(5.0, 3)
     var h3 = spawn Make(4, 1.5)

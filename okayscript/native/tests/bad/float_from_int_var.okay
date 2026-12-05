@@ -1,6 +1,6 @@
 module b2
 
-void main() {
+function main() {
     int n = 3
     double x = n
 }

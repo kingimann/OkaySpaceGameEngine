@@ -1,0 +1,8 @@
+module m
+// OS2103 (round E1, X6): an `if` that gives a value needs `else`
+
+function main() {
+    long x = 3
+    long y = if (x > 2) 10
+    print(y)
+}

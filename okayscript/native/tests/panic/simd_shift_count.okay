@@ -1,7 +1,7 @@
 module simd_shift_count
 
 // A vector shift by a count that is not a constant is checked while running: 32 is past the width of int lanes.
-void main() {
+function main() {
     i32x4 v = i32x4(1, 2, 3, 4)
     int s = 30
     while (s <= 32) {

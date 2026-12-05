@@ -1,0 +1,7 @@
+module old_std_import
+// OS2102: the library's modules are okay.*, not std.* (a test of the refused old name)
+import std.math
+
+function main() {
+    print(math.Sqrt(4.0))
+}

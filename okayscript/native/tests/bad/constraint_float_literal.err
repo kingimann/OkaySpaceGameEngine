@@ -1,0 +1,1 @@
+bad/constraint_float_literal.okay:5:16: error OS2124: a float literal where a T is wanted needs `T: math.Floating` (a type parameter has only what its constraints give)

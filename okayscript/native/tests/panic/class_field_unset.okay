@@ -9,12 +9,12 @@ class Part {
 class Machine {
     Part main
     long size
-    void Init(ref this, long s) {
+    constructor(long s) {
         size = s
     }
 }
 
-void main() {
+function main() {
     print(1)
     Machine m = Machine(3)
     print(m.size)

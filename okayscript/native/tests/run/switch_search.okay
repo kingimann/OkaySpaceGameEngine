@@ -4,7 +4,7 @@ module switchsearch
 // must still reach its own case, values between and around the cases the default, for signed, unsigned and narrow
 // types, the extremes included. Each function is checked against the same choice written as a chain of ifs.
 
-long Signed(long x) {
+function Signed(long x) -> long {
     switch (x) {
     case -9223372036854775807 - 1: return 1
     case -1000: return 2
@@ -19,7 +19,7 @@ long Signed(long x) {
     }
 }
 
-long SignedIfs(long x) {
+function SignedIfs(long x) -> long {
     if (x == -9223372036854775807 - 1) { return 1 }
     if (x == -1000) { return 2 }
     if (x == -1) { return 3 }
@@ -32,7 +32,7 @@ long SignedIfs(long x) {
     return 0
 }
 
-long Unsigned(unsigned long x) {
+function Unsigned(unsigned long x) -> long {
     switch (x) {
     case 0: return 1
     case 5: return 2
@@ -44,7 +44,7 @@ long Unsigned(unsigned long x) {
     return 0
 }
 
-long UnsignedIfs(unsigned long x) {
+function UnsignedIfs(unsigned long x) -> long {
     if (x == 0) { return 1 }
     if (x == 5) { return 2 }
     if (x == 6) { return 3 }
@@ -54,7 +54,7 @@ long UnsignedIfs(unsigned long x) {
     return 0
 }
 
-long Small(signed char x) {
+function Small(signed char x) -> long {
     switch (x) {
     case -128: return 1
     case -2: return 2
@@ -66,7 +66,7 @@ long Small(signed char x) {
     }
 }
 
-long SmallIfs(signed char x) {
+function SmallIfs(signed char x) -> long {
     if (x == -128) { return 1 }
     if (x == -2) { return 2 }
     if (x == 0) { return 3 }
@@ -76,7 +76,7 @@ long SmallIfs(signed char x) {
     return 0
 }
 
-void main() {
+function main() {
     long[22] probes = [-9223372036854775807 - 1, -9223372036854775807, -1001, -1000, -999, -2, -1, 0, 1, 2, 3, 4,
                       16, 17, 18, 999999, 1000000, 1000001, 9223372036854775806, 9223372036854775807, 100, -100]
     long wrong = 0

@@ -1,17 +1,17 @@
 module thread_channel_stages
-import std.thread
-import std.mem
-import std.sync
+import okay.thread
+import okay.mem
+import okay.sync
 
 // Three stages: numbers -> squares -> a sum, two Channels, each stage its own thread; Strings go through as well.
-void Numbers(own sync.Shared<sync.Channel<long>> out, long n) {
+function Numbers(own sync.Shared<sync.Channel<long>> out, long n) {
     for (long i = 1; i <= n; i++) {
         out.Get().Send(i)
     }
     out.Get().Close()
 }
 
-void Squares(own sync.Shared<sync.Channel<long>> inp, own sync.Shared<sync.Channel<string>> out) {
+function Squares(own sync.Shared<sync.Channel<long>> inp, own sync.Shared<sync.Channel<string>> out) {
     long v = 0
     while (inp.Get().Receive(ref v)) {
         string s = string("")
@@ -21,7 +21,7 @@ void Squares(own sync.Shared<sync.Channel<long>> inp, own sync.Shared<sync.Chann
     out.Get().Close()
 }
 
-long Total(own sync.Shared<sync.Channel<string>> inp) {
+function Total(own sync.Shared<sync.Channel<string>> inp) -> long {
     long sum = 0
     string s = string("")
     while (inp.Get().Receive(ref s)) {
@@ -33,7 +33,7 @@ long Total(own sync.Shared<sync.Channel<string>> inp) {
     return sum
 }
 
-long Run() {
+function Run() -> long {
     var a = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
     var b = sync.Shared<sync.Channel<string>>(sync.Channel<string>(3))
     var t3 = spawn Total(b.Clone())
@@ -44,7 +44,7 @@ long Run() {
     return t3.Join()
 }
 
-void main() {
+function main() {
     print(Run())
     print(mem.LiveBlocks())
 }

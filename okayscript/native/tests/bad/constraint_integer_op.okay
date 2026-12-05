@@ -1,0 +1,7 @@
+module constraint_integer_op
+import okay.math
+// Round E2: `%` needs math.Integer; math.Number has float and double too (OS2124).
+function Odd<T: math.Number>(T x) -> bool {
+    return x % 2 == 1
+}
+function main() {}

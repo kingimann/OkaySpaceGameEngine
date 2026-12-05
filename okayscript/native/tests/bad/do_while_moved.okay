@@ -1,9 +1,9 @@
 module dowhilemoved
 
-void Keep(own string s) {
+function Keep(own string s) {
 }
 
-void main() {
+function main() {
     string s = string("x")
     int i = 0
     do {

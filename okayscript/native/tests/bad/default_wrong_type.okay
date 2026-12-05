@@ -1,6 +1,6 @@
 module default_wrong_type
-int Twice(int a = "two") {
+function Twice(int a = "two") -> int {
     return a * 2
 }
-void main() {
+function main() {
 }

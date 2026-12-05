@@ -1,6 +1,6 @@
 module b7
 
-void main() {
+function main() {
     bool b = true
     switch (b) {
         default: print(1)

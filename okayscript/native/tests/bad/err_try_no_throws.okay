@@ -5,14 +5,14 @@ enum E {
     Fail,
 }
 
-int Get() throws E {
+function Get() -> int throws E {
     return 1
 }
 
-int Twice() {
+function Twice() -> int {
     return try Get() * 2
 }
 
-void main() {
+function main() {
     print(Twice())
 }

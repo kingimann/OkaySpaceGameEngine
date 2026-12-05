@@ -5,7 +5,7 @@ module dynamic_json_big
 // (about 1.6 MB of text) is read, walked, printed back byte for byte the same, and everything is given back
 // (LiveBlocks() is 0).
 
-void Deep(long levels, bool objects) {
+function Deep(long levels, bool objects) {
     string text = string("")
     for (long i = 0; i < levels; i++) {
         if (objects) {
@@ -34,7 +34,7 @@ void Deep(long levels, bool objects) {
     }
 }
 
-void Big() {
+function Big() {
     string text = string("[")
     for (long i = 0; i < 20000; i++) {
         if (i > 0) {
@@ -80,7 +80,7 @@ void Big() {
     }
 }
 
-void main() {
+function main() {
     Deep(512, false)
     Deep(513, false)
     Deep(512, true)

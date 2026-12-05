@@ -1,0 +1,9 @@
+module m
+// OS2104 (round E1, X13): a pattern after `is` names a value only as a test of an `if` or `while` condition
+
+function main() {
+    long? h = 4
+    if (!(h is Has(v))) {
+        print(0)
+    }
+}

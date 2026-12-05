@@ -1,6 +1,6 @@
 module bu1
 import lib
 
-void main() {
+function main() {
     print(lib.nothing())
 }

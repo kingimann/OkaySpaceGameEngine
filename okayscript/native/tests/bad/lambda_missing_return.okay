@@ -1,6 +1,6 @@
 module lambda_missing_return
 // A lambda with a result must return on every path (section 29).
-void main() {
+function main() {
     (int) => int f = (int x) => {
         if (x > 0) {
             return 1

@@ -1,6 +1,6 @@
 module simd_load_type
 
-void main() {
+function main() {
     int[8] d
     f32x4 a = f32x4.Load(d, 0)
 }

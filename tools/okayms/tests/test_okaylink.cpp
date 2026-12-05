@@ -1067,14 +1067,22 @@ uint32_t u32_at(const uint8_t* p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-std::vector<std::string> image_section_names(const std::vector<uint8_t>& image) {
-    std::vector<std::string> names;
-    if (image.size() < 0x40) return names;
+// Where an image's section table starts (file offset) and how many 40-byte headers it has (PE Format: "COFF File
+// Header", "Section Table"). The one reader of these fields for the tests below.
+struct SectionTable { size_t first; uint16_t count; };
+SectionTable image_section_table(const std::vector<uint8_t>& image) {
     const uint32_t pe = u32_at(image.data() + 0x3C);
     const uint16_t count = static_cast<uint16_t>(image[pe + 6] | (image[pe + 7] << 8));
     const uint16_t opt_size = static_cast<uint16_t>(image[pe + 20] | (image[pe + 21] << 8));
-    for (uint16_t i = 0; i < count; ++i) {
-        const size_t at = pe + 24u + opt_size + i * 40u;
+    return {pe + 24u + opt_size, count};
+}
+
+std::vector<std::string> image_section_names(const std::vector<uint8_t>& image) {
+    std::vector<std::string> names;
+    if (image.size() < 0x40) return names;
+    const SectionTable table = image_section_table(image);
+    for (uint16_t i = 0; i < table.count; ++i) {
+        const size_t at = table.first + i * 40u;
         if (at + 40 > image.size()) break;
         std::string name(reinterpret_cast<const char*>(image.data() + at), 8);
         names.push_back(name.substr(0, name.find('\0')));
@@ -1204,6 +1212,125 @@ void test_windows_loader_rules(Tally& tally) {
     CHECK(tally, has(capture(pedump_tool() + " --check " + g_dir + "/sub2.dll"), "layout ok"));
 }
 
+// Thread-local storage laid out the way the MSVC C runtime expects (the "thread_local" case of the link.exe comparison
+// job: okay-link's program printed "thread 7143530 main 0 100" where link.exe's printed "thread 109 main 3 100").
+// The runtime's tlssup.obj puts `_tls_start` in ".tls" and `_tls_end` in ".tls$ZZZ", and its `_tls_used` directory
+// names both; cl puts each thread_local in ".tls$" and reaches it with a SECREL relocation (its offset from the start of
+// the image section .tls). "PE Format", "Grouped Sections (Object Only)": the contributions are ordered by their full
+// names, so ".tls" (no '$') comes before ".tls$" (a '$' with nothing after it), even when the object holding ".tls$" is
+// given first. Before the fix both had the empty key, object order won, and the variables were placed before
+// `_tls_start`: outside the template the loader copies for each thread.
+uint64_t u64_at(const uint8_t* p) { return static_cast<uint64_t>(u32_at(p)) | (static_cast<uint64_t>(u32_at(p + 4)) << 32); }
+
+// The file offset of an RVA, or 0 when no section's raw data holds it.
+size_t image_rva_offset(const std::vector<uint8_t>& image, uint32_t rva) {
+    const SectionTable table = image_section_table(image);
+    for (uint16_t i = 0; i < table.count; ++i) {
+        const uint8_t* h = image.data() + table.first + i * 40u;
+        const uint32_t va = u32_at(h + 12), raw_size = u32_at(h + 16), raw_at = u32_at(h + 20);
+        if (rva >= va && rva < va + raw_size) return raw_at + (rva - va);
+    }
+    return 0;
+}
+
+void test_msvc_tls_layout(Tally& tally) {
+    std::printf("msvc_tls_layout\n");
+    constexpr uint32_t kAlign4 = 0x00300000;
+    const uint32_t data_flags = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnMemWrite;
+    // The user's object, first: entry: mov eax, [rcx + secrel counter]; ret. `counter` is a thread_local holding 3.
+    ObjectFile user;
+    user.origin = "tls.obj";
+    Section text = code_section({0x8B, 0x81, 0, 0, 0, 0, 0xC3});
+    Relocation secrel;
+    secrel.offset = 2;
+    secrel.symbol = 1;  // counter
+    secrel.type = okayms::kRelAmd64Secrel;
+    text.relocations.push_back(secrel);
+    user.sections.push_back(text);
+    Section vars;
+    vars.name = ".tls$";
+    vars.data = {3, 0, 0, 0};
+    vars.characteristics = data_flags | kAlign4;
+    user.sections.push_back(vars);
+    user.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    user.symbols.push_back(make_symbol("counter", 2, okayms::kClassExternal));
+    user.symbols.push_back(make_symbol("_tls_used", 0, okayms::kClassExternal));  // what pulls tlssup in
+
+    // The runtime's object, second: _tls_start (".tls"), _tls_end (".tls$ZZZ"), _tls_index, the callback list and
+    // _tls_used, the IMAGE_TLS_DIRECTORY64 {Start, End, AddressOfIndex, AddressOfCallBacks, SizeOfZeroFill, Flags}.
+    ObjectFile sup;
+    sup.origin = "tlssup.obj";
+    Section start;
+    start.name = ".tls";
+    start.data = {0xA1};
+    start.characteristics = data_flags | okayms::kScnAlign8;
+    Section end;
+    end.name = ".tls$ZZZ";
+    end.data = {0xB2};
+    end.characteristics = data_flags | okayms::kScnAlign8;
+    Section index;
+    index.name = ".data";
+    index.data.assign(8, 0);
+    index.characteristics = data_flags | okayms::kScnAlign8;
+    Section callbacks;
+    callbacks.name = ".CRT$XLA";
+    callbacks.data.assign(8, 0);
+    callbacks.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+    Section dir;
+    dir.name = ".rdata$T";
+    dir.data.assign(40, 0);
+    dir.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+    for (uint32_t i = 0; i < 4; ++i) {
+        Relocation r;
+        r.offset = i * 8;
+        r.symbol = i;  // _tls_start, _tls_end, _tls_index, __xl_a
+        r.type = okayms::kRelAmd64Addr64;
+        dir.relocations.push_back(r);
+    }
+    sup.sections = {start, end, index, callbacks, dir};
+    sup.symbols.push_back(make_symbol("_tls_start", 1, okayms::kClassExternal));
+    sup.symbols.push_back(make_symbol("_tls_end", 2, okayms::kClassExternal));
+    sup.symbols.push_back(make_symbol("_tls_index", 3, okayms::kClassExternal));
+    sup.symbols.push_back(make_symbol("__xl_a", 4, okayms::kClassExternal));
+    sup.symbols.push_back(make_symbol("_tls_used", 5, okayms::kClassExternal));
+
+    auto linked = okayms::link_executable({user, sup}, {});
+    CHECK(tally, linked.ok());
+    if (!linked.ok()) {
+        std::fprintf(stderr, "  %s\n", linked.error.c_str());
+        return;
+    }
+    const std::vector<uint8_t>& image = linked.value;
+    const uint32_t pe = u32_at(image.data() + 0x3C);
+    const uint64_t base = u64_at(image.data() + pe + 24 + 24);
+    const uint32_t tls_rva = image_section_rva(image, ".tls");
+    const uint32_t dir_rva = u32_at(image.data() + pe + 24 + 112 + 9 * 8);  // data directory 9: TLS
+    const size_t dir_at = image_rva_offset(image, dir_rva);
+    const size_t tls_at = image_rva_offset(image, tls_rva);
+    CHECK(tally, tls_rva != 0 && dir_rva != 0 && dir_at != 0 && tls_at != 0);
+    if (tls_rva == 0 || dir_at == 0 || tls_at == 0) return;
+    const uint64_t start_va = u64_at(image.data() + dir_at), end_va = u64_at(image.data() + dir_at + 8);
+    // ".tls" first: _tls_start is the start of the image section, so the template the loader copies starts there.
+    CHECK(tally, start_va == base + tls_rva && image[tls_at] == 0xA1);
+    // The SECREL field: counter's offset in .tls, after _tls_start and inside the template, holding 3.
+    size_t code_at = 0;
+    for (size_t i = 0; i + 7 <= image.size(); ++i)
+        if (image[i] == 0x8B && image[i + 1] == 0x81 && image[i + 6] == 0xC3) code_at = i;
+    CHECK(tally, code_at != 0);
+    const uint32_t secrel_value = code_at != 0 ? u32_at(image.data() + code_at + 2) : 0;
+    CHECK(tally, secrel_value == 4);
+    CHECK(tally, start_va + secrel_value + 4 <= end_va && image[tls_at + secrel_value] == 3);
+    // _tls_end (".tls$ZZZ") is last: the end address is past the variables.
+    CHECK(tally, image[tls_at + (end_va - start_va)] == 0xB2);
+    std::string error;
+    const std::string path = g_dir + "/msvc-tls.exe";
+    CHECK(tally, okayms::write_file(path, image, &error));
+    const std::string checked = capture(pedump_tool() + " --check " + path);
+    CHECK(tally, has(checked, "layout ok"));
+    std::printf("  .tls before .tls$: start %s, counter at .tls+%u, %s\n", start_va == base + tls_rva ? "at _tls_start" : "WRONG",
+                secrel_value, checked.c_str());
+}
+
 // Debug information (round 3): the program compiled with -gdwarf-4 asks dbghelp for its own functions' names and lines
 // (as the engine's crash handler does). Linked through g++ by GNU ld and by okay-link (DWARF sections kept, COFF symbol
 // table written), both must print the same; with -s both lose the names. Wine only (okay-winrun has no dbghelp).
@@ -1267,7 +1394,8 @@ int main(int argc, char** argv) {
     test_engine_object_forms(tally);
     test_weak_undefined_call(tally);
     test_windows_loader_rules(tally);
-    int tests = 8;
+    test_msvc_tls_layout(tally);
+    int tests = 9;
     if (sh("command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-ar >/dev/null") != 0) {
         std::printf("skipping the MinGW programs: x86_64-w64-mingw32-g++ is not installed\n");
         return tally.finish(tests);

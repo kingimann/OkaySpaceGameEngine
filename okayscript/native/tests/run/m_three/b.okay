@@ -1,9 +1,9 @@
 module b
 
-public int base() {
+public function base() -> int {
     return 10
 }
 
-public int twice(int v) {
+public function twice(int v) -> int {
     return v * 2
 }

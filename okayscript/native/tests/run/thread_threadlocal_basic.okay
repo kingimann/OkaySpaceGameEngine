@@ -1,23 +1,23 @@
 module thread_threadlocal_basic
-import std.thread
+import okay.thread
 
 // Each thread has its own copy of a threadlocal variable, starting from its starting value.
 threadlocal long counter = 5
 threadlocal string_view label = "start"
 
-long Bump(long n) {
+function Bump(long n) -> long {
     for (long i = 0; i < n; i++) {
         counter++
     }
     return counter
 }
 
-long LabelLength() {
+function LabelLength() -> long {
     label = "a longer label"
     return label.Length() as long
 }
 
-void main() {
+function main() {
     counter = 100
     var a = spawn Bump(1000)
     var b = spawn Bump(2000)

@@ -3,5 +3,5 @@ module err_cfunc_throws
 enum E {
     Fail,
 }
-void Use(extern "C" (long) => long throws E f) {}
-void main() {}
+function Use(extern "C" (long) => long throws E f) {}
+function main() {}

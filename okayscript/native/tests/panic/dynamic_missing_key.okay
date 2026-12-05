@@ -2,7 +2,7 @@ module dynamic_missing_key
 
 // Reading a key a dynamic map does not have is a panic (design note 62); Has asks first, and writing adds the key.
 
-void main() {
+function main() {
     dynamic m = DynamicMap()
     m["here"] = 1
     print(m.Has("gone"))

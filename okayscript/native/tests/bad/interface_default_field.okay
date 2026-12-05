@@ -1,14 +1,14 @@
 module interface_default_field
 // A default body sees only the interface's methods, not the fields of the struct that takes it (design note 2.3).
 interface Named {
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return this.label
     }
 }
 struct Tag : Named {
     string_view label
 }
-void main() {
+function main() {
     Tag t = Tag { label = "x" }
     print(t.Name())
 }

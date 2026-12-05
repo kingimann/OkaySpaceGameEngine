@@ -16,6 +16,8 @@ namespace native {
 struct Type;  // Check.hpp
 struct Expr;
 struct FuncDecl;
+struct Stmt;
+struct Pattern;
 
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
@@ -50,6 +52,15 @@ enum class ExprKind {
     IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
                 // captures (as the code around it sees them)
+    // Expressiveness round E1 (2026-12-05):
+    IfExpr,     // if (kids[0]) kids[1] else kids[2]: a value; op "?." when it is `a?.b` read as
+                // `if (a is Has($o)) $o.b else None`
+    MatchExpr,  // match (kids[0]) { pattern => kids[1 + i] }: `stmt` holds the arms (patterns and guards; no bodies)
+    Leave,      // `throw E.Case`, or `return v` / `continue` / `break` after `catch`: `stmt` is that statement; it gives
+                // no value (the code after it does not run)
+    Coalesce,   // kids[0] ?? kids[1]: the value inside a `T?`, or kids[1] (only worked out when kids[0] is None)
+    With,       // kids[0] with { fieldNames[i] = kids[1 + i] }: a copy of kids[0] (moved when it needs cleanup) with
+                // those fields changed
 };
 
 struct Expr {
@@ -110,6 +121,11 @@ struct Expr {
     // lane numbers of a Shuffle.
     int vecOp = 0;
     std::vector<int> vecPick;
+    // Expressiveness round E1.
+    std::shared_ptr<Stmt> stmt;        // MatchExpr: a Match statement holding the arms; Leave: the statement it runs
+    std::shared_ptr<Pattern> pattern;  // IsType written `x is Case(..)`: the pattern tested on an enum value
+    int errFrom = -1;                  // filled by the checker: a `try` call whose error becomes case errFrom of errTo
+    const Type* errTo = nullptr;       // (an enum case written `Case(from E e)`)
 };
 
 enum class StmtKind {
@@ -123,14 +139,20 @@ enum class StmtKind {
     Match,     // match (expr) { arms }: one arm per case, tried in order
     Throw,     // throw expr: the error goes to the enclosing `try { } catch` block, or up to the caller (design note 35)
     TryCatch,  // try thenS catch (declType name) elseS: an error of a `try` call or `throw` in thenS runs elseS
+    // `when T == float { thenS } else elseS` in a generic (round E2): `choice` compares type parameters with types
+    // (Binary "==" / "!=" with kids[0] the parameter's Name and `type` the type; "&&", "||", "!"; Bool for a build
+    // constant). elseS is another TypeChoice, a Block or null. The checker replaces it by the chosen block.
+    TypeChoice,
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
 // with patterns for its data (`Number(v)`, `Shape.Rect(w, _)`).
 struct Pattern {
-    enum class Kind { Wild, Bind, Literal, Variant } kind = Kind::Wild;
+    enum class Kind { Wild, Bind, Literal, Variant, Range } kind = Kind::Wild;
     std::string name;                    // Bind: the new name; Variant: the case (maybe `Enum.Case` or `lib.Enum.Case`)
-    std::unique_ptr<Expr> literal;       // Literal
+    std::unique_ptr<Expr> literal;       // Literal; Range: the low end
+    std::unique_ptr<Expr> high;          // Range: the high end (`'a'..='z'` includes it, `0..10` does not)
+    bool inclusive = false;              // Range written with `..=`
     std::vector<Pattern> subs;           // Variant: one per field of the case's data
     bool hasParens = false;              // Variant written with ( )
     int line = 0;
@@ -169,9 +191,10 @@ struct Stmt {
 
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
-    // ForEach over a dynamic list or map (design note 62), filled by the checker: std.dynamic's LoopItems and Count
+    // ForEach over a dynamic list or map (design note 62), filled by the checker: okay.dynamic's LoopItems and Count
     int dynItems = -1, dynCount = -1;
     std::vector<MatchArm> arms;  // Match
+    std::unique_ptr<Expr> choice;  // TypeChoice: the condition
 };
 
 struct MatchArm {
@@ -229,6 +252,9 @@ struct FuncDecl {
     bool isMethod = false;
     ParamMode thisMode = ParamMode::Read;
     std::vector<TypeParam> typeParams;  // a generic function
+    // The `main` the parser makes from the top-level statements of a program file (design note 65): its body is those
+    // statements in written order; its position is the first statement's.
+    bool generated = false;
 };
 
 struct FieldDecl {
@@ -242,6 +268,9 @@ struct FieldDecl {
     // `weak Node parent` (design note 38): a reference to a class object that does not keep it alive; reading it gives
     // `Node?` (none once the object is gone). Only in a struct or class, only to a class.
     bool isWeak = false;
+    // An enum case's value written `from E e` (`Parse(from ParseError e)`): in a function that throws this enum, the
+    // error E of a `try` call becomes this case (expressiveness round E1, X14).
+    bool isFrom = false;
 };
 
 struct StructDecl {
@@ -301,6 +330,20 @@ struct EnumDecl {
     std::vector<TypeParam> typeParams;
 };
 
+// The library's modules are `okay.<name>`, the file okayscript/okay/<name>.okay (inside the compiler, StdFiles.hpp),
+// which messages name `okay/<name>.okay` (owner, 2026-12-05: "instead of std.core can we do okay.core").
+inline bool IsLibraryModule(const std::string& module) { return module.compare(0, 5, "okay.") == 0; }
+inline bool IsLibraryPath(const std::string& path) { return path.compare(0, 5, "okay/") == 0; }
+// The library's old names, `std` and `std.<name>`: refused with OS2102, which names the new one.
+inline bool IsOldLibraryName(const std::string& name) { return name == "std" || name.compare(0, 4, "std.") == 0; }
+// OS2102's message for the old name `module` (`std` or `std.<name>`); `word` is what to write it after.
+inline std::string OldLibraryMessage(const std::string& module, const char* word = "import") {
+    if (module == "std")
+        return "`std` is now `okay`: the library's modules are `okay.<name>` (write `import okay.math`, then `math.Sqrt`)";
+    const std::string now = "okay" + module.substr(3);
+    return "`" + module + "` is now `" + now + "`: write `" + word + " " + now + "`";
+}
+
 struct ImportDecl {
     std::string path;
     std::string alias;
@@ -332,7 +375,13 @@ struct ModuleFile {
     std::vector<ExtendDecl> extends;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
-    bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs std.dynamic (design note 62)
+    bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
+    // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level
+    // statements became the generated `main` (generatedMain); topVars are the variables those statements declare (locals
+    // of that `main`, which a function cannot use: OS2112).
+    bool isProgram = false;
+    bool generatedMain = false;
+    std::vector<std::string> topVars;
 };
 
 inline TypeRef::TypeRef() = default;

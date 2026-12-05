@@ -9,7 +9,7 @@ enum DivError {
     TooBig(int limit),
 }
 
-long Div(long a, long b) throws DivError {
+function Div(long a, long b) -> long throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -19,18 +19,18 @@ long Div(long a, long b) throws DivError {
     return a / b
 }
 
-string Describe(long a, long b) throws DivError {
+function Describe(long a, long b) -> string throws DivError {
     string s = string("quotient ")
     s.AppendI64(try Div(a, b))
     return s
 }
 
-export "C" long okay_div_or(long a, long b, long fallback) {
+export "C" function okay_div_or(long a, long b, long fallback) -> long {
     return Div(a, b) catch fallback
 }
 
 // 0 when it worked (the quotient in *out), else 1 + the error case (ByZero 1, TooBig 2)
-export "C" int okay_div_code(long a, long b, ptr<long> out) {
+export "C" function okay_div_code(long a, long b, ptr<long> out) -> int {
     try {
         long q = try Div(a, b)
         unsafe {
@@ -46,7 +46,7 @@ export "C" int okay_div_code(long a, long b, ptr<long> out) {
 }
 
 // the length of the description, or -1; the Strings are cleaned up on both paths
-export "C" long okay_describe_length(long a, long b) {
+export "C" function okay_describe_length(long a, long b) -> long {
     string d = Describe(a, b) catch string("")
     if (d.Length() == 0) {
         return -1
@@ -54,6 +54,6 @@ export "C" long okay_describe_length(long a, long b) {
     return d.Length() as long
 }
 
-export "C" long okay_live_blocks() {
+export "C" function okay_live_blocks() -> long {
     return LiveBlocks()
 }

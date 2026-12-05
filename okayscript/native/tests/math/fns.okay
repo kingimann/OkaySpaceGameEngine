@@ -1,28 +1,28 @@
 module fns
-import std.math
+import okay.math
 import cfg
 
-// The std.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
+// The okay.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
 // math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (a float's in the low 32 bits).
 
-public unsigned long Run(long f, unsigned long a, unsigned long b) {
+public function Run(long f, unsigned long a, unsigned long b) -> unsigned long {
     if (f >= 32) {
-        float x = math.FromBitsF32(a as unsigned int)
-        float y = math.FromBitsF32(b as unsigned int)
-        return math.BitsF32(Run32(f - 32, x, y)) as unsigned long
+        float x = math.FromBits(a as unsigned int)
+        float y = math.FromBits(b as unsigned int)
+        return math.Bits(Run32(f - 32, x, y)) as unsigned long
     }
     return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
 }
 
-double Bool(bool v) {
+function Bool(bool v) -> double {
     if (v) {
         return 1.0
     }
     return 0.0
 }
 
-double Run64(long f, double x, double y) {
+function Run64(long f, double x, double y) -> double {
     switch (f) {
     case 0: return math.Sqrt(x)
     case 1: return math.Abs(x)
@@ -56,41 +56,41 @@ double Run64(long f, double x, double y) {
     return 0.0
 }
 
-float Run32(long f, float x, float y) {
+function Run32(long f, float x, float y) -> float {
     switch (f) {
     case 0: return math.Sqrt(x)
-    case 1: return math.AbsF32(x)
+    case 1: return math.Abs(x)
     case 2: return math.Floor(x)
-    case 3: return math.CeilF32(x)
-    case 4: return math.TruncF32(x)
-    case 5: return math.RoundF32(x)
-    case 6: return math.SinF32(x)
-    case 7: return math.CosF32(x)
-    case 8: return math.TanF32(x)
-    case 9: return math.AsinF32(x)
-    case 10: return math.AcosF32(x)
-    case 11: return math.AtanF32(x)
-    case 12: return math.ExpF32(x)
-    case 13: return math.Exp2F32(x)
-    case 14: return math.LogF32(x)
-    case 15: return math.Log2F32(x)
-    case 16: return math.Log10F32(x)
-    case 17: return math.MinF32(x, y)
-    case 18: return math.MaxF32(x, y)
-    case 19: return math.FmodF32(x, y)
-    case 20: return math.Atan2F32(x, y)
-    case 21: return math.PowF32(x, y)
-    case 22: return math.HypotF32(x, y)
-    case 23: return math.CopySignF32(x, y)
-    case 24: return math.ClampF32(x, -math.AbsF32(y), math.AbsF32(y))
-    case 25: return Bool(math.IsNanF32(x)) as float
-    case 26: return Bool(math.IsInfF32(x)) as float
-    case 27: return Bool(math.IsFiniteF32(x)) as float
+    case 3: return math.Ceil(x)
+    case 4: return math.Trunc(x)
+    case 5: return math.Round(x)
+    case 6: return math.Sin(x)
+    case 7: return math.Cos(x)
+    case 8: return math.Tan(x)
+    case 9: return math.Asin(x)
+    case 10: return math.Acos(x)
+    case 11: return math.Atan(x)
+    case 12: return math.Exp(x)
+    case 13: return math.Exp2(x)
+    case 14: return math.Log(x)
+    case 15: return math.Log2(x)
+    case 16: return math.Log10(x)
+    case 17: return math.Min(x, y)
+    case 18: return math.Max(x, y)
+    case 19: return math.Fmod(x, y)
+    case 20: return math.Atan2(x, y)
+    case 21: return math.Pow(x, y)
+    case 22: return math.Hypot(x, y)
+    case 23: return math.CopySign(x, y)
+    case 24: return math.Clamp(x, -math.Abs(y), math.Abs(y))
+    case 25: return Bool(math.IsNan(x)) as float
+    case 26: return Bool(math.IsInf(x)) as float
+    case 27: return Bool(math.IsFinite(x)) as float
     }
     return 0.0
 }
 
-public bool TwoArgs(long f) {
+public function TwoArgs(long f) -> bool {
     long g = f % 32
     return g >= 17 && g <= 24
 }
@@ -99,20 +99,20 @@ public bool TwoArgs(long f) {
 unsigned long state = 0
 
 // xorshift64* (Vigna): the state's shifts, then a multiplication that wraps.
-public unsigned long Next() {
+public function Next() -> unsigned long {
     if (state == 0) {
-        state = math.WrappingMul(cfg.SEED as unsigned long, 2654435761) | 1
+        state = (cfg.SEED as unsigned long *% 2654435761) | 1
     }
     state = state ^ (state >> 12)
     state = state ^ (state << 25)
     state = state ^ (state >> 27)
-    return math.WrappingMul(state, 2685821657736338717)
+    return state *% 2685821657736338717
 }
 
 // in [0, 1)
-public double Unit() { return ((Next() >> 11) as long as double) * 1.1102230246251565e-16 }
+public function Unit() -> double { return ((Next() >> 11) as long as double) * 1.1102230246251565e-16 }
 
-public double Uniform(double lo, double hi) { return lo + (hi - lo) * Unit() }
+public function Uniform(double lo, double hi) -> double { return lo + (hi - lo) * Unit() }
 
 double[40] EDGES = [
     0.0, -0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 5e-324, -5e-324,
@@ -122,12 +122,12 @@ double[40] EDGES = [
     4503599627370497.0, 1e16, 88.72283935546875, -103.97208404541016, 3.4028234663852886e38, 1.401298464324817e-45
 ]
 
-public long EdgeCount() { return 40 }
+public function EdgeCount() -> long { return 40 }
 
 // The i-th input value of the run (as a double; the float runs round it). The first inputs are the edge values (each
 // pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
 // 2^EMAX with either sign, and a function's hard places.
-public unsigned long Input(long f, long i, long slot) {
+public function Input(long f, long i, long slot) -> unsigned long {
     bool single = f >= 32
     long g = f % 32
     long n = 40
@@ -163,10 +163,10 @@ public unsigned long Input(long f, long i, long slot) {
     return Pack(Hard(g, slot), single)
 }
 
-double Trunc(double x) { return math.Trunc(x) }
+function Trunc(double x) -> double { return math.Trunc(x) }
 
 // Places where a function is hard to get right.
-double Hard(long g, long slot) {
+function Hard(long g, long slot) -> double {
     unsigned long r = Next()
     double k = ((r >> 40) as long) as double  // up to 2^24
     long nudge = ((r & 15) as long) - 8
@@ -204,12 +204,12 @@ double Hard(long g, long slot) {
     return Uniform(cfg.LO, cfg.HI)
 }
 
-unsigned long Pack(double v, bool single) {
+function Pack(double v, bool single) -> unsigned long {
     if (single) {
-        return math.BitsF32(v as float) as unsigned long
+        return math.Bits(v as float) as unsigned long
     }
     return math.Bits(v)
 }
 
-public unsigned long Bits64(double v) { return math.Bits(v) }
-public unsigned long Bits32(double v) { return math.BitsF32(v as float) as unsigned long }
+public function Bits64(double v) -> unsigned long { return math.Bits(v) }
+public function Bits32(double v) -> unsigned long { return math.Bits(v as float) as unsigned long }

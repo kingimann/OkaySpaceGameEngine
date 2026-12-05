@@ -1,9 +1,9 @@
 module lambda_panic
 // A run-time check fails inside a lambda: the trace names the lambda and the function it is written in.
-int Apply((int) => int f, int x) {
+function Apply((int) => int f, int x) -> int {
     return f(x)
 }
-void main() {
+function main() {
     int d = 0
     print(Apply((int x) => x + 1, 1))
     print(Apply((int x) => x / d, 1))

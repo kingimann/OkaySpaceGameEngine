@@ -15,13 +15,18 @@
 #                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
 #                  own code in the map). run/NAME.flags, if there, holds extra `okayscript build` options (the programs
 #                  that wrap on purpose use --release). run/NAME.only, if there, lists the targets the program is for
-#                  (std.dylib in a program is Windows only, design note 60); the others leave it out.
+#                  (okay.dylib in a program is Windows only, design note 60); the others leave it out.
 # panic/NAME.okay  is built and run the same way, but must end with exit code 70; its standard error must equal
 #                  panic/NAME.err exactly ("panic: message", then one "  at function (file:line:col)" line per frame,
 #                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+# zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
+#                  must compile to the same IR and (linux-x64) the same machine code (design note 65).
+# same_code/NAME.okay and same_code/NAME.ref.okay: one program written two ways (an `if` value and a return on each
+#                  side), which must compile to the same `--release --ir` on every target once registers and block labels
+#                  are numbered in order of first use (an `if` value takes a result register of its own).
 # NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
 # skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
@@ -30,7 +35,7 @@
 # Every executable is also read by check_dwarf: its .debug_line section and the trace table the panic routine walks must
 # agree. A program with a NAME.rows file must have the rows that file lists (a function and line:col per line) inside
 # that function's address range.
-# Every program runs with OKAY_TEST_DIR set to an empty folder of its own (std.fs tests make their files there).
+# Every program runs with OKAY_TEST_DIR set to an empty folder of its own (okay.fs tests make their files there).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt: the same results without
 # OkayCodegen's optimizer).
 # Expected outputs were worked out by hand (the comments in the programs say how where it is not obvious).
@@ -89,7 +94,7 @@ build_and_run() {
     problem="did not compile: $(head -n 1 "$exe.cerr")"
     return 1
   fi
-  # a fresh folder of its own for a program that makes files (std.fs, design note 28), named by OKAY_TEST_DIR
+  # a fresh folder of its own for a program that makes files (okay.fs, design note 28), named by OKAY_TEST_DIR
   rm -rf "$exe.dir" && mkdir -p "$exe.dir"
   if [[ "$TARGET" == linux-arm64 ]]; then
     OKAY_TEST_DIR="$exe.dir" "$ARM64RUN" "$exe" > "$exe.got" 2> "$exe.goterr"
@@ -190,11 +195,79 @@ for base in $(programs bad); do
     pass=$((pass + 1))
   fi
 done
+# Zero cost of top-level statements (design note 65): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
+# NAME.okay (the same program as `module NAME` + `function main()`) must give the same `--release --ir`, apart from the
+# source positions after each instruction; on linux-x64 also the same `--release --asm` listing of .text (the machine code).
+zc_pass=0
+zc_fail=0
+for top in zero_cost/*.okay; do
+  name="$(basename "$top" .okay)"
+  explicit="zero_cost/explicit/$name.okay"
+  zproblem=""
+  for mode in --ir --asm; do
+    [[ "$mode" == --asm && "$TARGET" != linux-x64 ]] && continue
+    # (the listing's .rodata and .data hold the source positions of panics and errors: only .text is compared)
+    a="$("$OK" build "$top" --release --target "$TARGET" "$mode" -o /dev/null 2>&1 | sed -e 's/  @[^ ]*:[0-9]*:[0-9]*$//' -e '/^\.rodata$/,$d')"
+    b="$("$OK" build "$explicit" --release --target "$TARGET" "$mode" -o /dev/null 2>&1 | sed -e 's/  @[^ ]*:[0-9]*:[0-9]*$//' -e '/^\.rodata$/,$d')"
+    if [[ -z "$a" || "$a" != "$b" ]]; then
+      zproblem="$zproblem; $mode differs: $(diff <(echo "$a") <(echo "$b") | head -n 4 | tr '\n' '|')"
+    fi
+  done
+  if [[ -n "$zproblem" ]]; then
+    echo "FAIL zero_cost/$name${zproblem}"
+    zc_fail=$((zc_fail + 1)); failed+=("zero_cost/$name")
+  else
+    zc_pass=$((zc_pass + 1))
+  fi
+done
+# Two ways of writing one program (same_code/NAME.okay and NAME.ref.okay): the same IR after optimisation, so the
+# optimizer and the inliner treat both the same. Registers (vN) and labels (@N, inlN.@N, inlN.after) are renumbered per
+# function in order of first appearance, and the source positions dropped.
+normalized_ir() {
+  local ir
+  if ! ir="$("$OK" build "$1" --release --target "$TARGET" --ir -o /dev/null 2>&1)"; then
+    echo "not built: $ir"
+    return
+  fi
+  printf '%s\n' "$ir" | awk '
+    function renum(line, re, map, prefix,    out, tok) {
+      out = ""
+      while (match(line, re)) {
+        tok = substr(line, RSTART, RLENGTH)
+        if (!(tok in map)) map[tok] = prefix (n[prefix]++)
+        out = out substr(line, 1, RSTART - 1) map[tok]
+        line = substr(line, RSTART + RLENGTH)
+      }
+      return out line
+    }
+    {
+      sub(/  @[^ ]*:[0-9]+:[0-9]+$/, "")
+      if ($0 ~ /^func /) { delete regs; delete labs; n["r"] = 0; n["L"] = 0; print; next }
+      line = renum($0, "(inl[0-9]+[.])*@[0-9]+\047*|(inl[0-9]+[.])+after\047*", labs, "L")
+      print renum(line, "v[0-9]+", regs, "r")
+    }'
+}
+sc_pass=0
+sc_fail=0
+for one in same_code/*.okay; do
+  [[ "$one" == *.ref.okay ]] && continue
+  name="$(basename "$one" .okay)"
+  a="$(normalized_ir "$one")"
+  b="$(normalized_ir "same_code/$name.ref.okay")"
+  if [[ -z "$a" || "$a" != "$b" || "$a" == "not built: "* ]]; then
+    echo "FAIL same_code/$name: --ir differs: $(diff <(echo "$a") <(echo "$b") | head -n 6 | tr '\n' '|')"
+    sc_fail=$((sc_fail + 1)); failed+=("same_code/$name")
+  else
+    sc_pass=$((sc_pass + 1))
+  fi
+done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
+echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
+echo "same code, an if value against a return on each side ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
-if (( run_fail + panic_fail + fail > 0 )); then
+if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1
 fi
 exit 0

@@ -1,4 +1,4 @@
-// The C++ side of the std.fs and std.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
+// The C++ side of the okay.fs and okay.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
 // removes; <fstream> reads and copies; the hash is 64-bit FNV-1a (the public Fowler-Noll-Vo algorithm), with the same
 // rule as fs_walk.okay: 0 for no bytes, never 0 otherwise. Written here, not taken from the engine: the OkayScript
 // language and its tests do not include engine headers (okayscript/tests/check_no_engine.cmake). Our own code.

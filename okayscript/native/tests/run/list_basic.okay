@@ -1,17 +1,17 @@
 module list_basic
-import std.math
+import okay.math
 
-// std.collections' List<T> (section 22): Push, Pop, At (change in place), Get (read), Insert, RemoveAt, Swap, Clear,
+// okay.collections' List<T> (section 22): Push, Pop, At (change in place), Get (read), Insert, RemoveAt, Swap, Clear,
 // Sort (introsort: a sorted, a reversed and a pseudo-random list, and many equal values), a List of Strings and a List
 // of Lists (items that need cleanup), checked with sums; then LiveBlocks() is 0.
 
-unsigned long Next(ref unsigned long seed) {
+function Next(ref unsigned long seed) -> unsigned long {
     // a linear congruential step (Knuth's MMIX constants), wrapping
-    seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+    seed = (seed *% 6364136223846793005) +% 1442695040888963407
     return seed >> 33
 }
 
-bool Sorted(List<long> l) {
+function Sorted(List<long> l) -> bool {
     for (unsigned long i = 1; i < l.Length(); i++) {
         if (l.Get(i) < l.Get(i - 1)) {
             return false
@@ -20,7 +20,7 @@ bool Sorted(List<long> l) {
     return true
 }
 
-long Total(List<long> l) {
+function Total(List<long> l) -> long {
     long t = 0
     for (unsigned long i = 0; i < l.Length(); i++) {
         t += l.Get(i)
@@ -28,7 +28,7 @@ long Total(List<long> l) {
     return t
 }
 
-void Work() {
+function Work() {
     List<long> l = List<long>()
     for (long i = 0; i < 10; i++) {
         l.Push(i * i)
@@ -108,7 +108,7 @@ void Work() {
     print(LiveBlocks() > 0)
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

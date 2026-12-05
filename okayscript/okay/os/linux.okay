@@ -1,0 +1,484 @@
+module okay.os.layer
+import okay.arch.linux_x64 as sys
+
+// The operating system layer for Linux (linux-x64 and linux-arm64), design note 8 and 28. okay.os and okay.fs import
+// `okay.os.layer`; the compiler gives them this file for a Linux target and okay/os/windows.okay for windows-x64. Both
+// files have the same public functions with the same meaning, so nothing above them names an OS.
+// Every call goes through okay.arch.linux_x64 with a Linux x86-64 number; the compiler turns it into the arm64 number of
+// the same call (the one table, okayscript/native/src/Target.cpp). Calls arm64 does not have are not used (fork, dup2,
+// renameat, stat): clone with SIGCHLD, dup3, renameat2 and statx do the same on both. Flags whose values differ between
+// the two (O_DIRECTORY) are not used either.
+// A failure is the Linux error number made negative (-2 no such file or folder, -13 permission denied, -17 exists,
+// -20 not a folder, -21 a folder, -22 invalid, -39 folder not empty). These numbers stay inside the standard library:
+// okay.os and okay.fs turn them into okay.os.IoError (os.ErrorFromNumber) and throw it (design note 35).
+// Our own code, written from the Linux man pages of the calls named below and the System V AMD64 ABI (3.4.1: the
+// process stack at entry, argc, argv, 0, the environment, 0).
+
+const long kAtCwd = -100        // AT_FDCWD: a relative path is from the current folder
+const long kCloexec = 524288    // O_CLOEXEC: not passed on to a program this one starts
+
+// `path` and a 0 byte, as the calls want it; false when the path holds a 0 byte (it would be cut short there).
+function CPath(string_view path, ref string out) -> bool {
+    for (unsigned long i = 0; i < path.length; i++) {
+        if (path[i] == 0) {
+            return false
+        }
+    }
+    out.Append(path)
+    out.PushByte(0)
+    return true
+}
+
+// The bytes at p up to the 0 byte.
+unsafe function AppendCString(ref string out, ptr<unsigned char> p) {
+    unsigned long n = 0
+    while (p[n] != 0) {
+        n++
+    }
+    out.AppendBytes(p, n)
+}
+
+// ---- the process
+
+// '/' separates folders; on Linux '\' is a byte of a name like any other.
+public function IsSeparator(unsigned char c) -> bool {
+    return c == 47
+}
+
+// argc and argv from the start code (okay.arch.linux_x64's ProcessArgs), or 0 in an object linked into a C or C++
+// program (its main is the host's).
+unsafe function Argv(ref unsigned long count) -> ptr<unsigned long> {
+    ptr<unsigned long> args = sys.ProcessArgs()
+    if ((args as unsigned long) == 0) {
+        count = 0
+        return 0 as ptr<unsigned long>
+    }
+    count = args[0]
+    return args[1] as ptr<unsigned long>
+}
+
+// The command-line arguments, [0] the program as it was started.
+public function Args() -> List<string> {
+    List<string> out = List<string>()
+    unsafe {
+        unsigned long count = 0
+        ptr<unsigned long> argv = Argv(ref count)
+        for (unsigned long i = 0; i < count; i++) {
+            string one = string("")
+            AppendCString(ref one, argv[i] as ptr<unsigned char>)
+            out.Push(one)
+        }
+    }
+    return out
+}
+
+// The environment: the 0-ended list of "NAME=value" texts just after argv's 0 (System V ABI 3.4.1).
+unsafe function Envp() -> ptr<unsigned long> {
+    unsigned long count = 0
+    ptr<unsigned long> argv = Argv(ref count)
+    if ((argv as unsigned long) == 0) {
+        return 0 as ptr<unsigned long>
+    }
+    return argv + (count + 1)  // pointer arithmetic counts u64s
+}
+
+// Every "NAME=value" of the environment, in its order.
+public function Environment() -> List<string> {
+    List<string> out = List<string>()
+    unsafe {
+        ptr<unsigned long> env = Envp()
+        if ((env as unsigned long) != 0) {
+            unsigned long i = 0
+            while (env[i] != 0) {
+                string one = string("")
+                AppendCString(ref one, env[i] as ptr<unsigned char>)
+                out.Push(one)
+                i++
+            }
+        }
+    }
+    return out
+}
+
+// The value of the environment variable `name` (names are case-sensitive on Linux) appended to `out`; false when
+// there is none.
+public function Env(string_view name, ref string out) -> bool {
+    unsafe {
+        ptr<unsigned long> env = Envp()
+        if ((env as unsigned long) == 0) {
+            return false
+        }
+        unsigned long i = 0
+        while (env[i] != 0) {
+            ptr<unsigned char> p = env[i] as ptr<unsigned char>
+            unsigned long k = 0
+            while (k < name.length && p[k] != 0 && p[k] == name[k]) {
+                k++
+            }
+            if (k == name.length && p[k] == 61) {  // '='
+                AppendCString(ref out, p + k + 1)
+                return true
+            }
+            i++
+        }
+    }
+    return false
+}
+
+struct TimeSpec {
+    long sec
+    long nsec
+}
+
+function Clock(long which) -> long {
+    var t = TimeSpec { sec = 0, nsec = 0 }
+    unsafe {
+        sys.Syscall2(sys.CLOCK_GETTIME, which, &t as long)  // clock_gettime(2)
+    }
+    return t.sec * 1000000000 + t.nsec
+}
+
+// Nanoseconds from a fixed point (CLOCK_MONOTONIC: it never goes back, it does not count time asleep on every system).
+public function MonotonicNs() -> long {
+    return Clock(1)
+}
+
+// Nanoseconds since 1970-01-01 00:00:00 UTC (CLOCK_REALTIME).
+public function UnixTimeNs() -> long {
+    return Clock(0)
+}
+
+// Wait `ms` milliseconds (nanosleep(2); a signal that cuts it short sleeps the rest).
+public function SleepMs(long ms) {
+    var want = TimeSpec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
+    var left = TimeSpec { sec = 0, nsec = 0 }
+    unsafe {
+        while (sys.Syscall2(sys.NANOSLEEP, &want as long, &left as long) == -4) {  // EINTR
+            want = left
+        }
+    }
+}
+
+// How many CPUs this process may run on (sched_getaffinity(2): the bits set in its CPU mask), at least 1.
+public function CpuCount() -> long {
+    unsigned long[16] mask  // 1024 CPUs
+    long n = 0
+    unsafe {
+        n = sys.Syscall3(sys.SCHED_GETAFFINITY, 0, 128, &mask[0] as long)
+    }
+    long count = 0
+    for (unsigned long w = 0; w < 16; w++) {
+        unsigned long bits = mask[w]
+        while (bits != 0) {
+            bits = bits & (bits - 1)
+            count++
+        }
+    }
+    return if (n < 0 || count == 0) 1 else count
+}
+
+// The current folder, a full path, appended to `out`; 0 or the error (getcwd(2)).
+public function CurrentDir(ref string out) -> long {
+    unsigned char[4096] buffer
+    long n = 0
+    unsafe {
+        n = sys.Syscall2(sys.GETCWD, &buffer[0] as long, 4096)  // the length with the 0 byte
+        if (n > 0) {
+            out.AppendBytes(&buffer[0], (n - 1) as unsigned long)
+            return 0
+        }
+    }
+    return n
+}
+
+// ---- files: a file is a Linux file descriptor (0 standard input, 1 output, 2 error, 3 and up opened ones)
+
+// Open `path`: mode 0 to read, 1 to write (made if missing, emptied if there), 2 to add to its end (made if missing).
+// The descriptor, or the error.
+public function Open(string_view path, long mode) -> long {
+    string c = string("")
+    if (!CPath(path, ref c)) {
+        return -22
+    }
+    long flags = kCloexec  // O_RDONLY
+    if (mode == 1) {
+        flags = kCloexec | 1 | 64 | 512   // O_WRONLY | O_CREAT | O_TRUNC
+    } else if (mode == 2) {
+        flags = kCloexec | 1 | 64 | 1024  // O_WRONLY | O_CREAT | O_APPEND
+    }
+    unsafe {
+        return sys.Syscall4(sys.OPENAT, kAtCwd, c.AsStr().Data() as long, flags, 438)  // openat(2), mode 0666
+    }
+}
+
+// Up to `n` bytes into p: how many (0 at the end), or the error. A signal before any byte came is retried.
+public unsafe function Read(long file, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long got = sys.Syscall3(sys.READ, file, p as long, n as long)
+        if (got != -4) {
+            return got
+        }
+    }
+    return 0
+}
+
+// Up to `n` bytes from p: how many were written, or the error.
+public unsafe function Write(long file, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long done = sys.Syscall3(sys.WRITE, file, p as long, n as long)
+        if (done != -4) {
+            return done
+        }
+    }
+    return 0
+}
+
+public function Close(long file) -> long {
+    unsafe {
+        return sys.Syscall1(sys.CLOSE, file)
+    }
+}
+
+// What a path is (statx(2), following symbolic links): its size in bytes, whether it is a folder, when it was last
+// changed (nanoseconds since 1970, UTC). 0 or the error.
+public function Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) -> long {
+    string c = string("")
+    if (!CPath(path, ref c)) {
+        return -22
+    }
+    unsigned long[32] buf  // struct statx: 256 bytes
+    long r = 0
+    unsafe {
+        r = sys.Syscall5(sys.STATX, kAtCwd, c.AsStr().Data() as long, 0, 2047, &buf[0] as long)  // STATX_BASIC_STATS
+        if (r < 0) {
+            return r
+        }
+        ptr<unsigned char> b = &buf[0] as ptr<unsigned char>
+        unsigned long mode = ((b + 28) as ptr<unsigned short>)[0] as unsigned long  // stx_mode
+        isDir = (mode & 61440) == 16384                  // S_IFMT, S_IFDIR
+        size = buf[5] as long                              // stx_size at 40
+        modifiedNs = buf[14] as long * 1000000000 + (((b + 120) as ptr<unsigned int>)[0] as long)  // stx_mtime at 112
+    }
+    return 0
+}
+
+// Make one folder (mkdirat(2), permissions 0777 less the umask); -17 when the path is there, -2 when its parent is not.
+public function MakeDir(string_view path) -> long {
+    string c = string("")
+    if (!CPath(path, ref c)) {
+        return -22
+    }
+    unsafe {
+        return sys.Syscall3(sys.MKDIRAT, kAtCwd, c.AsStr().Data() as long, 511)
+    }
+}
+
+// Remove a file, or a folder that is empty (unlinkat(2); a folder gives -21 to the first, then AT_REMOVEDIR).
+public function Remove(string_view path) -> long {
+    string c = string("")
+    if (!CPath(path, ref c)) {
+        return -22
+    }
+    unsafe {
+        long r = sys.Syscall3(sys.UNLINKAT, kAtCwd, c.AsStr().Data() as long, 0)
+        if (r == -21) {
+            r = sys.Syscall3(sys.UNLINKAT, kAtCwd, c.AsStr().Data() as long, 512)
+        }
+        return r
+    }
+}
+
+// Give `from` the name `to`, replacing a file that has it (renameat2(2) with no flags).
+public function Rename(string_view from, string_view to) -> long {
+    string a = string("")
+    string b = string("")
+    if (!CPath(from, ref a) || !CPath(to, ref b)) {
+        return -22
+    }
+    unsafe {
+        return sys.Syscall5(sys.RENAMEAT2, kAtCwd, a.AsStr().Data() as long, kAtCwd, b.AsStr().Data() as long, 0)
+    }
+}
+
+// The names in folder `path` (not "." and ".."), in the order the file system gives, appended to `names`; 0 or the
+// error (-20 when it is not a folder). getdents64(2): records of { unsigned long inode, long offset, unsigned short length, unsigned char type, name }.
+public function ListDir(string_view path, ref List<string> names) -> long {
+    long dir = Open(path, 0)
+    if (dir < 0) {
+        return dir
+    }
+    unsigned char[8192] buffer
+    while (true) {
+        long n = 0
+        unsafe {
+            n = sys.Syscall3(sys.GETDENTS64, dir, &buffer[0] as long, 8192)
+        }
+        if (n <= 0) {
+            Close(dir)
+            return if (n < 0) n else 0
+        }
+        unsigned long at = 0
+        while (at < n as unsigned long) {
+            unsafe {
+                ptr<unsigned char> rec = &buffer[0] + at
+                unsigned long length = ((rec + 16) as ptr<unsigned short>)[0] as unsigned long
+                ptr<unsigned char> name = rec + 19
+                bool dot = name[0] == 46 && (name[1] == 0 || (name[1] == 46 && name[2] == 0))
+                if (!dot) {
+                    string one = string("")
+                    AppendCString(ref one, name)
+                    names.Push(one)
+                }
+                at = at + length
+            }
+        }
+    }
+    return 0
+}
+
+// ---- processes
+
+// The program the environment's PATH finds for `program` (the first folder where it is a file), or the name as it is
+// when it holds a '/' or nothing is found (execve then gives the error).
+function FindProgram(string_view program, ref string out) {
+    for (unsigned long i = 0; i < program.length; i++) {
+        if (program[i] == 47) {
+            out.Append(program)
+            return
+        }
+    }
+    string path = string("")
+    if (Env("PATH", ref path)) {
+        string_view p = path.AsStr()
+        unsigned long from = 0
+        for (unsigned long i = 0; i <= p.length; i++) {
+            if (i == p.length || p[i] == 58) {  // ':'
+                string candidate = string("")
+                if (i == from) {
+                    candidate.Append(".")  // an empty entry is the current folder
+                } else {
+                    candidate.Append(p[from..i])
+                }
+                candidate.Append("/")
+                candidate.Append(program)
+                long size = 0
+                bool isDir = false
+                long when = 0
+                if (Stat(candidate.AsStr(), ref size, ref isDir, ref when) == 0 && !isDir) {
+                    out.Append(candidate.AsStr())
+                    return
+                }
+                from = i + 1
+            }
+        }
+    }
+    out.Append(program)
+}
+
+// Run `program` with `args` and wait for it: its exit code (0 to 255; 128 + the signal number when a signal ended it),
+// or the error when it could not be started (-2: no such program). With `capture`, what it writes to its standard
+// output is appended to `output` instead of going to ours. It gets this program's environment, standard input and
+// standard error.
+// How: pipe2(2) for the output and one more (closed on exec) that carries the error when execve fails; clone(2) with
+// only SIGCHLD (a copy of this process, as fork does; arm64 has no fork); in the copy dup3(2) puts the pipe on
+// descriptor 1, then execve(2); here wait4(2).
+public function Run(string_view program, List<string> args, bool capture, ref string output) -> long {
+    string path = string("")
+    FindProgram(program, ref path)
+    path.PushByte(0)
+    // argv and envp: 0-ended arrays of pointers to 0-ended texts. `texts` holds program, then each argument.
+    List<string> texts = List<string>()
+    string p0 = string(program)
+    p0.PushByte(0)
+    texts.Push(p0)
+    for (unsigned long i = 0; i < args.Length(); i++) {
+        string a = string(args.Get(i).AsStr())
+        a.PushByte(0)
+        texts.Push(a)
+    }
+    unsigned long words = texts.Length() + 1
+    unsigned long block = 0
+    unsafe {
+        block = Alloc(words * 8) as unsigned long
+        ptr<unsigned long> argv = block as ptr<unsigned long>
+        for (unsigned long i = 0; i < texts.Length(); i++) {
+            argv[i] = texts.Get(i).AsStr().Data() as unsigned long
+        }
+        argv[texts.Length()] = 0
+    }
+    long result = RunWith(path.AsStr(), block, capture, ref output)
+    unsafe {
+        Free(block as ptr<unsigned char>, words * 8)
+    }
+    return result
+}
+
+function RunWith(string_view path, unsigned long argv, bool capture, ref string output) -> long {
+    unsigned long empty = 0
+    int[2] out
+    int[2] fail
+    long status = 0
+    unsafe {
+        ptr<unsigned long> env = Envp()
+        if ((env as unsigned long) == 0) {
+            env = &empty
+        }
+        if (capture) {
+            long r = sys.Syscall2(sys.PIPE2, &out[0] as long, kCloexec)
+            if (r < 0) {
+                return r
+            }
+        }
+        long r = sys.Syscall2(sys.PIPE2, &fail[0] as long, kCloexec)
+        if (r < 0) {
+            return r
+        }
+        long pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)  // SIGCHLD: the parent is told when it ends
+        if (pid == 0) {
+            // the copy: standard output to the pipe, then the program; on failure, the error through `fail`
+            if (capture) {
+                sys.Syscall3(sys.DUP3, out[1] as long, 1, 0)
+            }
+            long e = sys.Syscall3(sys.EXECVE, path.Data() as long, argv as long, env as long)
+            long why = -e
+            sys.Syscall3(sys.WRITE, fail[1] as long, &why as long, 8)
+            sys.Syscall1(sys.EXIT_GROUP, 127)
+        }
+        sys.Syscall1(sys.CLOSE, fail[1] as long)
+        if (capture) {
+            sys.Syscall1(sys.CLOSE, out[1] as long)
+        }
+        if (pid < 0) {
+            sys.Syscall1(sys.CLOSE, fail[0] as long)
+            if (capture) {
+                sys.Syscall1(sys.CLOSE, out[0] as long)
+            }
+            return pid
+        }
+        if (capture) {
+            unsigned char[4096] buffer
+            while (true) {
+                long n = Read(out[0] as long, &buffer[0], 4096)
+                if (n <= 0) {
+                    break
+                }
+                output.AppendBytes(&buffer[0], n as unsigned long)
+            }
+            sys.Syscall1(sys.CLOSE, out[0] as long)
+        }
+        long why = 0
+        long got = Read(fail[0] as long, &why as ptr<unsigned char>, 8)
+        sys.Syscall1(sys.CLOSE, fail[0] as long)
+        int st = 0
+        while (sys.Syscall4(sys.WAIT4, pid, &st as long, 0, 0) == -4) {
+        }
+        if (got == 8) {
+            return -why
+        }
+        status = st as long
+    }
+    if ((status & 127) == 0) {
+        return (status >> 8) & 255  // exited: WEXITSTATUS
+    }
+    return 128 + (status & 127)     // a signal ended it, as a shell reports it
+}

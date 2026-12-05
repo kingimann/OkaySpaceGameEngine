@@ -1,0 +1,7 @@
+module ctor_function_word
+
+struct P {
+    long x
+    function constructor(long v) { x = v }
+}
+function main() { }

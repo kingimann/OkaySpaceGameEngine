@@ -2,7 +2,7 @@ module matmul
 
 const N = 2
 
-int[N][N] mul(int[N][N] a, int[N][N] b) {
+function mul(int[N][N] a, int[N][N] b) -> int[N][N] {
     int[N][N] r
     for (int i = 0; i < N; i++) {
         for (int j = 0; j < N; j++) {
@@ -14,7 +14,7 @@ int[N][N] mul(int[N][N] a, int[N][N] b) {
     return r
 }
 
-void main() {
+function main() {
     int[N][N] a = [[1, 2], [3, 4]]
     int[N][N] b = [[5, 6], [7, 8]]
     var c = mul(a, b)

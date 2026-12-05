@@ -2,8 +2,8 @@ module m
 
 const LIMIT = 3
 
-void Inc(ref int n) { n++ }
+function Inc(ref int n) { n++ }
 
-void main() {
+function main() {
     Inc(ref LIMIT)
 }

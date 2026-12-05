@@ -13,7 +13,7 @@ module engine.core.png_filter
 // own sum, no carry between them); the other filters depend on the byte before and go one byte at a time.
 
 // |v| of a filtered byte read as a signed 8-bit number.
-unsigned long Weight(unsigned long r) {
+function Weight(unsigned long r) -> unsigned long {
     if (r < 128) {
         return r
     }
@@ -22,7 +22,7 @@ unsigned long Weight(unsigned long r) {
 
 // The Paeth predictor (PNG specification section 9.4): of left a, up b and up-left c, the one nearest a + b - c, a
 // first, then b, on ties.
-unsigned long Paeth(unsigned long a, unsigned long b, unsigned long c) {
+function Paeth(unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
     long p = (a as long) + (b as long) - (c as long)
     long pa = p - (a as long)
     long pb = p - (b as long)
@@ -46,7 +46,7 @@ unsigned long Paeth(unsigned long a, unsigned long b, unsigned long c) {
 }
 
 // The filtered byte of `cur` at i with filter f, given its left (a), up (b) and up-left (c) neighbours.
-unsigned long Filtered(unsigned long f, unsigned long x, unsigned long a, unsigned long b, unsigned long c) {
+function Filtered(unsigned long f, unsigned long x, unsigned long a, unsigned long b, unsigned long c) -> unsigned long {
     if (f == 0) {
         return x
     }
@@ -64,7 +64,7 @@ unsigned long Filtered(unsigned long f, unsigned long x, unsigned long a, unsign
 
 // `h` rows of `stride` bytes (bpp bytes a pixel) at `pixels` into `raw`: each row as its filter's number and then its
 // stride filtered bytes, h * (stride + 1) bytes in all.
-export "C" void okay_png_filter(ptr<unsigned char> pixels, unsigned long stride, unsigned long h, unsigned long bpp, ptr<unsigned char> raw) {
+export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long stride, unsigned long h, unsigned long bpp, ptr<unsigned char> raw) {
     unsafe {
         for (unsigned long y = 0; y < h; y++) {
             ptr<unsigned char> cur = pixels + y * stride
@@ -134,7 +134,7 @@ export "C" void okay_png_filter(ptr<unsigned char> pixels, unsigned long stride,
 
 // Undo filter `ft` on the row at `cur` (`stride` bytes, `bpp` bytes a pixel, at least 1), given the row above already
 // undone at `prev` (zeros for the first row). False for a filter number above 4 (the row is left as it was).
-export "C" bool okay_png_unfilter(int ft, ptr<unsigned char> cur, ptr<unsigned char> prev, unsigned long stride, unsigned long bpp) {
+export "C" function okay_png_unfilter(int ft, ptr<unsigned char> cur, ptr<unsigned char> prev, unsigned long stride, unsigned long bpp) -> bool {
     unsafe {
         if (ft == 0) {
             return true

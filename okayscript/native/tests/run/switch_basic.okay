@@ -1,6 +1,6 @@
 module switchbasic
 
-int classify(int x) {
+function classify(int x) -> int {
     switch (x) {
         case 0:
             return 100
@@ -13,7 +13,7 @@ int classify(int x) {
     }
 }
 
-void main() {
+function main() {
     print(classify(0))
     print(classify(2))
     print(classify(3))

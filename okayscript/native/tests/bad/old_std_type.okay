@@ -1,0 +1,5 @@
+module old_std_type
+// OS2102: a type written with the library's old module name
+function main() {
+    std.collections.List<long> l = List<long>()
+}

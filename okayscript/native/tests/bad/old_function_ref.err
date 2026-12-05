@@ -1,0 +1,1 @@
+bad/old_function_ref.okay:3:1: error OS2101: a function is written `function Name(parameters) -> result`: write `function First(...) -> ref long`

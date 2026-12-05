@@ -7,11 +7,11 @@ struct Pair {
     int b
 }
 
-ref int Pick(ref Pair p, Pair q) {
+function Pick(ref Pair p, Pair q) -> ref int {
     return q.a
 }
 
-void main() {
+function main() {
     Pair p = Pair{a = 1, b = 2}
     Pair q = Pair{a = 3, b = 4}
     Pick(ref p, q) = 9

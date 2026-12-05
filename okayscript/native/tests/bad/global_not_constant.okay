@@ -1,7 +1,7 @@
 module b17
 
-int five() { return 5 }
+function five() -> int { return 5 }
 int g = five() + 1
 
-void main() {
+function main() {
 }

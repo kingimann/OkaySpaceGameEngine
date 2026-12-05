@@ -1,0 +1,1 @@
+bad/branch_view_temporary.okay:11:28: error OS2108: this branch gives a string_view that looks into a new value made here, which ends with the branch: keep that value in a variable before the `if`, `match` or `??`

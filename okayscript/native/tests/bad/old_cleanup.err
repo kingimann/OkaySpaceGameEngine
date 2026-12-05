@@ -1,0 +1,1 @@
+bad/old_cleanup.okay:5:14: error OS2101: a destructor is written `destructor() { ... }` (no `function`, no `this`); `Cleanup` is not a method name any more

@@ -1,0 +1,1 @@
+bad/toplevel_main_and_statements.okay:2:1: error OS2110: this file has `function main()` and statements at the top level: put the statements inside `main`, or delete `main` (the top-level statements are then the program)

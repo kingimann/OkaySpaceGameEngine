@@ -1,0 +1,7 @@
+module old_method
+// okayscript-migrate: keep (a test of a refused old form)
+struct P {
+    long x
+    unsigned long Size(this) { return 1 }
+}
+function main() { }

@@ -1,8 +1,8 @@
 module m
 
-void Swap(ref int a, ref int b) { }
+function Swap(ref int a, ref int b) { }
 
-void main() {
+function main() {
     int a = 1
     Swap(ref a, ref a)
 }

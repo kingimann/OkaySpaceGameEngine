@@ -1,6 +1,6 @@
 module b17
 
-void main() {
+function main() {
     char c = 'a'
     print(c == 97)
 }

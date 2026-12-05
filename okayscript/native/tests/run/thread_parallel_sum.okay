@@ -1,12 +1,12 @@
 module thread_parallel_sum
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // ParallelFor over 0..1000000 in 8 parts, each adding its range into one Atomic: 499999500000.
 struct SumJob {
     sync.Atomic<long> total
 
-    void Run(this, unsigned long first, unsigned long end) {
+    function Run(this, unsigned long first, unsigned long end) {
         long s = 0
         for (unsigned long i = first; i < end; i++) {
             s += i as long
@@ -15,7 +15,7 @@ struct SumJob {
     }
 }
 
-void main() {
+function main() {
     var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
     thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
     print(job.Get().total.Load(sync.Order.SeqCst))

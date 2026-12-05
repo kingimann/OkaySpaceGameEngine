@@ -1,11 +1,11 @@
 module crc_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as crc_bench.cpp, same checksums. CRC-32 (the reflected
 // polynomial 0xEDB88320 of ISO 3309 / ITU-T V.42, a 256-entry table built at start) over a 1 MB buffer of
 // pseudo-random bytes, 40 times, each time with one byte changed. Our own code.
 
-void main() {
+function main() {
     unsigned int[256] table
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n
@@ -22,7 +22,7 @@ void main() {
     List<unsigned char> buf = List<unsigned char>()
     unsigned long seed = 12345
     for (unsigned long i = 0; i < size; i++) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         buf.Push((seed >> 56) as unsigned char)
     }
     unsigned int all = 0
@@ -33,7 +33,7 @@ void main() {
             crc = table[((crc ^ (buf[i] as unsigned int)) & 255) as unsigned long] ^ (crc >> 8)
         }
         crc = crc ^ 4294967295
-        all = all ^ math.WrappingAdd(crc, round as unsigned int)
+        all = all ^ (crc +% round as unsigned int)
     }
     print(all)
 }

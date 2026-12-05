@@ -1,6 +1,6 @@
 module thread_channel_slice
-import std.sync
+import okay.sync
 
-void main() {
+function main() {
     var c = sync.Channel<string_view>(4)
 }

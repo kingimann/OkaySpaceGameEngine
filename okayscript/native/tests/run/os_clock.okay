@@ -1,11 +1,11 @@
 module os_clock
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
-// std.os's clocks, sleeping, CPU count, current folder and environment on every target (design note 28). The values
+// okay.os's clocks, sleeping, CPU count, current folder and environment on every target (design note 28). The values
 // differ from machine to machine, so only their relations are printed.
 
-void main() {
+function main() {
     long t0 = os.MonotonicNs()
     os.SleepMs(30)
     long t1 = os.MonotonicNs()

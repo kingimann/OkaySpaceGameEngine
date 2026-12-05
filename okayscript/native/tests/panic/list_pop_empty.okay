@@ -2,7 +2,7 @@ module list_pop_empty
 
 // Pop on an empty List is a panic (section 22).
 
-void main() {
+function main() {
     List<string> l = List<string>()
     l.Push(string("a"))
     string a = l.Pop()

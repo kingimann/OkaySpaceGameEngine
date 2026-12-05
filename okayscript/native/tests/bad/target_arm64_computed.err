@@ -1,1 +1,1 @@
-bad/target_arm64_computed.okay:9:22: error OS2031: on target linux-arm64 the system call number of `sys.Syscall3` must be known while compiling (a constant of std.arch.linux_x64): the compiler turns it into the target's own call
+bad/target_arm64_computed.okay:9:22: error OS2031: on target linux-arm64 the system call number of `sys.Syscall3` must be known while compiling (a constant of okay.arch.linux_x64): the compiler turns it into the target's own call

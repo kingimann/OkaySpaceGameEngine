@@ -8,33 +8,33 @@ const LIMIT = 9
 struct Vec2 {
     float x
     float y
-    void Init(ref this, float ax = 1.0, float ay = 2.0) {
+    constructor(float ax = 1.0, float ay = 2.0) {
         x = ax
         y = ay
     }
-    float Sum(this, float scale = 1.0) {
+    function Sum(this, float scale = 1.0) -> float {
         return (x + y) * scale
     }
 }
 
-int Clamp(int v, int lo = 0, int hi = LIMIT) {
+function Clamp(int v, int lo = 0, int hi = LIMIT) -> int {
     if (v < lo) return lo
     if (v > hi) return hi
     return v
 }
 
-T Pick<T>(T a, T b, bool second = false) {
+function Pick<T>(T a, T b, bool second = false) -> T {
     if (second) return b
     return a
 }
 
-string Label(string_view text = "none", own string suffix = string("!")) {
+function Label(string_view text = "none", own string suffix = string("!")) -> string {
     string s = string(text)
     s.Append(suffix.AsStr())
     return s
 }
 
-void main() {
+function main() {
     print(Clamp(20))           // 9
     print(Clamp(-3))           // 0
     print(Clamp(-3, -10))      // -3

@@ -1,7 +1,7 @@
 module rawsys
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
-void main() {
+function main() {
     string_view msg = "raw write\n"
     unsafe {
         long n = sys.Syscall3(sys.WRITE, 1, msg.Data() as long, msg.Length() as long)

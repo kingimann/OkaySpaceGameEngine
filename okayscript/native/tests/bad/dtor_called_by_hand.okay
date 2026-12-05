@@ -1,0 +1,10 @@
+module dtor_called_by_hand
+
+struct P {
+    long x
+    destructor() { }
+}
+function main() {
+    P p = P { x = 1 }
+    p.destructor()
+}

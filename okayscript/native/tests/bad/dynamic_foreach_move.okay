@@ -1,6 +1,6 @@
 module dynamic_foreach_move
 
-void main() {
+function main() {
     dynamic d = DynamicList()
     foreach (v in d) {
         dynamic e = d

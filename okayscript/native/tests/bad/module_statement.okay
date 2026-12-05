@@ -1,0 +1,8 @@
+module tools
+
+// A module file holds declarations only (design note 65): a statement at its top level is refused.
+public function Helper() -> int {
+    return 1
+}
+
+print(Helper())

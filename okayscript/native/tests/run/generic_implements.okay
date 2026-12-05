@@ -1,28 +1,28 @@
 module generic_implements
-import std.mem
+import okay.mem
 
 // A generic struct that implements an interface (design note 47): each instance implements it, with the instance's
 // own methods in its vtable; a default body works for instances too.
 interface Sized {
-    unsigned long Count(this)
-    bool Empty(this) {
+    function Count(this) -> unsigned long
+    function Empty(this) -> bool {
         return Count() == 0
     }
 }
 
 interface Describe {
-    void Show(this)
+    function Show(this)
 }
 
 struct Stack<T> : Sized, Describe {
     List<T> items
-    void Push(ref this, T v) {
+    function Push(ref this, T v) {
         items.Push(v)
     }
-    unsigned long Count(this) {
+    function Count(this) -> unsigned long {
         return items.Length()
     }
-    void Show(this) {
+    function Show(this) {
         print(items.Length())
     }
 }
@@ -30,12 +30,12 @@ struct Stack<T> : Sized, Describe {
 struct Pair<A, B> : Sized {
     A first
     B second
-    unsigned long Count(this) {
+    function Count(this) -> unsigned long {
         return 2
     }
 }
 
-unsigned long Total(List<Sized> all) {
+function Total(List<Sized> all) -> unsigned long {
     unsigned long n = 0
     for (unsigned long i = 0; i < all.Length(); i++) {
         n = n + all.Get(i).Count()
@@ -43,11 +43,11 @@ unsigned long Total(List<Sized> all) {
     return n
 }
 
-bool IsEmpty<T: Sized>(T x) {
+function IsEmpty<T: Sized>(T x) -> bool {
     return x.Empty()
 }
 
-void Run() {
+function Run() {
     Stack<long> a = Stack<long> { items = List<long>() }
     print(a.Empty())
     a.Push(1)
@@ -73,6 +73,6 @@ void Run() {
     }
 }
 
-void main() {
+function main() {
     Run()
 }

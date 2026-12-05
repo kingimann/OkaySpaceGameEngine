@@ -1,13 +1,13 @@
 module os_process
-import std.os
+import okay.os
 
-// std.os's processes on every target (design note 28): the program starts itself again (os.Args()[0]) with arguments
+// okay.os's processes on every target (design note 28): the program starts itself again (os.Args()[0]) with arguments
 // that need quoting on Windows, once with its standard output captured and once without, and reads the exit codes;
 // then a program that does not exist. Linux: clone, execve, wait4 (the simulator forks itself and runs the child in
-// a new simulator); windows-x64: CreateProcessW with the command line std.os.cmdline writes (the stand-ins run it with
+// a new simulator); windows-x64: CreateProcessW with the command line okay.os.cmdline writes (the stand-ins run it with
 // fork and execve and hand the child that exact line).
 
-void main() {
+function main() {
     List<string> args = os.Args()
     if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
         string line = string("child got")

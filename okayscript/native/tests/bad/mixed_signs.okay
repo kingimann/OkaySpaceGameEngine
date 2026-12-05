@@ -1,6 +1,6 @@
 module signs
 
-void main() {
+function main() {
     int a = 1
     unsigned int b = 2
     var c = a + b

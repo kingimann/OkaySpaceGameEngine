@@ -3,7 +3,7 @@
 // flag, Div/Mod/compares an unsigned flag, Shr an arithmetic flag, Local makes stack space, Call puts integer
 // arguments in order (the target places them) and `syscall` is the Linux system call. Our own code.
 //
-// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls std.core's PanicSite
+// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls okay.core's PanicSite
 // with a pointer to the check's record (message, file, line, column, kind), then ends. The records are read-only data
 // the compiler writes (SitePool).
 #include "Lower.hpp"
@@ -430,7 +430,7 @@ const int kStrongAt = 0, kWeakAt = 8, kBusyAt = 12;
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
-// Threads (design note 30). Every thread has a block (std.thread): a 64-byte header (word 0 its own address, the
+// Threads (design note 30). Every thread has a block (okay.thread): a 64-byte header (word 0 its own address, the
 // thread pointer), its thread-local area (Program::tlsSize bytes), then for a spawned thread the payload: the
 // function's result at offset 0 and its arguments after it. The main thread's block is a data item.
 const int kThreadHeader = 64;
@@ -477,9 +477,9 @@ public:
     Function Run() {
         f_.name = F.symbol;
         // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
-        // its own copy, as of every other std function)
-        f_.localSym = opt_.objectFile && (!F.cAbi || F.module.compare(0, 4, "std.") == 0);
-        // OkayScript has no volatile, and another thread's writes are seen only through std.sync's calls (design note
+        // its own copy, as of every other library function)
+        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module));
+        // OkayScript has no volatile, and another thread's writes are seen only through okay.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
         if (MsAbi(F) || (A64Abi(F) && PlanA64Call(P, F.params, F.result).edge)) {
@@ -536,7 +536,7 @@ public:
         // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
         // area already holding the starting values) becomes the thread pointer before anything else runs.
         if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
-        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (std.core's StackGuardStart sets
+        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (okay.core's StackGuardStart sets
         // the handler up; once, here, so no other call pays for it).
         if (MainEntry() && P.preludeFn.count("StackGuardStart"))
             CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
@@ -692,7 +692,7 @@ private:
         return R(box);
     }
     // A lambda's value: {its code, its env}. A borrowing env (in this frame) holds the addresses of what it captures;
-    // an owning one (a block from std.mem) holds its cleanup function, then the values moved or copied in.
+    // an owning one (a block from okay.mem) holds its cleanup function, then the values moved or copied in.
     Operand LambdaValue(const Expr& e) {
         const FuncInfo& L = P.funcs[static_cast<std::size_t>(e.callee)];
         int tmp = Local(16);
@@ -956,7 +956,7 @@ private:
         in.op = Op::Call;
         in.func = g.symbol;
         in.variadic = Variadic(g);  // System V: al holds how many vector registers carry arguments
-        // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
+        // windows-x64: an `extern "C"` function is a kernel32.dll function (okay.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         if (through) {
@@ -1349,7 +1349,7 @@ private:
         in.b = word;
         Emit(in);
     }
-    // An error leaves `main` (design note 51): std.core's MainError says which case, and where, and ends the program
+    // An error leaves `main` (design note 51): okay.core's MainError says which case, and where, and ends the program
     // with exit code 1. The case is found from the tag (the low bytes of the error); each case has its own record.
     void MainFailed(Operand word) {
         const Type* et = F.error;
@@ -1418,6 +1418,34 @@ private:
     // subtraction wraps), so one compare sends every other value to the default.
     static constexpr std::uint64_t kTableSlotsPerCase = 4;
     static constexpr std::uint64_t kTableMax = 4096;
+    // Go to the label of the value in register sv (`written`: each value with its label, in the order written; a value
+    // given twice goes to its first label, as a chain of tests in order would), else to `deflt`. Up to 4 values are
+    // tested one after the other in that order; more that are close together go through a jump table (SwitchTable:
+    // one compare and one indexed jump); the rest are found by a binary search on the value's 64 bits taken as
+    // unsigned (any total order of the bit patterns works: the values are equal or not by their bits), about log2(n)
+    // compares instead of up to n. Used by `switch` and by a `match` of whole numbers used as a value (round E1).
+    void Dispatch(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& written, const std::string& deflt) {
+        std::vector<std::pair<std::uint64_t, std::string>> cases;
+        for (const auto& w : written) {
+            bool seen = false;
+            for (const auto& c : cases) seen = seen || c.first == w.first;
+            if (!seen) cases.push_back(w);
+        }
+        std::sort(cases.begin(), cases.end(),
+                  [](const std::pair<std::uint64_t, std::string>& x, const std::pair<std::uint64_t, std::string>& y) {
+                      return x.first < y.first;
+                  });
+        if (cases.size() <= 4) {
+            for (const auto& w : written) {
+                std::string next = NewLabel();
+                Branch(R(Bin(Op::Ceq, R(sv), I(static_cast<std::int64_t>(w.first)))), w.second, next);
+                StartBlock(next);
+            }
+            Jump(deflt);
+        } else if (!SwitchTable(sv, cases, deflt)) {
+            SwitchSearch(sv, cases, 0, cases.size(), deflt);
+        }
+    }
     bool SwitchTable(int sv, const std::vector<std::pair<std::uint64_t, std::string>>& cases, const std::string& deflt) {
         std::uint64_t umin = cases.front().first, umax = cases.back().first;  // sorted by bits
         std::int64_t smin = INT64_MAX, smax = INT64_MIN;
@@ -1747,7 +1775,7 @@ private:
         Emit(in);
         return result ? R(in.dst) : I(0);
     }
-    // The thread's block (std.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
+    // The thread's block (okay.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
         if (!P.usesThreads || opt_.objectFile) return I(0);
@@ -1797,8 +1825,8 @@ private:
         Operand y = Value(*e.kids[3]);  // kAtomicCas
         return Fit(CallNamed("__okay_atomic_cas" + w, {p, x, y}).reg, t);
     }
-    // `spawn F(args)`: std.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
-    // payload), the arguments are moved or copied in, and std.thread.SpawnStart starts the thread at F's entry function
+    // `spawn F(args)`: okay.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
+    // payload), the arguments are moved or copied in, and okay.thread.SpawnStart starts the thread at F's entry function
     // (SpawnEntries, below), which calls F with them. The value is the Handle<R>: one word, the block.
     Operand SpawnCall(const Expr& e) {
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
@@ -1849,7 +1877,7 @@ private:
     }
 
     // ---- classes (design note 38)
-    // At the end of main in a debug build of a program that makes objects: std.core reports the objects still alive
+    // At the end of main in a debug build of a program that makes objects: okay.core reports the objects still alive
     // (each one an unbroken cycle of strong references, or kept by unsafe code), on standard error.
     void LeakCheck() {
         if (F.symbol != "main") return;
@@ -1880,7 +1908,7 @@ private:
     }
     // Take one from the strong count of the object at p (0: nothing); at zero, its cleanup function runs. Shareable:
     // an atomic add of -1 (release order at least; the full barrier also gives the acquire the cleanup needs).
-    // CleanupAndFree(p, size) (std.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
+    // CleanupAndFree(p, size) (okay.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
     // same struct met on the way (the Box<T> inside a T), from a work stack, not by nested calls: a list of a million
     // Boxes needs no stack per link (design note 38.7). The stack starts in the frame (16 blocks) and doubles on the
     // heap. Each block's own ones are done right after it, first field first, as nested calls would.
@@ -2088,7 +2116,7 @@ private:
     void FreeObject(Operand p, const Type* cls) {
         CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ObjBytes(cls))}, false);
     }
-    // Debug builds count the objects alive (std.mem's liveObjects), for the leak check at the end of main.
+    // Debug builds count the objects alive (okay.mem's liveObjects), for the leak check at the end of main.
     bool CountObjects() const { return opt_.overflowChecks && !opt_.objectFile && P.preludeFn.count("ClassLeakCheck"); }
     // The bytes of an object's memory: its fields, and in a debug build the address of the record of the place that
     // made it (ObjSitePool) after them.
@@ -2097,11 +2125,11 @@ private:
         if (atomic) CallNamed("__okay_atomic_xadd8", {at, I(by)}, false);
         else Store(at, R(Bin(Op::Add, R(Load(at, 8, true)), I(by))), 8);
     }
-    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in std.mem's total and in the record of the
+    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in okay.mem's total and in the record of the
     // place that made it.
     void CountObject(Operand obj, const Type* cls, int by) {
         if (!CountObjects()) return;
-        AddTo(R(SymAddr("std.mem.liveObjects")), by, cls->shareable);
+        AddTo(R(SymAddr("okay.mem.liveObjects")), by, cls->shareable);
         Operand site = Plus(obj, ClassOf(cls).objSize);
         if (by > 0) {
             std::string rec = objSites_.Get(cls->name, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line,
@@ -2167,7 +2195,7 @@ private:
         Ret(Operand::none(), 8, false);
         return std::move(f_);
     }
-    // `T?` (std.core's Optional<T>): its None and Has cases.
+    // `T?` (okay.core's Optional<T>): its None and Has cases.
     struct OptLayout {
         const EnumInfo* en;
         const VariantInfo* none;
@@ -2278,14 +2306,14 @@ private:
             if (!si.decl->fields[k].init) InitDefaults(Plus(p, si.fields[k].offset), si.fields[k].type);
         return p;
     }
-    // After an Init: every class reference field it had to set (no starting value) holds an object, else a panic (a
+    // After a constructor: every class reference field it had to set (no starting value) holds an object, else a panic (a
     // reference is never empty; design note 38). `base` is the object (a class) or the struct's address.
     void CheckFieldsSet(Operand base, const StructInfo& si) {
         for (std::size_t k = 0; k < si.fields.size(); ++k) {
             const FieldInfo& f = si.fields[k];
             if (!f.type->isClass || si.decl->fields[k].init) continue;
             PanicIf(R(Bin(Op::Ceq, R(Load(Plus(base, f.offset), 8, true)), I(0))), 0,
-                    si.name + ".Init did not set `" + f.name + "` (a reference to a class object is never empty)");
+                    "the constructor of " + si.name + " did not set `" + f.name + "` (a reference to a class object is never empty)");
         }
     }
     // The class reference `b` names a variable that keeps its object alive while the statement runs: a local, an
@@ -2636,6 +2664,8 @@ private:
     void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
         switch (s.kind) {
+        case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
+            return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
@@ -2673,7 +2703,7 @@ private:
         case StmtKind::IncDec: {
             const Expr& target = *s.target;
             const Type* t = target.ty;
-            std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, 1);
+            std::string op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op == "=" ? "" : s.op.substr(0, s.op.size() - 1);
             bool inReg = target.kind == ExprKind::Name && target.global < 0 && !varMem_[static_cast<std::size_t>(target.var)];
             if (inReg) {
                 int reg = varReg_[static_cast<std::size_t>(target.var)];
@@ -2722,10 +2752,17 @@ private:
         }
         case StmtKind::ExprStmt: Value(*s.expr); return;
         case StmtKind::If: {
-            Operand c = Value(*s.expr);
-            CleanTo(mark, true);
             std::string yes = NewLabel(), no = NewLabel(), end = s.elseS ? NewLabel() : no;
-            Branch(c, yes, no);
+            if (NamesInTest(*s.expr)) {
+                // round E1: `if (x is Has(v) && ..)`: the tests branch on their own; what the first one looks at stays
+                // until the statement ends (the names point into it)
+                bool first = true;
+                CondBranch(*s.expr, yes, no, first);
+            } else {
+                Operand c = Value(*s.expr);
+                CleanTo(mark, true);
+                Branch(c, yes, no);
+            }
             StartBlock(yes);
             Statement(*s.thenS);
             Jump(end);
@@ -2738,6 +2775,28 @@ private:
             return;
         }
         case StmtKind::While: {
+            if (NamesInTest(*s.expr)) {
+                // round E1: `while (x is Has(v))`: what the first test looks at stays through the body, and is cleaned
+                // up before the next test (`step`) and when the loop ends (`exit`, also after `break`)
+                std::string cond = NewLabel(), body = NewLabel(), step = NewLabel(), exit = NewLabel();
+                Jump(cond);
+                StartBlock(cond);
+                pos_ = SrcPos{F.file, s.line, s.col};
+                const std::size_t start = owned_.size();
+                bool first = true;
+                CondBranch(*s.expr, body, exit, first);
+                StartBlock(body);
+                PushLoop(exit, step);
+                Statement(*s.loop);
+                loops_.pop_back();
+                Jump(step);
+                StartBlock(step);
+                CleanTo(start, false);
+                Jump(cond);
+                StartBlock(exit);
+                CleanTo(start, true);
+                return;
+            }
             std::string cond = NewLabel(), body = NewLabel(), end = NewLabel();
             Jump(cond);
             StartBlock(cond);
@@ -2799,7 +2858,7 @@ private:
             Operand coll = Value(*s.expr);
             if (RefersToStorage(*s.expr)) LendForStatement(*s.expr);  // its items are read in place (design note 38)
             if (s.dynItems >= 0) {
-                // A dynamic list or map (design note 62): std.dynamic's LoopItems gives where its items (a map's values)
+                // A dynamic list or map (design note 62): okay.dynamic's LoopItems gives where its items (a map's values)
                 // are, one after another, and Count how many; the checker keeps the dynamic unchanged in the loop.
                 auto call = [&](int fi) {
                     Inst in;
@@ -2820,7 +2879,7 @@ private:
                 len = R(Load(Plus(coll, 8), 8, true));
             }
             if (ct->kind == Type::Kind::Str) {
-                // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
+                // The chars of a str: decode UTF-8 at each byte offset (okay.core's Utf8Decode says how many bytes).
                 int adv = NewReg();
                 int slot = Local(8);
                 int idx = NewReg();
@@ -2878,36 +2937,12 @@ private:
                 labels.push_back(NewLabel());
                 if (s.caseValues[i].empty()) deflt = labels[i];
             }
-            // The case values, each with its body's label (a value given twice goes to its first case, as a chain of
-            // tests in order would). Up to 4 are tested one after the other; more that are close together go through
-            // a jump table (SwitchTable: one compare and one indexed jump); the rest are found by a binary search on
-            // the value's 64 bits taken as unsigned (any total order of the bit patterns works: the values are equal
-            // or not by their bits), about log2(n) compares instead of up to n.
-            std::vector<std::pair<std::uint64_t, std::string>> cases;
+            // The case values, each with its body's label, in the order written (Dispatch finds the one taken).
+            std::vector<std::pair<std::uint64_t, std::string>> written;
             for (std::size_t i = 0; i < s.body.size(); ++i)
-                for (const auto& val : s.caseValues[i]) {
-                    const auto bits = static_cast<std::uint64_t>(Norm(val->value, s.expr->ty));
-                    bool seen = false;
-                    for (const auto& c : cases) seen = seen || c.first == bits;
-                    if (!seen) cases.emplace_back(bits, labels[i]);
-                }
-            std::sort(cases.begin(), cases.end(),
-                      [](const std::pair<std::uint64_t, std::string>& x, const std::pair<std::uint64_t, std::string>& y) {
-                          return x.first < y.first;
-                      });
-            if (cases.size() <= 4) {
-                // in the order written (the same tests as before for a short switch)
-                for (std::size_t i = 0; i < s.body.size(); ++i) {
-                    for (const auto& val : s.caseValues[i]) {
-                        std::string next = NewLabel();
-                        Branch(R(Bin(Op::Ceq, R(sv), I(Norm(val->value, s.expr->ty)))), labels[i], next);
-                        StartBlock(next);
-                    }
-                }
-                Jump(deflt);
-            } else if (!SwitchTable(sv, cases, deflt)) {
-                SwitchSearch(sv, cases, 0, cases.size(), deflt);
-            }
+                for (const auto& val : s.caseValues[i])
+                    written.emplace_back(static_cast<std::uint64_t>(Norm(val->value, s.expr->ty)), labels[i]);
+            Dispatch(sv, written, deflt);
             for (std::size_t i = 0; i < s.body.size(); ++i) {
                 StartBlock(labels[i]);
                 PushLoop(end, "");
@@ -3056,6 +3091,11 @@ private:
             expect(R(Bin(Op::Ceq, v, I(Norm(p.literal->value, t)))));
             return;
         }
+        case Pattern::Kind::Range: {  // round E1: lo <= v, then v <= hi (`..=`) or v < hi
+            expect(R(Bin(Op::Cge, v, I(Norm(p.literal->value, t)), Unsigned(t))));
+            expect(R(Bin(p.inclusive ? Op::Cle : Op::Clt, v, I(Norm(p.high->value, t)), Unsigned(t))));
+            return;
+        }
         case Pattern::Kind::Variant: {
             const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
             const VariantInfo& vi = en.variants[static_cast<std::size_t>(p.variant)];
@@ -3101,6 +3141,8 @@ private:
         }
         bool uns = !t->isSigned;
         pos_ = SrcPos{F.file, line, col};
+        if (op == "+%" || op == "-%" || op == "*%")  // round E1 (X23): two's complement wrapping, never a panic
+            return Fit(Bin(op[0] == '+' ? Op::Add : op[0] == '-' ? Op::Sub : Op::Mul, a, b), t);
         if (op == "+" || op == "-" || op == "*") return Checked(op, a, b, t);
         if (op == "/" || op == "%") {
             DivisionChecks(op, a, b, t);
@@ -3231,6 +3273,18 @@ private:
         }
         case ExprKind::Lambda: return LambdaValue(e);
         case ExprKind::IsType: {
+            if (e.pattern) {  // round E1: `x is Has(v)` outside a chain of tests (CondBranch): 1 or 0
+                int res = NewReg();
+                std::string fail = NewLabel(), end = NewLabel();
+                TestIs(e, fail);
+                MovTo(res, I(1));
+                Jump(end);
+                StartBlock(fail);
+                MovTo(res, I(0));
+                Jump(end);
+                StartBlock(end);
+                return R(res);
+            }
             Operand box = BoxOf(*e.kids[0]);
             if (e.var >= 0) {  // `if (x is S name)`: name is the struct inside (its address)
                 varReg_[static_cast<std::size_t>(e.var)] = Load(box, 8, true);
@@ -3394,8 +3448,245 @@ private:
             inflight_.resize(flying);
             return R(tmp);
         }
+        case ExprKind::IfExpr: return IfValue(e);
+        case ExprKind::MatchExpr: return MatchValue(e);
+        case ExprKind::Coalesce: return CoalesceValue(e);
+        case ExprKind::With: return WithValue(e);
+        case ExprKind::Leave: return LeaveValue(e);
         default: return I(0);
         }
+    }
+
+    // ---- expressiveness round E1 (2026-12-05): values made by branching. Each branch writes the one result (a
+    // register, or a slot made before the branches for an aggregate); what a branch makes only for itself is cleaned
+    // up where it ends.
+
+    // Whether a test of the condition `e` (alone or in a chain joined by `&&`) names what it finds.
+    static bool NamesInTest(const Expr& e) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") return NamesInTest(*e.kids[0]) || NamesInTest(*e.kids[1]);
+        if (e.kind != ExprKind::IsType) return false;
+        if (e.var >= 0) return true;
+        return e.pattern && PatternNames(*e.pattern);
+    }
+    static bool PatternNames(const Pattern& p) {
+        if (p.kind == Pattern::Kind::Bind) return true;
+        for (const Pattern& q : p.subs)
+            if (PatternNames(q)) return true;
+        return false;
+    }
+    // `x is Pattern`: go to `fail` unless it fits; its names are set on the way through. A place it looks into is lent
+    // for the rest of the statement when the pattern names a part of it (as `match` does).
+    void TestIs(const Expr& e, const std::string& fail) {
+        const Expr& subj = *e.kids[0];
+        const Type* t = subj.ty;
+        Operand v = Value(subj);
+        if (PatternNames(*e.pattern) && RefersToStorage(subj)) LendForStatement(subj);
+        if (!t->IsAggregate()) v = R(Mov(v, 8, false));
+        TestPattern(*e.pattern, v, t, fail);
+    }
+    // A condition made of tests joined by `&&`, where some test names what it finds: each test branches on its own.
+    // What the first test made (the value its names point into) stays until the code around cleans it up; the later
+    // tests clean up what they made on both of their ways out (the checker made sure no name points into that).
+    void CondBranch(const Expr& e, const std::string& yes, const std::string& no, bool& first) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") {
+            std::string mid = NewLabel();
+            CondBranch(*e.kids[0], mid, no, first);
+            StartBlock(mid);
+            CondBranch(*e.kids[1], yes, no, first);
+            return;
+        }
+        const bool keep = first;
+        first = false;
+        const std::size_t mark = owned_.size();
+        std::string fail = NewLabel();
+        if (e.kind == ExprKind::IsType && e.pattern) {
+            TestIs(e, fail);
+        } else {
+            Operand c = Value(e);
+            std::string ok = NewLabel();
+            Branch(c, ok, fail);
+            StartBlock(ok);
+        }
+        if (!keep) CleanTo(mark, false);
+        Jump(yes);
+        StartBlock(fail);
+        if (!keep) CleanTo(mark, true);
+        Jump(no);
+    }
+    // Write the value of branch `v` to the result (`res`: a register, or a slot when `agg`); a Leave writes nothing.
+    void BranchInto(const Expr& v, int res, bool agg, const Type* t) {
+        const std::size_t mark = owned_.size();
+        if (v.kind == ExprKind::Leave) {
+            Value(v);
+            return;
+        }
+        Operand x = Value(v);
+        if (agg) Copy(R(res), x, t);
+        else MovTo(res, x);
+        CleanTo(mark, true);
+    }
+    int ResultSlot(const Type* t) { return t->IsAggregate() ? Local(t->size) : NewReg(); }
+
+    // if (c) a else b (X6), and `a?.b` (X13; a void one runs `$o.M()` only when a holds a value).
+    Operand IfValue(const Expr& e) {
+        const Type* t = e.ty;
+        const bool isVoid = t->kind == Type::Kind::Void;
+        const bool agg = !isVoid && t->IsAggregate();
+        const int res = isVoid ? -1 : ResultSlot(t);
+        std::string yes = NewLabel(), no = NewLabel(), end = NewLabel();
+        bool first = true;
+        if (NamesInTest(*e.kids[0])) {
+            CondBranch(*e.kids[0], yes, no, first);
+        } else {
+            Operand c = Value(*e.kids[0]);
+            Branch(c, yes, no);
+        }
+        StartBlock(yes);
+        if (isVoid) {
+            const std::size_t mark = owned_.size();
+            Value(*e.kids[1]);
+            CleanTo(mark, true);
+        } else {
+            BranchInto(*e.kids[1], res, agg, t);
+        }
+        Jump(end);
+        StartBlock(no);
+        if (!isVoid) BranchInto(*e.kids[2], res, agg, t);
+        Jump(end);
+        StartBlock(end);
+        return isVoid ? I(0) : R(res);
+    }
+
+    // match (v) { pattern => value ... } (X6): the arms as the statement tests them, each writing the result.
+    Operand MatchValue(const Expr& e) {
+        const Type* t = e.ty;
+        const bool agg = t->IsAggregate();
+        const int res = ResultSlot(t);
+        const Expr& subj = *e.kids[0];
+        const Type* st = subj.ty;
+        Operand v = Value(subj);
+        if (RefersToStorage(subj)) LendForStatement(subj);  // its names point into the place (design note 38)
+        if (!st->IsAggregate()) v = R(Mov(v, 8, false));
+        std::string end = NewLabel();
+        if (!st->IsAggregate() && DispatchArms(e, v, st, res, agg, t, end)) {
+            StartBlock(end);
+            return R(res);
+        }
+        for (std::size_t i = 0; i < e.stmt->arms.size(); ++i) {
+            const MatchArm& arm = e.stmt->arms[i];
+            std::string next = NewLabel();
+            pos_ = SrcPos{F.file, arm.line, arm.col};
+            TestPattern(arm.pattern, v, st, next);
+            if (arm.guard) {
+                std::string body = NewLabel();
+                std::size_t g = owned_.size();
+                Operand c = Value(*arm.guard);
+                CleanTo(g, true);
+                Branch(c, body, next);
+                StartBlock(body);
+            }
+            BranchInto(*e.kids[i + 1], res, agg, t);
+            Jump(end);
+            StartBlock(next);
+        }
+        Jump(end);  // never taken: the checker proved some arm fits every value
+        StartBlock(end);
+        return R(res);
+    }
+
+    // A `match` value whose arms are literals (of a number, a char or a plain enum's cases), with at most a last `_`
+    // and no `if`: the arms are found as `switch` finds its cases (a jump table or a search), not tested one by one.
+    bool DispatchArms(const Expr& e, Operand v, const Type* st, int res, bool agg, const Type* t, const std::string& end) {
+        const auto& arms = e.stmt->arms;
+        std::vector<std::pair<std::uint64_t, std::string>> written;
+        std::vector<std::string> labels;
+        std::string deflt;
+        for (std::size_t i = 0; i < arms.size(); ++i) {
+            const MatchArm& arm = arms[i];
+            labels.push_back(NewLabel());
+            if (arm.guard) return false;
+            const Pattern& p = arm.pattern;
+            if (p.kind == Pattern::Kind::Literal && p.literal->isConst) {
+                written.emplace_back(static_cast<std::uint64_t>(Norm(p.literal->value, st)), labels[i]);
+            } else if (p.kind == Pattern::Kind::Variant && st->IsPlainEnum() && p.subs.empty()) {
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(st->enumId)];
+                written.emplace_back(static_cast<std::uint64_t>(Norm(en.variants[static_cast<std::size_t>(p.variant)].value, st)),
+                                     labels[i]);
+            } else if (p.kind == Pattern::Kind::Wild && i + 1 == arms.size()) {
+                deflt = labels[i];
+            } else {
+                return false;
+            }
+        }
+        if (deflt.empty()) deflt = labels.back();  // the checker proved the cases cover every value
+        Dispatch(Mov(v, 8, false), written, deflt);
+        for (std::size_t i = 0; i < arms.size(); ++i) {
+            StartBlock(labels[i]);
+            pos_ = SrcPos{F.file, arms[i].line, arms[i].col};
+            BranchInto(*e.kids[i + 1], res, agg, t);
+            Jump(end);
+        }
+        return true;
+    }
+
+    // a ?? b (X13): the value inside a when it holds one (it moves out), else b.
+    Operand CoalesceValue(const Expr& e) {
+        const Type* t = e.ty;
+        const Type* opt = e.kids[0]->ty;
+        const bool whole = t == opt;  // b is a T?: the result is a's T? or b
+        const bool agg = t->IsAggregate();
+        const int res = ResultSlot(t);
+        Operand a = Value(*e.kids[0]);
+        OptLayout l = OptionalLayout(opt);
+        std::string has = NewLabel(), none = NewLabel(), end = NewLabel();
+        Operand tag = R(Load(a, l.en->tagType->size, Unsigned(l.en->tagType)));
+        Branch(R(Bin(Op::Ceq, tag, I(Norm(l.has->value, l.en->tagType)))), has, none);
+        StartBlock(has);
+        if (whole) {
+            Copy(R(res), a, opt);
+        } else {
+            const FieldInfo& f = l.has->fields[0];
+            if (agg) Copy(R(res), Plus(a, f.offset), t);
+            else MovTo(res, R(Load(Plus(a, f.offset), Width(t), Unsigned(t))));
+        }
+        Jump(end);
+        StartBlock(none);
+        BranchInto(*e.kids[1], res, agg, t);
+        Jump(end);
+        StartBlock(end);
+        return R(res);
+    }
+
+    // v with { f = x } (X3): a copy of v (its value moved in when it needs cleanup), then each named field's old value
+    // is cleaned up and the new one put in its place.
+    Operand WithValue(const Expr& e) {
+        const Type* t = e.ty;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        int tmp = Local(t->size);
+        Copy(R(tmp), Value(*e.kids[0]), t);
+        const std::size_t flying = inflight_.size();
+        InFlight(R(tmp), 0, t);  // an error in a new field's value lets the copy go
+        for (std::size_t i = 0; i < e.fieldNames.size(); ++i)
+            for (const FieldInfo& fi : si.fields) {
+                if (fi.name != e.fieldNames[i]) continue;
+                Operand v = Value(*e.kids[i + 1]);
+                DropAt(Plus(R(tmp), fi.offset), fi.type);
+                StoreValue(Plus(R(tmp), fi.offset), v, fi.type);
+            }
+        inflight_.resize(flying);
+        return R(tmp);
+    }
+
+    // `throw E.Case`, or `return v` / `break` / `continue` after `catch` (X6, X14): the statement, then a block no
+    // path reaches (what is written after it there is never run). Values half made around it are cleaned up first.
+    Operand LeaveValue(const Expr& e) {
+        if (e.stmt->kind != StmtKind::Throw)  // SendError does this for `throw`
+            for (std::size_t i = inflight_.size(); i-- > 0;)
+                DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
+        StatementInner(*e.stmt, owned_.size());
+        StartBlock(NewLabel());
+        if (e.ty && e.ty->kind != Type::Kind::Void && e.ty->IsAggregate()) return R(Local(e.ty->size));
+        return I(0);
     }
 
     // a[lo..hi]: a new slice of the same memory, after checking hi <= length and lo <= hi.
@@ -3533,6 +3824,10 @@ private:
             in.dst = NewReg();
             int same = Emit(in).dst;
             return op == "==" ? R(same) : R(Bin(Op::Xor, R(same), I(1)));
+        }
+        if (e.builtin == kStrCompare) {  // `<` `<=` `>` `>=` on text (round E2): okay.core's StrCompare, then with 0
+            Operand order = CompareValues(l, r, e.line, e.col);
+            return R(Bin(c->second, order, I(0)));
         }
         if (c != cmp.end()) {
             Operand a = Value(l);
@@ -3750,6 +4045,25 @@ private:
         in.lane = static_cast<int>(e.kids[1]->value);
         return R(Emit(in).dst);
     }
+    // Below 0, 0 or above 0 as a is below, equal to or above b (round E2: `x.Compare(y)` on a number, a char or
+    // text, and text's `<`): text through okay.core's StrCompare, numbers as (a > b) - (a < b), so a NaN gives 0.
+    Operand CompareValues(const Expr& l, const Expr& r, int line, int col) {
+        Operand a = Value(l);
+        Operand b = Value(r);
+        const Type* t = EffectiveType(l);
+        pos_ = SrcPos{F.file, line, col};
+        if (t->kind == Type::Kind::Str) {
+            Inst in;
+            in.op = Op::Call;
+            in.func = P.funcs[static_cast<std::size_t>(P.preludeFn.at("StrCompare"))].symbol;
+            in.args.push_back(a);
+            in.args.push_back(b);
+            in.dst = NewReg();
+            return R(Emit(in).dst);
+        }
+        if (t->IsFloat()) return R(Bin(Op::Sub, FCompare(Op::Cgt, a, b, t->size), FCompare(Op::Clt, a, b, t->size)));
+        return R(Bin(Op::Sub, R(Bin(Op::Cgt, a, b, Unsigned(t))), R(Bin(Op::Clt, a, b, Unsigned(t)))));
+    }
 
     static bool RefersToStorage(const Expr& e) {
         return e.kind == ExprKind::Name || e.kind == ExprKind::Field || e.kind == ExprKind::Index ||
@@ -3793,7 +4107,7 @@ private:
             return R(Emit(in).dst);
         }
         if (e.builtin == kProcessArgs) {
-            if (opt_.objectFile) return I(0);  // an object has no main of ours: std.os's Args() is then empty
+            if (opt_.objectFile) return I(0);  // an object has no main of ours: okay.os's Args() is then empty
             return R(SymAddr(kArgsGlobal));
         }
         if (e.builtin == kTraceTable) {
@@ -3813,13 +4127,6 @@ private:
             in.a = v;
             return R(Emit(in).dst);
         }
-        if (e.builtin == kWrapAdd || e.builtin == kWrapSub || e.builtin == kWrapMul) {
-            Operand a = Value(*e.kids[1]);
-            Operand b = Value(*e.kids[2]);
-            pos_ = SrcPos{F.file, e.line, e.col};
-            Op op = e.builtin == kWrapAdd ? Op::Add : e.builtin == kWrapSub ? Op::Sub : Op::Mul;
-            return Fit(Bin(op, a, b), e.kids[1]->ty);  // two's complement wrapping, never a panic
-        }
         if (e.builtin == kStrFind || e.builtin == kStrStarts || e.builtin == kStrEnds) {
             Operand s = Value(*e.kids[0]->kids[0]);
             Operand needle = Value(*e.kids[1]);
@@ -3833,6 +4140,7 @@ private:
             in.dst = NewReg();
             return R(Emit(in).dst);
         }
+        if (e.builtin == kValueCompare) return CompareValues(*e.kids[0]->kids[0], *e.kids[1], e.line, e.col);
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
@@ -4008,7 +4316,8 @@ private:
             }
         }
         int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
-        if (BigError(err)) in.args.push_back(R(e.tryKind == 1 ? TargetSlot() : (scratch = Local(err->size))));  // note 52
+        if (BigError(err))  // note 52; an error that becomes a `from` case (round E1) is read from a slot of its own
+            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size))));
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -4043,8 +4352,22 @@ private:
         std::string bad = NewLabel(), ok = NewLabel();
         Branch(word, bad, ok);
         StartBlock(bad);
-        if (e.tryKind == 1) {
+        if (e.tryKind == 1 && e.errFrom >= 0) {
+            // round E1 (X14): the error becomes the case `Case(from E e)` of the error type the code passes on
+            Operand ev = scratch >= 0 ? R(scratch) : ErrorValue(word, err);
+            const Type* to = e.errTo;
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(to->enumId)];
+            const VariantInfo& vi = en.variants[static_cast<std::size_t>(e.errFrom)];
+            int tmp = Local(to->size);
+            ZeroFill(R(tmp), to);
+            Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
+            StoreValue(Plus(R(tmp), vi.fields[0].offset), ev, err);
+            SendError(ErrorWord(R(tmp), to));
+        } else if (e.tryKind == 1) {
             SendError(word);
+        } else if (e.orElse->kind == ExprKind::Leave) {
+            if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
+            Value(*e.orElse);  // `catch return v`, `catch break`, `catch continue` (round E1)
         } else {
             if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Operand v = Value(*e.orElse);
@@ -4059,10 +4382,10 @@ private:
 
 // The entry function of the threads that `spawn F(..)` starts (design note 30): called on the new thread's own stack
 // with the thread's block as its fourth argument (rcx on x86-64: what the clone code of OkayCodegen and Windows'
-// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (std.thread.ThreadEnter), calls F with
+// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (okay.thread.ThreadEnter), calls F with
 // the arguments from the payload the way FnLower::Call passes them (a hidden result address first for an aggregate
 // result, aggregates by address, floats in float registers), keeps F's result at the payload's start, and ends the
-// thread (std.thread.ThreadLeave, which does not come back).
+// thread (okay.thread.ThreadLeave, which does not come back).
 Function SpawnEntry(const Program& p, const FuncInfo& g) {
     using namespace okaycodegen::build;
     const SpawnLayout lay = LayoutSpawn(p, g);
@@ -4177,7 +4500,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     // The class run time (design note 38: the leak report and the live-object count) is lowered only for a program
     // that uses classes or calls it, so a program without classes compiles to the same code as before classes.
     auto classRuntime = [&](const FuncInfo& fi) {
-        return (fi.module == "std.core" && fi.name == "ClassLeakCheck") || (fi.module == "std.mem" && fi.name == "LiveObjects");
+        return (fi.module == "okay.core" && fi.name == "ClassLeakCheck") || (fi.module == "okay.mem" && fi.name == "LiveObjects");
     };
     std::vector<const FuncInfo*> heldBack;
     for (const FuncInfo& fi : p.funcs) {
@@ -4185,8 +4508,8 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (CheckOnly(fi)) continue;
-        // std.core's MainError (design note 51) only for a `main` that throws.
-        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "std.core" && fi.name == "MainError")) {
+        // okay.core's MainError (design note 51) only for a `main` that throws.
+        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "okay.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
             continue;
         }
@@ -4268,7 +4591,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             list.relocs.push_back({static_cast<int>(8 * (i + 1)), s.symbol});
         }
         m.globals.push_back(std::move(list));
-        map.push_back(MapEntry{"data", kObjSitesGlobal, "std.core"});
+        map.push_back(MapEntry{"data", kObjSitesGlobal, "okay.core"});
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
@@ -4307,11 +4630,11 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
                 }
             }
         }
-        // listed under std.core: the thread state every program with threads has (its panic routine reads it)
+        // listed under okay.core: the thread state every program with threads has (its panic routine reads it)
         m.globals.push_back(std::move(img));
-        map.push_back(MapEntry{"data", kTlsImageGlobal, "std.core"});
+        map.push_back(MapEntry{"data", kTlsImageGlobal, "okay.core"});
         m.globals.push_back(std::move(mb));
-        map.push_back(MapEntry{"data", kMainBlock, "std.core"});
+        map.push_back(MapEntry{"data", kMainBlock, "okay.core"});
     }
     for (const auto& vt : p.vtables) {
         const StructInfo& si = p.structs[static_cast<std::size_t>(vt.first)];
@@ -4333,7 +4656,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     for (const GlobalInfo& gi : p.globals) {
         if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
-        if (!p.usesClasses && gi.symbol == "std.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
+        if (!p.usesClasses && gi.symbol == "okay.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
         Global g;
         g.name = gi.symbol;
         g.rodata = false;

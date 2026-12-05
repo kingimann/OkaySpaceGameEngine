@@ -6,15 +6,15 @@ enum E {
     Fail,
 }
 
-void Keep(own string s) {
+function Keep(own string s) {
     print(s.AsStr())
 }
 
-void Check() throws E {
+function Check() throws E {
     throw E.Fail
 }
 
-void main() {
+function main() {
     string s = string("text")
     try {
         Keep(s)

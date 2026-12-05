@@ -1,0 +1,55 @@
+// The same program as same_code/if_value.okay, with a return on each side instead of an `if` value.
+module if_value
+import okay.math
+
+function Up(double x) -> double {
+    double t = math.Trunc(x)
+    if (x > t) {
+        return t + 1.0
+    }
+    return t
+}
+
+// float constants: the constant propagation leaves them alone, so the copy into the result must go another way
+function Edge(double x) -> double {
+    if (x != x) {
+        return x
+    }
+    if (x == 0.0) {
+        return -math.INF
+    }
+    return math.NAN
+}
+
+function Pick(int a, int lo, int hi) -> int {
+    if (a < lo) {
+        return lo
+    }
+    if (a > hi) {
+        return hi
+    }
+    return a
+}
+
+function Order(long a, long b) -> int {
+    if (a < b) {
+        return -1
+    }
+    if (a > b) {
+        return 1
+    }
+    return 0
+}
+
+function Use(double x, int k) -> double {
+    double s = 0.0
+    for (int i = 0; i < k; i += 1) {
+        s = s + Up(x + (i as double)) + (Pick(i, 2, 7) as double) + (Order(i as long, 3) as double)
+    }
+    return s + Edge(x)
+}
+
+function main() {
+    print(Use(0.25, 10))
+    print(Up(2.5))
+}

@@ -1,16 +1,16 @@
 module constraint_not_interface
 // A constraint is an interface (section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
 }
-double F<T: Rock>(T s) {
+function F<T: Rock>(T s) -> double {
     return 1.0
 }
-void main() {}
+function main() {}

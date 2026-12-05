@@ -1,6 +1,6 @@
 module helper
 
-public int Twice(int n) {
+public function Twice(int n) -> int {
     bool wrong = n * 2
     return n * 2
 }

@@ -1,0 +1,30 @@
+// Cleanup at the end of a program file's top-level code (design note 65): exactly as at the end of `main`, the
+// top-level variables are cleaned up in the reverse order of their declarations, after the last statement.
+import okay.collections
+
+class Tracked {
+    string_view name
+    constructor(string_view n) {
+        name = n
+        print("make")
+        print(n)
+    }
+    destructor() {
+        print("end")
+        print(name)
+    }
+}
+
+Tracked first = Tracked("first")
+string text = string("abc")
+List<int> numbers = List<int>()
+numbers.Push(1)
+numbers.Push(2)
+Tracked second = Tracked("second")
+{
+    Tracked inner = Tracked("inner")    // ends with its block
+}
+text.Append("def")
+print(text.AsStr())
+print(numbers.Length())
+print("last statement")

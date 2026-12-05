@@ -2,15 +2,15 @@ module manyparams
 
 struct Pair { int a; int b }
 
-long weighted(long a, long b, long c, long d, long e, long f, long g, long h) {
+function weighted(long a, long b, long c, long d, long e, long f, long g, long h) -> long {
     return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8
 }
 
-int pairs(Pair p1, Pair p2, Pair p3, Pair p4, Pair p5, Pair p6, Pair p7) {
+function pairs(Pair p1, Pair p2, Pair p3, Pair p4, Pair p5, Pair p6, Pair p7) -> int {
     return p1.a + p2.b + p3.a + p4.b + p5.a + p6.b + p7.a * p7.b
 }
 
-void main() {
+function main() {
     print(weighted(1, 2, 3, 4, 5, 6, 7, 8))
     var p = Pair { a = 1, b = 2 }
     print(pairs(p, p, p, p, p, p, Pair { a = 10, b = 10 }))

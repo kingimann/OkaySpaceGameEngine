@@ -2,6 +2,6 @@ module m
 
 enum Shape { Rect(int w, int h), Dot }
 
-void main() {
+function main() {
     var s = Shape.Rect
 }

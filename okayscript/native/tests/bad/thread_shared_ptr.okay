@@ -1,10 +1,10 @@
 module thread_shared_ptr
-import std.sync
+import okay.sync
 
 struct Holder {
     ptr<long> p
 }
 
-void main() {
+function main() {
     var s = sync.Shared<Holder>(Holder())
 }

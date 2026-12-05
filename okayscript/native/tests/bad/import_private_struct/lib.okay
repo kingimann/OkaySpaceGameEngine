@@ -4,6 +4,6 @@ struct Secret {
     int v
 }
 
-public int make() {
+public function make() -> int {
     return 1
 }

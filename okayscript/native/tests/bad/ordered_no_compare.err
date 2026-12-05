@@ -1,0 +1,1 @@
+bad/ordered_no_compare.okay:5:14: error OS2063: `Point.Compare` does not match Ordered.Compare: it must be written `function Compare(this, Point) -> int`

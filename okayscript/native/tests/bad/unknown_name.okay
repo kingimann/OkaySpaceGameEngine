@@ -1,6 +1,6 @@
 module unknown
 
-void main() {
+function main() {
     int x = 1
     print(y)
 }

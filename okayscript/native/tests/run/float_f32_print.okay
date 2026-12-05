@@ -1,7 +1,7 @@
 module float_f32_print
 
 // print(float) writes the fewest digits that read back as the same float.
-void main() {
+function main() {
     float a = 0.1
     print(a)
     float one = 1.0

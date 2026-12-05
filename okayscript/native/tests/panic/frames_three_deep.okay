@@ -1,19 +1,19 @@
 module pf1
 
-int inner(int[3] a, int i) {
+function inner(int[3] a, int i) -> int {
     return a[i]
 }
 
-int middle(int[3] a, int i) {
+function middle(int[3] a, int i) -> int {
     return inner(a, i) + 1
 }
 
-int outer(int i) {
+function outer(int i) -> int {
     int[3] a = [10, 20, 30]
     return middle(a, i) * 2
 }
 
-void main() {
+function main() {
     print(outer(1))
     print(outer(7))
 }

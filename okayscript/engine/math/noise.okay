@@ -1,5 +1,5 @@
 module engine.math.noise
-import std.math
+import okay.math
 
 // The engine's noise library (engine/include/okay/Math/Noise.hpp, okay::NoiseField) in OkayScript: the first
 // comparative port of the move from C++ to OkayScript (docs/scripting/okayscript_systems_design.md section 21).
@@ -37,41 +37,36 @@ float[36] grad3 = [1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, -1.0, -1.0, 0.
 const float INV_2_24 = 0.000000059604644775390625
 
 // ---- the lattice hash (NoiseField::Hash): unsigned int arithmetic that wraps on purpose
-public unsigned int Hash(unsigned int seed, int x, int y, int z) {
-    unsigned int h = math.WrappingMul(seed, 0x9E3779B1) ^ math.WrappingMul(x as unsigned int, 0x85EBCA6B) ^
-            math.WrappingMul(y as unsigned int, 0xC2B2AE35) ^ math.WrappingMul(z as unsigned int, 0x27D4EB2F)
+public function Hash(unsigned int seed, int x, int y, int z) -> unsigned int {
+    unsigned int h = (seed *% 0x9E3779B1) ^ (x as unsigned int *% 0x85EBCA6B) ^
+            (y as unsigned int *% 0xC2B2AE35) ^ (z as unsigned int *% 0x27D4EB2F)
     h = h ^ (h >> 15)
-    h = math.WrappingMul(h, 0x2C1B3C6D)
+    h *%= 0x2C1B3C6D
     h = h ^ (h >> 12)
-    h = math.WrappingMul(h, 0x297A2D39)
+    h *%= 0x297A2D39
     h = h ^ (h >> 15)
     return h
 }
 
-public float Hash01(unsigned int seed, int x, int y, int z) { return ((Hash(seed, x, y, z) >> 8) as float) * INV_2_24 }
+public function Hash01(unsigned int seed, int x, int y, int z) -> float { return ((Hash(seed, x, y, z) >> 8) as float) * INV_2_24 }
 
-int FloorI(float v) { return math.Floor(v) as int }
-float Fade(float t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
-float Lerp(float a, float b, float t) { return a + (b - a) * t }
-float Clamp1(float v) {
-    if (v < -1.0) { return -1.0 }
-    if (v > 1.0) { return 1.0 }
-    return v
-}
-float U(unsigned int h) { return ((h >> 8) as float) * INV_2_24 }
-float V(unsigned int seed, int x, int y, int z) { return Hash01(seed, x, y, z) * 2.0 - 1.0 }
+function FloorI(float v) -> int { return math.Floor(v) as int }
+function Fade(float t) -> float { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+function Lerp(float a, float b, float t) -> float { return a + (b - a) * t }
+function U(unsigned int h) -> float { return ((h >> 8) as float) * INV_2_24 }
+function V(unsigned int seed, int x, int y, int z) -> float { return Hash01(seed, x, y, z) * 2.0 - 1.0 }
 
-float G2(unsigned int h, float x, float y) {
+function G2(unsigned int h, float x, float y) -> float {
     unsigned int r = (h & 7) * 2
     return grad2[r] * x + grad2[r + 1] * y
 }
-float G3(unsigned int h, float x, float y, float z) {
+function G3(unsigned int h, float x, float y, float z) -> float {
     unsigned int r = ((h >> 3) % 12) * 3
     return grad3[r] * x + grad3[r + 1] * y + grad3[r + 2] * z
 }
 
 // ---- value noise
-public float Value2(unsigned int seed, float x, float y) {
+public function Value2(unsigned int seed, float x, float y) -> float {
     int xi = FloorI(x)
     int yi = FloorI(y)
     float fx = Fade(x - xi as float)
@@ -83,7 +78,7 @@ public float Value2(unsigned int seed, float x, float y) {
     return Lerp(Lerp(a, b, fx), Lerp(c, d, fx), fy)
 }
 
-public float Value3(unsigned int seed, float x, float y, float z) {
+public function Value3(unsigned int seed, float x, float y, float z) -> float {
     int xi = FloorI(x)
     int yi = FloorI(y)
     int zi = FloorI(z)
@@ -102,7 +97,7 @@ public float Value3(unsigned int seed, float x, float y, float z) {
 }
 
 // ---- gradient (Perlin) noise
-public float Perlin2(unsigned int seed, float x, float y) {
+public function Perlin2(unsigned int seed, float x, float y) -> float {
     int xi = FloorI(x)
     int yi = FloorI(y)
     float xf = x - xi as float
@@ -113,10 +108,10 @@ public float Perlin2(unsigned int seed, float x, float y) {
     float n10 = G2(Hash(seed, xi + 1, yi, 0), xf - 1.0, yf)
     float n01 = G2(Hash(seed, xi, yi + 1, 0), xf, yf - 1.0)
     float n11 = G2(Hash(seed, xi + 1, yi + 1, 0), xf - 1.0, yf - 1.0)
-    return Clamp1(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v))
+    return math.Clamp(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v), -1.0, 1.0)
 }
 
-public float Perlin3(unsigned int seed, float x, float y, float z) {
+public function Perlin3(unsigned int seed, float x, float y, float z) -> float {
     int xi = FloorI(x)
     int yi = FloorI(y)
     int zi = FloorI(z)
@@ -139,11 +134,11 @@ public float Perlin3(unsigned int seed, float x, float y, float z) {
     float x10 = Lerp(n[2], n[3], u)
     float x01 = Lerp(n[4], n[5], u)
     float x11 = Lerp(n[6], n[7], u)
-    return Clamp1(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w))
+    return math.Clamp(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w), -1.0, 1.0)
 }
 
 // ---- simplex-lattice noise (NoiseField::SimplexLattice<D> and SimplexGrad; the header explains the numbers)
-float SimplexGrad(unsigned int h, float d0, float d1, float d2, int dims) {
+function SimplexGrad(unsigned int h, float d0, float d1, float d2, int dims) -> float {
     if (dims == 2) {
         bool wide = ((h >> 7) & 1) != 0
         float gx = 0.98078528
@@ -169,7 +164,7 @@ float SimplexGrad(unsigned int h, float d0, float d1, float d2, int dims) {
     return g[(3 - shift) % 3] * d0 + g[(4 - shift) % 3] * d1 + g[(5 - shift) % 3] * d2
 }
 
-float SimplexLattice(unsigned int seed, float[3] p, int dims, float scale) {
+function SimplexLattice(unsigned int seed, float[3] p, int dims, float scale) -> float {
     float root = 2.0
     if (dims == 2) { root = 1.7320508 }
     float skew = (root - 1.0) / dims as float
@@ -210,14 +205,14 @@ float SimplexLattice(unsigned int seed, float[3] p, int dims, float scale) {
         if (w <= 0.0) { continue }
         total += w * w * w * SimplexGrad(Hash(seed, at[0], at[1], at[2]), d[0], d[1], d[2], dims)
     }
-    return Clamp1(total * scale)
+    return math.Clamp(total * scale, -1.0, 1.0)
 }
 
-public float Simplex2(unsigned int seed, float x, float y) { return SimplexLattice(seed, [x, y, 0.0], 2, 33.0) }
-public float Simplex3(unsigned int seed, float x, float y, float z) { return SimplexLattice(seed, [x, y, z], 3, 41.0) }
+public function Simplex2(unsigned int seed, float x, float y) -> float { return SimplexLattice(seed, [x, y, 0.0], 2, 33.0) }
+public function Simplex3(unsigned int seed, float x, float y, float z) -> float { return SimplexLattice(seed, [x, y, z], 3, 41.0) }
 
 // ---- Worley / cellular
-public WorleyResult Worley2(unsigned int seed, float x, float y, float jitter) {
+public function Worley2(unsigned int seed, float x, float y, float jitter) -> WorleyResult {
     int xi = FloorI(x)
     int yi = FloorI(y)
     float f1 = 1e30
@@ -229,7 +224,7 @@ public WorleyResult Worley2(unsigned int seed, float x, float y, float jitter) {
             int cy = yi + dy
             unsigned int h = Hash(seed, cx, cy, 0x51ED)
             float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
-            float py = cy as float + 0.5 + (U(math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)) - 0.5) * jitter
+            float py = cy as float + 0.5 + (U((h *% 0x9E3779B1) +% 0x7F4A7C15) - 0.5) * jitter
             float d = (x - px) * (x - px) + (y - py) * (y - py)
             if (d < f1) {
                 f2 = f1
@@ -243,7 +238,7 @@ public WorleyResult Worley2(unsigned int seed, float x, float y, float jitter) {
     return WorleyResult { f1 = math.Sqrt(f1), f2 = math.Sqrt(f2), id = U(best ^ 0xA5A5A5A5) }
 }
 
-public WorleyResult Worley3(unsigned int seed, float x, float y, float z, float jitter) {
+public function Worley3(unsigned int seed, float x, float y, float z, float jitter) -> WorleyResult {
     int xi = FloorI(x)
     int yi = FloorI(y)
     int zi = FloorI(z)
@@ -257,8 +252,8 @@ public WorleyResult Worley3(unsigned int seed, float x, float y, float z, float 
                 int cy = yi + dy
                 int cz = zi + dz
                 unsigned int h = Hash(seed, cx, cy, cz)
-                unsigned int h2 = math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)
-                unsigned int h3 = math.WrappingAdd(math.WrappingMul(h2, 0x9E3779B1), 0x7F4A7C15)
+                unsigned int h2 = (h *% 0x9E3779B1) +% 0x7F4A7C15
+                unsigned int h3 = (h2 *% 0x9E3779B1) +% 0x7F4A7C15
                 float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
                 float py = cy as float + 0.5 + (U(h2) - 0.5) * jitter
                 float pz = cz as float + 0.5 + (U(h3) - 0.5) * jitter
@@ -277,42 +272,38 @@ public WorleyResult Worley3(unsigned int seed, float x, float y, float z, float 
 }
 
 // ---- selectable basis and layering (mode 0 fBm, 1 ridged, 2 turbulence)
-public float Sample2(unsigned int seed, int kind, float x, float y) {
+public function Sample2(unsigned int seed, int kind, float x, float y) -> float {
     if (kind == PERLIN) { return Perlin2(seed, x, y) }
     if (kind == SIMPLEX) { return Simplex2(seed, x, y) }
     return Value2(seed, x, y)
 }
-public float Sample3(unsigned int seed, int kind, float x, float y, float z) {
+public function Sample3(unsigned int seed, int kind, float x, float y, float z) -> float {
     if (kind == PERLIN) { return Perlin3(seed, x, y, z) }
     if (kind == SIMPLEX) { return Simplex3(seed, x, y, z) }
     return Value3(seed, x, y, z)
 }
 
-float Abs(float n) {
+// C++'s `n < 0 ? -n : n` (keeps -0; math.Abs gives +0 for it)
+function Abs(float n) -> float {
     if (n < 0.0) { return -n }
     return n
 }
-float Clamp01(float v) {
-    if (v < 0.0) { return 0.0 }
-    if (v > 1.0) { return 1.0 }
-    return v
-}
 // One octave's value; `weight` is the ridged mode's running weight.
-unsafe float Combine(float n, int mode, ptr<float> weight) {
+unsafe function Combine(float n, int mode, ptr<float> weight) -> float {
     if (mode == 0) { return n }
     if (mode == 2) { return Abs(n) }
     float s = 1.0 - Abs(n)  // ridged: the crest is at the zero crossing
     s *= s
     float out = s * weight[0]
-    weight[0] = Clamp01(out * 2.0)
+    weight[0] = math.Clamp(out * 2.0, 0.0, 1.0)
     return out
 }
-int Octaves(FractalParams p) {
+function Octaves(FractalParams p) -> int {
     if (p.octaves < 1) { return 1 }
     if (p.octaves > 16) { return 16 }
     return p.octaves
 }
-public float Layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) {
+public function Layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) -> float {
     float sum = 0.0
     float amp = 1.0
     float norm = 0.0
@@ -329,7 +320,7 @@ public float Layer2(unsigned int seed, int kind, float x, float y, FractalParams
     if (norm > 0.0) { return sum / norm }
     return 0.0
 }
-public float Layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) {
+public function Layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) -> float {
     float sum = 0.0
     float amp = 1.0
     float norm = 0.0
@@ -348,19 +339,19 @@ public float Layer3(unsigned int seed, int kind, float x, float y, float z, Frac
 }
 
 // ---- the C interface (section 21): what a C or C++ program links against
-export "C" unsigned int okay_noise_hash(unsigned int seed, int x, int y, int z) { return Hash(seed, x, y, z) }
-export "C" float okay_noise_value2(unsigned int seed, float x, float y) { return Value2(seed, x, y) }
-export "C" float okay_noise_value3(unsigned int seed, float x, float y, float z) { return Value3(seed, x, y, z) }
-export "C" float okay_noise_perlin2(unsigned int seed, float x, float y) { return Perlin2(seed, x, y) }
-export "C" float okay_noise_perlin3(unsigned int seed, float x, float y, float z) { return Perlin3(seed, x, y, z) }
-export "C" float okay_noise_simplex2(unsigned int seed, float x, float y) { return Simplex2(seed, x, y) }
-export "C" float okay_noise_simplex3(unsigned int seed, float x, float y, float z) { return Simplex3(seed, x, y, z) }
-export "C" WorleyResult okay_noise_worley2(unsigned int seed, float x, float y, float jitter) { return Worley2(seed, x, y, jitter) }
-export "C" WorleyResult okay_noise_worley3(unsigned int seed, float x, float y, float z, float jitter) { return Worley3(seed, x, y, z, jitter) }
+export "C" function okay_noise_hash(unsigned int seed, int x, int y, int z) -> unsigned int { return Hash(seed, x, y, z) }
+export "C" function okay_noise_value2(unsigned int seed, float x, float y) -> float { return Value2(seed, x, y) }
+export "C" function okay_noise_value3(unsigned int seed, float x, float y, float z) -> float { return Value3(seed, x, y, z) }
+export "C" function okay_noise_perlin2(unsigned int seed, float x, float y) -> float { return Perlin2(seed, x, y) }
+export "C" function okay_noise_perlin3(unsigned int seed, float x, float y, float z) -> float { return Perlin3(seed, x, y, z) }
+export "C" function okay_noise_simplex2(unsigned int seed, float x, float y) -> float { return Simplex2(seed, x, y) }
+export "C" function okay_noise_simplex3(unsigned int seed, float x, float y, float z) -> float { return Simplex3(seed, x, y, z) }
+export "C" function okay_noise_worley2(unsigned int seed, float x, float y, float jitter) -> WorleyResult { return Worley2(seed, x, y, jitter) }
+export "C" function okay_noise_worley3(unsigned int seed, float x, float y, float z, float jitter) -> WorleyResult { return Worley3(seed, x, y, z, jitter) }
 // mode: 0 fBm (Fbm2/Fbm3), 1 ridged (Ridged2/3), 2 turbulence (Turbulence2/3); kind: PERLIN, SIMPLEX, VALUE.
-export "C" float okay_noise_layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) {
+export "C" function okay_noise_layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) -> float {
     return Layer2(seed, kind, x, y, p, mode)
 }
-export "C" float okay_noise_layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) {
+export "C" function okay_noise_layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) -> float {
     return Layer3(seed, kind, x, y, z, p, mode)
 }

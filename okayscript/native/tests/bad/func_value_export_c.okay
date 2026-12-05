@@ -1,6 +1,6 @@
 module func_value_export_c
 // export "C" takes no function values: C cannot call a closure (section 29).
-export "C" int Run((int) => int f) {
+export "C" function Run((int) => int f) -> int {
     return f(1)
 }
-void main() {}
+function main() {}

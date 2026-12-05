@@ -1,5 +1,5 @@
 module err_interface
-import std.mem
+import okay.mem
 
 // Interface methods that throw (design note 49): the error comes back through the vtable call like a direct call's,
 // and `try`, `catch` and `try { } catch` work on it; a default body may throw too.
@@ -9,8 +9,8 @@ enum ReadError {
 }
 
 interface Source {
-    long Next(ref this) throws ReadError
-    long Sum(ref this, long count) throws ReadError {
+    function Next(ref this) -> long throws ReadError
+    function Sum(ref this, long count) -> long throws ReadError {
         long total = 0
         for (long i = 0; i < count; i++) {
             total += try Next()
@@ -22,7 +22,7 @@ interface Source {
 struct Count : Source {
     long n
     long limit
-    long Next(ref this) throws ReadError {
+    function Next(ref this) -> long throws ReadError {
         if (n >= limit) {
             throw ReadError.Done
         }
@@ -33,7 +33,7 @@ struct Count : Source {
 
 struct Picky : Source {
     long at
-    long Next(ref this) throws ReadError {
+    function Next(ref this) -> long throws ReadError {
         at += 1
         if (at == 3) {
             throw ReadError.Bad(at as int)
@@ -44,12 +44,12 @@ struct Picky : Source {
 
 class Fixed : Source {
     double unused
-    long Next(ref this) throws ReadError {
+    function Next(ref this) -> long throws ReadError {
         return 7
     }
 }
 
-long Drain(ref Source s) throws ReadError {
+function Drain(ref Source s) -> long throws ReadError {
     long total = 0
     for (long i = 0; i < 100; i++) {
         total += try s.Next()
@@ -57,7 +57,7 @@ long Drain(ref Source s) throws ReadError {
     return total
 }
 
-void Report(ref Source s) {
+function Report(ref Source s) {
     try {
         long t = try Drain(ref s)
         print(t)
@@ -69,7 +69,7 @@ void Report(ref Source s) {
     }
 }
 
-void Run() {
+function Run() {
     Source a = Count { n = 0, limit = 3 }
     print(a.Next() catch -1)                  // 1
     print(a.Next() catch -1)                  // 2
@@ -86,6 +86,6 @@ void Run() {
     print(direct.Sum(2) catch -1)             // the default called on the struct: 3
 }
 
-void main() {
+function main() {
     Run()
 }

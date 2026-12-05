@@ -104,7 +104,7 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         {"__okay_atomic_cas4", {0x89, 0xF0, 0xF0, 0x0F, 0xB1, 0x17}},
         {"__okay_atomic_cas1", {0x89, 0xF0, 0xF0, 0x0F, 0xB0, 0x17, 0x0F, 0xB6, 0xC0}},
         {"__okay_atomic_fence", {0x0F, 0xAE, 0xF0}},
-        // Threads (OkayScript's std.sync and std.thread, design note 30). An aligned load or store of 1 to 8 bytes is
+        // Threads (OkayScript's okay.sync and okay.thread, design note 30). An aligned load or store of 1 to 8 bytes is
         // atomic on x86-64, and the memory model (Intel SDM vol. 3, 9.2) gives a load acquire and a store release
         // order without a fence: load{1,2,4,8}(ptr rdi) zero-extends into rax; store{N}(ptr rdi, value rsi) is the
         // release store (a sequentially consistent store is xchg{N} above).

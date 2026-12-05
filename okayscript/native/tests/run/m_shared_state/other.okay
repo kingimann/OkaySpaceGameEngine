@@ -1,11 +1,11 @@
 module other
 import tally
 
-public void bump_twice() {
+public function bump_twice() {
     tally.bump()
     tally.bump()
 }
 
-public int read() {
+public function read() -> int {
     return tally.count * 10
 }

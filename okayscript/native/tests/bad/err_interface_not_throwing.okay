@@ -6,15 +6,15 @@ enum E {
 }
 
 interface Source {
-    long Next(ref this) throws E
+    function Next(ref this) -> long throws E
 }
 
 struct Count : Source {
     long n
-    long Next(ref this) {
+    function Next(ref this) -> long {
         n += 1
         return n
     }
 }
 
-void main() {}
+function main() {}

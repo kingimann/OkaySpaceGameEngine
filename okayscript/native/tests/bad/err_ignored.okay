@@ -5,11 +5,11 @@ enum E {
     Fail,
 }
 
-int Get() throws E {
+function Get() -> int throws E {
     return 1
 }
 
-void main() {
+function main() {
     int v = Get()
     print(v)
 }

@@ -1,0 +1,11 @@
+module generic_abs_overflow
+import okay.math
+
+// Round E2: math.Abs of a whole number is `-x` below zero, which panics on the smallest value in a debug build (its
+// negation does not fit), as `-x` does.
+function main() {
+    long v = -9223372036854775807
+    print(math.Abs(v))
+    v = v - 1
+    print(math.Abs(v))
+}

@@ -3,7 +3,7 @@
 // (okayscript/engine/core/rng.okay, compiled with `okayscript build --emit obj` and linked here). Pairs of generators
 // with the same random seeds and streams draw side by side through every function; the numbers must be the same bits,
 // and the state text (GetState) the same after every draw, so a difference in how many draws a call takes shows too.
-// Gaussian goes through log, cos and sqrt: the C library's on the C++ side, std.math's on the OkayScript side, so it
+// Gaussian goes through log, cos and sqrt: the C library's on the C++ side, okay.math's on the OkayScript side, so it
 // is compared within 1 unit in the last place and the number of exact matches is printed. With OKAY_INTEROP_TIMING=1
 // it also times NextUInt32. Our own code.
 #include "c_abi.hpp"

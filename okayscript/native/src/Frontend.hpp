@@ -1,6 +1,6 @@
 #pragma once
 // The front of the compiler, shared by `okayscript build/check/run` (Driver.cpp) and `okayscript lsp` (Lsp.cpp): read
-// the program file, the prelude std.core and every module they import, parse them and check them. Moved out of
+// the program file, the prelude okay.core and every module they import, parse them and check them. Moved out of
 // Driver.cpp unchanged in behaviour so the language server checks exactly what the compiler checks (design note 31).
 // Our own code.
 #include "Check.hpp"
@@ -15,8 +15,8 @@
 namespace okayscript {
 namespace native {
 
-// One source file of the program being checked, in the order of Program::files: [0] the program, [1] std.core, then
-// the imported modules. A standard library file has the path "std/<name>.okay" (its text is inside the compiler).
+// One source file of the program being checked, in the order of Program::files: [0] the program, [1] okay.core, then
+// the imported modules. A standard library file has the path "okay/<name>.okay" (its text is inside the compiler).
 struct SourceFile {
     std::string path;
     std::string source;

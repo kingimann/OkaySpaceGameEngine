@@ -4,14 +4,14 @@ module geometry
 public struct Rect {
     public double w
     public double h
-    public double Area(this) {
+    public function Area(this) -> double {
         return w * h
     }
 }
 
 public class Ring {
     public double r
-    public void Init(ref this, double r0) {
+    public constructor(double r0) {
         r = r0
     }
 }

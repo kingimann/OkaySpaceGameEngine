@@ -1,8 +1,8 @@
 module class_shared_plain
-import std.sync
+import okay.sync
 class Node {
     long v
 }
-void main() {
+function main() {
     var s = sync.Shared<Node>(Node())
 }

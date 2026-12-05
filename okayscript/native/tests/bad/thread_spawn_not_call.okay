@@ -1,10 +1,10 @@
 module thread_spawn_not_call
-import std.thread
+import okay.thread
 
-long F() {
+function F() -> long {
     return 1
 }
 
-void main() {
+function main() {
     var h = spawn F
 }

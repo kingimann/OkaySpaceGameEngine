@@ -1,3 +1,3 @@
 panic: the dynamic map has no such key
-  at std.dynamic.dynamic.GetKey (std/dynamic.okay:296:17)
+  at okay.dynamic.dynamic.GetKey (okay/dynamic.okay:296:17)
   at main (panic/dynamic_missing_key.okay:9:12)

@@ -18,14 +18,14 @@ struct Slot {
     int id
 }
 
-Slot Make(int id) {
+function Make(int id) -> Slot {
     if (id == 0) return Slot { v = Value.Int(-7), id = id }
     if (id == 1) return Slot { v = Value.Pair(Pt { x = 3, y = 4 }, true), id = id }
     if (id == 2) return Slot { v = Value.Text("hello"), id = id }
     return Slot { v = Value.Nothing, id = id }
 }
 
-void Show(Slot s) {
+function Show(Slot s) {
     match (s.v) {
         Int(n) => print(n)
         Pair(p, true) => print(p.x * 10 + p.y)
@@ -35,7 +35,7 @@ void Show(Slot s) {
     }
 }
 
-void main() {
+function main() {
     for (int i = 0; i < 4; i++) Show(Make(i))
     print(Small.C as unsigned char)        // 200
     print(Small.B as int)       // 1

@@ -1,9 +1,9 @@
 module interface_extends_cycle
 // An interface cannot extend itself, directly or through others.
 interface A : B {
-    long F(this)
+    function F(this) -> long
 }
 interface B : A {
-    long G(this)
+    function G(this) -> long
 }
-void main() {}
+function main() {}

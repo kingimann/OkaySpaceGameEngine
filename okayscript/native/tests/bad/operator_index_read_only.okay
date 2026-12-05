@@ -1,9 +1,9 @@
 module operator_index_read_only
 struct Row {
     int[2] v
-    ref int Get(this, unsigned long i) { return v[i] }
+    function Get(this, unsigned long i) -> ref int { return v[i] }
 }
-void main() {
+function main() {
     Row r = Row { v = [1, 2] }
     r[0] = 5
 }

@@ -1,0 +1,1266 @@
+module okay.core
+import okay.arch.linux_x64 as sys
+import okay.mem
+import okay.collections
+import okay.text
+
+// The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
+// each program; it needs no C library, only the write(2) and writev(2) system calls of okay.arch.linux_x64.
+// `print(x)` writes x and a newline: a signed integer through PrintI64, an unsigned one through PrintU64, a bool as
+// true or false, a string_view as its bytes. Our own code.
+
+// struct iovec of writev(2): where some bytes are and how many.
+struct IoVec {
+    ptr<unsigned char> base
+    unsigned long len
+}
+
+struct IoVec2 {
+    IoVec first
+    IoVec second
+}
+
+// Room for the longest number: 20 digits, a sign and a newline.
+struct Digits {
+    unsigned long a
+    unsigned long b
+    unsigned long c
+}
+
+// Write `len` bytes at `p` to file `fd` (1 standard output, 2 standard error); write(2) may take fewer than asked, so
+// it goes on until all are out.
+public unsafe function WriteAll(long fd, ptr<unsigned char> p, unsigned long len) {
+    ptr<unsigned char> at = p
+    unsigned long left = len
+    while (left > 0) {
+        long n = sys.Syscall3(sys.WRITE, fd, at as long, left as long)
+        if (n <= 0) {
+            return
+        }
+        at = at + n
+        left = left - (n as unsigned long)
+    }
+}
+
+// The decimal digits of `magnitude` and a newline, written backwards so they end at `end`, with a '-' in front when
+// `negative`. Returns where the text starts.
+unsafe function Format(ptr<unsigned char> end, unsigned long magnitude, bool negative) -> ptr<unsigned char> {
+    ptr<unsigned char> p = end - 1
+    *p = 10
+    unsigned long n = magnitude
+    p = p - 1
+    *p = (48 + n % 10) as unsigned char
+    n = n / 10
+    while (n != 0) {
+        p = p - 1
+        *p = (48 + n % 10) as unsigned char
+        n = n / 10
+    }
+    if (negative) {
+        p = p - 1
+        *p = 45
+    }
+    return p
+}
+
+public function PrintU64(unsigned long v) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsafe {
+        ptr<unsigned char> end = (&buf as ptr<unsigned char>) + 24
+        ptr<unsigned char> start = Format(end, v, false)
+        WriteAll(1, start, (end as unsigned long) - (start as unsigned long))
+    }
+}
+
+public function PrintI64(long v) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsigned long magnitude = v as unsigned long
+    if (v < 0) {
+        magnitude = (magnitude ^ 18446744073709551615) + 1  // two's complement: right for the most negative value too
+    }
+    unsafe {
+        ptr<unsigned char> end = (&buf as ptr<unsigned char>) + 24
+        ptr<unsigned char> start = Format(end, magnitude, v < 0)
+        WriteAll(1, start, (end as unsigned long) - (start as unsigned long))
+    }
+}
+
+// The text and a newline in one writev(2); if the kernel takes fewer bytes, the rest goes through WriteAll.
+public function PrintStr(string_view s) {
+    string_view nl = "\n"
+    var parts = IoVec2 {
+        first = IoVec { base = s.Data(), len = s.Length() },
+        second = IoVec { base = nl.Data(), len = 1 }
+    }
+    unsafe {
+        long n = sys.Syscall3(sys.WRITEV, 1, &parts as long, 2)
+        unsigned long total = s.Length() + 1
+        if (n >= 0 && (n as unsigned long) < total) {
+            unsigned long done = n as unsigned long
+            if (done < s.Length()) {
+                WriteAll(1, s.Data() + done, s.Length() - done)
+            }
+            WriteAll(1, nl.Data(), 1)
+        }
+    }
+}
+
+public function PrintBool(bool b) {
+    if (b) {
+        PrintStr("true")
+    } else {
+        PrintStr("false")
+    }
+}
+
+public function PrintNewline() {
+    string_view nl = "\n"
+    unsafe {
+        WriteAll(1, nl.Data(), 1)
+    }
+}
+
+// ---- Floats and chars. print(double) and print(float) write the fewest digits that read back as the same number: the
+// free-format algorithm of Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), on big
+// numbers of 40 limbs of 32 bits (1280 bits: every value it forms stays below 2^1110 for double). Plain notation when the
+// first digit's power of ten is from -5 to 15 ("0.00001", "123456.789", "1000000000000000.0": always a point), else
+// `d.ddde[-]N` ("1e16", "1.5e-7", "5e-324"). nan, inf, -inf, 0.0 and -0.0 are written as those words. Our own code.
+
+// The big numbers are `n` limbs of 32 bits, lowest first (40 for printing; okay.text's ParseF64 uses more). Public for
+// okay.text only.
+public unsafe function BigSet(ptr<unsigned int> a, unsigned long n, unsigned long v) {
+    unsigned long i = 0
+    while (i < n) {
+        a[i] = 0
+        i = i + 1
+    }
+    a[0] = (v & 4294967295) as unsigned int
+    a[1] = (v >> 32) as unsigned int
+}
+
+// a = a * m, for m below 2^32
+public unsafe function BigMul(ptr<unsigned int> a, unsigned long n, unsigned long m) {
+    unsigned long carry = 0
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long t = (a[i] as unsigned long) * m + carry
+        a[i] = (t & 4294967295) as unsigned int
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+// a = a * 2^k
+public unsafe function BigShl(ptr<unsigned int> a, unsigned long n, unsigned long k) {
+    unsigned long left = k
+    unsigned long chunk = 2147483648
+    while (left >= 31) {
+        BigMul(a, n, chunk)
+        left = left - 31
+    }
+    if (left > 0) {
+        unsigned long one = 1
+        BigMul(a, n, one << left)
+    }
+}
+
+// a = a * 10^k
+public unsafe function BigMulPow10(ptr<unsigned int> a, unsigned long n, unsigned long k) {
+    unsigned long left = k
+    while (left >= 9) {
+        BigMul(a, n, 1000000000)
+        left = left - 9
+    }
+    while (left > 0) {
+        BigMul(a, n, 10)
+        left = left - 1
+    }
+}
+
+// -1, 0 or 1 as a is below, equal to or above b
+public unsafe function BigCmp(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) -> long {
+    unsigned long i = n
+    while (i > 0) {
+        i = i - 1
+        if (a[i] > b[i]) {
+            return 1
+        }
+        if (a[i] < b[i]) {
+            return -1
+        }
+    }
+    return 0
+}
+
+// dst = a + b (dst may be a or b)
+public unsafe function BigAdd(ptr<unsigned int> dst, ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
+    unsigned long carry = 0
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long t = (a[i] as unsigned long) + (b[i] as unsigned long) + carry
+        dst[i] = (t & 4294967295) as unsigned int
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+// a = a - b, where a is not below b
+public unsafe function BigSub(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
+    unsigned long borrow = 0
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long x = a[i] as unsigned long
+        unsigned long y = (b[i] as unsigned long) + borrow
+        if (x >= y) {
+            a[i] = (x - y) as unsigned int
+            borrow = 0
+        } else {
+            a[i] = (x + 4294967296 - y) as unsigned int
+            borrow = 1
+        }
+        i = i + 1
+    }
+}
+
+// a = a / 2, rounded down
+public unsafe function BigShr1(ptr<unsigned int> a, unsigned long n) {
+    unsigned long i = 0
+    while (i + 1 < n) {
+        a[i] = (a[i] >> 1) | ((a[i + 1] & 1) << 31)
+        i = i + 1
+    }
+    a[n - 1] = a[n - 1] >> 1
+}
+
+// How many bits a needs (0 for zero)
+public unsafe function BigBitLength(ptr<unsigned int> a, unsigned long n) -> unsigned long {
+    unsigned long i = n
+    while (i > 0) {
+        i = i - 1
+        unsigned int top = a[i]
+        if (top != 0) {
+            unsigned long bits = 0
+            while (top != 0) {
+                bits = bits + 1
+                top = top >> 1
+            }
+            return i * 32 + bits
+        }
+    }
+    return 0
+}
+
+// The shortest digits of f * 2^e (f is below 2^p; hiBit is 2^(p-1); minE the smallest e) as ASCII in `digits`: how
+// many, and in `kOut` the power of ten k with value = 0.DIGITS * 10^k.
+unsafe function ShortestDigits(unsigned long f, long e, long minE, unsigned long hiBit, ptr<unsigned char> digits, ptr<long> kOut) -> unsigned long {
+    unsigned int[40] rA
+    unsigned int[40] sA
+    unsigned int[40] mpA
+    unsigned int[40] mmA
+    unsigned int[40] tA
+    ptr<unsigned int> r = &rA[0]
+    ptr<unsigned int> s = &sA[0]
+    ptr<unsigned int> mp = &mpA[0]
+    ptr<unsigned int> mm = &mmA[0]
+    ptr<unsigned int> t = &tA[0]
+    bool even = (f & 1) == 0
+    // A whole number below 2^p (f below 2^p and e <= 0): its neighbours are at most 1 away, so the interval that reads
+    // back as it holds no other number with fewer digits (those differ from it by a whole number, at least 1): the
+    // digits are its own, without the zeros at the end.
+    unsigned long whole = 0
+    bool isWhole = false
+    if (e == 0) {
+        whole = f
+        isWhole = true
+    } else if (e < 0 && e > -64) {
+        unsigned long down = (0 - e) as unsigned long
+        unsigned long one = 1
+        if ((f & ((one << down) - 1)) == 0) {
+            whole = f >> down
+            isWhole = true
+        }
+    }
+    if (isWhole && whole != 0) {
+        unsigned char[20] rev
+        unsigned long len = 0
+        unsigned long w = whole
+        while (w != 0) {
+            rev[len] = (48 + w % 10) as unsigned char
+            len = len + 1
+            w = w / 10
+        }
+        unsigned long first = 0
+        while (rev[first] == 48) {
+            first = first + 1  // the zeros at the end of the number
+        }
+        unsigned long m = 0
+        unsigned long j = len
+        while (j > first) {
+            j = j - 1
+            digits[m] = rev[j]
+            m = m + 1
+        }
+        kOut[0] = len as long
+        return m
+    }
+    // k: a first guess from the size of f (never above the true value, at most 1 below it), then fixed up
+    unsigned long bitlen = 0
+    unsigned long rest = f
+    while (rest != 0) {
+        bitlen = bitlen + 1
+        rest = rest >> 1
+    }
+    long top = (bitlen as long) - 1 + e
+    long num = top * 1233
+    long k = 0
+    if (num >= 0) {
+        k = (num + 4095) / 4096
+    } else {
+        k = 0 - ((0 - num) / 4096)
+    }
+    // Only the limbs the numbers can need take part (the same results; most values need 4 to 8 of the 40): f has at
+    // most 64 bits, the powers of two at most |e| + 2 more, 10^|k| fewer than 3.4 |k|, and the digit loop below adds
+    // a few (r and t stay below 3 s, s grows by at most two factors of 10): 40 bits of margin.
+    unsigned long ae = e as unsigned long
+    if (e < 0) {
+        ae = (0 - e) as unsigned long
+    }
+    unsigned long ak = k as unsigned long
+    if (k < 0) {
+        ak = (0 - k) as unsigned long
+    }
+    unsigned long n32 = (64 + ae + 2 + (34 * ak) / 10 + 40) / 32 + 1
+    if (n32 > 40) {
+        n32 = 40
+    }
+    if (e >= 0) {
+        unsigned long up = e as unsigned long
+        if (f != hiBit) {
+            BigSet(r, n32, f)
+            BigShl(r, n32, up + 1)
+            BigSet(s, n32, 2)
+            BigSet(mp, n32, 1)
+            BigShl(mp, n32, up)
+            BigSet(mm, n32, 1)
+            BigShl(mm, n32, up)
+        } else {
+            BigSet(r, n32, f)
+            BigShl(r, n32, up + 2)
+            BigSet(s, n32, 4)
+            BigSet(mp, n32, 1)
+            BigShl(mp, n32, up + 1)
+            BigSet(mm, n32, 1)
+            BigShl(mm, n32, up)
+        }
+    } else {
+        unsigned long down = (0 - e) as unsigned long
+        if (e == minE || f != hiBit) {
+            BigSet(r, n32, f)
+            BigMul(r, n32, 2)
+            BigSet(s, n32, 1)
+            BigShl(s, n32, down + 1)
+            BigSet(mp, n32, 1)
+            BigSet(mm, n32, 1)
+        } else {
+            BigSet(r, n32, f)
+            BigMul(r, n32, 4)
+            BigSet(s, n32, 1)
+            BigShl(s, n32, down + 2)
+            BigSet(mp, n32, 2)
+            BigSet(mm, n32, 1)
+        }
+    }
+    if (k >= 0) {
+        BigMulPow10(s, n32, k as unsigned long)
+    } else {
+        unsigned long up10 = (0 - k) as unsigned long
+        BigMulPow10(r, n32, up10)
+        BigMulPow10(mp, n32, up10)
+        BigMulPow10(mm, n32, up10)
+    }
+    BigAdd(t, r, mp, n32)
+    long c = BigCmp(t, s, n32)
+    while (c > 0 || (even && c == 0)) {
+        BigMul(s, n32, 10)
+        k = k + 1
+        c = BigCmp(t, s, n32)
+    }
+    unsigned long n = 0
+    while (true) {
+        BigMul(r, n32, 10)
+        BigMul(mp, n32, 10)
+        BigMul(mm, n32, 10)
+        unsigned char d = 0
+        while (BigCmp(r, s, n32) >= 0) {
+            BigSub(r, s, n32)
+            d = d + 1
+        }
+        long c1 = BigCmp(r, mm, n32)
+        bool tc1 = c1 < 0 || (even && c1 == 0)
+        BigAdd(t, r, mp, n32)
+        long c2 = BigCmp(t, s, n32)
+        bool tc2 = c2 > 0 || (even && c2 == 0)
+        if (!tc1 && !tc2) {
+            digits[n] = 48 + d
+            n = n + 1
+            continue
+        }
+        unsigned char last = d
+        if (tc2) {
+            if (tc1) {
+                BigAdd(t, r, r, n32)
+                if (BigCmp(t, s, n32) >= 0) {
+                    last = d + 1
+                }
+            } else {
+                last = d + 1
+            }
+        }
+        digits[n] = 48 + last
+        n = n + 1
+        break
+    }
+    kOut[0] = k
+    return n
+}
+
+// The text of the number into `out` (with the sign, and a newline); returns its length.
+unsafe function FormatFloatText(ptr<unsigned char> out, bool negative, ptr<unsigned char> digits, unsigned long n, long k) -> unsigned long {
+    unsigned long at = 0
+    if (negative) {
+        out[at] = 45
+        at = at + 1
+    }
+    long x = k - 1
+    if (x >= -5 && x <= 15) {
+        if (x >= 0) {
+            unsigned long whole = (x as unsigned long) + 1
+            unsigned long i = 0
+            while (i < whole) {
+                if (i < n) {
+                    out[at] = digits[i]
+                } else {
+                    out[at] = 48
+                }
+                at = at + 1
+                i = i + 1
+            }
+            out[at] = 46
+            at = at + 1
+            if (n > whole) {
+                i = whole
+                while (i < n) {
+                    out[at] = digits[i]
+                    at = at + 1
+                    i = i + 1
+                }
+            } else {
+                out[at] = 48
+                at = at + 1
+            }
+        } else {
+            out[at] = 48
+            out[at + 1] = 46
+            at = at + 2
+            unsigned long zeros = ((0 - x) as unsigned long) - 1
+            while (zeros > 0) {
+                out[at] = 48
+                at = at + 1
+                zeros = zeros - 1
+            }
+            unsigned long i = 0
+            while (i < n) {
+                out[at] = digits[i]
+                at = at + 1
+                i = i + 1
+            }
+        }
+    } else {
+        out[at] = digits[0]
+        at = at + 1
+        if (n > 1) {
+            out[at] = 46
+            at = at + 1
+            unsigned long i = 1
+            while (i < n) {
+                out[at] = digits[i]
+                at = at + 1
+                i = i + 1
+            }
+        }
+        out[at] = 101
+        at = at + 1
+        unsigned long mag = x as unsigned long
+        if (x < 0) {
+            out[at] = 45
+            at = at + 1
+            mag = (0 - x) as unsigned long
+        }
+        ptr<unsigned char> end = out + (at + 4)
+        ptr<unsigned char> start = Format(end, mag, false)
+        unsigned long len = (end as unsigned long) - (start as unsigned long) - 1  // without the newline Format puts last
+        unsigned long j = 0
+        while (j < len) {
+            out[at + j] = start[j]
+            j = j + 1
+        }
+        at = at + len
+    }
+    out[at] = 10
+    return at + 1
+}
+
+unsafe function PrintFloatDigits(bool negative, unsigned long f, long e, long minE, unsigned long hiBit) {
+    unsigned char[32] digits
+    unsigned char[64] text
+    long[1] kBox
+    unsigned long n = ShortestDigits(f, e, minE, hiBit, &digits[0], &kBox[0])
+    unsigned long len = FormatFloatText(&text[0], negative, &digits[0], n, kBox[0])
+    WriteAll(1, &text[0], len)
+}
+
+// The shortest text that reads back as v (as `print` shows it, without the newline) into `out` (room for 64 bytes);
+// returns its length. Also what okay.text's string.AppendF64 writes.
+public unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long {
+    var x = v
+    unsigned long bits = (&x as ptr<unsigned long>)[0]
+    bool negative = (bits >> 63) != 0
+    unsigned long ex = (bits >> 52) & 2047
+    unsigned long fr = bits & 4503599627370495
+    string_view special = ""
+    if (ex == 2047) {
+        if (fr != 0) {
+            special = "nan"
+        } else if (negative) {
+            special = "-inf"
+        } else {
+            special = "inf"
+        }
+    } else if (ex == 0 && fr == 0) {
+        if (negative) {
+            special = "-0.0"
+        } else {
+            special = "0.0"
+        }
+    }
+    if (special.length != 0) {
+        for (unsigned long i = 0; i < special.length; i++) {
+            out[i] = special[i]
+        }
+        return special.length
+    }
+    unsigned long f = fr
+    long e = -1074
+    if (ex != 0) {
+        f = fr + 4503599627370496
+        e = (ex as long) - 1075
+    }
+    unsigned char[32] digits
+    long[1] kBox
+    unsigned long n = ShortestDigits(f, e, -1074, 4503599627370496, &digits[0], &kBox[0])
+    return FormatFloatText(out, negative, &digits[0], n, kBox[0]) - 1  // without its newline
+}
+
+public function PrintF64(double v) {
+    unsigned char[64] text
+    unsafe {
+        unsigned long len = FormatF64(v, &text[0])
+        text[len] = 10
+        WriteAll(1, &text[0], len + 1)
+    }
+}
+
+public function PrintF32(float v) {
+    var x = v
+    unsigned int bits = 0
+    unsafe {
+        bits = (&x as ptr<unsigned int>)[0]
+    }
+    bool negative = (bits >> 31) != 0
+    unsigned long ex = ((bits >> 23) & 255) as unsigned long
+    unsigned long fr = (bits & 8388607) as unsigned long
+    if (ex == 255) {
+        if (fr != 0) {
+            PrintStr("nan")
+        } else if (negative) {
+            PrintStr("-inf")
+        } else {
+            PrintStr("inf")
+        }
+        return
+    }
+    if (ex == 0 && fr == 0) {
+        if (negative) {
+            PrintStr("-0.0")
+        } else {
+            PrintStr("0.0")
+        }
+        return
+    }
+    unsigned long f = fr
+    long e = -149
+    if (ex != 0) {
+        f = fr + 8388608
+        e = (ex as long) - 150
+    }
+    unsafe {
+        PrintFloatDigits(negative, f, e, -149, 8388608)
+    }
+}
+
+// UTF-8 (RFC 3629): the bytes of a code point into `out`; returns how many (1 to 4). A value that is not a Unicode
+// scalar (above U+10FFFF, or a surrogate U+D800..DFFF) is written as U+FFFD: a surrogate's three bytes are text that no
+// decoder, Utf8Decode included, reads back as one character. The one UTF-8 encoder of OkayScript (String.Push and
+// the engine's UTF-8 module, okayscript/engine/core/utf8.okay, use it).
+public unsafe function Utf8Encode(unsigned int cp0, ptr<unsigned char> out) -> unsigned long {
+    unsigned int cp = cp0
+    if (cp > 1114111 || (cp >= 55296 && cp <= 57343)) {
+        cp = 65533
+    }
+    if (cp < 128) {
+        out[0] = cp as unsigned char
+        return 1
+    }
+    if (cp < 2048) {
+        out[0] = (192 | (cp >> 6)) as unsigned char
+        out[1] = (128 | (cp & 63)) as unsigned char
+        return 2
+    }
+    if (cp < 65536) {
+        out[0] = (224 | (cp >> 12)) as unsigned char
+        out[1] = (128 | ((cp >> 6) & 63)) as unsigned char
+        out[2] = (128 | (cp & 63)) as unsigned char
+        return 3
+    }
+    out[0] = (240 | (cp >> 18)) as unsigned char
+    out[1] = (128 | ((cp >> 12) & 63)) as unsigned char
+    out[2] = (128 | ((cp >> 6) & 63)) as unsigned char
+    out[3] = (128 | (cp & 63)) as unsigned char
+    return 4
+}
+
+public function PrintChar(char ch) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsafe {
+        ptr<unsigned char> p = &buf as ptr<unsigned char>
+        unsigned long n = Utf8Encode(ch as unsigned int, p)
+        p[n] = 10
+        WriteAll(1, p, n + 1)
+    }
+}
+
+// ---- string_view helpers the compiler calls: `a == b`, `s.find(t)`, `s.startsWith(t)`, `s.endsWith(t)` and `foreach (c in s)`. A
+// string_view is UTF-8 bytes; equality and searching are by bytes (which is right for UTF-8: a match of whole characters is a
+// match of bytes, and the other way round, because no character's bytes occur inside another's).
+public function StrEq(string_view a, string_view b) -> bool {
+    unsigned long n = a.Length()
+    if (n != b.Length()) {
+        return false
+    }
+    unsafe {
+        ptr<unsigned char> p = a.Data()
+        ptr<unsigned char> q = b.Data()
+        unsigned long i = 0
+        while (i < n) {
+            if (p[i] != q[i]) {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// a < b, <=, >, >= on text and `a.Compare(b)` (round E2): below 0, 0 or above 0, by bytes. Byte order is code point
+// order for UTF-8 (a lead byte's value grows with the code point, and so do the bytes after it), so this is the order
+// of the characters; a text that is the start of a longer one comes first.
+public function StrCompare(string_view a, string_view b) -> int {
+    unsigned long na = a.Length()
+    unsigned long nb = b.Length()
+    unsigned long n = if (na < nb) na else nb
+    unsafe {
+        ptr<unsigned char> p = a.Data()
+        ptr<unsigned char> q = b.Data()
+        unsigned long i = 0
+        while (i < n) {
+            if (p[i] != q[i]) {
+                return if (p[i] < q[i]) -1 else 1
+            }
+            i = i + 1
+        }
+    }
+    return if (na < nb) -1 else if (na > nb) 1 else 0
+}
+
+// Does the text `t` match `s` at byte `at`? (the caller made sure it fits)
+unsafe function StrMatchesAt(ptr<unsigned char> s, unsigned long at, ptr<unsigned char> t, unsigned long n) -> bool {
+    unsigned long i = 0
+    while (i < n) {
+        if (s[at + i] != t[i]) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// The byte offset of the first `t` in `s`, or -1 (an empty `t` is found at 0).
+public function StrFind(string_view s, string_view t) -> long {
+    unsigned long n = t.Length()
+    unsigned long len = s.Length()
+    if (n == 0) {
+        return 0
+    }
+    if (n > len) {
+        return -1
+    }
+    unsafe {
+        unsigned long last = len - n
+        unsigned long at = 0
+        while (at <= last) {
+            if (StrMatchesAt(s.Data(), at, t.Data(), n)) {
+                return at as long
+            }
+            at = at + 1
+        }
+    }
+    return -1
+}
+
+public function StrStarts(string_view s, string_view t) -> bool {
+    unsigned long n = t.Length()
+    if (n > s.Length()) {
+        return false
+    }
+    unsafe {
+        return StrMatchesAt(s.Data(), 0, t.Data(), n)
+    }
+}
+
+public function StrEnds(string_view s, string_view t) -> bool {
+    unsigned long n = t.Length()
+    unsigned long len = s.Length()
+    if (n > len) {
+        return false
+    }
+    unsafe {
+        return StrMatchesAt(s.Data(), len - n, t.Data(), n)
+    }
+}
+
+// Is the byte the continuation byte of a UTF-8 sequence (10xxxxxx)?
+unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
+    return (p[i] & 192) == 128
+}
+
+// Decode the character at the start of `p` (`left` bytes are left): its code point into `out`, and how many bytes it
+// took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
+// not valid give U+FFFD and take their "maximal subpart" (Unicode 15, section 3.9, U+FFFD substitution): the bytes of
+// a sequence that were right so far, at least one, so the byte that broke it is read again as the start of the next
+// character. With nothing left (`left` 0) it gives 0 and takes 0 bytes. The one UTF-8 decoder of OkayScript: `foreach`
+// over a string_view, okay.text and the engine's UTF-8 module (okayscript/engine/core/utf8.okay, which gives the same results
+// as the engine's okay::utf8::Next) use it. A string_view made by the compiler is always valid.
+public function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
+    unsafe {
+        if (left == 0) {
+            out[0] = 0
+            return 0
+        }
+        unsigned int b0 = p[0] as unsigned int
+        if (b0 < 128) {
+            out[0] = b0
+            return 1
+        }
+        if (b0 >= 194 && b0 <= 223 && left >= 2 && IsContinuation(p, 1)) {
+            out[0] = ((b0 & 31) << 6) | ((p[1] as unsigned int) & 63)
+            return 2
+        }
+        if (b0 >= 224 && b0 <= 239 && left >= 3 && IsContinuation(p, 1) && IsContinuation(p, 2)) {
+            unsigned int b1 = p[1] as unsigned int
+            bool overlong = b0 == 224 && b1 < 160
+            bool surrogate = b0 == 237 && b1 > 159
+            if (!overlong && !surrogate) {
+                out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | ((p[2] as unsigned int) & 63)
+                return 3
+            }
+        }
+        if (b0 >= 240 && b0 <= 244 && left >= 4 && IsContinuation(p, 1) && IsContinuation(p, 2) && IsContinuation(p, 3)) {
+            unsigned int b1 = p[1] as unsigned int
+            bool overlong = b0 == 240 && b1 < 144
+            bool tooBig = b0 == 244 && b1 > 143
+            if (!overlong && !tooBig) {
+                out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | (((p[2] as unsigned int) & 63) << 6) | ((p[3] as unsigned int) & 63)
+                return 4
+            }
+        }
+        out[0] = 65533
+        return Utf8BrokenLength(p, left, b0)
+    }
+}
+
+// How many bytes a broken sequence that starts with `b0` takes (its maximal subpart, at least 1). The second byte has
+// tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above U+10FFFF); the
+// others are 80..BF.
+unsafe function Utf8BrokenLength(ptr<unsigned char> p, unsigned long left, unsigned int b0) -> unsigned long {
+    if (b0 < 194 || b0 > 244) {
+        return 1  // a continuation byte alone, C0/C1 (always overlong) or F5..FF
+    }
+    unsigned long extra = 1
+    if (b0 >= 240) {
+        extra = 3
+    } else if (b0 >= 224) {
+        extra = 2
+    }
+    unsigned long k = 0
+    while (k < extra && k + 1 < left) {
+        unsigned int b = p[k + 1] as unsigned int
+        unsigned int lo = 128
+        unsigned int hi = 191
+        if (k == 0) {
+            if (b0 == 224) {
+                lo = 160
+            } else if (b0 == 237) {
+                hi = 159
+            } else if (b0 == 240) {
+                lo = 144
+            } else if (b0 == 244) {
+                hi = 143
+            }
+        }
+        if (b < lo || b > hi) {
+            return k + 1
+        }
+        k = k + 1
+    }
+    return k + 1
+}
+
+// ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only
+// data, written by the compiler: [0] message pointer, [1] message length, [2] file name pointer, [3] its length,
+// [4] line, [5] column, [6] the kind. The kind's low four bits say what follows the message: 0 nothing, 1 an index
+// and a length ("index 7, length 5"), 2 a range and a length ("range 2..9, length 5"), 5 a shift count ("count 40"),
+// 6 a value ("value 55296");
+// bits 16, 32 and 64 say that a, b, c are to be shown as unsigned numbers.
+unsafe function ErrStr(string_view s) {
+    WriteAll(2, s.Data(), s.Length())
+}
+
+unsafe function ErrNumber(long v, bool unsignedValue) {
+    var buf = Digits { a = 0, b = 0, c = 0 }
+    unsigned long magnitude = v as unsigned long
+    bool negative = v < 0 && !unsignedValue
+    if (negative) {
+        magnitude = (magnitude ^ 18446744073709551615) + 1
+    }
+    ptr<unsigned char> end = (&buf as ptr<unsigned char>) + 24
+    ptr<unsigned char> start = Format(end, magnitude, negative)
+    WriteAll(2, start, (end as unsigned long) - (start as unsigned long) - 1)  // without the newline Format puts last
+}
+
+// ---- The stack trace. The compiler writes a table into the executable (OkayCodegen's linux_elf.hpp, buildTraceTable):
+// the address ranges of the functions with their names, the rows that say which source line, column and file each
+// stretch of code came from, and the file names. Every function keeps the frame chain (rbp), so a panic can walk from
+// its own frame up to main: the 8 bytes at the frame pointer are the caller's frame pointer, the 8 bytes after them the
+// return address. Only 20 frames are shown. `w` is the table as 32-bit words (word 4 is the offset of `_start` in the
+// image, 5 the function count, 6 the row count, 8, 9 and 10 the byte offsets of the function, row and file lists).
+
+// The function whose code holds the byte before the return address `ret`, or -1.
+unsafe function TraceFunction(ptr<unsigned int> w, unsigned long base, unsigned long ret) -> long {
+    if (ret <= base) {
+        return -1
+    }
+    unsigned long off = ret - 1 - base
+    unsigned long n = w[5] as unsigned long
+    unsigned long at = (w[8] as unsigned long) / 4
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long first = w[at + i * 4] as unsigned long
+        unsigned long last = w[at + i * 4 + 1] as unsigned long
+        if (off >= first && off < last) {
+            return i as long
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// The last row at or before the byte before `ret`, or -1.
+unsafe function TraceRow(ptr<unsigned int> w, unsigned long base, unsigned long ret) -> long {
+    if (ret <= base) {
+        return -1
+    }
+    unsigned long off = ret - 1 - base
+    unsigned long n = w[6] as unsigned long
+    unsigned long at = (w[9] as unsigned long) / 4
+    long best = -1
+    unsigned long i = 0
+    while (i < n) {
+        if ((w[at + i * 4] as unsigned long) > off) {
+            break
+        }
+        best = i as long
+        i = i + 1
+    }
+    return best
+}
+
+unsafe function ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char> file, unsigned long fileLen, unsigned long line, unsigned long col) {
+    unsigned long fn = (w[8] as unsigned long) / 4 + func * 4
+    ErrStr("  at ")
+    WriteAll(2, (w as ptr<unsigned char>) + (w[fn + 2] as unsigned long), w[fn + 3] as unsigned long)
+    ErrStr(" (")
+    WriteAll(2, file, fileLen)
+    ErrStr(":")
+    ErrNumber(line as long, true)
+    ErrStr(":")
+    ErrNumber(col as long, true)
+    ErrStr(")\n")
+}
+
+// One frame line for function `func` at row `row` of the table (its file, line and column), or at "?" for -1.
+unsafe function ErrRowFrame(ptr<unsigned int> w, unsigned long func, long row) {
+    if (row >= 0) {
+        unsigned long at = (w[9] as unsigned long) / 4 + (row as unsigned long) * 4
+        unsigned long fa = (w[10] as unsigned long) / 4 + (w[at + 1] as unsigned long) * 2
+        ErrFrame(w, func, (w as ptr<unsigned char>) + (w[fa] as unsigned long), w[fa + 1] as unsigned long, w[at + 2] as unsigned long, w[at + 3] as unsigned long)
+    } else {
+        string_view unknown = "?"
+        ErrFrame(w, func, unknown.Data(), 1, 0, 0)
+    }
+}
+
+// The frames, innermost first: the function that holds the failed check (its position is the check's own), then the
+// callers, each at the call that is still running.
+// Whether function `func` of the trace table is a thread's entry (`__okay_spawn.NAME`, made by the compiler for spawn).
+unsafe function ThreadEntryFrame(ptr<unsigned int> w, unsigned long func) -> bool {
+    unsigned long fn = (w[8] as unsigned long) / 4 + func * 4
+    string_view prefix = "__okay_spawn."
+    if ((w[fn + 3] as unsigned long) < prefix.Length()) {
+        return false
+    }
+    ptr<unsigned char> name = (w as ptr<unsigned char>) + (w[fn + 2] as unsigned long)
+    ptr<unsigned char> want = prefix.Data()
+    for (unsigned long i = 0; i < prefix.Length(); i++) {
+        if (name[i] != want[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+unsafe function ErrTrace(ptr<unsigned long> site, ptr<unsigned long> fp, ptr<unsigned int> w) {
+    unsigned long base = (w as ptr<unsigned long>)[0] - (w[4] as unsigned long)
+    unsigned long shown = 0
+    unsigned long total = 0
+    long fn = TraceFunction(w, base, fp[1])
+    if (fn >= 0) {
+        ErrFrame(w, fn as unsigned long, site[2] as ptr<unsigned char>, site[3], site[4], site[5])
+        total = 1
+        shown = 1
+    }
+    unsigned long frame = fp[0]
+    while (frame != 0) {
+        ptr<unsigned long> f = frame as ptr<unsigned long>
+        unsigned long ret = f[1]
+        long k = TraceFunction(w, base, ret)
+        if (k < 0 || ThreadEntryFrame(w, k as unsigned long)) {
+            break  // the start code, or a thread's entry: the frames before it are not this thread's (design note 30)
+        }
+        if (shown < 20) {
+            ErrRowFrame(w, k as unsigned long, TraceRow(w, base, ret))
+            shown = shown + 1
+        }
+        total = total + 1
+        unsigned long next = f[0]
+        if (next <= frame) {
+            break
+        }
+        frame = next
+    }
+    if (total > shown) {
+        ErrStr("  ... ")
+        ErrNumber((total - shown) as long, true)
+        ErrStr(" more frames\n")
+    }
+}
+
+unsigned int panicking = 0  // threads (design note 30): the first panic prints and ends the process; a second one waits
+
+// The start of every panic's message: the first panic goes on (a second one, on another thread, waits for the first
+// to end the process), and says "panic: ", or "panic in thread N: " on a spawned thread (its number in the order
+// threads started; main is 0; the trace after it is that thread's own frames).
+unsafe function PanicStart() {
+    if (sys.AtomicExchange(&panicking, 1) != 0) {
+        while (true) {
+            sys.SpinHint()  // another thread is printing its panic and will end the process (exit_group)
+        }
+    }
+    unsigned long tp = sys.ThreadPointer()
+    unsigned long thread = 0
+    if (tp != 0) {
+        thread = (tp as ptr<unsigned long>)[2]
+    }
+    if (thread != 0) {
+        ErrStr("panic in thread ")
+        ErrNumber(thread as long, true)
+        ErrStr(": ")
+    } else {
+        ErrStr("panic: ")
+    }
+}
+
+// An object built with `--panic-hook` (design note 58) hands its panics to the host program before the process ends:
+// the engine logs them and writes its crash report. The hook gets the failed check's message, file, line and column
+// (the full text with its numbers has already gone to standard error). If the hook returns, the process ends as
+// without it; it may also end the process itself.
+when panic_hook {
+    extern "C" function okayscript_panic(ptr<unsigned char> message, unsigned long messageLength, ptr<unsigned char> file,
+                                     unsigned long fileLength, long line, long column)
+}
+
+public function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
+    unsafe {
+        PanicStart()
+        unsigned long kind = site[6]
+        unsigned long shape = kind & 15
+        WriteAll(2, site[0] as ptr<unsigned char>, site[1])
+        if (shape == 1) {
+            ErrStr(" (index ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(", length ")
+            ErrNumber(b, true)
+            ErrStr(")")
+        } else if (shape == 2) {
+            ErrStr(" (range ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr("..")
+            ErrNumber(b, (kind & 32) != 0)
+            ErrStr(", length ")
+            ErrNumber(c, true)
+            ErrStr(")")
+        } else if (shape == 5) {
+            ErrStr(" (count ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(")")
+        } else if (shape == 6) {
+            ErrStr(" (value ")
+            ErrNumber(a, (kind & 16) != 0)
+            ErrStr(")")
+        }
+        ErrStr("\n")
+        ptr<unsigned int> table = sys.TraceTable() as ptr<unsigned int>
+        if ((table as unsigned long) == 0) {
+            // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
+            // failed check's own position is shown. The process then ends as it does in an executable.
+            ErrStr("  at ")
+            WriteAll(2, site[2] as ptr<unsigned char>, site[3])
+            ErrStr(":")
+            ErrNumber(site[4] as long, true)
+            ErrStr(":")
+            ErrNumber(site[5] as long, true)
+            ErrStr("\n")
+            when panic_hook {
+                okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
+                                 site[5] as long)
+            }
+        } else {
+            ErrTrace(site, sys.FramePointer(), table)
+        }
+        sys.Syscall1(sys.EXIT_GROUP, 70)
+    }
+}
+
+// ---- Stack overflow (linux-x64; design note 3.2): a call that needs more stack than is left touches the guard below
+// the stack, and the kernel sends SIGSEGV. Without a handler the program just died (exit 139, no message); with this
+// one it ends as a panic: a message, the function that ran out (at its first row of code: the exact place in it
+// depends on where the stack happened to start), the outermost call of the deep calls, and exit code 70.
+// Not on linux-arm64 yet: the handler must be a function the kernel can call, an `export "C"` one, and an arm64
+// executable cannot have those yet (OS2040). Not on windows-x64 yet either (it would need a vectored exception handler
+// through kernel32 and SetThreadStackGuarantee). Both still end with the operating system's own stack fault.
+// The compiler calls StackGuardStart at the start of `main`, and okay.thread's ThreadEnter on a spawned thread: it gives
+// the thread a stack of its own for the handler (sigaltstack), as the handler cannot run on the stack that ran out,
+// and sets the handler (rt_sigaction, SA_ONSTACK). A SIGSEGV that is not at the stack pointer (a bad pointer in unsafe
+// code) is not a stack overflow: the handler then sends the signal again with the default action, so the program ends
+// as it did before (exit 139).
+// Our own code, written from the Linux man pages sigaltstack(2), sigaction(2) and kill(2) and the kernel's documented
+// user-space layouts (uapi headers): struct sigaction { handler, flags, restorer, mask }, stack_t { sp, flags, size },
+// and the ucontext the handler gets (x86-64: the saved registers from byte 40 in the order r8..r15, rdi, rsi, rbp, rbx,
+// rdx, rax, rcx, rsp, rip).
+when os == linux && arch == x64 {
+    struct SignalAction {
+        extern "C" (int, ptr<unsigned long>, ptr<unsigned long>) => void handler
+        unsigned long flags
+        unsigned long restorer
+        unsigned long mask
+    }
+
+    struct SignalStack {
+        unsigned long sp
+        unsigned long flags
+        unsigned long size
+    }
+
+    public const long kSignalStackBytes = 65536  // okay.thread keeps this much above each thread's stack for it
+    const long kSigSegv = 11
+    // SA_SIGINFO 4 (the handler gets the fault address and the registers), SA_ONSTACK 0x08000000 (on the stack of
+    // its own), SA_RESTORER 0x04000000 (x86-64 wants one; the handler never returns to it), SA_NODEFER 0x40000000 and
+    // SA_RESETHAND 0x80000000 (a SIGSEGV sent again from the handler takes the default action at once).
+    const long kSignalFlags = 3422552068
+
+    // Give this thread its signal stack (kSignalStackBytes at `stack`; 0: made here, for the main thread, which keeps
+    // it to the end) and (again, harmless) the SIGSEGV handler. Quietly does nothing when the memory or the calls are
+    // refused: the program then ends as it did without it.
+    public function StackGuardStart(unsigned long stack) {
+        unsafe {
+            long at = stack as long
+            if (at == 0) {
+                at = sys.Syscall6(sys.MMAP, 0, kSignalStackBytes, 3, 34, -1, 0)
+            }
+            if (at <= 0) {
+                return
+            }
+            var alt = SignalStack { sp = at as unsigned long, flags = 0, size = kSignalStackBytes as unsigned long }
+            if (sys.Syscall2(sys.SIGALTSTACK, &alt as long, 0) != 0) {
+                return
+            }
+            var act = SignalAction { handler = __okay_stack_overflow, flags = kSignalFlags as unsigned long, restorer = 0, mask = 0 }
+            ptr<unsigned long> words = &act as ptr<unsigned long>
+            words[2] = words[0]  // any address: the handler ends the process and never returns to its restorer
+            sys.Syscall4(sys.RT_SIGACTION, kSigSegv, &act as long, 0, 8)
+        }
+    }
+
+    export "C" function __okay_stack_overflow(int signal, ptr<unsigned long> info, ptr<unsigned long> context) {
+        unsafe {
+            unsigned long fault = info[2]  // si_addr
+            unsigned long sp = 0
+            unsigned long fp = 0
+            unsigned long pc = 0
+            fp = context[15]
+            sp = context[20]
+            pc = context[21]
+            // At the stack pointer: a push or a call below it, or a store into a frame just made (at most 1 MiB).
+            if (fault + 65536 < sp || fault >= sp + 1048576) {
+                sys.Syscall2(sys.KILL, sys.Syscall0(sys.GETPID), kSigSegv)  // not an overflow: end as before
+                return
+            }
+            PanicStart()
+            ErrStr("stack overflow: the calls went too deep (does a function call itself without end?)\n")
+            ptr<unsigned int> w = sys.TraceTable() as ptr<unsigned int>
+            unsigned long base = (w as ptr<unsigned long>)[0] - (w[4] as unsigned long)
+            long fn = TraceFunction(w, base, pc + 1)
+            if (fn >= 0) {
+                // the function's first row: its declaration (the prologue before it may have none)
+                unsigned long range = (w[8] as unsigned long) / 4 + (fn as unsigned long) * 4
+                unsigned long rows = (w[9] as unsigned long) / 4
+                long row = -1
+                for (unsigned long i = 0; i < (w[6] as unsigned long); i++) {
+                    unsigned long at = w[rows + i * 4] as unsigned long
+                    if (at >= (w[range] as unsigned long) && at < (w[range + 1] as unsigned long)) {
+                        row = i as long
+                        break
+                    }
+                }
+                ErrRowFrame(w, fn as unsigned long, row)
+            }
+            // The frame chain down to its end (a saved frame pointer of 0: the start code's, or a thread's start):
+            // the outermost frames are the call in `main` (or in the spawned function) that began the deep calls.
+            unsigned long last = 0
+            unsigned long before = 0
+            unsigned long frame = fp
+            while (frame != 0) {
+                ptr<unsigned long> f = frame as ptr<unsigned long>
+                unsigned long next = f[0]
+                if (next == 0) {
+                    break  // f[1] returns into the start code (or a thread's start)
+                }
+                before = last
+                last = f[1]
+                if (next <= frame) {
+                    break
+                }
+                frame = next
+            }
+            long outer = TraceFunction(w, base, last)
+            if (outer >= 0 && ThreadEntryFrame(w, outer as unsigned long)) {
+                last = before
+                outer = TraceFunction(w, base, last)
+            }
+            if (outer >= 0 && last != 0) {
+                ErrStr("  ...\n")
+                ErrRowFrame(w, outer as unsigned long, TraceRow(w, base, last))
+            }
+            sys.Syscall1(sys.EXIT_GROUP, 70)
+        }
+    }
+}
+
+// An error left `main` (design note 51): say which one and where it left, then end the program with exit code 1. The
+// compiler calls this from `main` with a run-time check record ([0] and [1] the error's name, such as `E.Fail`,
+// [2] and [3] the file, [4] the line and [5] the column of the `throw` or `try` it left from).
+public function MainError(ptr<unsigned long> site) {
+    unsafe {
+        ErrStr("error: `main` ended with the error ")
+        WriteAll(2, site[0] as ptr<unsigned char>, site[1])
+        ErrStr("\n  at ")
+        WriteAll(2, site[2] as ptr<unsigned char>, site[3])
+        ErrStr(":")
+        ErrNumber(site[4] as long, true)
+        ErrStr(":")
+        ErrNumber(site[5] as long, true)
+        ErrStr("\n")
+        sys.Syscall1(sys.EXIT_GROUP, 1)
+    }
+}
+
+// ---- Ordered (round E2, design note 66): values that can be put in order, `function Min<T: Ordered>(T a, T b) -> T`.
+// The built-in numbers, char, string_view and string meet it (the compiler knows: `<` `<=` `>` `>=` and `Compare`
+// work on them); a struct meets it by listing it and having Compare, which `<` and the others then use (design note
+// 29: a < b is a.Compare(b) < 0). Self is the type that implements it, so Ordered is a constraint only, never the type of
+// a value (OS2122). On float and double a NaN is unordered: `<` is false both ways and Compare gives 0.
+public interface Ordered {
+    function Compare(this, Self other) -> int
+}
+
+// ---- T? (design note 2.1, section 29): a value that may be missing. `x as Circle` on an interface value gives one.
+public enum Optional<T> {
+    None,
+    Has(T value)
+}
+
+// The leak check of a debug build (design note 38): the compiler calls it at the end of `main` in a program that makes
+// class objects. An object still alive then is held by a cycle of strong references (or by unsafe code): this says
+// how many on standard error, and where they were made, and the program ends as it would have. `sites` is the
+// compiler's list of the places that make objects (design note 38.7): their number, then the address of each one's
+// record ([0] its objects alive, [1] and [2] the class name, [3] and [4] the file, [5] line, [6] column).
+public function ClassLeakCheck(ptr<unsigned long> sites) {
+    long n = mem.LiveObjects()
+    if (n == 0) {
+        return
+    }
+    unsafe {
+        ErrStr("leak check: ")
+        ErrNumber(n, false)
+        ErrStr(" class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)\n")
+        unsigned long count = sites[0]
+        unsigned long i = 1
+        while (i <= count) {
+            ptr<unsigned long> r = sites[i] as ptr<unsigned long>
+            long alive = r[0] as long
+            if (alive != 0) {
+                ErrStr("  ")
+                ErrNumber(alive, false)
+                ErrStr(" ")
+                WriteAll(2, r[1] as ptr<unsigned char>, r[2])
+                ErrStr(" made at ")
+                WriteAll(2, r[3] as ptr<unsigned char>, r[4])
+                ErrStr(":")
+                ErrNumber(r[5] as long, false)
+                ErrStr(":")
+                ErrNumber(r[6] as long, false)
+                ErrStr("\n")
+            }
+            i = i + 1
+        }
+    }
+}

@@ -3,6 +3,6 @@ module func_value_not_zeroable
 struct S {
     (int) => int f
 }
-void main() {
+function main() {
     S s = S()
 }

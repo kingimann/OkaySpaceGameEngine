@@ -1,11 +1,11 @@
 module thread_spawn_str_slice
-import std.thread
+import okay.thread
 
-long Len(string_view s) {
+function Len(string_view s) -> long {
     return s.Length() as long
 }
 
-void main() {
+function main() {
     string owned = string("abc")
     var h = spawn Len(owned.AsStr())
     print(h.Join())

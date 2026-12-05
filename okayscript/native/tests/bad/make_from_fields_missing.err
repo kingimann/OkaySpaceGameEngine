@@ -1,0 +1,1 @@
+bad/make_from_fields_missing.okay:11:13: error OS2005: `Span(..)` is made from its fields in order (start, end, step), and `end` has no starting value: it takes at least 2 arguments, got 1

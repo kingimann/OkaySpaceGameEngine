@@ -1,11 +1,11 @@
 module thread_spawn_borrow
-import std.thread
+import okay.thread
 
-long Count(ref List<long> l) {
+function Count(ref List<long> l) -> long {
     return l.Length() as long
 }
 
-void main() {
+function main() {
     List<long> l = List<long>()
     var h = spawn Count(ref l)
     print(h.Join())

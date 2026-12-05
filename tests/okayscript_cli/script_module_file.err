@@ -1,0 +1,1 @@
+module_file.okay:1:1: this is a module file (`module foo`): the script runner can't run it; compile it with `okayscript run <file>` or `okayscript build <file>`

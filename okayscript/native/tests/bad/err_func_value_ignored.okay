@@ -3,7 +3,7 @@ module err_func_value_ignored
 enum E {
     Fail,
 }
-void Use((long) => long throws E f) {
+function Use((long) => long throws E f) {
     print(f(1))
 }
-void main() {}
+function main() {}

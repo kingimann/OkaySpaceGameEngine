@@ -3,7 +3,7 @@ module closure_escape_field
 struct S {
     () => int f
 }
-void main() {
+function main() {
     int k = 2
     S s = S { f = () => k }
 }

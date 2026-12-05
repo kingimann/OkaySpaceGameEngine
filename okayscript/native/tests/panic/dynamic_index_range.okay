@@ -2,7 +2,7 @@ module dynamic_index_range
 
 // The index of a dynamic list is checked like a List's (design note 62).
 
-void main() {
+function main() {
     dynamic l = DynamicList()
     l.Push(10)
     l.Push(20)

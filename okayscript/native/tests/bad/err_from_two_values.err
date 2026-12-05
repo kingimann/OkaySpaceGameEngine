@@ -1,0 +1,1 @@
+bad/err_from_two_values.okay:6:27: error OS2106: a case written with `from` carries one value, the error it is made from: `Parse(from ParseError e)`

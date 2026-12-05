@@ -2,7 +2,7 @@ module export_struct_with_str
 
 struct Named { int id; string_view name }
 
-export "C" int id_of(ptr<Named> n) { unsafe { return n[0].id } }
-export "C" int id_by_value(Named n) { return n.id }
+export "C" function id_of(ptr<Named> n) -> int { unsafe { return n[0].id } }
+export "C" function id_by_value(Named n) -> int { return n.id }
 
-void main() {}
+function main() {}

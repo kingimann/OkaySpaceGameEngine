@@ -2,7 +2,7 @@ module m
 
 enum Shape { Rect(int w, int h), Dot }
 
-void main() {
+function main() {
     var a = Shape.Dot
     var b = Shape.Dot
     if (a == b) print(1)

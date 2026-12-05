@@ -32,7 +32,7 @@ static const char* kPlayer =
     "var speed = 6\n"
     "var health = 100\n"
     "\n"
-    "void on_update(float dt) {\n"
+    "function on_update(float dt) {\n"
     "    var x = Okay.Input.action_value(\"Move\")\n"
     "    Okay.Transform.move_by(vec3(x * speed * dt, 0, 0))\n"
     "    if (health <= 0) {\n"
@@ -899,12 +899,12 @@ int main() {
         // Format Document (Ctrl+Alt+L): OkayScript by braces, Lua by its blocks; one undo step; a host's formatter first
         si::DocumentSpec os;
         os.key = "fmt"; os.label = "fmt.okay"; os.language = "okayscript";
-        os.text = "void Update() {\nif (a) {\nb = 1\n}\n    }\n";
+        os.text = "function Update() {\nif (a) {\nb = 1\n}\n    }\n";
         os.save = [](const std::string&, std::string&) { return true; };
         CHECK(app.OpenDocument(os));
         sim.Frame(ui);
         chord(UI::KeyId_L, true, false, true);
-        CHECK(app.ActiveText() == "void Update() {\n    if (a) {\n        b = 1\n    }\n}\n");
+        CHECK(app.ActiveText() == "function Update() {\n    if (a) {\n        b = 1\n    }\n}\n");
         CHECK(!app.FormatDocument());   // already formatted
         if (UI::CodeEdit* fe = app.ActiveEdit()) { fe->Undo(); CHECK(app.ActiveText() == os.text); }
         CHECK(app.ReloadDocument(userKey, "local t = {}\nfunction t.f()\nreturn 1\nend\nreturn t\n"));

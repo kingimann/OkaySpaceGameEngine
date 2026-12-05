@@ -1,7 +1,7 @@
 module notassign
 
-int f() { return 1 }
+function f() -> int { return 1 }
 
-void main() {
+function main() {
     f() = 3
 }

@@ -1,1 +1,1 @@
-bad/big_param.okay:4:12: error OS2021: parameter `t` takes 1600000 bytes, too many for the stack (the limit is 1 MiB): make it a module variable or a List, or lend it with `ref`
+bad/big_param.okay:4:16: error OS2021: parameter `t` takes 1600000 bytes, too many for the stack (the limit is 1 MiB): make it a module variable or a List, or lend it with `ref`

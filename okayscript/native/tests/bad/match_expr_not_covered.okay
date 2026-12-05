@@ -1,0 +1,13 @@
+module m
+// OS2050 (round E1, X6): a `match` used as a value covers every case, as the statement does
+
+enum Dir { North, South, East }
+
+function main() {
+    Dir d = Dir.East
+    int n = match (d) {
+        North => 1
+        South => 2
+    }
+    print(n)
+}

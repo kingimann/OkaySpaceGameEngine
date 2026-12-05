@@ -1,14 +1,14 @@
 module plugin
-import std.dylib as dylib
-import std.mem as mem
+import okay.dylib as dylib
+import okay.mem as mem
 
-// std.dylib in an object (design note 60): the shared library plugin.library, built by the test beside the program,
+// okay.dylib in an object (design note 60): the shared library plugin.library, built by the test beside the program,
 // loaded by path, its functions found by name and called through C function pointers, its variable read through its
 // address, its COM-style object's methods called through mem.TableSlot; then each error, as a number the C++ side
 // (plugin.cpp) prints: 1 NotFound, 2 NotALibrary, 3 NoSuchSymbol, 4 InvalidName, 5 Closed, 6 Failed with the loader's
 // reason, 7 Failed with no reason, 0 no error.
 
-string Text(ptr<unsigned char> p, long n) {
+function Text(ptr<unsigned char> p, long n) -> string {
     string s = string("")
     unsafe {
         s.AppendBytes(p, n as unsigned long)
@@ -16,7 +16,7 @@ string Text(ptr<unsigned char> p, long n) {
     return s
 }
 
-long Code(dylib.LibraryError e) {
+function Code(dylib.LibraryError e) -> long {
     match (e) {
         NotFound => return 1
         NotALibrary => return 2
@@ -32,7 +32,7 @@ long Code(dylib.LibraryError e) {
     }
 }
 
-long Calls(string_view path) throws dylib.LibraryError {
+function Calls(string_view path) -> long throws dylib.LibraryError {
     dylib.Library lib = try dylib.Open(path)
     long out = 0
     unsafe {
@@ -47,7 +47,7 @@ long Calls(string_view path) throws dylib.LibraryError {
     return out
 }
 
-long Shape(string_view path) throws dylib.LibraryError {
+function Shape(string_view path) -> long throws dylib.LibraryError {
     dylib.Library lib = try dylib.Open(path)
     long out = 0
     unsafe {
@@ -68,7 +68,7 @@ long Shape(string_view path) throws dylib.LibraryError {
     return out
 }
 
-export "C" long okay_plugin_calls(ptr<unsigned char> path, long n) {
+export "C" function okay_plugin_calls(ptr<unsigned char> path, long n) -> long {
     string p = Text(path, n)
     try {
         return try Calls(p.AsStr())
@@ -77,7 +77,7 @@ export "C" long okay_plugin_calls(ptr<unsigned char> path, long n) {
     }
 }
 
-export "C" long okay_plugin_shape(ptr<unsigned char> path, long n) {
+export "C" function okay_plugin_shape(ptr<unsigned char> path, long n) -> long {
     string p = Text(path, n)
     try {
         return try Shape(p.AsStr())
@@ -88,7 +88,7 @@ export "C" long okay_plugin_shape(ptr<unsigned char> path, long n) {
 
 // The error of one misuse: 0 open `path`, 1 a name the library does not have, 2 a name with a 0 byte, 3 Symbol after
 // Close, 4 Close twice, 5 a path with a 0 byte.
-export "C" long okay_plugin_error(ptr<unsigned char> path, long n, int which) {
+export "C" function okay_plugin_error(ptr<unsigned char> path, long n, int which) -> long {
     string p = Text(path, n)
     try {
         if (which == 5) {

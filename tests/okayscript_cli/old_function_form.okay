@@ -1,0 +1,5 @@
+// Since 2026-12-05 a function is written `function Name(parameters) -> result` (no `->`: whatever it returns). The C#
+// form with the result type first is an error at its line and column (OS2101) that says what to write. (okayscript-migrate: keep)
+function Ok(int a) -> int { return a + 1 }
+print(Ok(1))
+float Half(float x) { return x / 2 }

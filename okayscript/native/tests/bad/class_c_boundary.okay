@@ -2,6 +2,6 @@ module class_c_boundary
 class Node {
     long v
 }
-extern "C" long Measure(Node n)
-void main() {
+extern "C" function Measure(Node n) -> long
+function main() {
 }

@@ -2,7 +2,7 @@ module extend_local
 
 // `extend` in the module that declares the struct: methods split over two places, and an interface added later.
 interface Printable {
-    void Show(this)
+    function Show(this)
 }
 
 struct Point {
@@ -11,29 +11,29 @@ struct Point {
 }
 
 extend Point : Printable {
-    void Show(this) {
+    function Show(this) {
         print(x)
         print(y)
     }
-    long Sum(this) {
+    function Sum(this) -> long {
         return x + y
     }
-    void Move(ref this, long dx) {
+    function Move(ref this, long dx) {
         x += dx
     }
 }
 
 extend Point {
-    long Twice(this) {
+    function Twice(this) -> long {
         return Sum() * 2                   // a method from the other `extend`
     }
 }
 
-void ShowAll(Printable p) {
+function ShowAll(Printable p) {
     p.Show()
 }
 
-void main() {
+function main() {
     Point p = Point { x = 3, y = 4 }
     p.Move(10)
     print(p.Sum())

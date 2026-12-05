@@ -12,20 +12,20 @@ struct Particle {
 
 f32x4 gravity = f32x4(0.0, -1.0, 0.0, 0.0)
 
-f32x4 Step(Particle p, float dt) {
+function Step(Particle p, float dt) -> f32x4 {
     return p.pos + p.vel * f32x4(dt) + gravity
 }
 
-void Scale(ref f32x4 v, float k) {
+function Scale(ref f32x4 v, float k) {
     v = v * f32x4(k)
 }
 
-int Noise(int x) {  // a call that uses the float and vector registers itself
+function Noise(int x) -> int {  // a call that uses the float and vector registers itself
     f32x4 t = f32x4(1.0, 2.0, 3.0, 4.0) * f32x4(x as float)
     return t.ToI32x4().Sum()
 }
 
-float SumSlice(float[] s) {
+function SumSlice(float[] s) -> float {
     f32x4 acc = f32x4()
     long i = 0
     while (i + 4 <= s.length as long) {
@@ -40,7 +40,7 @@ float SumSlice(float[] s) {
     return total
 }
 
-void main() {
+function main() {
     float[10] data
     for (int i = 0; i < 10; i++) { data[i] = (i + 1) as float }  // 1 .. 10
     print(SumSlice(data))  // (1+2)+(3+4) + (5+6)+(7+8) = 36, then + 9 + 10 = 55

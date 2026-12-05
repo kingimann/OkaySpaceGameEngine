@@ -1,7 +1,7 @@
 module generic_interface_args
 // A generic interface is named with its type arguments.
 interface Source<T> {
-    bool Next(ref this, ref T out)
+    function Next(ref this, ref T out) -> bool
 }
-void Use(Source s) {}
-void main() {}
+function Use(Source s) {}
+function main() {}

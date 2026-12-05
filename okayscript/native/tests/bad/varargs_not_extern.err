@@ -1,1 +1,1 @@
-bad/varargs_not_extern.okay:4:20: error OS2040: `...` (further arguments) is only for an `extern "C"` function
+bad/varargs_not_extern.okay:4:25: error OS2040: `...` (further arguments) is only for an `extern "C"` function

@@ -5,33 +5,33 @@ module operators
 struct V2 {
     float x
     float y
-    V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
-    V2 Minus(this, V2 o) { return V2 { x = x - o.x, y = y - o.y } }
-    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
-    V2 Divide(this, float s) { return V2 { x = x / s, y = y / s } }
-    V2 Negate(this) { return V2 { x = -x, y = -y } }
-    bool Equals(this, V2 o) { return x == o.x && y == o.y }
+    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    function Divide(this, float s) -> V2 { return V2 { x = x / s, y = y / s } }
+    function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
+    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 // A whole number of cents, ordered by Compare.
 struct Money {
     long cents
-    int Compare(this, Money o) {
+    function Compare(this, Money o) -> int {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
     }
-    Money Remainder(this, long n) { return Money { cents = cents % n } }
+    function Remainder(this, long n) -> Money { return Money { cents = cents % n } }
 }
 
 // Three numbers with [ ] to read and to change.
 struct Triple {
     int[3] v
-    ref int Get(this, unsigned long i) { return v[i] }
-    ref int At(ref this, unsigned long i) { return v[i] }
+    function Get(this, unsigned long i) -> ref int { return v[i] }
+    function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
-int Order(Money a, Money b) {
+function Order(Money a, Money b) -> int {
     int n = 0
     if (a < b) n = n + 1
     if (a <= b) n = n + 10
@@ -40,7 +40,7 @@ int Order(Money a, Money b) {
     return n
 }
 
-void main() {
+function main() {
     V2 a = V2 { x = 1.0, y = 2.0 }
     V2 b = V2 { x = 0.5, y = 4.0 }
     V2 c = a + b * 2.0 - -a          // a + (b * 2) - (-a) = (1+1+1, 2+8+2)

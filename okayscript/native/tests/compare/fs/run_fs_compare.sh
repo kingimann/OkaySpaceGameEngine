@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The comparison of std.fs and std.os with C++ (design note 28): fs_walk.okay and fs_walk.cpp walk the same folder
+# The comparison of okay.fs and okay.os with C++ (design note 28): fs_walk.okay and fs_walk.cpp walk the same folder
 # (default: the repository's okayscript/, without build folders), print every file's size, line and word counts and
 # hash, the totals, and copy the largest file; the outputs must be equal byte for byte. The OkayScript program runs for
 # every target: linux-x64 natively, linux-arm64 in the simulator (arm64_run), windows-x64 with the kernel32 stand-ins.

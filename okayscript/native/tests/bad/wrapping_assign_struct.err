@@ -1,0 +1,1 @@
+bad/wrapping_assign_struct.okay:13:5: error OS2012: `+%=` wraps whole numbers, found V

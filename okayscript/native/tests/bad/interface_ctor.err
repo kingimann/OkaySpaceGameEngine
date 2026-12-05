@@ -1,0 +1,1 @@
+bad/interface_ctor.okay:4:5: error OS2046: an interface has no constructor: the types that implement it do

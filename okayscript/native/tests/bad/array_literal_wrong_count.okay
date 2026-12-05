@@ -1,5 +1,5 @@
 module b13
 
-void main() {
+function main() {
     int[3] a = [1, 2]
 }

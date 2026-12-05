@@ -3,7 +3,7 @@ module switchtypes
 const BIG = 200
 const unsigned char LOW = 7
 
-string_view name(unsigned char v) {
+function name(unsigned char v) -> string_view {
     switch (v) {
         case LOW: return "low"
         case BIG: return "big"
@@ -13,7 +13,7 @@ string_view name(unsigned char v) {
     return "other"
 }
 
-string_view sign(long v) {
+function sign(long v) -> string_view {
     switch (v) {
         case -1: return "minus one"
         case -9223372036854775807 - 1: return "min"
@@ -22,7 +22,7 @@ string_view sign(long v) {
     }
 }
 
-void main() {
+function main() {
     print(name(7))
     print(name(200))
     print(name(255))

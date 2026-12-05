@@ -2,12 +2,12 @@ module m
 
 struct P {
     int x
-    void Bump(ref this) { x++ }
+    function Bump(ref this) { x++ }
 }
 
-void Use(P p) {
+function Use(P p) {
     p.Bump()
 }
 
-void main() {
+function main() {
 }

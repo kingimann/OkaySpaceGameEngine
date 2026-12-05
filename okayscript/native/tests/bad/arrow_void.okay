@@ -1,0 +1,4 @@
+module arrow_void
+
+function Run() -> void { }
+function main() { Run() }

@@ -3,7 +3,7 @@ struct S {
     int hp = 10
     int mp
 }
-void main() {
+function main() {
     S s = S { hp = 1 }
     print(s.mp)
 }

@@ -5,10 +5,10 @@ enum E {
     Fail,
 }
 
-int Twice(int v) throws E {
+function Twice(int v) -> int throws E {
     return try v * 2
 }
 
-void main() {
+function main() {
     print(Twice(1) catch 0)
 }

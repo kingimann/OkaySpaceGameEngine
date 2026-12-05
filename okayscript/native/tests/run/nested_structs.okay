@@ -3,11 +3,11 @@ module nested
 struct Vec2 { long x; long y }
 struct Rect { Vec2 min; Vec2 max }
 
-long area(Rect r) {
+function area(Rect r) -> long {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
 }
 
-Rect grow(Rect r, long by) {
+function grow(Rect r, long by) -> Rect {
     var g = r
     g.min.x -= by
     g.min.y -= by
@@ -16,7 +16,7 @@ Rect grow(Rect r, long by) {
     return g
 }
 
-void main() {
+function main() {
     var r = Rect { min = Vec2 { x = 1, y = 2 }, max = Vec2 { x = 5, y = 7 } }
     print(area(r))
     var g = grow(r, 1)

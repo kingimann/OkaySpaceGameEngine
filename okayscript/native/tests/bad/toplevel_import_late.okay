@@ -1,0 +1,3 @@
+// `import` lines go at the top of the file (design note 65).
+print("x")
+import okay.math

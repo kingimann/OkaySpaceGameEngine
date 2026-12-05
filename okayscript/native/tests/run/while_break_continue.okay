@@ -1,6 +1,6 @@
 module whilebreak
 
-void main() {
+function main() {
     int n = 0
     while (true) {
         n++

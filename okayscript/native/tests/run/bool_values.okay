@@ -2,9 +2,9 @@ module boolvalues
 
 struct Flags { bool a; bool b; unsigned char n }
 
-bool both(Flags f) { return f.a && f.b }
+function both(Flags f) -> bool { return f.a && f.b }
 
-void main() {
+function main() {
     print(true)
     print(false)
     var f = Flags { a = true, b = false, n = 3 }

@@ -1,51 +1,51 @@
 module components
 // Interfaces and closures together (section 29): a list of components behind one interface, updated each frame,
 // then sorted by a closure that reads a weight chosen at run time; an `own` lambda kept in a struct field reports.
-import std.mem
+import okay.mem
 
 interface Component {
-    void Update(ref this, float dt)
-    int Order(this)
-    string_view Name(this)
+    function Update(ref this, float dt)
+    function Order(this) -> int
+    function Name(this) -> string_view
 }
 struct Mover : Component {
     float pos
     float speed
-    void Update(ref this, float dt) { pos = pos + speed * dt }
-    int Order(this) { return pos as int }
-    string_view Name(this) { return "mover" }
+    function Update(ref this, float dt) { pos = pos + speed * dt }
+    function Order(this) -> int { return pos as int }
+    function Name(this) -> string_view { return "mover" }
 }
 struct Timer : Component {
     float left
     string label
-    void Update(ref this, float dt) {
+    function Update(ref this, float dt) {
         left = left - dt
         if (left < 0.0) {
             left = 0.0
         }
     }
-    int Order(this) { return (left * 10.0) as int }
-    string_view Name(this) { return "timer" }
+    function Order(this) -> int { return (left * 10.0) as int }
+    function Name(this) -> string_view { return "timer" }
 }
 struct World {
     List<Component> parts
     (string_view, int) => void report
-    void Frame(ref this, float dt) {
+    function Frame(ref this, float dt) {
         for (unsigned long i = 0; i < parts.Length(); i++) {
             parts.At(i).Update(dt)
         }
     }
-    void Report(this) {
+    function Report(this) {
         for (unsigned long i = 0; i < parts.Length(); i++) {
             report(parts[i].Name(), parts[i].Order())
         }
     }
 }
-void Show(string_view name, int order) {
+function Show(string_view name, int order) {
     print(name)
     print(order)
 }
-void main() {
+function main() {
     World w = World { parts = List<Component>(), report = Show }
     w.parts.Push(Mover { pos = 0.0, speed = 3.0 })
     w.parts.Push(Timer { left = 2.0, label = string("t1") })

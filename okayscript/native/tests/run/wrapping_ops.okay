@@ -1,0 +1,38 @@
+module wrapping_ops
+
+// Round E1 (X23): `+%`, `-%`, `*%` (and `+%=`, `-%=`, `*%=`) wrap in two's complement at the type's width, also in a
+// debug build, where `+ - *` panic on overflow. They replace math.WrappingAdd/Sub/Mul (OS2109).
+
+function Fnv(string_view s) -> unsigned long {
+    unsigned long h = 14695981039346656037
+    foreach (i, ch in s) {
+        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
+    }
+    return h
+}
+
+function main() {
+    unsigned char b = 250
+    print(b +% 10)                           // 4
+    print(b -% 251)                          // 255
+    int big = 2147483647
+    print(big +% 1)                          // -2147483648
+    print(-big -% 2)                         // 2147483647
+    unsigned int m = 2654435761
+    print(m *% 2246822507)                   // 2444265211
+    long acc = 9223372036854775807
+    acc +%= 1
+    print(acc)                               // -9223372036854775808
+    acc -%= 1
+    print(acc)                               // 9223372036854775807
+    unsigned long seed = 1
+    for (int i = 0; i < 3; i++) {
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
+    }
+    print(seed)                              // the third value of the generator
+    print(Fnv("abc"))                        // 16654208175385433931 (FNV-1a 64 of "abc")
+    print(200 +% 100 as unsigned char)       // 44: constants wrap too
+    unsigned int small = 7
+    unsigned long wide = 5000000000
+    print(small +% wide)                     // 5000000007: the narrower side widens, as for `+`
+}

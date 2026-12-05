@@ -1,0 +1,8 @@
+module m
+// OS2015 (round E1): an unsigned char shifted past its width widens only where a wider unsigned type is wanted
+
+function main() {
+    unsigned char b = 1
+    var x = b << 8
+    print(x)
+}

@@ -1,0 +1,21 @@
+// `when` at the top level of a program file (design notes 48 and 65): its declarations belong to the file, its
+// statements run where the `when` is written, as a block of their own.
+print("start")
+when os == linux {
+    function Name() -> string_view {
+        return "linux"
+    }
+    print("built for linux")
+} else {
+    function Name() -> string_view {
+        return "windows"
+    }
+    print("built for windows")
+}
+print(Name())
+when release {
+    print("release")
+} else {
+    print("debug")
+}
+print("end")

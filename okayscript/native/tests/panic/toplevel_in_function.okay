@@ -1,0 +1,8 @@
+// A panic in a function called from the top-level code (design note 65): two frames, the function, then `main`.
+function Divide(int a, int b) -> int {
+    return a / b
+}
+
+print(Divide(10, 2))
+int zero = 0
+print(Divide(1, zero))

@@ -1,5 +1,5 @@
 module global_class_threads
-import std.thread
+import okay.thread
 
 // When main ends, its module variables of a class are cleaned up; a thread could still be using one, so a program
 // that starts threads cannot have them yet.
@@ -10,11 +10,11 @@ class Game {
 
 Game? current
 
-long Work() {
+function Work() -> long {
     return 1
 }
 
-void main() {
+function main() {
     var h = spawn Work()
     print(h.Join())
 }

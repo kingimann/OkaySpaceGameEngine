@@ -1,0 +1,1 @@
+bad/ctor_twice.okay:6:5: error OS2004: P already has a constructor (line 5): one constructor per type (default values give it optional parameters)

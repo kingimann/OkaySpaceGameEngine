@@ -1,10 +1,10 @@
 module pc1
 
-char make(unsigned int code) {
+function make(unsigned int code) -> char {
     return code as char
 }
 
-void main() {
+function main() {
     print(make(955))
     unsigned int surrogate = 55296
     print(make(surrogate))

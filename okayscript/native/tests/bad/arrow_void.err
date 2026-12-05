@@ -1,0 +1,1 @@
+bad/arrow_void.okay:3:19: error OS2101: leave out `-> void`: a function with nothing after its parameters returns nothing

@@ -145,7 +145,7 @@
         },
         {
           "name": "keyword.other.okayscript",
-          "match": "\\b(?:var|as|function|interface|extend|class|throws|throw|try|catch|spawn|async|await)\\b"
+          "match": "\\b(?:var|as|function|constructor|destructor|interface|extend|class|throws|throw|try|catch|spawn|with|is|async|await)\\b"
         },
         {
           "name": "storage.type.okayscript",
@@ -192,7 +192,7 @@
       "patterns": [
         {
           "name": "keyword.operator.arrow.okayscript",
-          "match": "=>"
+          "match": "=>|->"
         },
         {
           "name": "keyword.operator.range.okayscript",
@@ -200,7 +200,7 @@
         },
         {
           "name": "keyword.operator.okayscript",
-          "match": "<<=|>>=|<<|>>|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|[-+*/%&|^]=|[-+*/%=<>!&|^~?]"
+          "match": "[-+*]%=|[-+*]%|\\?\\?|\\?\\.|<<=|>>=|<<|>>|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|[-+*/%&|^]=|[-+*/%=<>!&|^~?]"
         }
       ]
     }

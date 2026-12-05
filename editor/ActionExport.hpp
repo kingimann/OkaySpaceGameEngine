@@ -24,7 +24,7 @@ inline std::string ActionScriptString(const std::string& s) {
 inline std::string ActionListToCode(const okay::ActionList& al) {
     return std::string("// Generated from the Actions list. actions_load runs every step on this object,\n"
                         "// the same way the Actions component does.\n\n"
-                        "on_start() {\n"
+                        "function on_start() {\n"
                         "    actions_load(") + ActionScriptString(al.ToText()) + ")\n"
                         "}\n";
 }

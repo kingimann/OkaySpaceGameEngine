@@ -2,7 +2,7 @@ module dynamic_compare_kinds
 
 // `<` on dynamic values needs two numbers or two strings (design note 62); `==` never panics.
 
-void main() {
+function main() {
     dynamic l = DynamicList()
     print(l == 1)
     print(l < 1)

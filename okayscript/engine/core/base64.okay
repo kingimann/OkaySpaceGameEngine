@@ -13,7 +13,7 @@ public const int STANDARD = 0
 public const int URL = 1
 
 // The value 0..63 of the character `c` in the alphabet, or -1 when it is not one of its characters.
-public int Value(unsigned char c, int alphabet) {
+public function Value(unsigned char c, int alphabet) -> int {
     int v = c as int
     if (v >= 65 && v <= 90) { return v - 65 }         // A-Z
     if (v >= 97 && v <= 122) { return v - 97 + 26 }   // a-z
@@ -29,7 +29,7 @@ public int Value(unsigned char c, int alphabet) {
 }
 
 // The 64 characters of an alphabet, in value order.
-public string_view Chars(int alphabet) {
+public function Chars(int alphabet) -> string_view {
     if (alphabet == URL) { return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
     return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
@@ -39,7 +39,7 @@ signed char[256] stdTable
 signed char[256] urlTable
 bool tablesReady = false
 
-void MakeTables() {
+function MakeTables() {
     for (unsigned int c = 0; c < 256; c++) {
         stdTable[c] = Value(c as unsigned char, STANDARD) as signed char
         urlTable[c] = Value(c as unsigned char, URL) as signed char
@@ -48,13 +48,13 @@ void MakeTables() {
 }
 
 // How many characters Encode writes for `n` bytes.
-public unsigned long EncodedLength(unsigned long n, bool pad) {
+public function EncodedLength(unsigned long n, bool pad) -> unsigned long {
     if (pad) { return (n + 2) / 3 * 4 }
     return n / 3 * 4 + (n % 3 * 4 + 2) / 3
 }
 
 // Encode `n` bytes at `p` into `out` (room for EncodedLength(n, pad) bytes); returns how many were written.
-public unsafe unsigned long Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD, bool pad = true) {
+public unsafe function Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD, bool pad = true) -> unsigned long {
     ptr<unsigned char> k = Chars(alphabet).Data()
     unsigned long w = 0
     unsigned long i = 0
@@ -88,11 +88,11 @@ public unsafe unsigned long Encode(ptr<unsigned char> p, unsigned long n, ptr<un
 }
 
 // The most bytes a decoder writes for `n` characters.
-public unsigned long DecodedLimit(unsigned long n) { return n / 4 * 3 + 3 }
+public function DecodedLimit(unsigned long n) -> unsigned long { return n / 4 * 3 + 3 }
 
 // Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(n) bytes) and
 // returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
-public unsafe unsigned long DecodeLenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD) {
+public unsafe function DecodeLenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD) -> unsigned long {
     if (!tablesReady) {
         MakeTables()
     }
@@ -138,7 +138,7 @@ public unsafe unsigned long DecodeLenient(ptr<unsigned char> text, unsigned long
 // Strict decode of padded text: only alphabet characters, then at most two '=' at the very end, the length a multiple
 // of 4. Writes into `out` (room for DecodedLimit(n) bytes) and the count into `written`; false on any broken rule (the
 // bytes written so far are then in `out`, as the C++ leaves them in its vector).
-public unsafe bool DecodePadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = STANDARD) {
+public unsafe function DecodePadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = STANDARD) -> bool {
     written = 0
     unsigned int acc = 0
     int have = 0
@@ -176,7 +176,7 @@ public unsafe bool DecodePadded(ptr<unsigned char> text, unsigned long n, ptr<un
 
 // Strict decode of unpadded text: no '=', no stray character, a length that is not 1 more than a multiple of 4, and
 // the unused low bits of the last character zero (so each byte string has one spelling). As DecodePadded otherwise.
-public unsafe bool DecodeUnpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = URL) {
+public unsafe function DecodeUnpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = URL) -> bool {
     written = 0
     if (n % 4 == 1) { return false }
     unsigned int acc = 0
@@ -196,22 +196,22 @@ public unsafe bool DecodeUnpadded(ptr<unsigned char> text, unsigned long n, ptr<
 }
 
 // ---- the C interface (section 21). `alphabet`: 0 standard, 1 URL.
-export "C" unsigned long okay_base64_encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet, bool pad) {
+export "C" function okay_base64_encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet, bool pad) -> unsigned long {
     unsafe {
         return Encode(p, n, out, alphabet, pad)
     }
 }
-export "C" unsigned long okay_base64_decode_lenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet) {
+export "C" function okay_base64_decode_lenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet) -> unsigned long {
     unsafe {
         return DecodeLenient(text, n, out, alphabet)
     }
 }
-export "C" bool okay_base64_decode_padded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) {
+export "C" function okay_base64_decode_padded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) -> bool {
     unsafe {
         return DecodePadded(text, n, out, ref written[0], alphabet)
     }
 }
-export "C" bool okay_base64_decode_unpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) {
+export "C" function okay_base64_decode_unpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) -> bool {
     unsafe {
         return DecodeUnpadded(text, n, out, ref written[0], alphabet)
     }

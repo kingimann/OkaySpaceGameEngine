@@ -4,12 +4,12 @@ module class_busy_foreach
 // object: the program stops.
 class Names {
     string[2] list
-    void Init(ref this) {
+    constructor() {
         list = [string("a"), string("b")]
     }
 }
 
-void main() {
+function main() {
     Names n = Names()
     foreach (s in n.list) {
         print(s.Length())

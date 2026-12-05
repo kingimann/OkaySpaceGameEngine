@@ -1,16 +1,16 @@
 module err_spawn
-import std.thread
+import okay.thread
 
 // A thread has no caller to pass an error to: spawning a function that throws is refused (OS2095).
 enum E {
     Fail,
 }
 
-long Work(long v) throws E {
+function Work(long v) -> long throws E {
     return v
 }
 
-void main() {
+function main() {
     var h = spawn Work(3)
     print(h.Join())
 }

@@ -2,7 +2,7 @@ module operator_missing
 struct P {
     int x
 }
-void main() {
+function main() {
     P a = P { x = 1 }
     P b = a * a
 }

@@ -4,7 +4,7 @@ struct P {
     long x
 }
 extend P {
-    void Cleanup(ref this) {
+    destructor() {
     }
 }
-void main() {}
+function main() {}

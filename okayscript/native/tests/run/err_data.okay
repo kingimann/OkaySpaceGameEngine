@@ -9,7 +9,7 @@ enum ParseError {
     TooBig(int digits),
 }
 
-long ParseDec(string_view s) throws ParseError {
+function ParseDec(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -27,11 +27,11 @@ long ParseDec(string_view s) throws ParseError {
     return v
 }
 
-long AddAll(string_view a, string_view b, string_view c) throws ParseError {
+function AddAll(string_view a, string_view b, string_view c) -> long throws ParseError {
     return try ParseDec(a) + try ParseDec(b) + try ParseDec(c)
 }
 
-void Report(string_view a, string_view b, string_view c) {
+function Report(string_view a, string_view b, string_view c) {
     try {
         print(try AddAll(a, b, c))
     } catch (ParseError e) {
@@ -53,7 +53,7 @@ void Report(string_view a, string_view b, string_view c) {
     }
 }
 
-void main() {
+function main() {
     Report("1", "20", "300")          // 321
     Report("1", "", "300")            // empty
     Report("1", "2x", "3")            // bad char at 1

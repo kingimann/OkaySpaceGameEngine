@@ -1,14 +1,14 @@
 module a
 import b
 
-int secret() {
+function secret() -> int {
     return 7
 }
 
-public int calc(int v) {
+public function calc(int v) -> int {
     return b.twice(v) + b.base()
 }
 
-public int reveal() {
+public function reveal() -> int {
     return secret() * 3
 }

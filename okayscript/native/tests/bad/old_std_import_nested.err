@@ -1,0 +1,1 @@
+bad/old_std_import_nested.okay:4:8: error OS2102: `std.os.cmdline` is now `okay.os.cmdline`: write `import okay.os.cmdline`

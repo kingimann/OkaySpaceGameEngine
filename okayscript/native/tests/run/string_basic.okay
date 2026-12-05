@@ -1,14 +1,14 @@
 module string_basic
 
-// std.text's string (section 22): made from a string_view, Append, Push (a char as UTF-8), numbers written into it
+// okay.text's string (section 22): made from a string_view, Append, Push (a char as UTF-8), numbers written into it
 // (AppendI64/U64/F64: the same text `print` shows), AsStr and Slice back to string_view, Equals; ParseI64 and ParseF64, with
 // the inputs they refuse. `string` is the same type. Then LiveBlocks() is 0.
 
-void Show(string_view s) {
+function Show(string_view s) {
     print(s)
 }
 
-void Work() {
+function Work() {
     string s = string("x=")
     s.AppendI64(-9223372036854775807 - 1)
     s.Append(", y=")
@@ -68,7 +68,7 @@ void Work() {
     print(f)
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

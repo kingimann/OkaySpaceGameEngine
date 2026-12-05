@@ -1,23 +1,23 @@
 module float_many_args
 
-double sum10(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) {
+function sum10(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) -> double {
     return a + b + c + d + e + f + g + h + i + j
 }
 
-double alternate(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) {
+function alternate(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) -> double {
     return a - b + c - d + e - f + g - h + i - j
 }
 
-long ints_and_floats(int a, int b, int c, int d, int e, int f, int g, int h, double x, float y, double z) {
+function ints_and_floats(int a, int b, int c, int d, int e, int f, int g, int h, double x, float y, double z) -> long {
     long whole = (a + b + c + d + e + f + g + h) as long
     return whole * 1000 + ((x + (y as double) + z) as long)
 }
 
-float last(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k) {
+function last(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k) -> float {
     return k - a
 }
 
-void main() {
+function main() {
     print(sum10(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0))
     print(alternate(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0))
     print(ints_and_floats(1, 2, 3, 4, 5, 6, 7, 8, 10.5, 20.25, 30.25))

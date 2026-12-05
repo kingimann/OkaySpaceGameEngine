@@ -7,10 +7,10 @@ module throw_through
 // the .pdata/.xdata the object carries. Windows only (throw_through.only): Linux objects have no .eh_frame yet.
 
 extern "C" {
-    long host_step(long a, long b, long c, long d, long e, double f, long limit)
+    function host_step(long a, long b, long c, long d, long e, double f, long limit) -> long
 }
 
-long Descend(long depth, long acc, double scale, long limit) {
+function Descend(long depth, long acc, double scale, long limit) -> long {
     if (depth == 0) {
         unsafe { return host_step(acc, 1, 2, 3, 4, scale, limit) }
     }
@@ -20,4 +20,4 @@ long Descend(long depth, long acc, double scale, long limit) {
     return below + kept - acc * 3
 }
 
-export "C" long okay_descend(long depth, long start, double scale, long limit) { return Descend(depth, start, scale, limit) }
+export "C" function okay_descend(long depth, long start, double scale, long limit) -> long { return Descend(depth, start, scale, limit) }

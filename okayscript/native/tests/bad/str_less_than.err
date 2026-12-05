@@ -1,1 +1,0 @@
-bad/str_less_than.okay:6:13: error OS2012: `<` cannot compare string_view values

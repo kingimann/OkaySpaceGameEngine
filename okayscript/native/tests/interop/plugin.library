@@ -1,5 +1,5 @@
 // A shared library for interop/plugin (design note 60), built by run_interop.sh (lib<NAME>_lib.so beside the program)
-// and interop_windows.sh (<NAME>_lib.dll): what the OkayScript side loads with std.dylib. Functions with integer and
+// and interop_windows.sh (<NAME>_lib.dll): what the OkayScript side loads with okay.dylib. Functions with integer and
 // float arguments, a variable, and a COM-style object (its first word the address of its table of methods, each
 // taking the object first). Our own code.
 #include "c_abi.hpp"

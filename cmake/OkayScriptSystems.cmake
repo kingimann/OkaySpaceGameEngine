@@ -53,7 +53,7 @@ if(OKAY_OKAYSCRIPT_TARGET)
     # Everything the compiler is built from: build.sh rebuilds only what changed.
     file(GLOB_RECURSE _oks_compiler_inputs CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/okayscript/native/src/*"
-        "${CMAKE_SOURCE_DIR}/okayscript/std/*.okay"
+        "${CMAKE_SOURCE_DIR}/okayscript/okay/*.okay"
         "${CMAKE_SOURCE_DIR}/okayscript/src/*.cpp"
         "${CMAKE_SOURCE_DIR}/okayscript/include/*"
         "${CMAKE_SOURCE_DIR}/okayscript/cli/main.cpp"
@@ -79,7 +79,7 @@ if(OKAY_OKAYSCRIPT_TARGET)
     # Makefile generator cannot see this folder's rule for the compiler file, so they depend on the target (order) and
     # on these sources (rebuild when the compiler changes) instead of on the compiler file.
     set(OKAY_OKAYSCRIPT_COMPILER_INPUTS ${_oks_compiler_inputs} "${CMAKE_SOURCE_DIR}/okayscript/native/build.sh")
-    # The engine's OkayScript files import each other and std: any change rebuilds every system object (they are small).
+    # The engine's OkayScript files import each other and okay.*: any change rebuilds every system object (they are small).
     file(GLOB_RECURSE OKAY_OKAYSCRIPT_ENGINE_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/okayscript/engine/*.okay")
 else()
     message(STATUS "OkayScript engine systems: off, the C++ versions are used (${OKAY_OKAYSCRIPT_WHY_NOT})")

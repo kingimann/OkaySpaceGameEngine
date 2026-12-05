@@ -2,7 +2,7 @@ module dynamic_not_whole
 
 // A double converts to a long only when it is a whole number a long can hold (design note 62).
 
-void main() {
+function main() {
     dynamic d = 3.0
     print(d as long)
     dynamic e = 2.5

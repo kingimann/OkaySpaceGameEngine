@@ -105,8 +105,15 @@ public:
     std::size_t Batches() const { return m_batches.size(); }
     static constexpr std::size_t kMaxInstances = std::size_t(1) << 20;
 
-private:
+    /// One batch of the frame: instances [first, first + count) of InstanceData(), one picture and blend; depth = the
+    /// batch's mean distance along the view (draw the batches far to near).
     struct Batch { std::uint32_t first = 0, count = 0; TextureHandle picture; ParticleBlend blend = ParticleBlend::Alpha; float depth = 0.0f; };
+    /// What Begin / AddBatch / AddScene gathered, sorted as Record draws it within each batch: for a renderer that draws
+    /// the instances itself (OkayRenderer's particle pass gathers through here without a device: Init is not needed).
+    const std::vector<ParticleInstance>& InstanceData() const { return m_instances; }
+    const std::vector<Batch>& BatchData() const { return m_batches; }
+
+private:
     bool EnsureCapacity(std::size_t n);
     Device* m_dev = nullptr;
     ShaderHandle m_shader;

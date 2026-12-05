@@ -2170,8 +2170,12 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         pb->RestoreGL(prevGL);
         if (okRenderer) {
             pb->Log(okRenderer->GetChoice().Summary().c_str());
-            glShared = false;
-            d3dShared = false;
+            if (okRenderer->Draws()) {   // it reads its frame back: the old renderers' no-read-back paths are not used
+                glShared = false;
+                d3dShared = false;
+            } else {
+                pb->Log("OkayRenderer has no GPU device here; the other renderers draw (OKAY_RENDERER=software forces the CPU).");
+            }
         }
     }
 #ifndef __EMSCRIPTEN__
@@ -2757,7 +2761,11 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         // full mesh re-upload. (D3D12 and the software fallback skin on the CPU.)
         {
             bool gpuSkin = false; int maxJoints = okay::SkinnedMesh::kMaxGpuJoints;
-            if (cfg.gpu && gpuFails < 3 && !okRenderer) {   // OkayRenderer skins on the CPU (stage 1)
+            if (okRenderer && okRenderer->Draws()) {
+                // OkayRenderer draws the frame: it skins in the vertex stage when its device built the programs
+                gpuSkin = okRenderer->SupportsGpuSkinning();
+                maxJoints = okRenderer->GpuSkinJoints();
+            } else if (cfg.gpu && gpuFails < 3) {
 #if defined(_WIN32)
                 if (d3d12Ready) gpuSkin = false;
                 else if (d3dReady && d3dRenderer) gpuSkin = d3dRenderer->SupportsGpuSkinning();
@@ -3073,11 +3081,17 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                     const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     const okay::platform::GLCurrent prevGL = pb->CurrentGL();
                     pb->ReleaseCurrent();
-                    px = okRenderer->RenderScene(scene, vp, camPos, vw, vh, clear0, ignore);
+                    // As the GL and Direct3D 11 renderers: 4x MSAA, particles inside the frame for a single full camera
+                    // (on the device; the software fallback leaves them to the CPU billboards below).
+                    okRenderer->SetDrawParticles(stackPlan.singleFullFrame);
+                    px = okRenderer->RenderScene(scene, vp, camPos, vw, vh, clear0, ignore, 4);
                     pb->RestoreGL(prevGL);
                     static std::string okLabel;
                     okLabel = okRenderer->FrameLabel();
-                    if (px) rendererUsed = okLabel.c_str();
+                    if (px) {
+                        rendererUsed = okLabel.c_str();
+                        gpuParticles = stackPlan.singleFullFrame && okRenderer->GetDevice() != nullptr;
+                    }
                 }
                 if (!direct && !px && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)

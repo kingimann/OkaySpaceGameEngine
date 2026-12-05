@@ -175,6 +175,7 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->metaField = e->metaField;
     c->caseField = e->caseField;
     c->caseMake = e->caseMake;
+    c->marks = e->marks;
     if (e->caseField >= 0 || e->caseMake >= 0) {
         c->made = e->made;
         c->fieldOffset = e->fieldOffset;
@@ -3305,6 +3306,7 @@ private:
             return;
         }
         case StmtKind::ExprStmt:
+            if (InterpAppendStmt(s)) return;  // `s.Append($"..")`: the pieces straight into s (round E5)
             if (s.expr->kind != ExprKind::Call && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
                 Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
@@ -3395,8 +3397,21 @@ private:
             if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
                 s.dynItems = DynamicMethod(ct, "LoopItems", *s.expr);
                 s.dynCount = DynamicMethod(ct, "Count", *s.expr);
+            } else if (ct->kind == Type::Kind::Struct && !ct->isClass &&
+                       P.structs[static_cast<std::size_t>(ct->structId)].methods.count("Next")) {
+                ForEachNext(s, ct);  // a walk with Next() (round E5)
+                return;
+            } else if (IsTextString(ct)) {  // a string: its characters, through its view (round E5)
+                auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.expr->line, s.expr->col));
+                s.expr->prechecked = true;
+                s.expr->ty = ct;
+                ToMethodCall(*view, std::move(s.expr), "AsStr", {});
+                s.expr = std::move(view);
+                Statement(s);
+                return;
             } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view or a dynamic, found " + ct->name);
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a dynamic or a "
+                                          "struct with Next() (such as text.Split), found " + ct->name);
             Consume(*s.expr, false);
             // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
             int frozen = -1;
@@ -4890,6 +4905,7 @@ private:
         case ExprKind::MatchExpr: return MatchValue(e, want);
         case ExprKind::Coalesce: return CoalesceValue(e, want);
         case ExprKind::With: return WithValue(e);
+        case ExprKind::Interp: return InterpValue(e);
         case ExprKind::Leave:
             FailAt("OS2105", e, "`" + LeaveWord(e) + "` gives no value: it can stand as a branch of an `if` or an arm of a "
                                 "`match` used as a value, after `??`, or after `catch`");
@@ -5379,12 +5395,15 @@ private:
             e.builtin = kValueCompare;
             return i32;
         }
-        if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
-            if (nargs != 1)
-                Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
+        if ((bt == strT || IsTextString(bt)) && (member == "find" || member == "startsWith" || member == "endsWith"))
+            Fail("OS2153", callee.line, callee.col,
+                 "`" + member + "` is now `" + (member == "find" ? "Find" : member == "startsWith" ? "StartsWith" : "EndsWith") +
+                     "`: okay.text's names, like every name of the library (round E5)");
+        if (bt == strT && (member == "Find" || member == "StartsWith" || member == "EndsWith") && nargs == 1) {
+            // okay.text's Find, StartsWith and EndsWith on a string_view: okay.core's helpers, called straight
             Require(*e.kids[1], Check(*e.kids[1], strT), strT);
-            e.builtin = member == "find" ? kStrFind : member == "startsWith" ? kStrStarts : kStrEnds;
-            return member == "find" ? i64 : boolT;
+            e.builtin = member == "Find" ? kStrFind : member == "StartsWith" ? kStrStarts : kStrEnds;
+            return member == "Find" ? i64 : boolT;
         }
         if (bt == strT && (member == "Length" || member == "Data")) {
             if (nargs != 0)
@@ -5392,6 +5411,8 @@ private:
             e.builtin = member == "Length" ? kStrLength : kStrData;
             return member == "Length" ? u64 : PtrTo(u8);
         }
+        if (bt == strT)
+            if (const Type* r = TextMethod(e, member, bt, callee)) return r;
         if (bt->kind == Type::Kind::Iface || bt->kind == Type::Kind::Param) return IfaceCall(e, bt);
         if (bt->kind == Type::Kind::Struct) {
             DefaultMember(base, member, callee.line, callee.col);
@@ -5412,6 +5433,8 @@ private:
                     const Type* ft = Check(callee, nullptr);
                     return CallValue(e, ft);
                 }
+                if (IsTextString(bt))  // okay.text's text tools on a string: on its view
+                    if (const Type* r = TextMethod(e, member, bt, callee)) return r;
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
@@ -5611,6 +5634,7 @@ private:
         return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit ||
                e.kind == ExprKind::IfExpr || e.kind == ExprKind::MatchExpr || e.kind == ExprKind::Coalesce ||
                e.kind == ExprKind::With ||  // round E1: a new value made of the branch's or the fields' values
+               e.kind == ExprKind::Interp ||  // round E5: $"..", a new string
                e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
                e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
                (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
@@ -6543,7 +6567,7 @@ private:
             return voidT;
         }
         if (name == "Hash" || name == "Equal") {
-            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (okay.collections' HashU64 and HashStr),
+            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (okay.hash's HashU64 and HashStr),
             // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
             args(name == "Hash" ? 1 : 2);
             const Type* t = Check(*e.kids[1], nullptr);
@@ -6561,8 +6585,8 @@ private:
                 e.kids.erase(e.kids.begin());
                 return CheckInner(e, nullptr);
             }
-            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("okay.collections"), kFindFunc, callee.line, callee.col);
-            if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.collections has no HashU64/HashStr");
+            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("okay.hash"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.hash has no HashU64/HashStr");
             e.builtin = kHash;
             e.callee = f;
             return u64;
@@ -8022,6 +8046,271 @@ private:
         e = std::move(call);
         return Call(e);
     }
+    // `v.Trim()`, `s.Split(",")` (round E5, X8): a public function of okay.text whose first parameter is a string_view,
+    // called with the receiver (a string's view) first. Null when okay.text has no such function.
+    const Type* TextMethod(Expr& e, const std::string& member, const Type* bt, Expr& callee) {
+        ModScope& t = ScopeOf("okay.text");
+        auto fi = t.funcs.find(member);
+        if (fi == t.funcs.end()) return nullptr;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi->second)];
+        if (!g.decl->isPublic || g.decl->params.empty() || g.params.empty() || g.params[0] != strT) return nullptr;
+        std::unique_ptr<Expr> recv = TakeReceiver(e);
+        recv->ty = bt;
+        if (IsTextString(bt)) {  // a string: its bytes, as a view of it
+            auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, recv->line, recv->col));
+            ToMethodCall(*view, std::move(recv), "AsStr", {});
+            recv = std::move(view);
+        }
+        callee.kind = ExprKind::Name;
+        callee.text = member;
+        callee.qual = "okay.text";
+        callee.kids.clear();
+        e.kids.insert(e.kids.begin() + 1, std::move(recv));
+        return Call(e);
+    }
+    // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
+    // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.
+    void ForEachNext(Stmt& s, const Type* ct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(ct->structId)];
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(si.methods.at("Next"))];
+        if (!g.result || g.result->kind != Type::Kind::Enum ||
+            P.enums[static_cast<std::size_t>(g.result->enumId)].name.compare(0, 9, "Optional<") != 0)
+            FailAt("OS2012", *s.expr, "`foreach` walks a " + si.name + " with its Next(), which gives " +
+                                          (g.result ? g.result->name : std::string("nothing")) + ": it must give a `T?`");
+        if (!s.idxName.empty())
+            Fail("OS2012", s.idxLine, s.idxCol, "`foreach` with an index walks arrays, slices and text; count the items of a " +
+                                                    si.name + " yourself");
+        const std::string walk = "$walk" + std::to_string(++interpCount_);
+        auto decl = std::make_unique<Stmt>();
+        decl->kind = StmtKind::VarDecl;
+        decl->line = s.line;
+        decl->col = s.col;
+        decl->name = walk;
+        decl->nameLine = s.line;
+        decl->nameCol = s.col;
+        s.expr->prechecked = true;
+        s.expr->ty = ct;
+        decl->expr = std::move(s.expr);
+        auto loop = std::make_unique<Stmt>();
+        loop->kind = StmtKind::While;
+        loop->line = s.line;
+        loop->col = s.col;
+        loop->expr = std::make_unique<Expr>(MakeNode(ExprKind::IsType, s.line, s.col));
+        auto next = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*next, std::make_unique<Expr>(MakeNode(ExprKind::Name, s.line, s.col)), "Next", {});
+        next->kids[0]->kids[0]->text = walk;
+        loop->expr->kids.push_back(std::move(next));
+        auto pat = std::make_shared<Pattern>();
+        pat->kind = Pattern::Kind::Variant;
+        pat->name = "Has";
+        pat->hasParens = true;
+        pat->line = s.nameLine;
+        pat->col = s.nameCol;
+        Pattern item;
+        item.kind = Pattern::Kind::Bind;
+        item.name = s.name;
+        item.line = s.nameLine;
+        item.col = s.nameCol;
+        pat->subs.push_back(std::move(item));
+        loop->expr->pattern = pat;
+        loop->loop = std::move(s.loop);
+        s.kind = StmtKind::Block;
+        s.body.clear();
+        s.body.push_back(std::move(decl));
+        s.body.push_back(std::move(loop));
+        Statement(s);
+    }
+
+    // ---- interpolation (round E5, X7; design note 69): $"text {hole} text {hole:marks}"
+    // okay.text's string (the type an interpolated string is).
+    const Type* textString_ = nullptr;
+    bool IsTextString(const Type* t) const {
+        return t && t->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(t->structId)].name == "string" &&
+               P.structs[static_cast<std::size_t>(t->structId)].module == "okay.text";
+    }
+    const Type* TextString() {
+        if (!textString_)
+            for (const StructInfo& si : P.structs)
+                if (si.name == "string" && si.module == "okay.text" && si.type) textString_ = si.type;
+        if (!textString_) Fail("OS2001", 1, 1, "okay.text's string is missing from this build");
+        return textString_;
+    }
+    int interpCount_ = 0;
+    // A place that can be named again with no work and no change: a name, or fields of one (`line`, `this.out`).
+    static bool PlainPlace(const Expr& e) {
+        if (e.kind == ExprKind::Name) return e.builtin == 0 && e.kids.empty();
+        return e.kind == ExprKind::Field && !e.kids.empty() && e.kids[0] && PlainPlace(*e.kids[0]);
+    }
+    // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
+    // person writes by hand (no string in between).
+    bool InterpAppendStmt(Stmt& s) {
+        Expr& c = *s.expr;
+        if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||
+            c.kids[0]->text != "Append" || c.kids[1]->kind != ExprKind::Interp || c.kids[1]->refArg || c.kids[1]->ownArg ||
+            !PlainPlace(*c.kids[0]->kids[0]) || !fn)
+            return false;
+        std::unique_ptr<Expr> probe = CloneExpr(c.kids[0]->kids[0].get());
+        if (!IsTextString(Check(*probe, nullptr))) return false;
+        std::unique_ptr<Expr> target = std::move(c.kids[0]->kids[0]);
+        std::unique_ptr<Stmt> block = InterpAppends(*c.kids[1], *target);
+        s.kind = StmtKind::Block;
+        s.body = std::move(block->body);
+        s.expr.reset();
+        return true;
+    }
+    // $".." as a value: a new string (the hidden variable e.var, which the appends in e.stmt fill).
+    const Type* InterpValue(Expr& e) {
+        if (!fn)
+            FailAt("OS2154", e, "an interpolated string is made while the program runs: it cannot be a module variable's "
+                                "or a constant's value");
+        const Type* st = TextString();
+        scopes.emplace_back();
+        int v = NewVar("$text" + std::to_string(++interpCount_), st, e.line, false, e.col);
+        MarkSet(v);
+        auto target = MetaLiteral(ExprKind::Name, e, fn->vars[static_cast<std::size_t>(v)].name);
+        std::unique_ptr<Stmt> body = InterpAppends(e, *target);
+        scopes.pop_back();
+        e.stmt = std::shared_ptr<Stmt>(std::move(body));
+        e.var = v;
+        e.kids.clear();
+        return st;
+    }
+    // `recv.method(args)` as a statement.
+    static std::unique_ptr<Stmt> MethodStmt(std::unique_ptr<Expr> recv, const std::string& method,
+                                            std::vector<std::unique_ptr<Expr>> args, const Expr& at) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = StmtKind::ExprStmt;
+        st->line = at.line;
+        st->col = at.col;
+        st->expr = std::make_unique<Expr>(MakeNode(ExprKind::Call, at.line, at.col));
+        ToMethodCall(*st->expr, std::move(recv), method, std::move(args));
+        return st;
+    }
+    static std::unique_ptr<Expr> CastTo(std::unique_ptr<Expr> v, const std::string& type) {
+        auto c = MetaLiteral(ExprKind::Cast, *v, "");
+        c->type = std::make_unique<TypeRef>();
+        c->type->name = type;
+        c->type->line = v->line;
+        c->type->col = v->col;
+        c->kids.push_back(std::move(v));
+        return c;
+    }
+    // The statements that append the pieces of `in` to `target` (a plain place, named again for each piece), each
+    // checked when it is made, so a hole sees what the pieces before it did.
+    std::unique_ptr<Stmt> InterpAppends(Expr& in, const Expr& target) {
+        auto block = std::make_unique<Stmt>();
+        block->kind = StmtKind::Block;
+        block->line = in.line;
+        block->col = in.col;
+        scopes.emplace_back();
+        auto add = [&](std::unique_ptr<Stmt> st) {
+            Statement(*st);
+            block->body.push_back(std::move(st));
+        };
+        auto to = [&]() { return CloneExpr(&target); };
+        auto args = [](std::unique_ptr<Expr> a, std::unique_ptr<Expr> b = nullptr, std::unique_ptr<Expr> c = nullptr,
+                       std::unique_ptr<Expr> d = nullptr) {
+            std::vector<std::unique_ptr<Expr>> v;
+            for (auto* x : {&a, &b, &c, &d})
+                if (*x) v.push_back(std::move(*x));
+            return v;
+        };
+        const std::size_t holes = in.kids.size();
+        for (std::size_t i = 0; i <= holes; ++i) {
+            const std::string& text = in.fieldNames[i];
+            if (text.size() == 1) {  // one byte: PushByte, as a person writes it
+                add(MethodStmt(to(), "PushByte", args(MetaNumber(in, static_cast<unsigned char>(text[0]))), in));
+            } else if (!text.empty()) {
+                add(MethodStmt(to(), "Append", args(MetaLiteral(ExprKind::Str, in, text)), in));
+            }
+            if (i == holes) break;
+            std::unique_ptr<Expr> x = std::move(in.kids[i]);
+            const FormatMarks m = in.marks[i];
+            const Type* lit = nullptr;  // a whole-number literal: int, or long, or unsigned long, the first it fits
+            if (IsLiteralConst(*x)) {
+                i128 v = Eval(*x, i64);
+                lit = Fits(v, i32) ? i32 : Fits(v, i64) ? i64 : u64;
+            }
+            const Type* t = Check(*x, lit);
+            x->ty = t;
+            x->prechecked = true;
+            const bool num = t->IsInt() || t->IsFloat();
+            const bool generic = t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param;
+            const std::string shown = "`{" + std::string(x->kind == ExprKind::Name ? x->text : "..") + "}`";
+            if (t == voidT) FailAt("OS2150", *x, shown + " gives no value (void): a hole holds a value to write");
+            if (!generic && !HasText(t) && !IsTextString(t))
+                FailAt("OS2150", *x, shown + " is " + A(t->name) + ", which has no text form: a hole takes numbers, bool, char, "
+                                     "string_view, string, enums, arrays of those and types with Text (list `Text` on a "
+                                     "struct to have its text made from its fields)");
+            if (m.hex && !t->IsInt())
+                FailAt("OS2152", *x, "`" + std::string(1, m.hex) + "` writes a whole number in hex, and " + shown + " is " + A(t->name));
+            if (m.decimals >= 0 && !t->IsFloat())
+                FailAt("OS2152", *x, "`." + std::to_string(m.decimals) + "` sets the digits after the point of a float or "
+                                     "double, and " + shown + " is " + A(t->name));
+            if ((m.plus || m.zero) && !num)
+                FailAt("OS2152", *x, std::string(m.plus ? "`+`" : "`0`") + " is for numbers, and " + shown + " is " + A(t->name));
+            const unsigned marks = (m.plus ? 1u : 0u) | (m.zero ? 2u : 0u) | (t == f32T ? 4u : 0u);
+            if (m.hex) {
+                static const char* kUnsigned[] = {"unsigned char", "unsigned short", "unsigned int", "unsigned long"};
+                std::unique_ptr<Expr> v = std::move(x);
+                if (t->isSigned) {  // the bits of the number at its own width
+                    int w = t->size == 1 ? 0 : t->size == 2 ? 1 : t->size == 4 ? 2 : 3;
+                    v = CastTo(std::move(v), kUnsigned[w]);
+                }
+                if (t != u64) v = CastTo(std::move(v), "unsigned long");
+                auto upper = MetaLiteral(ExprKind::Bool, in, "");
+                upper->boolValue = m.hex == 'X';
+                add(MethodStmt(to(), "AppendHex", args(std::move(v), MetaNumber(in, m.width), std::move(upper)), in));
+            } else if (num && (m.plus || m.zero || m.width || m.decimals >= 0)) {
+                if (t->IsFloat() && !m.plus && !m.zero && !m.width) {
+                    add(MethodStmt(to(), "AppendFixed", args(t == f64T ? std::move(x) : CastTo(std::move(x), "double"),
+                                                             MetaNumber(in, m.decimals)), in));
+                } else if (t->IsFloat()) {
+                    add(MethodStmt(to(), "AppendDoubleMarked",
+                                   args(t == f64T ? std::move(x) : CastTo(std::move(x), "double"), MetaNumber(in, m.decimals),
+                                        MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                } else if (t->isSigned) {
+                    add(MethodStmt(to(), "AppendLongMarked", args(t == i64 ? std::move(x) : CastTo(std::move(x), "long"),
+                                                                  MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                } else {
+                    add(MethodStmt(to(), "AppendUnsignedMarked", args(t == u64 ? std::move(x) : CastTo(std::move(x), "unsigned long"),
+                                                                      MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                }
+            } else {
+                std::string at;
+                if (m.width) {  // any text, right-aligned to the width: where it starts, then spaces before it
+                    at = "$at" + std::to_string(++interpCount_);
+                    auto decl = std::make_unique<Stmt>();
+                    decl->kind = StmtKind::VarDecl;
+                    decl->line = in.line;
+                    decl->col = in.col;
+                    decl->name = at;
+                    decl->nameLine = in.line;
+                    decl->nameCol = in.col;
+                    decl->declType = std::make_unique<TypeRef>();
+                    decl->declType->name = "unsigned long";
+                    decl->expr = std::make_unique<Expr>(MakeNode(ExprKind::Call, in.line, in.col));
+                    ToMethodCall(*decl->expr, to(), "Length", {});
+                    add(std::move(decl));
+                }
+                if (IsTextString(t)) {  // a string: its bytes, as `out.Append(s.AsStr())`
+                    auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, x->line, x->col));
+                    ToMethodCall(*view, std::move(x), "AsStr", {});
+                    add(MethodStmt(to(), "Append", args(std::move(view)), in));
+                } else {
+                    auto out = to();
+                    out->refArg = true;
+                    add(MethodStmt(std::move(x), "AppendText", args(std::move(out)), in));
+                }
+                if (m.width)
+                    add(MethodStmt(to(), "PadStart", args(MetaLiteral(ExprKind::Name, in, at), MetaNumber(in, m.width)), in));
+            }
+        }
+        scopes.pop_back();
+        in.kids.clear();
+        return block;
+    }
+
     // `x.Method(args)` on a value that is not a struct with that method: the receiver, moved out of the callee.
     static std::unique_ptr<Expr> TakeReceiver(Expr& e) {
         std::unique_ptr<Expr> r = std::move(e.kids[0]->kids[0]);
@@ -8115,14 +8404,14 @@ private:
                 a.push_back(TakeReceiver(e));
                 return CoreCall(e, IsArrayValue(bt) ? "SliceHash" : "EnumHash", std::move(a));
             }
-            if (bt->IsFloat()) {  // its bits (0.0 and -0.0 alike), okay.collections' HashF32 / HashF64
+            if (bt->IsFloat()) {  // its bits (0.0 and -0.0 alike), okay.hash's HashF32 / HashF64
                 a.push_back(TakeReceiver(e));
-                return CoreCall(e, bt == f32T ? "HashF32" : "HashF64", std::move(a), "okay.collections");
+                return CoreCall(e, bt == f32T ? "HashF32" : "HashF64", std::move(a), "okay.hash");
             }
             if (!bt->IsInt() && bt != boolT && !bt->IsChar() && !plainEnum && bt != strT) return nullptr;
             const char* fname = bt == strT ? "HashStr" : "HashU64";
-            int f = FindNamed(fname, ScopeOf("okay.collections"), kFindFunc, callee.line, callee.col);
-            if (f < 0) Fail("OS2001", callee.line, callee.col, std::string("okay.collections has no ") + fname);
+            int f = FindNamed(fname, ScopeOf("okay.hash"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, std::string("okay.hash has no ") + fname);
             Consume(*callee.kids[0], false);
             std::unique_ptr<Expr> v = TakeReceiver(e);
             e.kids.resize(1);

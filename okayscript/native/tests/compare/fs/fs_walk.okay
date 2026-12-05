@@ -43,8 +43,7 @@ function Walk(string_view dir, string_view shown, ref Totals t, ref string large
         string path = fs.Join(dir, name)
         string rel = string("")
         if (shown.length > 0) {
-            rel.Append(shown)
-            rel.Append("/")
+            rel.Append($"{shown}/")
         }
         rel.Append(name)
         fs.Info info = try fs.Stat(path.AsStr())
@@ -79,13 +78,7 @@ function Walk(string_view dir, string_view shown, ref Totals t, ref string large
             hash = 1
         }
         string line = string(rel.AsStr())
-        line.Append(" ")
-        line.AppendI64(info.size)
-        line.Append(" ")
-        line.AppendU64(lines)
-        line.Append(" ")
-        line.AppendU64(words)
-        line.Append(" ")
+        line.Append($" {info.size} {lines} {words} ")
         Hex(ref line, hash)
         print(line.AsStr())
         t.files++
@@ -121,15 +114,7 @@ function Run(ref List<string> args) throws os.IoError {
     string largest = string("")
     try Walk(args.Get(1).AsStr(), "", ref t, ref largest)
     string sum = string("files ")
-    sum.AppendU64(t.files)
-    sum.Append(" folders ")
-    sum.AppendU64(t.folders)
-    sum.Append(" bytes ")
-    sum.AppendU64(t.bytes)
-    sum.Append(" lines ")
-    sum.AppendU64(t.lines)
-    sum.Append(" words ")
-    sum.AppendU64(t.words)
+    sum.Append($"{t.files} folders {t.folders} bytes {t.bytes} lines {t.lines} words {t.words}")
     print(sum.AsStr())
 
     // the copy, in 64 KiB pieces through two open Files

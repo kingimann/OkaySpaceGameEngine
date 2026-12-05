@@ -1704,53 +1704,25 @@ private:
     // compiling each embedded expression with a sub-parser. `{{`/`}}` are literals.
     ExprPtr BuildInterp(const std::string& tpl) {
         auto node = std::make_unique<InterpStringExpr>();
-        std::string lit;
-        for (std::size_t i = 0; i < tpl.size(); ++i) {
-            char c = tpl[i];
-            if (c == '{' && i + 1 < tpl.size() && tpl[i + 1] == '{') { lit += '{'; ++i; continue; }
-            if (c == '}' && i + 1 < tpl.size() && tpl[i + 1] == '}') { lit += '}'; ++i; continue; }
-            if (c == '{') {
-                node->AddLiteral(lit); lit.clear();
-                std::string expr; int depth = 1; ++i;
-                for (; i < tpl.size(); ++i) {
-                    if (tpl[i] == '{') ++depth;
-                    else if (tpl[i] == '}') { if (--depth == 0) break; }
-                    expr += tpl[i];
-                }
-                // `{hp:.2f}`, `{name:>8}`: a format spec after a ':' outside brackets and text, as format() takes
-                // (not when the expression has a `?`, so `{ok ? "y" : "n"}` stays a choice).
-                std::string spec;
-                {
-                    int nest = 0;
-                    char quote = 0;
-                    bool question = false;
-                    for (std::size_t k = 0; k < expr.size(); ++k) {
-                        const char ch = expr[k];
-                        if (quote) { if (ch == '\\') ++k; else if (ch == quote) quote = 0; continue; }
-                        if (ch == '"' || ch == '\'') quote = ch;
-                        else if (ch == '(' || ch == '[' || ch == '{') ++nest;
-                        else if (ch == ')' || ch == ']' || ch == '}') --nest;
-                        else if (ch == '?' && nest == 0) question = true;
-                        else if (ch == ':' && nest == 0 && !question) { spec = expr.substr(k + 1); expr.resize(k); break; }
-                    }
-                }
-                Lexer lx(expr);
-                std::vector<Token> sub = lx.Scan();
-                for (Token& tk : sub) tk.line += Prev().line - 1;   // lines inside {} count from the string's line
-                ParserImpl p(std::move(sub));
-                ExprPtr value = p.ParseExpression();
-                if (!spec.empty()) {
-                    auto call = std::make_unique<MethodCallExpr>(std::make_unique<StringExpr>("{0:" + spec + "}"), "format");
-                    call->line = Prev().line;
-                    call->args.push_back(std::move(value));
-                    value = std::move(call);
-                }
-                node->AddExpr(std::move(value));
-            } else {
-                lit += c;
+        for (InterpPiece& piece : SplitInterpolation(tpl, false)) {
+            if (!piece.hole) {
+                node->AddLiteral(piece.text);
+                continue;
             }
+            Lexer lx(piece.text);
+            std::vector<Token> sub = lx.Scan();
+            for (Token& tk : sub) tk.line += Prev().line - 1;   // lines inside {} count from the string's line
+            ParserImpl p(std::move(sub));
+            ExprPtr value = p.ParseExpression();
+            // `{hp:.2f}`, `{name:>8}`: a format spec after the ':', as format() takes
+            if (!piece.marks.empty()) {
+                auto call = std::make_unique<MethodCallExpr>(std::make_unique<StringExpr>("{0:" + piece.marks + "}"), "format");
+                call->line = Prev().line;
+                call->args.push_back(std::move(value));
+                value = std::move(call);
+            }
+            node->AddExpr(std::move(value));
         }
-        node->AddLiteral(lit);
         return node;
     }
 

@@ -42,10 +42,7 @@ public function Describe(ReadError e) -> string {
     string out = string()
     match (e) {
         Invalid(offset, reason) => {
-            out.Append("byte ")
-            out.AppendU64(offset)
-            out.Append(": ")
-            out.Append(reason)
+            out.Append($"byte {offset}: {reason}")
         }
     }
     return out

@@ -2677,6 +2677,7 @@ private:
                 varMem_[v] = 1;
                 ExprKind k = s.expr ? s.expr->kind : ExprKind::Name;
                 bool fresh = s.expr && (s.expr->toSlice || k == ExprKind::StructLit || (k == ExprKind::Call && !s.expr->refPlace) ||
+                                        k == ExprKind::Interp ||
                                         k == ExprKind::Str || k == ExprKind::ArrayLit || k == ExprKind::Slice);
                 if (fresh) {
                     varReg_[v] = Value(*s.expr).reg;  // a new value: it becomes the variable
@@ -3453,6 +3454,7 @@ private:
         case ExprKind::MatchExpr: return MatchValue(e);
         case ExprKind::Coalesce: return CoalesceValue(e);
         case ExprKind::With: return WithValue(e);
+        case ExprKind::Interp: return InterpValue(e);
         case ExprKind::Leave: return LeaveValue(e);
         default: return I(0);
         }
@@ -3676,6 +3678,20 @@ private:
             }
         inflight_.resize(flying);
         return R(tmp);
+    }
+
+    // $".." as a value (round E5, X7): the hidden string variable the checker made starts empty (all zeros, okay.text's
+    // string is @zeroable), the appends of e.stmt fill it, and it is the result (a new value, like a call's).
+    Operand InterpValue(const Expr& e) {
+        const std::size_t v = static_cast<std::size_t>(e.var);
+        const Type* t = F.vars[v].type;
+        AllocVar(v);
+        ZeroFill(R(varReg_[v]), t);
+        const std::size_t flying = inflight_.size();
+        InFlight(R(varReg_[v]), 0, t);  // an error in a hole lets the half-made string go
+        Statement(*e.stmt);
+        inflight_.resize(flying);
+        return R(varReg_[v]);
     }
 
     // `throw E.Case`, or `return v` / `break` / `continue` after `catch` (X6, X14): the statement, then a block no

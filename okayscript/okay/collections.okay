@@ -1,6 +1,7 @@
 module okay.collections
 import okay.math
 import okay.text
+import okay.hash
 
 // The standard collections (design note 8, section 22): List<T>, a growable array, and Map<K, V>, a hash map. Both
 // keep their items on the heap (okay.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
@@ -8,31 +9,7 @@ import okay.text
 // (`list.At(i).hp -= 5`; design note 3.1 rule 4): At(..) to change, Get(..) to read. Our own code, written from the
 // design note and general algorithm knowledge (growable arrays, open addressing with linear probing, introsort).
 
-// ---- hashing (what Hash(x) calls; Map's keys)
-// 2^64 divided by the golden ratio, made odd: multiplying by an odd number is a bijection on 64-bit values, and this
-// one spreads neighbouring keys far apart. Worked out exactly with integers (tests/run/collections_hash.okay checks
-// the mix of a few values).
-const unsigned long kSpread = 0x9E3779B97F4A7C15
-
-// A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
-// around two multiplications by kSpread.
-public function HashU64(unsigned long x) -> unsigned long {
-    unsigned long h = x ^ (x >> 31)
-    h *%= kSpread
-    h = h ^ (h >> 29)
-    h *%= kSpread
-    return h ^ (h >> 32)
-}
-
-// The bytes of a string_view, one at a time into a running value, then mixed.
-public function HashStr(string_view s) -> unsigned long {
-    unsigned long h = s.length *% kSpread
-    for (unsigned long i = 0; i < s.length; i++) {
-        h = (h ^ (s[i] as unsigned long)) *% kSpread
-        h = h ^ (h >> 27)
-    }
-    return HashU64(h)
-}
+// Hashing (Hash(x), Map's keys) is okay.hash's (round E5): HashU64, HashStr, HashF64, HashF32.
 
 // ---- List<T>
 // count items at `items`, room for `room`; grows by doubling (at least 4).
@@ -592,23 +569,4 @@ public struct Map<K, V> {
         count = 0
         used = 0
     }
-}
-
-// A float's bits, mixed (what x.Hash() gives for a float or double, round E3). 0.0 and -0.0 are equal (`==`), so they
-// hash the same: x + 0.0 turns -0.0 into 0.0 and leaves every other value as it is.
-public function HashF64(double x) -> unsigned long {
-    var y = x + 0.0
-    unsigned long bits = 0
-    unsafe {
-        bits = (&y as ptr<unsigned long>)[0]
-    }
-    return HashU64(bits)
-}
-public function HashF32(float x) -> unsigned long {
-    var y = x + 0.0
-    unsigned int bits = 0
-    unsafe {
-        bits = (&y as ptr<unsigned int>)[0]
-    }
-    return HashU64(bits as unsigned long)
 }

@@ -222,7 +222,8 @@ for top in zero_cost/*.okay; do
 done
 # Two ways of writing one program (same_code/NAME.okay and NAME.ref.okay): the same IR after optimisation, so the
 # optimizer and the inliner treat both the same. Registers (vN) and labels (@N, inlN.@N, inlN.after) are renumbered per
-# function in order of first appearance, and the source positions dropped.
+# function in order of first appearance, string literals (.str.N, numbered in the order the compiler first meets each
+# text) in order of first use in the whole program, and the source positions dropped.
 normalized_ir() {
   local ir
   if ! ir="$("$OK" build "$1" --release --target "$TARGET" --ir -o /dev/null 2>&1)"; then
@@ -243,7 +244,8 @@ normalized_ir() {
     {
       sub(/  @[^ ]*:[0-9]+:[0-9]+$/, "")
       if ($0 ~ /^func /) { delete regs; delete labs; n["r"] = 0; n["L"] = 0; print; next }
-      line = renum($0, "(inl[0-9]+[.])*@[0-9]+\047*|(inl[0-9]+[.])+after\047*", labs, "L")
+      line = renum($0, "[.]str[.][0-9]+", strs, ".s")
+      line = renum(line, "(inl[0-9]+[.])*@[0-9]+\047*|(inl[0-9]+[.])+after\047*", labs, "L")
       print renum(line, "v[0-9]+", regs, "r")
     }'
 }
@@ -265,7 +267,7 @@ echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
-echo "same code, an if value against a return on each side ($TARGET): $sc_pass the same, $sc_fail different"
+echo "same code, one program written two ways (an if value, interpolation; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
 if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1

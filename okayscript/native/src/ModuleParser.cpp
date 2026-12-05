@@ -22,6 +22,8 @@
 
 namespace okayscript {
 namespace native {
+void MergeTypeWords(std::vector<Token>& toks);
+
 namespace {
 
 using ExprP = std::unique_ptr<Expr>;
@@ -31,6 +33,10 @@ const char* LaterStage(const std::string& word) {
     if (word == "async" || word == "await") return "a later stage";
     return nullptr;
 }
+
+std::vector<Token> Lex(const std::string& source);
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what);
+std::string EncodeUtf8(std::uint32_t cp);
 
 class Parser {
 public:
@@ -454,9 +460,21 @@ public:
         m.generatedMain = true;
     }
 
+    // The source text, for interpolated strings: their inner text is read again from it, escapes and all (the shared
+    // lexer's token has the escapes it knows already turned into bytes).
+    void SetSource(const std::string* src) {
+        src_ = src;
+        lineStart_.assign(1, 0);
+        if (src)
+            for (std::size_t i = 0; i < src->size(); ++i)
+                if ((*src)[i] == '\n') lineStart_.push_back(i + 1);
+    }
+
 private:
     const std::vector<Token>& t_;
     BuildConstants build_;
+    const std::string* src_ = nullptr;
+    std::vector<std::size_t> lineStart_;
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
     // How deep the parse is right now: one for every expression, unary operator, statement, type or pattern being read
@@ -2347,10 +2365,150 @@ private:
             return e;
         }
         case Tok::InterpString:
-            Fail("OS2011", at.line, at.column, "interpolated strings are not in the language yet (stage 3)");
+            Next();
+            return Interpolation(at);
         default:
             Expected("an expression");
         }
+    }
+
+    // $"frame {i} hp={hp:+}" and $"""...""" (round E5, X7; design note 69): literal text and holes, each hole one
+    // expression and maybe format marks after a ':'. The inner text is read again from the source (escapes as in a
+    // string; none in $"""...""") and split by the shared splitter (okayscript/src/Lexer.cpp, SplitInterpolation),
+    // so the script parser and this one read holes the same way. Each hole is lexed and parsed on its own, its tokens
+    // placed at its line and column in the file.
+    ExprP Interpolation(const Token& at) {
+        ExprP e = NewExpr(ExprKind::Interp, at.line, at.column);
+        std::string raw;                       // the inner text as written
+        std::vector<std::pair<int, int>> pos;  // the line and column of each byte of raw
+        bool triple = false;
+        std::size_t o = std::string::npos;
+        if (src_ && at.line >= 1 && static_cast<std::size_t>(at.line) <= lineStart_.size())
+            o = lineStart_[static_cast<std::size_t>(at.line) - 1] + static_cast<std::size_t>(at.column - 1);
+        if (o == std::string::npos || o + 1 >= src_->size() || (*src_)[o] != '$') {
+            raw = at.text;  // no source (the language server's partial text): the token's text as it is
+            for (std::size_t i = 0; i < raw.size(); ++i) pos.push_back({at.line, at.column + 2 + static_cast<int>(i)});
+            triple = true;  // no escapes left to read
+        } else {
+            const std::string& src = *src_;
+            int line = at.line, col = at.column + 2;
+            std::size_t j = o + 2;
+            auto take = [&]() {
+                raw += src[j];
+                pos.push_back({line, col});
+                if (src[j] == '\n') {
+                    ++line;
+                    col = 1;
+                } else if (src[j] != '\r') {
+                    ++col;
+                }
+                ++j;
+            };
+            if (j + 1 < src.size() && src[j] == '"' && src[j + 1] == '"') {  // $"""...""": no escapes, many lines
+                triple = true;
+                j += 2;
+                col += 2;
+                if (j + 1 < src.size() && src[j] == '\r' && src[j + 1] == '\n') { j += 2; ++line; col = 1; }
+                else if (j < src.size() && src[j] == '\n') { ++j; ++line; col = 1; }
+                while (j + 2 < src.size() && !(src[j] == '"' && src[j + 1] == '"' && src[j + 2] == '"')) {
+                    if (src[j] == '\r') { ++j; continue; }
+                    take();
+                }
+            } else {
+                int hole = 0;  // the lexer's own walk (Lexer::InterpString), keeping the bytes as written
+                while (j < src.size() && (hole > 0 || src[j] != '"')) {
+                    if (src[j] == '\n' && hole > 0) break;
+                    if (hole > 0 && src[j] == '"') {
+                        take();
+                        while (j < src.size() && src[j] != '"' && src[j] != '\n') {
+                            if (src[j] == '\\') take();
+                            if (j < src.size()) take();
+                        }
+                        if (j < src.size()) take();
+                        continue;
+                    }
+                    if (src[j] == '{') {
+                        if (hole == 0 && j + 1 < src.size() && src[j + 1] == '{') { take(); take(); continue; }
+                        ++hole;
+                    } else if (src[j] == '}' && hole > 0) {
+                        --hole;
+                    }
+                    if (src[j] == '\\' && j + 1 < src.size()) take();
+                    take();
+                }
+            }
+        }
+        auto where = [&](std::size_t i) { return i < pos.size() ? pos[i] : std::make_pair(at.line, at.column); };
+        std::string text;
+        for (InterpPiece& piece : SplitInterpolation(raw, !triple)) {
+            if (!piece.hole) {
+                if (triple) {
+                    text += piece.text;
+                    continue;
+                }
+                for (std::size_t i = 0; i < piece.text.size();) {
+                    if (piece.text[i] != '\\') {
+                        text += piece.text[i++];
+                        continue;
+                    }
+                    std::uint32_t cp = 0;
+                    std::size_t start = i;
+                    std::string err = ReadEscape(piece.text, i, cp, "string");
+                    if (!err.empty()) {
+                        auto p = where(piece.at + start);
+                        if (piece.text.compare(start, 2, "\\{") == 0 || piece.text.compare(start, 2, "\\}") == 0)
+                            err = "write `{{` or `}}` for a brace in an interpolated string, not a backslash";
+                        Fail("OS1001", p.first, p.second, err);
+                    }
+                    text += EncodeUtf8(cp);
+                }
+                continue;
+            }
+            auto hp = where(piece.at > 0 ? piece.at - 1 : 0);  // the `{`
+            if (!piece.closed) Fail("OS2151", hp.first, hp.second, "this `{` starts a hole with no `}`: close it, or write `{{` for a brace");
+            if (piece.text.find_first_not_of(" \t\r\n") == std::string::npos)
+                Fail("OS2151", hp.first, hp.second, "an empty hole `{}`: write the value between the braces, or `{{` and `}}` for braces");
+            std::vector<Token> toks;
+            try {
+                toks = Lex(piece.text);
+            } catch (const CompileError& err) {
+                auto p = where(piece.at + Offset(piece.text, err.line, err.col));
+                throw CompileError(err.code, p.first, p.second, err.what());
+            }
+            MergeTypeWords(toks);
+            for (Token& tk : toks) {
+                auto p = where(piece.at + Offset(piece.text, tk.line, tk.column));
+                tk.line = p.first;
+                tk.column = p.second;
+            }
+            Parser sub(toks, build_);
+            sub.structs_ = structs_;
+            sub.types_ = types_;
+            sub.nest_ = nest_;
+            sub.depth_ = 1;  // inside the braces: a line break does not end the value
+            ExprP x = sub.Expression();
+            if (!sub.Is(Tok::End))
+                Fail("OS2151", sub.Peek().line, sub.Peek().column, "a hole holds one value: `" + sub.Peek().text + "` is more after it");
+            FormatMarks m;
+            if (piece.hasMarks) {
+                std::string why = ReadFormatMarks(piece.marks, m);
+                auto mp = where(piece.at + piece.text.size() + 1);
+                if (!why.empty()) Fail("OS2151", mp.first, mp.second, why);
+            }
+            e->fieldNames.push_back(text);
+            text.clear();
+            e->kids.push_back(std::move(x));
+            e->marks.push_back(m);
+        }
+        e->fieldNames.push_back(text);
+        return e;
+    }
+    // The byte offset of line `line`, column `col` (both from 1) in `text`.
+    static std::size_t Offset(const std::string& text, int line, int col) {
+        std::size_t o = 0;
+        for (int l = 1; l < line && o < text.size(); ++o)
+            if (text[o] == '\n') ++l;
+        return o + static_cast<std::size_t>(col > 0 ? col - 1 : 0);
     }
 
     // (T a, U b) => expr, (a, b) => { statements }, () => expr: a lambda (design note 2.1, section 29). A parameter's
@@ -2661,7 +2819,7 @@ std::vector<Token> LexModule(const std::string& source) { return Lex(source); }
 // one line. Other runs of these words (`long long`, `short int`, `long double`, `signed int`, `unsigned unsigned`)
 // become one token too, so the checker can refuse them with a message that names what to write (OS2100); `signed` or
 // `unsigned` alone stays a word of its own and is refused there as well.
-static void MergeTypeWords(std::vector<Token>& toks) {
+void MergeTypeWords(std::vector<Token>& toks) {
     auto first = [](const std::string& w) { return w == "signed" || w == "unsigned" || w == "long" || w == "short"; };
     auto next = [](const std::string& w) {
         return w == "char" || w == "short" || w == "int" || w == "long" || w == "double" || w == "float" ||
@@ -2688,7 +2846,53 @@ ModuleFile ParseModule(const std::string& source, const std::string& path, const
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
+    p.SetSource(&source);
     return p.File(path, role, importedAs);
+}
+
+// A hole's format marks (ModuleAst.hpp, FormatMarks): [x|X][+][0][width][.N], our own short set (round E5).
+std::string ReadFormatMarks(const std::string& text, FormatMarks& out) {
+    const std::string kSet = "the format marks are, in this order: x or X (hex), + (a sign on positive numbers too), 0 "
+                             "(fill with zeros), a width, .N (digits after the point): `{v:x16}`, `{v:+08}`, `{v:.3}`";
+    std::size_t i = 0;
+    auto number = [&](int most, const char* what, int& into) -> std::string {
+        std::size_t start = i;
+        long v = 0;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+            v = v * 10 + (text[i] - '0');
+            if (v > most) return std::string(what) + " is at most " + std::to_string(most);
+            ++i;
+        }
+        if (i == start) return "";
+        into = static_cast<int>(v);
+        return "";
+    };
+    if (text.empty()) return "nothing after the ':': " + kSet;
+    if (i < text.size() && (text[i] == 'x' || text[i] == 'X')) out.hex = text[i++];
+    if (i < text.size() && text[i] == '+') {
+        if (out.hex) return "hex has no sign (`+`): it writes the bits of the number";
+        out.plus = true;
+        ++i;
+    }
+    if (i < text.size() && text[i] == '0') {
+        if (out.hex) return "hex is always filled with zeros to its width: leave the `0` out (`x16`)";
+        out.zero = true;
+        ++i;
+    }
+    std::string why = number(255, "a width", out.width);
+    if (!why.empty()) return why;
+    if (out.zero && out.width == 0) return "`0` fills to a width: write the width after it (`08`)";
+    if (i < text.size() && text[i] == '.') {
+        if (out.hex) return "hex has no digits after a point (`.N` is for float and double)";
+        ++i;
+        int d = -1;
+        why = number(30, "the digits after the point", d);
+        if (!why.empty()) return why;
+        if (d < 0) return "`.` needs the number of digits after the point (`.3`)";
+        out.decimals = d;
+    }
+    if (i != text.size()) return "`" + text + "` is not a format: " + kSet;
+    return "";
 }
 
 bool IsModuleSource(const std::string& source) {

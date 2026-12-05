@@ -10,10 +10,7 @@ function Show(string_view s) {
 
 function Work() {
     string s = string("x=")
-    s.AppendI64(-9223372036854775807 - 1)
-    s.Append(", y=")
-    s.AppendU64(18446744073709551615)
-    s.Append(", z=")
+    s.Append($"{-9223372036854775807 - 1}, y={18446744073709551615}, z=")
     s.AppendF64(1.0 / 3.0)
     s.Append(", w=")
     s.AppendF64(1e300 * 10.0)

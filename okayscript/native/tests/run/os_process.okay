@@ -12,9 +12,7 @@ function main() {
     if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
         string line = string("child got")
         for (unsigned long i = 2; i < args.Length(); i++) {
-            line.Append(" [")
-            line.Append(args.Get(i).AsStr())
-            line.Append("]")
+            line.Append($" [{args.Get(i).AsStr()}]")
         }
         print(line.AsStr())
         os.Exit(7)

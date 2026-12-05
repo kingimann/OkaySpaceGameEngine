@@ -49,8 +49,7 @@ function Three(string_view text) {
         print(json.Describe(e).AsStr())
     }
     string inside = string("{\"other\": ")
-    inside.Append(text)
-    inside.Append("}")
+    inside.Append($"{text}}}")
     try {
         Wrap w = try json.Read<Wrap>(inside.AsStr())
         print(w.known)
@@ -58,8 +57,7 @@ function Three(string_view text) {
         print(json.Describe(e).AsStr())
     }
     string held = string("{\"v\": ")
-    held.Append(text)
-    held.Append("}")
+    held.Append($"{text}}}")
     try {
         Holder h = try json.Read<Holder>(held.AsStr())
         print(h.v)

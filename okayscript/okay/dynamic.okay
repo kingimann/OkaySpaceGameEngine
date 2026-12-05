@@ -761,12 +761,7 @@ public function DescribeJsonError(JsonError e) -> string {
     string out = string("")
     match (e) {
         Invalid(line, column, reason) => {
-            out.Append("line ")
-            out.AppendI64(line)
-            out.Append(", column ")
-            out.AppendI64(column)
-            out.Append(": ")
-            out.Append(reason)
+            out.Append($"line {line}, column {column}: {reason}")
         }
     }
     return out

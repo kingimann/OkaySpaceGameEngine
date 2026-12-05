@@ -6,9 +6,7 @@ List<string> args = os.Args()
 if (args.Length() >= 2) {
     string line = string("child got")
     for (unsigned long i = 1; i < args.Length(); i++) {
-        line.Append(" [")
-        line.Append(args.Get(i).AsStr())
-        line.Append("]")
+        line.Append($" [{args.Get(i).AsStr()}]")
     }
     print(line.AsStr())
     return 5

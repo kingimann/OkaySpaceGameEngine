@@ -47,13 +47,7 @@ function F64Bits(double v) -> unsigned long {
 
 function DumpTokens(ref string out, ref List<lexer.Token> toks) {
     for (unsigned long i = 0; i < toks.Length(); i++) {
-        out.AppendU64(toks.Get(i).kind as unsigned long)
-        out.Append(" ")
-        out.Append(lexer.TokName(toks.Get(i).kind))
-        out.Append(" ")
-        out.AppendI64(toks.Get(i).line as long)
-        out.Append(":")
-        out.AppendI64(toks.Get(i).column as long)
+        out.Append($"{toks.Get(i).kind as unsigned long} {lexer.TokName(toks.Get(i).kind)} {toks.Get(i).line as long}:{toks.Get(i).column as long}")
         if (toks.Get(i).suffix) {
             out.Append(" s1")
         } else {
@@ -89,11 +83,7 @@ function LexOne(string_view src, bool module, bool dump, ref string out) -> unsi
             } else {
                 out.Append(err.code.AsStr())
             }
-            out.Append(" ")
-            out.AppendI64(err.line as long)
-            out.Append(":")
-            out.AppendI64(err.column as long)
-            out.Append(" ")
+            out.Append($" {err.line as long}:{err.column as long} ")
             Quoted(ref out, err.message.AsStr())
             out.Append("\n")
         }
@@ -118,8 +108,7 @@ function DumpNumbers(string_view text, ref string out) {
             if (i > start || i < text.length) {
                 double v = 0.0
                 int status = ParseF64Status(text[start..i], ref v)
-                out.AppendI64(status as long)
-                out.Append(" ")
+                out.Append($"{status as long} ")
                 Hex64(ref out, F64Bits(v))
                 out.Append("\n")
             }
@@ -207,20 +196,12 @@ function main() -> int {
                 tokens = tokens + n
             }
         }
-        out.Append("files ")
-        out.AppendU64(texts.Length())
-        out.Append(" tokens ")
-        out.AppendU64(tokens)
-        out.Append(" errors ")
-        out.AppendU64(errors)
-        out.Append("\n")
+        out.Append($"files {texts.Length()} tokens {tokens} errors {errors}\n")
         Flush(ref out)
         return 0
     }
     for (unsigned long i = 0; i < texts.Length(); i++) {
-        out.Append("file ")
-        out.Append(files.Get(i).AsStr())
-        out.Append("\n")
+        out.Append($"file {files.Get(i).AsStr()}\n")
         if (numbers) {
             DumpNumbers(texts.Get(i).AsStr(), ref out)
         } else {

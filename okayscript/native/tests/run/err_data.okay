@@ -45,8 +45,7 @@ function Report(string_view a, string_view b, string_view c) {
             TooBig(n) if n > 12 => print("far too big")
             TooBig(n) => {
                 string line = string("too big: ")
-                line.AppendI64(n as long)
-                line.Append(" digits")
+                line.Append($"{n as long} digits")
                 print(line.AsStr())
             }
         }

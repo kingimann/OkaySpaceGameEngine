@@ -786,7 +786,7 @@ private:
             WriteInt(out.data(), 4, c);
             return out;
         }
-        case kHash: {  // Hash(x) / x.Hash(): okay.collections' HashU64 or HashStr, run like any call
+        case kHash: {  // Hash(x) / x.Hash(): okay.hash's HashU64 or HashStr, run like any call
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
             Bytes v = Eval(*e.kids[1]);
             if (g.params[0]->kind != Type::Kind::Str) {  // a whole number widened to the unsigned long it takes

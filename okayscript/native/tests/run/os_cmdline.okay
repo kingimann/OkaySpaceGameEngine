@@ -10,9 +10,7 @@ function Show(string_view line) {
     List<string> args = cmdline.Split(line)
     string out = string("")
     for (unsigned long i = 0; i < args.Length(); i++) {
-        out.Append("[")
-        out.Append(args.Get(i).AsStr())
-        out.Append("]")
+        out.Append($"[{args.Get(i).AsStr()}]")
     }
     print(out.AsStr())
 }
@@ -59,8 +57,7 @@ function main() {
     print(AppendUtf16(ref w, "h\u{e9}\u{20ac}\u{1d11e}!"))
     string hex = string("")
     for (unsigned long i = 0; i < w.Length(); i++) {
-        hex.AppendU64(w.Get(i) as unsigned long)
-        hex.Append(" ")
+        hex.Append($"{w.Get(i) as unsigned long} ")
     }
     print(hex.AsStr())
     string back = string("")

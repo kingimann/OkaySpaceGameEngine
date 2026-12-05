@@ -650,8 +650,7 @@ function FindProgram(string_view name) -> string {
             for (unsigned long k = 5; k <= e.length; k++) {
                 if (k == e.length || e[k] == 58) {
                     string candidate = string(e[from..k])
-                    candidate.Append("/")
-                    candidate.Append(name)
+                    candidate.Append($"/{name}")
                     long size = 0
                     bool isDir = false
                     long when = 0
@@ -707,8 +706,7 @@ export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long 
             }
         }
         string mine = string(LineVar())
-        mine.Append("=")
-        mine.Append(line.AsStr())
+        mine.Append($"={line.AsStr()}")
         mine.PushByte(0)
         texts.Push(mine)
         unsigned long words = texts.Length() + 2

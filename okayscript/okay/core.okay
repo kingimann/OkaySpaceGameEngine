@@ -3,6 +3,7 @@ import okay.arch.linux_x64 as sys
 import okay.mem
 import okay.collections
 import okay.text
+import okay.hash
 import okay.meta
 
 // The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
@@ -231,6 +232,74 @@ public unsafe function BigShr1(ptr<unsigned int> a, unsigned long n) {
         i = i + 1
     }
     a[n - 1] = a[n - 1] >> 1
+}
+
+// a = a / 2^k, rounded down
+public unsafe function BigShr(ptr<unsigned int> a, unsigned long n, unsigned long k) {
+    unsigned long words = k / 32
+    unsigned long bits = k % 32
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long lo = 0
+        unsigned long hi = 0
+        if (i + words < n) {
+            lo = a[i + words] as unsigned long
+        }
+        if (i + words + 1 < n) {
+            hi = a[i + words + 1] as unsigned long
+        }
+        a[i] = (((lo | (hi << 32)) >> bits) & 4294967295) as unsigned int
+        i = i + 1
+    }
+}
+
+// Bit k of a (round E5)
+public unsafe function BigBit(ptr<unsigned int> a, unsigned long n, unsigned long k) -> bool {
+    if (k / 32 >= n) {
+        return false
+    }
+    return ((a[k / 32] >> ((k % 32) as unsigned int)) & 1) != 0
+}
+
+// Whether a has a bit set below bit k
+public unsafe function BigAnyBelow(ptr<unsigned int> a, unsigned long n, unsigned long k) -> bool {
+    unsigned long i = 0
+    while (i < n && (i + 1) * 32 <= k) {
+        if (a[i] != 0) {
+            return true
+        }
+        i = i + 1
+    }
+    if (i < n && k % 32 != 0) {
+        unsigned int mask = ((1 as unsigned int) << ((k % 32) as unsigned int)) - 1
+        return (a[i] & mask) != 0
+    }
+    return false
+}
+
+// a = a + v, for v below 2^32
+public unsafe function BigAddSmall(ptr<unsigned int> a, unsigned long n, unsigned long v) {
+    unsigned long carry = v
+    unsigned long i = 0
+    while (i < n && carry != 0) {
+        unsigned long t = (a[i] as unsigned long) + carry
+        a[i] = (t & 4294967295) as unsigned int
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+// a = a / d (d below 2^32, not 0); returns the remainder
+public unsafe function BigDivSmall(ptr<unsigned int> a, unsigned long n, unsigned long d) -> unsigned long {
+    unsigned long rest = 0
+    unsigned long i = n
+    while (i > 0) {
+        i = i - 1
+        unsigned long cur = (rest << 32) | (a[i] as unsigned long)
+        a[i] = (cur / d) as unsigned int
+        rest = cur % d
+    }
+    return rest
 }
 
 // How many bits a needs (0 for zero)
@@ -671,7 +740,7 @@ public function PrintChar(char ch) {
     }
 }
 
-// ---- string_view helpers the compiler calls: `a == b`, `s.find(t)`, `s.startsWith(t)`, `s.endsWith(t)` and `foreach (c in s)`. A
+// ---- string_view helpers the compiler calls: `a == b`, `s.Find(t)`, `s.StartsWith(t)`, `s.EndsWith(t)` and `foreach (c in s)`. A
 // string_view is UTF-8 bytes; equality and searching are by bytes (which is right for UTF-8: a match of whole characters is a
 // match of bytes, and the other way round, because no character's bytes occur inside another's).
 public function StrEq(string_view a, string_view b) -> bool {
@@ -1293,16 +1362,14 @@ public interface Copying {
 // AppendText(ref out): `Name { field = value, ... }`, the shape of a struct literal; what `print` writes.
 public interface Text {
     function AppendText(this, ref string out) {
-        out.Append(meta.TypeName<Self>())
-        out.Append(" {")
+        out.Append($"{meta.TypeName<Self>()} {{")
         when foreach (f in meta.Fields<Self>()) {
             if (f.index == 0) {
                 out.Append(" ")
             } else {
                 out.Append(", ")
             }
-            out.Append(f.name)
-            out.Append(" = ")
+            out.Append($"{f.name} = ")
             f.Get(this).AppendText(ref out)
         }
         out.Append(" }")

@@ -1,11 +1,18 @@
 module okay.text
 import okay.math
+import okay.hash
 
 // string: text that owns its bytes on the heap and can grow (design note 8, section 22). UTF-8, like string_view. Our own
 // code, written from the design note; numbers are formatted by okay.core (the same text `print` shows) and parsed here.
 //
-// A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
-// unchanged. The compiler does not check that yet (section 22, "not done").
+// A string_view taken from a string (AsStr, Slice, or a string where a string_view is wanted) points into the string's
+// bytes: it is good while the string is there and unchanged, and the compiler checks that (round E5, design note 69, the
+// view rule): a view cannot be used after its string changed or ended, and cannot be kept longer than its string.
+//
+// Text tools (round E5, X8; design note 69): the public functions below that take a string_view first are also methods
+// of string_view and string (`line.Trim()`, `s.Split(",")`, `name.StartsWith("ok")`). Views in, views out where no new
+// bytes are needed (Trim, Split, Lines: no heap); a new string where the text changes (Replace, Repeat, ToUpper). ASCII
+// only for case and spaces (no Unicode tables, CLAUDE.md rule 19a).
 // @zeroable (round E4): a string of zero bytes is the empty text, so a struct with a string field can start as zeros
 // (`Cookie()`), and `string()` is the empty text too.
 @zeroable public struct string : Ordered, Equality, Hashing, Copying, Text {
@@ -15,7 +22,9 @@ import okay.math
 
     // A string holding a copy of `s` (`string()`: the empty text).
     public constructor(string_view s = "") {
-        Append(s)
+        if (s.length != 0) {  // `string()`: nothing to do (the fields start as zeros, the empty text)
+            Append(s)
+        }
     }
     public function Length(this) -> unsigned long {
         return count
@@ -137,6 +146,218 @@ import okay.math
             count = count + n
         }
     }
+    // ---- formatting (round E5): what the holes of an interpolated string with format marks call ($"{v:x16}")
+    // v in hex: at least `digits` digits (filled with zeros), at least one; `upper`: A-F instead of a-f.
+    public function AppendHex(ref this, unsigned long v, unsigned long digits = 0, bool upper = false) {
+        unsigned char[16] text
+        unsigned long n = 0
+        unsigned long x = v
+        unsigned long letter = if (upper) 55 else 87  // 'A' - 10, 'a' - 10
+        while (x != 0 || n == 0) {
+            unsigned long d = x & 15
+            text[n] = (if (d < 10) 48 + d else letter + d) as unsigned char
+            n++
+            x = x >> 4
+        }
+        unsigned long fill = if (digits > n) digits - n else 0
+        Reserve(count + fill + n)
+        unsafe {
+            while (fill > 0) {
+                bytes[count] = 48
+                count++
+                fill--
+            }
+            while (n > 0) {
+                n--
+                bytes[count] = text[n]
+                count++
+            }
+        }
+    }
+    // v with exactly `decimals` digits after the point (none and no point for 0), rounded to the nearest (a tie to the
+    // even digit) from v's exact binary value, as C's printf("%.*f") rounds: 2.675 is 2.67499999.. so `.2` gives 2.67.
+    // nan, inf and -inf as those words; the sign of -0.0 is kept ("-0.00").
+    public function AppendFixed(ref this, double v, unsigned long decimals) {
+        unsigned long bits = 0
+        unsafe {
+            var x = v
+            bits = (&x as ptr<unsigned long>)[0]
+        }
+        unsigned long ex = (bits >> 52) & 2047
+        unsigned long fr = bits & 4503599627370495
+        bool negative = (bits >> 63) != 0
+        if (ex == 2047) {
+            Append(if (fr != 0) "nan" else if (negative) "-inf" else "inf")
+            return
+        }
+        if (negative) {
+            PushByte(45)
+        }
+        unsigned long f = if (ex == 0) fr else fr + 4503599627370496
+        long e = if (ex == 0) -1074 else (ex as long) - 1075
+        unsigned long d = if (decimals > 30) 30 else decimals
+        // the value times 10^d, rounded to a whole number: R; its digits, with the point before the last d
+        unsigned long p10 = 1
+        for (unsigned long k = 0; k < d && k < 19; k++) {
+            p10 = p10 * 10
+        }
+        if (d <= 19 && e < 0 && e > -64 && (d < 19 && f <= 18446744073709551615 / p10)) {
+            // fast: f * 10^d fits 64 bits, and so does the shift
+            unsigned long a = f * p10
+            unsigned long s = (-e) as unsigned long
+            unsigned long r = a >> s
+            unsigned long one = 1
+            unsigned long rest = a & ((one << s) - 1)
+            unsigned long half = one << (s - 1)
+            if (rest > half || (rest == half && (r & 1) != 0)) {
+                r++
+            }
+            AppendFixedDigits(r, d)
+            return
+        }
+        unsigned int[40] big
+        unsafe {
+            ptr<unsigned int> a = &big[0]
+            BigSet(a, 40, f)
+            BigMulPow10(a, 40, d)
+            if (e >= 0) {
+                BigShl(a, 40, e as unsigned long)
+            } else {
+                unsigned long s = (-e) as unsigned long
+                bool round = BigBit(a, 40, s - 1)
+                bool sticky = BigAnyBelow(a, 40, s - 1)
+                BigShr(a, 40, s)
+                if (round && (sticky || BigBit(a, 40, 0))) {
+                    BigAddSmall(a, 40, 1)
+                }
+            }
+            // the decimal digits of a, lowest first (at least d + 1: a 0 before the point)
+            unsigned char[400] digits
+            unsigned long n = 0
+            while (true) {
+                digits[n] = (48 + BigDivSmall(a, 40, 10)) as unsigned char
+                n++
+                if (n >= d + 1 && BigBitLength(a, 40) == 0) {
+                    break
+                }
+            }
+            while (n < d + 1) {
+                digits[n] = 48
+                n++
+            }
+            Reserve(count + n + 1)
+            while (n > 0) {
+                if (n == d) {
+                    bytes[count] = 46
+                    count++
+                }
+                n--
+                bytes[count] = digits[n]
+                count++
+            }
+        }
+    }
+    // r (the value times 10^d) as digits with the point before the last d.
+    function AppendFixedDigits(ref this, unsigned long r, unsigned long d) {
+        unsigned char[24] digits
+        unsigned long n = 0
+        unsigned long x = r
+        while (x != 0 || n < d + 1) {
+            digits[n] = (48 + x % 10) as unsigned char
+            x = x / 10
+            n++
+        }
+        Reserve(count + n + 1)
+        unsafe {
+            while (n > 0) {
+                if (n == d) {
+                    bytes[count] = 46
+                    count++
+                }
+                n--
+                bytes[count] = digits[n]
+                count++
+            }
+        }
+    }
+    // The marks of a hole (`marks`: 1 a + on positive numbers too, 2 fill the width with zeros after the sign, 4 a float's
+    // own shortest digits): the number, then at least `width` characters.
+    public function AppendLongMarked(ref this, long v, unsigned long width, unsigned int marks) {
+        unsigned long from = count
+        if ((marks & 1) != 0 && v >= 0) {
+            PushByte(43)
+        }
+        AppendI64(v)
+        Fill(from, width, (marks & 2) != 0)
+    }
+    public function AppendUnsignedMarked(ref this, unsigned long v, unsigned long width, unsigned int marks) {
+        unsigned long from = count
+        if ((marks & 1) != 0) {
+            PushByte(43)
+        }
+        AppendU64(v)
+        Fill(from, width, (marks & 2) != 0)
+    }
+    // `decimals` -1: the shortest digits that read back as v (as print writes it).
+    public function AppendDoubleMarked(ref this, double v, long decimals, unsigned long width, unsigned int marks) {
+        unsigned long from = count
+        bool finite = v - v == 0.0
+        unsigned long bits = 0
+        unsafe {
+            var x = v
+            bits = (&x as ptr<unsigned long>)[0]
+        }
+        if ((marks & 1) != 0 && (bits >> 63) == 0 && v == v) {
+            PushByte(43)
+        }
+        if (decimals >= 0) {
+            AppendFixed(v, decimals as unsigned long)
+        } else if ((marks & 4) != 0) {
+            AppendF32(v as float)
+        } else {
+            AppendF64(v)
+        }
+        Fill(from, width, (marks & 2) != 0 && finite)
+    }
+    // Spaces before the text from byte `from` to the end, so it is at least `width` characters (UTF-8 characters, not
+    // bytes): text right-aligned in a column.
+    public function PadStart(ref this, unsigned long from, unsigned long width) {
+        Fill(from, width, false)
+    }
+    // PadStart, or with zeros after a leading sign (`zeros`).
+    function Fill(ref this, unsigned long from0, unsigned long width, bool zeros) {
+        unsigned long chars = 0
+        unsafe {
+            for (unsigned long i = from0; i < count; i++) {
+                if ((bytes[i] & 192) != 128) {
+                    chars++
+                }
+            }
+        }
+        if (chars >= width) {
+            return
+        }
+        unsigned long k = width - chars
+        unsigned long from = from0
+        unsafe {
+            if (zeros && from < count && (bytes[from] == 43 || bytes[from] == 45)) {
+                from++
+            }
+        }
+        Reserve(count + k)
+        unsafe {
+            unsigned long i = count
+            while (i > from) {  // the text moves k bytes on, from its end (the two places overlap)
+                i--
+                bytes[i + k] = bytes[i]
+            }
+            for (unsigned long j = 0; j < k; j++) {
+                bytes[from + j] = if (zeros) 48 else 32
+            }
+        }
+        count = count + k
+    }
+
     // The text, as a string_view (see the note at the top: it points into this string).
     public function AsStr(this) -> string_view {
         string_view s = ""
@@ -553,4 +774,242 @@ public function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool
         }
     }
     return true
+}
+
+// ---- text tools (round E5, X8; design note 69). Each one is also a method of string_view and string.
+
+// What ParseLong, ParseDouble and ParseHex throw.
+public enum ParseError {
+    NotANumber,  // the text is not a number of that form (or is empty)
+    OutOfRange   // a number too large for the type (ParseDouble: too large or too close to zero for a double)
+}
+
+// The byte offset of the first `t` in `s`, or -1 (an empty `t` is found at 0). Also `s.Find(t)`.
+public function Find(string_view s, string_view t) -> long {
+    return StrFind(s, t)
+}
+// The byte offset of the last `t` in `s`, or -1 (an empty `t` is found at the end).
+public function FindLast(string_view s, string_view t) -> long {
+    unsigned long n = t.length
+    if (n > s.length) {
+        return -1
+    }
+    unsigned long at = s.length - n
+    while (true) {
+        if (s[at..at + n] == t) {
+            return at as long
+        }
+        if (at == 0) {
+            return -1
+        }
+        at--
+    }
+    return -1
+}
+public function Contains(string_view s, string_view t) -> bool {
+    return StrFind(s, t) >= 0
+}
+public function StartsWith(string_view s, string_view t) -> bool {
+    return StrStarts(s, t)
+}
+public function EndsWith(string_view s, string_view t) -> bool {
+    return StrEnds(s, t)
+}
+// How many times `t` is in `s`, not overlapping, from the start (an empty `t`: 0).
+public function CountOf(string_view s, string_view t) -> unsigned long {
+    if (t.length == 0) {
+        return 0
+    }
+    unsigned long n = 0
+    unsigned long at = 0
+    while (at + t.length <= s.length) {
+        if (s[at..at + t.length] == t) {
+            n++
+            at = at + t.length
+        } else {
+            at++
+        }
+    }
+    return n
+}
+
+// Space for Trim: ' ', tab, line feed, vertical tab, form feed and carriage return (ASCII).
+function IsSpace(unsigned char c) -> bool {
+    return c == 32 || (c >= 9 && c <= 13)
+}
+// `s` without the spaces at its start and its end (a view of the same bytes).
+public function Trim(string_view s) -> string_view {
+    return TrimEnd(TrimStart(s))
+}
+public function TrimStart(string_view s) -> string_view {
+    unsigned long i = 0
+    while (i < s.length && IsSpace(s[i])) {
+        i++
+    }
+    return s[i..]
+}
+public function TrimEnd(string_view s) -> string_view {
+    unsigned long n = s.length
+    while (n > 0 && IsSpace(s[n - 1])) {
+        n--
+    }
+    return s[..n]
+}
+
+// The pieces of a text between the separators, in order, as views of it (no heap): `foreach (part in line.Split(","))`.
+// "a,,b" gives "a", "" and "b"; a text with no separator gives itself; an empty text gives one empty piece. Lines():
+// split at "\n", a "\r" before it dropped, and no last empty line after a final "\n" (an empty text has no lines).
+public struct Pieces {
+    string_view rest
+    string_view sep
+    bool done
+    bool lines
+
+    // The next piece, or None when there are no more (what `foreach` calls).
+    public function Next(ref this) -> string_view? {
+        if (done) {
+            return None
+        }
+        if (lines && rest.length == 0) {
+            done = true
+            return None
+        }
+        long at = StrFind(rest, sep)
+        if (at < 0 || sep.length == 0) {
+            done = true
+            string_view last = rest
+            if (lines && last.length > 0 && last[last.length - 1] == 13) {
+                last = last[..last.length - 1]
+            }
+            return last
+        }
+        unsigned long end = at as unsigned long
+        string_view piece = rest[..end]
+        rest = rest[end + sep.length..]
+        if (lines && piece.length > 0 && piece[piece.length - 1] == 13) {
+            piece = piece[..piece.length - 1]
+        }
+        return piece
+    }
+}
+public function Split(string_view s, string_view sep) -> Pieces {
+    return Pieces { rest = s, sep = sep, done = false, lines = false }
+}
+public function Lines(string_view s) -> Pieces {
+    return Pieces { rest = s, sep = "\n", done = false, lines = true }
+}
+
+// A new string: `s` with every `from` (not overlapping, from the start) replaced by `to`. An empty `from` changes nothing.
+public function Replace(string_view s, string_view from, string_view to) -> string {
+    string out = string()
+    if (from.length == 0) {
+        out.Append(s)
+        return out
+    }
+    out.Reserve(s.length)
+    unsigned long at = 0
+    unsigned long kept = 0  // the bytes before `at` already in out
+    while (at + from.length <= s.length) {
+        if (s[at] == from[0] && s[at..at + from.length] == from) {
+            out.Append($"{s[kept..at]}{to}")
+            at = at + from.length
+            kept = at
+        } else {
+            at++
+        }
+    }
+    out.Append(s[kept..])
+    return out
+}
+// A new string: `s` written `n` times.
+public function Repeat(string_view s, unsigned long n) -> string {
+    string out = string()
+    out.Reserve(s.length * n)
+    for (unsigned long i = 0; i < n; i++) {
+        out.Append(s)
+    }
+    return out
+}
+// A new string with the ASCII letters a-z made A-Z (other bytes as they are).
+public function ToUpper(string_view s) -> string {
+    string out = string(s)
+    unsafe {
+        ptr<unsigned char> p = out.AsStr().Data()
+        for (unsigned long i = 0; i < s.length; i++) {
+            if (p[i] >= 97 && p[i] <= 122) {
+                p[i] = p[i] - 32
+            }
+        }
+    }
+    return out
+}
+// A new string with the ASCII letters A-Z made a-z.
+public function ToLower(string_view s) -> string {
+    string out = string(s)
+    unsafe {
+        ptr<unsigned char> p = out.AsStr().Data()
+        for (unsigned long i = 0; i < s.length; i++) {
+            if (p[i] >= 65 && p[i] <= 90) {
+                p[i] = p[i] + 32
+            }
+        }
+    }
+    return out
+}
+
+// The whole number written in s (an optional - or +, then the digits 0-9).
+public function ParseLong(string_view s) -> long throws ParseError {
+    long v = 0
+    if (ParseI64(s, ref v)) {
+        return v
+    }
+    unsigned long i = if (s.length > 0 && (s[0] == 45 || s[0] == 43)) 1 else 0
+    if (i == s.length) {
+        throw ParseError.NotANumber
+    }
+    while (i < s.length) {
+        if (s[i] < 48 || s[i] > 57) {
+            throw ParseError.NotANumber
+        }
+        i++
+    }
+    throw ParseError.OutOfRange
+}
+// A decimal number written in s (as ParseF64 reads it), rounded to the nearest double; OutOfRange when it overflows to
+// infinity or is below the smallest normal double and not exact.
+public function ParseDouble(string_view s) -> double throws ParseError {
+    double v = 0.0
+    int status = ParseF64Status(s, ref v)
+    if (status == 1) {
+        throw ParseError.NotANumber
+    }
+    if (status == 2) {
+        throw ParseError.OutOfRange
+    }
+    return v
+}
+// The hex digits 0-9, a-f, A-F of s (at least one, at most 16 after leading zeros) as a number.
+public function ParseHex(string_view s) -> unsigned long throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.NotANumber
+    }
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        unsigned long d = 0
+        if (c >= 48 && c <= 57) {
+            d = (c - 48) as unsigned long
+        } else if (c >= 97 && c <= 102) {
+            d = (c - 87) as unsigned long
+        } else if (c >= 65 && c <= 70) {
+            d = (c - 55) as unsigned long
+        } else {
+            throw ParseError.NotANumber
+        }
+        if ((v >> 60) != 0) {
+            throw ParseError.OutOfRange
+        }
+        v = (v << 4) | d
+    }
+    return v
 }

@@ -152,6 +152,84 @@ Token Lexer::CharLiteral() {
     return {Tok::String, s, 0, m_line};
 }
 
+std::vector<InterpPiece> SplitInterpolation(const std::string& tpl, bool rawEscapes) {
+    std::vector<InterpPiece> out;
+    InterpPiece lit;
+    auto flush = [&]() {
+        if (!lit.text.empty()) out.push_back(lit);
+        lit = InterpPiece();
+    };
+    for (std::size_t i = 0; i < tpl.size(); ++i) {
+        const char c = tpl[i];
+        if (lit.text.empty()) lit.at = i;
+        if (rawEscapes && c == '\\' && i + 1 < tpl.size()) {
+            lit.text += c;
+            lit.text += tpl[++i];
+            if (tpl[i] == 'u' && i + 1 < tpl.size() && tpl[i + 1] == '{')  // \u{263A}: its braces are not a hole
+                while (++i < tpl.size()) {
+                    lit.text += tpl[i];
+                    if (tpl[i] == '}') break;
+                }
+            continue;
+        }
+        if ((c == '{' || c == '}') && i + 1 < tpl.size() && tpl[i + 1] == c) {
+            lit.text += c;
+            ++i;
+            continue;
+        }
+        if (c != '{') {
+            lit.text += c;
+            continue;
+        }
+        flush();
+        InterpPiece hole;
+        hole.hole = true;
+        hole.at = i + 1;
+        hole.closed = false;
+        int depth = 1;
+        char quote = 0;
+        for (++i; i < tpl.size(); ++i) {
+            const char h = tpl[i];
+            if (quote) {
+                if (h == '\\' && i + 1 < tpl.size()) hole.text += tpl[i++];
+                else if (h == quote) quote = 0;
+            } else if (h == '"' || h == '\'') {
+                quote = h;
+            } else if (h == '{') {
+                ++depth;
+            } else if (h == '}' && --depth == 0) {
+                hole.closed = true;
+                break;
+            }
+            hole.text += h;
+        }
+        // the marks: after the first ':' outside brackets and quotes, unless a `?` comes first
+        int nest = 0;
+        char q = 0;
+        for (std::size_t k = 0; k < hole.text.size(); ++k) {
+            const char ch = hole.text[k];
+            if (q) {
+                if (ch == '\\') ++k;
+                else if (ch == q) q = 0;
+                continue;
+            }
+            if (ch == '"' || ch == '\'') q = ch;
+            else if (ch == '(' || ch == '[' || ch == '{') ++nest;
+            else if (ch == ')' || ch == ']' || ch == '}') --nest;
+            else if (ch == '?' && nest == 0) break;
+            else if (ch == ':' && nest == 0) {
+                hole.marks = hole.text.substr(k + 1);
+                hole.hasMarks = true;
+                hole.text.resize(k);
+                break;
+            }
+        }
+        out.push_back(std::move(hole));
+    }
+    flush();
+    return out;
+}
+
 // C#-style interpolated string: $"Score: {score}". The raw inner text (with
 // {expr} markers preserved) is stored; the parser splits and compiles it.
 Token Lexer::InterpString() {

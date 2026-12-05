@@ -149,9 +149,7 @@ public function Join(string_view program, List<string> args) -> string {
         }
     }
     if (blank || program.length == 0) {
-        line.PushByte(34)
-        line.Append(program)
-        line.PushByte(34)
+        line.Append($"\"{program}\"")
     } else {
         line.Append(program)
     }

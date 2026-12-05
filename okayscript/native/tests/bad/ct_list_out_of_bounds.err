@@ -1,1 +1,1 @@
-bad/ct_list_out_of_bounds.okay:6:13: error OS2020: while running this at compile time: index out of bounds (index 2, length 2) (in okay/collections.okay:90:9)
+bad/ct_list_out_of_bounds.okay:6:13: error OS2020: while running this at compile time: index out of bounds (index 2, length 2) (in okay/collections.okay:67:9)

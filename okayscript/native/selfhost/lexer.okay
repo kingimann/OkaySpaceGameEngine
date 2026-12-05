@@ -287,7 +287,7 @@ struct Scanner {
             Advance()
             t.suffix = true
         } else if ((p == 76 || p == 108) && !IsAlnum(Peek(1)) && Peek(1) != 95) {
-            if (s.find(".") >= 0) {
+            if (s.Find(".") >= 0) {
                 return Fail("a number with a fraction can't be a whole number (L)", line, col)
             }
             Advance()
@@ -657,7 +657,7 @@ function SplitRanges(own List<Token> input, ref List<Token> out, ref LexError er
         Token tk = rest.Pop()
         if (tk.kind == Tok.Number && !tk.suffix && !tk.isLong) {
             string_view text = tk.text.AsStr()
-            long two = text.find("..")
+            long two = text.Find("..")
             if (two >= 0) {
                 unsigned long at = two as unsigned long
                 string_view left = text[0..at]
@@ -721,8 +721,7 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     unsigned long start = i
     i++
     if (i >= s.length) {
-        problem.Append("unterminated ")
-        problem.Append(what)
+        problem.Append($"unterminated {what}")
         return false
     }
     unsigned char c = s[i]
@@ -745,8 +744,7 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     } else if (c != 117) {
         problem.Append("unknown escape `\\")
         problem.PushByte(c)
-        problem.Append("` in a ")
-        problem.Append(what)
+        problem.Append($"` in a {what}")
         return false
     }
     // \u{hex}
@@ -809,18 +807,14 @@ function JoinBased(ref Token tk, string_view id, ref LexError err) -> bool {
         }
         if (d >= base) {
             string m = string("`0")
-            m.Append(id)
-            m.Append("` is not a number: '")
+            m.Append($"{id}` is not a number: '")
             m.PushByte(c)
-            m.Append("' is not a base-")
-            m.AppendU64(base)
-            m.Append(" digit")
+            m.Append($"' is not a base-{base} digit")
             return FailToken(ref err, ref tk, m.AsStr())
         }
         if (v > (18446744073709551615 - d) / base) {
             string m = string("`0")
-            m.Append(id)
-            m.Append("` does not fit in unsigned long")
+            m.Append($"{id}` does not fit in unsigned long")
             return FailToken(ref err, ref tk, m.AsStr())
         }
         v = v * base + d

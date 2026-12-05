@@ -1,4 +1,5 @@
 module string_bench
+import okay.hash
 import okay.math
 import okay.text
 
@@ -6,13 +7,6 @@ import okay.text
 // times from text and numbers in a string that is cleared and reused (as a game's HUD or log code does), then a hash
 // of its bytes and its length; and one long string grown to about 3 MB. Our own code.
 
-function Fnv(string_view s) -> unsigned long {
-    unsigned long h = 14695981039346656037
-    for (unsigned long i = 0; i < s.length; i++) {
-        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
-    }
-    return h
-}
 
 function main() {
     string line = string("")
@@ -20,24 +14,16 @@ function main() {
     unsigned long mix = 0
     for (unsigned long i = 0; i < 200000; i++) {
         line.Clear()
-        line.Append("frame ")
-        line.AppendU64(i)
-        line.Append(" hp=")
-        line.AppendI64((i * 7919 % 2001) as long - 1000)
-        line.Append(" pos=")
-        line.AppendU64(i * 31 % 1024)
-        line.PushByte(44)
-        line.AppendU64(i * 17 % 768)
+        line.Append($"frame {i} hp={(i * 7919 % 2001) as long - 1000} pos={i * 31 % 1024},{i * 17 % 768}")
         total = total + line.Length()
-        mix = mix ^ (Fnv(line.AsStr()) +% i)
+        mix = mix ^ (hash.Fnv1a(line.AsStr()) +% i)
     }
     print(total)
     print(mix)
     string big = string("")
     for (unsigned long i = 0; i < 300000; i++) {
-        big.AppendU64(i * 2654435761 % 1000000007)
-        big.PushByte(32)
+        big.Append($"{i * 2654435761 % 1000000007} ")
     }
     print(big.Length())
-    print(Fnv(big.AsStr()))
+    print(hash.Fnv1a(big.AsStr()))
 }

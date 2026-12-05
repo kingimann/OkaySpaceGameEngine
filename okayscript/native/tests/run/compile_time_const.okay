@@ -43,8 +43,7 @@ function SumList(long n) -> long {
 }
 function TextLength() -> long {
     string s = string("abc")
-    s.Append("defg")
-    s.AppendI64(-123)
+    s.Append($"defg{-123}")
     return s.Length() as long
 }
 function UseAcc() -> long {

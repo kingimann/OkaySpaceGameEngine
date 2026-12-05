@@ -1,3 +1,3 @@
 panic: Pop on an empty List
-  at okay.collections.List<string>.Pop (okay/collections.okay:76:13)
+  at okay.collections.List<string>.Pop (okay/collections.okay:53:13)
   at main (panic/list_pop_empty.okay:10:18)

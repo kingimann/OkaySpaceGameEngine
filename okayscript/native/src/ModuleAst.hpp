@@ -66,7 +66,25 @@ enum class ExprKind {
                 // those fields changed
     // Round E3 (2026-12-05):
     AttrRef,    // `@name` or `@name(args)` as an argument of okay.meta's queries (`f.Has(@json)`): `attr` holds it
+    // Round E5 (2026-12-05):
+    Interp,     // $"text {hole} text {hole:marks}": kids are the holes, fieldNames the texts around them (one more than
+                // the holes), `marks` each hole's format marks. Checked into `stmt`, a block of appends into the hidden
+                // string variable `var` (the value), or written straight into a string by `s.Append($"..")`
 };
+
+// A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:
+// [x|X] hex digits (lower or upper case; a width is the digit count, filled with zeros), [+] a sign on positive
+// numbers too, [0] fill a width with zeros (after the sign), [width] at least this many bytes (spaces on the left),
+// [.N] N digits after the point (float and double). `{id:x16}`, `{hp:+}`, `{n:08}`, `{t:.3}`, `{v:+10.2}`.
+struct FormatMarks {
+    char hex = 0;        // 'x', 'X' or 0
+    bool plus = false;
+    bool zero = false;
+    int width = 0;       // 0: none
+    int decimals = -1;   // -1: none
+};
+// Read `text` (what follows the hole's ':') into `out`; "" or what is wrong with it.
+std::string ReadFormatMarks(const std::string& text, FormatMarks& out);
 
 struct Expr {
     ExprKind kind = ExprKind::Int;
@@ -136,6 +154,8 @@ struct Expr {
     bool metaField = false;  // Field made by a `when foreach` over meta.Fields: it may read a field in a default body
     int caseField = -1;      // Field made by `f.Get(v)` over a case's fields: v is an enum, read as case caseField
     int caseMake = -1;       // Call (or Field) made by `c.Make(..)`: the case caseMake of the enum `made`
+    // Round E5 (interpolation).
+    std::vector<FormatMarks> marks;  // Interp: per hole
 };
 
 // `@name` or `@name(args)` before a declaration (design note 1.4 `attribute`; round E3, design note 67): read by the

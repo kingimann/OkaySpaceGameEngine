@@ -1,4 +1,5 @@
 import okay.json
+import okay.hash
 
 // Comparative test (design note section 68): the document of json_bench (4,000 records, about 300 KB) read 30 times
 // into typed values with okay.json (json.Read<List<Record>>: the fields set straight from the text, no tree), walked
@@ -15,24 +16,13 @@ struct Record : json.Fields {
     bool ok
 }
 
-function Fnv(string_view s) -> unsigned long {
-    unsigned long h = 14695981039346656037
-    for (unsigned long i = 0; i < s.length; i++) {
-        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
-    }
-    return h
-}
 
 string text = string("[")
 for (long i = 0; i < 4000; i++) {
     if (i > 0) {
         text.PushByte(44)
     }
-    text.Append("{\"id\":")
-    text.AppendI64(i)
-    text.Append(",\"name\":\"item ")
-    text.AppendI64(i * 7919 % 10007)
-    text.Append("\",\"score\":")
+    text.Append($"{{\"id\":{i},\"name\":\"item {i * 7919 % 10007}\",\"score\":")
     text.AppendF64((i as double) + 0.5)
     text.Append(",\"tags\":[\"a\",\"b\\n\"],\"ok\":")
     if (i % 3 == 0) {
@@ -58,7 +48,7 @@ for (unsigned long round = 0; round < 30; round++) {
     }
     string back = json.Write(doc)
     bytes = bytes + back.Length()
-    mix = (mix *% 31) +% (Fnv(back.AsStr()) ^ round)
+    mix = (mix *% 31) +% (hash.Fnv1a(back.AsStr()) ^ round)
 }
 print(text.Length())
 print(ids)

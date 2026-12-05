@@ -42,16 +42,11 @@ public function Describe(ReadError e) -> string {
     string out = string("")
     match (e) {
         Invalid(line, column, path, reason) => {
-            out.Append("line ")
-            out.AppendI64(line)
-            out.Append(", column ")
-            out.AppendI64(column)
+            out.Append($"line {line}, column {column}")
             if (path.Length() > 0) {
-                out.Append(", at ")
-                out.Append(path.AsStr())
+                out.Append($", at {path.AsStr()}")
             }
-            out.Append(": ")
-            out.Append(reason)
+            out.Append($": {reason}")
         }
     }
     return out
@@ -82,9 +77,7 @@ public interface Fields {
                     AppendQuoted(ref out, f.TextArgument(@json, f.name))
                     out.Append(":")
                 } else {
-                    out.Append("\"")
-                    out.Append(f.name)
-                    out.Append("\":")
+                    out.Append($"\"{f.name}\":")
                 }
                 WriteValue(ref out, f.Get(this))
                 out.Append(",")
@@ -1122,9 +1115,7 @@ function PathTo(string_view src, unsigned long end) -> string {
     string out = string("")
     for (unsigned long l = 0; l < levels.Length(); l++) {
         if (levels.Get(l).isArray) {
-            out.PushByte(91)
-            out.AppendU64(levels.Get(l).index)
-            out.PushByte(93)
+            out.Append($"[{levels.Get(l).index}]")
         } else if (levels.Get(l).hasKey) {
             if (out.Length() > 0) {
                 out.PushByte(46)

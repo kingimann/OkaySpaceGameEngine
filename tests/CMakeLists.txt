@@ -844,6 +844,21 @@ add_executable(test_okayshader_render test_okayshader_render.cpp)
 target_link_libraries(test_okayshader_render PRIVATE okay::engine)
 target_compile_definitions(test_okayshader_render PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME okayshader_render COMMAND test_okayshader_render)
+# OkayRenderer's shader pipeline: .okayshader programs to bgfx shader binaries, SPIR-V checks, cache, hot reload
+# (docs/rendering/okay_renderer_shaders.md).
+add_executable(test_okr_shaders test_okr_shaders.cpp)
+target_link_libraries(test_okr_shaders PRIVATE okay::engine)
+target_compile_definitions(test_okr_shaders PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okr_shaders COMMAND test_okr_shaders)
+# The same programs' GLSL on Mesa llvmpipe under Xvfb: compiled and linked as GLSL 4.30 and ESSL 3.00, three drawn and read
+# back; skips (77) without Xvfb or a GL 4.3 core context.
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(test_okr_shaders_gl test_okr_shaders_gl.cpp)
+    target_link_libraries(test_okr_shaders_gl PRIVATE okay::engine okay::platform)
+    target_compile_definitions(test_okr_shaders_gl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    add_test(NAME okr_shaders_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okr_shaders_gl>)
+    set_tests_properties(okr_shaders_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 # Software vs OpenGL (Mesa llvmpipe on a private Xvfb display) on the same .okayshader surfaces; skips (77) without Xvfb.
 if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_executable(test_okayshader_gl test_okayshader_gl.cpp)

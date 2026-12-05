@@ -153,6 +153,11 @@ add_library(okay_engine
     src/Render/GLRendererResources.cpp
     src/Render/OkayShader.cpp
     src/Render/Spirv.cpp
+    # OkayRenderer's shader pipeline: .okayshader programs to bgfx shader binaries, cache, hot reload
+    # (docs/rendering/okay_renderer_shaders.md)
+    src/Render/OkayRenderer/ShaderBinary.cpp
+    src/Render/OkayRenderer/ShaderCompile.cpp
+    src/Render/OkayRenderer/ShaderCache.cpp
     # RHI: the rendering hardware interface (docs/rendering/rhi.md)
     src/Render/RHI/RHI.cpp
     src/Render/RHI/SoftwareDevice.cpp

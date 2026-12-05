@@ -10,7 +10,7 @@ dragging. The example scene has one of each light type and two cameras.
 1. Start the editor (`Tools\OkayEngine.exe`). **File > Open Scene...** and pick `examples\lighting\gizmo_tour.okayscene`.
    Make sure **View > Gizmos (selection / camera / lights)** is ticked (it is by default).
 2. With nothing selected you should see, each in a dim version of its colour:
-   * **Main Camera** (behind the scene): a blue frustum, narrow at the camera and wide 20 m out, with a small triangle
+   * **Main Camera** (behind the scene): a blue frustum, narrow at the camera and wide 12 m out, with a small triangle
      on top of its far end.
    * **Top Camera (orthographic)** (on the right, high up): a blue box pointing straight down.
    * **Sun (directional)**: a small ring with parallel rays and an arrow pointing down at an angle.

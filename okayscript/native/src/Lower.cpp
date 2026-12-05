@@ -2631,7 +2631,12 @@ private:
         int idx = NewReg();
         std::string cond, step, end;
         ForEachHead(s, idx, len, cond, step, end);
-        SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
+        if (s.byRef) {  // `foreach (ref x in xs)` (round E6): x is the item's address
+            varReg_[static_cast<std::size_t>(s.var)] = Mov(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), 8, false);
+            varMem_[static_cast<std::size_t>(s.var)] = 1;
+        } else {
+            SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
+        }
         if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
         LoopBody(*s.loop, end, step);
         MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
@@ -2643,7 +2648,7 @@ private:
     // leaves to `end` (the body block is started here; `step` is for `continue`).
     void ForEachHead(const Stmt& s, int idx, Operand len, std::string& cond, std::string& step, std::string& end) {
         MovTo(idx, I(0));
-        AllocVar(static_cast<std::size_t>(s.var));
+        if (!s.byRef) AllocVar(static_cast<std::size_t>(s.var));
         if (s.idxVar >= 0) AllocVar(static_cast<std::size_t>(s.idxVar));
         cond = NewLabel();
         std::string body = NewLabel();
@@ -2671,6 +2676,17 @@ private:
         case StmtKind::Unsafe: Stmts(s); return;
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
+            if (s.var < 0) {  // `var (a, b) = tuple` (round E6): the holder, then the names, in this scope
+                for (const auto& b : s.body) StatementInner(*b, owned_.size());
+                return;
+            }
+            if (s.byRef) {  // `ref var x = place` (round E6, X21): x holds the place's address
+                std::size_t v = static_cast<std::size_t>(s.var);
+                varReg_[v] = Mov(Address(*s.expr), 8, false);
+                varMem_[v] = 1;
+                CleanTo(mark, true);
+                return;
+            }
             std::size_t v = static_cast<std::size_t>(s.var);
             const Type* t = F.vars[v].type;
             if (t->IsAggregate()) {
@@ -2873,6 +2889,38 @@ private:
                 Operand base = call(s.dynItems);
                 Operand len = call(s.dynCount);
                 ForEachItems(s, base, len, ct);
+                return;
+            }
+            if (s.collKind) {  // round E6: okay.collections' List (items, count) and Map (slots), read in place
+                const StructInfo& si = P.structs[static_cast<std::size_t>(ct->structId)];
+                auto field = [&](const char* name) {
+                    for (const FieldInfo& f : si.fields)
+                        if (f.name == name) return R(Load(Plus(coll, f.offset), 8, true));
+                    return I(0);
+                };
+                if (s.collKind == 1) {
+                    ForEachItems(s, field("items"), field("count"), si.targs[0]);
+                    return;
+                }
+                Operand state = field("state"), keys = field("keys"), vals = field("vals"), room = field("room");
+                int idx = NewReg();
+                std::string cond, step, end;
+                ForEachHead(s, idx, room, cond, step, end);
+                std::string filled = NewLabel();
+                Branch(R(Bin(Op::Ceq, R(Load(R(Bin(Op::Add, state, R(idx))), 1, true)), I(1))), filled, step);
+                StartBlock(filled);
+                SetVar(static_cast<std::size_t>(s.idxVar), LoadOrAddress(R(Bin(Op::Add, keys, Scaled(R(idx), si.targs[0]->size))), si.targs[0]));
+                Operand at = R(Bin(Op::Add, vals, Scaled(R(idx), si.targs[1]->size)));
+                if (s.byRef) {
+                    varReg_[static_cast<std::size_t>(s.var)] = Mov(at, 8, false);
+                    varMem_[static_cast<std::size_t>(s.var)] = 1;
+                } else {
+                    SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(at, si.targs[1]));
+                }
+                LoopBody(*s.loop, end, step);
+                MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+                Jump(cond);
+                StartBlock(end);
                 return;
             }
             Operand base = coll, len = I(ct->count);
@@ -4240,9 +4288,16 @@ private:
             if (RefersToStorage(*e.kids[0])) LendOf(*e.kids[0], false, preLends_);
             Inst in;
             in.op = Op::Call;
+            const Type* ft = e.kids[0]->ty;
+            if (ft->lambdaFn >= 0) {  // round E6 (X12): a lambda's own type: a direct call, which the optimizer can inline
+                in.func = P.funcs[static_cast<std::size_t>(ft->lambdaFn)].symbol;
+                std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
+                if (!ft->fnEnv) return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, nullptr, nullptr, ft->ferror);
+                Operand env = R(Load(Plus(fv, 8), 8, true));
+                return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env, nullptr, ft->ferror);
+            }
             in.a = R(Load(fv, 8, true));
             Operand env = R(Load(Plus(fv, 8), 8, true));
-            const Type* ft = e.kids[0]->ty;
             std::vector<ParamMode> modes(ft->fparams.size(), ParamMode::Read);
             return CallWith(e, in, ft->fparams, modes, ft->fresult, false, -1, false, &env, nullptr, ft->ferror);
         }

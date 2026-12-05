@@ -1020,7 +1020,17 @@ unsafe function TraceRow(ptr<unsigned int> w, unsigned long base, unsigned long 
 unsafe function ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char> file, unsigned long fileLen, unsigned long line, unsigned long col) {
     unsigned long fn = (w[8] as unsigned long) / 4 + func * 4
     ErrStr("  at ")
-    WriteAll(2, (w as ptr<unsigned char>) + (w[fn + 2] as unsigned long), w[fn + 3] as unsigned long)
+    ptr<unsigned char> name = (w as ptr<unsigned char>) + (w[fn + 2] as unsigned long)
+    unsigned long len = w[fn + 3] as unsigned long
+    // round E6: a copy the compiler made for the lambdas a call gives (`F$2`) is shown by its function's name
+    unsigned long cut = len
+    while (cut > 0 && name[cut - 1] >= 48 && name[cut - 1] <= 57) {
+        cut = cut - 1
+    }
+    if (cut > 0 && cut < len && name[cut - 1] == 36) {
+        len = cut - 1
+    }
+    WriteAll(2, name, len)
     ErrStr(" (")
     WriteAll(2, file, fileLen)
     ErrStr(":")
@@ -1572,4 +1582,45 @@ public function ClassLeakCheck(ptr<unsigned long> sites) {
             i = i + 1
         }
     }
+}
+
+// ---- Tuples (round E6, X18; owner default 12 of the expressiveness plan): `(A, B)` is a value of two items with no
+// names, made by `(a, b)` and taken apart by `var (x, y) = ..`; a function can give one (`-> (long, bool)`). The
+// compiler names these structs (A, B), (A, B, C) and (A, B, C, D); their fields cannot be read by name (destructure,
+// or use a struct). `==`, Hash, `<` (item by item), Copy come from the items, each only where it is used; print writes
+// `(a, b)`.
+public struct Tuple2<A, B> : Equality, Hashing, Ordered, Copying {
+    A item0
+    B item1
+    public function AppendText(this, ref string out) {
+        TupleText(this, ref out)
+    }
+}
+public struct Tuple3<A, B, C> : Equality, Hashing, Ordered, Copying {
+    A item0
+    B item1
+    C item2
+    public function AppendText(this, ref string out) {
+        TupleText(this, ref out)
+    }
+}
+public struct Tuple4<A, B, C, D> : Equality, Hashing, Ordered, Copying {
+    A item0
+    B item1
+    C item2
+    D item3
+    public function AppendText(this, ref string out) {
+        TupleText(this, ref out)
+    }
+}
+// `(a, b)`: the items' text with ", " between them.
+public function TupleText<T>(T value, ref string out) {
+    out.Append("(")
+    when foreach (f in meta.Fields<T>()) {
+        if (f.index > 0) {
+            out.Append(", ")
+        }
+        f.Get(value).AppendText(ref out)
+    }
+    out.Append(")")
 }

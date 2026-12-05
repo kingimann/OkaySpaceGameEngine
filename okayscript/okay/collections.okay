@@ -119,11 +119,11 @@ public struct List<T> {
         }
     }
     // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
-    // is true when a must come first, as `<` is for Sort). Introsort (SortItems below), so O(n log n) for every
-    // input. Not stable. Items are only swapped, never copied, so any T can be sorted.
-    public function SortBy(ref this, (T, T) => bool before) {
+    // is true when a must come first, as `<` is for Sort; F is the lambda's own type, round E6, so the sort calls it
+    // directly). Introsort (SortItems below), so O(n log n) for every input. Not stable. Items are only swapped.
+    public function SortBy<F: (T, T) => bool>(ref this, F before) {
         unsafe {
-            SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
+            SortItems(items, count, SortDepth(count), OrderByFunction<T, F> { before = &before })
         }
     }
     // ---- what okay.core's Equality, Hashing, Ordered, Copying and Text give (round E3): item by item, in order, with
@@ -221,8 +221,8 @@ struct NaturalOrder<T> {
         return a < b
     }
 }
-struct OrderByFunction<T> {
-    ptr<(T, T) => bool> before  // the SortBy argument, which lives for the whole sort
+struct OrderByFunction<T, F> {
+    ptr<F> before  // the SortBy argument, which lives for the whole sort
     function Before(this, T a, T b) -> bool {
         unsafe {
             return before[0](a, b)

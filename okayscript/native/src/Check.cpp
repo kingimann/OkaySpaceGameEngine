@@ -267,7 +267,10 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.isMethod = f.isMethod;
     c.thisMode = f.thisMode;
     c.attrs = f.attrs;
-    return c;  // type parameters are not copied: an instance has none
+    // type parameters are not copied (an instance has none), except a method's own (round E6): a generic struct's
+    // instance copies its methods, and a method with type parameters stays a template there (InstFunc drops them)
+    if (f.isMethod) c.typeParams = f.typeParams;
+    return c;
 }
 std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
     std::vector<FieldDecl> out;
@@ -413,7 +416,7 @@ public:
         // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
         for (std::size_t i = 0, n = P.funcs.size(); i < n; ++i) {
             const FuncInfo& f = P.funcs[i];
-            if (!f.isGeneric) continue;
+            if (!f.isGeneric || f.methodOf >= 0) continue;  // round E6: a generic method is checked in each copy
             bool constrained = false;
             for (const TypeParam& tp : f.decl->typeParams) constrained = constrained || !tp.constraints.empty();
             if (!constrained) continue;
@@ -657,6 +660,90 @@ private:
         types[key] = r;
         return r;
     }
+    // ---- round E6 (X12): lambda specialization
+    // The type of the lambda (or named function) `fnId` where the function type `plain` is wanted: one per function.
+    std::map<int, const Type*> lambdaTypes_;
+    int lambdaInsts_ = 0;
+    const Type* LambdaTypeOf(int fnId, const Type* plain, bool env) {
+        auto it = lambdaTypes_.find(fnId);
+        if (it != lambdaTypes_.end()) return it->second;
+        auto t = std::make_unique<Type>(*plain);
+        t->lambdaFn = fnId;
+        t->fnEnv = env;
+        t->plainFn = plain;
+        t->cleanup = -1;
+        const Type* r = t.get();
+        P.typeStore.push_back(std::move(t));
+        lambdaTypes_[fnId] = r;
+        return r;
+    }
+    // The lambda type of the argument `a` given where the plain function type `pt` is wanted: a lambda written there (not
+    // `own`), a function named there, or a value that already has a lambda type of pt; else null.
+    const Type* LambdaTypeFor(const Expr& a, const Type* pt) {
+        if (!a.ty || pt->kind != Type::Kind::Func || pt->plainFn) return nullptr;
+        if (a.ty->plainFn == pt) return a.ty;
+        if (a.ty != pt) return nullptr;
+        if (a.kind == ExprKind::Lambda && !a.owning && a.callee >= 0) return LambdaTypeOf(a.callee, pt, true);
+        if (a.kind == ExprKind::Name && a.builtin == kFuncName && a.callee >= 0) return LambdaTypeOf(a.callee, pt, false);
+        return nullptr;
+    }
+    // Whether a copy of g can be made for the lambdas it is given: a body of this program's own, kept unchecked.
+    static bool Specializable(const FuncInfo& g) {
+        return g.pristine && !g.isGeneric && !g.isExtern && !g.cAbi && !g.isLambda && g.classDropOf < 0 && g.closureOf < 0 &&
+               g.boxDropOf < 0 && !g.decl->cExport;
+    }
+    // A call of g (`first`: 1 for a method, whose arguments start after `this`) whose arguments of a function type are
+    // lambdas (or named functions, or values of a lambda type) calls a copy of g made for them, in which each call of
+    // such a parameter is a direct call that OkayCodegen can inline: `Count(xs, (x) => x > 3)` costs what the loop
+    // written by hand costs. One copy per function and list of lambdas; g itself stays for function values.
+    std::map<std::pair<int, std::vector<std::pair<int, const Type*>>>, int> specials_;
+    int Specialize(Expr& e, int idx, std::size_t first) {
+        const FuncInfo& g0 = P.funcs[static_cast<std::size_t>(idx)];
+        if (!Specializable(g0) || e.spawn) return idx;
+        std::vector<std::pair<int, const Type*>> over;
+        for (std::size_t i = 0; i + 1 < e.kids.size() && first + i < g0.params.size(); ++i) {
+            const std::size_t p = first + i;
+            if (g0.modes[p] != ParamMode::Read) continue;
+            Expr& a = *e.kids[i + 1];
+            if (a.defaultArg) continue;
+            if (const Type* lt = LambdaTypeFor(a, g0.params[p])) {
+                over.push_back({static_cast<int>(p), lt});
+                a.ty = lt;
+            }
+        }
+        if (over.empty()) return idx;
+        auto key = std::make_pair(idx, over);
+        auto it = specials_.find(key);
+        if (it != specials_.end()) return it->second;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
+        auto decl = std::make_shared<FuncDecl>(CloneFunc(*g.pristine));
+        decl->typeParams.clear();
+        FuncInfo fi;
+        fi.name = g.name;
+        fi.display = g.display;
+        fi.module = g.module;
+        fi.file = g.file;
+        fi.decl = decl.get();
+        fi.ownDecl = decl;
+        fi.isUnsafe = g.isUnsafe;
+        fi.tbind = g.tbind;
+        fi.methodOf = g.methodOf;
+        fi.defaultOf = g.defaultOf;
+        fi.usedAt = g.usedAt.empty() ? Where(e) : g.usedAt;
+        fi.originText = g.originText;
+        fi.originFile = g.originFile;
+        fi.originLine = g.originLine;
+        fi.originCol = g.originCol;
+        fi.paramOverride = over;
+        fi.specialOf = idx;
+        fi.symbol = UniqueSymbol(g.symbol + "$" + std::to_string(specials_.size() + 1));
+        int id = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(fi));
+        specials_[key] = id;
+        FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
+        return id;
+    }
     // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
     // either class on every target. Structs are not yet (an AAPCS64 HFA or x8 result needs a stub per call site).
     static bool CPointerValue(const Type* t) {
@@ -798,6 +885,10 @@ private:
             return PtrTo(Resolve(*r.elem, ms));
         }
         std::string n = r.name;
+        if (n.size() > 5 && n.compare(0, 5, "$type") == 0) {  // a type the checker named in code it made (round E6)
+            auto t = typeRefs_.find(n);
+            if (t != typeRefs_.end()) return t->second;
+        }
         if (bind && r.args.empty()) {  // a type parameter of the generic instance being worked on
             auto b = bind->find(n);
             if (b != bind->end()) return b->second;
@@ -841,6 +932,20 @@ private:
                 for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
                 return InstIface(ii, args);
             }
+        }
+        if (n == "$tuple") {  // `(T, U)` (round E6, X18): okay.core's Tuple2<T, U> .. Tuple4
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) {
+                const Type* a = Resolve(*ta, ms);
+                if (a == voidT) Fail("OS2002", ta->line, ta->col, "a tuple's item cannot be void");
+                args.push_back(a);
+            }
+            const ModScope& core = ScopeOf("okay.core");
+            auto t = core.structs.find("Tuple" + std::to_string(args.size()));
+            if (t == core.structs.end()) Fail("OS2001", r.line, r.col, "okay.core has no tuple of " + std::to_string(args.size()));
+            instLine_ = r.line;
+            instCol_ = r.col;
+            return InstStruct(t->second, args);
         }
         // the module's own names first (an `enum List` of the module hides the library's List), then the prelude's
         int sid = -1, eid = -1;
@@ -1248,13 +1353,29 @@ private:
             const std::map<std::string, const Type*>* v;
             ~Restore() { r = v; }
         } restore{bind, savedBind};
+        std::vector<const Type*> out(made.begin(), made.end());
         for (std::size_t i = 0; i < tps.size(); ++i) {
-            for (const auto& c : tps[i].constraints) made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+            for (const auto& c : tps[i].constraints) {
+                if (c->kind == TypeRef::Kind::Func) {  // round E6: `F: (T) => bool` is checked as that function type
+                    out[i] = Resolve(*c, ms);
+                    continue;
+                }
+                made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+            }
             // round E2: a value of a built-in constraint (Ordered, math.Number ...) is read as copied with nothing to
             // clean up; an instance whose type does own something (string) is checked as itself (InstFunc)
             if (ParamMeets(made[i], kOrdered)) made[i]->cleanup = 0;
         }
-        return std::vector<const Type*>(made.begin(), made.end());
+        return out;
+    }
+    // Round E6 (X12): the function type a type parameter is constrained to (`F: (T) => bool`), when `pr` names one.
+    static const TypeRef* FuncConstraint(const TypeRef& pr, const std::vector<TypeParam>& tps) {
+        if (pr.kind != TypeRef::Kind::Named || !pr.args.empty()) return nullptr;
+        for (const TypeParam& tp : tps)
+            if (tp.name == pr.name)
+                for (const auto& c : tp.constraints)
+                    if (c->kind == TypeRef::Kind::Func) return c.get();
+        return nullptr;
     }
     const Type* Constraint(const TypeRef& r, const ModScope& ms) {
         const Type* it = Resolve(r, ms);
@@ -1264,8 +1385,10 @@ private:
     }
     // The type arguments of a generic meet its constraints: each implements the interfaces its parameter lists.
     void NeedConstraints(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args, const std::string& module,
-                         const std::string& what, const std::string& at) {
-        const std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
+                         const std::string& what, const std::string& at,
+                         const std::map<std::string, const Type*>* outer = nullptr) {
+        std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
+        if (outer) b.insert(outer->begin(), outer->end());  // round E6: and a method's struct's (`F: (T) => bool`)
         const auto* savedBind = bind;
         struct Restore {
             const std::map<std::string, const Type*>*& r;
@@ -1276,6 +1399,16 @@ private:
             for (const auto& c : tps[i].constraints) {
                 const Type* it = nullptr;
                 bind = &b;
+                if (c->kind == TypeRef::Kind::Func) {  // round E6: a function of this shape (a lambda's own type fits)
+                    InFile(ScopeOf(module).file, [&] { it = Resolve(*c, ScopeOf(module)); });
+                    bind = savedBind;
+                    if (args[i] != it && args[i]->plainFn != it) {
+                        std::string msg = "`" + tps[i].name + "` of " + what + " is a function " + it->name + ", found " +
+                                          args[i]->name + (at.empty() ? "" : " (used at " + at + ")");
+                        InFile(ScopeOf(module).file, [&] { Fail("OS2062", c->line, c->col, msg); });
+                    }
+                    continue;
+                }
                 InFile(ScopeOf(module).file, [&] { it = Constraint(*c, ScopeOf(module)); });
                 bind = savedBind;
                 if (!HasIface(args[i], it->ifaceId)) {
@@ -1377,6 +1510,7 @@ private:
         decl->attrs = tp.decl->attrs;
         StructInfo si;
         si.name = tp.name + "<" + ArgNames(args) + ">";
+        if (tp.module == "okay.core" && tp.name.compare(0, 5, "Tuple") == 0) si.name = "(" + ArgNames(args) + ")";  // round E6
         si.module = tp.module;
         si.decl = decl.get();
         si.ownDecl = decl;
@@ -1459,18 +1593,34 @@ private:
         auto it = funcInst.find(key);
         if (it != funcInst.end()) return it->second;
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
-        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
+        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at, &tp.tbind);
         auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
+        decl->typeParams.clear();
         FuncInfo fi;
         fi.name = tp.name;
-        fi.display = tp.name + "<" + ArgNames(args) + ">";
+        // round E6: a lambda's own type is not named (`Twice<long>`, not `Twice<long, (long) => long>`); the symbol of
+        // such an instance ends in `$n`, which a panic's trace leaves out, as for the copies Specialize makes
+        std::vector<const Type*> shown;
+        bool lambdaArg = false;
+        for (const Type* a : args) {
+            if (a->plainFn) lambdaArg = true;
+            else shown.push_back(a);
+        }
+        const std::string targsShown = shown.empty() ? "" : "<" + ArgNames(shown) + ">";
+        fi.display = tp.name + targsShown;
         fi.module = tp.module;
         fi.file = tp.file;
         fi.decl = decl.get();
         fi.ownDecl = decl;
         fi.isUnsafe = tp.isUnsafe;
         fi.tbind = Bindings(tp.decl->typeParams, args);
-        fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
+        if (tp.methodOf >= 0) {  // round E6 (X10): a method's own type parameters, beside its struct's (and Self)
+            fi.methodOf = tp.methodOf;
+            fi.display = tp.display + targsShown;
+            fi.defaultOf = tp.defaultOf;
+            for (const auto& b : tp.tbind) fi.tbind.insert(b);
+        }
+        fi.symbol = UniqueSymbol(tp.module + "." + fi.display + (lambdaArg ? "$" + std::to_string(++lambdaInsts_) : ""));
         fi.usedAt = at;
         if (!metaItems_.empty()) {  // round E4: made for one field of a meta loop
             std::string module;
@@ -1748,11 +1898,13 @@ private:
             for (const auto& b : *ifaceBind) fi.tbind[b.first] = b.second;
         fi.tbind["Self"] = si.type;  // `Self` in a method (also an interface's default body): this type (round E2)
         fi.lazy = (si.templ >= 0 || ifaceBind) && md.name != "Cleanup";
+        fi.isGeneric = !md.typeParams.empty();  // round E6 (X10): a method with type parameters of its own is a template
         fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
         int idx = static_cast<int>(P.funcs.size());
         si.methods[md.name] = idx;
+        const bool generic = fi.isGeneric;
         P.funcs.push_back(std::move(fi));
-        if (signaturesDone) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
+        if (signaturesDone && !generic) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
         return idx;
     }
     // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
@@ -1891,6 +2043,11 @@ private:
     const Type* LambdaExpr(Expr& e, const Type* want) {
         FuncDecl& d = *e.lambda;
         const Type* wf = want && want->kind == Type::Kind::Func ? want : nullptr;
+        const std::vector<const Type*>* hint = wf ? nullptr : lambdaHint_;  // round E6: types from a generic's parameter
+        lambdaHint_ = nullptr;
+        if (hint && hint->size() != d.params.size())
+            FailAt("OS2002", e, "expected a function of " + Plural(hint->size(), "parameter") + ", found a lambda with " +
+                                    Plural(d.params.size(), "parameter"));
         if (wf && wf->fparams.size() != d.params.size())
             FailAt("OS2002", e, "expected " + wf->name + ", found a lambda with " + Plural(d.params.size(), "parameter"));
         FuncInfo* outer = Outermost();
@@ -1912,7 +2069,7 @@ private:
         }
         for (std::size_t i = 0; i < d.params.size(); ++i) {
             const Param& p = d.params[i];
-            const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : nullptr;
+            const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : hint ? (*hint)[i] : nullptr;
             if (!t) Fail("OS2002", p.line, p.col, "the type of `" + p.name + "` is not known here: write it (`int " + p.name + "`)");
             if (wf && t != wf->fparams[i])
                 Fail("OS2002", p.line, p.col, "expected " + wf->fparams[i]->name + " for `" + p.name + "`, found " + t->name);
@@ -3001,6 +3158,18 @@ private:
         }
         f.refChangeable = false;
         for (ParamMode m : f.modes) f.refChangeable = f.refChangeable || m == ParamMode::Ref;
+        // round E6 (X12): a copy made for lambdas takes their own types; a function that takes a function value keeps its
+        // declaration unchecked, for such copies
+        for (const auto& o : f.paramOverride) {
+            f.params[static_cast<std::size_t>(o.first)] = o.second;
+            f.vars[static_cast<std::size_t>(o.first)].type = o.second;
+        }
+        if (!f.pristine && f.decl && f.decl->body && !f.checked && !f.isLambda)
+            for (std::size_t i = 0; i < f.params.size(); ++i)
+                if (f.params[i]->kind == Type::Kind::Func && !f.params[i]->plainFn && f.modes[i] == ParamMode::Read) {
+                    f.pristine = std::make_shared<FuncDecl>(CloneFunc(*f.decl));
+                    break;
+                }
     }
 
     // ---- bodies
@@ -3212,6 +3381,14 @@ private:
             --unsafeDepth;
             return;
         case StmtKind::VarDecl: {
+            if (!s.names.empty()) {  // `var (a, b) = tuple` (round E6, X18)
+                Destructure(s);
+                return;
+            }
+            if (s.byRef) {  // `ref var x = place` (round E6, X21)
+                RefLocal(s);
+                return;
+            }
             CheckNewName(s.name, s.nameLine, s.nameCol);
             const Type* t = nullptr;
             if (s.declType) {
@@ -3401,6 +3578,10 @@ private:
         case StmtKind::For: {
             scopes.emplace_back();
             if (s.init) Statement(*s.init);
+            // `for i in a..b` (round E6): i is read only in the body (the step alone moves it)
+            VarInfo* rangeVar = s.rangeVar && s.init && s.init->var >= 0 ? &fn->vars[static_cast<std::size_t>(s.init->var)] : nullptr;
+            const std::size_t rangeIdx = rangeVar ? static_cast<std::size_t>(s.init->var) : 0;
+            if (rangeVar) rangeVar->readOnly = true;
             ViewLoop viewLoop(*this);
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
@@ -3412,7 +3593,9 @@ private:
             loops.pop_back();
             // The step runs after the body and after every `continue`.
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            if (rangeVar) fn->vars[rangeIdx].readOnly = false;
             if (s.step) Statement(*s.step);
+            if (rangeVar) fn->vars[rangeIdx].readOnly = true;
             LoopMoves(before, flow, outer);
             ViewLoopEnd(before, flow, outer, s);
             flow = before;
@@ -3422,6 +3605,11 @@ private:
             return;
         }
         case StmtKind::ForEach: {
+            if (s.expr->kind == ExprKind::Range) {  // `for i in a..b`, `foreach (i in a..b)` (round E6)
+                RangeLoop(s);
+                return;
+            }
+            if (QueryLoop(s)) return;  // `foreach (x in xs.Keep(..))`: one loop (round E6, X9)
             const Type* ct = Check(*s.expr, nullptr);
             const bool dyn = IsDynamic(ct);
             if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
@@ -3439,13 +3627,28 @@ private:
                 s.expr = std::move(view);
                 Statement(s);
                 return;
+            } else if (CollectionKind(ct)) {  // round E6: okay.collections' List (its items) and Map (key and value)
+                s.collKind = CollectionKind(ct);
+                if (s.collKind == 2 && s.idxName.empty())
+                    Fail("OS2160", s.nameLine, s.nameCol, "a Map gives a key and a value: write `foreach (key, value in " +
+                                                              std::string(s.expr->kind == ExprKind::Name ? s.expr->text : "map") + ")`");
             } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a dynamic or a "
-                                          "struct with Next() (such as text.Split), found " + ct->name);
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a List, a Map, a "
+                                          "dynamic or a struct with Next() (such as text.Split), found " + ct->name);
+            if (s.byRef) {  // `foreach (ref x in xs)` (round E6, X21): x is each item in place, to change
+                if (dyn || ct == strT || IsTextString(ct))
+                    FailAt("OS2160", *s.expr, "`foreach (ref ..)` changes items in place: it walks a List, a Map, an array "
+                                              "or a slice, found " + ct->name);
+                if (ct->kind != Type::Kind::Slice && !IsTemporary(*s.expr)) {
+                    int root = Changeable(*s.expr);
+                    if (root >= 0 && s.expr->kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                    ChangedPlace(*s.expr, root, s.expr->line, s.expr->col);
+                }
+            }
             Consume(*s.expr, false);
             // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
             int frozen = -1;
-            if (dyn) {
+            if (dyn || s.collKind) {  // a List or Map walked in place cannot change in the loop either (round E6)
                 const Expr* root = s.expr.get();
                 while (true) {
                     if (root->kind == ExprKind::Field && !root->kids.empty()) root = root->kids[0].get();
@@ -3474,14 +3677,22 @@ private:
             scopes.emplace_back();
             if (!s.idxName.empty()) {
                 CheckNewName(s.idxName, s.idxLine, s.idxCol);
-                s.idxVar = NewVar(s.idxName, u64, s.idxLine, true);
+                const Type* it = s.collKind == 2 ? CollectionArg(ct, 0) : u64;  // a Map's key
+                s.idxVar = NewVar(s.idxName, it, s.idxLine, true);
+                if (s.collKind == 2) fn->vars[static_cast<std::size_t>(s.idxVar)].borrowed = true;
                 MarkSet(s.idxVar);
             }
             CheckNewName(s.name, s.nameLine, s.nameCol);
             if (s.name == s.idxName)
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
-            s.var = NewVar(s.name, ct == strT ? charT : dyn ? ct : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            const Type* itemT = ct == strT ? charT : dyn ? ct : s.collKind == 1 ? CollectionArg(ct, 0)
+                                : s.collKind == 2 ? CollectionArg(ct, 1) : ct->elem;  // a str: its chars, decoded from UTF-8
+            s.var = NewVar(s.name, itemT, s.nameLine, true);
+            if (s.byRef) {
+                fn->vars[static_cast<std::size_t>(s.var)].isRef = true;
+                fn->vars[static_cast<std::size_t>(s.var)].readOnly = false;
+            }
             fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
@@ -4018,7 +4229,12 @@ private:
         if (vi.ownCopy)
             Fail("OS2006", line, col, "`" + vi.name + "` is the copy an `own` lambda keeps: it can be read, not changed (a "
                                       "lambda without `own` borrows it and can change it)");
-        if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
+        if (vi.readOnly && vi.refLocal)  // round E6
+            Fail("OS2006", line, col, "`" + vi.name + "` names a place that can only be read (a `Get`, `[ ]` or a variable "
+                                      "this function cannot change): take the place with `At` on a variable it can change");
+        if (vi.readOnly)
+            Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed" +
+                                          (vi.isRef ? std::string("") : std::string(" (`foreach (ref x in xs)` changes the items in place)")));
         if (vi.frozenAt)
             Fail("OS2006", line, col, "`" + vi.name + "` is walked by the `foreach` on line " + std::to_string(vi.frozenAt) +
                                       ": it cannot be changed inside that loop (its items would move)");
@@ -4028,6 +4244,7 @@ private:
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (from->plainFn && from->plainFn == to) return;  // round E6: a lambda's own type is laid out as its function type
         if (IsDynamic(to)) {  // a value where a dynamic is wanted becomes one (design note 62)
             ToDynamic(e, from);
             return;
@@ -4843,6 +5060,9 @@ private:
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
             const Type* bt = Check(base, nullptr);
             Consume(base, false);
+            if (e.qual != "$tuple" && IsTuple(bt) && mod->name != "okay.core")  // round E6 (owner default 12): no `.0`, no item names
+                Fail("OS2160", e.line, e.col, "a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a "
+                                              "struct, whose fields have names");
             if ((bt->kind == Type::Kind::Array || bt->kind == Type::Kind::Slice) && e.text == "length") {
                 e.isLength = true;
                 if (bt->kind == Type::Kind::Array) {
@@ -4980,6 +5200,12 @@ private:
         case ExprKind::Coalesce: return CoalesceValue(e, want);
         case ExprKind::With: return WithValue(e);
         case ExprKind::Interp: return InterpValue(e);
+        case ExprKind::Tuple: return TupleValue(e, want);
+        case ExprKind::Range:
+            FailAt("OS2161", e, "a range is walked, not kept: `for i in a..b`, `foreach (i in a..b)`, or the start of a "
+                                "query (`(a..b).Convert(..)`)");
+        case ExprKind::Query: return e.ty;  // checked where it was made
+        case ExprKind::AttrRef: break;
         case ExprKind::Leave:
             FailAt("OS2105", e, "`" + LeaveWord(e) + "` gives no value: it can stand as a branch of an `if` or an arm of a "
                                 "`match` used as a value, after `??`, or after `catch`");
@@ -5517,7 +5743,23 @@ private:
                     if (const Type* r = TextMethod(e, member, bt, callee)) return r;
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
-            const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
+            int mid = m->second;
+            std::vector<const Type*> pre;
+            if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
+                const FuncInfo& tp = P.funcs[static_cast<std::size_t>(mid)];
+                if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
+                    Fail("OS2005", callee.line, callee.col,
+                         "`" + tp.display + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
+                std::vector<const TypeRef*> params;
+                for (const Param& p : tp.decl->params) params.push_back(p.type.get());
+                std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module),
+                                                            tp.display, pre, &tp.tbind);
+                mid = InstFunc(mid, targs, Where(callee));
+            } else if (!callee.typeArgs.empty()) {
+                Fail("OS2056", callee.line, callee.col, "`" + P.funcs[static_cast<std::size_t>(mid)].display +
+                                                            "` takes no type arguments");
+            }
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(mid)];
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
             if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
@@ -5535,12 +5777,13 @@ private:
                 }
             }
             e.thisMode = static_cast<int>(mode);
-            Args(e, g, 1, callee);
+            Args(e, g, 1, callee, pre.empty() ? nullptr : &pre);
             Consume(base, mode == ParamMode::Own);
             ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
             ViewCallCheck(e, g, 1);
-            e.callee = m->second;
-            return g.result;
+            mid = Specialize(e, mid, 1);  // round E6 (X12)
+            e.callee = mid;
+            return P.funcs[static_cast<std::size_t>(mid)].result;
         }
         Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
     }
@@ -6903,7 +7146,8 @@ private:
     // arguments checked on the way are left in `pre`.
     std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,
                                         const std::vector<const TypeRef*>& params, std::size_t first,
-                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre) {
+                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre,
+                                        const std::map<std::string, const Type*>* outer = nullptr) {
         std::size_t nargs = e.kids.size() - 1;
         pre.assign(nargs, nullptr);
         std::vector<const Type*> targs;
@@ -6921,9 +7165,52 @@ private:
                 Expr& arg = *e.kids[i + 1];
                 if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
                 const TypeRef& pr = *params[first + i];
+                const TypeRef* fc = FuncConstraint(pr, tps);
+                if (UntypedLambda(arg) && (pr.kind == TypeRef::Kind::Func || fc)) continue;  // after the others (below)
                 if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name))) continue;
                 pre[i] = Check(arg, nullptr);
+                if (fc) {  // `F: (T) => R` given a lambda or a function: F is its own type (a copy per lambda, X12)
+                    Unify(*fc, pre[i], tps, gms, got);
+                    if (const Type* lt = LambdaTypeFor(arg, pre[i])) pre[i] = arg.ty = lt;
+                }
                 Unify(pr, pre[i], tps, gms, got);
+            }
+        }
+        // round E6: a lambda whose parameter types are left out (`(x) => x > 3`) gets them from the parameter's function
+        // type once the other arguments have told what its type parameters are; its result then tells the rest
+        // (`Convert((x) => x * 2.0)` makes U a double). Left to right, so one lambda's result can serve the next.
+        for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
+            Expr& arg = *e.kids[i + 1];
+            const TypeRef* fc = FuncConstraint(*params[first + i], tps);
+            const TypeRef& pr = fc ? *fc : *params[first + i];
+            if (pre[i] || !UntypedLambda(arg) || pr.kind != TypeRef::Kind::Func) continue;
+            std::map<std::string, const Type*> b = outer ? *outer : std::map<std::string, const Type*>{};
+            for (const auto& g : got) b[g.first] = g.second;
+            std::vector<const Type*> hint;
+            bool known = true;
+            for (const auto& a : pr.args) {
+                if (MentionsUnbound(*a, tps, got)) {
+                    known = false;
+                    break;
+                }
+                const auto* saved = bind;
+                bind = &b;
+                try {
+                    hint.push_back(Resolve(*a, gms));
+                } catch (...) {
+                    bind = saved;
+                    throw;
+                }
+                bind = saved;
+            }
+            if (!known) continue;  // left for OS2053 below
+            lambdaHint_ = &hint;
+            pre[i] = Check(arg, nullptr);
+            lambdaHint_ = nullptr;
+            Unify(pr, pre[i], tps, gms, got);
+            if (fc) {
+                if (const Type* lt = LambdaTypeFor(arg, pre[i])) pre[i] = arg.ty = lt;
+                Unify(*params[first + i], pre[i], tps, gms, got);
             }
         }
         for (const TypeParam& tp : tps) {
@@ -6935,6 +7222,25 @@ private:
         }
         return targs;
     }
+
+    // A lambda with a parameter whose type is left out (round E6: worked out from the parameter it is given to).
+    static bool UntypedLambda(const Expr& e) {
+        if (e.kind != ExprKind::Lambda || !e.lambda) return false;
+        for (const Param& p : e.lambda->params)
+            if (!p.type) return true;
+        return false;
+    }
+    // Whether `t` names a type parameter of `tps` that `got` has not worked out yet.
+    static bool MentionsUnbound(const TypeRef& t, const std::vector<TypeParam>& tps, const std::map<std::string, const Type*>& got) {
+        if (t.kind == TypeRef::Kind::Named && t.args.empty())
+            for (const TypeParam& tp : tps)
+                if (tp.name == t.name && !got.count(tp.name)) return true;
+        if (t.elem && MentionsUnbound(*t.elem, tps, got)) return true;
+        for (const auto& a : t.args)
+            if (a && MentionsUnbound(*a, tps, got)) return true;
+        return false;
+    }
+    const std::vector<const Type*>* lambdaHint_ = nullptr;  // round E6: the parameter types an untyped lambda gets
 
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;
@@ -6963,8 +7269,9 @@ private:
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
         ViewCallCheck(e, g, 0);
+        idx = Specialize(e, idx, 0);  // round E6 (X12)
         e.callee = idx;
-        return g.result;
+        return P.funcs[static_cast<std::size_t>(idx)].result;
     }
 
     const Type* Cast(Expr& e) {
@@ -8551,6 +8858,273 @@ private:
         e.kids.insert(e.kids.begin() + 1, std::move(recv));
         return Call(e);
     }
+    // ---- round E6: ranges. `for i in a..b body` is `{ T $end = b  for (T i = a; i < $end; i++) body }` with i read
+    // only in the body; T is the type of the ends (int when both are literals that fit, else the type the other end
+    // has). b is worked out once, before the loop; `i < $end` before each turn, so i never steps past b (no overflow).
+    const Type* RangeType(Expr& r) {
+        Expr& lo = *r.kids[0];
+        Expr& hi = *r.kids[1];
+        const Type* ht = nullptr;
+        const Type* lt = nullptr;
+        if (!IsAnyLiteral(hi)) {
+            ht = Check(hi, nullptr);
+            hi.prechecked = true;
+        }
+        if (!IsAnyLiteral(lo)) {
+            lt = Check(lo, ht);
+            lo.prechecked = true;
+        }
+        const Type* t = lt ? lt : ht;
+        if (!t) {
+            i128 a = Eval(lo, i64), b = Eval(hi, i64);
+            t = Fits(a, i32) && Fits(b, i32) ? i32 : i64;
+        }
+        if (lt && ht && lt != ht)
+            FailAt("OS2002", r, "the two ends of a range have different types (" + lt->name + " and " + ht->name +
+                                    "): convert one with `as`");
+        if (!t->IsInt()) FailAt("OS2002", r, "a range walks whole numbers, found " + t->name);
+        return t;
+    }
+    std::unique_ptr<Expr> NameNode(const std::string& name, int line, int col) {
+        auto n = std::make_unique<Expr>(MakeNode(ExprKind::Name, line, col));
+        n->text = name;
+        return n;
+    }
+    std::unique_ptr<TypeRef> TypeRefOf(const Type* t, int line, int col) {
+        auto r = std::make_unique<TypeRef>();
+        r->name = "$type" + std::to_string(typeRefs_.size());
+        r->line = line;
+        r->col = col;
+        typeRefs_[r->name] = t;
+        return r;
+    }
+    std::map<std::string, const Type*> typeRefs_;  // the types the checker names in code it makes (`$typeN`)
+    void RangeLoop(Stmt& s) {
+        Expr& r = *s.expr;
+        if (!s.idxName.empty())
+            Fail("OS2160", s.idxLine, s.idxCol, "a range gives one number per turn: `for " + s.name + " in a..b`");
+        if (s.byRef) Fail("OS2160", s.line, s.col, "a range's numbers are values: leave `ref` out");
+        const Type* t = RangeType(r);
+        const int line = s.line, col = s.col;
+        auto block = std::make_unique<Stmt>();
+        block->kind = StmtKind::Block;
+        block->line = line;
+        block->col = col;
+        std::unique_ptr<Expr> end;
+        if (IsAnyLiteral(*r.kids[1])) {
+            end = std::move(r.kids[1]);
+        } else {
+            const std::string en = "$end" + std::to_string(++interpCount_);
+            auto d = std::make_unique<Stmt>();
+            d->kind = StmtKind::VarDecl;
+            d->line = line;
+            d->col = col;
+            d->name = en;
+            d->nameLine = line;
+            d->nameCol = col;
+            d->declType = TypeRefOf(t, line, col);
+            d->expr = std::move(r.kids[1]);
+            block->body.push_back(std::move(d));
+            end = NameNode(en, line, col);
+        }
+        auto loop = std::make_unique<Stmt>();
+        loop->kind = StmtKind::For;
+        loop->line = line;
+        loop->col = col;
+        loop->rangeVar = true;
+        loop->init = std::make_unique<Stmt>();
+        loop->init->kind = StmtKind::VarDecl;
+        loop->init->line = s.nameLine;
+        loop->init->col = s.nameCol;
+        loop->init->name = s.name;
+        loop->init->nameLine = s.nameLine;
+        loop->init->nameCol = s.nameCol;
+        loop->init->declType = TypeRefOf(t, line, col);
+        loop->init->expr = std::move(r.kids[0]);
+        loop->expr = std::make_unique<Expr>(MakeNode(ExprKind::Binary, r.line, r.col));
+        loop->expr->op = "<";
+        loop->expr->kids.push_back(NameNode(s.name, r.line, r.col));
+        loop->expr->kids.push_back(std::move(end));
+        loop->step = std::make_unique<Stmt>();
+        loop->step->kind = StmtKind::IncDec;
+        loop->step->line = line;
+        loop->step->col = col;
+        loop->step->op = "++";
+        loop->step->opLine = line;
+        loop->step->opCol = col;
+        loop->step->target = NameNode(s.name, line, col);
+        loop->loop = std::move(s.loop);
+        block->body.push_back(std::move(loop));
+        s = std::move(*block);
+        Statement(s);
+    }
+    // ---- round E6 (X21): `ref var x = place` and `ref T x = place`: x is the place itself, not a copy (as a `ref`
+    // parameter is). The place must already exist: a variable, a field or an item of one, an item of an array or slice,
+    // or a call with a `ref` result (`list.At(i)`, `list[i]`, `map.At(key)`). Like a `match` name, x points into its
+    // variable: changing, moving or lending that variable with `ref` ends x (it cannot be read again), so x never sees
+    // memory that moved. x can be changed when the place can (`At`, a changeable variable); else it is read only.
+    void RefLocal(Stmt& s) {
+        CheckNewName(s.name, s.nameLine, s.nameCol);
+        Expr& place = *s.expr;
+        const Type* want = s.declType ? Resolve(*s.declType, *mod) : nullptr;
+        const Type* t = Check(place, nullptr);
+        if (want && want != t)
+            FailAt("OS2002", place, "`ref " + want->name + " " + s.name + "` names a place of type " + t->name +
+                                        ": the type of a `ref` local is the place's own");
+        const Expr* root = &place;
+        while (root->kind == ExprKind::Field ||
+               (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array))
+            root = root->kids[0].get();
+        bool changeable = false;
+        int lent = -1;
+        auto varCanChange = [&](int v) {
+            const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+            return !vi.readOnly && (!vi.isParam || vi.mode != ParamMode::Read || (vi.isRef && vi.refLocal));
+        };
+        if (root->kind == ExprKind::Name && root->var >= 0 && root->global < 0 && root->builtin == 0) {
+            lent = root->var;
+            changeable = varCanChange(lent) && !(root != &place && root->ty && root->ty->isClass);
+            if (place.kind == ExprKind::Field) {
+                for (const Expr* f = &place; f->kind == ExprKind::Field; f = f->kids[0].get())
+                    if (f->kids[0]->ty && f->kids[0]->ty->isClass)
+                        FailAt("OS2161", place, "`ref` cannot name a field of a class object (other references may end "
+                                                "or change it): copy the value, or name the object");
+            }
+        } else if (root->kind == ExprKind::Call && root->refPlace) {
+            const Expr* recv = root->kids[0]->kind == ExprKind::Field && !root->kids[0]->kids.empty() ? root->kids[0]->kids[0].get() : nullptr;
+            lent = recv ? RootVar(recv) : -1;
+            if (recv && recv->ty && recv->ty->isClass)
+                FailAt("OS2161", place, "`ref` cannot name an item of a class object (other references may change it)");
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
+            if (g.refChangeable) changeable = true;
+            else if (root->fromIndex && recv && lent >= 0 && varCanChange(lent)) {
+                Changeable(*root);  // `ref var x = list[i]`: list.At(i), so x can change the item
+                changeable = true;
+            }
+            if (lent < 0 && recv && recv->kind != ExprKind::Name)
+                FailAt("OS2161", place, "`ref` names a place inside a variable: call this on a variable (`ref var x = items.At(i)`)");
+        } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Slice) {
+            lent = RootVar(root->kids[0].get());
+            changeable = true;  // a slice's items can be changed through it
+        } else if (root->kind == ExprKind::Unary && root->op == "*") {
+            changeable = true;  // unsafe code's own memory
+        } else if (root->kind == ExprKind::Name && root->global >= 0) {
+            changeable = true;
+        } else {
+            FailAt("OS2161", place, "`ref` names a place that already exists (a variable, a field, an item, or a call with "
+                                    "a `ref` result such as `items.At(i)`), not a new value: write `var " + s.name + " = ..`");
+        }
+        if (root->kind == ExprKind::Name && root->var >= 0 && !t->IsAggregate())
+            fn->vars[static_cast<std::size_t>(root->var)].addrTaken = true;  // its address is taken
+        s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
+        VarInfo& v = fn->vars[static_cast<std::size_t>(s.var)];
+        v.isRef = true;
+        v.refLocal = true;
+        v.borrowed = true;
+        v.readOnly = !changeable;
+        v.lentFrom = lent;
+        if (SeesText(t)) {  // round E5, the view rule: what the place looks into
+            std::vector<int> roots;
+            ViewRoots(place, roots);
+            v.viewRoots = roots;
+        }
+        MarkSet(s.var);
+    }
+    // ---- round E6 (X18): `var (a, b) = value` takes a tuple apart: `var $t = value`, then each name is a copy of its
+    // item (a `ref` into $t for an item that owns something, which $t keeps and cleans up). `_` skips an item.
+    bool IsTuple(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        return si.templ >= 0 && si.module == "okay.core" && P.structs[static_cast<std::size_t>(si.templ)].name.compare(0, 5, "Tuple") == 0;
+    }
+    void Destructure(Stmt& s) {
+        const int line = s.line, col = s.col;
+        auto hold = std::make_unique<Stmt>();
+        hold->kind = StmtKind::VarDecl;
+        hold->line = line;
+        hold->col = col;
+        hold->name = "$tuple" + std::to_string(++interpCount_);
+        hold->nameLine = s.nameLine;
+        hold->nameCol = s.nameCol;
+        hold->expr = std::move(s.expr);
+        Statement(*hold);
+        const Type* t = fn->vars[static_cast<std::size_t>(hold->var)].type;
+        if (!IsTuple(t))
+            Fail("OS2160", s.nameLine, s.nameCol, "`var (" + s.names[0] + ", ..) = ..` takes a tuple apart, found " + t->name);
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        if (si.fields.size() != s.names.size())
+            Fail("OS2160", s.nameLine, s.nameCol, "this tuple " + t->name + " has " + Plural(si.fields.size(), "item") +
+                                                      ", and " + std::to_string(s.names.size()) + " names are given");
+        const std::string holder = hold->name;
+        s.body.push_back(std::move(hold));
+        for (std::size_t i = 0; i < s.names.size(); ++i) {
+            if (s.names[i] == "_") continue;
+            auto d = std::make_unique<Stmt>();
+            d->kind = StmtKind::VarDecl;
+            d->line = line;
+            d->col = col;
+            d->name = s.names[i];
+            d->nameLine = s.nameLine;
+            d->nameCol = s.nameCol;
+            d->byRef = NeedsCleanup(si.fields[i].type);
+            d->expr = std::make_unique<Expr>(MakeNode(ExprKind::Field, s.nameLine, s.nameCol));
+            d->expr->text = si.fields[i].name;
+            d->expr->qual = "$tuple";  // the compiler's own reading of an item
+            d->expr->kids.push_back(NameNode(holder, s.nameLine, s.nameCol));
+            Statement(*d);
+            s.body.push_back(std::move(d));
+        }
+        s.names.clear();
+        s.expr.reset();
+        s.var = -1;
+    }
+    // `(a, b)`: a value of the tuple type (A, B), made as okay.core's Tuple2 { item0 = a, item1 = b } (round E6, X18).
+    const Type* TupleType(const std::vector<const Type*>& items, int line, int col) {
+        TypeRef r;
+        r.kind = TypeRef::Kind::Named;
+        r.name = "$tuple";
+        r.line = line;
+        r.col = col;
+        for (const Type* t : items) r.args.push_back(TypeRefOf(t, line, col));
+        return Resolve(r, *mod);
+    }
+    const Type* TupleValue(Expr& e, const Type* want) {
+        if (e.kids.size() > 4)
+            Fail("OS2160", e.line, e.col, "a tuple has at most 4 items: use a struct, whose fields have names");
+        const StructInfo* ws = IsTuple(want) && P.structs[static_cast<std::size_t>(want->structId)].fields.size() == e.kids.size()
+                                   ? &P.structs[static_cast<std::size_t>(want->structId)] : nullptr;
+        std::vector<const Type*> items;
+        for (std::size_t i = 0; i < e.kids.size(); ++i) {
+            const Type* t = Check(*e.kids[i], ws ? ws->fields[i].type : nullptr);
+            if (t == voidT) FailAt("OS2002", *e.kids[i], "expected a value, found void");
+            e.kids[i]->prechecked = true;
+            items.push_back(ws ? ws->fields[i].type : t);
+        }
+        const Type* tt = TupleType(items, e.line, e.col);
+        e.kind = ExprKind::StructLit;
+        e.text = TypeRefOf(tt, e.line, e.col)->name;
+        for (std::size_t i = 0; i < e.kids.size(); ++i) {
+            e.fieldNames.push_back("item" + std::to_string(i));
+            e.fieldLines.push_back(e.kids[i]->line);
+            e.fieldCols.push_back(e.kids[i]->col);
+        }
+        return StructLit(e);
+    }
+    bool QueryLoop(Stmt& s) {
+        (void)s;
+        return false;
+    }
+    // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
+    int CollectionKind(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return 0;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        if (si.templ < 0 || si.module != "okay.collections") return 0;
+        const std::string& n = P.structs[static_cast<std::size_t>(si.templ)].name;
+        return n == "List" ? 1 : n == "Map" ? 2 : 0;
+    }
+    const Type* CollectionArg(const Type* t, std::size_t i) const {
+        return P.structs[static_cast<std::size_t>(t->structId)].targs[i];
+    }
     // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
     // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.
     void ForEachNext(Stmt& s, const Type* ct) {
@@ -9192,6 +9766,8 @@ private:
     // v's text stay good (round E5: `t.suffix = true` does not move the bytes of `t.text`).
     void ChangedPlace(const Expr& place, int v, int line, int col) {
         if (v < 0) return;
+        if (fn->vars[static_cast<std::size_t>(v)].refLocal && fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
+            StaleViews(fn->vars[static_cast<std::size_t>(v)].lentFrom, line, col);  // round E6: changed through a `ref` local
         if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) {
             for (std::size_t i = 0; i < fn->vars.size(); ++i)
                 if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
@@ -9538,7 +10114,9 @@ private:
     }
 
     const Type* StructLit(Expr& e) {
-        const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
+        const StructInfo* found = e.text.compare(0, 5, "$type") == 0 && typeRefs_.count(e.text)  // made by the checker
+                                      ? &P.structs[static_cast<std::size_t>(typeRefs_.at(e.text)->structId)]
+                                      : FindStruct(e.text, *mod, e.line, e.col);
         if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
         if (found->isGeneric || !e.typeArgs.empty()) {
             if (found->isGeneric && e.typeArgs.empty())

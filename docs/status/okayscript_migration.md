@@ -4,6 +4,29 @@ The one record of moving OkayEngine's own code from C++ to OkayScript (owner, 20
 row never disappears. `python3 scripts/okayscript_migration.py check` checks this page (statuses, plans, line counts,
 every engine folder covered); `update` rewrites the Lines column; `count` prints the baseline.
 
+## Ready to migrate: the checklist
+
+What OkayScript must have before batch B1 (and every later batch) starts moving engine code (owner, 2026-12-05:
+"finish the renderer and okayscript to a point where [we] can start migrating the engine over to okayscript"). Each
+item is done, in progress (with its branch) or not started. "Not merged" means the branch is written and tested but
+not on main yet.
+
+| Item | State |
+|---|---|
+| Interop with the engine's C++: `export "C"` lists, slices and `ref` across the boundary, `defer` (round E8) | in progress: done on `claude/handover-e8-interop`, not merged |
+| Visibility (`public`/`internal`/private members), named arguments, `get`/`set` properties (owner points 3, 8, 9) | in progress: done on `claude/handover-syntax-w3`, not merged |
+| Structured threads (round E7: `thread.Gather`, `Each`, `Scope`, `spawn`) | in progress: done in PR #1565 (`claude/dreamy-newton-5vql42`), not merged |
+| One OkayScript runtime per engine binary, `import engine.*` between systems (C1) | in progress: done on `claude/handover-runtime-c1`, not merged |
+| Speed: no migrated system slower than its C++ version | in progress: every integrated system measured at or below its C++ time except where its row says otherwise; the faster-than-C++ work is on `claude2/okayscript-faster-1` |
+| The test-against-C++ harness (`tests/okayscript_compare/`, `tests/test_okayscript_systems.cpp`: each system against its C++ on random inputs, with timings) | done |
+| The switch (`cmake/OkayScriptSystems.cmake`: `-DOKAY_OKAYSCRIPT_SYSTEMS=OFF` or `-DOKAY_OKAYSCRIPT_<NAME>=OFF` goes back to the C++ version) | done |
+| Windows build: the engine cross-built with MinGW with its OkayScript systems, and run on a real Windows machine | in progress: the MinGW build links them; the real-Windows run that refuses a build without them is on `claude/handover-migrate-1` and has not run yet |
+| The OkayRenderer C interface (`engine/include/okay/Render/OkayRenderer/OkayRendererC.h`) usable from OkayScript, for render-side scripts | in progress: the C header is on main (Claude 2's OkayRenderer stage 1); the OkayScript declarations of it (an `extern "C"` module) are not started |
+
+**Who does what.** Claude 2 owns `okayscript/native/`, `tools/okaycodegen/` and `engine/src/Render/`. A migration
+lane (possibly the other Claude) owns `okayscript/engine/` and the engine files of each batch it has claimed in
+`docs/lanes.json` and on #422. A language gap found during migration is asked for on #422, not added inside the batch.
+
 ## Rules for a row
 
 - **Statuses**, in order: Not started; Blocked by missing language capability; Missing capability under development;

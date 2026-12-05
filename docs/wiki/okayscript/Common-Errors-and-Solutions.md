@@ -167,6 +167,12 @@ program. Codes not in this list are not used.
 | OS2156 | a view kept longer than its string (a shallower variable, the caller's place, a class object, a module variable, a new string of the statement, a string inside a class object) | `` `v` lives longer than `s` (declared in a block inside), so it would keep a view of it after it ends ... `` |
 | OS2157 | a function returns a view of its own string, or of a new one | `` this returns a view of `s`, which ends with this function: return a string (string(..)) instead ... `` |
 | OS2158 | a function value that looks into a local string given away with `own` | `` this function value looks into `s` and is given away (`own`): it could run after that changed ... `` |
+| OS2160 | a method's own type parameters or `extend` of a generic type written wrongly: an interface method with type parameters, `extend List<long>`, an interface value passed on as its second base | `` `extend List<long>`: an extend names type parameters (`extend List<T>`), and its methods serve every instance ... `` |
+| OS2161 | `ref` misused: a `ref` local of a new value or of a class object's field, `foreach (ref ..)` over text; a range kept as a value; a slice in a class | `` `ref` names a place that already exists (a variable, a field, an item, or a call with a `ref` result ...) `` |
+| OS2162 | a tuple misused: an item read by name, `var (a, b)` with the wrong count or on a value that is not a tuple, more than 4 items | `` a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a struct ... `` |
+| OS2163 | `foreach` names that do not fit what it walks: a Map with one name, a range with an index, a query that gives two values per turn | `` a Map gives a key and a value: write `foreach (key, value in m)` `` |
+| OS2164 | a lambda in a query that is not one expression, takes the wrong number of values, or is not a function | `` a lambda given to `Keep` is one expression (`(x) => x.hp > 0`): put longer work in a function ... `` |
+| OS2165 | a query used wrongly: a view kept in a variable, `Reversed()` after another step, `Iterate` with nothing that ends it, a query at module level | `` a query view is walked where it is written: walk it with `foreach (x in ..)`, or end it with a result ... `` |
 
 ## Common mistakes and fixes
 
@@ -1819,6 +1825,39 @@ print(v)
 ```
 
 Fix for OS2156: `string m = Make()` then `string_view v = m.AsStr()`, or keep the string: `string v = Make()`.
+
+Round E6 (design note 70) made a slice (`T[]`) a view too: the same three codes stop a slice of a List being used after
+the List changes (OS2155: `long[] v = l.Items()`, then `l.Push(..)`, then `v[0]`; take the slice again after the
+change), a slice kept longer than its array (OS2156), and a function returning a slice of its own array (OS2157: return
+a List with `.ToList()`, or take the items as a parameter). Changing an array's items does not end its slices.
+
+### OS2160 to OS2165: round E6 (methods' type parameters, ref locals, tuples, foreach, queries)
+
+- **OS2160**: an interface method with type parameters of its own (a call through an interface value cannot pick a
+  copy: make it a function, or a method of the types), `extend List<long>` (write `extend List<T>`), or an interface
+  value passed on as its second base (`interface C : A, B`, then `B b = c`: make the B from the struct).
+- **OS2161**: `ref var x = 5` (a `ref` local names a place that exists; write `var x = 5`), a `ref` to a class object's
+  field, `foreach (ref c in text)` (text is read only), a range kept as a value (`var r = (0..10)`: walk it), a slice in
+  a class object (keep a List).
+- **OS2162**: `t.item0` on a tuple (take it apart with `var (a, b) = t`), `var (a, b) = (1, 2, 3)` (name each item, or
+  `_`), a tuple of more than 4 items (use a struct).
+- **OS2163**: `foreach (v in map)` (write `foreach (k, v in map)`), `foreach (i, n in 0..3)` (a range gives one number),
+  `foreach (x in xs.Indexed())` (write `foreach (i, x in ..)`).
+- **OS2164**: a lambda in a query with statements (`(x) => { long y = x * 2  return y > 3 }`: write
+  `(x) => x * 2 > 3`, or call a function), or with the wrong number of parameters for the step.
+- **OS2165**: `var big = xs.Keep(..)` (a view is walked where it is written: end it with `.ToList()` to keep the
+  items, or walk it with foreach), `xs.Keep(..).Reversed()` (write Reversed first), `Iterate(..)` without `First(n)` or
+  a result that stops.
+
+```okayscript error=OS2164
+List<long> xs = List<long>()
+print(xs.Keep((x) => {
+    long y = x * 2
+    return y > 3
+}).Total())
+```
+
+Fix for OS2164: `xs.Keep((x) => x * 2 > 3).Total()`.
 
 ## Runtime panics
 

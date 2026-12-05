@@ -66,7 +66,7 @@ function Work() {
     Res e = Make(6)
     Keep(own e)
     e = Make(7)            // e had moved: nothing to clean up, then it holds 7 again
-    for (int i = 0; i < 3; i++) {
+    for i in 0..3 {
         Res r = Make(100 + i)
         Keep(own r)        // moved out every round: never cleaned up in the loop
     }

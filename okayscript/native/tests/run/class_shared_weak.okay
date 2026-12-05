@@ -29,7 +29,7 @@ shareable class Watcher {
 
 function Copies(own Config c, long n) -> long {
     long sum = 0
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         Config k = c                 // one atomic add and one atomic subtract
         sum += k.level
     }
@@ -38,7 +38,7 @@ function Copies(own Config c, long n) -> long {
 
 function LookMany(own Watcher w, long n) -> long {
     long sum = 0
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         sum += w.Look()
     }
     return sum

@@ -29,7 +29,7 @@ function Work() {
     print(t.AsStr() == "x=")
 
     string big = string("")
-    for (int i = 0; i < 1000; i++) {
+    for i in 0..1000 {
         big.AppendI64(i as long)
     }
     print(big.Length())

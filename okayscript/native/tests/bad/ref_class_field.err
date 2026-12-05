@@ -1,0 +1,1 @@
+bad/ref_class_field.okay:6:13: error OS2161: `ref` cannot name a field of a class object (other references may end or change it): copy the value, or name the object

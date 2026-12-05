@@ -1,0 +1,36 @@
+// Round E6 (X10): methods with type parameters of their own, on a struct and on a generic struct's instances; the
+// type arguments are worked out from the arguments (a lambda's result too) or written. Design note 70.
+import okay.math
+
+struct Pair<A> {
+    A left
+    A right
+    function Map2<U>(this, (A) => U f) -> Pair<U> {
+        return Pair<U> { left = f(left), right = f(right) }
+    }
+    function Fold<R>(this, R start, (R, A) => R f) -> R {
+        return f(f(start, left), right)
+    }
+}
+struct Counter {
+    long n
+    function Echo<T>(this, T value) -> T {
+        return value
+    }
+    function Add<T: math.Number>(ref this, T by) {
+        n += by as long
+    }
+}
+var p = Pair<long> { left = 3, right = 4 }
+var q = p.Map2((x) => x as double * 1.5)
+print(q.left)
+print(q.right)
+print(p.Map2((x) => x > 3).right)
+print(p.Fold(100 as long, (acc, x) => acc - x))
+print(p.Map2<string_view>((x) => if (x > 3) "big" else "small").left)
+var c = Counter { n = 0 }
+print(c.Echo("hi"))
+print(c.Echo(42))
+c.Add(5)
+c.Add(2.9)
+print(c.n)

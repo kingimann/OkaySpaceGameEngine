@@ -21,7 +21,7 @@ function LenBaseOf(unsigned int i) -> unsigned int {
         return 258   // the one exception: 285 means exactly 258, not 227 + 32
     }
     unsigned int b = 3
-    for (unsigned int k = 0; k < i; k++) {
+    for k in 0..i {
         b += 1 << LenExtraOf(k)
     }
     return b
@@ -34,7 +34,7 @@ function DistExtraOf(unsigned int j) -> unsigned int {
 }
 function DistBaseOf(unsigned int j) -> unsigned int {
     unsigned int b = 1
-    for (unsigned int k = 0; k < j; k++) {
+    for k in 0..j {
         b += 1 << DistExtraOf(k)
     }
     return b
@@ -165,7 +165,7 @@ struct Decoder {
         for (unsigned long l = 0; l <= 15; l++) {
             countOf[l] = 0
         }
-        for (unsigned int i = 0; i < n; i++) {
+        for i in 0..n {
             countOf[lens[i] as unsigned long] += 1
         }
         used = n - countOf[0]
@@ -214,7 +214,7 @@ struct Decoder {
             slot += countOf[l]
             fill[l] = 0
         }
-        for (unsigned int sym = 0; sym < n; sym++) {
+        for sym in 0..n {
             unsigned long l = lens[sym] as unsigned long
             if (l == 0) {
                 continue

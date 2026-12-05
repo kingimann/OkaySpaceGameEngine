@@ -6,7 +6,6 @@
 // that uses a uniform array in a loop, a mat4 and a clamped index, and the lit program with one directional light.
 // Exit 77 (skipped) without a display or a GL 4.3 core context.
 #include "test_framework.hpp"
-#include "gl_test_context.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/RHI/PostChain.hpp"
@@ -158,12 +157,17 @@ void Set4(GLuint prog, const char* name, float x, float y, float z, float w) {
 } // namespace
 
 int main() {
-    RUN_SUITE("okr_shaders_gl");
+    RUN_SUITE("okr_shaders_gl");   // dup-allow: the same window start as okayshader_gl, then a 4.3 core context (bgfx's minimum) instead of the default
+    if (!std::getenv("DISPLAY")) { std::cout << "SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"; return 77; }
+    if (!IsCompiledIn(BackendKind::Own)) { std::cout << "SKIP: own platform backend not compiled in\n"; return 77; }
+    g_backend = Get(BackendKind::Own);
+    if (!g_backend || !g_backend->Init(InitFlags{true, false, false})) { std::cout << "SKIP: cannot open the display\n"; return 77; }
+    WindowDesc d;
+    d.title = "okr shaders gl"; d.width = kSize; d.height = kSize; d.opengl = true;
+    auto win = g_backend->MakeWindow(d);
     GLAttributes attrs;
     attrs.major = 4; attrs.minor = 3; attrs.compatibility = false;   // bgfx's OpenGL renderer: 4.3 core at least
-    std::unique_ptr<platform::Window> win;
-    if (const int rc = gltest::OpenContext("okr shaders gl", kSize, kSize, win, attrs)) return rc;
-    g_backend = platform::Default();
+    if (!win || !win->CreateGLContext(attrs) || !win->MakeCurrent()) { std::cout << "SKIP: no GL 4.3 core context\n"; return 77; }
     bool all = true;
     all &= Load(gl.CreateShader, "glCreateShader") && Load(gl.ShaderSource, "glShaderSource") && Load(gl.CompileShader, "glCompileShader");
     all &= Load(gl.GetShaderiv, "glGetShaderiv") && Load(gl.GetShaderInfoLog, "glGetShaderInfoLog") && Load(gl.CreateProgram, "glCreateProgram");

@@ -87,7 +87,7 @@ private:
     std::unordered_map<std::string, TextureHandle> m_textures;
     std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
-    RenderTargetHandle m_target, m_shadow;
+    RenderTargetHandle m_target, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;

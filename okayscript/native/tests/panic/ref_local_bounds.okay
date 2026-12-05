@@ -1,0 +1,5 @@
+// Round E6 (X21): `ref var x = list.At(i)` checks i as At does.
+List<long> xs = List<long>()
+xs.Push(1)
+ref var x = xs.At(4)
+print(x)

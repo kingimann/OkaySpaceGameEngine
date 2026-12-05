@@ -1,12 +1,11 @@
 // OkayRenderer (docs/rendering/okay_renderer.md), headless: the backend choice and its fallback, the OKAY_RENDERER
-// override, the shader container, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
+// override, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
 // the frame logic), the software renderer as the fallback, and the C interface. Pixels on a real API: okay_renderer_gl.
 #include "test_framework.hpp"
 #include "renderer_box_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
-#include "../engine/src/Render/OkayRenderer/bgfx/ShaderBlob.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -80,34 +79,13 @@ int main() {
         CHECK(CheckCaps(noop).empty());
     }
 
-    TEST_STEP("the bgfx shader container");
-    {
-        bgfxblob::Desc d;
-        d.stage = bgfxblob::Stage::Fragment;
-        d.hashIn = 0x1234; d.hashOut = bgfxblob::InterfaceHash("x");
-        bgfxblob::Uniform u; u.name = "u_lights"; u.type = bgfxblob::kTypeVec4 | bgfxblob::kFragmentBit; u.num = 64; u.regIndex = 128; u.regCount = 64;
-        d.uniforms.push_back(u);
-        d.code = {'a', 'b', 'c'};
-        d.d3dTail = true; d.constantBufferSize = 1152;
-        const auto blob = bgfxblob::Write(d);
-        const bgfxblob::Parsed p = bgfxblob::Read(blob);
-        CHECK(p.ok);
-        CHECK(p.version == 14 && p.stage == bgfxblob::Stage::Fragment);
-        CHECK(p.hashIn == 0x1234 && p.hashOut == d.hashOut);
-        CHECK((d.hashOut & 0x80000000u) == 0);   // bit 31 of a fragment hashOut is a flag to bgfx
-        CHECK(p.uniforms.size() == 1 && p.uniforms[0].name == "u_lights" && p.uniforms[0].num == 64 && p.uniforms[0].regIndex == 128);
-        CHECK(p.codeSize == 3);
-        CHECK(blob[0] == 'F' && blob[1] == 'S' && blob[2] == 'H' && blob[3] == 14);
-        CHECK(!bgfxblob::Read(std::vector<std::uint8_t>{'X', 'S', 'H', 14}).ok);
-    }
-
     TEST_STEP("the scene program's sources");
     {
         const ProgramDesc d = SceneProgramDesc();
         bool glsl = false, hlsl = false;
         for (const auto& s : d.sources) {
             if (s.language == ShaderLanguage::Glsl430) glsl = !s.vertex.empty() && s.fragment.find("bgfx_FragColor") != std::string::npos;
-            if (s.language == ShaderLanguage::Hlsl5) hlsl = s.vertex.find("VSMain") != std::string::npos && s.fragment.find("PSMain") != std::string::npos;
+            if (s.language == ShaderLanguage::Hlsl5) hlsl = s.vertex.find("main(") != std::string::npos && s.fragment.find("SV_Target") != std::string::npos;
         }
         CHECK(glsl && hlsl);
         int samplers = 0;
@@ -222,6 +200,12 @@ int main() {
             hlslOnly.sources.push_back({ShaderLanguage::Hlsl5, "x", "y"});
             CHECK(!dev->CreateProgram(hlslOnly).Valid());
             CHECK(dev->LastError().find("no GLSL 4.30 source") != std::string::npos);
+            ProgramDesc reserved;
+            reserved.name = "reserved";
+            reserved.sources.push_back({ShaderLanguage::Glsl430, "void main(){}", "void main(){}"});
+            reserved.uniforms.push_back({"u_model", UniformType::Mat4, 1});
+            CHECK(!dev->CreateProgram(reserved).Valid());
+            CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
             RenderTargetDesc bad; bad.width = 0;
             CHECK(!dev->CreateRenderTarget(bad).Valid());
         }

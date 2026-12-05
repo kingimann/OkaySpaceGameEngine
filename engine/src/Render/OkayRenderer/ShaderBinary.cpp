@@ -44,7 +44,7 @@ struct Reader {
     }
 };
 
-// The engine's string hash (StringId::HashOf, FNV-1a 64) folded to 32 bits.
+// The engine's string hash (StringId, FNV-1a 64) folded to 32 bits.
 std::uint32_t Fnv32(const std::string& s) {
     const std::uint64_t h = StringId::HashOf(s);
     return (std::uint32_t)(h ^ (h >> 32));
@@ -146,14 +146,6 @@ std::uint16_t AttributeId(const std::string& n) {
         return (std::uint16_t)(0x0100 + v);
     }
     return 0;
-}
-
-bool IsPredefinedUniform(const std::string& name) {
-    static const char* k[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj", "u_viewProj", "u_invViewProj",
-                              "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4", "bgfx_indirectArgBase",
-                              "bgfx_numWorkGroups"};
-    for (const char* x : k) if (name == x) return true;
-    return false;
 }
 
 std::uint32_t VaryingHash(const oshader::CompiledProgram& p) {

@@ -35,7 +35,7 @@ rendering foundation are not used.
  okr::SceneRenderer (scene -> draws)  ---- okr::Device (plain types, handles)      <- engine-facing, C++17, no bgfx
         |                                  |
  ------------------------------------------+---------------------------------------
- engine/src/Render/OkayRenderer/bgfx/: BgfxDevice, ShaderBlob                        <- the ONLY bgfx code (C++20)
+ engine/src/Render/OkayRenderer/bgfx/: BgfxDevice                                    <- the ONLY bgfx code (C++20)
         |
  third_party/bgfx: bgfx (+ bx, bimg)  ->  Direct3D 11 / 12, Vulkan, OpenGL, Metal, Noop
  software fallback: RenderMeshesSS (our CPU renderer)
@@ -47,7 +47,7 @@ rendering foundation are not used.
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
 | `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `SceneShaders.cpp` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
-| Shader container | `bgfx/ShaderBlob.hpp/.cpp` | Our writer of bgfx's shader binary (version 14), worked out from bgfx's reader. |
+| Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (sources, uniforms, attributes as plain structs), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
 | The fork | `third_party/bgfx/` | bgfx, bx, bimg at pinned commits, our CMake, `README.okay.md`. |
 
@@ -87,7 +87,7 @@ Only one bgfx device can exist in a process (bgfx is a singleton): a second `Cre
 ## Shaders
 
 bgfx's own shader compiler (shaderc) needs glslang, SPIRV-Cross and SPIRV-Tools, which we do not vendor. OkayRenderer
-writes bgfx's shader container itself (`ShaderBlob`):
+writes bgfx's shader container itself, with the shader pipeline's writer (`WriteShaderBinary`, `ShaderBinary.hpp`):
 
 | Backend | What goes in the container | State |
 |---|---|---|
@@ -99,8 +99,11 @@ writes bgfx's shader container itself (`ShaderBlob`):
 
 The device writes each stage's declarations itself from the program's uniform list (GLSL `uniform` lines; the HLSL
 `cbuffer` at b0, `Texture2D`/`SamplerState` pairs), so the layout in the shader and in the container cannot disagree.
-The shaders agent's branch (`claude2/okayrenderer-shaders-1`) compiles `.okayshader` into bgfx binaries (with a cache and hot
-reload); when it lands, the scene program's SPIR-V and MSL come from there and the hand-written GLSL / HLSL can go.
+The shader pipeline (`claude2/okayrenderer-shaders-1`, merged into this branch; `docs/rendering/okay_renderer_shaders.md`)
+compiles `.okayshader` programs into bgfx containers for every target (GLSL, SPIR-V, MSL, DXBC) with a cache and hot
+reload. A device takes such containers through `ProgramDesc::binaries`. The next step is to draw the scene with its
+`assets/shaders/okr/lit.okayshader` (then Vulkan and Metal get the scene program) and delete the hand-written GLSL / HLSL
+in `SceneShaders.cpp`; stage 1 does not do that yet.
 
 ## The scene material (stage 1)
 
@@ -182,3 +185,24 @@ programs; both a present path instead of read-back.
 | `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene program's sources and vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a source for the device's language refused, the C interface on Noop and on software | headless, every platform |
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer (the D3D11 / D3D12 tests' check) and against the old OpenGL renderer's frame (the reference picture), the unlit colour exact, a red point light, the sun's shadow under a raised box (on vs off), a picture on a material, a transparent object blending | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
+
+## First benchmark run (2026-12-05, this machine)
+
+`OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --size 320x180 --warmup 3 --frames 20` under Xvfb (Mesa llvmpipe,
+a CPU rasterizer, on a shared machine: times are rough), compared with `tests/render_bench/baseline/gl` (60 frames) by
+`compare_runs.py`. Draw calls equal the old OpenGL renderer's in every scene (19, 5979, 396, 202, 228, 66, 75, 380, 90).
+Pictures (mean absolute difference per channel, share of pixels off by more than 8):
+
+| Scene | OkayRenderer vs old GL | Why it differs |
+|---|---|---|
+| simple | 0.33, 0.9% (close) | edges |
+| shadows | 0.82, 2.8% | spot / point shadow tiles not ported |
+| terrain | 0.40, 1.7% | not looked into |
+| many_lights | 1.10, 6.5% | not looked into (65 lights: only 16 drawn, as in the GL renderer) |
+| water | 2.23, 16% | not looked into |
+| many_objects | 4.58, 19% | not looked into (moving objects; the two runs had different frame counts) |
+| particles | 8.62, 23% | no particles inside the frame |
+| post, sky_fog | 66-70, 72-99% | no sky pass and no post chain |
+
+Not a parity verdict: the GL baseline used 60 frames and this run 20, and the differences above are the first leads for
+stage 4, not checked one by one.

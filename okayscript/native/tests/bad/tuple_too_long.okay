@@ -1,0 +1,2 @@
+// Round E6: a tuple has at most 4 items.
+var t = (1, 2, 3, 4, 5)

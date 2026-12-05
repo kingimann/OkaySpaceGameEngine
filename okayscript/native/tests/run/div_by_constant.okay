@@ -42,8 +42,8 @@ function main() {
         xs.Push(i)
     }
     unsigned long bad = 0
-    for (unsigned long k = 0; k < xs.Length(); k++) {
-        unsigned long x = xs[k]
+    foreach (item in xs) {
+        unsigned long x = item
         bad = bad + Same(x, ds[0], x / 3, x % 3) + Same(x, ds[1], x / 5, x % 5) + Same(x, ds[2], x / 6, x % 6)
         bad = bad + Same(x, ds[3], x / 7, x % 7) + Same(x, ds[4], x / 10, x % 10) + Same(x, ds[5], x / 11, x % 11)
         bad = bad + Same(x, ds[6], x / 13, x % 13) + Same(x, ds[7], x / 25, x % 25)

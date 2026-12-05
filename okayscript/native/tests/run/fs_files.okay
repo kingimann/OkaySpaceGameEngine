@@ -98,7 +98,7 @@ function main() {
         try fs.WriteAll(fs.Join(root.AsStr(), "alpha.txt").AsStr(), "a")
         try fs.WriteAll(fs.Join(root.AsStr(), "_under").AsStr(), "")
         List<string> names = try fs.ListDir(root.AsStr())
-        for (unsigned long i = 0; i < names.Length(); i++) {
+        for i in 0..names.Length() {
             print(names.Get(i).AsStr())
         }
     } catch (os.IoError e) {

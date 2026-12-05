@@ -5,8 +5,9 @@
 // bgfx fails a branch that includes them anywhere else. Compiled with C++20 in its own library (okay_renderer_bgfx),
 // because bx needs it; the rest of the engine stays C++17 and sees only okay/Render/OkayRenderer/Device.hpp.
 //
-// Written from bgfx's public header (bgfx/bgfx.h, the pinned version in third_party/bgfx/README.okay.md) and, for the
-// shader container, its reader (ShaderBlob.hpp). Our own code.
+// Written from bgfx's public header (bgfx/bgfx.h, the pinned version in third_party/bgfx/README.okay.md). Shader
+// containers come from OkayRenderer's shader pipeline (okay/Render/OkayRenderer/ShaderBinary.hpp, ShaderCompile.hpp:
+// one writer and one D3DCompile call for the whole engine). Our own code.
 //
 // bgfx runs single-threaded here (BGFX_CONFIG_MULTITHREADED=0): every call is made on the thread that created the device.
 // It starts headless (no window: SwapChain::nwh null): everything is drawn into our own render targets and read back,
@@ -15,7 +16,9 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Core/Log.hpp"
-#include "ShaderBlob.hpp"
+#include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <bgfx/bgfx.h>
 #include <bx/allocator.h>
@@ -23,6 +26,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -31,7 +35,6 @@
 
 #if defined(_WIN32)
 #   include <windows.h>
-#   include <d3dcompiler.h>   // D3DCompile: the engine already links d3dcompiler on Windows
 #elif defined(__linux__) && !defined(__ANDROID__)
 #   include <dlfcn.h>
 #endif
@@ -42,6 +45,18 @@ namespace okr {
 namespace {
 
 std::atomic<bool> g_deviceAlive{false};
+
+// The type-byte flag of a sampler read with a depth compare (bgfx_p.h kUniformCompareBit), and bgfx's id of a 2D texture.
+constexpr std::uint8_t kUniformCompareBit = 0x80;
+constexpr std::uint8_t kTexDimension2D = 0x02;
+
+// The hash two stages of one program agree on (bgfx refuses a pair whose vertex hashOut is not the fragment's hashIn):
+// the engine's string hash of the text that links them, 31 bits (bit 31 of a fragment hashOut is a flag to bgfx).
+std::uint32_t LinkHash(const std::string& text) {
+    const std::uint64_t h = StringId::HashOf(text);
+    const std::uint32_t v = (std::uint32_t)(h ^ (h >> 32)) & 0x7fffffffu;
+    return v ? v : 1u;
+}
 
 // bgfx reports here. fatal() must not end the program: it is remembered and the device stops drawing.
 struct Callback final : bgfx::CallbackI {
@@ -55,7 +70,13 @@ struct Callback final : bgfx::CallbackI {
         if (code != bgfx::Fatal::DebugCheck) failed = true;
         Log::Error("[OkayRenderer] ", fatalText);
     }
-    void traceVargs(const char*, uint16_t, const char*, va_list) override {}
+    // bgfx's trace lines (only in a bgfx built with BGFX_CONFIG_DEBUG=1) go to stderr when OKAY_RENDERER_TRACE is set.
+    void traceVargs(const char* file, uint16_t line, const char* format, va_list args) override {
+        static const bool on = std::getenv("OKAY_RENDERER_TRACE") != nullptr;
+        if (!on) return;
+        std::fprintf(stderr, "[bgfx] %s:%u: ", file ? file : "?", (unsigned)line);
+        std::vfprintf(stderr, format, args);
+    }
     void profilerBegin(const char*, uint32_t, const char*, uint16_t) override {}
     void profilerBeginLiteral(const char*, uint32_t, const char*, uint16_t) override {}
     void profilerEnd() override {}
@@ -111,12 +132,12 @@ bgfx::Attrib::Enum ToBgfx(Attrib a) {
 
 std::uint16_t BlobAttribId(Attrib a) {
     switch (a) {
-        case Attrib::Position:  return bgfxblob::kAttribPosition;
-        case Attrib::Normal:    return bgfxblob::kAttribNormal;
-        case Attrib::Tangent:   return bgfxblob::kAttribTangent;
-        case Attrib::Color0:    return bgfxblob::kAttribColor0;
-        case Attrib::TexCoord0: return bgfxblob::kAttribTexCoord0;
-        case Attrib::TexCoord1: return bgfxblob::kAttribTexCoord1;
+        case Attrib::Position:  return AttributeId("a_position");
+        case Attrib::Normal:    return AttributeId("a_normal");
+        case Attrib::Tangent:   return AttributeId("a_tangent");
+        case Attrib::Color0:    return AttributeId("a_color0");
+        case Attrib::TexCoord0: return AttributeId("a_texcoord0");
+        case Attrib::TexCoord1: return AttributeId("a_texcoord1");
         default:                return 0;
     }
 }
@@ -289,13 +310,13 @@ std::string GlslHeader(const ProgramDesc& d, bool vertex) {
 
 struct HlslLayout {
     std::string header;
-    std::vector<bgfxblob::Uniform> vertexUniforms, fragmentUniforms;
+    std::vector<BinaryUniform> vertexUniforms, fragmentUniforms;
     std::uint16_t cbSize = 0;
 };
 
 HlslLayout BuildHlslLayout(const ProgramDesc& d) {
     HlslLayout L;
-    std::string cb = "cbuffer OkrParams : register(b0) {\n";
+    std::string cb = "cbuffer OkrParams : register(b0) {\n";   // dup-allow: declarations written from a program's uniform list, not a shader
     std::string tex;
     std::uint16_t offset = 0, stage = 0;
     for (const UniformDecl& u : d.uniforms) {
@@ -303,10 +324,10 @@ HlslLayout BuildHlslLayout(const ProgramDesc& d) {
             const bool cmp = u.type == UniformType::ShadowSampler;
             tex += "Texture2D " + u.name + "Tex : register(t" + std::to_string(stage) + ");\n";
             tex += std::string(cmp ? "SamplerComparisonState " : "SamplerState ") + u.name + "Smp : register(s" + std::to_string(stage) + ");\n";
-            bgfxblob::Uniform bu;
+            BinaryUniform bu;
             bu.name = u.name;
-            bu.type = (std::uint8_t)(bgfxblob::kTypeSampler | bgfxblob::kSamplerBit | bgfxblob::kFragmentBit | (cmp ? bgfxblob::kCompareBit : 0));
-            bu.num = 1; bu.regIndex = stage; bu.regCount = 1; bu.texDimension = bgfxblob::kDimension2D;
+            bu.type = (std::uint8_t)(kUniformSampler | kUniformSamplerBit | kUniformFragmentBit | (cmp ? kUniformCompareBit : 0));
+            bu.num = 1; bu.regIndex = stage; bu.regCount = 1; bu.texDimension = kTexDimension2D;
             L.fragmentUniforms.push_back(bu);
             ++stage;
             continue;
@@ -314,12 +335,12 @@ HlslLayout BuildHlslLayout(const ProgramDesc& d) {
         const bool m4 = u.type == UniformType::Mat4;
         const std::uint16_t regs = (std::uint16_t)((m4 ? 4 : 1) * u.count);
         cb += std::string(m4 ? "  float4x4 " : "  float4 ") + u.name + (u.count > 1 ? "[" + std::to_string(u.count) + "]" : std::string()) + ";\n";
-        bgfxblob::Uniform bu;
+        BinaryUniform bu;
         bu.name = u.name;
-        bu.type = m4 ? bgfxblob::kTypeMat4 : bgfxblob::kTypeVec4;
+        bu.type = m4 ? kUniformMat4 : kUniformVec4;
         bu.num = u.count; bu.regIndex = offset; bu.regCount = regs;
         L.vertexUniforms.push_back(bu);
-        bu.type = (std::uint8_t)(bu.type | bgfxblob::kFragmentBit);
+        bu.type = (std::uint8_t)(bu.type | kUniformFragmentBit);
         L.fragmentUniforms.push_back(bu);
         offset = (std::uint16_t)(offset + regs * 16);
     }
@@ -333,26 +354,6 @@ HlslLayout BuildHlslLayout(const ProgramDesc& d) {
     return L;
 }
 
-#if defined(_WIN32)
-bool CompileHlsl(const std::string& text, const char* entry, const char* target, std::vector<std::uint8_t>& out, std::string& err) {
-    ID3DBlob* code = nullptr;
-    ID3DBlob* msgs = nullptr;
-    const HRESULT hr = D3DCompile(text.data(), text.size(), "okay_renderer", nullptr, nullptr, entry, target,
-                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &msgs);
-    if (FAILED(hr) || !code) {
-        err = std::string("HLSL ") + target + " did not compile";
-        if (msgs) err += ": " + std::string((const char*)msgs->GetBufferPointer(), msgs->GetBufferSize());
-        if (msgs) msgs->Release();
-        if (code) code->Release();
-        return false;
-    }
-    const std::uint8_t* p = (const std::uint8_t*)code->GetBufferPointer();
-    out.assign(p, p + code->GetBufferSize());
-    code->Release();
-    if (msgs) msgs->Release();
-    return true;
-}
-#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 class BgfxDevice final : public Device {
@@ -363,8 +364,8 @@ public:
         init.vendorId = BGFX_PCI_ID_NONE;
         init.fallback = false;                 // OkayRenderer chooses the next backend itself and records why
         init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
-        init.swapChain.width = 16;
-        init.swapChain.height = 16;
+        init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
+        init.swapChain.height = 0;
         init.reset = BGFX_RESET_NONE;
         init.callback = &m_cb;
         init.debug = false;
@@ -455,7 +456,8 @@ public:
 
     TextureHandle CreateTexture(const TextureDesc& d, const void* rgba) override {
         m_error.clear();
-        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > m_caps.maxTextureSize || (std::uint32_t)d.height > m_caps.maxTextureSize) {
+        const std::uint32_t maxSize = m_caps.maxTextureSize ? m_caps.maxTextureSize : 16384u;   // Noop reports none
+        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > maxSize || (std::uint32_t)d.height > maxSize) {
             m_error = "texture size out of range"; return {};
         }
         const bgfx::Memory* mem = nullptr;
@@ -512,55 +514,54 @@ public:
         m_error.clear();
         const ProgramSource* src = nullptr;
         for (const ProgramSource& s : d.sources) if (s.language == m_caps.shaderLanguage) src = &s;
-        if (!src) {
+        const ProgramBinary* prebuilt = nullptr;
+        for (const ProgramBinary& b : d.binaries)
+            if (b.language == m_caps.shaderLanguage && !b.vertex.empty() && !b.fragment.empty()) prebuilt = &b;
+        if (!src && !prebuilt) {
             m_error = std::string("program '") + d.name + "' has no " + ShaderLanguageName(m_caps.shaderLanguage) +
                       " source (" + m_caps.rendererName + " needs it)";
             return {};
         }
-        const std::uint32_t link = bgfxblob::InterfaceHash(d.name + "|" + src->vertex);
-        bgfxblob::Desc vs, fs;
-        vs.stage = bgfxblob::Stage::Vertex;   vs.hashIn = bgfxblob::InterfaceHash(d.name); vs.hashOut = link;
-        fs.stage = bgfxblob::Stage::Fragment; fs.hashIn = link; fs.hashOut = bgfxblob::InterfaceHash(d.name + "|out");
-        if (src->language == ShaderLanguage::Glsl430) {
-            // OpenGL finds uniforms by name after linking; the container lists none (as bgfx's own GLSL output does).
-            vs.code = Bytes(GlslHeader(d, true) + src->vertex);
-            fs.code = Bytes(GlslHeader(d, false) + src->fragment);
-        } else if (src->language == ShaderLanguage::Hlsl5) {
-#if defined(_WIN32)
-            const HlslLayout L = BuildHlslLayout(d);
-            std::string err;
-            if (!CompileHlsl(L.header + src->vertex, "VSMain", "vs_5_0", vs.code, err) ||
-                !CompileHlsl(L.header + src->fragment, "PSMain", "ps_5_0", fs.code, err)) {
-                m_error = std::string("program '") + d.name + "': " + err;
+        std::vector<std::uint8_t> vb, fb;
+        if (prebuilt) {   // containers made by the shader pipeline (ShaderCompile.hpp BuildProgram, or its cache)
+            vb = prebuilt->vertex;
+            fb = prebuilt->fragment;
+        } else {
+            const std::uint32_t link = LinkHash(d.name + "|" + src->vertex);
+            ShaderBinary vs, fs;
+            vs.kind = 'V'; vs.hashIn = LinkHash(d.name); vs.hashOut = link;
+            fs.kind = 'F'; fs.hashIn = link; fs.hashOut = LinkHash(d.name + "|out");
+            if (src->language == ShaderLanguage::Glsl430) {
+                // OpenGL finds uniforms by name after linking; the container lists none (as bgfx's own GLSL output does).
+                vs.code = Bytes(GlslHeader(d, true) + src->vertex);
+                fs.code = Bytes(GlslHeader(d, false) + src->fragment);
+            } else if (src->language == ShaderLanguage::Hlsl5) {
+                const HlslLayout L = BuildHlslLayout(d);
+                std::string err;
+                if (!CompileHlsl(L.header + src->vertex, oshader::Stage::Vertex, vs.code, err) ||
+                    !CompileHlsl(L.header + src->fragment, oshader::Stage::Fragment, fs.code, err)) {
+                    m_error = std::string("program '") + d.name + "': " + err;
+                    return {};
+                }
+                vs.uniforms = L.vertexUniforms;   fs.uniforms = L.fragmentUniforms;
+                for (Attrib a : d.attribs) vs.attributes.push_back(BlobAttribId(a));
+                vs.blockSize = fs.blockSize = L.cbSize;
+            } else {
+                m_error = std::string("program '") + d.name + "': " + ShaderLanguageName(src->language) + " sources are taken only as built containers (ProgramDesc::binaries)";
                 return {};
             }
-            vs.uniforms = L.vertexUniforms;   fs.uniforms = L.fragmentUniforms;
-            vs.d3dTail = fs.d3dTail = true;
-            for (Attrib a : d.attribs) vs.attribs.push_back(BlobAttribId(a));
-            vs.constantBufferSize = fs.constantBufferSize = L.cbSize;
-#else
-            m_error = "HLSL is compiled only on Windows";
-            return {};
-#endif
-        } else {
-            m_error = std::string("program '") + d.name + "': " + ShaderLanguageName(src->language) + " is not taken by this backend yet";
-            return {};
+            vb = WriteShaderBinary(vs);
+            fb = WriteShaderBinary(fs);
         }
-        return MakeProgram(d.name, d.uniforms, bgfxblob::Write(vs), bgfxblob::Write(fs));
-    }
-
-    ProgramHandle CreateProgramFromBinaries(const ProgramBinaryDesc& d) override {
-        m_error.clear();
-        if (d.vertex.empty() || d.fragment.empty()) { m_error = std::string("program '") + d.name + "': no shader files"; return {}; }
-        return MakeProgram(d.name, d.uniforms, d.vertex, d.fragment);
-    }
-
-    // Both ways of making a program end here: the uniforms, the two shaders, the program, one frame to surface errors.
-    ProgramHandle MakeProgram(const std::string& name, const std::vector<UniformDecl>& uniforms,
-                              const std::vector<std::uint8_t>& vb, const std::vector<std::uint8_t>& fb) {
+        // bgfx fills these names itself (its predefined uniforms) and refuses to make them: a program must use others.
+        static const char* const kReserved[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj",
+            "u_viewProj", "u_invViewProj", "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4"};
+        for (const UniformDecl& u : d.uniforms)
+            for (const char* r : kReserved)
+                if (u.name == r) { m_error = std::string("program '") + d.name + "': '" + r + "' is a name bgfx keeps for itself"; return {}; }
         Program p;
         // Our uniform handles first, with the declared types and counts: bgfx then finds them by name.
-        for (const UniformDecl& u : uniforms) {
+        for (const UniformDecl& u : d.uniforms) {
             const bgfx::UniformType::Enum t = IsSampler(u.type) ? bgfx::UniformType::Sampler
                                             : u.type == UniformType::Mat4 ? bgfx::UniformType::Mat4 : bgfx::UniformType::Vec4;
             const bgfx::UniformHandle uh = bgfx::createUniform(u.name.c_str(), t, IsSampler(u.type) ? 1 : u.count);
@@ -573,11 +574,11 @@ public:
             if (bgfx::isValid(vsh)) bgfx::destroy(vsh);
             if (bgfx::isValid(fsh)) bgfx::destroy(fsh);
             FreeProgram(p);
-            m_error = std::string("program '") + name + "': bgfx refused a shader";
+            m_error = std::string("program '") + d.name + "': bgfx refused a shader";
             return {};
         }
         p.program = bgfx::createProgram(vsh, fsh, true);
-        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + name + "': bgfx refused to link it"; return {}; }
+        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + d.name + "': bgfx refused to link it"; return {}; }
         // Shader compile errors surface when bgfx runs the creation (the next frame): run one now so a broken program
         // is reported here, not in the middle of a scene.
         RunFrame();
@@ -756,8 +757,9 @@ std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
         if (why) *why = "another OkayRenderer device is running (bgfx allows one per process)";
         return nullptr;
     }
-    // bgfx keeps a little global state between init and shutdown; single-threaded mode needs renderFrame() first.
-    bgfx::renderFrame();
+#if BGFX_CONFIG_MULTITHREADED
+    bgfx::renderFrame();   // a bgfx built with its render thread: this thread renders (single-threaded use)
+#endif
     auto dev = std::make_unique<BgfxDevice>();
     if (!dev->Start(b, why)) { dev.reset(); g_deviceAlive = false; return nullptr; }
     return dev;

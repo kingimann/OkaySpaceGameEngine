@@ -703,8 +703,7 @@ target_link_libraries(okay_engine PUBLIC okay_crypto okay_physcore okay_browser 
 # cycle. OKAY_RENDERER_BGFX=OFF leaves OkayRenderer with the software renderer only.
 if(OKAY_RENDERER_BGFX)
     add_library(okay_renderer_bgfx OBJECT
-        src/Render/OkayRenderer/bgfx/BgfxDevice.cpp
-        src/Render/OkayRenderer/bgfx/ShaderBlob.cpp)
+        src/Render/OkayRenderer/bgfx/BgfxDevice.cpp)
     target_include_directories(okay_renderer_bgfx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(okay_renderer_bgfx PRIVATE okay_bgfx)
     target_compile_features(okay_renderer_bgfx PRIVATE cxx_std_20)

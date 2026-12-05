@@ -70,6 +70,12 @@ enum class ExprKind {
     Interp,     // $"text {hole} text {hole:marks}": kids are the holes, fieldNames the texts around them (one more than
                 // the holes), `marks` each hole's format marks. Checked into `stmt`, a block of appends into the hidden
                 // string variable `var` (the value), or written straight into a string by `s.Append($"..")`
+    // Round E6 (2026-12-05):
+    Range,      // kids[0] .. kids[1]: the whole numbers from kids[0] up to, not including, kids[1]; walked by `for i in`,
+                // `foreach`, or a query (`(0..n).Convert(..)`), not a value of its own
+    Tuple,      // (a, b, ..): a value of an unnamed tuple type (T, U, ..); kids are the items
+    Query,      // a query (`xs.Keep(..).Total()`) compiled into the loop written by hand: `stmt` is that code, which sets
+                // the hidden variable `var` (the value); kids[0] is the source, for the view rule
 };
 
 // A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:
@@ -221,6 +227,8 @@ struct Stmt {
     std::vector<std::unique_ptr<Stmt>> body;  // Block, Unsafe, While body (as one Block), If then/else
     // VarDecl
     std::string name;
+    std::vector<std::string> names;  // VarDecl `var (a, b) = tuple` (round E6): the names, in order ("_" skips one)
+    bool rangeVar = false;           // For made from `for i in a..b` (round E6): `i` is read-only in the body
     int nameLine = 0, nameCol = 0;
     std::unique_ptr<TypeRef> declType;  // null for `var`
     // VarDecl init, Assign rhs, Return value, ExprStmt, If/While condition
@@ -244,6 +252,10 @@ struct Stmt {
     int idxVar = -1;  // ForEach (the index)
     // ForEach over a dynamic list or map (design note 62), filled by the checker: okay.dynamic's LoopItems and Count
     int dynItems = -1, dynCount = -1;
+    // ForEach over okay.collections' List (1: its items, in place) or Map (2: idxVar the key, var the value, slot by
+    // slot), filled by the checker (round E6); `byRef`: written `foreach (ref x in ..)`, the item is the place itself
+    int collKind = 0;
+    bool byRef = false;
     std::vector<MatchArm> arms;  // Match
     std::unique_ptr<Expr> choice;  // TypeChoice: the condition
     // FieldLoop over `c.Fields()` (the values of one case), set when the case loop around it is unrolled: the enum, the
@@ -356,6 +368,7 @@ struct InterfaceDecl {
     bool isPublic = false;
     std::vector<TypeParam> typeParams;  // `interface Container<T>`: a template; each list of type arguments is one interface
     std::shared_ptr<TypeRef> base;  // `interface Solid : Shape`: the interface it extends (its methods come first)
+    std::vector<std::shared_ptr<TypeRef>> moreBases;  // `interface C : A, B` (round E6, X11): B and later ones
     std::vector<FuncDecl> methods;  // a body is the method's default (design note 2.3)
     Attributes attrs;  // round E3
 };

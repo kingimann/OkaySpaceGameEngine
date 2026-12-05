@@ -52,7 +52,7 @@ public unsafe function Offset(ptr<unsigned char> p, unsigned long n, unsigned lo
 public unsafe function Append(ptr<unsigned char> out, unsigned int cp) -> unsigned long { return Utf8Encode(cp, out) }
 
 public unsafe function IsAscii(ptr<unsigned char> p, unsigned long n) -> bool {
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         if (p[i] >= 128) { return false }
     }
     return true
@@ -230,7 +230,7 @@ public unsafe function ToUtf32(ptr<unsigned char> p, unsigned long n, ptr<unsign
 // scalar becomes U+FFFD.
 public unsafe function FromUtf32(ptr<unsigned int> c, unsigned long n, ptr<unsigned char> out) -> unsigned long {
     unsigned long w = 0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         w += Utf8Encode(c[i], out + w)
     }
     return w

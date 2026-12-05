@@ -32,7 +32,7 @@ struct Item {
 }
 
 function Find(List<long> l, long want) -> long? {
-    for (unsigned long i = 0; i < l.Length(); i++) {
+    for i in 0..l.Length() {
         if (l.Get(i) == want) {
             return i as long                 // wrapped in Has
         }

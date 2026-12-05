@@ -1,0 +1,1 @@
+bad/pointer_slice_safe.okay:7:13: error OS2009: a slice of a pointer (`p[a..b]`) needs an `unsafe` block: nothing checks that the items are there

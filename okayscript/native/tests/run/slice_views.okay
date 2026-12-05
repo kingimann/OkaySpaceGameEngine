@@ -1,0 +1,53 @@
+// Round E6 (X22): a function may return a slice of what its caller gave it, and a struct may hold a slice; the view
+// rule keeps a slice from outliving its items or being used after a List it looks into changes. List.Items() is the
+// List's items as a slice. Design note 70.
+struct Window {
+    long[] items
+    unsigned long at
+    function Next(ref this) -> long? {
+        if (at < items.length) {
+            at++
+            return items[at - 1]
+        }
+        return None
+    }
+}
+function Middle(long[] s) -> long[] {
+    return s[1..s.length - 1]
+}
+function Sum(long[] s) -> long {
+    long t = 0
+    foreach (x in s) {
+        t += x
+    }
+    return t
+}
+function Tail(List<long> l) -> long[] {
+    return l.Items()[1..]
+}
+long[6] a = [1, 2, 3, 4, 5, 6]
+print(Sum(Middle(a[..])))
+var w = Window { items = a[2..], at = 0 }
+foreach (x in w) {
+    print(x)
+}
+a[0] = 100                       // an array's items stay where they are: views of it stay good
+print(Sum(a[..2]))
+List<long> l = List<long>()
+l.Push(10)
+l.Push(20)
+l.Push(30)
+print(Sum(l.Items()))
+long[] view = l.Items()
+print(view[1])
+print(Sum(Tail(l)))
+l.Push(40)
+view = l.Items()                 // set again after the List changed
+print(view.length)
+int[] lit = [4, 5, 6]
+print(lit.length)
+unsafe {
+    ptr<long> p = &a[0]
+    long[] raw = p[1..3]
+    print(Sum(raw))
+}

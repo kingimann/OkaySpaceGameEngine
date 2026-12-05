@@ -1308,6 +1308,20 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# okay-render-bench (tools/render_bench, docs/rendering/benchmarks.md): the same fixed scenes, frames, camera path and size on
+# any renderer (--renderer software | gl | d3d11 | d3d12, and OkayRenderer once its adapter is added); writes results.json
+# (FPS, CPU / GPU frame ms, first frame, shader builds, memory, draw calls, state changes) and a picture per scene.
+# render_bench_smoke runs it briefly on the software renderer, checks the output is sane and compares the pictures with
+# the stored baseline (tests/render_bench/baseline/software).
+if(TARGET okay_render_bench)   # tools/render_bench/CMakeLists.txt
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME render_bench_smoke COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_render_bench.py
+                 $<TARGET_FILE:okay_render_bench> ${PROJECT_SOURCE_DIR}/tools/render_bench/compare_runs.py
+                 ${PROJECT_SOURCE_DIR}/tests/render_bench/baseline/software ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(render_bench_smoke PROPERTIES TIMEOUT 300)
+    endif()
+endif()
 # GPU frame benchmark (OpenGL on a hidden window; Mesa llvmpipe under Xvfb here): per scene draws, uploads, constants
 # set, program / material / texture switches, CPU ms and GPU ms (GL timestamp queries). The ctest below is the check:
 # a count above its line in tests/gpu_frame_bench_baseline.txt fails it (times are only reported). Skips (77) without

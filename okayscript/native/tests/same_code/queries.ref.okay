@@ -1,0 +1,103 @@
+// The same program as same_code/queries.okay, with the loops written by hand.
+module queries
+
+struct Unit {
+    int hp
+    int team
+}
+
+function KeepTotal(List<long> xs, long limit) -> long {
+    long total = 0
+    foreach (x in xs) {
+        if (x > limit) {
+            total += x
+        }
+    }
+    return total
+}
+
+function CountAlive(Unit[] units, int team) -> unsigned long {
+    unsigned long n = 0
+    foreach (u in units) {
+        if (u.hp > 0 && u.team == team) {
+            n++
+        }
+    }
+    return n
+}
+
+function SumSquares(long n) -> long {
+    long total = 0
+    for (long i = 0; i < n; i++) {
+        total += i * i
+    }
+    return total
+}
+
+function AnyBig(double[] xs) -> bool {
+    bool found = false
+    foreach (x in xs) {
+        if (x > 100.0) {
+            found = true
+            break
+        }
+    }
+    return found
+}
+
+function Evens(List<long> xs) -> List<long> {
+    List<long> out = List<long>()
+    foreach (x in xs) {
+        if (x % 2 == 0) {
+            out.Push(x)
+        }
+    }
+    return out
+}
+
+function Walk(int[] a) -> long {
+    long t = 0
+    foreach (i, v in a) {
+        t += (i as long) * (v as long)
+    }
+    return t
+}
+
+function Big(List<long> xs) -> long {
+    long t = 0
+    foreach (x in xs) {
+        if (x > 3) {
+            long y = x * 2
+            t += y
+        }
+    }
+    return t
+}
+
+function ValueTotal(Map<int, long> m) -> long {
+    long t = 0
+    foreach (k, v in m) {
+        t += v
+    }
+    return t
+}
+
+function main() {
+    List<long> xs = List<long>()
+    for (long i = 0; i < 10; i++) {
+        xs.Push(i)
+    }
+    print(KeepTotal(xs, 4))
+    Unit[3] us = [Unit { hp = 3, team = 1 }, Unit { hp = 0, team = 1 }, Unit { hp = 9, team = 2 }]
+    print(CountAlive(us[..], 1))
+    print(SumSquares(10))
+    double[2] ds = [1.0, 200.0]
+    print(AnyBig(ds[..]))
+    print(Evens(xs).Length())
+    print(Walk([1, 2, 3]))
+    print(Big(xs))
+    Map<int, long> m = Map<int, long>()
+    m.Set(1, 5)
+    m.Set(2, 6)
+    print(ValueTotal(m))
+}

@@ -123,13 +123,34 @@ okay.text's names):
   and quotes (it would read as format marks). In code files; a file with "okayscript-migrate: keep" (the hand-written
   side of tests/same_code/interp_append) or that names OS2153 (the test of the old names) is left as it is.
 
+Step 8, opt-in with --loops (alone; round E6, design note 70: `foreach` over a List, ranges):
+
+    for (unsigned long i = 0; i < units.Length(); i++) {      foreach (unit in units) {
+        total += units[i].hp                            ->        total += unit.hp
+    }                                                         }
+    for (int i = 0; i < 8; i++) { .. }                  ->    for i in 0..8 { .. }
+
+  An index loop becomes a foreach only when the loop is written exactly so (index from 0, `<` the collection's
+  `.Length()` or `.length`, `++`, a brace at the end of the line and the closing brace at the loop's indentation), the
+  collection is a name or a field chain, and in the body the index appears only as `xs[i]` (or `xs.Get(i)`), the
+  collection only there, and nothing is assigned through `xs[i]` or calls a method on it (a foreach's item is read
+  only, and the collection cannot change while it is walked). The item takes the collection's name without its last
+  `s` (`units` -> `unit`) when that word is not used in the file, else `item`. A loop over a constant count becomes
+  `for i in 0..N` when its index is an `int` (the type a range of literals has) that the body does not change, and
+  `for (T i = 0; i < n; i++)` becomes `for i in 0..n` when n is a local or a parameter of type T declared in the file
+  that the body does not change (or `xs.length` of an array or slice, or `xs.Length()` of a List the body only reads
+  or changes items of, with T `unsigned long`). Both
+  compile to the loop they replace, without the per-item bounds checks of `xs[i]` (tests/same_code/queries.okay).
+  In code files; a file with "okayscript-migrate: keep", the benchmarks (tests/compare, whose text bench_check.py
+  scales) and the tests whose expected output names columns (bad/, panic/) are left as they are.
+
   okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--maths-only|
-                              --toplevel|--text-tools] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
+                              --toplevel|--text-tools|--loops] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
                                                          names; --modules-only: step 3; --wrapping-only: step 4;
                                                          --maths-only: step 5; with none, all five; --toplevel: step 6
-                                                         only; --text-tools: step 7 only)
+                                                         only; --text-tools: step 7 only; --loops: step 8 only)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -1282,7 +1303,149 @@ def text_tools(src):
     return "\n".join(out)
 
 
+LOOP_HEAD = re.compile(r"^(\s*)for \((?:unsigned long|long|int|unsigned int) (\w+) = 0; \2 < "
+                       r"((?:this\.)?\w+(?:\.\w+)*)\.(Length\(\)|length); \2\+\+\) \{\s*$")
+COUNT_HEAD = re.compile(r"^(\s*)for \(int (\w+) = 0; \2 < (\d+); \2\+\+\) \{\s*$")
+BOUND_HEAD = re.compile(r"^(\s*)for \(((?:unsigned )?(?:long|int)) (\w+) = 0; \3 < "
+                        r"(\w+|(?:this\.)?\w+(?:\.\w+)*\.(?:Length\(\)|length)); \3\+\+\) \{\s*$")
+LOOP_STATS = {"foreach": 0, "range": 0, "seen": 0}
+ASSIGN_AFTER = re.compile(r"^(?:\.\w+|\[[^\]]*\])*\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--|\+%=|-%=|\*%=)")
+CALL_AFTER = re.compile(r"^(?:\.\w+)*\.\w+\s*\(")
+
+
+def _closing_brace(lines, i, indent):
+    """The index of the line that closes the loop opened on line i (the first line at `indent` that is `}`), or -1."""
+    for j in range(i + 1, len(lines)):
+        if lines[j].strip() and not lines[j].startswith(indent + " ") and lines[j] != indent + "}":
+            return -1
+        if lines[j] == indent + "}":
+            return j
+    return -1
+
+
+def _changes(name, body):
+    return re.search(r"(?<![\w.])" + re.escape(name) + r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|\+%=|-%=|\*%=|\+\+|--)|"
+                     r"(?:\+\+|--)\s*" + re.escape(name) + r"\b|ref\s+" + re.escape(name) + r"\b", body)
+
+
+def _bound_range(lines, i, b, src):
+    """`for (T i = 0; i < n; i++)` -> `for i in 0..n` when n is a local or a parameter of type T in this file that the
+    body does not change, or a length (`xs.length`, `xs.Length()` with T unsigned long) the body cannot change; the
+    index itself unchanged. Rewrites line i and says whether it did."""
+    indent, ty, idx, bound = b.group(1), b.group(2), b.group(3), b.group(4)
+    end = _closing_brace(lines, i, indent)
+    if end < 0:
+        return False
+    body = "\n".join(lines[i + 1:end])
+    if _changes(idx, body):
+        return False
+    if "." not in bound:
+        # a local with a value (`T n = ..`) or a parameter (`(T n`, `, T n`), of the index's own type; not a field
+        decl = re.search(r"(?:^|[(,]\s*|\n\s*)" + re.escape(ty) + r"\s+" + re.escape(bound) + r"\s*(?:=(?!=)|[,)])", src)
+        if not decl or _changes(bound, body) or re.search(r"=>[^\n]*\b" + re.escape(bound) + r"\b", src):
+            return False
+    else:
+        if ty != "unsigned long":
+            return False
+        coll = bound.rsplit(".", 1)[0]
+        list_bound = bound.endswith("Length()")
+        if list_bound:
+            if not re.search(r"List<[^\n=]*>\s+" + re.escape(coll.split(".")[-1]) + r"\b", src):
+                return False  # a string's or a view's length: left alone
+            # the List is only read, or its items changed, in the body: its length stays
+            for u in re.finditer(r"(?<![\w.])" + re.escape(coll) + r"\b(.?)(\w*)", body):
+                nxt, word = u.group(1), u.group(2)
+                if not (nxt == "[" or (nxt == "." and word in ("Get", "At", "Length"))):
+                    return False
+            if re.search(r"(?<![\w.])" + re.escape(coll) + r"\s*(?:=(?!=))", body):
+                return False
+        elif not re.search(r"\w+\[\w*\]\s+" + re.escape(coll.split(".")[-1]) + r"\b", src):
+            return False  # `.length` of an array or slice declared here (their length cannot change)
+    lines[i] = f"{indent}for {idx} in 0..{bound} {{"
+    return True
+
+
+def loops(src):
+    """Step 8 on one code file."""
+    if KEEP in src:
+        return src
+    lines = src.split("\n")
+    words = set(IDENT.findall(src))
+    i = 0
+    while i < len(lines):
+        m = LOOP_HEAD.match(lines[i])
+        c = None if m else COUNT_HEAD.match(lines[i])
+        if not m and not c:
+            b = BOUND_HEAD.match(lines[i])
+            if b and _bound_range(lines, i, b, src):
+                LOOP_STATS["seen"] += 1
+                LOOP_STATS["range"] += 1
+            elif b:
+                LOOP_STATS["seen"] += 1
+            i += 1
+            continue
+        LOOP_STATS["seen"] += 1
+        indent = (m or c).group(1)
+        end = _closing_brace(lines, i, indent)
+        if end < 0:
+            i += 1
+            continue
+        body = "\n".join(lines[i + 1:end])
+        idx = (m or c).group(2)
+        if c:
+            # `for (int i = 0; i < 8; i++)`: a range of an int the body does not change
+            n = int(c.group(3))
+            changed = re.search(r"\b" + idx + r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|\+\+|--)|(?:\+\+|--)\s*" + idx + r"\b|ref\s+" + idx + r"\b", body)
+            if n < 2 ** 31 and not changed:
+                lines[i] = f"{indent}for {idx} in 0..{n} {{"
+                LOOP_STATS["range"] += 1
+            i += 1
+            continue
+        coll = m.group(3)
+        uses = [re.escape(coll) + r"\[" + idx + r"\]", re.escape(coll) + r"\.Get\(" + idx + r"\)"]
+        use = re.compile("(?:" + "|".join(uses) + ")")
+        ok = True
+        for u in use.finditer(body):
+            rest = body[u.end():]
+            if ASSIGN_AFTER.match(rest) or CALL_AFTER.match(rest) or body[:u.start()].rstrip().endswith("ref"):
+                ok = False
+        stripped = use.sub("", body)
+        if re.search(r"\b" + idx + r"\b", stripped):
+            ok = False  # the index is used for something else
+        root = coll.split(".")[-1]
+        if re.search(r"(?<![\w.])" + re.escape(coll) + r"\b", stripped) or re.search(r"\b" + re.escape(root) + r"\b", stripped):
+            ok = False  # the collection is used otherwise (it cannot change while foreach walks it)
+        if not use.search(body):
+            ok = False
+        # only a List, an array or a slice declared in this file (`List<T> xs`, `int[4] xs`, `long[] xs`): a string
+        # or a string_view would be walked by character, not by byte
+        if not re.search(r"(?:List<[^\n=]*>|\w+\[\w*\])\s+" + re.escape(root) + r"\b", src):
+            ok = False
+        if '"' in body and re.search(r'\$"[^"]*\{[^}]*' + re.escape(coll), body):
+            ok = False  # inside an interpolated string's hole: left to a person
+        if not ok:
+            b = BOUND_HEAD.match(lines[i])
+            if b and _bound_range(lines, i, b, src):
+                LOOP_STATS["range"] += 1  # not a foreach, but a range over the length
+            i += 1
+            continue
+        single = root[:-1] if root.endswith("s") and len(root) > 3 else ""
+        name = single if single and single not in words and single != idx else "item"
+        if name in words:
+            i += 1
+            continue
+        words.add(name)
+        lines[i] = f"{indent}foreach ({name} in {coll}) {{"
+        for k in range(i + 1, end):
+            lines[k] = use.sub(name, lines[k])
+        LOOP_STATS["foreach"] += 1
+        i = end + 1
+    return "\n".join(lines)
+
+
 def convert(text, kind, steps=2):
+    if steps == 9:  # --loops
+        return loops(text) if kind == "code" else text
     if steps == 8:  # --text-tools
         return text_tools(text) if kind == "code" else text
     if steps == 7:  # --toplevel
@@ -1545,6 +1708,38 @@ def self_test():
         if got != want:
             bad += 1
             print(f"FAIL text_tools: {src!r}\n  want {want!r}\n  got  {got!r}")
+    loop_cases = [
+        ('List<Unit> units = List<Unit>()\nfor (unsigned long i = 0; i < units.Length(); i++) {\n    total += units[i].hp\n}\n',
+         'List<Unit> units = List<Unit>()\nforeach (unit in units) {\n    total += unit.hp\n}\n'),
+        ('long[4] a\nfor (unsigned long i = 0; i < a.length; i++) {\n    print(a[i])\n}\n',
+         'long[4] a\nforeach (item in a) {\n    print(item)\n}\n'),
+        # changed through the item, a method called on it, the index used otherwise: not a foreach, a range
+        ('List<P> ps = List<P>()\nfor (unsigned long i = 0; i < ps.Length(); i++) {\n    ps[i].hp = 0\n}\n',
+         'List<P> ps = List<P>()\nfor i in 0..ps.Length() {\n    ps[i].hp = 0\n}\n'),
+        ('List<string> ws = List<string>()\nfor (unsigned long i = 0; i < ws.Length(); i++) {\n    ws[i].Append("!")\n}\n',
+         'List<string> ws = List<string>()\nfor i in 0..ws.Length() {\n    ws[i].Append("!")\n}\n'),
+        ('long[4] a\nfor (unsigned long i = 0; i < a.length; i++) {\n    print(a[i] * i)\n}\n',
+         'long[4] a\nfor i in 0..a.length {\n    print(a[i] * i)\n}\n'),
+        ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs.Push(xs[i])\n}\n', None),
+        # a string_view is walked by character: an index loop over its bytes stays
+        ('string_view s = "ab"\nfor (unsigned long i = 0; i < s.length; i++) {\n    print(s[i])\n}\n', None),
+        ('for (int i = 0; i < 8; i++) {\n    print(i)\n}\n', 'for i in 0..8 {\n    print(i)\n}\n'),
+        ('for (int i = 0; i < 8; i++) {\n    i += 1\n}\n', None),
+        ('for (long i = 0; i < 8; i++) {\n    print(i)\n}\n', None),
+        ('long n = 5\nfor (long i = 0; i < n; i++) {\n    print(i)\n}\n', 'long n = 5\nfor i in 0..n {\n    print(i)\n}\n'),
+        ('long n = 5\nfor (long i = 0; i < n; i++) {\n    n--\n}\n', None),
+        ('int n = 5\nfor (long i = 0; i < n; i++) {\n    print(i)\n}\n', None),
+        ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs[i] = xs[i] * i\n}\n',
+         'List<long> xs = List<long>()\nfor i in 0..xs.Length() {\n    xs[i] = xs[i] * i\n}\n'),
+        ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs.Push(i)\n}\n', None),
+        ('struct S {\n    long count\n    function F(this) {\n        for (long i = 0; i < count; i++) {\n'
+         '            print(i)\n        }\n    }\n}\n', None),
+    ]
+    for src, want in loop_cases:
+        got = loops(src)
+        if got != (want if want is not None else src):
+            bad += 1
+            print(f"FAIL loops: {src!r}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
@@ -1570,7 +1765,7 @@ def main(argv):
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
     steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
              else 5 if "--wrapping-only" in argv else 6 if "--maths-only" in argv else 7 if "--toplevel" in argv
-             else 8 if "--text-tools" in argv else 2)
+             else 8 if "--text-tools" in argv else 9 if "--loops" in argv else 2)
     NATIVE[0] = "--native" in argv
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
@@ -1597,6 +1792,9 @@ def main(argv):
         print(f"okayscript_migrate_types: --text-tools: {TEXT_STATS['runs']} run(s) of appends, "
               f"{TEXT_STATS['lines_before']} lines -> {TEXT_STATS['lines_after']} "
               f"({TEXT_STATS['lines_before'] - TEXT_STATS['lines_after']} fewer)")
+    if steps == 9:
+        print(f"okayscript_migrate_types: --loops: {LOOP_STATS['seen']} index loop(s) of the shapes looked at, "
+              f"{LOOP_STATS['foreach']} became foreach, {LOOP_STATS['range']} became `for i in 0..N`")
     print(f"okayscript_migrate_types: {changed} file(s) {'need rewriting' if check else 'rewritten'}")
     return 1 if (check and changed) else 0
 

@@ -6,7 +6,7 @@ import okay.sync
 sync.Atomic<long> hits
 
 function Count(long n) {
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         hits.Add(1, sync.Order.Relaxed)
     }
 }

@@ -21,7 +21,7 @@ import okay.mem
 // `int` shift count with 32 stray bits on top, OS2020 "shift past the width"; reported in design note 59.10.)
 function Pow2(unsigned long k) -> unsigned long {
     unsigned long v = 1
-    for (unsigned long i = 0; i < k; i++) {
+    for i in 0..k {
         v = v * 2
     }
     return v
@@ -70,21 +70,21 @@ function BlkExtraOf(unsigned long c) -> unsigned long {
 }
 function InsBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 0
-    for (unsigned long k = 0; k < c; k++) {
+    for k in 0..c {
         b += Pow2(InsExtraOf(k))
     }
     return b
 }
 function CopyBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 2
-    for (unsigned long k = 0; k < c; k++) {
+    for k in 0..c {
         b += Pow2(CopyExtraOf(k))
     }
     return b
 }
 function BlkBaseOf(unsigned long c) -> unsigned long {
     unsigned long b = 1
-    for (unsigned long k = 0; k < c; k++) {
+    for k in 0..c {
         b += Pow2(BlkExtraOf(k))
     }
     return b
@@ -460,7 +460,7 @@ unsafe function BuildCode(ptr<unsigned char> lens, unsigned long size, ref Pool 
     unsigned long kraft = 0
     unsigned long used = 0
     unsigned long only = 0
-    for (unsigned long s = 0; s < size; s++) {
+    for s in 0..size {
         unsigned long l = lens[s] as unsigned long
         if (l == 0) {
             continue
@@ -507,11 +507,11 @@ unsafe function BuildCode(ptr<unsigned char> lens, unsigned long size, ref Pool 
         w[h + 1 + l] = (first[l] | (count[l] << 16)) as unsigned int
         w[h + 17 + l] = start[l] as unsigned int
     }
-    for (unsigned long i = 0; i < tableSize; i++) {
+    for i in 0..tableSize {
         w[t + i] = 0
     }
     ptr<unsigned short> sorted = (w + t + tableSize) as ptr<unsigned short>
-    for (unsigned long s = 0; s < size; s++) {
+    for s in 0..size {
         unsigned long l = lens[s] as unsigned long
         if (l == 0) {
             continue
@@ -604,7 +604,7 @@ unsafe function ReadLengthOfLength(ref Bits b) -> long {
 // Reads one prefix code over an alphabet of `size` symbols (section 3.4 simple, 3.5 complex): its T, or minus an error.
 unsafe function ReadCode(unsigned long size, ref Pool p, ref Bits b) -> long {
     unsigned char[704] lens
-    for (unsigned long i = 0; i < size; i++) {
+    for i in 0..size {
         lens[i] = 0
     }
     unsigned long hskip = b.Get(2)
@@ -612,12 +612,12 @@ unsafe function ReadCode(unsigned long size, ref Pool p, ref Bits b) -> long {
         unsigned long nsym = b.Get(2) + 1
         unsigned long width = BitsFor(size)
         unsigned long[4] sym
-        for (unsigned long i = 0; i < nsym; i++) {
+        for i in 0..nsym {
             sym[i] = b.Get(width)
             if (sym[i] >= size) {
                 return -(kSimpleRange as long)
             }
-            for (unsigned long j = 0; j < i; j++) {
+            for j in 0..i {
                 if (sym[j] == sym[i]) {
                     return -(kSimpleRepeat as long)
                 }
@@ -632,7 +632,7 @@ unsafe function ReadCode(unsigned long size, ref Pool p, ref Bits b) -> long {
         }
         // the shapes of section 3.4: {1, 1}, {1, 2, 2}, {2, 2, 2, 2}, {1, 2, 3, 3}
         unsigned char[20] shapes = [0, 0, 0, 0, 1, 1, 0, 0, 1, 2, 2, 0, 2, 2, 2, 2, 1, 2, 3, 3]
-        for (unsigned long i = 0; i < nsym; i++) {
+        for i in 0..nsym {
             lens[sym[i]] = shapes[shape * 4 + i]
         }
         long st = BuildCode(&lens as ptr<unsigned char>, size, ref p)
@@ -709,7 +709,7 @@ unsafe function ReadCode(unsigned long size, ref Pool p, ref Bits b) -> long {
         if (s == 16) {
             value = prev
         }
-        for (long k = 0; k < add; k++) {
+        for k in 0..add {
             lens[i] = value as unsigned char
             i++
         }
@@ -833,7 +833,7 @@ unsafe function NextInBlock(ref Blocks k, ptr<unsigned int> w, ref Bits b) -> bo
 
 // ---- context maps (section 7.3): an error code
 unsafe function ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsigned long size, ref Pool p, ref Bits b) -> int {
-    for (unsigned long i = 0; i < size; i++) {
+    for i in 0..size {
         map[i] = 0
     }
     if (trees < 2) {
@@ -879,7 +879,7 @@ unsafe function ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsi
             order[k] = k as unsigned char
         }
         ptr<unsigned char> op = &order as ptr<unsigned char>
-        for (unsigned long k = 0; k < size; k++) {
+        for k in 0..size {
             unsigned long pos = map[k] as unsigned long
             unsigned char value = op[pos]
             mem.MoveBytes(op + 1, op, pos)
@@ -887,7 +887,7 @@ unsafe function ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsi
             map[k] = value
         }
     }
-    for (unsigned long k = 0; k < size; k++) {
+    for k in 0..size {
         if (map[k] as unsigned long >= trees) {
             return kMapMissingTree
         }
@@ -1004,7 +1004,7 @@ unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allow
             }
             unsigned long skipBytes = bits.Get(2)
             unsigned long skip = 0
-            for (unsigned long k = 0; k < skipBytes; k++) {
+            for k in 0..skipBytes {
                 unsigned long value = bits.Get(8)
                 if (k == skipBytes - 1 && skipBytes > 1 && value == 0) {
                     return kMetaZeroByte
@@ -1029,7 +1029,7 @@ unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allow
         }
         unsigned long nibbles = mn + 4
         unsigned long mlen = 0
-        for (unsigned long k = 0; k < nibbles; k++) {
+        for k in 0..nibbles {
             unsigned long nib = bits.Get(4)
             if (k == nibbles - 1 && nibbles > 4 && nib == 0) {
                 return kMlenZeroNibble
@@ -1100,7 +1100,7 @@ unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allow
             return kTreeCount
         }
         unsigned long distAlphabet = 16 + ndirect + (48 << npostfix)
-        for (unsigned long k = 0; k < litTrees; k++) {
+        for k in 0..litTrees {
             long c = ReadCode(256, ref pool, ref bits)
             if (c < 0) {
                 return (-c) as int
@@ -1114,7 +1114,7 @@ unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allow
             }
             m.insT[k] = c as unsigned int
         }
-        for (unsigned long k = 0; k < distTrees; k++) {
+        for k in 0..distTrees {
             long c = ReadCode(distAlphabet, ref pool, ref bits)
             if (c < 0) {
                 return (-c) as int
@@ -1125,13 +1125,13 @@ unsafe function DecodeInto(ptr<unsigned char> input, unsigned long n, bool allow
             return kCutOff
         }
         ptr<unsigned int> w = pool.w   // fixed from here to the end of the meta-block
-        for (unsigned long k = 0; k < litTrees; k++) {
+        for k in 0..litTrees {
             m.litMask[k] = MaskOf(w, m.litT[k] as unsigned long)
         }
         for (unsigned long k = 0; k < m.b1.types; k++) {
             m.insMask[k] = MaskOf(w, m.insT[k] as unsigned long)
         }
-        for (unsigned long k = 0; k < distTrees; k++) {
+        for k in 0..distTrees {
             m.distMask[k] = MaskOf(w, m.distT[k] as unsigned long)
         }
 

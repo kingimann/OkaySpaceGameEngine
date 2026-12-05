@@ -81,6 +81,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_white);
     m_dev.Destroy(m_target);
     m_dev.Destroy(m_shadow);
+    m_dev.Destroy(m_noShadow);
     m_dev.Destroy(m_prog);
     m_dev.Destroy(m_shadowProg);
 }
@@ -96,6 +97,11 @@ bool SceneRenderer::Init() {
     const std::uint8_t white[4] = {255, 255, 255, 255};
     TextureDesc td; td.width = td.height = 1;
     m_white = m_dev.CreateTexture(td, white);
+    // A shadow-map stand-in for frames without the sun's atlas: OpenGL refuses a draw whose 2D and shadow samplers both
+    // read texture unit 0, which an unbound shadow sampler would do.
+    RenderTargetDesc sd;
+    sd.width = sd.height = 4; sd.color = false; sd.depth = true; sd.depthSampled = true;
+    m_noShadow = m_dev.CreateRenderTarget(sd);
     return true;
 }
 
@@ -222,12 +228,8 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
                 const Frustum lightFr = Frustum::FromVP(plan.cascade[c].vp);
                 for (const auto& up : scene.Objects()) {
                     GameObject* go = up.get();
-                    if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) continue;
-                    auto* mr = go->GetComponent<MeshRenderer>();
-                    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows || mr->color.a < 0.999f) continue;
-                    const Mesh* mesh = vis.ShadowMesh(go, mr);
-                    if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) continue;
-                    if (CulledByFrustum(lightFr, go, mr)) continue;
+                    const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr);   // the casters every GPU renderer draws
+                    if (!mesh) continue;
                     const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
                     const MeshEntry* e = MeshFor(*mesh, dynamic);
                     if (dynamic) {
@@ -306,7 +308,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         casSphere[c * 4 + 2] = plan.cascade[c].center.z; casSphere[c * 4 + 3] = plan.cascade[c].radius;
         casTexel[c] = plan.cascade[c].texelWorld;
     }
-    const TextureHandle shadowTex = shadowOn ? m_dev.RenderTargetDepth(m_shadow) : TextureHandle{};
+    const TextureHandle shadowTex = m_dev.RenderTargetDepth(shadowOn ? m_shadow : m_noShadow);
 
     for (const visibility::Item& it : vis.items) {
         GameObject* go = it.go;
@@ -339,7 +341,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
             tex.Valid() ? 1.0f : 0.0f, mr->receiveShadows ? 1.0f : 0.0f, 0, 0,
             mr->rimColor.r, mr->rimColor.g, mr->rimColor.b, mr->rimStrength};
         Uniform("u_mvp", mvp.m);
-        Uniform("u_model", model.m);
+        Uniform("u_object", model.m);
         Uniform("u_frame", frame, 4);
         Uniform("u_sky", skyc, 3);
         Uniform("u_fog", fog, 3);
@@ -354,8 +356,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         m_dev.SetTexture(0, m_u["s_albedo"], tex.Valid() ? tex : m_white, picture);
         SamplerDesc cmp;
         cmp.clamp = true; cmp.compareLessEqual = true;
-        // Without a shadow atlas the shader never reads stage 1; it still needs a texture bound on some APIs.
-        if (shadowTex.Valid()) m_dev.SetTexture(1, m_u["s_shadow"], shadowTex, cmp);
+        m_dev.SetTexture(1, m_u["s_shadow"], shadowTex, cmp);   // without the atlas: the stand-in (never read: u_shadow says off)
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         if (alpha < 0.999f) { st.alphaBlend = true; st.depthWrite = false; }

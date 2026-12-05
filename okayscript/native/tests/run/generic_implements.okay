@@ -37,7 +37,7 @@ struct Pair<A, B> : Sized {
 
 function Total(List<Sized> all) -> unsigned long {
     unsigned long n = 0
-    for (unsigned long i = 0; i < all.Length(); i++) {
+    for i in 0..all.Length() {
         n = n + all.Get(i).Count()
     }
     return n

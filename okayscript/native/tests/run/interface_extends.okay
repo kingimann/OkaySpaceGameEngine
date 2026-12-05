@@ -72,7 +72,7 @@ function Run() {
     all.Push(c)
     all.Push(lb)
     double t = 0.0
-    for (unsigned long i = 0; i < all.Length(); i++) {
+    for i in 0..all.Length() {
         t = t + all.Get(i).Area()
     }
     print(t)                            // 1 + 24 + 6

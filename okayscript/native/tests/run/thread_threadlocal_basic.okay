@@ -6,7 +6,7 @@ threadlocal long counter = 5
 threadlocal string_view label = "start"
 
 function Bump(long n) -> long {
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         counter++
     }
     return counter

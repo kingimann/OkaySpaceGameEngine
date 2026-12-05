@@ -1,0 +1,33 @@
+// Round E6 (syntax plan point 6): `for i in a..b` walks the whole numbers from a up to, not including, b; the end is
+// worked out once; `foreach (i in a..b)` is the same. Design note 70.
+for i in 0..3 {
+    print(i)
+}
+long n = 4
+long t = 0
+for i in 1..n {
+    t += i
+    n = 100                    // the end was worked out before the loop
+}
+print(t)
+for i in 5..5 {
+    print(-1)                  // an empty range
+}
+foreach (c in 'a' as unsigned int..'d' as unsigned int) {
+    print(c as char)
+}
+unsigned long big = 18446744073709551615
+unsigned long last = 0
+for i in big - 3..big {
+    last = i                   // no step past the end, so no overflow
+}
+print(last)
+for i in 0..10 {
+    if (i == 2) {
+        continue
+    }
+    if (i == 4) {
+        break
+    }
+    print(i * 100)
+}

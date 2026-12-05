@@ -125,7 +125,7 @@ struct Writer {
     }
     unsafe function Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
         Room(n)
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             data[size + i] = from[i]
         }
         size += n
@@ -139,7 +139,7 @@ struct Writer {
 // again.
 unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned long maxBits, ptr<unsigned char> lens) {
     unsigned int[286] freq
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         freq[i] = freqIn[i]
     }
     unsigned long[286] leaves
@@ -149,7 +149,7 @@ unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned
     unsigned long[572] depth
     while (true) {
         unsigned long count = 0
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             lens[i] = 0
             if (freq[i] != 0) {
                 leaves[count] = i
@@ -172,7 +172,7 @@ unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned
             }
             leaves[j] = sym
         }
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             w[i] = freq[leaves[i]] as unsigned long
         }
         unsigned long nextLeaf = 0
@@ -208,7 +208,7 @@ unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned
             k--
         }
         unsigned long maxD = 0
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             unsigned long d = depth[i]
             if (d > 255) {
                 d = 255
@@ -221,7 +221,7 @@ unsafe function BuildLengths(ptr<unsigned int> freqIn, unsigned long n, unsigned
         if (maxD <= maxBits) {
             return
         }
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             if (freq[i] != 0) {
                 freq[i] = (freq[i] + 1) / 2
             }
@@ -237,7 +237,7 @@ unsafe function BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigne
         count[b] = 0
         next[b] = 0
     }
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         count[lens[i] as unsigned long] += 1
     }
     count[0] = 0
@@ -246,7 +246,7 @@ unsafe function BuildCodes(ptr<unsigned char> lens, unsigned long n, ptr<unsigne
         code = (code + count[b - 1]) << 1
         next[b] = code
     }
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         unsigned long l = lens[i] as unsigned long
         if (l != 0) {
             codes[i] = next[l]
@@ -268,7 +268,7 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
     for (unsigned long i = 0; i < 30; i++) {
         df[i] = 0
     }
-    for (unsigned long t = 0; t < ntok; t++) {
+    for t in 0..ntok {
         unsigned long tok = toks[t] as unsigned long
         unsigned long dist = tok >> 16
         if (dist == 0) {
@@ -313,11 +313,11 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
     // Run-length code the code lengths with symbols 16, 17 and 18.
     unsigned char[316] seq
     unsigned long nseq = 0
-    for (unsigned long i = 0; i < hlit; i++) {
+    for i in 0..hlit {
         seq[nseq] = ll[i]
         nseq++
     }
-    for (unsigned long i = 0; i < hdist; i++) {
+    for i in 0..hdist {
         seq[nseq] = dl[i]
         nseq++
     }
@@ -378,7 +378,7 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
     for (unsigned long j = 0; j < 19; j++) {
         cf[j] = 0
     }
-    for (unsigned long j = 0; j < nrle; j++) {
+    for j in 0..nrle {
         cf[rleSym[j] as unsigned long] += 1
     }
     unsigned long cused = 0
@@ -411,10 +411,10 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
     bw.Put(hlit - 257, 5)
     bw.Put(hdist - 1, 5)
     bw.Put(hclen - 4, 4)
-    for (unsigned long j = 0; j < hclen; j++) {
+    for j in 0..hclen {
         bw.Put(cl[kClOrder[j] as unsigned long] as unsigned long, 3)
     }
-    for (unsigned long j = 0; j < nrle; j++) {
+    for j in 0..nrle {
         unsigned long sym = rleSym[j] as unsigned long
         bw.PutCode(cc[sym] as unsigned long, cl[sym] as unsigned long)
         if (sym == 16) {
@@ -441,7 +441,7 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
     unsigned long size = bw.size
     unsigned long acc = bw.acc
     unsigned long nb = bw.nbits
-    for (unsigned long t = 0; t < ntok; t++) {
+    for t in 0..ntok {
         unsigned long tok = toks[t] as unsigned long
         unsigned long dist = tok >> 16
         unsigned long lenOrLit = tok & 0xFFFF
@@ -479,7 +479,7 @@ unsafe function WriteBlock(ref Writer bw, ptr<unsigned int> toks, unsigned long 
 function Reversed(unsigned long code, unsigned long len) -> unsigned long {
     unsigned long r = 0
     unsigned long c = code
-    for (unsigned long i = 0; i < len; i++) {
+    for i in 0..len {
         r = (r << 1) | (c & 1)
         c = c >> 1
     }
@@ -546,7 +546,7 @@ export "C" function okay_deflate(ptr<unsigned char> data, unsigned long size, pt
         for (unsigned long i = 0; i < (1 << kHashBits); i++) {
             head[i] = 0
         }
-        for (unsigned long i = 0; i < size; i++) {
+        for i in 0..size {
             prev[i] = 0
         }
         unsigned long ntok = 0
@@ -585,7 +585,7 @@ export "C" function okay_deflate(ptr<unsigned char> data, unsigned long size, pt
                 if (bestLen >= kMinMatch) {
                     toks[ntok] = (bestLen | (bestDist << 16)) as unsigned int
                     ntok++
-                    for (unsigned long i = 0; i < bestLen; i++) {
+                    for i in 0..bestLen {
                         unsigned long p = pos + i
                         if (p + kMinMatch <= size) {
                             unsigned long h = HashAt(data, p)

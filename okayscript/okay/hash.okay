@@ -69,7 +69,7 @@ public function Fnv1a(string_view s) -> unsigned long {
 // The same over n bytes at p, going on from `h` (FNV_OFFSET to start; a hash of more bytes after it continues it).
 public unsafe function Fnv1aBytes(ptr<unsigned char> p, unsigned long n, unsigned long h0 = FNV_OFFSET) -> unsigned long {
     unsigned long h = h0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         h = (h ^ (p[i] as unsigned long)) *% FNV_PRIME
     }
     return h

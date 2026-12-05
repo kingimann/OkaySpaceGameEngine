@@ -86,7 +86,7 @@ public interface Fields {
 // `n` bytes of `v`, the lowest first.
 public function PutLittle(ref string out, unsigned long v, unsigned long n) {
     unsigned long x = v
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         out.PushByte((x & 255) as unsigned char)
         x = x >> 8
     }
@@ -130,7 +130,7 @@ public function WriteValue<T>(ref string out, T v) {
 public function WriteList<E>(ref string out, List<E> v) {
     unsigned long n = v.Length()
     PutLittle(ref out, n, 8)
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         WriteValue(ref out, v.Get(i))
     }
 }
@@ -140,7 +140,7 @@ public function WriteMap<K, V>(ref string out, Map<K, V> v) {
     } else {
         PutLittle(ref out, v.Length(), 8)
         unsigned long slots = v.Slots()
-        for (unsigned long s = 0; s < slots; s++) {
+        for s in 0..slots {
             if (v.Filled(s)) {
                 WriteValue(ref out, v.KeyAt(s))
                 WriteValue(ref out, v.Get(v.KeyAt(s)))
@@ -203,7 +203,7 @@ public struct Reader {
             throw Fail("the bytes end in the middle of a value")
         }
         unsigned long v = 0
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             v = v | ((src[at + i] as unsigned long) << (8 * i))
         }
         at += n
@@ -288,7 +288,7 @@ public function ReadList<E>(ref Reader r, ref List<E> v) throws ReadError {
     try r.Enter()
     v.Clear()
     unsigned long n = try r.Count()
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         E item = E()
         try ReadValue(ref r, ref item)
         v.Push(item)
@@ -302,7 +302,7 @@ public function ReadMap<K, V>(ref Reader r, ref Map<K, V> v) throws ReadError {
         try r.Enter()
         v = Map<K, V>()
         unsigned long n = try r.Count()
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             unsigned long keyAt = r.at
             string key = string()
             try r.Text(ref key)

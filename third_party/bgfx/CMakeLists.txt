@@ -62,7 +62,7 @@ endif()
 
 # bimg ---------------------------------------------------------------------------------------------------------------
 file(GLOB OKAY_ASTC_SOURCES ${OKAY_BGFX_ROOT}/bimg/3rdparty/astc-encoder/source/*.cpp)
-add_library(okay_bimg STATIC ${OKAY_BGFX_ROOT}/bimg/src/image.cpp ${OKAY_ASTC_SOURCES})
+add_library(okay_bimg STATIC ${OKAY_BGFX_ROOT}/bimg/src/image.cpp ${OKAY_BGFX_ROOT}/bimg/src/image_encode_wic.cpp ${OKAY_ASTC_SOURCES})
 target_include_directories(okay_bimg SYSTEM PUBLIC ${OKAY_BGFX_ROOT}/bimg/include)
 target_include_directories(okay_bimg PRIVATE ${OKAY_BGFX_ROOT}/bimg/3rdparty/astc-encoder/include)
 target_compile_definitions(okay_bimg PRIVATE ASTCENC_F16C=0 ASTCENC_NEON=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0)

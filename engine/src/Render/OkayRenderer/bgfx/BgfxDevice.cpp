@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -69,7 +70,13 @@ struct Callback final : bgfx::CallbackI {
         if (code != bgfx::Fatal::DebugCheck) failed = true;
         Log::Error("[OkayRenderer] ", fatalText);
     }
-    void traceVargs(const char*, uint16_t, const char*, va_list) override {}
+    // bgfx's trace lines (only in a bgfx built with BGFX_CONFIG_DEBUG=1) go to stderr when OKAY_RENDERER_TRACE is set.
+    void traceVargs(const char* file, uint16_t line, const char* format, va_list args) override {
+        static const bool on = std::getenv("OKAY_RENDERER_TRACE") != nullptr;
+        if (!on) return;
+        std::fprintf(stderr, "[bgfx] %s:%u: ", file ? file : "?", (unsigned)line);
+        std::vfprintf(stderr, format, args);
+    }
     void profilerBegin(const char*, uint32_t, const char*, uint16_t) override {}
     void profilerBeginLiteral(const char*, uint32_t, const char*, uint16_t) override {}
     void profilerEnd() override {}
@@ -357,8 +364,8 @@ public:
         init.vendorId = BGFX_PCI_ID_NONE;
         init.fallback = false;                 // OkayRenderer chooses the next backend itself and records why
         init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
-        init.swapChain.width = 16;
-        init.swapChain.height = 16;
+        init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
+        init.swapChain.height = 0;
         init.reset = BGFX_RESET_NONE;
         init.callback = &m_cb;
         init.debug = false;
@@ -744,8 +751,9 @@ std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
         if (why) *why = "another OkayRenderer device is running (bgfx allows one per process)";
         return nullptr;
     }
-    // bgfx keeps a little global state between init and shutdown; single-threaded mode needs renderFrame() first.
-    bgfx::renderFrame();
+#if BGFX_CONFIG_MULTITHREADED
+    bgfx::renderFrame();   // a bgfx built with its render thread: this thread renders (single-threaded use)
+#endif
     auto dev = std::make_unique<BgfxDevice>();
     if (!dev->Start(b, why)) { dev.reset(); g_deviceAlive = false; return nullptr; }
     return dev;

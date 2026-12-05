@@ -32,13 +32,13 @@ Only what we build, plus every licence and copyright file.
 | `bgfx/3rdparty/h264/` | `h264.h` | MIT (Turánszki János; in the file) | bgfx's video decoding parses H.264 headers; compiled in, not used by OkayRenderer |
 | `bgfx/3rdparty/metal-cpp/` | `metal.hpp`, `LICENSE.txt` | Apache-2.0 | the Metal backend (Apple builds only) |
 | `bx/` | `include/` (with `compat/`), `src/`, `LICENSE`, `README.md` | BSD 2-clause | base library |
-| `bimg/` | `include/`, `src/image.cpp`, `src/bimg_p.h`, `src/config.h`, `LICENSE`, `README.md` | BSD 2-clause | texture formats bgfx converts between |
+| `bimg/` | `include/`, `src/image.cpp`, `src/image_encode_wic.cpp` with `src/image_wic.h` (bgfx calls its encoder for screenshots), `src/bimg_p.h`, `src/config.h`, `LICENSE`, `README.md` | BSD 2-clause | texture formats bgfx converts between |
 | `bimg/3rdparty/astc-encoder/` | `include/`, `source/`, `LICENSE.txt` | Apache-2.0 (Arm) | bimg decodes ASTC textures with it |
 
 Dropped: bgfx's `examples/` (149 MB), `tools/` (shaderc, geometryc, texturec, texturev), `bindings/`, `docs/`, `scripts/`
 (GENie), and its `3rdparty/` folders we do not compile (dawn, glslang, spirv-cross, spirv-tools, spirv-headers, dear-imgui,
 meshoptimizer, stb, cgltf, l-smash, sdf, iconfontheaders, native_app_glue, d3d4linux); bx's `tests/`, `tools/`, `scripts/`,
-`3rdparty/catch`; bimg's decoders and encoders (`image_decode.cpp`, `image_encode*.cpp`, `image_cubemap_filter.cpp`, and
+`3rdparty/catch`; bimg's decoders and encoders (`image_decode.cpp`, `image_encode.cpp`, `image_decode_wic.cpp`, `image_cubemap_filter.cpp`, and
 their 3rdparty folders: dav1d, libavif, lodepng, nvtt, tinyexr, ...). Nothing in OkayRenderer needs them: the engine decodes
 pictures itself and OkayRenderer writes its own shader binaries (docs/rendering/okay_renderer.md, "Shaders").
 

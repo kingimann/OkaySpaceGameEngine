@@ -15,6 +15,7 @@ varying vec2 v_uv;
 varying vec2 v_corner;
 varying vec4 v_color;
 
+uniform mat4 u_viewProjection;
 uniform vec4 u_eye;
 uniform vec4 u_cameraRight;
 uniform vec4 u_cameraUp;
@@ -41,7 +42,7 @@ vertex {
         }
     }
     vec3 wp = i_data0.xyz + (ax * (k.x * lx) + ay * k.y) * i_data0.w;
-    clip = u_viewProj * vec4(wp, 1.0);
+    clip = u_viewProjection * vec4(wp, 1.0);
     vec2 t = a_position * 0.5 + 0.5;
     v_uv = vec2(mix(i_data2.x, i_data2.z, t.x), mix(i_data2.w, i_data2.y, t.y));   // the top edge (corner y = 1) reads v0
     v_corner = a_position;

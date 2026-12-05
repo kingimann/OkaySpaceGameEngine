@@ -148,6 +148,14 @@ std::uint16_t AttributeId(const std::string& n) {
     return 0;
 }
 
+bool IsPredefinedUniform(const std::string& name) {
+    static const char* k[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj", "u_viewProj", "u_invViewProj",
+                              "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4", "bgfx_indirectArgBase",
+                              "bgfx_numWorkGroups"};
+    for (const char* x : k) if (name == x) return true;
+    return false;
+}
+
 std::uint32_t VaryingHash(const oshader::CompiledProgram& p) {
     std::string s;
     for (const oshader::ProgramVarying& v : p.varyings) s += std::string(oshader::TypeName(v.type)) + " " + v.name + ";";

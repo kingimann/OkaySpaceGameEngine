@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // OkayRenderer shader cache and hot reload.
 //
-// ShaderCache keeps compiled programs on disk, one file per program and target, named by a key: the FNV-1a 64 hash of
+// ShaderCache keeps compiled programs on disk, one file per program and target, named by a key: the engine string hash (FNV-1a 64) of
 // the compiler version, the target, the defines (sorted) and the program and surface texts. Same inputs, same file; any
 // change to the text, a define or the compiler version is a new key, so a stale entry is never used. A project keeps
 // its cache in <project>/ShaderCache (kProjectShaderCacheFolder); an exported game carries that folder read-only, so it
@@ -15,7 +15,7 @@
 // surface file changes on disk (Poll), compiles it again and hands the new binaries to OnSwap, where the renderer makes
 // the new bgfx program and frees the old one. An edit that does not compile keeps the last good program running and
 // records the error (shown once in the log), so a half-typed edit never blanks the scene.
-// Written by us (FNV-1a is a public hash algorithm).
+// Written by us; the hash is the engine's StringId::HashOf.
 // ---------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 

@@ -57,14 +57,13 @@ typedef struct okr_vertex_layout {
     uint8_t floats[8];              /* 1..4 floats each */
 } okr_vertex_layout;
 
-typedef struct okr_uniform_decl { const char* name; okr_uniform_type type; uint16_t count; } okr_uniform_decl;
-typedef struct okr_source { okr_language language; const char* vertex; const char* fragment; } okr_source;
-
+/* A program is .okayshader text (a file that says `program;`, docs/rendering/okay_renderer_shaders.md), compiled for the
+ * device's backend when it is made; `surface` (may be null) is a surface spliced in at `surface;`. On failure the program
+ * id is 0xffff and okr_last_error says why (with the line and column of a source error). */
 typedef struct okr_program_desc {
     const char* name;
-    const okr_source* sources;      uint32_t source_count;
-    const okr_uniform_decl* uniforms; uint32_t uniform_count;
-    const uint8_t* attribs;         uint32_t attrib_count;   /* okr_attrib */
+    const char* okayshader;
+    const char* surface;
 } okr_program_desc;
 
 typedef struct okr_target_desc {

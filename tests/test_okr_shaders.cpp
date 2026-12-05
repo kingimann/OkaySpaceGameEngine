@@ -351,6 +351,20 @@ int main() {
         o.surface = "mode unlit; surface { albedo = vec3(1.0); }";
         const CompiledProgram u = oshader::CompileProgram(Prog("", kClip, "vec3 albedo = vec3(0.0); surface; color = vec4(albedo * SURFACE_UNLIT, HAS_SURFACE);"), o);
         CHECK(u.ok && u.surfaceUnlit);
+        // Each side keeps its own names: a program local may reuse a surface property's name, a surface local may reuse
+        // a program local's or property's name, and neither sees the other's (only the surface inputs and outputs).
+        const std::string host2 = Prog("property float secret = 1.0;", kClip,
+                                       "vec3 base = vec3(0.5); vec3 albedo = base; surface; float edge = 2.0; color = vec4(albedo * edge, 1.0);");
+        o.surface = "property float edge = 0.3; surface { float base = edge; float secret = 2.0; albedo = vec3(base * secret); }";
+        const CompiledProgram iso = oshader::CompileProgram(host2, o);
+        CHECK(iso.ok);
+        if (iso.ok) { CHECK(Has(iso.fragment.glsl, "l_edge") && Has(iso.fragment.glsl, "okp_edge")); }
+        o.surface = "surface { albedo = vec3(secret); }";
+        CHECK(Has(ErrorOf(host2, o), "unknown name 'secret'"));
+        o.surface = "surface { albedo = base; }";
+        CHECK(Has(ErrorOf(host2, o), "unknown name 'base'"));
+        o.surface = "texture secret; surface { }";   // a program property or texture may not reuse a surface's
+        CHECK(Has(ErrorOf(host2, o), "already declared"));
         o.surface = "surface { albedo = vec3(1.0); ";
         CHECK(Has(ErrorOf(host, o), "never closed"));
         CHECK(Has(oshader::CompileProgram(host, o).FirstError("host.okayshader"), "host.okayshader (surface):"));

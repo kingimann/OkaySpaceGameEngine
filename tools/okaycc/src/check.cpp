@@ -5762,6 +5762,17 @@ private:
                     src = checkExpr(*e.kids[i + 1]);
                     if (src.bad) return bad(e.line, e.col);
                 }
+                if (src.type && src.type->kind == Type::Kind::Struct && want.kind == Type::Kind::Struct &&
+                    (want.cnst || fn.params[i].type->rref) && !sameType(want, *src.type) && !derivedFrom(*src.type, want) &&
+                    conversionFnTo(*src.type, want)) {
+                    // set<string>::insert(m[1]) with m[1] a sub_match: the class's conversion function
+                    // makes a temporary std::string, which the const reference binds to ([dcl.init.ref]
+                    // p5.2.1.2, [over.match.ref]).
+                    e.kids[i + 1]->checked.reset();
+                    convertIfNeeded(*e.kids[i + 1], &want, Conv::Implicit);
+                    src = checkExpr(*e.kids[i + 1]);
+                    if (src.bad) return bad(e.line, e.col);
+                }
                 if (src.type && src.type->kind == Type::Kind::Function && want.kind == Type::Kind::Pointer) {
                     // Try(Read3mf, bytes) with template <class F> void Try(F &&read, ..): F is deduced
                     // here as a pointer to the function (okay-cc has no references to functions), so

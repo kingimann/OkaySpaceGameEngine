@@ -1,0 +1,802 @@
+// <regex> for okay-cc (ISO/IEC 14882 [re]). Our own header, written from the standard's description of
+// the classes and from ECMA-262 (the ECMAScript pattern grammar, section "Patterns", which [re.grammar]
+// names as the default). Only char, and only the ECMAScript grammar: alternatives |, groups ( ) and
+// (?: ), the quantifiers * + ? {n} {n,} {n,m} and their lazy forms with ?, the assertions ^ $ \b \B,
+// the classes . [..] [^..] with ranges and \d \D \w \W \s \S (also inside brackets), back-references
+// \1..\9 and the escapes \t \n \r \f \v \0 \xHH. The flag icase compares letters without case;
+// multiline makes ^ and $ match at line ends.
+//
+// The pattern is read into a tree (alternatives of sequences of quantified atoms) and matched by
+// backtracking: each step is given what remains to be matched after it (a chain of continuations on
+// the stack), so a quantifier tries one more repetition first (greedy) or last (lazy) and falls back
+// when the rest fails. A repetition that consumed nothing ends the loop.
+#pragma once
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+namespace regex_constants {
+enum syntax_option_type {
+    icase = 1,
+    nosubs = 2,
+    optimize = 4,
+    collate = 8,
+    ECMAScript = 16,
+    basic = 32,
+    extended = 64,
+    awk = 128,
+    grep = 256,
+    egrep = 512,
+    multiline = 1024
+};
+inline syntax_option_type operator|(syntax_option_type a, syntax_option_type b) {
+    return (syntax_option_type)((int)a | (int)b);
+}
+enum match_flag_type {
+    match_default = 0,
+    match_not_bol = 1,
+    match_not_eol = 2,
+    match_not_bow = 4,
+    match_not_eow = 8,
+    match_any = 16,
+    match_not_null = 32,
+    match_continuous = 64,
+    match_prev_avail = 128,
+    format_default = 0,
+    format_sed = 256,
+    format_no_copy = 512,
+    format_first_only = 1024
+};
+inline match_flag_type operator|(match_flag_type a, match_flag_type b) { return (match_flag_type)((int)a | (int)b); }
+enum error_type {
+    error_collate = 1,
+    error_ctype,
+    error_escape,
+    error_backref,
+    error_brack,
+    error_paren,
+    error_brace,
+    error_badbrace,
+    error_range,
+    error_space,
+    error_badrepeat,
+    error_complexity,
+    error_stack
+};
+}  // namespace regex_constants
+
+class regex_error : public runtime_error {
+public:
+    explicit regex_error(regex_constants::error_type e) : runtime_error("regex_error"), __code(e) {}
+    regex_constants::error_type code() const { return __code; }
+
+private:
+    regex_constants::error_type __code;
+};
+
+// One node of the pattern tree. kind: 0 a literal character (ch), 1 any character but a line end (.),
+// 2 a bracket or escape class (ranges in set, negated by neg; cls bits: 1 \d, 2 \w, 4 \s, 8 \D, 16 \W,
+// 32 \S), 3 a group (alts, capture index cap or -1), 4 ^, 5 $, 6 \b, 7 \B, 8 a back-reference (cap).
+struct __rx_node;
+struct __rx_item {
+    int node = -1;  // index into __rx_prog::nodes
+    int min = 1;
+    int max = 1;  // -1: no limit
+    bool greedy = true;
+};
+struct __rx_seq {
+    std::vector<__rx_item> items;
+};
+struct __rx_node {
+    int kind = 0;
+    char ch = 0;
+    bool neg = false;
+    int cls = 0;
+    int cap = -1;
+    std::string set;  // pairs of characters: each a range lo..hi
+    std::vector<__rx_seq> alts;
+};
+
+class regex {
+public:
+    typedef char value_type;
+    typedef regex_constants::syntax_option_type flag_type;
+    static constexpr regex_constants::syntax_option_type icase = regex_constants::icase;
+    static constexpr regex_constants::syntax_option_type nosubs = regex_constants::nosubs;
+    static constexpr regex_constants::syntax_option_type optimize = regex_constants::optimize;
+    static constexpr regex_constants::syntax_option_type ECMAScript = regex_constants::ECMAScript;
+    static constexpr regex_constants::syntax_option_type multiline = regex_constants::multiline;
+
+    regex() : __flags(regex_constants::ECMAScript), __groups(0) {}
+    explicit regex(const char *p, flag_type f = regex_constants::ECMAScript) : __flags(f), __groups(0) { __compile(std::string(p)); }
+    regex(const char *p, unsigned long n, flag_type f = regex_constants::ECMAScript) : __flags(f), __groups(0) {
+        __compile(std::string(p, n));
+    }
+    explicit regex(const std::string &p, flag_type f = regex_constants::ECMAScript) : __flags(f), __groups(0) { __compile(p); }
+    regex &assign(const std::string &p, flag_type f = regex_constants::ECMAScript) {
+        __flags = f;
+        __compile(p);
+        return *this;
+    }
+    regex &operator=(const char *p) { return assign(std::string(p)); }
+    regex &operator=(const std::string &p) { return assign(p); }
+    unsigned mark_count() const { return (unsigned)__groups; }
+    flag_type flags() const { return __flags; }
+
+    // The matcher (used by regex_match, regex_search and the iterator).
+    struct __k {
+        int kind;  // 0 rest of a sequence, 1 after one repetition, 2 group end, 3 end of the whole match
+        const __rx_seq *seq;
+        int idx;
+        int count;
+        const char *start;
+        int cap;
+        const __k *next;
+    };
+    struct __state {
+        const char *begin;
+        const char *end;
+        const char *at;  // where the match ends, when it succeeds
+        bool whole;      // regex_match: the match must reach the end
+        bool notBol;
+        bool notEol;
+        bool prevAvail;
+        std::vector<const char *> caps;  // 2 per group: start, end (null: did not take part)
+    };
+
+    bool __run(const char *start, __state &st) const {
+        st.caps.assign((std::size_t)(2 * (__groups + 1)), nullptr);
+        __k fin{3, nullptr, 0, 0, start, -1, nullptr};
+        if (!__alt(__nodes[0], start, &fin, st)) return false;
+        st.caps[0] = start;
+        st.caps[1] = st.at;
+        return true;
+    }
+
+private:
+    flag_type __flags;
+    int __groups;
+    std::vector<__rx_node> __nodes;  // __nodes[0]: the whole pattern (a group with no capture)
+    std::string __p;
+    std::size_t __i = 0;
+
+    bool __icase() const { return ((int)__flags & (int)regex_constants::icase) != 0; }
+    static char __lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+    static bool __isWord(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    }
+    static bool __isDigit(char c) { return c >= '0' && c <= '9'; }
+    static bool __isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+
+    // ---- reading the pattern ----
+    void __fail(regex_constants::error_type e) const { throw regex_error(e); }
+    bool __more() const { return __i < __p.size(); }
+    char __peek() const { return __p[__i]; }
+
+    void __compile(const std::string &p) {
+        __p = p;
+        __i = 0;
+        __groups = 0;
+        __nodes.clear();
+        __nodes.push_back(__rx_node());
+        __nodes[0].kind = 3;
+        std::vector<__rx_seq> alts = __readAlts();
+        __nodes[0].alts = alts;
+        if (__more()) __fail(regex_constants::error_paren);
+        __p.clear();
+    }
+    std::vector<__rx_seq> __readAlts() {
+        std::vector<__rx_seq> alts;
+        alts.push_back(__readSeq());
+        while (__more() && __peek() == '|') {
+            ++__i;
+            alts.push_back(__readSeq());
+        }
+        return alts;
+    }
+    int __readNumber() {
+        if (!__more() || !__isDigit(__peek())) __fail(regex_constants::error_badbrace);
+        int n = 0;
+        while (__more() && __isDigit(__peek())) n = n * 10 + (__p[__i++] - '0');
+        return n;
+    }
+    __rx_seq __readSeq() {
+        __rx_seq seq;
+        while (__more() && __peek() != '|' && __peek() != ')') {
+            __rx_item it;
+            it.node = __readAtom();
+            if (__more()) {
+                char q = __peek();
+                bool quant = true;
+                if (q == '*') {
+                    it.min = 0;
+                    it.max = -1;
+                    ++__i;
+                } else if (q == '+') {
+                    it.min = 1;
+                    it.max = -1;
+                    ++__i;
+                } else if (q == '?') {
+                    it.min = 0;
+                    it.max = 1;
+                    ++__i;
+                } else if (q == '{' && __i + 1 < __p.size() && __isDigit(__p[__i + 1])) {
+                    ++__i;
+                    it.min = __readNumber();
+                    it.max = it.min;
+                    if (__more() && __peek() == ',') {
+                        ++__i;
+                        it.max = (__more() && __peek() == '}') ? -1 : __readNumber();
+                    }
+                    if (!__more() || __peek() != '}') __fail(regex_constants::error_brace);
+                    ++__i;
+                    if (it.max >= 0 && it.max < it.min) __fail(regex_constants::error_badbrace);
+                } else {
+                    quant = false;
+                }
+                if (quant && __more() && __peek() == '?') {
+                    it.greedy = false;
+                    ++__i;
+                }
+                int k = __nodes[(std::size_t)it.node].kind;
+                if (quant && k >= 4 && k <= 7) __fail(regex_constants::error_badrepeat);
+            }
+            seq.items.push_back(it);
+        }
+        return seq;
+    }
+    int __add(const __rx_node &n) {
+        __nodes.push_back(n);
+        return (int)__nodes.size() - 1;
+    }
+    // An escape class letter: its bit, or 0.
+    static int __classBit(char c) {
+        switch (c) {
+        case 'd': return 1;
+        case 'w': return 2;
+        case 's': return 4;
+        case 'D': return 8;
+        case 'W': return 16;
+        case 'S': return 32;
+        default: return 0;
+        }
+    }
+    // The character an escape stands for (after the backslash), for \t \n .. \xHH and any other
+    // character standing for itself.
+    char __escapeChar() {
+        char c = __p[__i++];
+        switch (c) {
+        case 't': return '\t';
+        case 'n': return '\n';
+        case 'r': return '\r';
+        case 'f': return '\f';
+        case 'v': return '\v';
+        case '0': return '\0';
+        case 'x': {
+            int v = 0;
+            for (int k = 0; k < 2; ++k) {
+                if (!__more()) __fail(regex_constants::error_escape);
+                char h = __p[__i++];
+                int d = (h >= '0' && h <= '9') ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10 : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
+                if (d < 0) __fail(regex_constants::error_escape);
+                v = v * 16 + d;
+            }
+            return (char)v;
+        }
+        default: return c;
+        }
+    }
+    int __readAtom() {
+        char c = __p[__i++];
+        __rx_node n;
+        if (c == '(') {
+            n.kind = 3;
+            if (__i + 1 < __p.size() && __p[__i] == '?' && __p[__i + 1] == ':') {
+                __i += 2;
+            } else if (((int)__flags & (int)regex_constants::nosubs) == 0) {
+                n.cap = ++__groups;
+            }
+            int at = __add(n);
+            std::vector<__rx_seq> alts = __readAlts();
+            if (!__more() || __peek() != ')') __fail(regex_constants::error_paren);
+            ++__i;
+            __nodes[(std::size_t)at].alts = alts;
+            return at;
+        }
+        if (c == '[') return __add(__readBracket());
+        if (c == '.') {
+            n.kind = 1;
+            return __add(n);
+        }
+        if (c == '^') {
+            n.kind = 4;
+            return __add(n);
+        }
+        if (c == '$') {
+            n.kind = 5;
+            return __add(n);
+        }
+        if (c == '*' || c == '+' || c == '?') __fail(regex_constants::error_badrepeat);
+        if (c == '\\') {
+            if (!__more()) __fail(regex_constants::error_escape);
+            char e = __peek();
+            if (e == 'b' || e == 'B') {
+                ++__i;
+                n.kind = e == 'b' ? 6 : 7;
+                return __add(n);
+            }
+            if (e >= '1' && e <= '9') {
+                ++__i;
+                n.kind = 8;
+                n.cap = e - '0';
+                return __add(n);
+            }
+            if (int bit = __classBit(e)) {
+                ++__i;
+                n.kind = 2;
+                n.cls = bit;
+                return __add(n);
+            }
+            n.kind = 0;
+            n.ch = __escapeChar();
+            return __add(n);
+        }
+        n.kind = 0;
+        n.ch = c;
+        return __add(n);
+    }
+    __rx_node __readBracket() {
+        __rx_node n;
+        n.kind = 2;
+        if (__more() && __peek() == '^') {
+            n.neg = true;
+            ++__i;
+        }
+        bool first = true;
+        for (;;) {
+            if (!__more()) __fail(regex_constants::error_brack);
+            char c = __p[__i++];
+            if (c == ']' && !first) break;
+            first = false;
+            char lo = c;
+            if (c == '\\') {
+                if (!__more()) __fail(regex_constants::error_escape);
+                if (int bit = __classBit(__peek())) {
+                    ++__i;
+                    n.cls |= bit;
+                    continue;
+                }
+                lo = __peek() == 'b' ? (++__i, '\b') : __escapeChar();
+            }
+            char hi = lo;
+            if (__i + 1 < __p.size() && __p[__i] == '-' && __p[__i + 1] != ']') {
+                ++__i;
+                char h = __p[__i++];
+                if (h == '\\') {
+                    if (!__more()) __fail(regex_constants::error_escape);
+                    h = __escapeChar();
+                }
+                hi = h;
+                if ((unsigned char)hi < (unsigned char)lo) __fail(regex_constants::error_range);
+            }
+            n.set += lo;
+            n.set += hi;
+        }
+        return n;
+    }
+
+    // ---- matching ----
+    static bool __inClass(int cls, char c) {
+        if ((cls & 1) && __isDigit(c)) return true;
+        if ((cls & 2) && __isWord(c)) return true;
+        if ((cls & 4) && __isSpace(c)) return true;
+        if ((cls & 8) && !__isDigit(c)) return true;
+        if ((cls & 16) && !__isWord(c)) return true;
+        if ((cls & 32) && !__isSpace(c)) return true;
+        return false;
+    }
+    bool __one(const __rx_node &n, char c) const {
+        if (n.kind == 0) return __icase() ? __lower(n.ch) == __lower(c) : n.ch == c;
+        if (n.kind == 1) return c != '\n' && c != '\r';
+        // kind 2
+        bool in = __inClass(n.cls, c);
+        for (std::size_t k = 0; !in && k + 1 < n.set.size(); k += 2) {
+            unsigned char lo = (unsigned char)n.set[k], hi = (unsigned char)n.set[k + 1];
+            unsigned char u = (unsigned char)c;
+            if (u >= lo && u <= hi) in = true;
+            if (!in && __icase()) {
+                unsigned char l = (unsigned char)__lower(c);
+                unsigned char up = (c >= 'a' && c <= 'z') ? (unsigned char)(c - 'a' + 'A') : u;
+                if ((l >= lo && l <= hi) || (up >= lo && up <= hi)) in = true;
+            }
+        }
+        return n.neg ? !in : in;
+    }
+    bool __wordAt(const char *p, __state &st) const {
+        bool before = (p > st.begin || st.prevAvail) && __isWord(p[-1]);
+        bool after = p < st.end && __isWord(*p);
+        return before != after;
+    }
+    bool __cont(const __k *k, const char *p, __state &st) const {
+        switch (k->kind) {
+        case 0: return __seq(*k->seq, k->idx, p, k->next, st);
+        case 1: {
+            const __rx_item &it = k->seq->items[(std::size_t)k->idx];
+            if (p == k->start) return false;  // an empty repetition ends the loop (it was tried without it)
+            return __rep(*k->seq, k->idx, it, k->count, p, k->next, st);
+        }
+        case 2: {
+            std::size_t s = (std::size_t)(2 * k->cap);
+            const char *o0 = st.caps[s], *o1 = st.caps[s + 1];
+            st.caps[s] = k->start;
+            st.caps[s + 1] = p;
+            if (__cont(k->next, p, st)) return true;
+            st.caps[s] = o0;
+            st.caps[s + 1] = o1;
+            return false;
+        }
+        default:
+            if (st.whole && p != st.end) return false;
+            st.at = p;
+            return true;
+        }
+    }
+    bool __alt(const __rx_node &g, const char *p, const __k *k, __state &st) const {
+        for (const __rx_seq &s : g.alts)
+            if (__seq(s, 0, p, k, st)) return true;
+        return false;
+    }
+    // Item idx of seq has matched `count` times and the text is at p: try another time or go on.
+    bool __rep(const __rx_seq &seq, int idx, const __rx_item &it, int count, const char *p, const __k *k, __state &st) const {
+        __k after{1, &seq, idx, count + 1, p, -1, k};
+        __k rest{0, &seq, idx + 1, 0, p, -1, k};
+        bool canMore = it.max < 0 || count < it.max;
+        bool canStop = count >= it.min;
+        if (it.greedy) {
+            if (canMore && __atom(__nodes[(std::size_t)it.node], p, &after, st)) return true;
+            return canStop && __cont(&rest, p, st);
+        }
+        if (canStop && __cont(&rest, p, st)) return true;
+        return canMore && __atom(__nodes[(std::size_t)it.node], p, &after, st);
+    }
+    bool __seq(const __rx_seq &seq, int idx, const char *p, const __k *k, __state &st) const {
+        if (idx == (int)seq.items.size()) return __cont(k, p, st);
+        const __rx_item &it = seq.items[(std::size_t)idx];
+        if (it.min == 1 && it.max == 1) {
+            __k rest{0, &seq, idx + 1, 0, p, -1, k};
+            return __atom(__nodes[(std::size_t)it.node], p, &rest, st);
+        }
+        return __rep(seq, idx, it, 0, p, k, st);
+    }
+    bool __atom(const __rx_node &n, const char *p, const __k *k, __state &st) const {
+        switch (n.kind) {
+        case 0:
+        case 1:
+        case 2:
+            if (p < st.end && __one(n, *p)) return __cont(k, p + 1, st);
+            return false;
+        case 3: {
+            if (n.cap < 0) return __alt(n, p, k, st);
+            __k close{2, nullptr, 0, 0, p, n.cap, k};
+            return __alt(n, p, &close, st);
+        }
+        case 4: {
+            bool ok = (p == st.begin && !st.notBol && !st.prevAvail) ||
+                      (((int)__flags & (int)regex_constants::multiline) && p > st.begin && (p[-1] == '\n' || p[-1] == '\r'));
+            return ok && __cont(k, p, st);
+        }
+        case 5: {
+            bool ok = (p == st.end && !st.notEol) ||
+                      (((int)__flags & (int)regex_constants::multiline) && p < st.end && (*p == '\n' || *p == '\r'));
+            return ok && __cont(k, p, st);
+        }
+        case 6: return __wordAt(p, st) && __cont(k, p, st);
+        case 7: return !__wordAt(p, st) && __cont(k, p, st);
+        default: {
+            std::size_t s = (std::size_t)(2 * n.cap);
+            if (s + 1 >= st.caps.size() || !st.caps[s]) return __cont(k, p, st);  // a group that did not take part: empty
+            const char *a = st.caps[s];
+            long len = st.caps[s + 1] - a;
+            if (st.end - p < len) return false;
+            for (long i = 0; i < len; ++i)
+                if (__icase() ? __lower(a[i]) != __lower(p[i]) : a[i] != p[i]) return false;
+            return __cont(k, p + len, st);
+        }
+        }
+    }
+};
+
+typedef regex basic_regex_char;
+
+template <class It>
+class sub_match {
+public:
+    It first;
+    It second;
+    bool matched;
+    sub_match() : first(), second(), matched(false) {}
+    long length() const { return matched ? (long)(second - first) : 0; }
+    std::string str() const { return matched ? std::string(first, second) : std::string(); }
+    operator std::string() const { return str(); }
+    int compare(const std::string &s) const { return str().compare(s); }
+    int compare(const sub_match &o) const { return str().compare(o.str()); }
+};
+template <class It>
+bool operator==(const sub_match<It> &a, const std::string &b) {
+    return a.str() == b;
+}
+template <class It>
+bool operator==(const sub_match<It> &a, const char *b) {
+    return a.str() == b;
+}
+template <class It>
+bool operator!=(const sub_match<It> &a, const std::string &b) {
+    return !(a.str() == b);
+}
+template <class It>
+bool operator!=(const sub_match<It> &a, const char *b) {
+    return !(a.str() == b);
+}
+template <class It>
+bool operator==(const sub_match<It> &a, const sub_match<It> &b) {
+    return a.str() == b.str();
+}
+
+template <class It>
+class match_results {
+public:
+    typedef sub_match<It> value_type;
+    typedef const sub_match<It> &const_reference;
+    typedef const sub_match<It> *const_iterator;
+    match_results() : __ready(false) {}
+    bool ready() const { return __ready; }
+    unsigned long size() const { return __subs.size(); }
+    bool empty() const { return __subs.empty(); }
+    const sub_match<It> &operator[](unsigned long n) const { return n < __subs.size() ? __subs[n] : __none; }
+    const sub_match<It> &prefix() const { return __prefix; }
+    const sub_match<It> &suffix() const { return __suffix; }
+    long length(unsigned long n = 0) const { return (*this)[n].length(); }
+    long position(unsigned long n = 0) const { return n < __subs.size() && __subs[n].matched ? (long)(__subs[n].first - __base) : -1; }
+    std::string str(unsigned long n = 0) const { return (*this)[n].str(); }
+    const sub_match<It> *begin() const { return __subs.data(); }
+    const sub_match<It> *end() const { return __subs.data() + __subs.size(); }
+    std::string format(const std::string &fmt) const {
+        std::string out;
+        for (std::size_t i = 0; i < fmt.size(); ++i) {
+            char c = fmt[i];
+            if (c != '$' || i + 1 >= fmt.size()) {
+                out += c;
+                continue;
+            }
+            char d = fmt[i + 1];
+            if (d == '$') {
+                out += '$';
+                ++i;
+            } else if (d == '&') {
+                out += str(0);
+                ++i;
+            } else if (d == '`') {
+                out += __prefix.str();
+                ++i;
+            } else if (d == '\'') {
+                out += __suffix.str();
+                ++i;
+            } else if (d >= '0' && d <= '9') {
+                unsigned long n = (unsigned long)(d - '0');
+                ++i;
+                if (i + 1 < fmt.size() && fmt[i + 1] >= '0' && fmt[i + 1] <= '9' &&
+                    n * 10 + (unsigned long)(fmt[i + 1] - '0') < __subs.size()) {
+                    n = n * 10 + (unsigned long)(fmt[i + 1] - '0');
+                    ++i;
+                }
+                out += str(n);
+            } else {
+                out += c;
+            }
+        }
+        return out;
+    }
+
+    // Filled by the algorithms.
+    void __set(It base, It b, It e, const regex::__state &st) {
+        __ready = true;
+        __base = base;
+        __subs.clear();
+        for (std::size_t g = 0; g + 1 < st.caps.size(); g += 2) {
+            sub_match<It> s;
+            if (st.caps[g]) {
+                s.first = st.caps[g];
+                s.second = st.caps[g + 1];
+                s.matched = true;
+            } else {
+                s.first = e;
+                s.second = e;
+            }
+            __subs.push_back(s);
+        }
+        __prefix.first = b;
+        __prefix.second = __subs[0].first;
+        __prefix.matched = __prefix.first != __prefix.second;
+        __suffix.first = __subs[0].second;
+        __suffix.second = e;
+        __suffix.matched = __suffix.first != __suffix.second;
+    }
+    void __clear(It e) {
+        __ready = true;
+        __subs.clear();
+        __prefix = sub_match<It>();
+        __suffix = sub_match<It>();
+        __prefix.first = __prefix.second = e;
+        __suffix.first = __suffix.second = e;
+    }
+
+private:
+    bool __ready;
+    It __base;
+    std::vector<sub_match<It>> __subs;
+    sub_match<It> __prefix;
+    sub_match<It> __suffix;
+    sub_match<It> __none;
+};
+
+typedef sub_match<const char *> csub_match;
+typedef sub_match<const char *> ssub_match;
+typedef match_results<const char *> cmatch;
+typedef match_results<const char *> smatch;
+
+inline regex::__state __rx_state(const char *b, const char *e, bool whole, regex_constants::match_flag_type f) {
+    regex::__state st;
+    st.begin = b;
+    st.end = e;
+    st.at = nullptr;
+    st.whole = whole;
+    st.notBol = ((int)f & (int)regex_constants::match_not_bol) != 0;
+    st.notEol = ((int)f & (int)regex_constants::match_not_eol) != 0;
+    st.prevAvail = ((int)f & (int)regex_constants::match_prev_avail) != 0;
+    return st;
+}
+
+// regex_match ([re.alg.match]): the whole text.
+inline bool regex_match(const char *b, const char *e, cmatch &m, const regex &re,
+                        regex_constants::match_flag_type f = regex_constants::match_default) {
+    regex::__state st = __rx_state(b, e, true, f);
+    if (re.__run(b, st)) {
+        m.__set(b, b, e, st);
+        return true;
+    }
+    m.__clear(e);
+    return false;
+}
+inline bool regex_match(const std::string &s, smatch &m, const regex &re,
+                        regex_constants::match_flag_type f = regex_constants::match_default) {
+    return regex_match(s.data(), s.data() + s.size(), m, re, f);
+}
+inline bool regex_match(const char *s, cmatch &m, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    const char *e = s;
+    while (*e) ++e;
+    return regex_match(s, e, m, re, f);
+}
+inline bool regex_match(const std::string &s, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    cmatch m;
+    return regex_match(s.data(), s.data() + s.size(), m, re, f);
+}
+inline bool regex_match(const char *s, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    cmatch m;
+    return regex_match(s, m, re, f);
+}
+
+// regex_search ([re.alg.search]): the first place in the text where the pattern matches.
+inline bool regex_search(const char *b, const char *e, cmatch &m, const regex &re,
+                         regex_constants::match_flag_type f = regex_constants::match_default) {
+    regex::__state st = __rx_state(b, e, false, f);
+    const bool once = ((int)f & (int)regex_constants::match_continuous) != 0;
+    for (const char *p = b;; ++p) {
+        if (re.__run(p, st)) {
+            m.__set(b, b, e, st);
+            return true;
+        }
+        if (once || p == e) break;
+    }
+    m.__clear(e);
+    return false;
+}
+inline bool regex_search(const std::string &s, smatch &m, const regex &re,
+                         regex_constants::match_flag_type f = regex_constants::match_default) {
+    return regex_search(s.data(), s.data() + s.size(), m, re, f);
+}
+inline bool regex_search(const char *s, cmatch &m, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    const char *e = s;
+    while (*e) ++e;
+    return regex_search(s, e, m, re, f);
+}
+inline bool regex_search(const std::string &s, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    cmatch m;
+    return regex_search(s.data(), s.data() + s.size(), m, re, f);
+}
+inline bool regex_search(const char *s, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default) {
+    cmatch m;
+    return regex_search(s, m, re, f);
+}
+
+// regex_iterator ([re.regiter]): each match in turn; after an empty match the next search starts one
+// character later.
+template <class It>
+class regex_iterator {
+public:
+    regex_iterator() : __b(), __e(), __re(nullptr) {}
+    regex_iterator(It b, It e, const regex &re, regex_constants::match_flag_type f = regex_constants::match_default)
+        : __b(b), __e(e), __re(&re), __f(f) {
+        if (!regex_search(__b, __e, __m, *__re, __f)) __re = nullptr;
+    }
+    const match_results<It> &operator*() const { return __m; }
+    const match_results<It> *operator->() const { return &__m; }
+    regex_iterator &operator++() {
+        It from = __m[0].second;
+        bool empty = __m[0].first == __m[0].second;
+        if (empty) {
+            if (from == __e) {
+                __re = nullptr;
+                return *this;
+            }
+        }
+        // The rest of the text, with the previous character known (\b and ^ look back).
+        regex::__state st = __rx_state(from, __e, false, (regex_constants::match_flag_type)((int)__f | (int)regex_constants::match_prev_avail));
+        for (It p = empty ? from + 1 : from;; ++p) {
+            if (__re->__run(p, st)) {
+                __m.__set(__b, from, __e, st);
+                return *this;
+            }
+            if (p == __e) break;
+        }
+        __re = nullptr;
+        return *this;
+    }
+    regex_iterator operator++(int) {
+        regex_iterator old = *this;
+        ++*this;
+        return old;
+    }
+    bool operator==(const regex_iterator &o) const {
+        if (!__re || !o.__re) return __re == o.__re;
+        return __m[0].first == o.__m[0].first && __m[0].second == o.__m[0].second;
+    }
+    bool operator!=(const regex_iterator &o) const { return !(*this == o); }
+
+private:
+    It __b;
+    It __e;
+    const regex *__re;
+    regex_constants::match_flag_type __f = regex_constants::match_default;
+    match_results<It> __m;
+};
+typedef regex_iterator<const char *> cregex_iterator;
+typedef regex_iterator<const char *> sregex_iterator;
+
+// regex_replace ([re.alg.replace]): each match replaced by fmt ($& $1 .. $` $' $$).
+inline std::string regex_replace(const std::string &s, const regex &re, const std::string &fmt,
+                                 regex_constants::match_flag_type f = regex_constants::match_default) {
+    std::string out;
+    const char *b = s.data();
+    const char *e = b + s.size();
+    const char *last = b;
+    const bool firstOnly = ((int)f & (int)regex_constants::format_first_only) != 0;
+    const bool noCopy = ((int)f & (int)regex_constants::format_no_copy) != 0;
+    for (sregex_iterator it(b, e, re, f), end; it != end; ++it) {
+        const cmatch &m = *it;
+        if (!noCopy) out.append(last, (unsigned long)(m[0].first - last));
+        out += m.format(fmt);
+        last = m[0].second;
+        if (firstOnly) break;
+    }
+    if (!noCopy) out.append(last, (unsigned long)(e - last));
+    return out;
+}
+inline std::string regex_replace(const std::string &s, const regex &re, const char *fmt,
+                                 regex_constants::match_flag_type f = regex_constants::match_default) {
+    return regex_replace(s, re, std::string(fmt), f);
+}
+
+}  // namespace std

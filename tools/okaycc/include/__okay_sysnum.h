@@ -25,6 +25,9 @@
 #define __NR_rt_sigprocmask 135
 #define __NR_rt_sigtimedwait 137
 #define __NR_ioctl 29
+#define __NR_getrlimit 163
+#define __NR_setrlimit 164
+#define __NR_getrusage 165
 #define __NR_msync 227
 #define __NR_madvise 233
 #define __NR_nanosleep 101
@@ -115,6 +118,9 @@
 #define __NR_rt_sigprocmask 14
 #define __NR_rt_sigtimedwait 128
 #define __NR_ioctl 16
+#define __NR_getrlimit 97
+#define __NR_getrusage 98
+#define __NR_setrlimit 160
 #define __NR_msync 26
 #define __NR_madvise 28
 #define __NR_nanosleep 35

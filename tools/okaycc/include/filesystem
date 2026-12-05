@@ -79,6 +79,11 @@ public:
         __s += c;
         return *this;
     }
+    // [fs.path.concat]: concat is +=, no separator added; append is /=.
+    path &concat(const path &p) { return *this += p; }
+    path &concat(const std::string &p) { return *this += p; }
+    path &concat(const char *p) { return *this += p; }
+    path &append(const path &p) { return *this /= p; }
     const char *c_str() const { return __s.c_str(); }
     const std::string &native() const { return __s; }
     std::string string() const { return __s; }

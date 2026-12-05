@@ -449,3 +449,28 @@ long __okay_set_mtime(const char *path, long sec, long nsec) {
     ts[3] = nsec;
     return syscall(__NR_utimensat, -100, (long)path, (long)ts, 0, 0, 0);
 }
+
+/* getrusage, getrlimit, setrlimit (<sys/resource.h>; getrusage(2), getrlimit(2)): the system calls, whose
+   structures are the ones the header declares. */
+int getrusage(int who, char *usage) { return (int)sysResult(syscall(__NR_getrusage, (long)who, (long)usage, 0, 0, 0, 0)); }
+int getrlimit(int resource, char *rl) { return (int)sysResult(syscall(__NR_getrlimit, (long)resource, (long)rl, 0, 0, 0, 0)); }
+int setrlimit(int resource, char *rl) { return (int)sysResult(syscall(__NR_setrlimit, (long)resource, (long)rl, 0, 0, 0, 0)); }
+
+/* tcgetattr, tcsetattr, cfmakeraw (<termios.h>; termios(3), ioctl_tty(2)): TCGETS 0x5401 and TCSETS,
+   TCSETSW, TCSETSF 0x5402..0x5404 for TCSANOW, TCSADRAIN, TCSAFLUSH. cfmakeraw clears the flags the man
+   page names and asks for 8-bit characters. The struct is 4 flag words, a byte, then the control characters. */
+int tcgetattr(int fd, char *t) { return (int)sysResult(syscall(__NR_ioctl, (long)fd, 0x5401, (long)t, 0, 0, 0)); }
+int tcsetattr(int fd, int when, char *t) {
+    if (when < 0 || when > 2) {
+        *__okay_errno() = 22; /* EINVAL */
+        return -1;
+    }
+    return (int)sysResult(syscall(__NR_ioctl, (long)fd, 0x5402 + when, (long)t, 0, 0, 0));
+}
+void cfmakeraw(char *t) {
+    unsigned int *f = (unsigned int *)t;
+    f[0] = f[0] & ~(0000001u | 0000002u | 0000040u | 0000100u | 0000200u | 0000400u | 0002000u | 0000010u);
+    f[1] = f[1] & ~0000001u;
+    f[3] = f[3] & ~(0000010u | 0000100u | 0000002u | 0000001u | 0100000u);
+    f[2] = (f[2] & ~(0000060u | 0000400u)) | 0000060u;
+}

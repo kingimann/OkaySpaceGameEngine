@@ -99,3 +99,9 @@ int sigismember(const sigset_t *set, int sig) {
     if (sig < 1 || sig > 64) return -1;
     return (int)((*set >> (sig - 1)) & 1UL);
 }
+
+/* pthread_self and pthread_equal (<pthread.h>): the std::thread running now (lib/sys.c; okay-cc's threads take
+   turns on one kernel thread, <thread>), 1 for the program's own. */
+extern unsigned long __okay_thread_current;
+unsigned long pthread_self(void) { return __okay_thread_current; }
+int pthread_equal(unsigned long a, unsigned long b) { return a == b; }

@@ -1,0 +1,31 @@
+okayscene 3
+name "Old Scripts"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+gameobject 0 "Main Camera"
+  active 1
+  parent -1
+  transform 0 0 -10 0 0 0 1 1 1 1
+  camera 0 5 60 0.47058824 0.65882355 0.8392157 1 1 1 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 1 "Spinner"
+  active 1
+  parent -1
+  transform 0 0 0 0 0 0 1 1 1 1
+  sprite 35 0.2901961 0.50980395 0.25882354 1 1 1 "" 0 0 1 1 0 0 0 0 0
+  script "okayscript" "// A scene script in the OkayScript of 2026-11: old type names and declarations.
+i32 ticks = 0
+str label = \"Spinner\"
+
+void on_start() {
+    print(\"scene script start:\", label)
+}
+
+on_update(dt) {
+    ticks = ticks + 1
+    if (ticks == 2) {
+        print(label, \"ticked\", ticks, \"times\")
+    }
+}
+" "" 0
+end

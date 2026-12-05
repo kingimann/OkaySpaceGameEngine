@@ -103,6 +103,7 @@ int main_msvc(const std::vector<std::string>& raw_args) {
     std::string& implib_path = job.implib_path;
     bool& want_map = job.want_map;
     bool have_out = false;
+    bool have_subsystem = false;
 
     std::vector<std::string> args;
     for (const std::string& arg : raw_args) {
@@ -181,6 +182,7 @@ int main_msvc(const std::vector<std::string>& raw_args) {
         } else if (key == "entry") {
             options.entry = value;
         } else if (key == "subsystem") {
+            have_subsystem = true;
             const std::string sub = lower_ascii(value.substr(0, value.find(',')));
             if (sub == "console") options.subsystem = okayms::kSubsystemConsole;
             else if (sub == "windows") options.subsystem = okayms::kSubsystemWindowsGui;
@@ -231,6 +233,10 @@ int main_msvc(const std::vector<std::string>& raw_args) {
             return 1;
         }
     }
+    // A DLL linked with no /SUBSYSTEM is marked WINDOWS (2), as link.exe marks it (the link.exe comparison job showed
+    // its DLL with subsystem 2 where OkayLink wrote CONSOLE). The subsystem of a DLL is only a mark: the program that
+    // loads it decides whether there is a console. GNU ld's command line keeps GNU's own default (link_gnu.cpp).
+    if (!have_subsystem && options.dll) options.subsystem = okayms::kSubsystemWindowsGui;
     if (!have_out) {
         fail("missing /OUT:");
         return 1;

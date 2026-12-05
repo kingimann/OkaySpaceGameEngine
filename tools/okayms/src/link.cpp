@@ -81,6 +81,9 @@ struct OutSection {
     uint32_t rva = 0;
     uint32_t raw_pointer = 0;
     uint32_t raw_size = 0;
+    // False for a section with no bytes and no size (every contribution was empty): it gets no section header and no
+    // address range of its own (see the layout in link_image).
+    bool listed = true;
 };
 
 struct Placed {
@@ -1286,7 +1289,9 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         const ObjectFile& object = objects[oi];
         {
             const Section& section = object.sections[si];
-            if ((section.characteristics & kScnLnkRemove) != 0) continue;
+            // IMAGE_SCN_LNK_REMOVE: not part of the image. IMAGE_SCN_LNK_INFO: comments or other information for the
+            // linker, "valid for object files only" ("PE Format", "Section Flags"; .drectve, MSVC's .voltbl and .chks64).
+            if ((section.characteristics & (kScnLnkRemove | kScnLnkInfo)) != 0) continue;
             // CodeView data (.debug$S, .debug$T) is for a debugger's database, DWARF (.debug_*) for GNU's debuggers.
             // There is no PDB writer here, so these sections are not copied (place_section).
             const Placement where = place_section(section.name);
@@ -1580,7 +1585,21 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
 
     // NumberOfSections is 16 bits ("PE Format", "COFF File Header").
     if (outs.size() > 0xFFFFu) return Result<std::vector<uint8_t>>::fail("too many image sections (" + std::to_string(outs.size()) + ")");
-    const uint32_t header_bytes = 64u + 4u + 20u + 240u + 40u * static_cast<uint32_t>(outs.size());
+    // "PE Format", "Section Table (Section Headers)": in an image the sections' VirtualAddresses are "in ascending order
+    // and adjacent", each section covering its VirtualSize rounded up to SectionAlignment. A section whose VirtualSize
+    // and SizeOfRawData are both 0 covers nothing, so it cannot be given a page of its own (the next section would no
+    // longer be adjacent, and Windows refuses such an image: "%1 is not a valid Win32 application"). Such a section
+    // (only empty contributions, as MSVC objects and the MSVC runtime have) is left out of the section table; its
+    // symbols get the address where it would have started. header_number is each section's 1-based place in the table
+    // (an unlisted one gets the next listed section's number, for IMAGE_REL_AMD64_SECTION and the symbol table).
+    std::vector<uint16_t> header_number(outs.size(), 0);
+    uint32_t listed_count = 0;
+    for (size_t i = 0; i < outs.size(); ++i) {
+        outs[i].listed = outs[i].virtual_size != 0 || outs[i].any_data;
+        if (outs[i].listed) ++listed_count;
+        header_number[i] = static_cast<uint16_t>(listed_count + (outs[i].listed ? 0u : 1u));
+    }
+    const uint32_t header_bytes = 64u + 4u + 20u + 240u + 40u * listed_count;
     uint32_t size_of_headers = 0;
     if (!align_up(header_bytes, options.file_alignment, &size_of_headers, &error)) {
         return Result<std::vector<uint8_t>>::fail(error);
@@ -1597,7 +1616,8 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
     bool saw_code = false;
     for (OutSection& out : outs) {
         out.rva = rva;
-        const uint32_t span = out.virtual_size == 0 ? options.section_alignment : out.virtual_size;
+        if (!out.listed) continue;
+        const uint32_t span = out.virtual_size;
         if (out.rva > 0xFFFFFFFFu - span) return Result<std::vector<uint8_t>>::fail("image is too large");
         uint32_t next = 0;
         if (!align_up(out.rva + span, options.section_alignment, &next, &error)) {
@@ -2193,7 +2213,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                     value.target_rva = static_cast<uint64_t>(outs[target.out_section].rva) + target.offset;
                     value.target_va = options.image_base + value.target_rva;
                     value.target_section_offset = target.offset;
-                    value.target_section = static_cast<uint16_t>(target.out_section + 1);
+                    value.target_section = header_number[target.out_section];
                 }
                 const RelocationResult result = machine.apply(reloc.type, out.bytes.data() + location, value);
                 if (result == RelocationResult::done_absolute) {
@@ -2329,7 +2349,8 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         rel.raw_size = new_raw;
         size_of_image = 0;
         for (const OutSection& out : outs) {
-            const uint32_t span = out.virtual_size == 0 ? options.section_alignment : out.virtual_size;
+            if (!out.listed) continue;
+            const uint32_t span = out.virtual_size;
             uint32_t end = 0;
             if (!align_up(out.rva + span, options.section_alignment, &end, &error)) {
                 return Result<std::vector<uint8_t>>::fail(error);
@@ -2355,7 +2376,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         for (int i = 0; i < 8; ++i) image[at + i] = static_cast<uint8_t>(value >> (8 * i));
     };
     put16(0x44, kMachineAmd64);
-    put16(0x46, static_cast<uint16_t>(outs.size()));
+    put16(0x46, static_cast<uint16_t>(listed_count));
     put32(0x54, 240);
     put16(0x56, static_cast<uint16_t>(kFileExecutable | kFileLargeAddress | (options.dll ? 0x2000 : 0)));
     put16(0x58, 0x20B);
@@ -2398,7 +2419,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         put32(0xC8 + 100, long_iat.end - long_iat.begin);
     }
     for (const OutSection& out : outs) {
-        if (out.name == ".pdata") {
+        if (out.listed && out.name == ".pdata") {
             put32(0xC8 + 24, out.rva);
             put32(0xC8 + 28, out.virtual_size);
         }
@@ -2493,7 +2514,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
                 long_names.push_back('\0');
             }
             write_u32(record + 8, at.offset);
-            const uint16_t number = static_cast<uint16_t>(at.out_section + 1);
+            const uint16_t number = header_number[at.out_section];
             record[12] = static_cast<uint8_t>(number);
             record[13] = static_cast<uint8_t>(number >> 8);
             record[14] = static_cast<uint8_t>(at.type);
@@ -2504,7 +2525,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         };
         // Section names first (their "/offset" references are made below, in the same table).
         for (const OutSection& out : outs)
-            if (out.name.size() > 8) {
+            if (out.listed && out.name.size() > 8) {
                 long_names += out.name;
                 long_names.push_back('\0');
             }
@@ -2519,6 +2540,7 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
     size_t section_name_at = 4;  // where the next long section name is in the string table
     size_t section_at = 0x148;
     for (const OutSection& out : outs) {
+        if (!out.listed) continue;
         std::memset(image.data() + section_at, 0, 40);
         if (out.name.size() > 8) {
             const std::string ref = "/" + std::to_string(section_name_at);

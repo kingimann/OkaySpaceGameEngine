@@ -52,16 +52,19 @@ RelocationResult amd64_apply(uint16_t type, uint8_t* field, const RelocationValu
         case kRelAmd64Addr64:
             put64(field, get64(field) + v.target_va);
             return v.absolute ? RelocationResult::done : RelocationResult::done_absolute;
+        // ADDR32 and ADDR32NB: the 32 bits already in the field are a signed addend (MSVC writes `table[i - 1]` with an
+        // RVA as `imagerel table - 4`, the field holding 0xFFFFFFFC). The result, the address or RVA plus that addend,
+        // must be a 32-bit unsigned value.
         case kRelAmd64Addr32: {
-            const uint64_t sum = static_cast<uint64_t>(get32(field)) + v.target_va;
-            if (sum > 0xFFFFFFFFu && !v.truncate) return RelocationResult::overflow;
-            put32(field, static_cast<uint32_t>(sum));
+            const int64_t sum = static_cast<int64_t>(static_cast<int32_t>(get32(field))) + static_cast<int64_t>(v.target_va);
+            if ((sum < 0 || sum > 0xFFFFFFFFLL) && !v.truncate) return RelocationResult::overflow;
+            put32(field, static_cast<uint32_t>(static_cast<uint64_t>(sum)));
             return RelocationResult::done;
         }
         case kRelAmd64Addr32Nb: {
             if (v.absolute) return RelocationResult::bad_target;
-            const uint64_t sum = static_cast<uint64_t>(get32(field)) + v.target_rva;
-            if (sum > 0xFFFFFFFFu) return RelocationResult::overflow;
+            const int64_t sum = static_cast<int64_t>(static_cast<int32_t>(get32(field))) + static_cast<int64_t>(v.target_rva);
+            if (sum < 0 || sum > 0xFFFFFFFFLL) return RelocationResult::overflow;
             put32(field, static_cast<uint32_t>(sum));
             return RelocationResult::done;
         }

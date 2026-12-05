@@ -461,10 +461,24 @@ requests, and it is not a required check. It runs `tools/okayms/linkcompat/run_l
 
 It covers plain C, C++ exceptions (`/EHsc`), `thread_local`, static constructors with a `.CRT$XCU` hook, kernel32 and
 user32 imports, a static library made by lib.exe, and a DLL (dllexport, `.def` and `/IMPLIB`) with an EXE that imports
-from it. **It has not run yet.** It was written carefully and its YAML parsed locally, but no Windows machine was
-available here: the first runs will show what real MSVC objects and the MSVC runtime still need.
+from it.
 
-`okay-pedump image` prints the facts of any EXE or DLL, which is useful on its own.
+First run (job 145554747491, 2026-12-05): 0 of 7 agreed. Causes found and fixed (round 4, not yet re-run on Windows):
+
+| What the job showed | Cause | Fix |
+|---|---|---|
+| plain_c, thread_local, static_ctors, sdk_imports, static_library and the DLL test's EXE: "%1 is not a valid Win32 application" | A section with no bytes and no size (every contribution empty, as MSVC objects and the MSVC runtime have) got a header with VirtualSize 0 and a page of addresses, so the next section was not adjacent ("PE Format", "Section Table": VAs "in ascending order and adjacent"). Wine does not check this; Windows does (OkayCodegen met the same rule, `test_win64_pe`). Also, sections marked `IMAGE_SCN_LNK_INFO` ("valid for object files only", such as `.voltbl`) were copied into the image. | `link.cpp`: an empty section gets no header and no addresses (its symbols get the address where it would start); `LNK_INFO` sections are not copied. |
+| cxx_exceptions: "ADDR32NB relocation does not fit: symbol _lpdays" (libucrt `tzset.obj`) | The 32 bits in an ADDR32 or ADDR32NB field were read as unsigned; MSVC writes `table[i - 1]` as `imagerel table - 4`, the field 0xFFFFFFFC. | `link_amd64.cpp`: the field is a signed addend; the result must be 0 to 0xFFFFFFFF. |
+| dll: "DIFFERS subsystem: 2 vs 3" | link.exe marks a DLL linked with no `/SUBSYSTEM` WINDOWS (2); okay-link wrote CONSOLE (3). | `okay-link.cpp`: `/DLL` with no `/SUBSYSTEM` gives 2 (GNU ld's command line keeps GNU's default). |
+
+The script now prints `okay-pedump --compare` and `okay-pedump --check` (the header and section layout rules Windows'
+loader enforces, run on both images) before it runs the programs, so a program that does not start still shows its
+image's facts. `test_okaylink` runs `--check` on every image it links (`windows_loader_rules` covers each cause).
+Still a note, not a failure: link.exe's images have a load configuration (`_load_config_used` from the MSVC runtime),
+OkayLink's do not (link.exe pulls that symbol in by itself).
+
+`okay-pedump image` prints the facts of any EXE or DLL, which is useful on its own; `okay-pedump --check image` checks its
+layout against the loader's rules (exit 1 and one `BAD` line per problem).
 
 ## Switch only when
 
@@ -488,8 +502,8 @@ entire engine, including exception handling, thread-local storage and runtime in
 | 2 | MinGW objects and libraries: C, C++ with exceptions, thread_local, constructors, DLLs, compared with GNU ld | Done for the test programs (round 1) |
 | 3 | MSVC inputs we can make here: okay-lib import libraries, COMDAT selections, `.drectve`, `.def`, `/DLL` | Done (round 1) |
 | 4 | Diagnostics: undefined, duplicate, overflow, `/VERBOSE`, `/MAP` | Done (round 1) |
-| 5 | link.exe comparison job in CI | Written, not yet run |
-| 6 | Fix what the link.exe job finds (real cl.exe objects, the MSVC runtime) | Next |
+| 5 | link.exe comparison job in CI | Ran once (0 of 7) |
+| 6 | Fix what the link.exe job finds (real cl.exe objects, the MSVC runtime) | Round 4: the three causes of the first run fixed; waits for the next Windows run |
 | 7 | A GNU-ld-style front end (`-o`, `-L`, `-l`, `--start-group`, ...) so g++ (through `-B`) or a CMake option can call OkayLink for MinGW builds; GNU auto-import (pseudo relocations) | Done (round 2) |
 | 8 | Link the engine's real programs (start with the player, then the editor and launcher) from the release build's objects, compare with GNU ld | Round 2: `OkaySpacePlayer.exe` and seven test programs. Round 3: the launcher, editor, Script Editor, Visual Script and Browser too, and 125 of the engine's tests pass and fail the same as with GNU ld |
 | 9 | Resources (`.rsrc`: icon, version, manifest) done (round 2); PDB or at least a symbol map for crash reports, `/OPT:ICF` | Resources done; round 3: DWARF and the COFF symbol table kept like GNU ld (crash reports name functions); PDB and `/OPT:ICF` planned |

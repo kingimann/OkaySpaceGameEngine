@@ -283,7 +283,6 @@ add_library(okay_engine
     src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp
-    src/Script/Lexer.cpp
     src/Script/Parser.cpp
     src/Script/Checker.cpp
     src/Script/CheckerOperators.cpp

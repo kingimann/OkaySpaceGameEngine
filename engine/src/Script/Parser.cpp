@@ -1,5 +1,6 @@
 #include "ScriptInternal.hpp"
 #include "okay/Core/Utf8.hpp"
+#include "okayscript/Lexer.hpp"   // the one OkayScript lexer (its engine dialect), shared with the VM and the native compiler
 #include <set>
 
 namespace okay::script {
@@ -1433,6 +1434,100 @@ private:
 void Parse(const std::vector<Token>& toks, Program& out) {
     Parser p(toks, out);
     p.File();
+}
+
+// ---- Tokens: the shared OkayScript lexer ----------------------------------------------------------------------------
+// Since 2026-12-05 this front end has no lexer of its own (engine/src/Script/Lexer.cpp was deleted): it reads with
+// okayscript::Lexer in its engine dialect (okayscript/include/okayscript/Lexer.hpp, LexOptions::engine) and only turns
+// the shared token kinds into this parser's T, with this language's keywords.
+
+const char* TokenName(T t) {
+    switch (t) {
+        case T::End: return "end of file"; case T::Ident: return "a name"; case T::IntLit: return "a number";
+        case T::FloatLit: return "a number"; case T::StringLit: return "text";
+        case T::LParen: return "'('"; case T::RParen: return "')'"; case T::LBrace: return "'{'";
+        case T::RBrace: return "'}'"; case T::LBracket: return "'['"; case T::RBracket: return "']'";
+        case T::Comma: return "','"; case T::Dot: return "'.'"; case T::Semicolon: return "';'";
+        case T::Colon: return "':'"; case T::Question: return "'?'";
+        case T::Plus: return "'+'"; case T::Minus: return "'-'"; case T::Star: return "'*'"; case T::Slash: return "'/'";
+        case T::Percent: return "'%'"; case T::Not: return "'!'"; case T::Lt: return "'<'"; case T::Gt: return "'>'";
+        case T::Le: return "'<='"; case T::Ge: return "'>='"; case T::EqEq: return "'=='"; case T::NotEq: return "'!='";
+        case T::AndAnd: return "'&&'"; case T::OrOr: return "'||'"; case T::Assign: return "'='";
+        case T::PlusEq: return "'+='"; case T::MinusEq: return "'-='"; case T::StarEq: return "'*='";
+        case T::SlashEq: return "'/='"; case T::PercentEq: return "'%='"; case T::PlusPlus: return "'++'";
+        case T::MinusMinus: return "'--'";
+        case T::QuestionDot: return "'?.'"; case T::QuestionQuestion: return "'??'"; case T::QuestionQuestionEq: return "'?\?='";
+        case T::Arrow: return "'=>'";
+        case T::InterpBegin: return "$\"";
+        case T::InterpHole: return "'{'";
+        case T::InterpHoleEnd: return "'}'";
+        case T::InterpEnd: return "the end of the $\"...\" text";
+        case T::InterpFormat: return "a format";
+        case T::CharLit: return "a char";
+        default: return "a keyword";
+    }
+}
+
+namespace {
+const std::unordered_map<std::string, T>& Keywords() {
+    static const std::unordered_map<std::string, T> k = {
+        {"class", T::KwClass}, {"public", T::KwPublic}, {"private", T::KwPrivate}, {"void", T::KwVoid},
+        {"int", T::KwInt}, {"float", T::KwFloat}, {"bool", T::KwBool}, {"string", T::KwString},
+        {"var", T::KwVar}, {"if", T::KwIf}, {"else", T::KwElse}, {"while", T::KwWhile}, {"for", T::KwFor},
+        {"return", T::KwReturn}, {"break", T::KwBreak}, {"continue", T::KwContinue}, {"true", T::KwTrue},
+        {"false", T::KwFalse}, {"null", T::KwNull}, {"new", T::KwNew}, {"this", T::KwThis},
+        {"const", T::KwConst}};
+    return k;
+}
+
+T KindOf(const okayscript::Token& t) {
+    using K = okayscript::Tok;
+    switch (t.type) {
+        case K::Ident: { auto k = Keywords().find(t.text); return k != Keywords().end() ? k->second : T::Ident; }
+        case K::Number: return t.isFloat ? T::FloatLit : T::IntLit;
+        case K::String: return T::StringLit;
+        case K::Char: return T::CharLit;
+        case K::InterpBegin: return T::InterpBegin;
+        case K::InterpHole: return T::InterpHole;
+        case K::InterpFormat: return T::InterpFormat;
+        case K::InterpHoleEnd: return T::InterpHoleEnd;
+        case K::InterpEnd: return T::InterpEnd;
+        case K::LParen: return T::LParen; case K::RParen: return T::RParen;
+        case K::LBrace: return T::LBrace; case K::RBrace: return T::RBrace;
+        case K::LBracket: return T::LBracket; case K::RBracket: return T::RBracket;
+        case K::Comma: return T::Comma; case K::Dot: return T::Dot; case K::Semicolon: return T::Semicolon;
+        case K::Colon: return T::Colon; case K::Question: return T::Question;
+        case K::Plus: return T::Plus; case K::Minus: return T::Minus; case K::Star: return T::Star;
+        case K::Slash: return T::Slash; case K::Percent: return T::Percent; case K::Not: return T::Not;
+        case K::Lt: return T::Lt; case K::Gt: return T::Gt; case K::Le: return T::Le; case K::Ge: return T::Ge;
+        case K::Eq: return T::EqEq; case K::Ne: return T::NotEq; case K::And: return T::AndAnd; case K::Or: return T::OrOr;
+        case K::Assign: return T::Assign; case K::PlusEq: return T::PlusEq; case K::MinusEq: return T::MinusEq;
+        case K::StarEq: return T::StarEq; case K::SlashEq: return T::SlashEq; case K::PercentEq: return T::PercentEq;
+        case K::Inc: return T::PlusPlus; case K::Dec: return T::MinusMinus;
+        case K::QuestionDot: return T::QuestionDot; case K::QuestionQuestion: return T::QuestionQuestion;
+        case K::QuestionQuestionEq: return T::QuestionQuestionEq; case K::Arrow: return T::Arrow;
+        default: return T::End;   // the engine dialect makes no other kind
+    }
+}
+} // namespace
+
+std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags, bool csharp) {
+    okayscript::LexOptions opt;
+    opt.engine = true;
+    opt.csharp = csharp;
+    okayscript::Lexer lexer(src, opt);
+    std::vector<okayscript::Token> shared = lexer.Scan();
+    std::vector<Token> out;
+    out.reserve(shared.size());
+    for (okayscript::Token& s : shared) {
+        Token t;
+        t.type = KindOf(s);
+        t.text = std::move(s.text);
+        t.loc = {s.line, s.column};
+        out.push_back(std::move(t));
+    }
+    for (const okayscript::LexProblem& e : lexer.Problems()) diags.push_back({e.line, e.message, 0, e.column});
+    return out;
 }
 
 } // namespace okay::script

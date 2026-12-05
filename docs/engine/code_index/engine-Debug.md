@@ -2,7 +2,7 @@
 
 # Code index: engine-Debug
 
-Back to the [code index](../code_index.md). 11 headers, 85 names.
+Back to the [code index](../code_index.md). 11 headers, 89 names.
 
 ## `engine/include/okay/Debug/ConsoleModel.hpp`
 
@@ -121,3 +121,7 @@ Back to the [code index](../code_index.md). 11 headers, 85 names.
 - `GpuFrameStats` struct, line 31: What one frame cost on the render side. Counters are per frame; the two byte
 - `RenderStatsCollector` class, line 58
 - `RenderFrameMarks` class, line 132: One rendered frame, start to end, for a renderer's RenderToPixels: begins and ends the frame on the global
+- `ShaderBuildTotals` struct, line 154: Shader builds this process has done (compile and link calls of the renderers: GL compile and link, D3DCompile,
+- `ShaderBuildsSoFar` function, line 158
+- `ShaderBuildScope` class, line 160: Times one shader build while alive and adds it to ShaderBuildsSoFar().
+- `TimedShaderBuild` function, line 172: Run one shader build call inside a ShaderBuildScope and return its result: FAILED(TimedShaderBuild([&] { return

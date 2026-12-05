@@ -20,7 +20,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Components | 261 | 761 | [code_index/engine-Components.md](code_index/engine-Components.md) |
 | engine-Core | 87 | 570 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
-| engine-Debug | 11 | 85 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
+| engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 51 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
 | engine-Graphics | 6 | 38 | [code_index/engine-Graphics.md](code_index/engine-Graphics.md) |
 | engine-Input | 3 | 21 | [code_index/engine-Input.md](code_index/engine-Input.md) |

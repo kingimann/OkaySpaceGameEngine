@@ -121,6 +121,7 @@ class Client {
             processId: process.pid,
             clientInfo: { name: 'okayscript-vscode' },
             rootUri: vscode.workspace.workspaceFolders ? vscode.workspace.workspaceFolders[0].uri.toString() : null,
+            initializationOptions: { fileKind: vscode.workspace.getConfiguration('okayscript').get('fileKind') || 'auto' },
             capabilities: {
                 general: { positionEncodings: ['utf-16'] },
                 textDocument: {
@@ -208,7 +209,7 @@ function toSymbol(s) {
     return out;
 }
 
-// ---- Build, Run and Check: okayscript.exe in a task, so its output and its errors show in VS Code
+// ---- Build, Run, Check and Run as Script (the VM): okayscript.exe in a task, so its output and its errors show in VS Code
 
 async function runCommand(command) {
     const editor = vscode.window.activeTextEditor;
@@ -295,12 +296,14 @@ function activate(context) {
         vscode.commands.registerCommand('okayscript.build', () => runCommand('build')),
         vscode.commands.registerCommand('okayscript.run', () => runCommand('run')),
         vscode.commands.registerCommand('okayscript.check', () => runCommand('check')),
+        vscode.commands.registerCommand('okayscript.runScript', () => runCommand('script')),
         vscode.commands.registerCommand('okayscript.restartServer', async () => {
             if (client) await client.stop();
             startClient(context);
         }),
         vscode.workspace.onDidChangeConfiguration(async (e) => {
-            if (e.affectsConfiguration('okayscript.path') || e.affectsConfiguration('okayscript.languageServer')) {
+            if (e.affectsConfiguration('okayscript.path') || e.affectsConfiguration('okayscript.languageServer') ||
+                e.affectsConfiguration('okayscript.fileKind')) {
                 if (client) await client.stop();
                 client = null;
                 startClient(context);

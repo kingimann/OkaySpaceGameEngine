@@ -178,7 +178,7 @@ def check(path):
     if "okayscript" not in langs or ".okay" not in sum((lang.get("extensions", []) for lang in contributes.get("languages", [])), []):
         problems.append("package.json does not contribute the okayscript language for .okay files")
     commands = {c.get("command") for c in contributes.get("commands", [])}
-    for c in ("okayscript.build", "okayscript.run"):
+    for c in ("okayscript.build", "okayscript.run", "okayscript.check", "okayscript.runScript"):
         if c not in commands:
             problems.append("package.json has no command " + c)
     activation = set(pkg.get("activationEvents", []))

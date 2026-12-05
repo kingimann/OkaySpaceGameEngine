@@ -247,6 +247,9 @@ struct FuncDecl {
     bool isMethod = false;
     ParamMode thisMode = ParamMode::Read;
     std::vector<TypeParam> typeParams;  // a generic function
+    // The `main` the parser makes from the top-level statements of a program file (design note 57): its body is those
+    // statements in written order; its position is the first statement's.
+    bool generated = false;
 };
 
 struct FieldDecl {
@@ -368,6 +371,12 @@ struct ModuleFile {
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
+    // A program file (design note 57): the file given to build/run/check without a `module` line. Its top-level
+    // statements became the generated `main` (generatedMain); topVars are the variables those statements declare (locals
+    // of that `main`, which a function cannot use: OS2112).
+    bool isProgram = false;
+    bool generatedMain = false;
+    std::vector<std::string> topVars;
 };
 
 inline TypeRef::TypeRef() = default;

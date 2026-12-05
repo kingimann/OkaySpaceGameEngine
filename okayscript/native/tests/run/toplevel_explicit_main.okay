@@ -1,0 +1,9 @@
+// A program file (no `module` line) with an explicit `main` and no top-level statements: `main` is the program
+// (design note 57). Explicit `main` stays valid with or without `module`.
+function Twice(int n) -> int {
+    return n * 2
+}
+
+function main() {
+    print(Twice(21))
+}

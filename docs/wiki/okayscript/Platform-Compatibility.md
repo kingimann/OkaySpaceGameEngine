@@ -169,14 +169,11 @@ function main() {
 And run on this (linux-x64) machine:
 
 ```okayscript run
-module portable
 import okay.os
 
-function main() {
-    List<string> a = os.Args()
-    print(a.Length() > 0)
-    print(os.CpuCount() > 0)
-}
+List<string> a = os.Args()
+print(a.Length() > 0)
+print(os.CpuCount() > 0)
 ```
 
 ```output

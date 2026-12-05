@@ -1,8 +1,8 @@
 {
   "name": "okayscript",
   "displayName": "OkayScript",
-  "description": "OkayScript (.okay) for VS Code: colours, errors as you type, hover, go to definition, completion, outline, and Build / Run with okayscript.exe.",
-  "version": "0.1.0",
+  "description": "OkayScript (.okay) for VS Code: colours, errors as you type, hover, go to definition, completion, outline, and Build / Run / Check / Run as Script with okayscript.exe.",
+  "version": "0.2.0",
   "publisher": "okayspace",
   "engines": {
     "vscode": "^1.75.0"
@@ -49,6 +49,11 @@
       {
         "command": "okayscript.check",
         "title": "Check",
+        "category": "OkayScript"
+      },
+      {
+        "command": "okayscript.runScript",
+        "title": "Run as Script (VM)",
         "category": "OkayScript"
       },
       {
@@ -99,6 +104,21 @@
           ],
           "default": "",
           "description": "The machine OkayScript: Build makes programs for. Empty: this computer."
+        },
+        "okayscript.fileKind": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "program",
+            "script"
+          ],
+          "enumDescriptions": [
+            "A file without a `module` line is a native program, unless a project.okayproj in its folder or a folder above makes it an engine script.",
+            "A file without a `module` line is a native program (okayscript build/run/check).",
+            "A file without a `module` line is a script for the VM (okayscript script, the engine's scripting mode)."
+          ],
+          "default": "auto",
+          "description": "How the language server checks a .okay file without a `module` line. Files with a `module` line are always checked as native modules."
         },
         "okayscript.languageServer": {
           "type": "boolean",

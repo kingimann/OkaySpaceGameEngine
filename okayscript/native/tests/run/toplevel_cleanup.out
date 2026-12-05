@@ -1,0 +1,15 @@
+make
+first
+make
+second
+make
+inner
+end
+inner
+abcdef
+2
+last statement
+end
+second
+end
+first

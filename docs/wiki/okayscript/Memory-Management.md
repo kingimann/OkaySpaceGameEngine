@@ -74,11 +74,14 @@ calling it by hand is refused (OS2045). A value is cleaned up:
 - on `return`, `break` and `continue`, for the variables they leave;
 - on the error path of a [typed error](Functions-and-Control-Flow), exactly as on `return`.
 
+The variables of a program file's top-level code (design note 57) are locals of the program's `main`: they end in
+the reverse order of their declarations after the last statement, at a top-level `return`, or when an error leaves the
+top-level code; then the module variables of the imported modules that hold a class reference, then (in a debug
+build) the leak report. A panic ends the program without cleanup, as anywhere.
+
 A struct's own destructor runs first, then its fields are cleaned up in the order they are declared.
 
 ```okayscript run
-module main
-
 struct Noisy {
     string_view name
     destructor() {
@@ -94,13 +97,11 @@ struct Pair {
     }
 }
 
-function main() {
-    Pair p = Pair { first = Noisy { name = "first" }, second = Noisy { name = "second" } }
-    Noisy a = Noisy { name = "a" }
-    Noisy b = Noisy { name = "b" }
-    b = Noisy { name = "new b" }
-    print("end of main")
-}
+Pair p = Pair { first = Noisy { name = "first" }, second = Noisy { name = "second" } }
+Noisy a = Noisy { name = "a" }
+Noisy b = Noisy { name = "b" }
+b = Noisy { name = "new b" }
+print("end of main")
 ```
 
 ```output
@@ -197,8 +198,6 @@ This program shows moves into a function, out of a function, on one path of an `
 (from `okay.mem`, always available) counts the heap blocks still in use; 0 at the end means nothing leaked.
 
 ```okayscript run
-module main
-
 struct Res {
     int id
     destructor() {
@@ -222,21 +221,19 @@ function Maybe(bool give) {
     print(0)
 }
 
-function main() {
-    Res a = Make(1)
-    Res b = a              // moves: only b is cleaned up
-    Maybe(true)            // a moves into Keep, which cleans it up
-    Maybe(false)           // a stays, and is cleaned up at the end of Maybe
-    for (int i = 0; i < 2; i++) {
-        Res r = Make(100 + i)
-        Keep(own r)        // moved out every round
-    }
-    List<string> words = List<string>()
-    words.Push(string("kept"))
-    string last = words.Pop()
-    print(last.AsStr())
-    print(words.Length())
+Res a = Make(1)
+Res b = a              // moves: only b is cleaned up
+Maybe(true)            // a moves into Keep, which cleans it up
+Maybe(false)           // a stays, and is cleaned up at the end of Maybe
+for (int i = 0; i < 2; i++) {
+    Res r = Make(100 + i)
+    Keep(own r)        // moved out every round
 }
+List<string> words = List<string>()
+words.Push(string("kept"))
+string last = words.Pop()
+print(last.AsStr())
+print(words.Length())
 ```
 
 ```output
@@ -258,20 +255,16 @@ Values that do not need cleanup are copied. A struct of numbers can be used afte
 copy does not change the original:
 
 ```okayscript run
-module main
-
 struct Point {
     int x
     int y
 }
 
-function main() {
-    Point a = Point { x = 1, y = 2 }
-    Point b = a
-    b.x = 10
-    print(a.x)
-    print(b.x)
-}
+Point a = Point { x = 1, y = 2 }
+Point b = a
+b.x = 10
+print(a.x)
+print(b.x)
 ```
 
 ```output
@@ -304,8 +297,6 @@ Every parameter has one of three modes. The mode is written before the parameter
   (see [Structures and Objects](Structures-and-Objects#methods)).
 
 ```okayscript run
-module main
-
 function Grow(ref List<int> list, int n) {
     for (int i = 0; i < n; i++) {
         list.Push(i)
@@ -324,13 +315,11 @@ function Consume(own List<int> list) {
     print(list.Length())
 }                                  // list is cleaned up here
 
-function main() {
-    List<int> numbers = List<int>()
-    Grow(ref numbers, 5)
-    print(Sum(numbers))
-    Consume(own numbers)
-    print(LiveBlocks())
-}
+List<int> numbers = List<int>()
+Grow(ref numbers, 5)
+print(Sum(numbers))
+Consume(own numbers)
+print(LiveBlocks())
 ```
 
 ```output
@@ -451,8 +440,6 @@ statement (read, assigned, passed as `ref`, or used to call a method); it cannot
   `ref` result of those. A `ref` result into a local is refused (OS2061).
 
 ```okayscript run
-module main
-
 struct Scores {
     int[4] values
 
@@ -464,13 +451,11 @@ struct Scores {
     }
 }
 
-function main() {
-    Scores s = Scores { values = [1, 2, 3, 4] }
-    s.At(2) = 30
-    s.At(1) += 5
-    print(s.Get(2))
-    print(s.Get(1))
-}
+Scores s = Scores { values = [1, 2, 3, 4] }
+s.At(2) = 30
+s.At(1) += 5
+print(s.Get(2))
+print(s.Get(1))
 ```
 
 ```output
@@ -503,7 +488,9 @@ main.okay:5:12: error OS2061: `x` is a local: it ends when the function returns,
 
 A module variable (a variable written outside any function) starts as zeros or with a value known while compiling.
 It cannot hold a value that needs cleanup (OS2060), with one exception: a class reference written `C?` (it starts as
-`None` and is cleaned up when `main` ends). Keep a `List` or a `string` in `main` and lend it with `ref`.
+`None` and is cleaned up when `main` ends). Keep a `List` or a `string` in `main` (or in the top-level code of a
+program file, where any type works) and lend it with `ref`. A program file has no module variables of its own besides
+`const` and `threadlocal` ones: its top-level variables are locals of its `main`.
 
 ```okayscript error=OS2060
 module main
@@ -550,7 +537,6 @@ it is undefined (the program may crash or read garbage). That is why these funct
 `string`, `List`, `Map`, `Box` and classes, which call them correctly.
 
 ```okayscript run
-module main
 import okay.mem
 
 unsafe function Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
@@ -559,17 +545,15 @@ unsafe function Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
     }
 }
 
-function main() {
-    unsafe {
-        ptr<unsigned char> block = mem.Alloc(16)
-        Fill(block, 16, 7)
-        block = mem.Realloc(block, 16, 64)
-        print(block[15])
-        print(mem.LiveBlocks())
-        mem.Free(block, 64)
-    }
+unsafe {
+    ptr<unsigned char> block = mem.Alloc(16)
+    Fill(block, 16, 7)
+    block = mem.Realloc(block, 16, 64)
+    print(block[15])
     print(mem.LiveBlocks())
+    mem.Free(block, 64)
 }
+print(mem.LiveBlocks())
 ```
 
 ```output
@@ -596,8 +580,6 @@ or enum that contains itself directly is refused with OS2018).
 A long chain of Boxes (a million nodes) is cleaned up with a loop, not recursion, so it does not run out of stack.
 
 ```okayscript run
-module main
-
 enum Tree {
     Leaf,
     Node(long value, Box<Tree> left, Box<Tree> right),
@@ -628,10 +610,8 @@ function Work() {
     print(plain)
 }
 
-function main() {
-    Work()
-    print(LiveBlocks())
-}
+Work()
+print(LiveBlocks())
 ```
 
 ```output
@@ -664,8 +644,6 @@ There is no `null` keyword: a null pointer is `0 as ptr<T>`. Nothing checks a po
 stale pointer crashes the program with a segmentation fault (no panic message), or reads garbage.
 
 ```okayscript run
-module main
-
 struct Four {
     int a
     int b
@@ -677,29 +655,27 @@ unsafe function Poke(ptr<int> p, int v) {
     *p = v
 }
 
-function main() {
-    int x = 5
-    unsafe {
-        ptr<int> p = &x
-        *p = 42
-        Poke(p, *p + 1)
-    }
-    print(x)
-
-    var f = Four { a = 0, b = 0, c = 0, d = 0 }
-    unsafe {
-        ptr<int> q = &f as ptr<int>
-        for (int i = 0; i < 4; i++) {
-            q[i] = (i + 1) * 10
-        }
-        ptr<int> last = q + 3
-        print(*last)
-        unsigned int v = 16909060
-        ptr<unsigned char> bytes = &v as ptr<unsigned char>
-        print(bytes[0])
-    }
-    print(f.b)
+int x = 5
+unsafe {
+    ptr<int> p = &x
+    *p = 42
+    Poke(p, *p + 1)
 }
+print(x)
+
+var f = Four { a = 0, b = 0, c = 0, d = 0 }
+unsafe {
+    ptr<int> q = &f as ptr<int>
+    for (int i = 0; i < 4; i++) {
+        q[i] = (i + 1) * 10
+    }
+    ptr<int> last = q + 3
+    print(*last)
+    unsigned int v = 16909060
+    ptr<unsigned char> bytes = &v as ptr<unsigned char>
+    print(bytes[0])
+}
+print(f.b)
 ```
 
 ```output
@@ -747,7 +723,6 @@ fields are cleaned up and its block is freed. There is no tracing garbage collec
 - Returning a local or passing with `own` moves the reference (no count change).
 
 ```okayscript run
-module main
 import okay.mem
 
 class Counter {
@@ -782,11 +757,9 @@ function Run() {
     print(mem.LiveObjects())
 }                          // object 3 (310), then object 1 (113)
 
-function main() {
-    Run()
-    print(mem.LiveObjects())
-    print(mem.LiveBlocks())
-}
+Run()
+print(mem.LiveObjects())
+print(mem.LiveBlocks())
 ```
 
 ```output
@@ -834,7 +807,6 @@ child pointing back at its parent) are written without leaking.
 - Weak fields work in structs too; such a struct then needs cleanup.
 
 ```okayscript run
-module main
 import okay.mem
 
 class Node {
@@ -861,18 +833,16 @@ function ParentId(Node n) -> long {
     }
 }
 
-function main() {
-    Node leaf = Node(3)
-    {
-        Node root = Node(1)
-        Node mid = Node(2)
-        root.Add(mid)
-        mid.Add(leaf)
-        print(ParentId(leaf))
-        print(mem.LiveObjects())
-    }                            // root ends, then mid: leaf is still held here
+Node leaf = Node(3)
+{
+    Node root = Node(1)
+    Node mid = Node(2)
+    root.Add(mid)
+    mid.Add(leaf)
     print(ParentId(leaf))
-}
+    print(mem.LiveObjects())
+}                            // root ends, then mid: leaf is still held here
+print(ParentId(leaf))
 ```
 
 ```output
@@ -894,8 +864,6 @@ a report to **standard error**, with the class and the place (file, line, column
 would have (the exit code is not changed). Release builds count nothing and print nothing.
 
 ```okayscript run
-module main
-
 class Person {
     string_view name
     Person? friend
@@ -905,13 +873,11 @@ class Person {
     }
 }
 
-function main() {
-    Person a = Person("Ann")
-    Person b = Person("Bob")
-    a.friend = Optional<Person>.Has(b)
-    b.friend = Optional<Person>.Has(a)
-    print("end of main")
-}
+Person a = Person("Ann")
+Person b = Person("Bob")
+a.friend = Optional<Person>.Has(b)
+b.friend = Optional<Person>.Has(a)
+print("end of main")
 ```
 
 ```output
@@ -922,8 +888,8 @@ Standard error of the debug build:
 
 ```text
 leak check: 2 class object(s) still alive at the end of main (a cycle of strong references? make one side `weak`)
-  1 Person made at main.okay:13:16
-  1 Person made at main.okay:14:16
+  1 Person made at main.okay:10:12
+  1 Person made at main.okay:11:12
 ```
 
 The fix is to make one side `weak` (for example `weak Person friend`), or to cut the link by hand before the objects
@@ -949,21 +915,17 @@ panics:
 | `integer overflow in int addition` (and the other operations) | debug builds only; see [Data Types and Variables](Data-Types-and-Variables) |
 
 ```okayscript panic
-module main
-
-function main() {
-    List<int> list = List<int>()
-    list.Push(1)
-    list.Push(2)
-    list.Push(3)
-    print(list[3])
-}
+List<int> list = List<int>()
+list.Push(1)
+list.Push(2)
+list.Push(3)
+print(list[3])
 ```
 
 ```text
 panic: index out of bounds (index 3, length 3)
   at okay.collections.List<int>.Get (okay/collections.okay:89:9)
-  at main (main.okay:8:15)
+  at main (main.okay:5:11)
 ```
 
 A stack overflow (very deep recursion) is a panic on **linux-x64** (since 2026-12-04): `panic: stack overflow: the
@@ -983,22 +945,18 @@ Windows the system gives each thread its stack and guard page. A single frame la
 locals) could jump over it, as OkayCodegen does not probe the stack on Linux.
 
 ```okayscript panic
-module deep
-
 function Deeper(long n) -> long {
     return Deeper(n + 1) + 1
 }
 
-function main() {
-    print(Deeper(0))
-}
+print(Deeper(0))
 ```
 
 ```text
 panic: stack overflow: the calls went too deep (does a function call itself without end?)
-  at deep.Deeper (main.okay:4:21)
+  at program.Deeper (main.okay:2:21)
   ...
-  at main (main.okay:8:11)
+  at main (main.okay:5:7)
 ```
 
 ## What is not checked yet

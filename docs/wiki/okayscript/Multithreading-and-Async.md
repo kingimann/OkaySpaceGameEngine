@@ -48,7 +48,6 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 - The function a thread starts cannot throw an error (OS2095): catch errors inside it.
 
 ```okayscript run
-module main
 import okay.thread
 
 function SumRange(long from, long to) -> long {
@@ -72,18 +71,16 @@ function Work(int n) {
     print(n)
 }
 
-function main() {
-    var a = spawn SumRange(0, 500000)
-    var b = spawn SumRange(500000, 1000000)
-    print(a.Join() + b.Join())
-    var g = spawn Greeting(string("Ann"), 2)
-    print(g.Number())
-    string text = g.Join()
-    print(text.AsStr())
-    spawn Work(7)          // the handle ends here: this waits for the thread
-    print("after Work")
-    print(thread.Current())
-}
+var a = spawn SumRange(0, 500000)
+var b = spawn SumRange(500000, 1000000)
+print(a.Join() + b.Join())
+var g = spawn Greeting(string("Ann"), 2)
+print(g.Number())
+string text = g.Join()
+print(text.AsStr())
+spawn Work(7)          // the handle ends here: this waits for the thread
+print("after Work")
+print(thread.Current())
 ```
 
 ```output
@@ -285,7 +282,6 @@ Threads reach one channel through a `sync.Shared<sync.Channel<T>>` (each thread 
 of a `shareable class`.
 
 ```okayscript run
-module main
 import okay.thread
 import okay.sync
 
@@ -307,13 +303,11 @@ function Consume(own sync.Shared<sync.Channel<string>> ch) -> long {
     return bytes
 }
 
-function main() {
-    var ch = sync.Shared<sync.Channel<string>>(sync.Channel<string>(4))
-    var c = spawn Consume(ch.Clone())
-    var p = spawn Produce(ch.Clone(), 100)
-    p.Join()
-    print(c.Join())
-}
+var ch = sync.Shared<sync.Channel<string>>(sync.Channel<string>(4))
+var c = spawn Consume(ch.Clone())
+var p = spawn Produce(ch.Clone(), 100)
+p.Join()
+print(c.Join())
 ```
 
 ```output
@@ -330,7 +324,6 @@ value to read only; changing it through `Get()` is refused (OS2006). Change thin
 `Atomic`, a `Mutex`, a `Channel`). What it holds must be Shareable (OS2083).
 
 ```okayscript run
-module main
 import okay.thread
 import okay.sync
 
@@ -342,16 +335,14 @@ function SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned
     return s
 }
 
-function main() {
-    List<long> l = List<long>()
-    for (long i = 0; i < 100000; i++) {
-        l.Push(i * 3)
-    }
-    var data = sync.Shared<List<long>>(l)
-    var a = spawn SumPart(data.Clone(), 0, 50000)
-    var b = spawn SumPart(data.Clone(), 50000, 100000)
-    print(a.Join() + b.Join())
+List<long> l = List<long>()
+for (long i = 0; i < 100000; i++) {
+    l.Push(i * 3)
 }
+var data = sync.Shared<List<long>>(l)
+var a = spawn SumPart(data.Clone(), 0, 50000)
+var b = spawn SumPart(data.Clone(), 50000, 100000)
+print(a.Join() + b.Join())
 ```
 
 ```output
@@ -385,7 +376,6 @@ job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` 
 items are cut down to `count`. A form that takes a lambda is not done yet.
 
 ```okayscript run
-module main
 import okay.thread
 import okay.sync
 
@@ -401,11 +391,9 @@ struct SumJob {
     }
 }
 
-function main() {
-    var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
-    thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
-    print(job.Get().total.Load(sync.Order.SeqCst))
-}
+var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
+thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
+print(job.Get().total.Load(sync.Order.SeqCst))
 ```
 
 ```output
@@ -421,7 +409,6 @@ starting value, whatever other threads did to theirs. A threadlocal cannot hold 
 nothing would clean it up when the thread ends) and cannot be `const` (OS2085).
 
 ```okayscript run
-module main
 import okay.thread
 
 threadlocal long counter = 5
@@ -433,14 +420,12 @@ function Bump(long n) -> long {
     return counter
 }
 
-function main() {
-    counter = 100
-    var a = spawn Bump(1000)
-    var b = spawn Bump(2000)
-    print(a.Join())
-    print(b.Join())
-    print(counter)
-}
+counter = 100
+var a = spawn Bump(1000)
+var b = spawn Bump(2000)
+print(a.Join())
+print(b.Join())
+print(counter)
 ```
 
 ```output
@@ -462,7 +447,6 @@ thread (OS2082, OS2083). A `shareable class` counts with atomic operations and m
   or `Mutex` field.
 
 ```okayscript run
-module main
 import okay.thread
 import okay.sync
 
@@ -494,15 +478,13 @@ function Work(own Stats stats, long from, long to) -> long {
     return sum
 }
 
-function main() {
-    Stats stats = Stats(1500)
-    var h1 = spawn Work(stats, 0, 1000)
-    var h2 = spawn Work(stats, 1000, 2000)
-    print(h1.Join() + h2.Join())
-    print(stats.hits.Load(sync.Order.SeqCst))
-    var g = stats.seen.Lock()
-    print(g.Get().Length())
-}
+Stats stats = Stats(1500)
+var h1 = spawn Work(stats, 0, 1000)
+var h2 = spawn Work(stats, 1000, 2000)
+print(h1.Join() + h2.Join())
+print(stats.hits.Load(sync.Order.SeqCst))
+var g = stats.seen.Lock()
+print(g.Get().Length())
 ```
 
 ```output
@@ -576,7 +558,6 @@ entry function), then ends the **whole process** with exit code 70. If a second 
 waits, so the two traces are never mixed. A panic is not passed to `Join`; there is no way to catch it.
 
 ```okayscript panic
-module main
 import okay.thread
 
 function Divide(long a, long b) -> long {
@@ -587,16 +568,14 @@ function Worker(long n) -> long {
     return Divide(100, n)
 }
 
-function main() {
-    var h = spawn Worker(0)
-    print(h.Join())
-}
+var h = spawn Worker(0)
+print(h.Join())
 ```
 
 ```text
 panic in thread 1: division by zero
-  at main.Divide (main.okay:5:14)
-  at main.Worker (main.okay:9:12)
+  at program.Divide (main.okay:4:14)
+  at program.Worker (main.okay:8:12)
 ```
 
 A thread that recurses past its 1 MiB stack ends the process with a segmentation fault (exit status 139 on Linux),

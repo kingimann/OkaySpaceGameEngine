@@ -1,0 +1,1 @@
+bad/import_no_module_line/helpers.okay:1:1: error OS1003: an imported file starts with `module <name>` (this file is imported as `helpers`); a file without `module` is a program and cannot be imported

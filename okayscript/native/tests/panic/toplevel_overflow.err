@@ -1,0 +1,2 @@
+panic: integer overflow in int addition
+  at main (panic/toplevel_overflow.okay:5:11)

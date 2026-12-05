@@ -1,4 +1,0 @@
-// a script file, not a module file
-function main() {
-    print(1)
-}

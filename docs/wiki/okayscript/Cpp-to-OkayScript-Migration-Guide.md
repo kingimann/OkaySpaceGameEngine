@@ -35,7 +35,8 @@ first if you have never built an OkayScript program.
 
 | C++ | OkayScript | Note |
 |---|---|---|
-| `#include`, namespaces | `module name` first line, `import a.b [as x]` | one module per file; names are used as `x.Name` |
+| `#include`, namespaces | `import a.b [as x]`; an imported file starts with `module name` | one module per file; names are used as `x.Name` |
+| `int main() { ... }` | the statements at the top of the program file (or `function main()`) | no `main` needed; a top-level `return n` is the exit code |
 | `int`, `long long`, `size_t` | `int`, `long`, `unsigned long` (also `signed char`, `short`, `unsigned char`, `unsigned short`, `unsigned int`, `float`, `double`, `bool`, `char`) | the C++ names, but the sizes are fixed on every target: `long` is 64-bit (also on Windows); [details below](#type-names-the-same-words-fixed-sizes) |
 | `auto x = e;` | `var x = e` | semicolons are optional; a newline ends a statement |
 | `const T&` parameter | a plain parameter `T x` | lent to read: no copy for big values, cannot be changed |
@@ -68,18 +69,15 @@ int main() {
 ```
 
 ```okayscript run
-module hello
-
-function main() {
-    print("Hello, world!")
-}
+print("Hello, world!")
 ```
 
 ```output
 Hello, world!
 ```
 
-`main` returns nothing (exit code 0) or `int` (the exit code). `print` takes one value (an integer, float, `bool`,
+There is no `main` to write: the program's top-level statements run in order, and `return n` there gives the exit
+code (an explicit `function main()` returning nothing or `int` also works). `print` takes one value (an integer, float, `bool`,
 `char` or `string_view`) and adds a newline; it is always there, no import.
 
 ## Variables, numbers and casts
@@ -122,19 +120,15 @@ double d = a / 2;            // 3.0: integer division first
 ```
 
 ```okayscript run
-module numbers
-
-function main() {
-    int a = 7
-    long b = a                // widening within one signedness is implicit
-    unsigned char c = (300 as unsigned int) as unsigned char
-    double d = (a / 2) as double
-    var e = 2.5              // var: the type comes from the value (double)
-    print(b)
-    print(c)
-    print(d)
-    print(e * 2.0)
-}
+int a = 7
+long b = a                // widening within one signedness is implicit
+unsigned char c = (300 as unsigned int) as unsigned char
+double d = (a / 2) as double
+var e = 2.5              // var: the type comes from the value (double)
+print(b)
+print(c)
+print(d)
+print(e * 2.0)
 ```
 
 ```output
@@ -165,8 +159,6 @@ v.Scale(2);
 ```
 
 ```okayscript run
-module vec
-
 struct Vec2 {
     float x
     float y
@@ -179,15 +171,13 @@ struct Vec2 {
     }
 }
 
-function main() {
-    Vec2 v = Vec2 { x = 3.0, y = 4.0 }
-    print(v.Length2())
-    v.Scale(2.0)
-    print(v.x)
-    Vec2 w = v               // a copy
-    w.x = 0.0
-    print(v.x)
-}
+Vec2 v = Vec2 { x = 3.0, y = 4.0 }
+print(v.Length2())
+v.Scale(2.0)
+print(v.x)
+Vec2 w = v               // a copy
+w.x = 0.0
+print(v.x)
 ```
 
 ```output
@@ -217,7 +207,6 @@ b->Hit();
 ```
 
 ```okayscript run
-module shared
 import okay.mem
 
 class Counter {
@@ -247,10 +236,8 @@ function Run() {
     print(mem.LiveObjects())
 }                          // a and b end: the destructor prints 111
 
-function main() {
-    Run()
-    print(mem.LiveObjects())
-}
+Run()
+print(mem.LiveObjects())
 ```
 
 ```output
@@ -278,8 +265,6 @@ struct File {
 ```
 
 ```okayscript run
-module raii
-
 struct Res {
     int id
     destructor() {
@@ -291,15 +276,13 @@ function Make(int id) -> Res {
     return Res { id = id }
 }
 
-function main() {
-    Res a = Make(1)
-    Res b = Make(2)
-    a = Make(3)              // the old a (1) is cleaned up first
-    for (int i = 0; i < 2; i++) {
-        Res t = Make(10 + i)
-    }                        // each t ends at the end of its turn
-    print(0)
-}                            // b ends, then a (newest declared first)
+Res a = Make(1)
+Res b = Make(2)
+a = Make(3)              // the old a (1) is cleaned up first
+for (int i = 0; i < 2; i++) {
+    Res t = Make(10 + i)
+}                        // each t ends at the end of its turn
+print(0)
 ```
 
 ```output
@@ -326,8 +309,6 @@ to a new variable, passed to an `own` parameter, stored in a field or returned; 
 is set again (OS2059).
 
 ```okayscript run
-module moves
-
 struct Res {
     int id
     destructor() {
@@ -351,12 +332,10 @@ function Sum(Tree t) -> long {
     }
 }
 
-function main() {
-    Res a = Res { id = 5 }
-    Keep(own a)
-    Tree t = Tree.Node(1, Box<Tree>(Tree.Node(2, Box<Tree>(Tree.Leaf), Box<Tree>(Tree.Leaf))), Box<Tree>(Tree.Leaf))
-    print(Sum(t))
-}
+Res a = Res { id = 5 }
+Keep(own a)
+Tree t = Tree.Node(1, Box<Tree>(Tree.Node(2, Box<Tree>(Tree.Leaf), Box<Tree>(Tree.Leaf))), Box<Tree>(Tree.Leaf))
+print(Sum(t))
 ```
 
 ```output
@@ -407,21 +386,17 @@ void Swap(int& a, int& b) { int t = a; a = b; b = t; }
 ```
 
 ```okayscript run
-module refs
-
 function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-function main() {
-    int x = 1
-    int y = 2
-    Swap(ref x, ref y)
-    print(x)
-    print(y)
-}
+int x = 1
+int y = 2
+Swap(ref x, ref y)
+print(x)
+print(y)
 ```
 
 ```output
@@ -444,8 +419,6 @@ template <class A, class B> struct Pair { A first; B second; };
 ```
 
 ```okayscript run
-module gen
-
 function Max<T>(T a, T b) -> T {
     if (a > b) return a
     return b
@@ -456,14 +429,12 @@ struct Pair<A, B> {
     B second
 }
 
-function main() {
-    print(Max(3, 7))
-    print(Max(2.5, 1.5))
-    print(Max<long>(10, -2))
-    var p = Pair<int, string_view> { first = 1, second = "one" }
-    print(p.second)
-    print(int())             // T() is the zero value
-}
+print(Max(3, 7))
+print(Max(2.5, 1.5))
+print(Max<long>(10, -2))
+var p = Pair<int, string_view> { first = 1, second = "one" }
+print(p.second)
+print(int())             // T() is the zero value
 ```
 
 ```output
@@ -493,8 +464,6 @@ std::vector<std::unique_ptr<Shape>> shapes;
 ```
 
 ```okayscript run
-module shapes
-
 interface Shape {
     function Area(this) -> double
 }
@@ -509,17 +478,15 @@ struct Square : Shape {
     function Area(this) -> double { return side * side }
 }
 
-function main() {
-    List<Shape> shapes = List<Shape>()
-    shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Square { side = 2.0 })
-    double total = 0.0
-    for (unsigned long i = 0; i < shapes.Length(); i++) {
-        total = total + shapes[i].Area()
-    }
-    print(total)
-    print(shapes[1] is Square)
+List<Shape> shapes = List<Shape>()
+shapes.Push(Circle { r = 1.0 })
+shapes.Push(Square { side = 2.0 })
+double total = 0.0
+for (unsigned long i = 0; i < shapes.Length(); i++) {
+    total = total + shapes[i].Area()
 }
+print(total)
+print(shapes[1] is Square)
 ```
 
 ```output
@@ -546,32 +513,28 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 | `std::stoll(s)` | `ParseI64(text, ref n)` (returns bool) |
 
 ```okayscript run
-module coll
-
-function main() {
-    List<long> l = List<long>()
-    for (long i = 0; i < 5; i++) {
-        l.Push(i * i)
-    }
-    l.At(0) = 100
-    l.Sort()
-    print(l[0])
-    print(l.Length())
-
-    Map<string_view, int> words = Map<string_view, int>()
-    words.Set("cat", 1)
-    words.Set("dog", 2)
-    words.At("cat") += 10
-    print(words.Get("cat"))
-    print(words.Has("bird"))
-
-    string s = string("n=")
-    s.AppendI64(42)
-    s.Append(", pi=")
-    s.AppendF64(3.25)
-    print(s.AsStr())
-    print(s.Length())
+List<long> l = List<long>()
+for (long i = 0; i < 5; i++) {
+    l.Push(i * i)
 }
+l.At(0) = 100
+l.Sort()
+print(l[0])
+print(l.Length())
+
+Map<string_view, int> words = Map<string_view, int>()
+words.Set("cat", 1)
+words.Set("dog", 2)
+words.At("cat") += 10
+print(words.Get("cat"))
+print(words.Has("bird"))
+
+string s = string("n=")
+s.AppendI64(42)
+s.Append(", pi=")
+s.AppendF64(3.25)
+print(s.AsStr())
+print(s.Length())
 ```
 
 ```output
@@ -594,8 +557,6 @@ changes or ends; the compiler does not check this yet (see the last section).
 place that must handle it.
 
 ```okayscript run
-module shapes2
-
 enum Shape {
     Circle(long r),
     Rect(long w, long h),
@@ -611,15 +572,13 @@ function Area(Shape s) -> long {
     }
 }
 
-function main() {
-    print(Area(Shape.Circle(2)))
-    print(Area(Shape.Rect(2, 5)))
-    int day = 3
-    switch (day) {
-        case 1: print("one")
-        case 3: print("three")
-        default: print("other")
-    }
+print(Area(Shape.Circle(2)))
+print(Area(Shape.Rect(2, 5)))
+int day = 3
+switch (day) {
+    case 1: print("one")
+    case 3: print("three")
+    default: print("other")
 }
 ```
 
@@ -637,8 +596,6 @@ three
 reference that may be missing is written `Node?`.
 
 ```okayscript run
-module opt
-
 function Find(long[4] xs, long want) -> long? {
     for (unsigned long i = 0; i < 4; i++) {
         if (xs[i] == want) {
@@ -648,16 +605,14 @@ function Find(long[4] xs, long want) -> long? {
     return Optional<long>.None
 }
 
-function main() {
-    long[4] xs = [5, 7, 9, 11]
-    match (Find(xs, 9)) {
-        Has(i) => print(i)
-        None => print("missing")
-    }
-    match (Find(xs, 4)) {
-        Has(i) => print(i)
-        None => print("missing")
-    }
+long[4] xs = [5, 7, 9, 11]
+match (Find(xs, 9)) {
+    Has(i) => print(i)
+    None => print("missing")
+}
+match (Find(xs, 4)) {
+    Has(i) => print(i)
+    None => print("missing")
 }
 ```
 
@@ -682,8 +637,6 @@ that works. Every call that can fail must be marked:
 | `catch (...)` | none: the error type is always known |
 
 ```okayscript run
-module errors
-
 enum DivError {
     ByZero,
     Negative,
@@ -703,19 +656,17 @@ function Mean(long sum, long count) -> long throws DivError {
     return try Div(sum, count)
 }
 
-function main() {
-    try {
-        print(try Mean(10, 2))
-        print(try Mean(10, 0))
-        print(99)                // skipped: the line above failed
-    } catch (DivError e) {
-        match (e) {
-            ByZero => print("by zero")
-            Negative => print("negative")
-        }
+try {
+    print(try Mean(10, 2))
+    print(try Mean(10, 0))
+    print(99)                // skipped: the line above failed
+} catch (DivError e) {
+    match (e) {
+        ByZero => print("by zero")
+        Negative => print("negative")
     }
-    print(Div(-1, 1) catch -1)
 }
+print(Div(-1, 1) catch -1)
 ```
 
 ```output
@@ -757,8 +708,6 @@ cannot outlive them, like a `[&]` lambda that the compiler checks; `own (..) => 
 that need cleanup are moved in) and can be returned or stored.
 
 ```okayscript run
-module lambdas
-
 function Apply((int, int) => int f, int x, int y) -> int {
     return f(x, y)
 }
@@ -767,16 +716,14 @@ function MakeAdder(int n) -> (int) => int {
     return own (int x) => x + n
 }
 
-function main() {
-    print(Apply((a, b) => a * b, 4, 5))
-    int count = 0
-    (int) => void bump = (int k) => { count += k }
-    bump(3)
-    bump(4)
-    print(count)
-    (int) => int add5 = MakeAdder(5)
-    print(add5(10))
-}
+print(Apply((a, b) => a * b, 4, 5))
+int count = 0
+(int) => void bump = (int k) => { count += k }
+bump(3)
+bump(4)
+print(count)
+(int) => int add5 = MakeAdder(5)
+print(add5(10))
 ```
 
 ```output
@@ -795,8 +742,6 @@ integer), `Get` and `At` (`x[i]` to read and to change). There is no `operator=`
 conversion operator.
 
 ```okayscript run
-module ops
-
 struct V2 {
     float x
     float y
@@ -805,13 +750,11 @@ struct V2 {
     function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
-function main() {
-    V2 a = V2 { x = 1.0, y = 2.0 }
-    V2 b = a + a * 2.0
-    print(b.x)
-    print(b.y)
-    print(b == V2 { x = 3.0, y = 6.0 })
-}
+V2 a = V2 { x = 1.0, y = 2.0 }
+V2 b = a + a * 2.0
+print(b.x)
+print(b.y)
+print(b == V2 { x = 3.0, y = 6.0 })
 ```
 
 ```output
@@ -897,23 +840,19 @@ Async](Multithreading-and-Async).
 pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
 
 ```okayscript run
-module ptrs
-
 struct Four { int a; int b; int c; int d }
 
-function main() {
-    var f = Four { a = 0, b = 0, c = 0, d = 0 }
-    unsafe {
-        ptr<int> p = &f as ptr<int>
-        for (int i = 0; i < 4; i++) {
-            p[i] = (i + 1) * 10
-        }
-        unsigned int v = 16909060
-        ptr<unsigned char> bytes = &v as ptr<unsigned char>
-        print(bytes[0])      // little-endian
+var f = Four { a = 0, b = 0, c = 0, d = 0 }
+unsafe {
+    ptr<int> p = &f as ptr<int>
+    for (int i = 0; i < 4; i++) {
+        p[i] = (i + 1) * 10
     }
-    print(f.c)
+    unsigned int v = 16909060
+    ptr<unsigned char> bytes = &v as ptr<unsigned char>
+    print(bytes[0])      // little-endian
 }
+print(f.c)
 ```
 
 ```output
@@ -936,14 +875,10 @@ stack trace and ends with exit code 70):
 - `Get` of a missing key in a `Map`.
 
 ```okayscript panic
-module oob
-
-function main() {
-    int[3] a = [1, 2, 3]
-    int i = 5
-    print(a[0])
-    print(a[i])
-}
+int[3] a = [1, 2, 3]
+int i = 5
+print(a[0])
+print(a[i])
 ```
 
 ```output
@@ -952,7 +887,7 @@ function main() {
 
 ```text
 panic: index out of bounds (index 5, length 3)
-  at main (main.okay:7:12)
+  at main (main.okay:4:8)
 ```
 
 ## What has no equivalent yet

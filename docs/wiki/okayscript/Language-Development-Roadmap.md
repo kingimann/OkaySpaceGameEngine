@@ -62,7 +62,7 @@ only an order.
 
 ## The owner's syntax points: tracker
 
-The 15 points the owner asked for on 2026-12-04, as they stand in the native compiler (module files, `okayscript
+The 15 points the owner asked for on 2026-12-04 (and point 16 of 2026-12-05), as they stand in the native compiler (module files, `okayscript
 run`/`build`) and in the script VM (script files, `okayscript file.okay` and the engine), checked by running each one on
 2026-12-04. **Implemented** means it runs, is tested and is on its wiki page; **Incomplete** means one side has it or a
 part of it; **Planned** means neither side has it. A point moves to Implemented only when both sides have it, its tests
@@ -83,8 +83,9 @@ pass and the code that uses it is migrated. This table changes in the same chang
 | 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
 | 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |
 | 13 | One syntax for native and VM | **Planned** | module files | its own parser; since 2026-12-04 it refuses a module file at the `module` line instead of running it with float numbers (it printed `5000000000` for `5000000000 + 1`) | [Compiler Architecture](Compiler-Architecture), [Compiler Commands and Options](Compiler-Commands-and-Options) |
-| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names, declarations (functions, methods, constructors, destructors) and library module names (`std.*` to `okay.*`) of `.okay` files, wiki pages, C++ test strings and scenes; `okayscript migrate` is Planned | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names, declarations (functions, methods, constructors, destructors) and library module names (`std.*` to `okay.*`) of `.okay` files, wiki pages, C++ test strings and scenes, and (opt-in, `--toplevel`) a `module` + `main` program to a program file; `okayscript migrate` is Planned | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
 | 15 | Tests for each point and this tracker | **Incomplete** | test folders `run/`, `bad/`, `panic/`, the benchmark check, the wiki example runner | VM tests in `okayscript/tests` and `tests/okayscript_cli` | this page |
+| 16 | No mandatory `main` or `module`; the command picks native or VM (`build`, `run`, `check`, `script`) | **Implemented** (2026-12-05) | yes: a program file (no `module` line) runs its top-level statements in written order, declarations mixed in; top-level variables are locals of the made `main` (a function using one is OS2112); `return n` is the exit code; `throw` at the top level; explicit `main` optional (with statements: OS2110); a module file holds declarations only (OS2111), so an import runs nothing (an imported file without `module`: OS1003); `--emit obj` with statements is OS2113; the same machine code as `module` + `main` (tests `zero_cost/`); tests `run/toplevel_*`, `panic/toplevel_*`, `bad/toplevel_*`, `bad/module_statement`, `bad/import_no_module_line`, `tests/commands.sh`, LSP tests | `okayscript script f.okay` runs the VM (the bare `okayscript f.okay` still does); the VM already ran top-level code, then `main()` if defined; its top-level variables are globals and its numbers floats, so the same text can print differently (documented); tests `tests/okayscript_cli/script_*` | [Language Reference](Language-Reference#program-files), [Getting Started](Getting-Started), [Compiler Commands and Options](Compiler-Commands-and-Options#one-program-two-ways-to-run) |
 
 Fixed on 2026-12-04 while checking these points (no new syntax): the script VM refuses a module file; `repeat ...`,
 `a..b`, `constructor(...)`/`destructor()`, numbers such as `1.2.3`, `1e5`, `0x10` and `1_000` (read before as `1.2`,
@@ -195,15 +196,11 @@ big.okay:4:10: error OS2021: an array of 200000 long is too large (the limit is 
 A `List` has no such limit:
 
 ```okayscript run
-module biglist
-
-function main() {
-    List<long> a = List<long>()
-    for (long i = 0; i < 200000; i++) {
-        a.Push(i)
-    }
-    print(a[199999])
+List<long> a = List<long>()
+for (long i = 0; i < 200000; i++) {
+    a.Push(i)
 }
+print(a[199999])
 ```
 
 ```output

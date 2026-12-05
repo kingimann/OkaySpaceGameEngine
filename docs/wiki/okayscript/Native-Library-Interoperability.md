@@ -53,8 +53,6 @@ On linux-x64 an `export "C"` function can also be part of an ordinary executable
 program, and is the same file that is built as an object in the next section:
 
 ```okayscript run
-module geometry
-
 struct Vec2 {
     double x
     double y
@@ -95,14 +93,12 @@ export "C" function okay_map_sum(ptr<long> values, unsigned long n, extern "C" (
     return total
 }
 
-function main() {
-    Box2 b = Box2 { min = Vec2 { x = 1.0, y = 1.0 }, max = Vec2 { x = 4.0, y = 3.0 } }
-    print(okay_box_area(b))
-    print(okay_box_center(b).x)
-    long[4] v = [1, 2, 3, 4]
-    unsafe {
-        print(okay_sum(&v[0], 4))
-    }
+Box2 b = Box2 { min = Vec2 { x = 1.0, y = 1.0 }, max = Vec2 { x = 4.0, y = 3.0 } }
+print(okay_box_area(b))
+print(okay_box_center(b).x)
+long[4] v = [1, 2, 3, 4]
+unsafe {
+    print(okay_sum(&v[0], 4))
 }
 ```
 
@@ -378,8 +374,6 @@ The type `extern "C" (T, U) => R` is the address of a function with the C callin
   written by hand with an `export "C"` function and a `ptr<unsigned char>`.
 
 ```okayscript run
-module main
-
 export "C" function okay_twice(long x) -> long {
     return x * 2
 }
@@ -401,13 +395,11 @@ function Apply(extern "C" (long) => long f, long x) -> long {
     }
 }
 
-function main() {
-    print(Apply(okay_twice, 21))
-    var s = Step { bias = 100, f = okay_square }
-    unsafe {
-        print(s.f(5) + s.bias)
-        print(chosen(9))
-    }
+print(Apply(okay_twice, 21))
+var s = Step { bias = 100, f = okay_square }
+unsafe {
+    print(s.f(5) + s.bias)
+    print(chosen(9))
 }
 ```
 

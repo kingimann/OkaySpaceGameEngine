@@ -80,7 +80,6 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 The two `math.` intrinsics need `import okay.math`.
 
 ```okayscript run
-module main
 import okay.math
 
 struct Pair {
@@ -88,23 +87,21 @@ struct Pair {
     long b
 }
 
-function main() {
-    print(42)
-    print(-7)
-    print(2.5)
-    print(0.1 + 0.2)
-    print('é')
-    print(true)
-    print("text")
-    print()
-    print(SizeOf<Pair>())
-    print(NeedsCleanup<List<int>>())
-    print(math.Sqrt(2.0))
-    print(math.Floor(-2.5))
-    unsigned char x = 250
-    print(x +% 10)
-    print(4000000000 as unsigned long *% 5000000000)
-}
+print(42)
+print(-7)
+print(2.5)
+print(0.1 + 0.2)
+print('é')
+print(true)
+print("text")
+print()
+print(SizeOf<Pair>())
+print(NeedsCleanup<List<int>>())
+print(math.Sqrt(2.0))
+print(math.Floor(-2.5))
+unsigned char x = 250
+print(x +% 10)
+print(4000000000 as unsigned long *% 5000000000)
 ```
 
 ```output
@@ -274,30 +271,26 @@ its bytes and is good only while the `string` exists and is not changed; the com
 are.
 
 ```okayscript run
-module main
+string s = string("x = ")
+s.AppendI64(-12)
+s.Append(", y = ")
+s.AppendF64(0.1)
+s.Push('!')
+print(s.AsStr())
+print(s.Length())
+print(s.Slice(0, 1))
 
-function main() {
-    string s = string("x = ")
-    s.AppendI64(-12)
-    s.Append(", y = ")
-    s.AppendF64(0.1)
-    s.Push('!')
-    print(s.AsStr())
-    print(s.Length())
-    print(s.Slice(0, 1))
-
-    long n = 0
-    print(ParseI64("-9223372036854775808", ref n))
-    print(n)
-    print(ParseI64("12a", ref n))
-    print(ParseI64("9223372036854775808", ref n))
-    double f = 0.0
-    print(ParseF64("2.5e-3", ref f))
-    print(f)
-    print(ParseF64Status("1e400", ref f))
-    print(f)
-    print(ParseF64(" 1", ref f))
-}
+long n = 0
+print(ParseI64("-9223372036854775808", ref n))
+print(n)
+print(ParseI64("12a", ref n))
+print(ParseI64("9223372036854775808", ref n))
+double f = 0.0
+print(ParseF64("2.5e-3", ref f))
+print(f)
+print(ParseF64Status("1e400", ref f))
+print(f)
+print(ParseF64(" 1", ref f))
 ```
 
 ```output
@@ -432,23 +425,20 @@ Nothing in okay.math panics or throws. Integer helpers (absolute value, min and 
 write them, or use a generic `Max<T>` ([Structures and Objects](Structures-and-Objects#generics)).
 
 ```okayscript run
-module main
 import okay.math
 
-function main() {
-    print(math.Sin(math.PI / 6.0))
-    print(math.Pow(2.0, 10.0))
-    print(math.Pow(-8.0, 1.0 / 3.0))
-    print(math.Log10(1000.0))
-    print(math.Atan2(1.0, -1.0))
-    print(math.Round(-2.5))
-    print(math.Fmod(-7.0, 3.0))
-    print(math.Min(math.NAN, 1.0))
-    print(math.IsNan(0.0 / 0.0))
-    print(math.Hypot(3.0, 4.0))
-    print(math.SinF32(1.0 as float))
-    print(math.Bits(1.0))
-}
+print(math.Sin(math.PI / 6.0))
+print(math.Pow(2.0, 10.0))
+print(math.Pow(-8.0, 1.0 / 3.0))
+print(math.Log10(1000.0))
+print(math.Atan2(1.0, -1.0))
+print(math.Round(-2.5))
+print(math.Fmod(-7.0, 3.0))
+print(math.Min(math.NAN, 1.0))
+print(math.IsNan(0.0 / 0.0))
+print(math.Hypot(3.0, 4.0))
+print(math.SinF32(1.0 as float))
+print(math.Bits(1.0))
 ```
 
 ```output
@@ -501,27 +491,24 @@ or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooM
 "error" (any other Linux error number). Windows error codes are turned into these first.
 
 ```okayscript run
-module main
 import okay.os
 
-function main() {
-    List<string> args = os.Args()
-    print(args.Length())
-    string dir = string("")
-    print(os.Env("OKAY_TEST_DIR", ref dir))
-    print(os.Env("SURELY_NOT_SET_12345", ref dir))
-    long t0 = os.MonotonicNs()
-    os.SleepMs(20)
-    long waited = os.MonotonicNs() - t0
-    print(waited >= 20000000)
-    print(os.UnixTimeNs() > 1700000000000000000)
-    print(os.CpuCount() >= 1)
-    string here = os.CurrentDir() catch string("?")
-    print(here.Length() > 0)
-    os.Write(1, "no newline, ")
-    os.Write(1, "then one\n")
-    print(os.ErrorText(os.IoError.NotFound))
-}
+List<string> args = os.Args()
+print(args.Length())
+string dir = string("")
+print(os.Env("OKAY_TEST_DIR", ref dir))
+print(os.Env("SURELY_NOT_SET_12345", ref dir))
+long t0 = os.MonotonicNs()
+os.SleepMs(20)
+long waited = os.MonotonicNs() - t0
+print(waited >= 20000000)
+print(os.UnixTimeNs() > 1700000000000000000)
+print(os.CpuCount() >= 1)
+string here = os.CurrentDir() catch string("?")
+print(here.Length() > 0)
+os.Write(1, "no newline, ")
+os.Write(1, "then one\n")
+print(os.ErrorText(os.IoError.NotFound))
 ```
 
 ```output
@@ -597,41 +584,38 @@ from the current folder.
 `Join`, `FileName`, `Parent` and `Extension` only look at the text; they do not touch the disk.
 
 ```okayscript run
-module main
 import okay.os
 import okay.fs
 
-function main() {
-    string base = string("")
-    if (!os.Env("OKAY_TEST_DIR", ref base)) {
-        base.Append(".")
-    }
-    string dir = fs.Join(base.AsStr(), "notes")
-    string file = fs.Join(dir.AsStr(), "today.txt")
-    try {
-        try fs.MakeDirs(dir.AsStr())
-        try fs.WriteAll(file.AsStr(), "first line\n")
-        try fs.Append(file.AsStr(), "second line\n")
-        string text = try fs.ReadAll(file.AsStr())
-        os.Write(1, text.AsStr())
-        fs.Info info = try fs.Stat(file.AsStr())
-        print(info.size)
-        List<string> names = try fs.ListDir(dir.AsStr())
-        print(names[0].AsStr())
-        try fs.ReadAll(fs.Join(dir.AsStr(), "missing.txt").AsStr())
-        print("not reached")
-    } catch (os.IoError e) {
-        print(os.ErrorText(e))
-    }
-    print(fs.FileName(file.AsStr()))
-    print(fs.Extension(file.AsStr()))
-    try {
-        try fs.RemoveAll(dir.AsStr())
-    } catch (os.IoError e) {
-        print(os.ErrorText(e))
-    }
-    print(fs.Exists(dir.AsStr()))
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
 }
+string dir = fs.Join(base.AsStr(), "notes")
+string file = fs.Join(dir.AsStr(), "today.txt")
+try {
+    try fs.MakeDirs(dir.AsStr())
+    try fs.WriteAll(file.AsStr(), "first line\n")
+    try fs.Append(file.AsStr(), "second line\n")
+    string text = try fs.ReadAll(file.AsStr())
+    os.Write(1, text.AsStr())
+    fs.Info info = try fs.Stat(file.AsStr())
+    print(info.size)
+    List<string> names = try fs.ListDir(dir.AsStr())
+    print(names[0].AsStr())
+    try fs.ReadAll(fs.Join(dir.AsStr(), "missing.txt").AsStr())
+    print("not reached")
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+print(fs.FileName(file.AsStr()))
+print(fs.Extension(file.AsStr()))
+try {
+    try fs.RemoveAll(dir.AsStr())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+print(fs.Exists(dir.AsStr()))
 ```
 
 ```output
@@ -648,37 +632,34 @@ false
 Reading a file in pieces with an open `File`:
 
 ```okayscript run
-module main
 import okay.os
 import okay.fs
 
-function main() {
-    string base = string("")
-    if (!os.Env("OKAY_TEST_DIR", ref base)) {
-        base.Append(".")
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
+}
+string path = fs.Join(base.AsStr(), "numbers.txt")
+try {
+    fs.File f = try fs.Create(path.AsStr())
+    for (long i = 0; i < 100; i++) {
+        string piece = string("")
+        piece.AppendI64(i)
+        piece.Append(",")
+        try f.Write(piece.AsStr())
     }
-    string path = fs.Join(base.AsStr(), "numbers.txt")
-    try {
-        fs.File f = try fs.Create(path.AsStr())
-        for (long i = 0; i < 100; i++) {
-            string piece = string("")
-            piece.AppendI64(i)
-            piece.Append(",")
-            try f.Write(piece.AsStr())
-        }
-        try f.Close()
-        fs.File g = try fs.Open(path.AsStr())
-        string all = string("")
-        long reads = 0
-        while (try g.Read(ref all, 64) > 0) {
-            reads++
-        }
-        print(reads)
-        print(all.Length())
-        print(all.Slice(0, 10))
-    } catch (os.IoError e) {
-        print(os.ErrorText(e))
+    try f.Close()
+    fs.File g = try fs.Open(path.AsStr())
+    string all = string("")
+    long reads = 0
+    while (try g.Read(ref all, 64) > 0) {
+        reads++
     }
+    print(reads)
+    print(all.Length())
+    print(all.Slice(0, 10))
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
 }
 ```
 
@@ -740,7 +721,6 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 | `SpawnBlock`, `SpawnStart`, `ThreadEnter`, `ThreadLeave` | `unsafe` | **internal**: what the compiler's `spawn` calls |
 
 ```okayscript run
-module main
 import okay.thread
 import okay.sync
 
@@ -752,14 +732,12 @@ function SumRange(long from, long to) -> long {
     return s
 }
 
-function main() {
-    var a = spawn SumRange(0, 500000)
-    var b = spawn SumRange(500000, 1000000)
-    print(a.Number())
-    print(b.Number())
-    print(a.Join() + b.Join())
-    print(thread.Current())
-}
+var a = spawn SumRange(0, 500000)
+var b = spawn SumRange(500000, 1000000)
+print(a.Number())
+print(b.Number())
+print(a.Join() + b.Join())
+print(thread.Current())
 ```
 
 ```output
@@ -782,19 +760,16 @@ into arguments and how arguments are quoted. Pure text functions, so they work (
 | `Join` | `function Join(string_view program, List<string> args) -> string` | the command line of `program` and `args` |
 
 ```okayscript run
-module main
 import okay.os.cmdline as cl
 
-function main() {
-    List<string> parts = cl.Split("prog.exe one \"two three\" a\\\\\\\"b \"\"")
-    for (unsigned long i = 0; i < parts.Length(); i++) {
-        print(parts[i].AsStr())
-    }
-    List<string> args = List<string>()
-    args.Push(string("has space"))
-    args.Push(string("plain"))
-    print(cl.Join("my tool", args).AsStr())
+List<string> parts = cl.Split("prog.exe one \"two three\" a\\\\\\\"b \"\"")
+for (unsigned long i = 0; i < parts.Length(); i++) {
+    print(parts[i].AsStr())
 }
+List<string> args = List<string>()
+args.Push(string("has space"))
+args.Push(string("plain"))
+print(cl.Join("my tool", args).AsStr())
 ```
 
 ```output
@@ -850,16 +825,13 @@ use `okay.os` and `okay.fs`.
   `okay.thread` and the panic code use.
 
 ```okayscript run
-module main
 import okay.arch.linux_x64 as sys
 
-function main() {
-    string_view text = "written by a system call\n"
-    unsafe {
-        long n = sys.Syscall3(sys.WRITE, 1, text.Data() as long, text.Length() as long)
-        print(n)
-        print(sys.Syscall3(sys.WRITE, 99, text.Data() as long, 1))
-    }
+string_view text = "written by a system call\n"
+unsafe {
+    long n = sys.Syscall3(sys.WRITE, 1, text.Data() as long, text.Length() as long)
+    print(n)
+    print(sys.Syscall3(sys.WRITE, 99, text.Data() as long, 1))
 }
 ```
 

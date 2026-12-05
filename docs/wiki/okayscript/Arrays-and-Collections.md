@@ -45,31 +45,27 @@ inside other values, or in the program's data (module variables).
 - Arrays cannot be compared with `==` (OS2012).
 
 ```okayscript run
-module main
-
 const N = 5
 
-function main() {
-    int[N] a
-    for (int i = 0; i < 5; i++) {
-        a[i] = i * 3
-    }
-    print(a[4])
-    print(a.length)
-    int[5] b = a          // a copy
-    b[0] = 100
-    print(a[0])
-    print(b[0])
-    a[2] += 10
-    a[3]++
-    print(a[2] + a[3])
-    var grid = [[1, 2, 3], [4, 5, 6]]
-    print(grid.length)
-    print(grid[1].length)
-    print(grid[1][2])
-    bool[3] flags          // zeros: false
-    print(flags[1])
+int[N] a
+for (int i = 0; i < 5; i++) {
+    a[i] = i * 3
 }
+print(a[4])
+print(a.length)
+int[5] b = a          // a copy
+b[0] = 100
+print(a[0])
+print(b[0])
+a[2] += 10
+a[3]++
+print(a[2] + a[3])
+var grid = [[1, 2, 3], [4, 5, 6]]
+print(grid.length)
+print(grid[1].length)
+print(grid[1][2])
+bool[3] flags          // zeros: false
+print(flags[1])
 ```
 
 ```output
@@ -85,18 +81,14 @@ false
 ```
 
 ```okayscript panic
-module main
-
-function main() {
-    int[3] a = [1, 2, 3]
-    int i = 5
-    print(a[i])
-}
+int[3] a = [1, 2, 3]
+int i = 5
+print(a[i])
 ```
 
 ```text
 panic: index out of bounds (index 5, length 3)
-  at main (main.okay:6:12)
+  at main (main.okay:3:8)
 ```
 
 ## Slices: T[]
@@ -114,8 +106,6 @@ function can take arrays of every length.
 - An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`).
 
 ```okayscript run
-module main
-
 function Fill(int[] s, int v) {
     for (unsigned long i = 0; i < s.length; i++) {
         s[i] = v + (i as int)
@@ -130,17 +120,15 @@ function Sum(int[] s) -> int {
     return t
 }
 
-function main() {
-    int[6] a
-    Fill(a, 10)             // a is 10 11 12 13 14 15
-    print(Sum(a))
-    int[] mid = a[1..4]     // 11 12 13
-    print(mid.length)
-    print(Sum(mid))
-    mid[0] = 0              // changes a[1]
-    print(a[1])
-    print(Sum([4, 5, 6]))
-}
+int[6] a
+Fill(a, 10)             // a is 10 11 12 13 14 15
+print(Sum(a))
+int[] mid = a[1..4]     // 11 12 13
+print(mid.length)
+print(Sum(mid))
+mid[0] = 0              // changes a[1]
+print(a[1])
+print(Sum([4, 5, 6]))
 ```
 
 ```output
@@ -184,8 +172,6 @@ the start), `a[4..]` (to the end), `a[..]` (all). Ranges work on arrays, slices 
   boundary`).
 
 ```okayscript run
-module main
-
 function Sum(int[] s) -> int {
     int t = 0
     foreach (x in s) {
@@ -194,21 +180,19 @@ function Sum(int[] s) -> int {
     return t
 }
 
-function main() {
-    int[10] a
-    for (int i = 0; i < 10; i++) {
-        a[i] = i
-    }
-    print(Sum(a[..3]))
-    print(Sum(a[7..]))
-    print(a[..].length)
-    int[] s = a[2..9]
-    int[] t = s[1..5]
-    print(t[0])
-    print(a[3..3].length)
-    string_view word = "hello world"
-    print(word[6..])
+int[10] a
+for (int i = 0; i < 10; i++) {
+    a[i] = i
 }
+print(Sum(a[..3]))
+print(Sum(a[7..]))
+print(a[..].length)
+int[] s = a[2..9]
+int[] t = s[1..5]
+print(t[0])
+print(a[3..3].length)
+string_view word = "hello world"
+print(word[6..])
 ```
 
 ```output
@@ -232,21 +216,17 @@ body. `break` and `continue` work as in other loops.
 list.Length(); i++)`) and the slot loop for a Map ([below](#map)).
 
 ```okayscript run
-module main
-
-function main() {
-    string_view[3] names = ["ann", "bob", "cy"]
-    foreach (i, n in names) {
-        print(i)
-        print(n)
+string_view[3] names = ["ann", "bob", "cy"]
+foreach (i, n in names) {
+    print(i)
+    print(n)
+}
+int[4] a = [3, 1, 4, 1]
+foreach (v in a) {
+    if (v == 4) {
+        break
     }
-    int[4] a = [3, 1, 4, 1]
-    foreach (v in a) {
-        if (v == 4) {
-            break
-        }
-        print(v * 10)
-    }
+    print(v * 10)
 }
 ```
 
@@ -288,21 +268,17 @@ from UTF-8). A `string_view` cannot be changed (OS2019). See [Data Types and Var
 and string literals, and [`okay.text`](Standard-Library-Reference#okaytext-prelude) for `string`.
 
 ```okayscript run
-module main
-
-function main() {
-    string_view s = "héllo"
-    print(s.length)
-    print(s[0])
-    print(s[1])
-    int chars = 0
-    foreach (c in s) {
-        chars++
-    }
-    print(chars)
-    print(s.find("ll"))
-    print(s.startsWith("hé"))
+string_view s = "héllo"
+print(s.length)
+print(s[0])
+print(s[1])
+int chars = 0
+foreach (c in s) {
+    chars++
 }
+print(chars)
+print(s.find("ll"))
+print(s.startsWith("hé"))
 ```
 
 ```output
@@ -344,31 +320,27 @@ place is good only inside that statement. An item that needs cleanup cannot be c
 out with `Pop` or `RemoveAt`, or use it in place.
 
 ```okayscript run
-module main
-
-function main() {
-    List<long> l = List<long>()
-    for (long i = 0; i < 10; i++) {
-        l.Push(i * i)
-    }
-    print(l.Length())
-    print(l[9])
-    l[0] = 1000
-    l.At(1) += 5
-    l.Insert(0, -1)
-    print(l.Get(0))
-    print(l.RemoveAt(0))
-    print(l.Pop())
-    l.Swap(0, 1)
-    print(l[0])
-    long total = 0
-    for (unsigned long i = 0; i < l.Length(); i++) {
-        total += l[i]
-    }
-    print(total)
-    l.Clear()
-    print(l.Length())
+List<long> l = List<long>()
+for (long i = 0; i < 10; i++) {
+    l.Push(i * i)
 }
+print(l.Length())
+print(l[9])
+l[0] = 1000
+l.At(1) += 5
+l.Insert(0, -1)
+print(l.Get(0))
+print(l.RemoveAt(0))
+print(l.Pop())
+l.Swap(0, 1)
+print(l[0])
+long total = 0
+for (unsigned long i = 0; i < l.Length(); i++) {
+    total += l[i]
+}
+print(total)
+l.Clear()
+print(l.Length())
 ```
 
 ```output
@@ -385,31 +357,27 @@ function main() {
 A list of lists, and a list of `string`s, work the same way; the inner values are cleaned up with the outer List:
 
 ```okayscript run
-module main
-
-function main() {
-    List<List<int>> rows = List<List<int>>()
-    for (int r = 0; r < 3; r++) {
-        List<int> row = List<int>()
-        for (int c = 0; c <= r; c++) {
-            row.Push(r * 10 + c)
-        }
-        rows.Push(row)
+List<List<int>> rows = List<List<int>>()
+for (int r = 0; r < 3; r++) {
+    List<int> row = List<int>()
+    for (int c = 0; c <= r; c++) {
+        row.Push(r * 10 + c)
     }
-    print(rows.Length())
-    print(rows[2].Length())
-    print(rows[2][1])
-    rows.At(0).Push(99)
-    print(rows[0].Length())
-
-    List<string> words = List<string>()
-    words.Push(string("alpha"))
-    words.Push(string("beta"))
-    words.At(0).Append("!")
-    print(words[0].AsStr())
-    string last = words.Pop()
-    print(last.AsStr())
+    rows.Push(row)
 }
+print(rows.Length())
+print(rows[2].Length())
+print(rows[2][1])
+rows.At(0).Push(99)
+print(rows[0].Length())
+
+List<string> words = List<string>()
+words.Push(string("alpha"))
+words.Push(string("beta"))
+words.At(0).Append("!")
+print(words[0].AsStr())
+string last = words.Pop()
+print(last.AsStr())
 ```
 
 ```output
@@ -422,18 +390,14 @@ beta
 ```
 
 ```okayscript panic
-module main
-
-function main() {
-    List<string> l = List<string>()
-    string s = l.Pop()
-}
+List<string> l = List<string>()
+string s = l.Pop()
 ```
 
 ```text
 panic: Pop on an empty List
   at okay.collections.List<string>.Pop (okay/collections.okay:75:13)
-  at main (main.okay:5:18)
+  at main (main.okay:2:14)
 ```
 
 ## Sorting
@@ -447,31 +411,27 @@ sort for short runs), so every input sorts in O(n log n) time. **The sort is not
 change their order. Items are only swapped, never copied, so a List of `string`s can be sorted.
 
 ```okayscript run
-module main
-
 struct Player {
     string_view name
     int score
 }
 
-function main() {
-    List<int> n = List<int>()
-    n.Push(5)
-    n.Push(-2)
-    n.Push(9)
-    n.Push(0)
-    n.Sort()
-    for (unsigned long i = 0; i < n.Length(); i++) {
-        print(n[i])
-    }
-    List<Player> players = List<Player>()
-    players.Push(Player { name = "ann", score = 30 })
-    players.Push(Player { name = "bob", score = 50 })
-    players.Push(Player { name = "cy", score = 40 })
-    players.SortBy((a, b) => a.score > b.score)
-    for (unsigned long i = 0; i < players.Length(); i++) {
-        print(players[i].name)
-    }
+List<int> n = List<int>()
+n.Push(5)
+n.Push(-2)
+n.Push(9)
+n.Push(0)
+n.Sort()
+for (unsigned long i = 0; i < n.Length(); i++) {
+    print(n[i])
+}
+List<Player> players = List<Player>()
+players.Push(Player { name = "ann", score = 30 })
+players.Push(Player { name = "bob", score = 50 })
+players.Push(Player { name = "cy", score = 40 })
+players.SortBy((a, b) => a.score > b.score)
+for (unsigned long i = 0; i < players.Length(); i++) {
+    print(players[i].name)
 }
 ```
 
@@ -511,36 +471,32 @@ slots are in use. A Map owns its keys and values.
 not the order keys were added: sort the keys yourself when order matters.
 
 ```okayscript run
-module main
-
-function main() {
-    Map<string_view, int> counts = Map<string_view, int>()
-    string_view text = "the cat and the dog and the bird"
-    unsigned long start = 0
-    for (unsigned long i = 0; i <= text.length; i++) {
-        if (i == text.length || text[i] == 32) {
-            string_view w = text[start..i]
-            if (counts.Has(w)) {
-                counts[w] += 1
-            } else {
-                counts.Set(w, 1)
-            }
-            start = i + 1
+Map<string_view, int> counts = Map<string_view, int>()
+string_view text = "the cat and the dog and the bird"
+unsigned long start = 0
+for (unsigned long i = 0; i <= text.length; i++) {
+    if (i == text.length || text[i] == 32) {
+        string_view w = text[start..i]
+        if (counts.Has(w)) {
+            counts[w] += 1
+        } else {
+            counts.Set(w, 1)
         }
+        start = i + 1
     }
-    print(counts.Length())
-    print(counts["the"])
-    print(counts.Get("and"))
-    print(counts.Remove("cat"))
-    print(counts.Has("cat"))
-    int total = 0
-    for (unsigned long s = 0; s < counts.Slots(); s++) {
-        if (counts.Filled(s)) {
-            total += counts.ValueAt(s)
-        }
-    }
-    print(total)
 }
+print(counts.Length())
+print(counts["the"])
+print(counts.Get("and"))
+print(counts.Remove("cat"))
+print(counts.Has("cat"))
+int total = 0
+for (unsigned long s = 0; s < counts.Slots(); s++) {
+    if (counts.Filled(s)) {
+        total += counts.ValueAt(s)
+    }
+}
+print(total)
 ```
 
 ```output
@@ -553,18 +509,14 @@ false
 ```
 
 ```okayscript panic
-module main
-
-function main() {
-    Map<string_view, int> m = Map<string_view, int>()
-    m["missing"] = 1
-}
+Map<string_view, int> m = Map<string_view, int>()
+m["missing"] = 1
 ```
 
 ```text
 panic: the Map has no such key
   at okay.collections.Map<string_view,int>.At (okay/collections.okay:348:13)
-  at main (main.okay:5:6)
+  at main (main.okay:2:2)
 ```
 
 ## Map keys and hashing
@@ -582,8 +534,6 @@ two different numbers never give the same hash); `HashStr` folds the bytes in on
 fast, not cryptographic: do not use them for security.
 
 ```okayscript run
-module main
-
 struct Cell {
     int x
     int y
@@ -596,17 +546,15 @@ struct Cell {
     }
 }
 
-function main() {
-    Map<Cell, string_view> board = Map<Cell, string_view>()
-    board.Set(Cell { x = 1, y = 2 }, "rook")
-    board.Set(Cell { x = -3, y = 0 }, "king")
-    print(board.Get(Cell { x = 1, y = 2 }))
-    print(board.Has(Cell { x = 2, y = 1 }))
-    Map<string, long> ages = Map<string, long>()
-    ages.Set(string("ann"), 31)
-    print(ages.Get(string("ann")))
-    print(Hash(42) == HashU64(42))
-}
+Map<Cell, string_view> board = Map<Cell, string_view>()
+board.Set(Cell { x = 1, y = 2 }, "rook")
+board.Set(Cell { x = -3, y = 0 }, "king")
+print(board.Get(Cell { x = 1, y = 2 }))
+print(board.Has(Cell { x = 2, y = 1 }))
+Map<string, long> ages = Map<string, long>()
+ages.Set(string("ann"), 31)
+print(ages.Get(string("ann")))
+print(Hash(42) == HashU64(42))
 ```
 
 ```output
@@ -631,18 +579,14 @@ with `string("text")`; `AsStr()` gives a `string_view` view of it. The full list
 [Standard Library Reference](Standard-Library-Reference#okaytext-prelude).
 
 ```okayscript run
-module main
-
-function main() {
-    string s = string("total: ")
-    s.AppendI64(42)
-    s.Push(' ')
-    s.Append("points")
-    print(s.AsStr())
-    print(s.Length())
-    print(s.Slice(0, 5))
-    print(s.Equals(string("total: 42 points")))
-}
+string s = string("total: ")
+s.AppendI64(42)
+s.Push(' ')
+s.Append("points")
+print(s.AsStr())
+print(s.Length())
+print(s.Slice(0, 5))
+print(s.Equals(string("total: 42 points")))
 ```
 
 ```output
@@ -662,8 +606,6 @@ longer be read); taking one out is `Pop`, `RemoveAt` or `Box.Take`. `LiveBlocks(
 use, which is how the tests check that nothing leaks:
 
 ```okayscript run
-module main
-
 function Work() {
     Map<int, List<string>> groups = Map<int, List<string>>()
     for (int i = 0; i < 20; i++) {
@@ -680,10 +622,8 @@ function Work() {
     print(groups.Get(0).Length())
 }
 
-function main() {
-    Work()
-    print(LiveBlocks())
-}
+Work()
+print(LiveBlocks())
 ```
 
 ```output

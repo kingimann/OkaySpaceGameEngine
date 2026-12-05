@@ -54,7 +54,7 @@ program. Codes not in this list are not used.
 |---|---|---|
 | OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `\u{D800} is not a valid character` |
 | OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
-| OS1003 | not a module file | `a module file starts with \`module name\`` |
+| OS1003 | an imported file without a `module` line | `an imported file starts with \`module <name>\` (this file is imported as \`util\`); a file without \`module\` is a program and cannot be imported` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
 | OS2002 | wrong type | `expected int, found bool`; `\`print\` takes a number, a bool, a char or a string_view, found S`; `the type of \`a\` is not known here: write it` |
 | OS2003 | a literal does not fit its type | `256 does not fit in unsigned char`; `3.5e38 does not fit in float`; `1114112 is not a valid character` |
@@ -68,7 +68,7 @@ program. Codes not in this list are not used.
 | OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare string_view values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
-| OS2014 | no `main`, or a wrong one | `no \`main\` function`; `\`main\` takes no parameters`; `\`main\` returns int or nothing` |
+| OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
 | OS2015 | constant division by zero, shift past the width | `division by zero`; `shift by 32 is past the width of int` |
 | OS2016 | conversion not allowed with `as` | `cannot convert int to bool with \`as\``; `cannot convert char to unsigned char with \`as\`: go through unsigned int first`; `cannot convert long to Color with \`as\`: name one of its cases` |
 | OS2017 | a `return` value where none is allowed | `\`f\` returns nothing: \`return\` takes no value here` |
@@ -122,7 +122,7 @@ program. Codes not in this list are not used.
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |
 | OS2091 | `try` or `throw` where nothing takes the error | `\`Get\` gives an error E, but nothing here takes it: write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `... this lambda does not throw (it throws only where a function type \`(..) => R throws E\` is wanted) ...` |
-| OS2092 | another error type | `\`Read\` gives an error Low, but \`Load\` throws High` |
+| OS2092 | another error type | `\`Read\` gives an error Low, but \`Load\` throws High`; `\`Parse\` gives an error ParseError, but the top-level code throws ReadError` |
 | OS2093 | not a usable error type | `an error type is an enum whose cases say what went wrong, found int`; `the error type E has a 64-bit number: give it 32 bits or fewer (\`enum E : int\`)` (errors of any size, and errors that own something, are allowed since 2026-12-04) |
 | OS2094 | nothing can fail there | `this call cannot fail (its function does not throw): remove \`try\``; `nothing in this \`try\` block can fail with E` |
 | OS2095 | a function that cannot throw, or an implementation that disagrees | `\`okay_get\` cannot throw: an \`export "C"\` function is called by C ...`; `an \`extern "C"\` function cannot throw: C returns no error of ours`; `\`P.constructor\` cannot throw: ...`; `\`P.destructor\` cannot throw: ...`; `\`W\` throws E, and a thread has no caller to pass it to: spawn a function that catches it`; `\`Count.Next\` does not throw, but Source.Next throws E: they must say the same` |
@@ -140,6 +140,10 @@ program. Codes not in this list are not used.
 | OS2107 | `with` misused | `C is a class (its values refer to one shared object): \`with\` copies only struct values`; `\`parent\` is a \`weak\` field: set it with \`=\` after the copy` |
 | OS2108 | a branch's value looks into a value that ends with the branch | `this branch gives a string_view that looks into a new value made here, which ends with the branch: keep that value in a variable before the \`if\`, \`match\` or \`??\`` |
 | OS2109 | a removed library call | `\`math.WrappingAdd(a, b)\` is now the operator \`a +% b\` (and \`+%=\`); scripts/okayscript_migrate_types.py rewrites the calls` |
+| OS2110 | a program file with both `function main()` and top-level statements | `this file has \`function main()\` and statements at the top level: put the statements inside \`main\`, or delete \`main\` (the top-level statements are then the program)` |
+| OS2111 | a statement at the top level of a module file | `a module file holds declarations only; statements at the top level are for a program file (no \`module\` line): move this into a function` |
+| OS2112 | a function uses a variable of the top-level code | `\`count\` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a \`const\`` |
+| OS2113 | top-level statements in an object for C or C++ (`--emit obj`) | `an object for a C or C++ program has no main of its own, so top-level statements would never run: put them in an \`export "C"\` function` |
 
 ## Common mistakes and fixes
 
@@ -168,52 +172,43 @@ syntax.okay:5:17: error OS1002: expected ')', found '?'
 Fix: there is no `?:`; use `if`/`else`.
 
 ```okayscript run
-module syntaxfixed
-
-function main() {
-    int a = 4
-    int r = 2
-    if (a > 3) {
-        r = 1
-    }
-    print(r)
+int a = 4
+int r = 2
+if (a > 3) {
+    r = 1
 }
+print(r)
 ```
 
 ```output
 1
 ```
 
-### OS1003: not a module file
+### OS1003: an imported file without a module line
 
-The native compiler only builds files that start with `module name`. A file without it is a script for the VM
-(`okayscript file.okay`).
+A file that another file imports must start with `module` and its name, so it holds only declarations and importing
+it never runs anything. A file without a `module` line is a program file: it can be built and run, not imported.
+(The file you build needs no `module` line: see [Language Reference](Language-Reference#program-files).)
 
-```okayscript error=OS1003
-var x = 2
-print(x)
-```
-
-```text
-script.okay:1:1: error OS1003: a module file starts with `module name`
-    var x = 2
-    ^
-```
-
-Fix: start the file with a `module` line and put the code in `main`.
-
-```okayscript run
-module fixed
-
-function main() {
-    var x = 2
-    print(x)
+```okayscript file=util.okay
+public function Twice(int n) -> int {
+    return n * 2
 }
 ```
 
-```output
-2
+```okayscript error=OS1003
+import util
+
+print(util.Twice(4))
 ```
+
+```text
+util.okay:1:1: error OS1003: an imported file starts with `module <name>` (this file is imported as `util`); a file without `module` is a program and cannot be imported
+    public function Twice(int n) -> int {
+    ^
+```
+
+Fix: start the imported file with `module util`.
 
 ### OS2001: unknown name
 
@@ -238,14 +233,10 @@ scope.okay:6:11: error OS2001: unknown name `i`
 Fix: declare the variable before the loop when it is needed after it.
 
 ```okayscript run
-module scopefixed
-
-function main() {
-    int i = 0
-    for (; i < 3; i++) {
-    }
-    print(i)
+int i = 0
+for (; i < 3; i++) {
 }
+print(i)
 ```
 
 ```output
@@ -276,13 +267,9 @@ narrowing.okay:5:17: error OS2002: expected int, found long
 Fix: convert with `as` (it keeps the low bits).
 
 ```okayscript run
-module narrowingfixed
-
-function main() {
-    long big = 7
-    int small = big as int
-    print(small)
-}
+long big = 7
+int small = big as int
+print(small)
 ```
 
 ```output
@@ -312,13 +299,9 @@ fits.okay:5:18: error OS2003: 1000 does not fit in unsigned char
 Fix: convert the variable first, so the literal becomes a `long`.
 
 ```okayscript run
-module fitsfixed
-
-function main() {
-    unsigned char a = 200
-    long b = a as long + 1000
-    print(b)
-}
+unsigned char a = 200
+long b = a as long + 1000
+print(b)
 ```
 
 ```output
@@ -354,8 +337,6 @@ twice.okay:7:10: error OS2004: `Area` is already defined (line 3)
 Fix: give the functions different names, or use a default value.
 
 ```okayscript run
-module twicefixed
-
 function Area(int w, int h = -1) -> int {
     if (h < 0) {
         return w * w
@@ -363,10 +344,8 @@ function Area(int w, int h = -1) -> int {
     return w * h
 }
 
-function main() {
-    print(Area(2))
-    print(Area(2, 5))
-}
+print(Area(2))
+print(Area(2, 5))
 ```
 
 ```output
@@ -423,17 +402,13 @@ param.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`
 Fix: make it `ref` and write `ref` at the call.
 
 ```okayscript run
-module paramfixed
-
 function Reset(ref int n) {
     n = 0
 }
 
-function main() {
-    int x = 5
-    Reset(ref x)
-    print(x)
-}
+int x = 5
+Reset(ref x)
+print(x)
 ```
 
 ```output
@@ -466,15 +441,11 @@ unset.okay:6:9: error OS2007: `total` is used before it is set
 Fix: start it with a value.
 
 ```okayscript run
-module unsetfixed
-
-function main() {
-    int total = 0
-    for (int i = 0; i < 3; i++) {
-        total += i
-    }
-    print(total)
+int total = 0
+for (int i = 0; i < 3; i++) {
+    total += i
 }
+print(total)
 ```
 
 ```output
@@ -507,16 +478,12 @@ address.okay:5:18: error OS2009: `&` needs an `unsafe` block
 Fix: put the pointer code in `unsafe { }` (and keep it as short as possible).
 
 ```okayscript run
-module addressfixed
-
-function main() {
-    int x = 1
-    unsafe {
-        ptr<int> p = &x
-        *p = 5
-    }
-    print(x)
+int x = 1
+unsafe {
+    ptr<int> p = &x
+    *p = 5
 }
+print(x)
 ```
 
 ```output
@@ -550,17 +517,13 @@ literal.okay:9:13: error OS2010: field `y` of Vec2 is not set (and has no starti
 Fix: set the field, or give it a starting value in the struct (`int y = 0`).
 
 ```okayscript run
-module literalfixed
-
 struct Vec2 {
     int x
     int y = 0
 }
 
-function main() {
-    var v = Vec2 { x = 1 }
-    print(v.y)
-}
+var v = Vec2 { x = 1 }
+print(v.y)
 ```
 
 ```output
@@ -612,13 +575,9 @@ mix.okay:6:17: error OS2012: `/` mixes double and int: convert one side with `as
 Fix: convert the integer to a float with `as`.
 
 ```okayscript run
-module mixfixed
-
-function main() {
-    int count = 3
-    double total = 10.0
-    print(total / (count as double))
-}
+int count = 3
+double total = 10.0
+print(total / (count as double))
 ```
 
 ```output
@@ -647,9 +606,37 @@ nothing.okay:5:5: error OS2013: this statement does nothing
 
 Fix: you probably meant `x += 1` or `x = x + 1`.
 
-### OS2014: no main, or a wrong one
+### OS2014: nothing to run, or a wrong main
 
-`main` is `function main()` or `function main() -> int`, with no parameters. Arguments come from `os.Args()` (`import okay.os`).
+A program is its top-level statements, or an explicit `main`: `function main()` or `function main() -> int`, with no
+parameters. Arguments come from `os.Args()` (`import okay.os`). A file with neither has nothing to run:
+
+```okayscript error=OS2014
+function Helper() -> int {
+    return 1
+}
+```
+
+```text
+helper.okay:1:1: error OS2014: nothing to run: write statements at the top of the file, or a `function main()`
+    function Helper() -> int {
+    ^
+```
+
+A top-level `return` gives the exit code, so its value is an `int`:
+
+```okayscript error=OS2014
+long n = 3
+return n
+```
+
+```text
+exit.okay:2:8: error OS2014: a top-level `return` gives the exit code: an int, found long
+    return n
+           ^
+```
+
+Fix: `return n as int`. An explicit `main` must take nothing and return nothing or an `int`:
 
 ```okayscript error=OS2014
 module wrongmain
@@ -729,20 +716,16 @@ arraysize.okay:5:9: error OS2020: `n` is not a constant: an array size is known 
 Fix: use a `const`, or a `List<int>` when the size is only known while running.
 
 ```okayscript run
-module arraysizefixed
-
 const N = 4
 
-function main() {
-    int[N] cells
-    cells[3] = 9
-    print(cells[3])
-    List<int> grow = List<int>()
-    for (int i = 0; i < 6; i++) {
-        grow.Push(i)
-    }
-    print(grow.Length())
+int[N] cells
+cells[3] = 9
+print(cells[3])
+List<int> grow = List<int>()
+for (int i = 0; i < 6; i++) {
+    grow.Push(i)
 }
+print(grow.Length())
 ```
 
 ```output
@@ -778,16 +761,12 @@ emptycase.okay:6:9: error OS2026: this case has no statements (cases do not fall
 Fix: list the values in one case.
 
 ```okayscript run
-module emptycasefixed
-
-function main() {
-    int v = 1
-    switch (v) {
-        case 1, 2:
-            print("one or two")
-        default:
-            print("other")
-    }
+int v = 1
+switch (v) {
+    case 1, 2:
+        print("one or two")
+    default:
+        print("other")
 }
 ```
 
@@ -891,15 +870,11 @@ cover.okay:5:5: error OS2050: this `match` does not cover every other value (add
 Fix: add an arm for the rest.
 
 ```okayscript run
-module coverfixed
-
-function main() {
-    int n = 3
-    match (n) {
-        0 => print("zero")
-        1 => print("one")
-        _ => print("more")
-    }
+int n = 3
+match (n) {
+    0 => print("zero")
+    1 => print("one")
+    _ => print("more")
 }
 ```
 
@@ -955,20 +930,16 @@ Fix: use the new owner, or set the old variable again. To share without moving, 
 word), which only lends it. See [Memory Management](Memory-Management).
 
 ```okayscript run
-module movedfixed
-
 function Show(string s) {
     print(s.AsStr())
 }
 
-function main() {
-    string a = string("hello")
-    Show(a)
-    string b = a
-    print(b.AsStr())
-    a = string("again")
-    print(a.AsStr())
-}
+string a = string("hello")
+Show(a)
+string b = a
+print(b.AsStr())
+a = string("again")
+print(a.AsStr())
 ```
 
 ```output
@@ -997,18 +968,14 @@ globallist.okay:3:11: error OS2060: a module variable cannot hold a List<int>: i
 Fix: keep the list in `main` and lend it to the functions that need it with `ref`.
 
 ```okayscript run
-module globallistfixed
-
 function Add(ref List<int> items, int v) {
     items.Push(v)
 }
 
-function main() {
-    List<int> items = List<int>()
-    Add(ref items, 4)
-    Add(ref items, 5)
-    print(items.Length())
-}
+List<int> items = List<int>()
+Add(ref items, 4)
+Add(ref items, 5)
+print(items.Length())
 ```
 
 ```output
@@ -1049,8 +1016,6 @@ missingmethod.okay:10:15: error OS2063: Ring does not have `Area`, which Shape n
 Fix: write the method (`Name` keeps its default).
 
 ```okayscript run
-module missingfixed
-
 interface Shape {
     function Area(this) -> double
     function Name(this) -> string_view {
@@ -1065,11 +1030,9 @@ struct Ring : Shape {
     }
 }
 
-function main() {
-    Ring g = Ring { r = 1.0 }
-    print(g.Name())
-    print(g.Area())
-}
+Ring g = Ring { r = 1.0 }
+print(g.Name())
+print(g.Area())
 ```
 
 ```output
@@ -1172,8 +1135,6 @@ passon.okay:13:16: error OS2091: `Get` gives an error E, but nothing here takes 
 Fix: say that `Twice` can fail too, and handle the error where it ends.
 
 ```okayscript run
-module passonfixed
-
 enum E { Bad }
 
 function Get(int v) -> int throws E {
@@ -1187,10 +1148,8 @@ function Twice(int v) -> int throws E {
     return try Get(v) * 2
 }
 
-function main() {
-    print(Twice(2) catch 0)
-    print(Twice(-1) catch 0)
-}
+print(Twice(2) catch 0)
+print(Twice(-1) catch 0)
 ```
 
 ```output
@@ -1222,14 +1181,10 @@ whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` te
 Fix:
 
 ```okayscript run
-module whenfixed
-
-function main() {
-    when os == linux {
-        print(1)
-    } else {
-        print(2)
-    }
+when os == linux {
+    print(1)
+} else {
+    print(2)
 }
 ```
 
@@ -1321,24 +1276,20 @@ bits), so `long long` is not needed. To change old source files all at once, run
 everything else alone).
 
 ```okayscript run
-module typefixed
-
 function Twice(long x) -> long {
     return x * 2
 }
 
-function main() {
-    print(Twice(21))
-    string s = string("hi")
-    print(s.AsStr())
-    int n = -3
-    print(n)
-    long big = 9000000000
-    print(big)
-    List<unsigned char> bytes = List<unsigned char>()
-    bytes.Push(200)
-    print(bytes[0] as unsigned long)
-}
+print(Twice(21))
+string s = string("hi")
+print(s.AsStr())
+int n = -3
+print(n)
+long big = 9000000000
+print(big)
+List<unsigned char> bytes = List<unsigned char>()
+bytes.Push(200)
+print(bytes[0] as unsigned long)
 ```
 
 ```output
@@ -1403,8 +1354,6 @@ Fix: write what the message says. To change old source files all at once, run
 (functions, methods, `Init` and `Cleanup` methods) of `.okay` files, and leaves the rest alone.
 
 ```okayscript run
-module newforms
-
 struct P {
     long hp
     constructor(long h) { hp = h }
@@ -1412,10 +1361,8 @@ struct P {
     function Twice(this) -> long { return hp * 2 }
 }
 
-function main() {
-    P p = P(21)
-    print(p.Twice())
-}
+P p = P(21)
+print(p.Twice())
 ```
 
 ```output
@@ -1450,13 +1397,9 @@ Fix: write `okay` for `std`. `python3 scripts/okayscript_migrate_types.py FILE_O
 (its step 3 renames the modules in code, comments, messages and paths).
 
 ```okayscript run
-module newimport
-
 import okay.math
 
-function main() {
-    print(math.Sqrt(16.0))
-}
+print(math.Sqrt(16.0))
 ```
 
 ```output
@@ -1536,6 +1479,112 @@ function main() {
 3410065408
 ```
 
+### OS2110: both main and top-level statements
+
+A program file is either its top-level statements or an explicit `function main()`, so the program has one start.
+With both, it is not clear which one is the program:
+
+```okayscript error=OS2110
+print("top")
+
+function main() {
+    print("main")
+}
+```
+
+```text
+both.okay:1:1: error OS2110: this file has `function main()` and statements at the top level: put the statements inside `main`, or delete `main` (the top-level statements are then the program)
+    print("top")
+    ^
+```
+
+Fix: move the statements into `main`, or delete `main` and keep its body at the top level.
+
+### OS2111: a statement in a module file
+
+A module file (one that starts with `module name`) is for reusable code: declarations only. Importing it must not run
+anything, so statements at its top level are refused:
+
+```okayscript error=OS2111
+module tools
+
+public function Helper() -> int {
+    return 1
+}
+
+print(Helper())
+```
+
+```text
+tools.okay:7:1: error OS2111: a module file holds declarations only; statements at the top level are for a program file (no `module` line): move this into a function
+    print(Helper())
+    ^
+```
+
+Fix: put the statements in a function (or in `function main()` when this is the program), or delete the `module`
+line when the file is the program itself.
+
+### OS2112: a function uses a top-level variable
+
+The variables of a program file's top-level code belong to that code (they are locals of the program's `main`, kept in
+registers and cleaned up at the end). A function cannot see them:
+
+```okayscript error=OS2112
+int count = 5
+
+function Show() {
+    print(count)
+}
+
+Show()
+```
+
+```text
+count.okay:4:11: error OS2112: `count` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a `const`
+        print(count)
+              ^
+```
+
+Fix: pass it as a parameter, or make it a `const` when it never changes:
+
+```okayscript run
+const int count = 5
+
+function Show(int extra) {
+    print(count + extra)
+}
+
+Show(1)
+```
+
+```output
+6
+```
+
+A program that needs a variable shared by its functions (a counter every function changes, an `Atomic` the threads
+share) keeps the module form: `module name`, the module variable, and `function main()`.
+
+### OS2113: top-level statements in an object file
+
+`okayscript build --emit obj` makes an object for a C or C++ program, whose own `main` runs; nothing would run the
+top-level statements:
+
+```okayscript error=OS2113 flags=--emit,obj
+export "C" function Add(int a, int b) -> int {
+    return a + b
+}
+
+print(Add(1, 2))
+```
+
+```text
+add.okay:5:1: error OS2113: an object for a C or C++ program has no main of its own, so top-level statements would never run: put them in an `export "C"` function
+    print(Add(1, 2))
+    ^
+```
+
+Fix: delete the statements, or move them into an `export "C"` function the C or C++ program calls.
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1565,31 +1614,23 @@ innermost first. Panics cannot be caught.
 | your own text | `panic("text")` | yes |
 
 ```okayscript panic
-module overflow
-
-function main() {
-    int a = 2147483647
-    a++
-}
+int a = 2147483647
+a++
 ```
 
 ```text
 panic: integer overflow in int addition
-  at main (main.okay:5:6)
+  at main (main.okay:2:2)
 ```
 
 How to fix panics: check the index against `.length` or `Length()` first; test `Map.Has(key)` before `Get`; check a
 divisor for zero; use a wider type, `as long`, or the wrapping operators `+%`, `-%`, `*%` when wrap-around is wanted.
 
 ```okayscript panic
-module mapmiss
-
-function main() {
-    Map<string_view, int> ages = Map<string_view, int>()
-    ages.Set("ada", 36)
-    print(ages.Get("ada"))
-    print(ages.Get("bob"))
-}
+Map<string_view, int> ages = Map<string_view, int>()
+ages.Set("ada", 36)
+print(ages.Get("ada"))
+print(ages.Get("bob"))
 ```
 
 ```output
@@ -1599,20 +1640,16 @@ function main() {
 ```text
 panic: the Map has no such key
   at okay.collections.Map<string_view,int>.Get (okay/collections.okay:339:13)
-  at main (main.okay:7:16)
+  at main (main.okay:4:12)
 ```
 
 ```okayscript run
-module mapmissfixed
-
-function main() {
-    Map<string_view, int> ages = Map<string_view, int>()
-    ages.Set("ada", 36)
-    if (ages.Has("bob")) {
-        print(ages.Get("bob"))
-    } else {
-        print("no bob")
-    }
+Map<string_view, int> ages = Map<string_view, int>()
+ages.Set("ada", 36)
+if (ages.Has("bob")) {
+    print(ages.Get("bob"))
+} else {
+    print("no bob")
 }
 ```
 

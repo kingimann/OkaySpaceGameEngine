@@ -1,0 +1,3 @@
+// A top-level `return` gives the exit code, an int (design note 57).
+print("x")
+return "done"

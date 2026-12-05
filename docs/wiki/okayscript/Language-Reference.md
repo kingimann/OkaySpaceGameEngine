@@ -1,6 +1,7 @@
 # Language Reference
 
-This page is the complete rule book of OkayScript module files, the files the native compiler builds. It lists every
+This page is the complete rule book of the OkayScript files the native compiler builds: program files and module
+files. It lists every
 keyword, every operator with its precedence, every literal form, every statement and declaration, the module and import
 rules, visibility, comments, and what the compiler refuses. Each rule names the error code the compiler gives when it
 is broken (the codes are explained on [Common Errors and Solutions](Common-Errors-and-Solutions)). Other pages explain
@@ -9,6 +10,7 @@ each area in more depth; this page is the place to look a rule up.
 Contents
 
 - [Files](#files)
+- [Program files](#program-files)
 - [Comments](#comments)
 - [Statements and line breaks](#statements-and-line-breaks)
 - [Names](#names)
@@ -31,18 +33,129 @@ Contents
 
 Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
 
-A module file is a UTF-8 text file whose first token is `module` followed by a name on the same line. Anything else is
-error OS1003 (`a module file starts with \`module name\``). The order inside the file is fixed:
+A source file is UTF-8 text. There are two kinds (design note 57):
+
+- A **program file** has no `module` line. It is the file given to `okayscript build`, `run` or `check`, and its
+  top-level statements are the program ([Program files](#program-files)).
+- A **module file** starts with `module` followed by a name on the same line. It holds declarations only and is meant
+  to be imported; a statement at its top level is OS2111. The file given to `build`, `run` or `check` may also be a
+  module file with a `function main()` (the form every program had before 2026-12-05).
+
+A file that is imported must be a module file: an imported file without a `module` line is OS1003. The order inside
+a file is fixed:
 
 ```text
-module name                    // exactly once, first (comments may come before it)
-import a.b [as alias]          // zero or more, all before any other item
+module name                    // module files only: exactly once, first (comments may come before it)
+import a.b [as alias]          // zero or more, all before anything else (a later `import` is OS1002)
 item ...                       // functions, structs, classes, enums, interfaces, constants, module variables
+statement ...                  // program files only: mixed with the items, run in written order
 ```
 
 Items can be written in any order: a function may call one written further down, and a type may be used before it is
 declared. There are no nested functions and no items inside function bodies (a function inside a function is
 OS1002).
+
+## Program files
+
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64; design note 57).
+
+A program file needs no `main` and no `module`. The owner's two examples are whole programs:
+
+```okayscript run
+print("Hello World")
+```
+
+```output
+Hello World
+```
+
+```okayscript run
+function Add(int a, int b) -> int {
+    return a + b
+}
+int result = Add(10, 20)
+print(result)
+```
+
+```output
+30
+```
+
+The rules:
+
+- **Order.** The top-level statements run once, in the order they are written, as the body of the program's `main`,
+  which the compiler makes from them. Declarations may stand before, between or after them.
+- **Declarations or statements.** A line that starts with `function`, `struct`, `class`, `shareable class`, `enum`,
+  `interface`, `extend`, `const`, `public`, `unsafe` (before a function), `threadlocal`, or `extern "C"` / `export "C"`
+  is a declaration and belongs to the file, as in a module file. Anything else is a statement. A declaration in the
+  old form (`int Add(int a) { .. }`) is OS2101, never read as a call.
+- **Top-level variables are locals of the program's `main`**: any type works (`string`, `List<T>`, class objects),
+  they are cleaned up like any local, and they are kept in registers. A function cannot use them: OS2112 (`pass it as
+  a parameter, or make it a const`). A lambda written in the top-level code captures them by the usual rules. A
+  top-level `const` and a `threadlocal` variable are declarations: functions can use them. A program that needs a
+  variable its functions share keeps the module form (`module name`, the module variable, `function main()`).
+- **`when` at the top level**: its declarations belong to the file; its statements run where the `when` is written,
+  as one block (their names end with it).
+- **End and exit code.** At the end of the statements, at a top-level `return`, or when an error leaves the code, the
+  top-level variables are cleaned up in the reverse order of their declarations, then the program ends. `return n`
+  (an `int`) gives the exit code n; `return` alone or the end of the file gives 0. A `return` with another type is
+  OS2014. A panic ends the program with exit code 70 at once, as anywhere.
+- **Errors.** `throw` and `try` work at the top level. The first error type that leaves the top-level code is the
+  program's (a second one is OS2092 `the top-level code throws E`); such an error is written on standard error
+  (``error: `main` ended with the error E.Case``, then where) and the exit code is 1, as for a `main` that throws.
+- **One start.** A program file has top-level statements or an explicit `function main()`, not both (OS2110). With
+  neither it has nothing to run (OS2014).
+- **Imports.** An imported file is a module file and holds declarations only, so importing it never runs a statement.
+- **Objects for C and C++** (`--emit obj`): the host program's `main` runs, so top-level statements are refused
+  (OS2113).
+- **Names.** The program's functions are named after the file (`add.okay`: `add.Add` in traces and the `--map`), or
+  `program` when the file name is not a plain identifier or is a word of the language. The made `main` is the symbol
+  `main`; a panic in the top-level code is traced `at main (file:line:col)` at the statement.
+- **Cost.** None: the program compiles to exactly the machine code of the same statements written inside
+  `function main()` (the compiler's tests compare the IR and the code, `okayscript/native/tests/zero_cost/`).
+- **The VM reads the same text differently.** `okayscript script file.okay` (and the bare `okayscript file.okay`) runs a
+  file on the script VM, where numbers are floats and top-level variables are globals; see
+  [Compiler Commands and Options](Compiler-Commands-and-Options#one-program-two-ways-to-run).
+
+Declarations after the statements that use them, a top-level `return`, and cleanup at the end:
+
+```okayscript run exit=2
+class Door {
+    string_view name
+    constructor(string_view n) {
+        name = n
+    }
+    destructor() {
+        print("closing")
+        print(name)
+    }
+}
+
+Door front = Door("front")
+Door back = Door("back")
+print(Area(Size { w = 3, h = 4 }))
+if (Area(Size { w = 1, h = 1 }) == 1) {
+    return 2
+}
+print("not reached")
+
+struct Size {
+    int w
+    int h
+}
+
+function Area(Size s) -> int {
+    return s.w * s.h
+}
+```
+
+```output
+12
+closing
+back
+closing
+front
+```
 
 ## Comments
 
@@ -86,17 +199,14 @@ Status: **Implemented**.
 - `if (c) a() else b()` may be written on one line: `else` ends the statement before it.
 
 ```okayscript run
-module lines
-
 function Add(int a, int b) -> int { return a + b; }
 
-function main() { int x = 1; int y = 2; print(Add(x, y)); x = x
-    + 10
-    print(x)
-    print(Add(
-        3,
-        4))
-}
+int x = 1; int y = 2; print(Add(x, y)); x = x
+   + 10
+   print(x)
+   print(Add(
+       3,
+       4))
 ```
 
 ```output
@@ -358,23 +468,19 @@ Rules for the operands:
 - **At compile time**: a constant division by zero or shift past the width is OS2015.
 
 ```okayscript run
-module ops
-
-function main() {
-    print(2 + 3 * 4)
-    print(10 - 2 - 3)
-    print(7 / 2)
-    print(-7 / 2)
-    print(-7 % 3)
-    print(1 << 4)
-    print(-16 >> 2)
-    unsigned int x = 0xF0
-    print(x & 0x3C)
-    print(x | 1)
-    print(x ^ 0xFF)
-    print(1 + 2 == 3 && 4 > 3)
-    print(0.1 + 0.2)
-}
+print(2 + 3 * 4)
+print(10 - 2 - 3)
+print(7 / 2)
+print(-7 / 2)
+print(-7 % 3)
+print(1 << 4)
+print(-16 >> 2)
+unsigned int x = 0xF0
+print(x & 0x3C)
+print(x | 1)
+print(x ^ 0xFF)
+print(1 + 2 == 3 && 4 > 3)
+print(0.1 + 0.2)
 ```
 
 ```output
@@ -416,22 +522,18 @@ itself except: an integer widening to a wider integer of the same signedness, an
 A literal converted with `as` takes the target type when it fits (`-1 as unsigned long`).
 
 ```okayscript run
-module casts
-
-function main() {
-    int x = 300
-    print(x as unsigned char)
-    print(x as signed char)
-    print(-1 as unsigned int)
-    print(true as int)
-    double f = -3.7
-    print(f as int)
-    print(1e300 as int)
-    print(65 as char)
-    print('é' as unsigned int)
-    int y = 200
-    print((long)y * 3)
-}
+int x = 300
+print(x as unsigned char)
+print(x as signed char)
+print(-1 as unsigned int)
+print(true as int)
+double f = -3.7
+print(f as int)
+print(1e300 as int)
+print(65 as char)
+print('é' as unsigned int)
+int y = 200
+print((long)y * 3)
 ```
 
 ```output
@@ -481,8 +583,6 @@ The forms added on 2026-12-03 (`do`-`while`, `when`, `extend`, an interface meth
 program:
 
 ```okayscript run
-module newforms
-
 interface Named {
     function Name(this) -> string_view {
         return "thing"                   // a default body
@@ -505,17 +605,15 @@ when os == windows {
     const int kOsId = 1
 }
 
-function main() {
-    long n = 0
-    do {
-        n += 3
-    } while (n < 10)
-    print(n)
-    Box b = Box { size = 4 }
-    print(b.Twice())
-    print(b.Name())
-    print(kOsId)
-}
+long n = 0
+do {
+    n += 3
+} while (n < 10)
+print(n)
+Box b = Box { size = 4 }
+print(b.Twice())
+print(b.Name())
+print(kOsId)
 ```
 
 ```output
@@ -656,8 +754,10 @@ Status: **Implemented** for top-level names; **Incomplete** for members.
 
 Status: **Implemented**.
 
-- Every program has exactly one `function main()` or `function main() -> int` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
-  (`main takes no parameters`) or another result type (`main returns int or nothing`) are OS2014.
+- A program has one start: its top-level statements ([Program files](#program-files)), or exactly one
+  `function main()` or `function main() -> int` (either may add `throws E`) in the file you build, with or without a
+  `module` line. Both is OS2110; neither is OS2014 (`nothing to run`). Parameters (`main takes no parameters`) or
+  another result type (`main returns int or nothing`) are OS2014.
 - `function main()` ends with exit code 0; `function main() -> int` with the returned number. Arguments and the environment come from
   `okay.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
 - `main` may throw (`function main() throws E`): an error that leaves it is written on standard error with its place, and
@@ -692,16 +792,12 @@ integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"
 pointer needs no `unsafe`. See [Memory Management](Memory-Management).
 
 ```okayscript run
-module pointers
-
-function main() {
-    int x = 1
-    unsafe {
-        ptr<int> p = &x
-        *p = 9
-    }
-    print(x)
+int x = 1
+unsafe {
+    ptr<int> p = &x
+    *p = 9
 }
+print(x)
 ```
 
 ```output
@@ -719,8 +815,8 @@ alignment", which is also the C layout.
 
 Every refusal is an error with a code; the compile stops at the first one and exits with code 2. The groups:
 
-- **OS1001 to OS1003**: the text cannot be read (bad character, bad escape, number out of range), syntax, not a
-  module file. Nesting deeper than 512 brackets, blocks or operators in one place is OS1002.
+- **OS1001 to OS1003**: the text cannot be read (bad character, bad escape, number out of range), syntax, an
+  imported file without a `module` line. Nesting deeper than 512 brackets, blocks or operators in one place is OS1002.
 - **OS2001 to OS2031**: names, types, constants, control flow, imports, targets.
 - **OS2040 to OS2042**: C interop.
 - **OS2045 to OS2066**: methods, enums and `match`, generics, ownership and moves, interfaces, lambdas, operators,
@@ -735,6 +831,8 @@ Every refusal is an error with a code; the compile stops at the first one and ex
 - **OS2103 to OS2109** (expressiveness round E1): an `if` value without `else`, a pattern name outside a condition, a
   value-less `throw`/`return` where a value is wanted, `from` cases, `with`, a branch value that looks into a value that
   ends with the branch, the removed `math.Wrapping*` calls.
+- **OS2110 to OS2113**: program files and module files (`main` and top-level statements both, a statement in a module
+  file, a function that uses a top-level variable, top-level statements in an object).
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

@@ -43,8 +43,6 @@ as variables are. A **struct literal** `Name { field = value, ... }` makes a val
 has a [starting value](#field-starting-values) (OS2010 otherwise). Fields are read and changed with `.`.
 
 ```okayscript run
-module main
-
 struct Vec2 {
     double x
     double y
@@ -56,16 +54,14 @@ function Area(Rect r) -> double {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
 }
 
-function main() {
-    Vec2 a = Vec2 { x = 1.0, y = 2.0 }
-    var b = Vec2 { x = 4.0, y = 6.0 }      // `var`: the type comes from the value
-    Rect r = Rect { min = a, max = b }
-    print(Area(r))
-    Rect c = r                               // a copy
-    c.max.x = 10.0
-    print(r.max.x)
-    print(c.max.x)
-}
+Vec2 a = Vec2 { x = 1.0, y = 2.0 }
+var b = Vec2 { x = 4.0, y = 6.0 }      // `var`: the type comes from the value
+Rect r = Rect { min = a, max = b }
+print(Area(r))
+Rect c = r                               // a copy
+c.max.x = 10.0
+print(r.max.x)
+print(c.max.x)
 ```
 
 ```output
@@ -113,8 +109,6 @@ literal that leaves the field out, and by arrays and module variables that start
 out where it is needed, in the struct's own module, so it may name that module's constants.
 
 ```okayscript run
-module main
-
 const BASE = 40
 
 struct Stats {
@@ -125,17 +119,15 @@ struct Stats {
     long kills
 }
 
-function main() {
-    Stats a = Stats()
-    print(a.hp)
-    print(a.name)
-    print(a.kills)
-    Stats b = Stats { hp = 5, name = "bob", kills = 3 }
-    print(b.hp)
-    print(b.speed)
-    Stats[3] many
-    print(many[2].hp)
-}
+Stats a = Stats()
+print(a.hp)
+print(a.name)
+print(a.kills)
+Stats b = Stats { hp = 5, name = "bob", kills = 3 }
+print(b.hp)
+print(b.speed)
+Stats[3] many
+print(many[2].hp)
 ```
 
 ```output
@@ -169,8 +161,6 @@ values (`MakeList().Length()`). A `ref this` method called on a variable changes
 write `ref`.
 
 ```okayscript run
-module main
-
 struct Counter {
     int hits
     int misses
@@ -190,16 +180,14 @@ struct Pair {
     Counter right
 }
 
-function main() {
-    var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
-    p.left.Hit()
-    p.left.Hit()
-    p.right.Miss(3)
-    print(p.left.Total())
-    print(p.right.Total())
-    Counter c = p.right.Reset()
-    print(c.Total())
-}
+var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
+p.left.Hit()
+p.left.Hit()
+p.right.Miss(3)
+print(p.left.Total())
+print(p.right.Total())
+Counter c = p.right.Reset()
+print(c.Total())
 ```
 
 ```output
@@ -253,8 +241,6 @@ are refused (OS2004); give them different names, or use [default argument values
 - For built-in types, `int()` is 0, `bool()` is `false`, and so on.
 
 ```okayscript run
-module main
-
 struct Account {
     string_view owner
     long cents = 0
@@ -269,14 +255,12 @@ struct Account {
     }
 }
 
-function main() {
-    Account a = Account("Ann", 500)
-    a.Deposit(250)
-    print(a.owner)
-    print(a.cents)
-    print(a.version)
-    print(int())
-}
+Account a = Account("Ann", 500)
+a.Deposit(250)
+print(a.owner)
+print(a.cents)
+print(a.version)
+print(int())
 ```
 
 ```output
@@ -362,8 +346,6 @@ largest alignment, as C does on the same machine. `SizeOf<T>()` is the
 size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whether the type needs cleanup.
 
 ```okayscript run
-module main
-
 struct Mixed {
     unsigned char a
     long b
@@ -372,19 +354,17 @@ struct Mixed {
     unsigned int e
 }
 
-function main() {
-    var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
-    unsafe {
-        unsigned long base = &m as unsigned long
-        print((&m.b as unsigned long) - base)
-        print((&m.c as unsigned long) - base)
-        print((&m.d as unsigned long) - base)
-        print((&m.e as unsigned long) - base)
-    }
-    print(SizeOf<Mixed>())
-    print(NeedsCleanup<Mixed>())
-    print(NeedsCleanup<string>())
+var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
+unsafe {
+    unsigned long base = &m as unsigned long
+    print((&m.b as unsigned long) - base)
+    print((&m.c as unsigned long) - base)
+    print((&m.d as unsigned long) - base)
+    print((&m.e as unsigned long) - base)
 }
+print(SizeOf<Mixed>())
+print(NeedsCleanup<Mixed>())
+print(NeedsCleanup<string>())
 ```
 
 ```output
@@ -416,8 +396,6 @@ OS2003.
 - A plain enum can start as zeros only if one case is 0 (OS2054 otherwise).
 
 ```okayscript run
-module main
-
 enum Color { Red, Green = 5, Blue }
 
 enum Small : unsigned char { A, B, C = 200 }
@@ -430,14 +408,12 @@ function Name(Color c) -> string_view {
     }
 }
 
-function main() {
-    Color c = Color.Blue
-    print(Name(c))
-    print(c as int)
-    print(Small.C as unsigned char)
-    print(c == Color.Blue)
-    print(SizeOf<Small>())
-}
+Color c = Color.Blue
+print(Name(c))
+print(c as int)
+print(Small.C as unsigned char)
+print(c == Color.Blue)
+print(SizeOf<Small>())
 ```
 
 ```output
@@ -483,8 +459,6 @@ The checker proves two things:
 - **Every arm can be reached** (OS2051).
 
 ```okayscript run
-module main
-
 enum Shape {
     Circle(long r),
     Rect(long w, long h),
@@ -500,26 +474,24 @@ function Area(Shape s) -> long {
     }
 }
 
-function main() {
-    Shape[4] all = [Shape.Circle(2), Shape.Rect(3, 3), Shape.Rect(2, 5), Shape.Dot]
-    long sum = 0
-    foreach (s in all) {
-        sum += Area(s)
+Shape[4] all = [Shape.Circle(2), Shape.Rect(3, 3), Shape.Rect(2, 5), Shape.Dot]
+long sum = 0
+foreach (s in all) {
+    sum += Area(s)
+}
+print(sum)
+match (sum) {
+    31 => print("thirty-one")
+    _ => print("something else")
+}
+string_view word = "beta"
+match (word) {
+    "alpha" => print(1)
+    "beta" => {
+        print(2)
+        print("found beta")
     }
-    print(sum)
-    match (sum) {
-        31 => print("thirty-one")
-        _ => print("something else")
-    }
-    string_view word = "beta"
-    match (word) {
-        "alpha" => print(1)
-        "beta" => {
-            print(2)
-            print("found beta")
-        }
-        _ => print(3)
-    }
+    _ => print(3)
 }
 ```
 
@@ -571,8 +543,6 @@ as a `T?`; native compiler only).
 may be missing, `weak` fields and `as` all use it.
 
 ```okayscript run
-module main
-
 function Find(int[] xs, int want) -> int? {
     for (unsigned long i = 0; i < xs.length; i++) {
         if (xs[i] == want) {
@@ -589,11 +559,9 @@ function Show(int? r) {
     }
 }
 
-function main() {
-    int[4] xs = [5, 6, 7, 8]
-    Show(Find(xs, 7))
-    Show(Find(xs, 9))
-}
+int[4] xs = [5, 6, 7, 8]
+Show(Find(xs, 7))
+Show(Find(xs, 9))
 ```
 
 ```output
@@ -619,8 +587,6 @@ call that makes it (OS2012, naming the copy). To check a generic once, against a
 [constraint](#constraints-generics-with-interfaces).
 
 ```okayscript run
-module main
-
 function Max<T>(T a, T b) -> T {
     if (a > b) {
         return a
@@ -654,19 +620,17 @@ function Sum<T>(T[] xs) -> T {
     return total
 }
 
-function main() {
-    print(Max(3, 7))
-    print(Max<long>(10, -2))
-    print(Max('a', 'z'))
-    var p = Pair<int, string_view> { first = 1, second = "one" }
-    var q = p.Swapped()
-    print(q.first)
-    print(Or(Maybe.Some(42), 0))
-    print(Or(Maybe<long>.Nothing, 9))
-    double[2] b = [0.5, 0.25]
-    print(Sum(b))
-    print(SizeOf<Pair<int, string_view>>())
-}
+print(Max(3, 7))
+print(Max<long>(10, -2))
+print(Max('a', 'z'))
+var p = Pair<int, string_view> { first = 1, second = "one" }
+var q = p.Swapped()
+print(q.first)
+print(Or(Maybe.Some(42), 0))
+print(Or(Maybe<long>.Nothing, 9))
+double[2] b = [0.5, 0.25]
+print(Sum(b))
+print(SizeOf<Pair<int, string_view>>())
 ```
 
 ```output
@@ -699,8 +663,6 @@ block of its own (so the struct's destructor runs when the interface value ends)
 only looked at, with no heap block.
 
 ```okayscript run
-module main
-
 interface Shape {
     function Area(this) -> double
     function Grow(ref this, double by)
@@ -738,15 +700,13 @@ function Make(bool round) -> Shape {
     return Square { side = 3.0 }
 }
 
-function main() {
-    List<Shape> shapes = List<Shape>()
-    shapes.Push(Circle { r = 1.0 })
-    shapes.Push(Square { side = 2.0 })
-    shapes.Push(Make(false))
-    print(Total(shapes))
-    shapes.At(0).Grow(1.0)
-    print(Total(shapes))
-}
+List<Shape> shapes = List<Shape>()
+shapes.Push(Circle { r = 1.0 })
+shapes.Push(Square { side = 2.0 })
+shapes.Push(Make(false))
+print(Total(shapes))
+shapes.At(0).Grow(1.0)
+print(Total(shapes))
 ```
 
 ```output
@@ -777,8 +737,6 @@ gets the default; one that writes it keeps its own.
 - A struct that has a field with the method's name cannot take the default (OS2063).
 
 ```okayscript run
-module defaults
-
 interface Shape {
     function Area(this) -> double
     function Name(this) -> string_view {
@@ -810,12 +768,10 @@ function Describe(Shape s) {
     print(s.Double())
 }
 
-function main() {
-    Describe(Square { side = 2.0 })
-    Describe(Dot {})
-    Dot d = Dot {}
-    print(d.Name())                      // also callable on the struct directly
-}
+Describe(Square { side = 2.0 })
+Describe(Dot {})
+Dot d = Dot {}
+print(d.Name())                      // also callable on the struct directly
 ```
 
 ```output
@@ -867,8 +823,6 @@ Shape too, and a type parameter `T: Solid` has Shape's methods. Chains are fine 
   Shape value where a Solid is wanted (OS2002).
 
 ```okayscript run
-module bases
-
 interface Shape {
     function Area(this) -> double
 }
@@ -898,15 +852,13 @@ function Heavy<T: Solid>(T x) -> double {
     return x.Density() + x.Area()        // a constraint by Solid has Shape's methods too
 }
 
-function main() {
-    Cube c = Cube { s = 3.0 }
-    Solid so = c
-    print(so.Volume())
-    Shape sh = so                        // a Solid value is a Shape value
-    print(sh.Area())
-    print(AreaOf(c))                     // Cube implements Shape through Solid
-    print(Heavy<Cube>(c))
-}
+Cube c = Cube { s = 3.0 }
+Solid so = c
+print(so.Volume())
+Shape sh = so                        // a Solid value is a Shape value
+print(sh.Area())
+print(AreaOf(c))                     // Cube implements Shape through Solid
+print(Heavy<Cube>(c))
 ```
 
 ```output
@@ -928,7 +880,6 @@ function main() {
   interface needs is refused where it is first used (OS2063, naming the instance).
 
 ```okayscript run
-module genericifaces
 import okay.mem
 
 interface Source<T> {
@@ -975,19 +926,17 @@ function SumAll<S: Source<long>>(ref S src) -> long {
     return total
 }
 
-function main() {
-    Range r = Range { at = 1, end = 5 }
-    print(SumAll<Range>(ref r))
-    List<Sized> all = List<Sized>()
-    Stack<long> a = Stack<long>()
-    a.Push(4)
-    a.Push(5)
-    all.Push(a)
-    all.Push(Stack<string_view>())
-    for (unsigned long i = 0; i < all.Length(); i++) {
-        print(all.Get(i).Count())
-        print(all.Get(i).Empty())
-    }
+Range r = Range { at = 1, end = 5 }
+print(SumAll<Range>(ref r))
+List<Sized> all = List<Sized>()
+Stack<long> a = Stack<long>()
+a.Push(4)
+a.Push(5)
+all.Push(a)
+all.Push(Stack<string_view>())
+for (unsigned long i = 0; i < all.Length(); i++) {
+    print(all.Get(i).Count())
+    print(all.Get(i).Empty())
 }
 ```
 
@@ -1009,8 +958,6 @@ direct calls (no table): "static dispatch". A type argument that does not implem
 Constraints work on generic functions and generic structs.
 
 ```okayscript run
-module main
-
 interface Shape {
     function Area(this) -> double
 }
@@ -1044,13 +991,11 @@ struct Pair<T: Shape> {
     function Sum(this) -> double { return a.Area() + b.Area() }
 }
 
-function main() {
-    print(AreaOf(Circle { r = 2.0 }))
-    print(AreaOf(Square { side = 1.5 }))
-    print(Describe(Circle { r = 1.0 }))
-    Pair<Square> p = Pair<Square> { a = Square { side = 1.0 }, b = Square { side = 2.0 } }
-    print(p.Sum())
-}
+print(AreaOf(Circle { r = 2.0 }))
+print(AreaOf(Square { side = 1.5 }))
+print(Describe(Circle { r = 1.0 }))
+Pair<Square> p = Pair<Square> { a = Square { side = 1.0 }, b = Square { side = 2.0 } }
+print(p.Sum())
 ```
 
 ```output
@@ -1205,8 +1150,6 @@ On an interface value:
   would copy it); use `if (x is T name)` for those.
 
 ```okayscript run
-module main
-
 interface Shape {
     function Area(this) -> double
 }
@@ -1232,14 +1175,12 @@ function Look(Shape s) {
     }
 }
 
-function main() {
-    Shape one = Circle { r = 2.0 }
-    Shape two = Label { text = string("hello") }
-    print(one is Circle)
-    print(two is Circle)
-    Look(one)
-    Look(two)
-}
+Shape one = Circle { r = 2.0 }
+Shape two = Label { text = string("hello") }
+print(one is Circle)
+print(two is Circle)
+Look(one)
+Look(two)
 ```
 
 ```output
@@ -1275,8 +1216,6 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 `List` and `Map` have `Get` and `At`, so `list[i]` and `map[key] = v` work.
 
 ```okayscript run
-module main
-
 struct V2 {
     float x
     float y
@@ -1302,22 +1241,20 @@ struct Triple {
     function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
-function main() {
-    V2 a = V2 { x = 1.0, y = 2.0 }
-    V2 b = V2 { x = 0.5, y = 4.0 }
-    V2 c = a + b * 2.0 - -a
-    print(c.x)
-    print(c.y)
-    print(a == a)
-    print(a != b)
-    c += a
-    print(c.x)
-    print(Money { cents = 150 } < Money { cents = 275 })
-    Triple t = Triple { v = [1, 2, 3] }
-    t[1] = 20
-    t[2] += 5
-    print(t[0] + t[1] + t[2])
-}
+V2 a = V2 { x = 1.0, y = 2.0 }
+V2 b = V2 { x = 0.5, y = 4.0 }
+V2 c = a + b * 2.0 - -a
+print(c.x)
+print(c.y)
+print(a == a)
+print(a != b)
+c += a
+print(c.x)
+print(Money { cents = 150 } < Money { cents = 275 })
+Triple t = Triple { v = [1, 2, 3] }
+t[1] = 20
+t[2] += 5
+print(t[0] + t[1] + t[2])
 ```
 
 ```output
@@ -1363,8 +1300,6 @@ What is different:
 starting value; a `weak` field left out starts empty).
 
 ```okayscript run
-module main
-
 interface Describes {
     function Kind(this) -> string_view
 }
@@ -1386,18 +1321,16 @@ function PayInterest(Account a) {
     a.cents += a.cents / 10        // allowed: the object is shared
 }
 
-function main() {
-    Account mine = Account("Ann")
-    Account same = mine
-    same.Deposit(1000)
-    PayInterest(mine)
-    print(mine.cents)
-    print(mine == same)
-    Account other = Account { owner = "Bob", cents = 5 }
-    print(other == mine)
-    Describes d = other
-    print(d.Kind())
-}
+Account mine = Account("Ann")
+Account same = mine
+same.Deposit(1000)
+PayInterest(mine)
+print(mine.cents)
+print(mine == same)
+Account other = Account { owner = "Bob", cents = 5 }
+print(other == mine)
+Describes d = other
+print(d.Kind())
 ```
 
 ```output

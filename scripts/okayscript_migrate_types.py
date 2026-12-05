@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Rewrites OkayScript source to the current syntax, in four steps (each leaves already rewritten source as it is).
+"""Rewrites OkayScript source to the current syntax, in four steps (each leaves already rewritten source as it is),
+and, opt-in, a fifth that shortens programs.
 
 Step 1, the C++-style type names (owner, 2026-12-04):
 
@@ -53,6 +54,9 @@ Step 3, module names (owner, 2026-12-05: "instead of std.core can we do okay.cor
   names: a code or messages file that names OS2102, a line that does (--cpp, --text, and prose in --markdown) and the
   ```okayscript error=OS2102 blocks. --text: step 3 only, on any text file (scripts, workflows, C++ compiler sources).
 
+  A file without a `module` line is a script file for step 2, unless --native says the files are for the native
+  compiler (a program file, design note 57, has no `module` line either).
+
 Step 4, the wrapping operators (owner default of the expressiveness plan, round E1, 2026-12-05: one spelling):
 
     math.WrappingAdd(a, b)     -> a +% b       (math.WrappingSub: -%, math.WrappingMul: *%)
@@ -63,12 +67,31 @@ Step 4, the wrapping operators (owner default of the expressiveness plan, round 
   In code files and the code of ```okayscript blocks (--markdown). A file, or a Markdown block, that names OS2109 (the
   error for the old calls) is left as it is: the tests of the refused calls.
 
-  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only]
-                              [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
+Step 5, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or `module` for a program, design note
+57): a program written as `module name` + `function main()` becomes a program file:
+
+    module add                                  function Add(int a, int b) -> int {
+    function Add(int a, int b) -> int {             return a + b
+        return a + b                            }
+    }                                     ->    int result = Add(10, 20)
+    function main() {                           print(result)
+        int result = Add(10, 20)
+        print(result)
+    }
+
+  The `module` line goes, and `main` is replaced by its body (one level less indented) where it was written. Only a
+  file that starts with `module`, has a `function main()` with statements at the top level (not in `when`), declares
+  no module variable (a top-level variable of a program file is a local of its `main`; `const`, `threadlocal` and
+  `extern "C"` ones stay) and is not imported by another file given is rewritten; the others stay as they are. The
+  program's functions are then named after the file (`add.Add`, or `program.Add`), not the old module, in traces.
+  --markdown: the ```okayscript run and panic blocks that no ```okayscript file= block goes with.
+
+  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--toplevel]
+                              [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
                                                          names; --modules-only: step 3; --wrapping-only: step 4; with
-                                                         none, all four)
+                                                         none, all four; --toplevel: step 5 only)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -501,9 +524,14 @@ class _Decls:
         return self.edits
 
 
+NATIVE = [False]  # --native: every code file is for the native compiler (module grammar), with or without `module`
+
+
 def declarations(src, script=None, strict=False):
     """Rewrites the declarations of OkayScript source (module file, or script file when script is True; None: decide by
     a `module` line). strict: only declarations with a body (C++ string literals, which are mostly not code)."""
+    if script is None and NATIVE[0]:
+        script = False
     if script is None:
         script = not re.match(r"\s*(//[^\n]*\n\s*)*module\s+\w", src)
     edits = _Decls(src, script, strict).run()
@@ -773,7 +801,118 @@ def wrapping(text, kind="code"):
     return "\n".join(out)
 
 
+# ---- step 5: `module` + `main` to a program file (design note 57)
+DECL_WORDS = {"module", "import", "function", "struct", "class", "shareable", "enum", "interface", "extend", "const",
+              "public", "unsafe", "threadlocal", "extern", "export", "when", "else"}
+
+
+def toplevel(src):
+    """Step 5 on one module file; returns it unchanged when it cannot be a program file (see the docstring)."""
+    if KEEP in src or '"""' in src:
+        return src
+    t = tokens(src)
+    if not (t[0][:2] == ("id", "module") and t[1][0] == "id" and t[1][4] == t[0][4]):
+        return src
+    # the top-level items: each starts with the first token of a line outside every bracket, except `when` blocks
+    stack, word, main_at, prev_line = [], None, None, 0
+    for k, tk in enumerate(t):
+        kind, x, line = tk[0], tk[1], tk[4]
+        top = all(stack_kind == "when" for stack_kind in stack)
+        if kind == "end":
+            break
+        if top and line > prev_line and x != "}":
+            if kind != "id" or x not in DECL_WORDS:
+                return src  # a module variable, or something step 5 does not know: left as it is
+            word = x
+            if x == "function" and not stack and t[k + 1][:2] == ("id", "main") and t[k + 2][1] == "(":
+                main_at = k
+        prev_line = line
+        if kind != "p":
+            if top and x == "else":
+                word = "when"
+            continue
+        if x in "([{":
+            stack.append("when" if (x == "{" and top and word == "when") else x)
+        elif x in ")]}" and stack:
+            stack.pop()
+    if main_at is None or t[main_at + 3][1] != ")":
+        return src
+    # main's body: the first `{` after its parameters, to the matching `}`
+    k = main_at + 3
+    while t[k][1] != "{" and t[k][0] != "end":
+        k += 1
+    if t[k][0] == "end":
+        return src
+    depth, close = 0, k
+    while t[close][0] != "end":
+        if t[close][:2] == ("p", "{"):
+            depth += 1
+        elif t[close][:2] == ("p", "}"):
+            depth -= 1
+            if depth == 0:
+                break
+        close += 1
+    if t[close][0] == "end" or close == k + 1:
+        return src  # no statements in it: `main` stays
+    open_end, close_start = t[k][3], t[close][2]
+    body = src[open_end:close_start]
+    if "\n" in body:
+        body = body[body.index("\n") + 1:] if not body[:body.index("\n")].strip() else body
+        lines = body.rstrip().split("\n")
+        indent = min((len(l) - len(l.lstrip(" ")) for l in lines if l.strip()), default=0)
+        body = "\n".join(l[indent:] if l.strip() else "" for l in lines)
+    else:
+        body = body.strip()
+    line_start = src.rfind("\n", 0, t[main_at][2]) + 1
+    line_end = src.find("\n", t[close][3])
+    line_end = len(src) if line_end < 0 else line_end
+    src = src[:line_start] + body + src[line_end:]
+    # the `module` line (and a blank line right after it, when it was the first line)
+    m_start = src.rfind("\n", 0, t[0][2]) + 1
+    m_end = src.find("\n", t[1][3])
+    m_end = len(src) if m_end < 0 else m_end + 1
+    if m_start == 0 and src[m_end:m_end + 1] == "\n":
+        m_end += 1
+    return src[:m_start] + src[m_end:]
+
+
+def toplevel_markdown(text):
+    """Step 5 on the ```okayscript run and panic blocks of a Markdown page that no file= block goes with."""
+    lines, out, inside, block, convert_it, files = text.split("\n"), [], False, [], False, False
+    for line in lines:
+        if not inside and FENCE.match(line):
+            words = line.split()[1:]
+            inside, block, convert_it = True, [], False
+            if any(w.startswith("file=") for w in words):
+                files = True  # saved beside the next run/check/error/panic block, which imports it
+            elif any(w in ("run", "panic", "check", "obj") or w.startswith("error=") for w in words):
+                convert_it = ("run" in words or "panic" in words) and not files
+                files = False
+            out.append(line)
+        elif inside and line.startswith("```"):
+            src = "\n".join(block)
+            out.append(toplevel(src + "\n")[:-1] if convert_it else src)
+            out.append(line)
+            inside = False
+        elif inside:
+            block.append(line)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def imported_modules(paths):
+    """The module names the given files import (step 5 leaves those modules as they are)."""
+    names = set()
+    for f in files(paths, "code"):
+        for m in re.finditer(r"^\s*import\s+([\w.]+)", open(f, encoding="utf-8").read(), re.M):
+            names.add(m.group(1))
+    return names
+
+
 def convert(text, kind, steps=2):
+    if steps == 6:  # --toplevel
+        return toplevel_markdown(text) if kind == "markdown" else toplevel(text) if kind == "code" else text
     if steps == 5:
         return wrapping(text, kind)
     if steps == 4 or kind == "text":
@@ -926,6 +1065,48 @@ def self_test():
         if got != want or convert(got, kind, 5) != got:
             bad += 1
             print(f"FAIL wrapping ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
+    # step 5: module + main to a program file
+    top_cases = [
+        ("module add\nfunction Add(int a, int b) -> int {\n    return a + b\n}\nfunction main() {\n    int r = Add(1, 2)\n"
+         "    print(r)\n}\n",
+         "function Add(int a, int b) -> int {\n    return a + b\n}\nint r = Add(1, 2)\nprint(r)\n"),
+        ("// a note\nmodule m\nimport okay.math\n\nfunction main() -> int throws E {\n    if (x) {\n        return 3\n    }\n"
+         "    return 0\n}\n\nstruct P {\n    int x\n}\n",
+         "// a note\nimport okay.math\n\nif (x) {\n    return 3\n}\nreturn 0\n\nstruct P {\n    int x\n}\n"),
+        ("module m\nfunction main() { print(1) }\n", "print(1)\n"),
+        ("module m\nconst int N = 3\nthreadlocal long t = 0\nwhen os == linux {\n    function F() { }\n} else {\n"
+         "    function F() { }\n}\nfunction main() {\n    F()\n}\n",
+         "const int N = 3\nthreadlocal long t = 0\nwhen os == linux {\n    function F() { }\n} else {\n    function F() { }\n}\n"
+         "F()\n"),
+        # left as they are: a module variable, no main, an empty main, main inside `when`, a kept file, a script file
+        ("module m\nint count = 0\nfunction main() {\n    print(count)\n}\n", None),
+        ("module m\nfunction F() { }\n", None),
+        ("module m\nfunction main() {\n}\n", None),
+        ("module m\nwhen os == linux {\n    function main() {\n        print(1)\n    }\n}\n", None),
+        ("module m // okayscript-migrate: keep\nfunction main() {\n    print(1)\n}\n", None),
+        ("function main() {\n    print(1)\n}\n", None),
+    ]
+    for src, want in top_cases:
+        want = src if want is None else want
+        got = toplevel(src)
+        if got != want or toplevel(got) != got:
+            bad += 1
+            print(f"FAIL toplevel: {src!r}\n  want {want!r}\n  got  {got!r}")
+    md = toplevel_markdown("```okayscript run\nmodule m\nfunction main() {\n    print(1)\n}\n```\n"
+                           "```okayscript file=util.okay\nmodule util\nfunction main() {\n    print(2)\n}\n```\n"
+                           "```okayscript run\nmodule m\nimport util\nfunction main() {\n    print(3)\n}\n```\n"
+                           "```okayscript vm\nmodule m\nfunction main() {\n    print(4)\n}\n```")
+    if md != ("```okayscript run\nprint(1)\n```\n"
+              "```okayscript file=util.okay\nmodule util\nfunction main() {\n    print(2)\n}\n```\n"
+              "```okayscript run\nmodule m\nimport util\nfunction main() {\n    print(3)\n}\n```\n"
+              "```okayscript vm\nmodule m\nfunction main() {\n    print(4)\n}\n```"):
+        bad += 1
+        print(f"FAIL toplevel markdown: {md!r}")
+    NATIVE[0] = True
+    if declarations("function Add(int a) -> int { }\nRun()\nprint(1)\n") != "function Add(int a) -> int { }\nRun()\nprint(1)\n":
+        bad += 1
+        print("FAIL --native declarations")
+    NATIVE[0] = False
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
@@ -950,14 +1131,19 @@ def main(argv):
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
     steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
-             else 5 if "--wrapping-only" in argv else 2)
+             else 5 if "--wrapping-only" in argv else 6 if "--toplevel" in argv else 2)
+    NATIVE[0] = "--native" in argv
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
         print(__doc__)
         return 2
     changed = 0
+    imported = imported_modules(paths) if steps == 6 and kind == "code" else set()
     for f in files(paths, kind):
         text = open(f, encoding="utf-8").read()
+        name = re.match(r"\s*module\s+([\w.]+)", text)
+        if name and name.group(1) in imported:
+            continue  # step 5: a module another file imports stays a module
         new = convert(text, kind, steps)
         if new != text:
             changed += 1

@@ -1,12 +1,13 @@
 # OkayScript
 
 OkayScript is OkaySpace's own programming language, written from scratch for this engine. One command, `okayscript`,
-does two jobs. It is a **native compiler**: a file that starts with `module name` (a *module file*) is type-checked and
-compiled straight to a real executable program for Linux on x86-64, Linux on ARM64 or Windows on x86-64, with no C
-library and no other compiler involved. And it is a **script runner**: any other `.okay` file (a *script file*) runs on
-the OkayScript bytecode virtual machine (VM), the dynamic scripting mode the engine uses for game scripts. This wiki
-is mainly about module files and the native compiler; the script mode has its own internal guide
-(`docs/scripting/okayscript.md`).
+does two jobs, and the command says which. It is a **native compiler**: `okayscript build`, `run` and `check` type-check
+a program and compile it straight to a real executable program for Linux on x86-64, Linux on ARM64 or Windows on
+x86-64, with no C library and no other compiler involved. A program needs no `main` and no `module` line:
+`print("Hello World")` alone is a whole program. And it is a **script runner**: `okayscript script file.okay` (or
+the bare `okayscript file.okay`) runs a file on the OkayScript bytecode virtual machine (VM), the dynamic scripting
+mode the engine uses for game scripts. This wiki is mainly about the native compiler; the script mode has its own
+internal guide (`docs/scripting/okayscript.md`).
 
 Contents
 
@@ -37,11 +38,7 @@ Contents
 ## A first program
 
 ```okayscript run
-module hello
-
-function main() {
-    print("Hello, world!")
-}
+print("Hello, world!")
 ```
 
 ```output

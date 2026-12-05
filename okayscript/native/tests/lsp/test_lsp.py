@@ -6,7 +6,8 @@
 Starts the server, sends Language Server Protocol messages (JSON-RPC 2.0 after a Content-Length header, as the
 protocol's base specification describes) and checks every reply: the diagnostics of a good file (none) and of a bad
 one (the checker's code, message and range), hover, go to definition, completion, document symbols, a change that
-breaks the file, a script file, an unknown method, and shutdown and exit. The expected values were worked out by hand
+breaks the file, a program file (no `module` line), a script file of an engine project, the fileKind setting, an
+unknown method, and shutdown and exit. The expected values were worked out by hand
 from the files in this folder. Standard library only. Our own code.
 """
 import json
@@ -302,9 +303,32 @@ def main():
     cleared = [s.diagnostics(mu), s.diagnostics(lu)]
     check("didClose clears diagnostics", cleared == [[], []], cleared)
 
-    # A script file (no `module` line): the script language's checks and completion.
-    script = text_of("script.okay")
-    su = uri_of("script.okay")
+    # A program file (no `module` line, design note 57): the native compiler's checks, hover, definition and outline;
+    # the generated `main` is not in the outline.
+    prog = text_of("program.okay")
+    pu = uri_of("program.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": pu, "languageId": "okayscript", "version": 1, "text": prog}})
+    d = s.diagnostics(pu)
+    check("program file: no diagnostics", d == [], d)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": pu}, "position": pos(prog, "result", 1)}))
+    check("program file: hover on a top-level variable", "int result" in h and "top-level variable" in h, h)
+    r = s.request("textDocument/definition", {"textDocument": {"uri": pu}, "position": pos(prog, "Add", 1)})
+    loc = (r or {}).get("result") or {}
+    check("program file: definition of a function", loc.get("range", {}).get("start") == pos(prog, "Add"), r)
+    r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": pu}})
+    names = [x.get("name") for x in (r or {}).get("result") or []]
+    check("program file: outline without the generated main", names == ["Add"], names)
+    pb = text_of("program_bad.okay")
+    pbu = uri_of("program_bad.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": pbu, "languageId": "okayscript", "version": 1, "text": pb}})
+    d = s.diagnostics(pbu)
+    check("program file: OS2112", d and len(d) == 1 and d[0].get("code") == "OS2112" and
+          d[0]["range"]["start"] == pos(pb, "count", 1), d)
+
+    # A script file (no `module` line) in an engine project (a project.okayproj in its folder): the script language's
+    # checks and completion.
+    script = text_of("engine/script.okay")
+    su = uri_of("engine/script.okay")
     s.notify("textDocument/didOpen", {"textDocument": {"uri": su, "languageId": "okayscript", "version": 1, "text": script}})
     d = s.diagnostics(su)
     check("script file: no diagnostics", d == [], d)
@@ -314,6 +338,22 @@ def main():
                                          "contentChanges": [{"text": "function f( {\n"}]})
     d = s.diagnostics(su)
     check("script file: syntax error", d and d[0]["severity"] == 1, d)
+
+    # The client's setting okayscript.fileKind = "script" (initializationOptions): a file without `module` is a script,
+    # so program_bad.okay's top-level `count` is the script's global and nothing is reported.
+    s2 = Server(exe)
+    s2.request("initialize", {"processId": None, "rootUri": None, "capabilities": {},
+                              "initializationOptions": {"fileKind": "script"}})
+    s2.notify("initialized", {})
+    s2.notify("textDocument/didOpen", {"textDocument": {"uri": pbu, "languageId": "okayscript", "version": 1, "text": pb}})
+    d = s2.diagnostics(pbu)
+    check("fileKind script: the script checks", d == [], d)
+    s2.request("shutdown", None)
+    s2.notify("exit", None)
+    try:
+        s2.p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        s2.p.kill()
 
     r = s.request("textDocument/formatting", {"textDocument": {"uri": gu}})
     check("unknown method", r and r.get("error", {}).get("code") == -32601, r)

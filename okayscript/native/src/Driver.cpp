@@ -1,10 +1,13 @@
-// The `okayscript` command with the native compiler (design note 6.6, 10 and 20):
+// The `okayscript` command with the native compiler (design note 6.6, 10, 20 and 57). The command, not the file, says
+// how a file runs:
 //   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
-//   okayscript check <file.okay> [--target <t>]
-//   okayscript run <file.okay> [args...]
+//   okayscript run <file.okay> [args...]        compile natively and run
+//   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
+//   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
-// Anything else goes to the VM command line (okayscript/cli/main.cpp, unchanged), so `okayscript file.okay` runs a
-// script exactly as before. A module file (first line `module name`) becomes an executable made by OkayCodegen for the
+// Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
+// as `okayscript script file.okay`. A program file (no `module` line: its top-level statements are the program) or a
+// module file with `function main()` becomes an executable made by OkayCodegen for the
 // target (Target.hpp): a static x86-64 Linux ELF (linux-x64, the default), a static AArch64 Linux ELF (linux-arm64) or
 // a Windows x64 console program (windows-x64, a PE .exe importing only kernel32.dll); nothing from a C library or the
 // engine is in it. The default target is the machine the compiler runs on: windows-x64 for okayscript.exe on Windows,
@@ -76,11 +79,29 @@ int Usage(const std::string& why) {
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [--release]\n"
                  "                        [--emit exe|obj]\n"
-                 "       okayscript check <file.okay> [--target <t>]\n"
+                 "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
                  "       okayscript run <file.okay> [args...]\n"
+                 "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
+}
+
+// `okayscript`, `okayscript --help`: what each command does (design note 57).
+int Help(bool asked) {
+    std::ostream& o = asked ? std::cout : std::cerr;
+    o << "usage: okayscript <command> <file.okay> ...\n"
+         "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
+         "                       [--map <file>] [--no-opt] [--emit exe|obj])\n"
+         "  run    <file.okay>   compile natively and run it ([args...])\n"
+         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
+         "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
+         "  lsp                  the language server for editors\n"
+         "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
+         "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
+         "targets: "
+      << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
+    return asked ? 0 : 64;
 }
 
 // "file:line:col: error CODE: message", then the source line and a caret under the column.
@@ -368,7 +389,7 @@ int NativeMain(int argc, char** argv) {
             o.release = true;
         } else if (a == "--panic-hook" && o.command == "build") {
             o.panicHook = true;
-        } else if (a == "--emit" && o.command == "build") {
+        } else if (a == "--emit" && o.command != "run") {  // check --emit obj: checked as an object (no main of its own)
             if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0))
                 return Usage("--emit takes exe or obj");
             o.emitObj = std::strcmp(argv[++i], "obj") == 0;
@@ -434,5 +455,13 @@ int main(int argc, char** argv) {
                       std::strcmp(argv[1], "run") == 0))
         return okayscript::native::NativeMain(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
+    if (argc == 1) return okayscript::native::Help(false);
+    if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
+        return okayscript::native::Help(true);
+    // `okayscript script ...`: the VM command line gets everything after `script`, unchanged (its own argv[0] first)
+    if (std::strcmp(argv[1], "script") == 0) {
+        argv[1] = argv[0];
+        return okayscript_vm_main(argc - 1, argv + 1);
+    }
     return okayscript_vm_main(argc, argv);
 }

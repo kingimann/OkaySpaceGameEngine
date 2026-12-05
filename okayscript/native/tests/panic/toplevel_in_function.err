@@ -1,0 +1,3 @@
+panic: division by zero
+  at toplevel_in_function.Divide (panic/toplevel_in_function.okay:3:14)
+  at main (panic/toplevel_in_function.okay:8:7)

@@ -273,7 +273,9 @@ struct Document {
     std::string uri;
     std::string path;
     std::string text;
-    bool isModule = false;
+    // Checked by the native compiler: a module file, or a program file (no `module` line, design note 57) that is not
+    // an engine script; else the script VM's checks.
+    bool native = false;
     // The last version that parsed (for symbols and names) and the last one that checked (types, hover, definition).
     std::unique_ptr<ModuleFile> parsed;
     std::unique_ptr<FrontendResult> good;
@@ -867,11 +869,31 @@ private:
     bool shutdown_ = false;
     std::map<std::string, std::unique_ptr<Document>> docs_;  // by URI
     std::string stdDir_;
+    // A file without a `module` line (design note 57): "auto" (a program, unless a project.okayproj in its folder or a
+    // folder above makes it an engine script), "program" or "script"; the client's initializationOptions.fileKind.
+    std::string fileKind_ = "auto";
+
+    bool NativeProgram(const std::string& path) const {
+        if (fileKind_ != "auto") return fileKind_ == "program";
+        std::string dir = DirectoryOf(path);
+        while (!dir.empty()) {
+            if (FileExists(dir + "project.okayproj")) return false;  // an engine project: its scripts run on the VM
+            std::string up = dir.substr(0, dir.size() - 1);  // without the last '/'
+            std::size_t slash = up.find_last_of("/\\");
+            if (slash == std::string::npos) break;
+            dir = up.substr(0, slash + 1);
+        }
+        return true;
+    }
 
     std::string Request(const std::string& method, const Json& p, int& code, std::string& error) {
         if (method == "initialize") {
             initialized_ = true;
             stdDir_ = StdDir();
+            if (const Json* o = Get(p, "initializationOptions")) {
+                const std::string kind = GetStr(*o, "fileKind");
+                if (kind == "program" || kind == "script" || kind == "auto") fileKind_ = kind;
+            }
             return "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,"
                    "\"change\":1,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
                    "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true},"
@@ -941,15 +963,15 @@ private:
     void Analyse(Document& d) {
         std::map<std::string, std::vector<std::string>> out;  // URI -> diagnostics
         out[d.uri];
-        d.isModule = IsModuleSource(d.text);
-        if (!d.isModule) {
+        d.native = IsModuleSource(d.text) || NativeProgram(d.path);
+        if (!d.native) {
             // a script: the script language's own checks
             for (const okayscript::Diagnostic& v : ValidateSource(d.text))
                 out[d.uri].push_back(Diagnostic(WordRange(d.text, std::max(1, v.line), std::max(1, v.column)),
                                                 v.severity == 0 ? 1 : 2, "", v.message));
         } else {
             try {
-                d.parsed = std::make_unique<ModuleFile>(ParseModule(d.text, d.path));
+                d.parsed = std::make_unique<ModuleFile>(ParseModule(d.text, d.path, BuildConstants(), FileRole::Program));
             } catch (...) {
             }
             ReadSource read = [this](const std::string& path, std::string& text) {
@@ -1041,7 +1063,7 @@ private:
 
     // What the word at a position is, in the last checked version of the document.
     bool Lookup(Document& d, int line0, int ch, Hit& hit, std::string& word) {
-        if (!d.isModule || !d.good || !d.good->program) return false;
+        if (!d.native || !d.good || !d.good->program) return false;
         int line, col;
         std::string lt;
         ToSource(d.text, line0, ch, line, col, lt);
@@ -1084,7 +1106,7 @@ private:
     }
     // Hover over a primitive type's name: one word, or either word of `unsigned int`, `signed char`, ...
     std::string PrimitiveHover(Document& d, int line0, int ch) {
-        if (!d.isModule) return "null";
+        if (!d.native) return "null";
         int line, col;
         std::string lt;
         ToSource(d.text, line0, ch, line, col, lt);
@@ -1128,7 +1150,8 @@ private:
             const VarInfo& v = f.vars[static_cast<std::size_t>(h.index)];
             bool param = static_cast<std::size_t>(h.index) < f.params.size();
             text = (param ? ModeWord(v.mode) : std::string()) + (v.type ? v.type->name : "?") + " " + v.name +
-                   (param ? "   // parameter of " : "   // local of ") + f.display;
+                   (param ? "   // parameter of " : f.decl && f.decl->generated ? "   // top-level variable (local of the program's main)"
+                                                    : "   // local of ") + (f.decl && f.decl->generated && !param ? "" : f.display);
             break;
         }
         case Hit::Func: {
@@ -1346,7 +1369,7 @@ private:
         std::string lt;
         ToSource(d.text, line0, ch, line, col, lt);
         std::vector<Item> items;
-        if (!d.isModule) {
+        if (!d.native) {
             // a script: the script language's own completion (Complete.cpp)
             for (const CompletionItem& c : CompleteAt(d.text, line, col)) {
                 int kind = 6;
@@ -1504,7 +1527,7 @@ private:
     }
 
     std::string Symbols(Document& d) {
-        if (!d.isModule) return "[]";
+        if (!d.native) return "[]";
         const ModuleFile* m = d.parsed ? d.parsed.get() : d.good && d.good->program ? d.good->program->files[0].get() : nullptr;
         if (!m) return "[]";
         std::vector<std::string> list;
@@ -1524,7 +1547,8 @@ private:
                 kids += (kids.empty() ? "" : ",") + Symbol(d.text, v.name, VariantText(e, v), 22, v.line, v.col, "");
             list.push_back(Symbol(d.text, e.name, "enum", 10, e.line, e.col, kids));
         }
-        for (const FuncDecl& f : m->funcs) list.push_back(Symbol(d.text, f.name, Signature(f), 12, f.line, f.col, ""));
+        for (const FuncDecl& f : m->funcs)
+            if (!f.generated) list.push_back(Symbol(d.text, f.name, Signature(f), 12, f.line, f.col, ""));
         for (const GlobalDecl& g : m->globals)
             list.push_back(Symbol(d.text, g.name, g.type ? TypeRefText(g.type.get()) : "", g.isConst ? 14 : 13, g.line, g.col, ""));
         std::string out = "[";

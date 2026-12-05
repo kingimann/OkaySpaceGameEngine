@@ -104,7 +104,15 @@ the compiler's own stack (found by the fuzzer, `okayscript/native/tests/fuzz/`).
 inside it). It reads the module grammar (summary in [Language Reference](Language-Reference)) into the tree of
 `ModuleAst.hpp`. Some facts that shape the language:
 
-- A module file starts with `module name` on its first line (`OS1003` otherwise). A file without it is a VM script.
+- The file given to build/run/check may be a **program file** (no `module` line, design note 57): the parser reads
+  its top level as declarations (a line starting with a declaration word) and statements (anything else, read by the
+  ordinary statement rule), and makes a `FuncDecl` named `main` (`generated`) whose body is the statements in written
+  order; its result is `int` when a top-level `return` has a value. Imported files and `okay.core` are parsed as
+  module files (`module name` first, `OS1003` otherwise; a statement at the top is `OS2111`), so a made `main` only
+  ever comes from the program file. The checker treats the made `main` as any `main`, with three differences: it may
+  end without `return` (exit code 0), it takes the error type of the first error that leaves it, and a function that
+  names one of its variables gets `OS2112`. The lowering does not know it was made: it is the symbol `main`, so the
+  machine code equals that of the same statements inside `function main()`.
 - Before parsing, the parser collects every `struct`, `class`, `enum` and `interface` name, so `Name {` can be read as
   a struct literal and `Name<` as the start of a type. `List`, `Map`, `Box`, `string`, `Optional` are known names.
 - Statements end at a newline or `;`. An expression continues over a line break inside brackets, or when the next line
@@ -258,7 +266,8 @@ the ARM64 interop tests).
 A program links only OkayScript's own runtime, written in OkayScript in `okayscript/okay/` and compiled with every
 program:
 
-- `_start` (made by OkayCodegen) sets up the stack and calls `main`; `main`'s result is the exit code.
+- `_start` (made by OkayCodegen) sets up the stack and calls `main` (written, or made from a program file's top-level
+  statements); `main`'s result is the exit code.
 - `okay.core`: `print`, number and float printing (the shortest text that reads back as the same float), text
   helpers, the panic routine.
 - `okay.mem`: the heap allocator over `mmap` (`VirtualAlloc` on Windows), `Box`, the live block counters.
@@ -283,17 +292,13 @@ In a normal build every call keeps its frame. With `--release`, an inlined funct
 shows the caller's name with the inlined code's position. The same program, built both ways:
 
 ```okayscript panic
-module tr
-
 function Pick(long[4] xs, long i) -> long {
     return xs[i]
 }
 
-function main() {
-    long[4] xs = [1, 2, 3, 4]
-    print(Pick(xs, 2))
-    print(Pick(xs, 9))
-}
+long[4] xs = [1, 2, 3, 4]
+print(Pick(xs, 2))
+print(Pick(xs, 9))
 ```
 
 ```output
@@ -302,8 +307,8 @@ function main() {
 
 ```text
 panic: index out of bounds (index 9, length 4)
-  at tr.Pick (main.okay:4:14)
-  at main (main.okay:10:11)
+  at program.Pick (main.okay:2:14)
+  at main (main.okay:7:7)
 ```
 
 With `--release` (as run): `panic: index out of bounds (index 9, length 4)` then only `  function main (tr.okay:4:14) -> at`.

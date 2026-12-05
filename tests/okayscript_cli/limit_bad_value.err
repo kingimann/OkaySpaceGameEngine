@@ -1,5 +1,5 @@
 okayscript: --max-instructions needs a positive number
-usage: okayscript [limits] <file.okay|file.okbc> [args...]
+usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]
        okayscript [limits] -e "code" [args...]
        okayscript --compile <file.okay> [-o <file.okbc>]
        okayscript --verify <file.okbc>

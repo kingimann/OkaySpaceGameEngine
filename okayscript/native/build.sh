@@ -11,7 +11,8 @@
 #                                        tests/interop_windows.sh links them for Windows when MinGW is
 #                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
-#                                        okay.fs/okay.os against C++ (tests/compare/fs/run_fs_compare.sh)
+#                                        okay.fs/okay.os against C++ (tests/compare/fs/run_fs_compare.sh), and the
+#                                        commands build/run/check/script (tests/commands.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 #   okayscript/native/build.sh --compiler-only   only build/okayscript (no test tools): what the engine's CMake build runs
 #                                        to compile engine systems written in OkayScript (cmake/OkayScriptSystems.cmake);
@@ -175,6 +176,7 @@ if [[ "${1:-}" == "--test" ]]; then
     "$BP/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$BP/okayscript" || status=1
+  bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 57)
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
   # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
   # tests/bench/baseline.txt; more than the allowed rise fails.

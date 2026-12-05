@@ -4,7 +4,8 @@ This page gives the measured speed of compiled OkayScript against C++ (`g++ -O2`
 (CLAUDE.md rule 2b), how the benchmark set and the automatic benchmark check work, the numbers for `okay.math` against
 the C library, and how to run every measurement yourself. Every number says when and how it was measured. Timings
 come from one shared 4-core Linux x86-64 machine with other work running, so single timings move by up to 20%; the
-instruction counts of the benchmark check do not move and are the real gate.
+instruction counts of the benchmark check do not move and are the real gate. The plan for beating C++ outright, with what
+is done, is [Faster Than C++](Faster-Than-Cpp).
 
 **Contents**
 
@@ -34,8 +35,8 @@ instruction counts of the benchmark check do not move and are the real gate.
 
 The benchmark target was first met on 2026-12-03 (design note section 32). On the 2026-12-04 runs, matmul's C++ time
 itself varied from 0.042 to 0.068 seconds between runs, which moves its ratio across the 2x line; its instruction
-count is unchanged since the baseline. It is the benchmark closest to the limit (its inner loop keeps two bounds checks,
-see [What is still slow](#what-is-still-slow-and-why)).
+count is unchanged since the baseline. It was the benchmark closest to the limit; since round F1 (2026-12-05) its inner loop has no bounds checks
+(see [What is still slow](#what-is-still-slow-and-why)).
 
 ## The speed rule (CLAUDE.md rule 2b)
 
@@ -115,6 +116,13 @@ text 1.57, thread_sum 1.36, vec3 0.83. query_bench's queries take the time of th
 is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with random numbers every filter's branch is a
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
+
+Round F1 (2026-12-05, [Faster Than C++](Faster-Than-Cpp)): before it, the same run over 18 benchmarks gave a geometric
+mean of **1.02** against `g++ -O2` and **1.05** against `g++ -O3` (best of 5; `CXXOPT=-O3 bash run_compare.sh`). F1
+added conditional moves, bounds-check-free loop copies, wide constants out of loops and two x86-64 peepholes. The
+benchmark check's AArch64 instruction counts fell on 16 of 18 benchmarks and rose on none (matmul -26.3%, thread_sum
+-19.2%, crc -9.2%, lexer -1.9%, query -1.6%; noise and vec3 unchanged), and the stored baseline was lowered to match.
+A full timing run after F1 was not made (the machine ran short of disk); matmul alone went from 1.47x to about 1.27x.
 
 ## The benchmark check: instruction counts
 
@@ -246,10 +254,14 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
 
 ## What is still slow, and why
 
-From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
+From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) plan:
 
-- **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
-  whole range before the loop) would remove them.
+- **matmul**: since round F1 (2026-12-05) its inner loop has no bounds checks (loop versioning) and runs in about
+  1.27x the C++ `-O2` time (best of 7; was 1.47x); the rest is addressing work (`base + (k*n + j) * 8` recomputed per
+  element) and float loads that are not folded into the multiply. `g++ -O3` vectorizes the loop and is about 1.8x
+  faster than us. See [Faster Than C++](Faster-Than-Cpp) M3, M5 and B1.
+- **query**: since round F1 a small `if` in a loop is a conditional move (no mispredictions on random data), but on
+  well-predicted data it does about 10% more instructions than the branch did; a quiet-machine timing is still due.
 - **list, dispatch**: a call through a function value per element; specializing a generic function for a known
   function value would inline it.
 - **lexer**: byte classification goes through `string.At` with its bounds check.

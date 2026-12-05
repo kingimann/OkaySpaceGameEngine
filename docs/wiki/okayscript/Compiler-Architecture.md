@@ -213,7 +213,9 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 | `cse.cpp` | redundancy elimination over the dominator tree: repeated computations and loads, a compare a branch already decided (a bounds check after a loop test of the same index disappears), store-to-load forwarding, value ranges (drops `table[k & 63]`'s bounds check) | 1 |
 | `dce.cpp` | dead code removal from liveness | 1 |
 | `inline.cpp` | inlining of small functions and leaves called in loops (an inlined call has no frame in a panic trace) | 2 |
-| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers | 2 |
+| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers; constants too wide for a 32-bit immediate put in a register in front of innermost loops | 2 |
+| `select.cpp` | if-conversion: a small `if`, `if`/`else` or two returning sides of integer work becomes `select` (CMOVcc on x86-64, CSEL on AArch64), after Allen, Kennedy, Porterfield and Warren (1983) | 2 |
+| `version.cpp` | loop versioning: a loop counting up by 1 gets a copy without bounds checks, picked by one test in front of the loop that proves every check would pass (after ABCD, Bodik, Gupta and Sarkar 2000) | 2 |
 
 Level 1 runs `promote`, then up to 8 rounds of block clean-up, propagation, redundancy elimination and dead code
 until nothing changes, then loop rotation and cold-block placement. Level 2 adds two rounds of inlining with the

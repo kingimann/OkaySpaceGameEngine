@@ -84,7 +84,8 @@ public:
     SceneRenderer* Scene3D() { return m_scene.get(); }
 
     /// Draw `scene` from `vp` / `eye` at w*h, the background `clear` (alpha 0 lets the host's sky show through).
-    /// Returns w*h RGBA8 pixels, rows top-down, owned here until the next call; null only when w or h is 0.
+    /// Returns w*h RGBA8 pixels, rows top-down, owned here until the next call; null when w or h is 0, or when there is no
+    /// device and Config::allowSoftwareFallback was off (the caller then draws with something else).
     /// A device that fails falls back to the software renderer for this and every later frame (FellBack() says why).
     /// `samples` > 1: multisampled colour pass (MSAA) on the device; the software renderer ignores it.
     const std::uint32_t* RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
@@ -101,6 +102,9 @@ public:
     /// Name for the frame overlay ("OkayRenderer: OpenGL (GPU)", "OkayRenderer: software (CPU)").
     std::string FrameLabel() const;
     bool FellBack() const { return !m_fallbackWhy.empty(); }
+    /// Whether RenderScene draws frames: a device runs, or the software fallback is allowed. False: the host keeps its
+    /// own renderers (and their skinning and no-read-back paths).
+    bool Draws() const { return m_device != nullptr || m_allowSoftware; }
     const std::string& FallbackReason() const { return m_fallbackWhy; }
     /// Frames drawn on the device and on the CPU since Create.
     std::uint64_t GpuFrames() const { return m_gpuFrames; }
@@ -116,6 +120,7 @@ private:
     std::vector<std::uint32_t> m_pixels;
     std::uint64_t m_gpuFrames = 0, m_softFrames = 0;
     bool m_drawParticles = false;
+    bool m_allowSoftware = true;   // Config::allowSoftwareFallback: false makes RenderScene return null without a device
     struct SoftState;
     std::unique_ptr<SoftState> m_soft;
     class FrameTimer;

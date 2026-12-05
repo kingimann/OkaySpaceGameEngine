@@ -45706,7 +45706,8 @@ int main(int argc, char** argv) {
             if (g_gpuRender && g_glReady && g_glRenderer && g_glRenderer->SupportsGpuSkinning()) {
                 gpuSkin = true; maxJoints = g_glRenderer->GpuSkinJoints();
             }
-            if (okay::okr::OkayRenderer* okr = OkayRendererForViews()) {   // OkayRenderer draws the views: its own skinning
+            okay::okr::OkayRenderer* okr = OkayRendererForViews();
+            if (okr && okr->Draws()) {   // OkayRenderer draws the views: its own skinning
                 gpuSkin = okr->SupportsGpuSkinning();
                 maxJoints = okr->GpuSkinJoints();
             }

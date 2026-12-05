@@ -2170,8 +2170,12 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         pb->RestoreGL(prevGL);
         if (okRenderer) {
             pb->Log(okRenderer->GetChoice().Summary().c_str());
-            glShared = false;
-            d3dShared = false;
+            if (okRenderer->Draws()) {   // it reads its frame back: the old renderers' no-read-back paths are not used
+                glShared = false;
+                d3dShared = false;
+            } else {
+                pb->Log("OkayRenderer has no GPU device here; the other renderers draw (OKAY_RENDERER=software forces the CPU).");
+            }
         }
     }
 #ifndef __EMSCRIPTEN__
@@ -2757,7 +2761,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         // full mesh re-upload. (D3D12 and the software fallback skin on the CPU.)
         {
             bool gpuSkin = false; int maxJoints = okay::SkinnedMesh::kMaxGpuJoints;
-            if (okRenderer) {   // OkayRenderer draws the frame: it skins in the vertex stage when its device built the programs
+            if (okRenderer && okRenderer->Draws()) {
+                // OkayRenderer draws the frame: it skins in the vertex stage when its device built the programs
                 gpuSkin = okRenderer->SupportsGpuSkinning();
                 maxJoints = okRenderer->GpuSkinJoints();
             } else if (cfg.gpu && gpuFails < 3) {

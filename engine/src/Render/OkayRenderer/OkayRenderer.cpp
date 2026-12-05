@@ -202,6 +202,7 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
     }
     std::vector<Backend> order = CandidateOrder(ch.requested, CurrentOs());
     if (!cfg.allowSoftwareFallback && order.size() > 1 && order.back() == Backend::Software) order.pop_back();
+    r->m_allowSoftware = cfg.allowSoftwareFallback;
     for (Backend b : order) {
         if (b == Backend::Software) { ch.active = Backend::Software; ch.attempts.push_back({b, "ok"}); break; }
         std::string why;
@@ -267,6 +268,7 @@ const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& v
         }
         DropToSoftware(m_scene->Error().empty() ? std::string("the frame failed") : m_scene->Error());
     }
+    if (!m_allowSoftware) return nullptr;   // no device and no CPU fallback wanted: the caller draws another way
     if (!m_soft) m_soft = std::make_unique<SoftState>();
     const std::uint32_t* px = RenderMeshesSS(m_soft->raster, m_soft->down, scene, vp, eye, w, h, 1, ignore);
     ++m_softFrames;
@@ -318,7 +320,15 @@ bool RendererWanted() {
 OkayRenderer* FromEnvironment() {
     if (!RendererWanted()) return nullptr;
     std::unique_ptr<OkayRenderer>& r = Shared();
-    if (!r) r = OkayRenderer::Create(Config{});
+    if (!r) {
+        // Asked for by name (OKAY_RENDERER): OkayRenderer draws every frame, on the CPU if no device starts. On by default
+        // (not set): only while its GPU device works; otherwise RenderScene returns nothing and the host's old renderers
+        // draw as before (never a silent drop to the CPU where the old Direct3D 11 / OpenGL renderer would have worked).
+        Config cfg;
+        const char* e = std::getenv("OKAY_RENDERER");
+        cfg.allowSoftwareFallback = e && *e;
+        r = OkayRenderer::Create(cfg);
+    }
     return r.get();
 }
 

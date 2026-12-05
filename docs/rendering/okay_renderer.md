@@ -3,12 +3,15 @@
 > **What this is:** the design record and plan of OkayRenderer, the one rendering system the engine and editor will draw
 > through, built on our fork of bgfx (owner, 2026-12-05). Internal record, not a guide.
 >
-> **Status:** stage 1 (2026-12-05, branch `claude2/okayrenderer-1`). bgfx, bx and bimg are vendored and built by our own
-> CMake; the OkayRenderer layer, the backend choice with the software fallback, the scene path (meshes, the standard
-> material, lights, the sun's shadow) and the C interface exist. OpenGL draws and is tested here (Mesa llvmpipe under
-> Xvfb). Direct3D 11 and 12 compile with MinGW and were never run. Vulkan and Metal start but have no scene program yet,
-> so they fall back. **Off by default**: the editor and the player use OkayRenderer only when `OKAY_RENDERER` is set,
-> because it does not draw everything the old renderers draw yet (list below). Nothing old was deleted.
+> **Status:** stage 2 (2026-12-05, branch `claude2/okayrenderer-2`, on top of stage 1 = #1564 and the shader pipeline =
+> #1566). OkayRenderer now draws everything the old OpenGL renderer draws in the benchmark scenes: the material maps, the
+> shading modes, custom `.okayshader` surfaces, spot / point / area shadows, area panels, light masks, contact shadows, the
+> sky, the whole post chain in HDR, MSAA, particles inside the frame and GPU skinning. All nine benchmark scenes are "close"
+> to the old OpenGL renderer's pictures (table below). **On by default** in the editor and the player, but only while its
+> GPU device works: when no device starts (or it fails), the old renderers draw as before. `OKAY_RENDERER=legacy` turns it
+> off; `OKAY_RENDERER=gl|d3d11|...|software` forces a backend (then the CPU renderer is the fallback). Tested here on
+> OpenGL only (Mesa llvmpipe under Xvfb). **Direct3D 11 / 12 have never run** (no Windows here): the owner's first Windows
+> run is the real test. Nothing old was deleted (what deleting needs: the last section).
 >
 > **Last checked:** 2026-12-05.
 
@@ -69,6 +72,10 @@ OkayRenderer and restore it after (`CurrentGL` / `ReleaseCurrent` / `RestoreGL`)
 
 ## Choosing the backend
 
+0. Whether OkayRenderer draws at all (`RendererWanted`): on by default (stage 2); `OKAY_RENDERER=legacy` (or `old`, `off`,
+   `0`) gives the editor and player their old renderers. On by default it draws only while its GPU device works (no CPU
+   fallback: `RenderScene` returns nothing and the old renderers draw); named explicitly it always draws, on the CPU if
+   need be.
 1. The request: `OKAY_RENDERER=auto|d3d11|d3d12|vulkan|gl|metal|software|noop` (the player also takes `--renderer NAME`),
    else `Config::backend` (default Auto). A value that names nothing means Auto; the report quotes it.
 2. Candidates (`CandidateOrder`): Auto tries, per OS (`AutoOrder`): **Windows** Direct3D 11, Direct3D 12, Vulkan, OpenGL;
@@ -109,46 +116,71 @@ for Vulkan, MSL for Metal, Direct3D bytecode through `D3DCompile` on Windows. Th
 `SceneShaders.cpp` is deleted. Vulkan and Metal now pass the capability check (their scene programs exist), but neither
 has run here (no Vulkan driver, no Mac): unverified.
 
-## The scene material (stage 1)
+## The scene (stage 2)
 
-Ported from the OpenGL renderer's standard material (`GLRendererShaders.cpp`, itself mirroring `okay::Lighting` and
-`okay::ShadowMath`), written once in `.okayshader` (`assets/shaders/okr/lit.okayshader`; the uniforms it reads are listed at
-its top):
+`SceneRenderer` (Device-only code) draws, per frame, in numbered views:
 
-- base colour x vertex / face colour x the material's picture (`MeshRenderer::texture`, tiling, offset, Pixel filter);
-- unlit materials (`unlit` or the Unlit shader) show colour + emission exactly;
-- hemisphere ambient from the scene's Ambient Mode (`SceneAmbientColors`);
-- up to 16 gathered lights (`SceneLights`): directional, point and spot with the same attenuation (linear or windowed
-  inverse square), smooth cone and area wrap as the GL renderer; the global sun when a scene has none;
-- Blinn-Phong highlights, metalness (diffuse cut, highlight tint), sky reflection with Schlick's term, rim glow, emission;
-- the soft roll-off of summed light, or the filmic path (ACES, sRGB encode) when the scene's tone mapping is on;
-- distance fog (linear, exponential, height);
-- the sun's shadow: up to 4 cascades from `PlanShadows`, side by side in one depth atlas read as plain depth and compared
-  in the program, the same normal-offset bias, a 12-tap rotated golden-angle disk (no blocker-ring early-out yet),
-  cascade blend and distance fade;
-- transparent materials (alpha < 1) blended after the opaque ones without writing depth; both faces drawn (the GL
-  renderer never culls).
+| Views | What | Program |
+|---|---|---|
+| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`) | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters) |
+| 4-19 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (one tile per spot, six cube faces per point / area light) | the same |
+| 20 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 21 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 22+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| last | the read-back copy | (device) |
 
-## What is not migrated yet (why OkayRenderer is off by default)
+The colour pass is RGBA16F (linear light) when the post chain runs with the filmic tone curve, and multisampled when the
+host asks (`RenderScene(..., samples)`; the editor and player ask for 4, as for the old renderers). Every pass program is
+built when the renderer starts (`SceneRenderer::Init`): building a program runs a device frame, which must never cut a
+scene's submission in two (that bug, and uniforms lost to a view's empty clear draw, were found by the pixel tests).
 
-| Missing in OkayRenderer | The old path that has it |
-|---|---|
-| Normal, gloss, AO, metal-roughness and emission maps; per-slot pictures | GL, D3D11 |
-| Shading modes Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet (drawn as Standard) | GL, D3D11 |
-| Custom `.okayshader` surfaces (drawn as Standard) | GL |
-| Spot / point light shadow tiles; rectangle area panels; light masks (cookies) | GL, D3D11, software |
-| Flat ground contact shadows when shadow maps are off | GL |
-| The procedural sky pass behind the meshes | GL, D3D11 |
-| The post chain (SSAO, bloom, exposure, grading, depth of field, edge smoothing) and MSAA | GL, D3D11 (RHI `PostChain`) |
-| Particles inside the frame | GL, D3D11 (RHI `ParticlePass`) |
-| GPU skinning (OkayRenderer skins on the CPU; the hosts switch GPU skinning off while it runs) | GL, D3D11 |
-| Static batches kept between frames by content, index buffers over shared vertices | GL |
-| Frame-without-read-back presentation into the view's texture | GL, D3D11 |
-| LOD debug tint: done; frustum, occlusion, LOD: done (`visibility::Build`) | - |
-| Scene programs on Vulkan and Metal (SPIR-V, MSL) | Vulkan: RHI device only; Metal: RHI device only |
-| GPU timing and the frame statistics (`RenderStats`) | GL, D3D11 |
+The material (`lit.okayshader`, the GL renderer's `kFrag` maths): base colour x vertex colour x picture with the picture's
+own mip chain and import Filter / Wrap / anisotropy; normal, gloss, AO, metal-roughness and emission maps; per-slot
+pictures (`MeshRenderer::slotTextures`, one draw per slot range as the GL renderer); unlit; the Standard shader's modes
+(toon bands, gradient, fresnel, iridescent, hologram, posterize, velvet); hemisphere ambient; 16 lights with the GL
+falloffs and cones, rectangle Area panels (3 x 3 points) and light masks (sun: tiled across the world; spot: fitted to the
+cone); Blinn-Phong, metalness, sky reflection, rim glow, emission; fog; the sun's cascades and the local tiles with the GL
+renderer's filter (blocker ring with Soft Edges, 12-tap Poisson disk turned per pixel, each tap a 2 x 2 bilinear compare
+like the GL renderer's filtered depth compare); custom `.okayshader` surfaces (MeshRenderer Custom) spliced in with their
+properties and pictures from `shaderParams`, rebuilt when the file changes; GPU skinning (the bind pose with four joints
+per vertex in one buffer, the joint matrices through bgfx's `u_model`, at most 32 joints; bigger rigs deform on the CPU).
 
-Until these are in and a Windows run shows parity, the old renderers stay the default and none of them is deleted.
+The frame's statistics (`Device::LastFrame`: draws, triangles, uploads and bytes, read-backs, texture memory, CPU and GPU
+ms) and a GPU frame timer (`OkayRenderer::HardwareTimer`, whole frames from the API's timer queries) feed the benchmark.
+
+## What is still not done
+
+| Item | Old path that has it | State |
+|---|---|---|
+| Presenting without a CPU read-back (into the editor's / player's texture, or a swap chain) | GL (shared context), D3D11 (shared texture, swap chain) | **not done.** bgfx's OpenGL context is its own and does not share objects with the painter's; it would need the painter's context handed to bgfx (`PlatformData::context`) or a D3D11 shared texture. Every OkayRenderer frame is read back (one blit and `bgfx::read`) |
+| Index buffers over shared vertices (fewer vertices to transform) | GL | every mesh is expanded to three vertices per triangle |
+| GPU timing per pass (shadows, opaque, post) | GL, D3D11 (scopes) | whole frames only (bgfx's frame timer; per-view times need bgfx's profiler) |
+| Hot reload of the SKINNED variants and the pass programs from `OKAY_SHADER_DIR` | - | lit and shadow reload; the variants and passes are built once at start |
+| `Precompile` into the exporter; the editor watching `.okayshader` files | - | not wired (shader pipeline, PR #1566) |
+| Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
+| Speed | - | on Mesa llvmpipe (a CPU rasterizer) 0.56-0.93 x the old GL renderer's frames per second (table below); not measured on a GPU |
+
+## Deleting the old backends (stage 3, after the owner's Windows check)
+
+Not done in this stage. What it needs, in order:
+
+1. The owner runs the Windows release with OkayRenderer on (it is the default): editor Scene / Game views and the player
+   on Direct3D 11, on a real GPU; then `OKAY_RENDERER=d3d12` and `vulkan`. Anything wrong is fixed first.
+2. A Windows CI test like `rhi_d3d11`: `okay_renderer_gl`'s checks on bgfx's Direct3D 11 with WARP.
+3. Presentation without read-back (above), or the owner accepts the read-back's cost.
+4. One release with OkayRenderer as the default and the old renderers behind `OKAY_RENDERER=legacy` (rule 17: delete one
+   release after the switch).
+5. Then delete `GLRenderer*` (`GLRenderer.cpp`, `GLRendererPasses.cpp`, `GLRendererResources.cpp`, `GLRendererShaders.cpp`,
+   `GLRendererInternal.hpp`, `GLRenderer.hpp`, `GLFunctions.hpp`), `D3D11Renderer*` and its HLSL headers, `D3D12Renderer*`,
+   the RHI GPU devices (`RHI/GLDevice.cpp`, `D3D11Device.cpp`, `D3D12Device.cpp`, `VulkanDevice.cpp`, `MetalDevice.mm`) and
+   the RHI passes only they use (`BloomPass`; `PostChain` and `ParticlePass` keep their sources and CPU gathering, which
+   OkayRenderer uses: `rhi::PostSources`, `rhi::ParticlePass::AddScene`); the hosts' code paths for them
+   (`editor/main.cpp` Render3DTexture / Render3DPassPixels GPU branches, `player/PlayerRun.cpp`'s renderer choice), the
+   renderer selection in Build Settings, the bench backends `gl`, `d3d11`, `d3d12` (keep the baselines), and their tests
+   (`rhi_gl`, `gl_post_alpha`, `gl_draw_order`, `gl_dds_upload`, `gl_texture_asset`, `gpu_frame_bench`, `d3d11_renderer`,
+   `rhi_d3d11`, `d3d12_renderer`, `rhi_d3d12`, `rhi_vulkan`); `okay_renderer_gl` then compares with the software renderer
+   and stored pictures instead of the old GL renderer. The software renderer stays (the fallback), and so do the 2D
+   painters (the UI).
 
 ## Dependency and platform audit
 
@@ -177,38 +209,40 @@ programs; both a present path instead of read-back.
 
 | Stage | What | State |
 |---|---|---|
-| 1 | Vendor bgfx / bx / bimg as our fork, our CMake (Linux, MinGW; web / Android / Apple settings written), the OkayRenderer API, isolation lint, backend choice with capability checks and the software fallback, `OKAY_RENDERER`, the C interface, the scene path (meshes, standard material, lights, sun cascades, fog, transparency), editor and player behind the switch, tests | **Done** (this branch). OpenGL tested on Mesa; Direct3D compile-checked only |
-| 2 | Run on Windows: Direct3D 11 first (the owner's release), then 12; fix what the first run shows; a Windows CI test (WARP) like `rhi_d3d11` | not started |
-| 3 | The `.okayshader` path to bgfx binaries (shaders agent) for SPIR-V and MSL: Vulkan and Metal scene programs | in progress on `claude2/okayrenderer-shaders-1` |
-| 4 | The rest of the look: maps, shading modes, custom surfaces, local shadows, sky, post chain (onto OkayRenderer views), particles, GPU skinning, MSAA; present into the view without read-back | not started |
-| 5 | Parity checked against the old renderers (the benchmark agent's matrix and numbers, `claude2/okayrenderer-bench-1`), then the owner's approval to make it the default | not started |
-| 6 | One release later: delete `GLRenderer`, `D3D11Renderer`, `D3D12Renderer` and the RHI GPU devices; the software renderer stays | not started |
+| 1 | Vendor bgfx / bx / bimg as our fork, the OkayRenderer API, isolation lint, backend choice with the software fallback, `OKAY_RENDERER`, the C interface, the scene path, editor and player behind the switch, tests | **Done** (#1564) |
+| 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
+| 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Not done: presenting without read-back, per-pass GPU timing (above). Windows never run |
+| 3 | The owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | not started |
 
 ## Tests
 
 | Test | What | Where it runs |
 |---|---|---|
 | `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene programs built for GLSL, SPIR-V and MSL and the vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a build for the device's language refused, the C interface on Noop and on software | headless, every platform |
-| `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer (the D3D11 / D3D12 tests' check) and against the old OpenGL renderer's frame (the reference picture), the unlit colour exact, a red point light, the sun's shadow under a raised box (on vs off), a picture on a material, a transparent object blending | Linux with Xvfb (skips otherwise) |
+| `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 
-## First benchmark run (2026-12-05, this machine)
+## Benchmark against the old OpenGL renderer (2026-12-05, stage 2, this machine)
 
-`OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --size 320x180 --warmup 3 --frames 20` under Xvfb (Mesa llvmpipe,
-a CPU rasterizer, on a shared machine: times are rough), compared with `tests/render_bench/baseline/gl` (60 frames) by
-`compare_runs.py`. Draw calls equal the old OpenGL renderer's in every scene (19, 5979, 396, 202, 228, 66, 75, 380, 90).
-Pictures (mean absolute difference per channel, share of pixels off by more than 8):
+`OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
+(Mesa llvmpipe, a CPU rasterizer, a shared machine: times are rough), compared with `tests/render_bench/baseline/gl` by
+`compare_runs.py`. `--samples 4` because the old GL renderer's target of "1 sample" is a 4-sample renderbuffer on llvmpipe
+(`RenderbufferStorageMultisample` rounds up; checked in `okay_renderer_gl`): its baseline pictures are anti-aliased, and
+OkayRenderer takes the count as asked. Draw calls and triangles are equal in every scene.
 
-| Scene | OkayRenderer vs old GL | Why it differs |
+| Scene | Picture vs old GL (mean abs, pixels off by > 8) | FPS old GL / OkayRenderer |
 |---|---|---|
-| simple | 0.33, 0.9% (close) | edges |
-| shadows | 0.82, 2.8% | spot / point shadow tiles not ported |
-| terrain | 0.40, 1.7% | not looked into |
-| many_lights | 1.10, 6.5% | not looked into (65 lights: only 16 drawn, as in the GL renderer) |
-| water | 2.23, 16% | not looked into |
-| many_objects | 4.58, 19% | not looked into (moving objects; the two runs had different frame counts) |
-| particles | 8.62, 23% | no particles inside the frame |
-| post, sky_fog | 66-70, 72-99% | no sky pass and no post chain |
+| simple | 0.00, 0.00 % close | 25.1 / 17.6 |
+| many_objects | 0.01, 0.03 % close | 3.4 / 3.1 |
+| many_lights | 0.00, 0.00 % close | 32.8 / 18.4 |
+| shadows | 0.00, 0.00 % close | 17.0 / 11.2 |
+| terrain | 0.00, 0.00 % close | 7.5 / 5.6 |
+| water | 0.00, 0.00 % close | 13.1 / 7.4 |
+| particles | 0.00, 0.00 % close | 13.5 / 10.0 |
+| post | 0.00, 0.00 % close | 17.3 / 10.6 |
+| sky_fog | 0.04, 0.02 % close | 19.8 / 11.9 |
 
-Not a parity verdict: the GL baseline used 60 frames and this run 20, and the differences above are the first leads for
-stage 4, not checked one by one.
+Before stage 2 (stage 1's run, 1 sample): post and sky_fog were 66-70 off with 72-99 % of pixels different, particles 23 %,
+water 16 %, many_objects 19 %. Speed: OkayRenderer is slower on this CPU rasterizer (0.56-0.93 x); the frame is read back
+every time and the shadow filter makes four compares per tap where the GL renderer's hardware compare does one. Not
+measured on a GPU.

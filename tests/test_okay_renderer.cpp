@@ -175,6 +175,16 @@ int main() {
         SetEnv("OKAY_RENDERER", nullptr);
         CHECK(RendererWanted() == OnByDefault());   // not set: the default decides
         ShutdownShared();
+        // Without the CPU fallback (how the editor and player use it when it is on by default) and no device: no frame, so
+        // the host's own renderers draw.
+        {
+            Config nf; nf.backend = Backend::Metal; nf.readEnvironment = false; nf.allowSoftwareFallback = false;
+            auto none = OkayRenderer::Create(nf);
+            CHECK(!none->GetDevice() && !none->Draws());
+            Scene empty{"empty"};
+            const float c0[4] = {0, 0, 0, 0};
+            CHECK(none->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) == nullptr);
+        }
     }
 
     const bool haveBgfx = BackendCompiled(Backend::Noop);

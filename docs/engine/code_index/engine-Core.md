@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 86 headers, 557 names.
+Back to the [code index](../code_index.md). 87 headers, 570 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -72,7 +72,7 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 ## `engine/include/okay/Core/Brotli.hpp`
 
 - `Options` struct, line 33
-- `Decode` function, line 42
+- `Decode` function, line 47
 
 ## `engine/include/okay/Core/BuildConfigExtra.hpp`
 
@@ -320,12 +320,15 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/ImageWrite.hpp`
 
-- `Crc32` function, line 31: CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as 'crc' to continue a running checksum.
-- `Adler32` function, line 41: Adler-32 (zlib). Pass a previous result as 'adler' to continue.
-- `Deflate` function, line 43: Raw DEFLATE stream (RFC 1951).
-- `ZlibCompress` function, line 45: zlib stream (RFC 1950): header + DEFLATE + Adler-32.
-- `EncodePNG` function, line 49: Encode a PNG. 'channels' is 1 (grey), 2 (grey+alpha), 3 (RGB) or 4 (RGBA), 8 bits each,
-- `WritePNG` function, line 51: Encode and write a PNG file. Returns false on invalid arguments or I/O failure.
+- `Crc32Cpp` function, line 44: The C++ CRC-32: the fallback while the OkayScript version is being verified, and the reference the comparison
+- `Crc32` function, line 52: CRC-32 (IEEE, as used by PNG, gzip and ZIP). Pass a previous result as 'crc' to continue a running checksum.
+- `Adler32Cpp` function, line 65: The C++ Adler-32 (RFC 1950 section 8.2): the fallback while the OkayScript version is being verified, and the
+- `Adler32` function, line 77: Adler-32 (zlib): the engine's one copy (docs/engine/shared_code.md). Pass a previous result as 'adler' to continue.
+- `Deflate` function, line 86: Raw DEFLATE stream (RFC 1951). The OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_DEFLATE,
+- `DeflateCpp` function, line 88: The C++ DEFLATE encoder: the fallback while the OkayScript version is being verified, and the reference its tests use.
+- `ZlibCompress` function, line 90: zlib stream (RFC 1950): header + DEFLATE + Adler-32.
+- `EncodePNG` function, line 94: Encode a PNG. 'channels' is 1 (grey), 2 (grey+alpha), 3 (RGB) or 4 (RGBA), 8 bits each,
+- `WritePNG` function, line 96: Encode and write a PNG file. Returns false on invalid arguments or I/O failure.
 
 ## `engine/include/okay/Core/ImportSettings.hpp`
 
@@ -363,12 +366,17 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 
 ## `engine/include/okay/Core/Inflate.hpp`
 
-- `Options` struct, line 263: ---- decoding options ------------------------------------------------------------------------------
-- `RawInto` function, line 556: Raw deflate stream (RFC 1951). 'consumed' is the number of input bytes used (not meaningful with stopAtMax).
-- `Raw` function, line 589
-- `ZlibInto` function, line 595: zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
-- `Zlib` function, line 611
-- `Gzip` function, line 616: One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
+- `Options` struct, line 274: ---- decoding options ------------------------------------------------------------------------------
+- `RawIntoCpp` function, line 557: The C++ RawInto (see RawInto below). Vec: std::vector<uint8_t> or another vector of bytes (see detail::OutputT).
+- `RawCpp` function, line 590
+- `ZlibIntoCpp` function, line 596: The C++ ZlibInto (see ZlibInto below).
+- `ZlibCpp` function, line 612
+- `GzipCpp` function, line 617: The C++ Gzip (see Gzip below).
+- `RawInto` function, line 683: Raw deflate stream (RFC 1951). 'consumed' is the number of input bytes used (not meaningful with stopAtMax).
+- `Raw` function, line 690
+- `ZlibInto` function, line 695: zlib stream (RFC 1950). With op.checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
+- `Zlib` function, line 702
+- `Gzip` function, line 706: One gzip member (RFC 1952). CRC-32 and size are always checked; extra bytes (a second member) are refused.
 
 ## `engine/include/okay/Core/Jobs.hpp`
 
@@ -518,6 +526,14 @@ Back to the [code index](../code_index.md). 86 headers, 557 names.
 ## `engine/include/okay/Core/Paths.hpp`
 
 - `Paths` class, line 24: Where a game keeps its files, in one place: the per-user data / config / cache
+
+## `engine/include/okay/Core/PngFilter.hpp`
+
+- `Paeth` function, line 26: The Paeth predictor (section 9.4): of left a, up b and up-left c, the one nearest a + b - c; a first, then b.
+- `FilterRowsCpp` function, line 33: The C++ FilterRows (see below).
+- `FilterRows` function, line 65: The writer's filter choice: 'h' rows of 'stride' bytes ('bpp' bytes a pixel) into 'raw', each row as its filter's
+- `UnfilterRowCpp` function, line 74: The C++ UnfilterRow (see below).
+- `UnfilterRow` function, line 99: The reader's unfiltering: undo filter 'ft' (0-4) on the row at 'cur' ('stride' bytes, 'bytesPP' bytes a pixel, at
 
 ## `engine/include/okay/Core/Prefs.hpp`
 

@@ -29,8 +29,8 @@ ScriptApiEntry Entry(const char* area, const char* name, std::vector<ScriptApiPa
 inline V Obj(const GameObject* g) { return V::Object(g ? g->InstanceId() : 0); }
 /// What a left-out object argument holds: the call then uses its default object (the script's own, or the main
 /// camera). Text no object name can be, so a null a script passes stays "no object".
-inline V DefaultTarget() { return V(std::string("\x01default")); }
-inline bool IsDefaultTarget(const V& v) { return v.IsString() && v.AsString() == "\x01default"; }
+inline V DefaultTarget() { return V(std::string("\x01" "default")); }
+inline bool IsDefaultTarget(const V& v) { return v.IsString() && v.AsString() == "\x01" "default"; }
 
 /// The object an argument names: an object reference, or a name (or "Parent/Child" path) in `self`'s scene. A left-out
 /// argument (DefaultTarget) is `fallback`. Null when there is none (a null reference, 0, an unknown name).

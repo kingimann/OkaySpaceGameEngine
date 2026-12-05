@@ -14,7 +14,7 @@
 namespace fsys = std::filesystem;
 
 // The hash both sides print: 64-bit FNV-1a, 0 for no bytes and 1 in place of a 0 result.
-static std::uint64_t Fnv1a64(const std::string& s) {
+static std::uint64_t WalkHash(const std::string& s) {
     if (s.empty()) return 0;
     std::uint64_t h = 14695981039346656037ULL;  // dup-allow: the C++ twin of fs_walk.okay's hash; okayscript/ may not include the engine's
     for (unsigned char c : s) h = (h ^ c) * 1099511628211ULL;
@@ -55,7 +55,7 @@ static void Walk(const std::string& dir, const std::string& shown, Totals& t, st
                 ++words;
             }
         }
-        const std::uint64_t hash = Fnv1a64(d);
+        const std::uint64_t hash = WalkHash(d);
         std::printf("%s %ju %ju %ju %016jx\n", rel.c_str(), static_cast<std::uintmax_t>(size), static_cast<std::uintmax_t>(lines),
                     static_cast<std::uintmax_t>(words), static_cast<std::uintmax_t>(hash));
         ++t.files;

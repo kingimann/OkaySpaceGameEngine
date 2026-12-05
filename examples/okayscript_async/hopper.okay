@@ -1,0 +1,27 @@
+// Hopper (OkayScript async and events, design notes 72 and 73): an async function moves this cube one unit every second
+// of game time with `await delay(1000)`, and raises the Landed event each time it lands. Every fourth hop it turns
+// round. The engine runs the script's tasks once a frame, after on_update; pause the game and the cube waits.
+event Landed
+var hops = 0
+var landings = 0
+var dir = 1
+
+function OnLanded(n) {
+    landings += 1
+    print("landed: hop " + n)
+}
+
+async function Hop() {
+    while (true) {
+        await delay(1000)
+        Okay.Transform.move_by(vec3(dir, 0, 0))
+        hops += 1
+        emit Landed(hops)
+        if (hops % 4 == 0) dir = -dir
+    }
+}
+
+function on_start() {
+    Landed += OnLanded
+    Hop()
+}

@@ -51,6 +51,37 @@ function on_update(dt) {
 }
 )";
 
+// Async in the engine (design note 73): a task moves the cube one unit every second of game time and raises an event
+// when it lands; another task fails with nobody awaiting it, and its error reaches the Console with its line.
+const char* kHopper = R"(
+event Landed
+var hops = 0
+var lastLanded = 0
+var landings = 0
+
+function OnLanded(n) { lastLanded = n; landings += 1 }
+
+async function Hop() {
+    while (hops < 3) {
+        await delay(1000)
+        Okay.Transform.move_by(vec3(1, 0, 0))
+        hops += 1
+        emit Landed(hops)
+    }
+}
+
+async function Boom() {
+    await delay(500)
+    throw "boom"
+}
+
+function on_start() {
+    Landed += OnLanded
+    Hop()
+    Boom()
+}
+)";
+
 } // namespace
 
 int main() {
@@ -151,6 +182,72 @@ int main() {
         CHECK(!bad.error.empty());
         scene.Update(0.1f);
         if (sc->VM()) CHECK_NEAR(sc->VM()->GetGlobal("steps").AsFloat(), 41.0f, 1e-6f);
+    }
+    // ---- 4. Async: script tasks run once a frame on the game's clock (design note 73) ----
+    {
+        errs.clear();
+        Scene s4("Async");
+        GameObject* cube = s4.CreateGameObject("Cube");
+        auto* hop = cube->AddComponent<ScriptComponent>("okayscript");
+        std::string e4;
+        CHECK(hop->LoadSource(kHopper, &e4));
+        if (!e4.empty()) std::printf("load error: %s\n", e4.c_str());
+        s4.Start();
+        IScriptVM* hv = hop->VM();
+        CHECK(hv != nullptr);
+        auto hops = [&]() { return hv ? hv->GetGlobal("hops").AsFloat() : -1.0f; };
+        for (int i = 0; i < 3; ++i) s4.Update(0.25f);   // 0.75 s: the first delay(1000) has not ended
+        CHECK_NEAR(hops(), 0.0f, 1e-6f);
+        CHECK_NEAR(cube->transform->localPosition.x, 0.0f, 1e-6f);
+        // Boom's delay(500) ended at 0.5 s: its error, awaited by nobody, is in the Console with its line
+        bool boom = false;
+        for (const auto& m : errs) boom = boom || (m.find("OkayScript task") != std::string::npos &&
+                                                   m.find("boom") != std::string::npos && m.find("line 20") != std::string::npos);
+        CHECK(boom);
+        if (!boom) for (const auto& m : errs) std::printf("  error: %s\n", m.c_str());
+        s4.Update(0.25f);   // 1.0 s: the first hop
+        CHECK_NEAR(hops(), 1.0f, 1e-6f);
+        CHECK_NEAR(cube->transform->localPosition.x, 1.0f, 1e-4f);
+        if (hv) {
+            CHECK_NEAR(hv->GetGlobal("lastLanded").AsFloat(), 1.0f, 1e-6f);   // the event fired when it landed
+            CHECK_NEAR(hv->GetGlobal("landings").AsFloat(), 1.0f, 1e-6f);
+        }
+        for (int i = 0; i < 10; ++i) s4.Update(0.0f);   // paused (no game time passes): the task waits
+        CHECK_NEAR(hops(), 1.0f, 1e-6f);
+        for (int i = 0; i < 8; ++i) s4.Update(0.25f);   // 3.0 s: two more hops, then the loop ends
+        CHECK_NEAR(hops(), 3.0f, 1e-6f);
+        CHECK_NEAR(cube->transform->localPosition.x, 3.0f, 1e-4f);
+        if (hv) CHECK_NEAR(hv->GetGlobal("landings").AsFloat(), 3.0f, 1e-6f);
+        // A reload ends the old program's tasks: a hopper that has not landed yet is gone with it.
+        errs.clear();
+        GameObject* c2 = s4.CreateGameObject("Cube2");
+        auto* h2 = c2->AddComponent<ScriptComponent>("okayscript");
+        CHECK(h2->LoadSource(kHopper, &e4));
+        s4.Update(0.25f);   // starts it: its tasks wait for 1 s
+        CHECK(h2->LoadSource("var quiet = 1", &e4));
+        for (int i = 0; i < 8; ++i) s4.Update(0.25f);
+        CHECK_NEAR(c2->transform->localPosition.x, 0.0f, 1e-6f);
+        CHECK(errs.empty());   // Boom went with the old program too: no error from it
+        for (const auto& m : errs) std::printf("  error: %s\n", m.c_str());
+        // An object destroyed with a task still waiting: nothing more runs and nothing breaks.
+        GameObject* c3 = s4.CreateGameObject("Cube3");
+        auto* h3 = c3->AddComponent<ScriptComponent>("okayscript");
+        CHECK(h3->LoadSource(kHopper, &e4));
+        s4.Update(0.25f);
+        s4.Destroy(c3);
+        s4.Update(0.25f);   // the engine's rule: an object destroyed between frames gets this frame, then is freed
+        CHECK(s4.Find("Cube3") == nullptr);
+        errs.clear();
+        for (int i = 0; i < 8; ++i) s4.Update(0.25f);
+        CHECK(errs.empty());   // nothing of its tasks runs once it is gone
+        for (const auto& m : errs) std::printf("  after destroy: %s\n", m.c_str());
+        // A top-level wait() for a delay would stop the frame: refused with a message that says what to write.
+        std::string e5;
+        GameObject* c4 = s4.CreateGameObject("Cube4");
+        auto* h4 = c4->AddComponent<ScriptComponent>("okayscript");
+        CHECK(!h4->LoadSource("var t = delay(100)\nt.wait()", &e5));
+        CHECK(e5.find("later frame") != std::string::npos);
+        if (e5.find("later frame") == std::string::npos) std::printf("  wait error: %s\n", e5.c_str());
     }
     TEST_MAIN_RESULT();
 }

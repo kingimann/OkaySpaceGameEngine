@@ -1,0 +1,67 @@
+okayscene 3
+name "OkayScript async example (a hopping cube)"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+rendersettings 1 0.27450982 0.47058824 0.78431374 0.5882353 0.7254902 0.88235295 0.47058824 0.47058824 0.50980395 0.15
+fog 0 0.5882353 0.7254902 0.88235295 20 90
+tonemap 1
+gameobject 0 "Sun"
+  guid "f15aa6a594a3f0d3ce0a5f5f0bee12d2"
+  active 1
+  parent -1
+  transform 0 0 0 0.40821794 -0.23456973 0.10938166 0.8754261 1 1 1
+  light 1 1 1 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 1 "Main Camera"
+  guid "ee410118fae74d08d1cdcb31e10c6fa8"
+  active 1
+  tag "MainCamera"
+  parent -1
+  transform 0 4 12 -0.1305262 0 0 0.9914449 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 4000 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 2 "Ground"
+  guid "3ff6bb93ff29c0cb84231281a4730232"
+  active 1
+  parent -1
+  transform 0 -0.5 0 0 0 0 1 30 1 30
+  mesh "Cube" 0.45 0.5 0.45 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  boxcollider3d 1 1 1 0 0 0 0 0 0
+end
+gameobject 3 "Hopper"
+  guid "c6eac55251389a439f75b2131156936c"
+  active 1
+  parent -1
+  transform -2 0.5 0 0 0 0 1 1 1 1
+  mesh "Cube" 0.9 0.6 0.2 1 0 "" 0
+  material 0 0 0 0 16 0 "" 1 1
+  script "okayscript" "// Hopper (OkayScript async and events, design notes 72 and 73): an async function moves this cube one unit every second
+// of game time with `await delay(1000)`, and raises the Landed event each time it lands. Every fourth hop it turns
+// round. The engine runs the script's tasks once a frame, after on_update; pause the game and the cube waits.
+event Landed
+var hops = 0
+var landings = 0
+var dir = 1
+
+function OnLanded(n) {
+    landings += 1
+    print(\"landed: hop \" + n)
+}
+
+async function Hop() {
+    while (true) {
+        await delay(1000)
+        Okay.Transform.move_by(vec3(dir, 0, 0))
+        hops += 1
+        emit Landed(hops)
+        if (hops % 4 == 0) dir = -dir
+    }
+}
+
+function on_start() {
+    Landed += OnLanded
+    Hop()
+}
+" "hopper.okay" 0
+end

@@ -5880,3 +5880,32 @@ OS2209 (async) and OS2220 to OS2224 (events).
   Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
 - **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
   common to many languages; the design and code here are our own.
+
+## 73. Script tasks in the engine, once a frame (2026-12-05)
+
+Section 72 gave the script VM `async function`, `await` and `delay(ms)`, but the engine only ran a script's tasks as
+far as they could go when the script loaded. Now the engine runs them every frame.
+
+- **When.** `OkayScriptVM::CallUpdate` (each Script component's Update, the same in the player and in the editor's Play
+  mode) runs the script's tasks at its end: after `on_update`, the `after()`/`every()` timers and the coroutines, and
+  before the engine's LateUpdate pass (`on_late_update`). A task runs until it ends or stops at an `await` of something
+  not done yet. Tasks also run once at the end of `Load` (the ones the top level started) and at the end of `CallStart`
+  (the ones `on_start` started), so a task's first part does not wait a frame. A task started in an event handler runs
+  at the next of these points.
+- **Game time.** In the engine, `delay(ms)` counts game time, not wall-clock time: the runtime has a game clock
+  (`UseGameClock`, `AdvanceTaskClock`), which `CallUpdate` moves by the frame's scaled time before it runs the tasks. So
+  `await delay(1000)` ends after one second of game time, the delay stops while the game is paused (time scale 0), and
+  a slow-motion time scale slows it down. The command-line `okayscript script` keeps the steady clock.
+- **No waiting inside a frame.** With the game clock, a top-level `await` or `t.wait()` of a delay that has not ended
+  would have to stop the game. It is refused with an error that says to `await` it inside an async function.
+- **Stopping.** A script's tasks live in its runtime: when Play stops or the scene unloads, the Script component and
+  its VM go and the tasks with them; nothing more of them runs. Loading new source (hot reload, a pooled object
+  reused) drops the old program's tasks first (`StopTasks`), so a task never runs code that is no longer loaded.
+- **Errors.** A task error that nobody can await any more (the task value is gone) is reported once, in the Console, as
+  `OkayScript task: line N: message`, with the object and the file from the Script component's Console source, like any
+  other script error. A task whose value is still held keeps its error for the `await` that may come.
+- **Tests.** `tests/test_okayscript_engine_lang.cpp` part 4 (a cube moved one unit per second of game time, its event,
+  a pause, a task error with its line, a reload that ends the old tasks, an object destroyed with a task waiting, the
+  top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
+  hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
+- **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.

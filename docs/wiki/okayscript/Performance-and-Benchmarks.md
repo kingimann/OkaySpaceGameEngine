@@ -12,6 +12,7 @@ instruction counts of the benchmark check do not move and are the real gate.
 - [The speed rule (CLAUDE.md rule 2b)](#the-speed-rule-claudemd-rule-2b)
 - [The benchmark set](#the-benchmark-set)
 - [Results against C++](#results-against-c)
+- [Profile-guided builds and the other C++ settings](#profile-guided-builds-and-the-other-c-settings)
 - [The benchmark check: instruction counts](#the-benchmark-check-instruction-counts)
 - [okay.math against the C library](#okaymath-against-the-c-library)
 - [Other measurements](#other-measurements)
@@ -30,6 +31,7 @@ instruction counts of the benchmark check do not move and are the real gate.
 | Output | the same bytes as C++ | the same on all 12 | 2026-12-04 |
 | Instruction counts against the stored baseline | at most +2% | +0.00% on every benchmark | 2026-12-04 |
 | okay.math against glibc `<cmath>`, geometric mean over 56 functions | 2x (rule 2b's "worked on alongside") | **about 2.1x** in wall clock (2.06 to 2.10 in three runs after the arctangent change; 2.04 to 2.34 in earlier runs) | 2026-12-04, see below |
+| `--release` and `--profile-use` against `g++ -O2`, and the owner's 2026-12-05 goal of 0.90x of fully optimized C++ | 0.90x | **1.04x** and **1.03x**; g++ -O3 0.98x, g++ PGO 0.98x: goal not reached ([below](#profile-guided-builds-and-the-other-c-settings)) | 2026-12-05, interleaved best of 7 |
 | Native code against the script VM (fib(30)) | none | about 37x faster (debug build), 60x (`--release`) | 2026-12-04 |
 
 The benchmark target was first met on 2026-12-03 (design note section 32). On the 2026-12-04 runs, matmul's C++ time
@@ -115,6 +117,57 @@ text 1.57, thread_sum 1.36, vec3 0.83. query_bench's queries take the time of th
 is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with random numbers every filter's branch is a
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
+
+## Profile-guided builds and the other C++ settings
+
+Design note P (branch `claude2/okayscript-pgo-lto`, 2026-12-05). `run_compare.sh` now also times `g++ -O3`,
+`g++ -O2 -flto`, g++'s own profile-guided build (`-fprofile-generate`, one training run, `-fprofile-use`) and an
+OkayScript profile-guided build (`--profile-generate`, one training run, `--profile-use`), and checks every one's
+output against the C++ one. The programs of one benchmark take turns (one run of each, 7 rounds), so a change in the
+machine's load falls on all of them alike. Run on 2026-12-05 with a load average of about 15 on 4 cores, so single
+numbers still move by 5 to 10% ("spread" is how far the slowest `--release` run was from the best); all 19 outputs the
+same bytes in every column.
+
+| benchmark | OkayScript s | C++ -O2 s | ratio | spread | g++ -O3 s | g++ -O2 -flto s | g++ PGO s | OkayScript PGO s | PGO ratio | OkayScript PGO / g++ PGO |
+|---|---|---|---|---|---|---|---|---|---|---|
+| crc_bench | 0.0872 | 0.0878 | 0.99 | 15% | 0.0873 | 0.0875 | 0.0878 | 0.0869 | 0.99 | 0.99 |
+| derive_bench | 0.1473 | 0.1866 | 0.79 | 43% | 0.1736 | 0.1968 | 0.1974 | 0.1510 | 0.81 | 0.76 |
+| dispatch_bench | 0.0477 | 0.0527 | 0.91 | 3% | 0.0645 | 0.0621 | 0.0527 | 0.0484 | 0.92 | 0.92 |
+| json_bench | 0.1782 | 0.1647 | 1.08 | 24% | 0.1446 | 0.1407 | 0.1451 | 0.1516 | 0.92 | 1.04 |
+| json_typed_bench | 0.1366 | 0.0966 | 1.41 | 25% | 0.0919 | 0.0935 | 0.0930 | 0.1185 | 1.23 | 1.27 |
+| lexer_bench | 0.0670 | 0.0638 | 1.05 | 6% | 0.0611 | 0.0643 | 0.0662 | 0.0685 | 1.07 | 1.03 |
+| list_bench | 0.0923 | 0.0693 | 1.33 | 9% | 0.0715 | 0.0705 | 0.0709 | 0.0880 | 1.27 | 1.24 |
+| map_bench | 0.1633 | 0.5021 | 0.33 | 31% | 0.5054 | 0.5104 | 0.5008 | 0.1700 | 0.34 | 0.34 |
+| matmul_bench | 0.0691 | 0.0446 | 1.55 | 18% | 0.0304 | 0.0465 | 0.0311 | 0.0742 | 1.66 | 2.39 |
+| noise_bench | 0.0953 | 0.0891 | 1.07 | 3% | 0.0911 | 0.0890 | 0.0888 | 0.0886 | 0.99 | 1.00 |
+| particles_bench | 0.0612 | 0.0507 | 1.21 | 24% | 0.0516 | 0.0508 | 0.0494 | 0.0642 | 1.27 | 1.30 |
+| query_bench | 0.5833 | 0.4696 | 1.24 | 36% | 0.4921 | 0.4570 | 0.4594 | 0.5839 | 1.24 | 1.27 |
+| raster_bench | 1.0194 | 0.7885 | 1.29 | 12% | 0.7728 | 0.7658 | 0.8066 | 1.0146 | 1.29 | 1.26 |
+| scene_bench | 0.0504 | 0.0692 | 0.73 | 60% | 0.0707 | 0.0762 | 0.0718 | 0.0534 | 0.77 | 0.74 |
+| string_bench | 0.0213 | 0.0243 | 0.88 | 4% | 0.0242 | 0.0256 | 0.0255 | 0.0207 | 0.85 | 0.81 |
+| text_bench | 0.0877 | 0.0550 | 1.59 | 11% | 0.0548 | 0.0544 | 0.0537 | 0.0839 | 1.53 | 1.56 |
+| thread_scope_bench | 0.4948 | 0.3314 | 1.49 | 22% | 0.3177 | 0.3303 | 0.3300 | 0.5078 | 1.53 | 1.54 |
+| thread_sum | 0.1293 | 0.1301 | 0.99 | 16% | 0.1374 | 0.1194 | 0.1336 | 0.1327 | 1.02 | 0.99 |
+| vec3_bench | 0.0192 | 0.0233 | 0.82 | 6% | 0.0235 | 0.0231 | 0.0233 | 0.0194 | 0.83 | 0.83 |
+| geometric mean (ratio to g++ -O2) | | | 1.04 | | 0.98 | 1.00 | 0.98 | | 1.03 | 1.05 |
+
+What it means:
+
+- **`--release` against `g++ -O2`: 1.04x** (geometric mean over 19). Against the best C++ setting here (`-O3` or g++'s
+  PGO, both 0.98x of `-O2`) OkayScript is about 6% slower on average. The owner's goal (0.90x of fully optimized C++)
+  is **not reached**.
+- **OkayScript PGO: 1.03x of `g++ -O2`, 1.05x of g++ PGO.** Measured the other way, against the compiler before this
+  branch (both interleaved, best of 9, all 19): `--release` 0.999 (no change), `--profile-use` **0.984** (1.6% faster).
+  Wins that repeat in every run: json 0.87, json_typed 0.88, text 0.91, list 0.97, scene 0.97. Losses that repeat:
+  particles 1.06 to 1.07 (its hot loop's blocks are reordered; the cause is not found yet). Others move either way
+  within the noise (matmul 1.02 to 1.09, dispatch 1.02 to 1.06).
+- **Whole-program removal** (`--release`) makes programs smaller, not faster: the benchmarks' instruction counts are
+  `+0.00%`. The compiler already sees the whole program (every module and `okay.*` in one unit), so inlining across
+  modules was already done; `-flto` gives g++ about what OkayScript always had (1.00x of `-O2` here).
+- **Code alignment** (16 bytes for functions and, in `--release`, loop tops on x86-64) measured within noise
+  (about 1%); it is kept because it takes away one cause of 5 to 10% swings between unrelated builds.
+- **Not done**: struct field reordering, hot and cold splitting into another section, an internal calling convention
+  and prefetching (design note P.5 says why).
 
 ## The benchmark check: instruction counts
 
@@ -262,7 +315,8 @@ From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
 Build the compiler first (`JOBS=2 bash okayscript/native/build.sh`).
 
 ```text
-bash okayscript/native/tests/compare/run_compare.sh                  # every benchmark against g++ -O2, best of 5
+bash okayscript/native/tests/compare/run_compare.sh                  # every benchmark: g++ -O2, -O3, -flto, PGO, OkayScript --release and PGO
+QUICK=1 bash okayscript/native/tests/compare/run_compare.sh          # only OkayScript --release against g++ -O2 (faster)
 RUNS=11 ONLY="matmul_bench vec3_bench" bash okayscript/native/tests/compare/run_compare.sh
 KEEP=/some/dir bash okayscript/native/tests/compare/run_compare.sh   # keep the built programs
 python3 okayscript/native/tests/bench/bench_check.py                 # the instruction-count check (about 35 s)

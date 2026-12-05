@@ -11,9 +11,11 @@ calls that run often are inlined, values used in hot loops get registers first, 
 are put next to each other. The program does the same thing; it is only laid out better. `--release` also leaves out
 every function and table the program never reaches.
 
-**Can you try it in the Windows release today?** No. The release ships `Tools\okayscript.exe` (the script runner), not
-the native compiler `okayscript build`. Missing: shipping the native compiler in `Tools\`. On Linux (or WSL) with the
-repository:
+**Can you try it in the Windows release today?** No. The release ships `Tools\okayscript.exe`, which runs scripts
+(`Tools\okayscript.exe build ...` answers that `build` is not here). The compiler that makes programs, `okayscript
+build`, is built only as a Linux tool today (the engine's own build makes it to compile the engine's OkayScript
+systems). What is missing: a Windows build of that compiler shipped in `Tools\`. Until then, on Windows use WSL
+(Ubuntu) with a copy of the repository, or any Linux machine:
 
 1. Build the compiler: `JOBS=2 bash okayscript/native/build.sh --compiler-only`.
 2. Take any program, for example `okayscript/native/tests/compare/json_bench.okay`, and build it with counters:
@@ -21,8 +23,11 @@ repository:
 3. Run it once: `./jb`. You should see its normal output, and a new file `jb.profile` starting with `okayprof 1`.
 4. Build it again with the profile:
    `okayscript/native/build/okayscript build --release --profile-use jb.profile json_bench.okay -o jb2`
-   No message means every function matched. Run `./jb2`: the same output as step 3, and on this machine about 10 to
-   15% faster than a plain `--release` build (`time ./jb2`).
+   No message means every function matched. Run `./jb2`: the same output as step 3, and on this machine about 10%
+   faster than a plain `--release` build (`time ./jb2`; best of several runs). Some programs gain nothing, and
+   particles_bench is about 6% slower with its profile.
+   To make a Windows program from the same profile: add `--target windows-x64` to step 4 (copy the `.exe` to Windows
+   and run it there; not tried on a real Windows PC).
 5. Change the program a little (for example a constant in one function) and repeat step 4 with the old profile. You
    should see `N functions match, M changed since the training run and are built without it (...)`, naming the changed
    functions; the program still builds and runs correctly.

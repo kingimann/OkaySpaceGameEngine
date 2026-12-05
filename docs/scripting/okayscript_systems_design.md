@@ -5840,6 +5840,15 @@ never runs); in `--release`, the top of each loop (a block a later block jumps b
 bytes, and padding would be NOP instructions for nothing measured. Without this, a benchmark's time could move by 5 to
 10% from one unrelated change (particles' hot loop at 0x722 against 0x260 was measured).
 
+### P.4a Results (2026-12-05)
+
+`run_compare.sh` (interleaved, best of 7, all 19 benchmarks, same output in every column): `--release` 1.04x of
+`g++ -O2`, `--profile-use` 1.03x; `g++ -O3` 0.98x, `g++ -O2 -flto` 1.00x, g++ PGO 0.98x. Against the compiler before
+this work (interleaved, best of 9): `--release` 0.999, `--profile-use` 0.984; json 0.87, json_typed 0.88, text 0.91
+faster, particles 1.06 slower (not explained yet). Instruction counts of the benchmark check: +0.00% on all 19. The
+goal of 0.90x of fully optimized C++ is not reached by this part; the table is in the wiki page Performance and
+Benchmarks.
+
 ### P.5 Not done, and why
 
 - **Struct field reordering** (fewer padding bytes, hot fields together): not done. The structs of the benchmarks have

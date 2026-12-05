@@ -1,11 +1,8 @@
 #pragma once
-// What the RHI's two Direct3D backends (D3D11Device.cpp, D3D12Device.cpp) share: the HLSL compile step, the DXGI formats
-// of the RHI's texture and vertex formats, the blend and compare mappings, and the CPU <-> GPU pixel conversions. One copy
-// for both (rule 19c). Windows only; internal to engine/src/Render/RHI.
-//
-// Direct3D 12 repeats Direct3D 11's numbering for blend factors (D3D12_BLEND_ZERO = D3D11_BLEND_ZERO = 1, ...) and compare
-// functions (D3D12_COMPARISON_FUNC_NEVER = D3D11_COMPARISON_NEVER = 1, ...), as Microsoft's documentation of both lists
-// them, so the Direct3D 12 backend casts the Direct3D 11 values below. Written by us from that documentation.
+// The Direct3D helpers of the RHI's Direct3D 11 backend (D3D11Device.cpp): the HLSL compile step, the DXGI formats of the
+// RHI's texture and vertex formats, the blend and compare mappings, and the CPU <-> GPU pixel conversions. (Its Direct3D 12
+// twin, which shared them, was deleted on 2026-12-05: unused, replaced by OkayRenderer.) Windows only; internal to
+// engine/src/Render/RHI. Written by us from Microsoft's documentation.
 #if defined(_WIN32)
 
 #include "okay/Render/RHI/RHI.hpp"
@@ -37,8 +34,6 @@ inline DXGI_FORMAT TexFormat(Format f, bool sampledDepth) {
     }
     return DXGI_FORMAT_R8G8B8A8_UNORM;
 }
-/// The format a render target, depth or shader view reads a texture of format `f` with.
-inline DXGI_FORMAT ViewFormat(Format f) { return f == Format::Depth ? DXGI_FORMAT_D24_UNORM_S8_UINT : TexFormat(f, false); }
 
 inline D3D11_BLEND BlendD3D(BlendFactor f, bool alpha) {
     // The alpha factors may not name a colour (Direct3D refuses *_COLOR there); for the alpha

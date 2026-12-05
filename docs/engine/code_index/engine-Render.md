@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 74 headers, 758 names.
+Back to the [code index](../code_index.md). 72 headers, 678 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -219,9 +219,9 @@ Back to the [code index](../code_index.md). 74 headers, 758 names.
 
 ## `engine/include/okay/Render/LightingPresets.hpp`
 
-- `LightingPresetInfo` struct, line 25
-- `LightingPresetList` function, line 27
-- `ApplyLightingPreset` function, line 98: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
+- `LightingPresetInfo` struct, line 26
+- `LightingPresetList` function, line 28
+- `ApplyLightingPreset` function, line 95: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
 
 ## `engine/include/okay/Render/LocalShadowMath.hpp`
 
@@ -644,15 +644,8 @@ Back to the [code index](../code_index.md). 74 headers, 758 names.
 - `WrapD3D11Texture` function, line 492: Direct3D 11 only: use an existing ID3D11Texture2D (void*) as an RHI texture. The RHI makes
 - `WrapD3D11Targets` function, line 496: Direct3D 11 only: the same as WrapGLFramebuffer for an existing render target view and depth-stencil view
 - `WrapD3D11ShaderView` function, line 500: Direct3D 11 only: use an existing shader resource view (void*: ID3D11ShaderResourceView*, any format the view
-- `CreateD3D12Device` function, line 508: A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). 'commandQueue'
-- `QueryD3D12Caps` function, line 511: The caps a Direct3D 12 device on 'd3d12Device' has (what CreateD3D12Device fills). A default (Software) Caps on
-- `D3D12PipelineStates` function, line 514: Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
-- `CreateVulkanDevice` function, line 524: A Vulkan device (RHI/VulkanDevice.cpp): the Vulkan loader is opened at run time (libvulkan.so.1 / vulkan-1.dll, no
-- `VulkanAvailable` function, line 526: Whether a Vulkan device can be made here (makes one and lets it go). 'why' as above.
-- `VulkanPipelineCount` function, line 529: Vulkan only: the VkPipelines the device has made (its cache: one per distinct pipeline description and target formats).
-- `VulkanMemoryBlocks` function, line 531: Vulkan only: the blocks of device memory its sub-allocator holds (each one vkAllocateMemory). 0 on other backends.
-- `BundleStagesText` function, line 539: Every HLSL stage of the engine's own RHI programs (the post chain and bloom, particles, the pixel blit) as the Xbox shader
-- `ToHardwareInfo` function, line 542: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
+- `BundleStagesText` function, line 511: Every HLSL stage of the engine's own RHI programs (the post chain and bloom, particles, the pixel blit) as the Xbox shader
+- `ToHardwareInfo` function, line 514: The caps in the form okay::hw keeps for "the renderer in use" (okay/Platform/Hardware.hpp, hw::NoteRenderer).
 
 ## `engine/include/okay/Render/RHI/SpirvStage.hpp`
 
@@ -662,85 +655,6 @@ Back to the [code index](../code_index.md). 74 headers, 758 names.
 
 - `ShaderFromSurface` function, line 32: Build the RHI shader description of an unlit surface. False (and 'error' set) when the
 - `ShaderFromPass` function, line 40: A full-screen PASS written as an unlit surface (post-processing: PostChain.cpp). The surface reads 'uv' (0..1
-
-## `engine/include/okay/Render/RHI/VulkanApi.hpp`
-
-- `ApplicationInfo` struct, line 141
-- `InstanceCreateInfo` struct, line 146
-- `Extent2D` struct, line 152
-- `Extent3D` struct, line 153
-- `Offset2D` struct, line 154
-- `Offset3D` struct, line 155
-- `Rect2D` struct, line 156
-- `PhysicalDeviceLimits` struct, line 158
-- `PhysicalDeviceSparseProperties` struct, line 200
-- `PhysicalDeviceProperties` struct, line 204
-- `QueueFamilyProperties` struct, line 211
-- `MemoryType` struct, line 212
-- `MemoryHeap` struct, line 213
-- `PhysicalDeviceMemoryProperties` struct, line 214
-- `FormatProperties` struct, line 218
-- `DeviceQueueCreateInfo` struct, line 220
-- `DeviceCreateInfo` struct, line 224
-- `SubmitInfo` struct, line 231
-- `MemoryAllocateInfo` struct, line 237
-- `MappedMemoryRange` struct, line 238
-- `MemoryRequirements` struct, line 239
-- `FenceCreateInfo` struct, line 240
-- `BufferCreateInfo` struct, line 241
-- `ImageCreateInfo` struct, line 246
-- `ComponentMapping` struct, line 253
-- `ImageSubresourceRange` struct, line 254
-- `ImageViewCreateInfo` struct, line 255
-- `ShaderModuleCreateInfo` struct, line 259
-- `PipelineShaderStageCreateInfo` struct, line 263
-- `VertexInputBindingDescription` struct, line 267
-- `VertexInputAttributeDescription` struct, line 268
-- `PipelineVertexInputStateCreateInfo` struct, line 269
-- `PipelineInputAssemblyStateCreateInfo` struct, line 274
-- `Viewport` struct, line 278
-- `PipelineViewportStateCreateInfo` struct, line 279
-- `PipelineRasterizationStateCreateInfo` struct, line 283
-- `PipelineMultisampleStateCreateInfo` struct, line 289
-- `StencilOpState` struct, line 294
-- `PipelineDepthStencilStateCreateInfo` struct, line 295
-- `PipelineColorBlendAttachmentState` struct, line 301
-- `PipelineColorBlendStateCreateInfo` struct, line 305
-- `PipelineDynamicStateCreateInfo` struct, line 310
-- `GraphicsPipelineCreateInfo` struct, line 314
-- `PipelineLayoutCreateInfo` struct, line 329
-- `SamplerCreateInfo` struct, line 334
-- `DescriptorSetLayoutBinding` struct, line 341
-- `DescriptorSetLayoutCreateInfo` struct, line 345
-- `DescriptorPoolSize` struct, line 349
-- `DescriptorPoolCreateInfo` struct, line 350
-- `DescriptorSetAllocateInfo` struct, line 354
-- `DescriptorImageInfo` struct, line 358
-- `DescriptorBufferInfo` struct, line 359
-- `WriteDescriptorSet` struct, line 360
-- `FramebufferCreateInfo` struct, line 366
-- `AttachmentDescription` struct, line 371
-- `AttachmentReference` struct, line 376
-- `SubpassDescription` struct, line 377
-- `RenderPassCreateInfo` struct, line 384
-- `CommandPoolCreateInfo` struct, line 390
-- `CommandBufferAllocateInfo` struct, line 391
-- `CommandBufferBeginInfo` struct, line 395
-- `ClearColorValue` union, line 396
-- `ClearDepthStencilValue` struct, line 397
-- `ClearValue` union, line 398
-- `RenderPassBeginInfo` struct, line 399
-- `BufferCopy` struct, line 404
-- `ImageSubresourceLayers` struct, line 405
-- `BufferImageCopy` struct, line 406
-- `GlobalBarrier` struct, line 410
-- `BufferMemoryBarrier` struct, line 412
-- `ImageMemoryBarrier` struct, line 417
-- `Functions` struct, line 517: The loaded entry points. Global ones come from the loader's vkGetInstanceProcAddr with a null instance, instance ones
-
-## `engine/include/okay/Render/RHI/VulkanMemory.hpp`
-
-- `RangeAllocator` class, line 22
 
 ## `engine/include/okay/Render/RenderContributions.hpp`
 
@@ -782,11 +696,11 @@ Back to the [code index](../code_index.md). 74 headers, 758 names.
 
 ## `engine/include/okay/Render/ShadowSetup.hpp`
 
-- `ShadowCascadeGpu` struct, line 40
-- `LocalShadowGpu` struct, line 48
-- `ShadowPlan` struct, line 57
-- `LocalTileOrigin` function, line 234: Atlas origin (0..1) of local tile 't' in the kLocalGrid x kLocalGrid atlas.
-- `CasterInLightRange` function, line 240: Is the caster with world sphere (c, r) able to shadow anything lit by 's'?
+- `ShadowCascadeGpu` struct, line 41
+- `LocalShadowGpu` struct, line 49
+- `ShadowPlan` struct, line 58
+- `LocalTileOrigin` function, line 231: Atlas origin (0..1) of local tile 't' in the kLocalGrid x kLocalGrid atlas.
+- `CasterInLightRange` function, line 237: Is the caster with world sphere (c, r) able to shadow anything lit by 's'?
 
 ## `engine/include/okay/Render/SkyStars.hpp`
 

@@ -139,6 +139,9 @@ public:
             {"override",  "`override` does nothing: Start, Update and the other events are found by name. Delete it."},
             {"abstract",  "`abstract` does nothing in a script. Delete it."},
             {"sealed",    "`sealed` does nothing in a script. Delete it."},
+            // a component's field (the C#-style class wrapper): `protected` is not refused there, it does nothing; in a
+            // class of the script it is OS2191 (MemberVisibility)
+            {"protected", "`protected` does nothing: use `public` to show a field in the Inspector, or leave it off."},
             {"partial",   "`partial` does nothing in a script. Delete it."},
             {"extern",    "`extern` does nothing in a script. Delete it."},
             {"unsafe",    "`unsafe` does nothing in a script. Delete it."},

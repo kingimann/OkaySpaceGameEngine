@@ -113,6 +113,7 @@ release job or the installer build for this change.
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
+| osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -2404,6 +2405,59 @@ and C# key reads are off while a text field has the keyboard, like OkayScript's 
 
 Verified here: the headless test `script_api_parity` (every shared function called from both languages, same answer and
 same effect). Not verified: the editor steps above (no editor window is opened in these sessions).
+
+## osmigrate. OkayScript upgrade tool (`okayscript migrate`, branch `claude2/okayscript-migrate-cmd`, not merged or released yet)
+
+OkayScript's syntax changed in 2026-12 (type names such as `i32` became `int`, `void F()` became `function F()`,
+`import std.math` became `import okay.math`, and more). Scripts written before that are refused by today's compiler
+with errors such as OS2100 and OS2101. The upgrade tool rewrites them for you. It only reports until you ask it to
+write, it copies every file it changes first, and running it again finds nothing more to do.
+
+The example `examples\okayscript_old_project` is written in the old syntax on purpose: a script
+(`Assets\Scripts\player.okay`), a scene whose object holds a script (`Assets\Scenes\old_scripts.okayscene`) and two
+module files for the native compiler (`Tools\stats.okay`, `Tools\report.okay`).
+
+**From the command line.** Open a Command Prompt in the folder where you unpacked the release.
+
+1. Copy the example somewhere you can write: `xcopy /E /I examples\okayscript_old_project %USERPROFILE%\Desktop\oldscripts`
+2. See what would change: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts`
+   You should see `4 file(s) looked at ...: 4 to upgrade, 0 refused, 0 already current.`, one `upgrade` line per
+   file with what changes in it (for example `type names, declarations` for `Assets/Scripts/player.okay`), and at the
+   end `Nothing was written (a dry run).` Add `--diff` to see each changed line (`-` old, `+` new).
+3. Upgrade: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts --apply`
+   You should see `Upgraded 4 file(s). The old files are in ...\oldscripts\.okayscript-backup\<date-time>`. That
+   folder holds the four old files and `MIGRATE.txt`, which lists them. Open `Assets\Scripts\player.okay` in Notepad:
+   `i32 jumps = 0` is now `int jumps = 0` and `void on_start() {` is now `function on_start() {`.
+4. Run it again: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts` says `0 to upgrade` and
+   `Nothing to upgrade.` (`--check` gives exit code 1 when something would change and 0 when nothing would.)
+5. A file it does not understand is left alone: make a file `bad.okay` in the copy with the text
+   `i32 x = 1` on one line and `str s = "never closed` on the next, then run step 3 again. You should see
+   `REFUSED  bad.okay: the tool does not understand it: a string that is never closed on its line (line 2)`, exit
+   code 3, and nothing written. `--skip-refused` upgrades the other files and still leaves that one as it is.
+
+**In the editor.**
+
+6. Copy the example again (a fresh copy), open the editor and **File > Open** its `Assets\Scenes\old_scripts.okayscene`.
+   The Console shows `OkayScript: 4 files in this project use the older syntax. File > Project Upgrade... > Upgrade
+   scripts upgrades them (a backup is made first).` and a window **OkayScript upgrade** asks; **Not now** closes it
+   (set `OKAY_NO_SCRIPT_UPGRADE_OFFER=1` to get only the Console line).
+7. **Show and upgrade...** (or **File > Project Upgrade...**) shows the part **OKAYSCRIPT IN THIS PROJECT** with the
+   four files and what changes in each. **Upgrade scripts** asks to save if needed, upgrades them, says
+   `Upgraded 4 file(s). The old files are in ...` and opens the scene again. **Open scripts backup** shows the copies.
+8. Press **Play**: the Console shows `scene script start: Spinner` and, two frames later, `Spinner ticked 2 times`.
+   Before the upgrade the scene's script did not run: the Console said `` `i32` is not a type in OkayScript any more:
+   write `int` ``.
+
+With the native compiler (`okayscript` built by `okayscript/native/build.sh`, not in the release yet), each upgraded
+module file is also checked by the compiler, and `okayscript run Tools\report.okay` in the upgraded copy prints
+`count=3 sum=15` and `0`, `1`, `2`.
+
+Verified on Linux: the command on the example and on 771 OkayScript files of the repository as they were on
+2026-12-03 gives, byte for byte, what `scripts/okayscript_migrate_types.py` gives (607 upgraded; the 2 refused are
+the repository's tests of syntax errors); the dry run, the backup, the second run, the refusals, "\r\n" files
+(`okayscript_lang_migrate`, `okayscript_migrate_matches_script`); the native compiler's check and the upgraded
+programs running (`okayscript/native/tests/commands.sh`). The editor file compiles. Not run: the editor windows (steps
+6 to 8 are unverified), Windows, the release zip.
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 

@@ -152,6 +152,11 @@ Instead a tool helps: `okayscript migrate file.okay` (stage 12) infers what it c
 words, and lists each place that needs a person's choice. Module files and script files can live in one project; a
 script calls a module's exported functions through the native bridge (section 7).
 
+(2026-12-05: a different `okayscript migrate <project folder>` exists now, for the 2026-12 syntax changes, not for
+turning scripts into module files: it renames types, rewrites declarations and `std.` imports, with a dry run, a backup
+and refusals; see `docs/wiki/okayscript/Compiler-Commands-and-Options.md` and `okayscript/src/Migrate.cpp`. The
+script-to-module tool described above is still not built.)
+
 ### 1.2 What changes inside a module file
 
 | Topic | Script file (today, unchanged) | Module file |
@@ -5957,6 +5962,11 @@ named arguments and its properties; no second system.
   items (`internal`), the expected columns of 9 tests whose line gained a word, and the VM scripts with a constructor
   (`public constructor`, 14 places: CLI cases, the bytecode example, C++ test strings, one wiki block). The known gap is
   closed: `m.Find(1)` on a Map from user code is OS2190 (`bad/vis_map_find`), and so is a List's `items`.
+  `okayscript migrate` (a person's own project) has the same step as its step 9: in the native compiler's `okayscript`
+  it checks each native file with the list on (`SetVisibilityLister` in `okayscript/native/src/Driver.cpp`) and writes
+  `public` in the project's own files; the words and the refusal codes are in `okayscript/src/MigrateRules.inc`
+  (`[visibility]`, `refused`), which the script reads too. Written from the script's step, compared with it on the
+  same project (`commands.sh`, `test_okayscript_migrate_cmd.py`).
 - **Language server.** Completion after `value.` offers only the members visible at the cursor (the enclosing
   function's module and type), and properties as properties; hover and the outline show the words and the properties.
 - **Tests.** `run/visibility` (two modules), `run/named_args`, `run/properties`, `panic/property_get_panic`, 35

@@ -1,13 +1,17 @@
 #include "test_framework.hpp"
 #include "brotli_writer.hpp"
+#include "okay/Core/Base64.hpp"
 #include "okay/Core/Brotli.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
+#include "okay/Core/Utf8.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -233,9 +237,177 @@ void TimeBrotli() {
                 want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
     CHECK(ok[0] && ok[1]);
 }
+// Base64: the engine's okay::base64 functions (OkayScript when built with it) against EncodeCpp and the three *Cpp
+// decoders on 6,000 random byte strings (both alphabets, with and without padding) and on text for the decoders: the
+// encoder's own, the same broken (a character changed, added or removed, '=' added, spaces and line breaks put in)
+// and random characters. The same text, bytes and answers; the lenient decoder appends to what the vector held.
+std::string Base64Text(okay::base64::Alphabet a) {
+    namespace b64 = okay::base64;
+    const char* other = "=+/-_ \n\r\t.!~A0z";
+    std::vector<std::uint8_t> b(Next() % 80);
+    for (auto& x : b) x = static_cast<std::uint8_t>(Next());
+    std::string t = b64::EncodeCpp(b.data(), b.size(), a, Next() % 2 != 0);
+    switch (Next() % 7) {
+    case 0: case 1: break;
+    case 2: if (!t.empty()) t[Next() % t.size()] = other[Next() % 16]; break;
+    case 3: t.insert(t.begin() + static_cast<long>(Next() % (t.size() + 1)), other[Next() % 16]); break;
+    case 4: if (!t.empty()) t.erase(t.begin() + static_cast<long>(Next() % t.size())); break;
+    case 5: for (std::size_t i = 20; i < t.size(); i += 21) t.insert(t.begin() + static_cast<long>(i), Next() % 2 ? '\n' : ' '); break;
+    default: t.clear(); for (std::size_t i = 0, n = Next() % 50; i < n; ++i) t += static_cast<char>(Next()); break;
+    }
+    return t;
+}
+void CompareBase64() {
+    namespace b64 = okay::base64;
+    int same = 0, cases = 0, accepted = 0;
+    for (int c = 0; c < 6000; ++c) {
+        const b64::Alphabet a = Next() % 2 ? b64::Alphabet::Url : b64::Alphabet::Standard;
+        std::vector<std::uint8_t> b(c < 64 ? static_cast<std::size_t>(c) : Next() % 600);
+        for (auto& x : b) x = static_cast<std::uint8_t>(Next());
+        const bool pad = Next() % 2 != 0;
+        bool ok = b64::Encode(b, a, pad) == b64::EncodeCpp(b.data(), b.size(), a, pad);
+        const std::string t = Base64Text(a);
+        std::vector<std::uint8_t> x(Next() % 3, 7), y = x;   // the lenient decoder appends
+        b64::DecodeLenient(t, x, a);
+        b64::DecodeLenientCpp(t.data(), t.size(), y, a);
+        ok = ok && x == y;
+        x.assign(5, 1); y.assign(3, 2);   // the strict ones replace what was there
+        const bool p1 = b64::DecodePadded(t, x, a), p2 = b64::DecodePaddedCpp(t.data(), t.size(), y, a);
+        ok = ok && p1 == p2 && x == y;
+        x.assign(5, 1); y.assign(3, 2);
+        const bool u1 = b64::DecodeUnpadded(t, x, a), u2 = b64::DecodeUnpaddedCpp(t.data(), t.size(), y, a);
+        ok = ok && u1 == u2 && x == y;
+        accepted += p2 + u2;
+        ++cases;
+        if (ok) ++same;
+    }
+    std::printf("  %d of %d cases give the same text, bytes and answers (%d strict decodes accepted)\n", same, cases, accepted);
+    CHECK(same == cases);
+    CHECK(accepted > 1000);
+    std::vector<std::uint8_t> out;
+    CHECK(b64::DecodePadded("TWFu", out) && std::string(out.begin(), out.end()) == "Man");   // RFC 4648 section 4's example
+    CHECK(b64::Encode(reinterpret_cast<const std::uint8_t*>("foobar"), 6) == "Zm9vYmFy");  // section 10's test vectors
+    CHECK(b64::Encode(reinterpret_cast<const std::uint8_t*>("fo"), 2) == "Zm8=");
+}
+template <class Fn>
+void TimePair(const char* name, double bytes, Fn engine, Fn cpp) {
+    double best[2] = {1e9, 1e9};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            (k == 0 ? engine : cpp)();
+            best[k] = std::min(best[k], Seconds(t));
+        }
+    std::printf("  %-16s engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", name, best[0] * 1e9 / bytes,
+                best[1] * 1e9 / bytes, best[0] / best[1]);
+}
+void TimeBase64() {
+    namespace b64 = okay::base64;
+    std::vector<std::uint8_t> big(4u << 20);
+    for (auto& b : big) b = static_cast<std::uint8_t>(Next());
+    const std::string text = b64::EncodeCpp(big.data(), big.size());
+    const std::string url = b64::EncodeCpp(big.data(), big.size(), b64::Alphabet::Url, false);
+    std::vector<std::uint8_t> out;
+    std::size_t sink = 0;
+    using F = std::function<void()>;
+    TimePair("encode", double(big.size()), F([&] { sink += b64::Encode(big).size(); }),
+             F([&] { sink += b64::EncodeCpp(big.data(), big.size()).size(); }));
+    TimePair("lenient", double(big.size()), F([&] { out.clear(); b64::DecodeLenient(text, out); sink += out.size(); }),
+             F([&] { out.clear(); b64::DecodeLenientCpp(text.data(), text.size(), out); sink += out.size(); }));
+    TimePair("padded", double(big.size()), F([&] { sink += b64::DecodePadded(text, out); }),
+             F([&] { sink += b64::DecodePaddedCpp(text.data(), text.size(), out); }));
+    TimePair("unpadded", double(big.size()), F([&] { sink += b64::DecodeUnpadded(url, out); }),
+             F([&] { sink += b64::DecodeUnpaddedCpp(url.data(), url.size(), out); }));
+    CHECK(sink > 0);
+}
+
+// UTF-8: the whole-text functions of okay::utf8 (OkayScript when built with it) against their *Cpp versions on 6,000
+// random texts: well-formed characters of every length mixed with every broken kind (a continuation byte alone, a
+// sequence cut short, overlong forms, encoded surrogates, values above U+10FFFF, bytes that never start one) and random
+// bytes. The same strings; FromUtf16 also gets lone surrogates.
+std::string Utf8Text() {
+    std::string s;
+    for (std::uint64_t k = 0, parts = Next() % 30; k < parts; ++k) {
+        switch (Next() % 9) {
+        case 0: s += static_cast<char>(0x80 + Next() % 0x40); break;                                  // continuation alone
+        case 1: { std::string c; okay::utf8::Append(c, static_cast<std::uint32_t>(0x800 + Next() % 0x10F000));
+                  s += c.substr(0, 1 + Next() % (c.size() - 1)); break; }                              // cut short
+        case 2: s += static_cast<char>(0xC0 + Next() % 2); s += static_cast<char>(0x80 + Next() % 0x40); break;  // overlong
+        case 3: s += '\xED'; s += static_cast<char>(0xA0 + Next() % 0x20); s += static_cast<char>(0x80); break;  // surrogate
+        case 4: s += '\xF4'; s += static_cast<char>(0x90 + Next() % 0x30); s += "\x80\x80"; break;  // above U+10FFFF
+        case 5: s += static_cast<char>(Next()); break;                                                // any byte
+        default: {                                                                                    // a real character
+            const std::uint32_t lens[] = {0x80, 0x800, 0x10000, 0x110000};
+            const std::uint32_t cp = static_cast<std::uint32_t>(Next() % lens[Next() % 4]);
+            if (cp < 0xD800 || cp > 0xDFFF) okay::utf8::Append(s, cp);
+        }
+        }
+    }
+    return s;
+}
+void CompareUtf8() {
+    namespace u8 = okay::utf8;
+    int same = 0, cases = 0;
+    for (int c = 0; c < 6000; ++c) {
+        const std::string s = Utf8Text();
+        bool ok = u8::Sanitize(s) == u8::SanitizeCpp(s);
+        for (std::size_t start : {std::size_t(0), std::size_t(1), std::size_t(4), std::size_t(30)})
+            for (std::size_t count : {std::size_t(0), std::size_t(2), std::size_t(9), std::size_t(-1)})
+                ok = ok && u8::Substr(s, start, count) == u8::SubstrCpp(s, start, count);
+        for (std::size_t m : {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(8), s.size() / 2, s.size()})
+            ok = ok && u8::TruncateBytes(s, m) == u8::TruncateBytesCpp(s, m);
+        ok = ok && u8::ToUtf16(s) == u8::ToUtf16Cpp(s.data(), s.size()) && u8::ToUtf32(s) == u8::ToUtf32Cpp(s);
+        std::u16string w = u8::ToUtf16Cpp(s.data(), s.size());
+        for (auto& unit : w)
+            if (Next() % 8 == 0) unit = static_cast<char16_t>(0xD800 + Next() % 0x800);
+        ok = ok && u8::FromUtf16(w) == u8::FromUtf16Cpp(w);
+        ok = ok && u8::FromWide(u8::ToWide(u8::SanitizeCpp(s))) == u8::SanitizeCpp(s);   // the wide string round trip
+        ++cases;
+        if (ok) ++same;
+    }
+    std::printf("  %d of %d texts give the same strings\n", same, cases);
+    CHECK(same == cases);
+    CHECK(u8::ToUtf16("\xF0\x9F\x98\x80") == std::u16string(u"\U0001F600"));   // U+1F600 as a surrogate pair (RFC 2781)
+}
+void TimeUtf8() {
+    namespace u8 = okay::utf8;
+    std::string good, broken;
+    while (good.size() < (4u << 20)) {
+        const std::string t = Utf8Text();
+        broken += t;
+        good += u8::SanitizeCpp(t);
+    }
+    const std::u16string w = u8::ToUtf16Cpp(good.data(), good.size());
+    std::size_t sink = 0;
+    using F = std::function<void()>;
+    TimePair("sanitize broken", double(broken.size()), F([&] { sink += u8::Sanitize(broken).size(); }), F([&] { sink += u8::SanitizeCpp(broken).size(); }));
+    TimePair("sanitize valid", double(good.size()), F([&] { sink += u8::Sanitize(good).size(); }), F([&] { sink += u8::SanitizeCpp(good).size(); }));
+    TimePair("substr", double(good.size()), F([&] { sink += u8::Substr(good, 1000, 500000).size(); }),
+             F([&] { sink += u8::SubstrCpp(good, 1000, 500000).size(); }));
+    TimePair("truncate_bytes", double(good.size()), F([&] { sink += u8::TruncateBytes(good, good.size() - 9).size(); }),
+             F([&] { sink += u8::TruncateBytesCpp(good, good.size() - 9).size(); }));
+    TimePair("to_utf16", double(good.size()), F([&] { sink += u8::ToUtf16(good).size(); }),
+             F([&] { sink += u8::ToUtf16Cpp(good.data(), good.size()).size(); }));
+    TimePair("from_utf16", double(good.size()), F([&] { sink += u8::FromUtf16(w).size(); }), F([&] { sink += u8::FromUtf16Cpp(w).size(); }));
+    TimePair("to_utf32", double(good.size()), F([&] { sink += u8::ToUtf32(good).size(); }), F([&] { sink += u8::ToUtf32Cpp(good).size(); }));
+    CHECK(sink > 0);
+}
 }  // namespace
 
 int main() {
+    // OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS=1 (the real-Windows run, .github/workflows/windows-tests.yml): a build without
+    // every OkayScript system would compare the C++ with itself, so it fails instead.
+    const char* require = std::getenv("OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS");
+    if (require && std::string(require) == "1") {
+        RUN_SUITE("Every OkayScript system is built in");
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS) && defined(OKAY_OKAYSCRIPT_INFLATE) && defined(OKAY_OKAYSCRIPT_DEFLATE) && \
+    defined(OKAY_OKAYSCRIPT_BROTLI) && defined(OKAY_OKAYSCRIPT_BASE64) && defined(OKAY_OKAYSCRIPT_UTF8)
+        CHECK(true);
+#else
+        std::printf("  this build has the C++ fallback for at least one system\n");
+        CHECK(false);
+#endif
+    }
 #if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
     std::printf("CHECKSUMS: OkayScript (okayscript/engine/core/checksum.okay)\n");
 #else
@@ -284,5 +456,23 @@ int main() {
     CompareBrotli();
     RUN_SUITE("Brotli: time over 16 MiB");
     TimeBrotli();
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    std::printf("BASE64: OkayScript (okayscript/engine/core/base64.okay)\n");
+#else
+    std::printf("BASE64: C++ fallback\n");
+#endif
+    RUN_SUITE("Base64: OkayScript against C++");
+    CompareBase64();
+    RUN_SUITE("Base64: time over 4 MiB");
+    TimeBase64();
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::printf("UTF8: OkayScript (okayscript/engine/core/utf8.okay)\n");
+#else
+    std::printf("UTF8: C++ fallback\n");
+#endif
+    RUN_SUITE("UTF-8: OkayScript against C++");
+    CompareUtf8();
+    RUN_SUITE("UTF-8: time over 4 MiB");
+    TimeUtf8();
     TEST_MAIN_RESULT();
 }

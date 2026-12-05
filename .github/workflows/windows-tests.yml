@@ -108,13 +108,20 @@ jobs:
       # that does not compile for Windows; those are listed in the summary instead of stopping the whole run.
       - name: Configure and build the tests
         run: |
+          set -o pipefail
           cmake -S . -B build-wt -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
             -DOKAY_BUILD_TESTS=ON -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF \
             -DOKAY_BUILD_PLAYER=OFF -DOKAY_BUILD_EDITOR=OFF -DOKAY_BUILD_PLATFORM_SELFTEST=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
-            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3
+            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3 \
+            -DOKAY_OKAYSCRIPT_SYSTEMS=ON 2>&1 | tee configure.log
+          # The engine systems written in OkayScript (cmake/OkayScriptSystems.cmake) must be compiled in: this run is
+          # their real-Windows test (docs/status/okayscript_migration.md). The configure step builds the host
+          # okayscript compiler only when bash and a host g++ are there; stop here if it turned them off.
+          grep -q "OkayScript engine systems: on (windows-x64)" configure.log || {
+            echo "OkayScript engine systems are off in this build:"; grep "OkayScript engine systems" configure.log; exit 1; }
           set +e
           cmake --build build-wt -j "$(nproc)" -- -k 0 2>&1 | tee build.log
           set -e
@@ -190,6 +197,9 @@ jobs:
         # audio device instead (engine/src/Platform/NullAudio.cpp), as SDL_AUDIODRIVER=dummy did before SDL2 left.
         env:
           OKAY_AUDIO_DEVICE: "null"
+          # tests/test_okayscript_systems.cpp fails when the engine was built without its OkayScript systems, so the
+          # comparison it prints really ran the OkayScript code on this Windows machine.
+          OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS: "1"
         run: |
           $root = (Get-Content wt/build-root.txt).Trim()
           python scripts/run_windows_tests.py --tests wt/tests.json --build-root $root --bin "$PWD/wt/bin" `

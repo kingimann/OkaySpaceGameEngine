@@ -881,6 +881,9 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+okay_okayscript_system(okay_engine NAME BASE64 SOURCE okayscript/engine/core/base64.okay)
+# UTF-8: the whole-text functions (okay/Core/Utf8.hpp says which); the ones called once per character stay C++.
+okay_okayscript_system(okay_engine NAME UTF8 SOURCE okayscript/engine/core/utf8.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

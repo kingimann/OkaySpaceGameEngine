@@ -18,10 +18,27 @@
 #include <string>
 #include <vector>
 
+// The calling convention of OkayScript's C functions: the platform's own (as in okay/Core/ImageWrite.hpp; only the
+// compiler's interop tests set it).
+#ifndef OKAY_OKAYSCRIPT_CALL
+#define OKAY_OKAYSCRIPT_CALL
+#endif
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+// Base64 in OkayScript (okayscript/engine/core/base64.okay). `alphabet`: 0 standard, 1 URL (Alphabet's values).
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_base64_encode(const std::uint8_t* p, std::uint64_t n, std::uint8_t* out,
+                                                                 int alphabet, bool pad);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_base64_decode_lenient(const char* text, std::uint64_t n, std::uint8_t* out,
+                                                                         int alphabet);
+extern "C" OKAY_OKAYSCRIPT_CALL bool okay_base64_decode_padded(const char* text, std::uint64_t n, std::uint8_t* out,
+                                                               std::uint64_t* written, int alphabet);
+extern "C" OKAY_OKAYSCRIPT_CALL bool okay_base64_decode_unpadded(const char* text, std::uint64_t n, std::uint8_t* out,
+                                                                 std::uint64_t* written, int alphabet);
+#endif
+
 namespace okay {
 namespace base64 {
 
-enum class Alphabet { Standard, Url };
+enum class Alphabet { Standard = 0, Url = 1 };
 
 /// The 64 characters of an alphabet, in value order.
 inline const char* Chars(Alphabet a) {
@@ -39,8 +56,9 @@ inline int Value(char c, Alphabet a = Alphabet::Standard) {
     return -1;
 }
 
-/// Encode `n` bytes. With `pad` the text is padded with '=' to a multiple of 4 characters.
-inline std::string Encode(const std::uint8_t* p, std::size_t n, Alphabet a = Alphabet::Standard, bool pad = true) {
+/// The C++ encoder: the fallback while the OkayScript version (okayscript/engine/core/base64.okay) is being verified,
+/// and the reference tests/test_okayscript_systems.cpp checks it against. With `pad` the text is padded with '=' to a multiple of 4 characters.
+inline std::string EncodeCpp(const std::uint8_t* p, std::size_t n, Alphabet a = Alphabet::Standard, bool pad = true) {
     const char* k = Chars(a);
     std::string o;
     o.reserve((n + 2) / 3 * 4);
@@ -60,13 +78,11 @@ inline std::string Encode(const std::uint8_t* p, std::size_t n, Alphabet a = Alp
     }
     return o;
 }
-inline std::string Encode(const std::vector<std::uint8_t>& b, Alphabet a = Alphabet::Standard, bool pad = true) {
-    return Encode(b.data(), b.size(), a, pad);
-}
 
-/// Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to `out`. Whole groups of four
+/// The C++ lenient decoder (fallback and reference, as EncodeCpp): skips every character that is not in the alphabet;
+/// the bytes are APPENDED to `out`. Whole groups of four
 /// alphabet characters go through a fast path, so large embedded files decode quickly.
-inline void DecodeLenient(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+inline void DecodeLenientCpp(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
     struct Table {
         signed char t[256];
         explicit Table(Alphabet al) {
@@ -101,12 +117,9 @@ inline void DecodeLenient(const char* text, std::size_t n, std::vector<std::uint
     }
     out.resize(start + w);
 }
-inline void DecodeLenient(const std::string& text, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
-    DecodeLenient(text.data(), text.size(), out, a);
-}
 
-/// Strict decode of padded text (see the top of this file). `out` is replaced. False on any broken rule.
-inline bool DecodePadded(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+/// The C++ strict decoder of padded text (fallback and reference, as EncodeCpp). `out` is replaced. False on any broken rule.
+inline bool DecodePaddedCpp(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
     out.clear();
     std::uint32_t acc = 0;
     int have = 0, pad = 0;
@@ -130,12 +143,9 @@ inline bool DecodePadded(const char* text, std::size_t n, std::vector<std::uint8
     }
     return have == 0 && n % 4 == 0;
 }
-inline bool DecodePadded(const std::string& text, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
-    return DecodePadded(text.data(), text.size(), out, a);
-}
 
-/// Strict decode of unpadded text (see the top of this file). `out` is replaced. False on any broken rule.
-inline bool DecodeUnpadded(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Url) {
+/// The C++ strict decoder of unpadded text (fallback and reference, as EncodeCpp). `out` is replaced. False on any broken rule.
+inline bool DecodeUnpaddedCpp(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Url) {
     out.clear();
     if (n % 4 == 1) return false;
     std::uint32_t acc = 0;
@@ -148,6 +158,68 @@ inline bool DecodeUnpadded(const char* text, std::size_t n, std::vector<std::uin
         if (bits >= 8) { bits -= 8; out.push_back((std::uint8_t)((acc >> bits) & 0xFF)); }
     }
     return (acc & ((1u << bits) - 1)) == 0;   // the leftover bits must be zero
+}
+
+// ---- the entry points the engine calls: the OkayScript version (okayscript/engine/core/base64.okay, built into the
+// engine by cmake/OkayScriptSystems.cmake) in an engine built with it (OKAY_OKAYSCRIPT_BASE64), otherwise the C++ one
+// above; both give the same text, bytes and answers (tests/test_okayscript_systems.cpp).
+
+/// Encode `n` bytes. With `pad` the text is padded with '=' to a multiple of 4 characters.
+inline std::string Encode(const std::uint8_t* p, std::size_t n, Alphabet a = Alphabet::Standard, bool pad = true) {
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    std::string o(pad ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 * 4 + 2) / 3, '\0');
+    o.resize(okay_base64_encode(p, n, reinterpret_cast<std::uint8_t*>(&o[0]), static_cast<int>(a), pad));
+    return o;
+#else
+    return EncodeCpp(p, n, a, pad);
+#endif
+}
+inline std::string Encode(const std::vector<std::uint8_t>& b, Alphabet a = Alphabet::Standard, bool pad = true) {
+    return Encode(b.data(), b.size(), a, pad);
+}
+
+/// Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to `out`. Whole groups of four
+/// alphabet characters go through a fast path, so large embedded files decode quickly.
+inline void DecodeLenient(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    const std::size_t start = out.size();
+    out.resize(start + n / 4 * 3 + 3);   // the most it can produce, trimmed at the end
+    out.resize(start + okay_base64_decode_lenient(text, n, out.data() + start, static_cast<int>(a)));
+#else
+    DecodeLenientCpp(text, n, out, a);
+#endif
+}
+inline void DecodeLenient(const std::string& text, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+    DecodeLenient(text.data(), text.size(), out, a);
+}
+
+/// Strict decode of padded text (see the top of this file). `out` is replaced. False on any broken rule.
+inline bool DecodePadded(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    out.resize(n / 4 * 3 + 3);
+    std::uint64_t w = 0;
+    const bool ok = okay_base64_decode_padded(text, n, out.data(), &w, static_cast<int>(a));
+    out.resize(static_cast<std::size_t>(w));
+    return ok;
+#else
+    return DecodePaddedCpp(text, n, out, a);
+#endif
+}
+inline bool DecodePadded(const std::string& text, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Standard) {
+    return DecodePadded(text.data(), text.size(), out, a);
+}
+
+/// Strict decode of unpadded text (see the top of this file). `out` is replaced. False on any broken rule.
+inline bool DecodeUnpadded(const char* text, std::size_t n, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Url) {
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    out.resize(n / 4 * 3 + 3);
+    std::uint64_t w = 0;
+    const bool ok = okay_base64_decode_unpadded(text, n, out.data(), &w, static_cast<int>(a));
+    out.resize(static_cast<std::size_t>(w));
+    return ok;
+#else
+    return DecodeUnpaddedCpp(text, n, out, a);
+#endif
 }
 inline bool DecodeUnpadded(const std::string& text, std::vector<std::uint8_t>& out, Alphabet a = Alphabet::Url) {
     return DecodeUnpadded(text.data(), text.size(), out, a);

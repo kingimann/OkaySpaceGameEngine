@@ -34,7 +34,7 @@ Loops, `if`/`else`, `%`, `print`. See [Functions and Control Flow](Functions-and
 ```okayscript run
 module main
 
-void main() {
+function main() {
     for (int i = 1; i <= 15; i++) {
         if (i % 15 == 0) {
             print("FizzBuzz")
@@ -75,7 +75,7 @@ A `List<bool>` of 100,000 entries, nested loops, a `string` built from numbers. 
 ```okayscript run
 module main
 
-List<bool> Sieve(unsigned long limit) {
+function Sieve(unsigned long limit) -> List<bool> {
     List<bool> composite = List<bool>()
     composite.Reserve(limit + 1)
     for (unsigned long i = 0; i <= limit; i++) {
@@ -91,7 +91,7 @@ List<bool> Sieve(unsigned long limit) {
     return composite
 }
 
-void main() {
+function main() {
     unsigned long limit = 100000
     List<bool> composite = Sieve(limit)
     unsigned long count = 0
@@ -133,18 +133,18 @@ struct Entry {
     long count
 }
 
-bool IsLetter(unsigned char b) {
+function IsLetter(unsigned char b) -> bool {
     return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 39
 }
 
-unsigned char Lower(unsigned char b) {
+function Lower(unsigned char b) -> unsigned char {
     if (b >= 65 && b <= 90) {
         return b + 32
     }
     return b
 }
 
-bool Before(Entry a, Entry b) {
+function Before(Entry a, Entry b) -> bool {
     if (a.count != b.count) {
         return a.count > b.count
     }
@@ -162,7 +162,7 @@ bool Before(Entry a, Entry b) {
     return x.length < y.length
 }
 
-void main() {
+function main() {
     string_view text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs. A fox is quick!"
     Map<string, long> counts = Map<string, long>()
     string word = string("")
@@ -213,7 +213,7 @@ with `Push`. Letters outside A-Z and a-z (like `é`) are kept as they are. See
 ```okayscript run
 module main
 
-char Shift(char c, unsigned int by) {
+function Shift(char c, unsigned int by) -> char {
     unsigned int code = c as unsigned int
     if (code >= 65 && code <= 90) {
         return (65 + (code - 65 + by) % 26) as char
@@ -224,7 +224,7 @@ char Shift(char c, unsigned int by) {
     return c
 }
 
-string Encode(string_view text, unsigned int by) {
+function Encode(string_view text, unsigned int by) -> string {
     string out = string("")
     foreach (c in text) {
         out.Push(Shift(c, by))
@@ -232,7 +232,7 @@ string Encode(string_view text, unsigned int by) {
     return out
 }
 
-void main() {
+function main() {
     string_view message = "Hello, Wörld! Zebra crossing."
     string secret = Encode(message, 3)
     print(secret.AsStr())
@@ -270,7 +270,7 @@ struct Row {
     double score
 }
 
-Row ParseLine(string_view line, int number) throws CsvError {
+function ParseLine(string_view line, int number) -> Row throws CsvError {
     long comma = line.find(",")
     if (comma < 0) {
         throw CsvError.MissingComma(number)
@@ -286,7 +286,7 @@ Row ParseLine(string_view line, int number) throws CsvError {
     return Row { name = line[..at], score = score }
 }
 
-void main() {
+function main() {
     string_view[6] lines = ["ann,91.5", "bob,78", "cy;88", ",70", "dee,ninety", "eve,100"]
     double total = 0.0
     int good = 0
@@ -340,14 +340,14 @@ enum CalcError {
     LeftOver,
 }
 
-double Pop(ref List<double> stack) throws CalcError {
+function Pop(ref List<double> stack) -> double throws CalcError {
     if (stack.Length() == 0) {
         throw CalcError.StackEmpty
     }
     return stack.Pop()
 }
 
-double Apply(unsigned char op, double a, double b) throws CalcError {
+function Apply(unsigned char op, double a, double b) -> double throws CalcError {
     switch (op) {
         case 43: return a + b
         case 45: return a - b
@@ -361,7 +361,7 @@ double Apply(unsigned char op, double a, double b) throws CalcError {
     }
 }
 
-double Eval(string_view text) throws CalcError {
+function Eval(string_view text) -> double throws CalcError {
     List<double> stack = List<double>()
     unsigned long start = 0
     for (unsigned long i = 0; i <= text.length; i++) {
@@ -390,7 +390,7 @@ double Eval(string_view text) throws CalcError {
     return result
 }
 
-string_view Describe(string_view text) {
+function Describe(string_view text) -> string_view {
     try {
         try Eval(text)
         return "ok"
@@ -404,7 +404,7 @@ string_view Describe(string_view text) {
     }
 }
 
-void main() {
+function main() {
     print(Eval("3 4 + 2 *") catch -1.0)
     print(Eval("5 1 2 + 4 * + 3 -") catch -1.0)
     print(Eval("2 0.5 /") catch -1.0)
@@ -448,7 +448,7 @@ enum Expr {
     Bin(unsigned char op, Box<Expr> left, Box<Expr> right),
 }
 
-List<Token> Tokenize(string_view s) {
+function Tokenize(string_view s) -> List<Token> {
     List<Token> out = List<Token>()
     unsigned long i = 0
     while (i < s.length) {
@@ -474,14 +474,14 @@ List<Token> Tokenize(string_view s) {
     return out
 }
 
-int Precedence(unsigned char op) {
+function Precedence(unsigned char op) -> int {
     if (op == 42 || op == 47) {
         return 2
     }
     return 1
 }
 
-Expr Primary(List<Token> toks, ref unsigned long at) {
+function Primary(List<Token> toks, ref unsigned long at) -> Expr {
     match (toks[at]) {
         Number(v) => {
             at++
@@ -497,7 +497,7 @@ Expr Primary(List<Token> toks, ref unsigned long at) {
     }
 }
 
-Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
+function Parse(List<Token> toks, ref unsigned long at, int minPrec) -> Expr {
     Expr left = Primary(toks, ref at)
     while (at < toks.Length()) {
         unsigned char op = 0
@@ -515,7 +515,7 @@ Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
     return left
 }
 
-long Eval(Expr e) {
+function Eval(Expr e) -> long {
     match (e) {
         Num(v) => return v
         Bin(op, l, r) => {
@@ -529,14 +529,14 @@ long Eval(Expr e) {
     }
 }
 
-long Calc(string_view s) {
+function Calc(string_view s) -> long {
     List<Token> toks = Tokenize(s)
     unsigned long at = 0
     Expr tree = Parse(toks, ref at, 1)
     return Eval(tree)
 }
 
-void main() {
+function main() {
     print(Calc("1 + 2 * 3"))
     print(Calc("(1 + 2) * 3"))
     print(Calc("100 / 7 - 2 * (3 - 10)"))
@@ -561,7 +561,7 @@ sort on a slice of an array. See [Structures and Objects](Structures-and-Objects
 ```okayscript run
 module main
 
-void InsertionSort<T>(T[] items) {
+function InsertionSort<T>(T[] items) {
     for (unsigned long i = 1; i < items.length; i++) {
         T v = items[i]
         unsigned long j = i
@@ -573,7 +573,7 @@ void InsertionSort<T>(T[] items) {
     }
 }
 
-long Search<T>(T[] sorted, T want) {
+function Search<T>(T[] sorted, T want) -> long {
     unsigned long lo = 0
     unsigned long hi = sorted.length
     while (lo < hi) {
@@ -590,7 +590,7 @@ long Search<T>(T[] sorted, T want) {
     return -1
 }
 
-void main() {
+function main() {
     int[8] nums = [42, 7, 19, -3, 88, 7, 0, 23]
     InsertionSort(nums)
     foreach (n in nums) {
@@ -636,12 +636,12 @@ import std.math
 struct Vec2 {
     double x
     double y
-    Vec2 Plus(this, Vec2 o) { return Vec2 { x = x + o.x, y = y + o.y } }
-    Vec2 Minus(this, Vec2 o) { return Vec2 { x = x - o.x, y = y - o.y } }
-    Vec2 Times(this, double s) { return Vec2 { x = x * s, y = y * s } }
-    Vec2 Negate(this) { return Vec2 { x = -x, y = -y } }
-    bool Equals(this, Vec2 o) { return x == o.x && y == o.y }
-    double Length(this) { return math.Sqrt(x * x + y * y) }
+    function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
+    function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
+    function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
+    function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
+    function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
+    function Length(this) -> double { return math.Sqrt(x * x + y * y) }
 }
 
 struct Ball {
@@ -649,7 +649,7 @@ struct Ball {
     Vec2 vel
 }
 
-void Step(ref Ball b, double dt) {
+function Step(ref Ball b, double dt) {
     Vec2 gravity = Vec2 { x = 0.0, y = -9.8 }
     b.vel += gravity * dt
     b.pos += b.vel * dt
@@ -659,7 +659,7 @@ void Step(ref Ball b, double dt) {
     }
 }
 
-void main() {
+function main() {
     Ball b = Ball { pos = Vec2 { x = 0.0, y = 10.0 }, vel = Vec2 { x = 2.0, y = 0.0 } }
     int bounces = 0
     double lastVy = 0.0
@@ -703,17 +703,17 @@ const H = 8
 struct Grid {
     bool[64] cells
 
-    bool Get(this, int x, int y) {
+    function Get(this, int x, int y) -> bool {
         int cx = (x + W) % W
         int cy = (y + H) % H
         return cells[cy * W + cx]
     }
-    void Set(ref this, int x, int y, bool v) {
+    function Set(ref this, int x, int y, bool v) {
         cells[y * W + x] = v
     }
 }
 
-Grid Next(Grid g) {
+function Next(Grid g) -> Grid {
     Grid out = g
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
@@ -732,7 +732,7 @@ Grid Next(Grid g) {
     return out
 }
 
-void Show(Grid g) {
+function Show(Grid g) {
     for (int y = 0; y < 5; y++) {
         string row = string("")
         for (int x = 0; x < 6; x++) {
@@ -746,7 +746,7 @@ void Show(Grid g) {
     }
 }
 
-void main() {
+function main() {
     Grid g = Grid()
     g.Set(1, 0, true)
     g.Set(2, 1, true)
@@ -786,35 +786,35 @@ module main
 import std.math
 
 interface Shape {
-    double Area(this)
-    string_view Name(this)
+    function Area(this) -> double
+    function Name(this) -> string_view
 }
 
 struct Circle : Shape {
     double r
-    double Area(this) { return math.PI * r * r }
-    string_view Name(this) { return "circle" }
+    function Area(this) -> double { return math.PI * r * r }
+    function Name(this) -> string_view { return "circle" }
 }
 
 struct Rect : Shape {
     double w
     double h
-    double Area(this) { return w * h }
-    string_view Name(this) { return "rect" }
+    function Area(this) -> double { return w * h }
+    function Name(this) -> string_view { return "rect" }
 }
 
 struct Triangle : Shape {
     double base
     double height
-    double Area(this) { return base * height / 2.0 }
-    string_view Name(this) { return "triangle" }
+    function Area(this) -> double { return base * height / 2.0 }
+    function Name(this) -> string_view { return "triangle" }
 }
 
-double Twice<T: Shape>(T s) {
+function Twice<T: Shape>(T s) -> double {
     return s.Area() * 2.0
 }
 
-void main() {
+function main() {
     List<Shape> shapes = List<Shape>()
     shapes.Push(Circle { r = 1.0 })
     shapes.Push(Rect { w = 2.0, h = 3.0 })
@@ -859,7 +859,7 @@ module main
 import std.os
 import std.fs
 
-void Log(string_view path, string_view message, long n) throws os.IoError {
+function Log(string_view path, string_view message, long n) throws os.IoError {
     string line = string(message)
     line.Append(" #")
     line.AppendI64(n)
@@ -867,7 +867,7 @@ void Log(string_view path, string_view message, long n) throws os.IoError {
     try fs.Append(path, line.AsStr())
 }
 
-long CountLines(string_view text) {
+function CountLines(string_view text) -> long {
     long lines = 0
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 10) {
@@ -877,7 +877,7 @@ long CountLines(string_view text) {
     return lines
 }
 
-void Run(string_view base) throws os.IoError {
+function Run(string_view base) throws os.IoError {
     string dir = fs.Join(base, "logs")
     try fs.MakeDirs(dir.AsStr())
     string log = fs.Join(dir.AsStr(), "app.log")
@@ -912,7 +912,7 @@ void Run(string_view base) throws os.IoError {
     try fs.ReadAll(log.AsStr())
 }
 
-void main() {
+function main() {
     string base = string("")
     if (!os.Env("OKAY_TEST_DIR", ref base)) {
         base.Append(".")
@@ -949,7 +949,7 @@ module main
 import std.thread
 import std.sync
 
-bool IsPrime(unsigned long n) {
+function IsPrime(unsigned long n) -> bool {
     if (n < 2) {
         return false
     }
@@ -964,7 +964,7 @@ bool IsPrime(unsigned long n) {
     return true
 }
 
-unsigned long CountRange(unsigned long first, unsigned long end) {
+function CountRange(unsigned long first, unsigned long end) -> unsigned long {
     unsigned long c = 0
     for (unsigned long n = first; n < end; n++) {
         if (IsPrime(n)) {
@@ -977,12 +977,12 @@ unsigned long CountRange(unsigned long first, unsigned long end) {
 struct PrimeJob {
     sync.Atomic<unsigned long> found
 
-    void Run(this, unsigned long first, unsigned long end) {
+    function Run(this, unsigned long first, unsigned long end) {
         found.Add(CountRange(first, end), sync.Order.Relaxed)
     }
 }
 
-void main() {
+function main() {
     unsigned long limit = 200000
     var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<unsigned long>(0) })
     thread.ParallelFor(job.Clone(), limit, 8 as unsigned long)
@@ -1024,17 +1024,17 @@ class Node {
     weak Node parent
     List<Node> children
 
-    void Init(ref this, string_view n) {
+    constructor(string_view n) {
         name = n
     }
-    void Add(Node child) {
+    function Add(Node child) {
         Detach(child)
         children.Push(child)
         child.parent = this
     }
 }
 
-void Detach(Node child) {
+function Detach(Node child) {
     match (child.parent) {
         Has(p) => {
             for (unsigned long i = 0; i < p.children.Length(); i++) {
@@ -1049,7 +1049,7 @@ void Detach(Node child) {
     child.parent = Optional<Node>.None
 }
 
-long Count(Node n) {
+function Count(Node n) -> long {
     long c = 1
     for (unsigned long i = 0; i < n.children.Length(); i++) {
         c += Count(n.children[i])
@@ -1057,7 +1057,7 @@ long Count(Node n) {
     return c
 }
 
-void PrintTree(Node n, int depth) {
+function PrintTree(Node n, int depth) {
     string line = string("")
     for (int i = 0; i < depth; i++) {
         line.Append("  ")
@@ -1069,14 +1069,14 @@ void PrintTree(Node n, int depth) {
     }
 }
 
-string_view PathOf(Node n) {
+function PathOf(Node n) -> string_view {
     match (n.parent) {
         Has(p) => return p.name
         None => return "(root)"
     }
 }
 
-void Build() {
+function Build() {
     Node world = Node("world")
     Node house = Node("house")
     Node tree = Node("tree")
@@ -1096,7 +1096,7 @@ void Build() {
     print(mem.LiveObjects())       // still 5: the local variables hold them
 }
 
-void main() {
+function main() {
     Build()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

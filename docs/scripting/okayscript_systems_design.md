@@ -4437,3 +4437,40 @@ files written before the change load, with their cast words renamed on read (`ok
 rewritten with `scripts/okayscript_migrate_types.py` (code, expected messages, Markdown). Function and method names
 that contain an old type name (`ParseI64`, `AppendF64`, `AsStr`, `HashU64`, `SinF32`, ...) are not renamed: the owner
 decides (listed in the wiki, Standard Library Reference, "Names kept for now").
+
+## 56. `function Name(...) -> type`, `constructor` and `destructor` (2026-12-05)
+
+The owner's syntax points 1 and 2 ("function Name(...) -> type", "constructor and destructor"), with no old form kept:
+
+- Every named function and method is `[public] [unsafe] [export "C" | extern "C"] function Name[<T>](params) [-> [ref] R]
+  [throws E] { body }`; nothing after the parameters means no result (`-> void` is refused). Interface methods,
+  `extern "C"` declarations, `extend` methods and generic functions are written the same way. The lexer has one new
+  token, `->` (`Tok::ResultArrow`, added after `Is`, so bytecode token numbers do not move); function types and
+  lambdas keep `=>` (`(int) => int`, `(int x) => x + 1`), so `function Adder(long k) -> (long) => long` reads "returns a
+  function". No clash: OkayScript has no `->` member access (`p.x` reaches through a `ptr<T>` too).
+- `constructor(params) { body }` and `destructor() { body }` go in a struct or class body, without `function` and
+  without `this` (both always change the value being made or ended). Inside the native compiler they are still the
+  methods named `Init` and `Cleanup` (`FuncDecl.name`), with `ref this`: every rule (who runs them, when, the
+  ownership and drop rules, `T(args)`, `T { .. }` skipping the constructor) and the generated code are unchanged. A
+  program can no longer write a method named `Init` or `Cleanup` (OS2101) nor call either by hand (OS2045, also for
+  `p.constructor()` and `p.destructor()`). Messages, traces and symbols name them `P.constructor` and `P.destructor`
+  (MemberWord in `Check.cpp`); one constructor per type (OS2004), default values give it optional parameters.
+- **OS2101** (parser, `okayscript/native/src/ModuleParser.cpp`; the texts are shared with the VM in
+  `okayscript/include/okayscript/TypeNames.hpp`): a declaration in the old form, at its first word, naming what to
+  write: "a function is written `function Name(parameters) -> result`: write `function Add(...) -> long`", the same
+  for "a method", "... (no result: nothing after the parameters)", "a constructor is written `constructor(parameters)
+  { ... }` (no `function`, no `this`); `Init` is not a method name any more", the destructor likewise, "leave out
+  `-> void`". OS2046 covers a constructor with a result, a destructor with parameters, either in an interface or
+  `extend`; OS2055 a `this` parameter in either.
+- Script VM (`okayscript/src/Parser.cpp`): the same `function` form; parameters and result may stay untyped (no `->`:
+  the function returns what `return` gives, as before; `-> int` converts as `int F()` did). C#-style `int F()`, `void
+  Update()`, `name(params) { }` and a constructor named like its class are OS2101 (code in the message text). A
+  class's `constructor(..)` replaces the class-named one (one per number of values); `destructor()` (kept as the
+  method "~", so `.okbc` files need no new format) runs once the object's last reference has gone: the object's map is
+  made with a deleter that moves its fields to a waiting list, and the runtime runs the waiting destructors after
+  each script call returns and after the top-level code (BasicRuntime::RunDestructors). A class it extends runs its own
+  after it. Objects alive when the runtime ends, and reference cycles, never run theirs.
+- `scripts/okayscript_migrate_types.py` gained step 2 (declarations) and the `--cpp` (C++ string literals) and
+  `--scene` (`script "okayscript" "..."` in scenes) modes; every `.okay` file, the standard library, the self-hosted
+  lexer, the wiki, the scenes and the VM test strings in C++ were rewritten with it, the tests of refused forms kept
+  (`okayscript-migrate: keep`, and `error=OS2100`/`error=OS2101` wiki blocks).

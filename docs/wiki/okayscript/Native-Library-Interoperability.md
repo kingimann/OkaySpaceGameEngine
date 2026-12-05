@@ -65,16 +65,16 @@ struct Box2 {
     Vec2 max
 }
 
-export "C" double okay_box_area(Box2 b) {
+export "C" function okay_box_area(Box2 b) -> double {
     return (b.max.x - b.min.x) * (b.max.y - b.min.y)
 }
 
-export "C" Vec2 okay_box_center(Box2 b) {
+export "C" function okay_box_center(Box2 b) -> Vec2 {
     return Vec2 { x = (b.min.x + b.max.x) / 2.0, y = (b.min.y + b.max.y) / 2.0 }
 }
 
 // sums n numbers at `values`; C passes a pointer and a count (an OkayScript slice cannot cross)
-export "C" long okay_sum(ptr<long> values, unsigned long n) {
+export "C" function okay_sum(ptr<long> values, unsigned long n) -> long {
     long total = 0
     unsafe {
         for (unsigned long i = 0; i < n; i++) {
@@ -85,7 +85,7 @@ export "C" long okay_sum(ptr<long> values, unsigned long n) {
 }
 
 // calls a function C gives it, once per number
-export "C" long okay_map_sum(ptr<long> values, unsigned long n, extern "C" (long) => long f) {
+export "C" function okay_map_sum(ptr<long> values, unsigned long n, extern "C" (long) => long f) -> long {
     long total = 0
     unsafe {
         for (unsigned long i = 0; i < n; i++) {
@@ -95,7 +95,7 @@ export "C" long okay_map_sum(ptr<long> values, unsigned long n, extern "C" (long
     return total
 }
 
-void main() {
+function main() {
     Box2 b = Box2 { min = Vec2 { x = 1.0, y = 1.0 }, max = Vec2 { x = 4.0, y = 3.0 } }
     print(okay_box_area(b))
     print(okay_box_center(b).x)
@@ -170,7 +170,7 @@ linked here but not run (there is no Windows machine here).
 **Status: Implemented** in objects (all three targets). Refused in executables (OS2040).
 
 `extern "C"` declares C functions that the C or C++ program defines; they have no body. Several go in one block
-(`extern "C" { ... }`), or one per line (`extern "C" int f(int x)`). Only `"C"` is accepted (OS2040 for anything
+(`extern "C" { ... }`), or one per line (`extern "C" function f(int x) -> int`). Only `"C"` is accepted (OS2040 for anything
 else). **Calling one needs `unsafe`** (OS2009): C's code is not checked.
 
 Because an executable made by `okayscript build` links no C library, an `extern "C"` declaration is refused there:
@@ -179,10 +179,10 @@ Because an executable made by `okayscript build` links no C library, an `extern 
 module main
 
 extern "C" {
-    long host_random(long below)
+    function host_random(long below) -> long
 }
 
-void main() {
+function main() {
     unsafe {
         print(host_random(6))
     }
@@ -190,9 +190,9 @@ void main() {
 ```
 
 ```text
-main.okay:4:10: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
-        long host_random(long below)
-             ^
+main.okay:4:14: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
+        function host_random(long below) -> long
+                 ^
 ```
 
 So the OkayScript side of a program that calls C is built as an object file (`--emit obj`; the wiki checker builds it
@@ -205,14 +205,14 @@ for C:
 module plugin
 
 extern "C" {
-    void host_log(ptr<unsigned char> text, unsigned long length)
-    long host_random(long below)
-    int printf(ptr<unsigned char> format, ...)
+    function host_log(ptr<unsigned char> text, unsigned long length)
+    function host_random(long below) -> long
+    function printf(ptr<unsigned char> format, ...) -> int
 }
 
 enum ParseError { Empty, NotANumber }
 
-long ParseCount(string_view s) throws ParseError {
+function ParseCount(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -223,7 +223,7 @@ long ParseCount(string_view s) throws ParseError {
     return n
 }
 
-void Log(string_view s) {
+function Log(string_view s) {
     unsafe {
         host_log(s.Data(), s.Length())
     }
@@ -231,7 +231,7 @@ void Log(string_view s) {
 
 // C cannot see an OkayScript error: catch it here and give C a number.
 // 0 when it worked (the result in *out), 1 for Empty, 2 for NotANumber.
-export "C" int okay_roll(ptr<unsigned char> text, unsigned long length, ptr<long> out) {
+export "C" function okay_roll(ptr<unsigned char> text, unsigned long length, ptr<long> out) -> int {
     string s = string("")
     unsafe {
         s.AppendBytes(text, length)
@@ -257,7 +257,7 @@ export "C" int okay_roll(ptr<unsigned char> text, unsigned long length, ptr<long
     }
 }
 
-export "C" void okay_report(int code, double ratio) {
+export "C" function okay_report(int code, double ratio) {
     string format = string("code %d, ratio %.2f\n")
     format.PushByte(0)
     unsafe {
@@ -334,18 +334,18 @@ values that need cleanup, class references ("C does not keep the object's count"
 ```okayscript error=OS2041
 module main
 
-export "C" long okay_length(string_view s) {
+export "C" function okay_length(string_view s) -> long {
     return s.Length() as long
 }
 
-void main() {
+function main() {
 }
 ```
 
 ```text
-main.okay:3:29: error OS2041: string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)
-    export "C" long okay_length(string_view s) {
-                                ^
+main.okay:3:33: error OS2041: string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)
+    export "C" function okay_length(string_view s) -> long {
+                                    ^
 ```
 
 ## Strings, arrays and memory across the boundary
@@ -380,11 +380,11 @@ The type `extern "C" (T, U) => R` is the address of a function with the C callin
 ```okayscript run
 module main
 
-export "C" long okay_twice(long x) {
+export "C" function okay_twice(long x) -> long {
     return x * 2
 }
 
-export "C" long okay_square(long x) {
+export "C" function okay_square(long x) -> long {
     return x * x
 }
 
@@ -395,13 +395,13 @@ struct Step {
 
 extern "C" (long) => long chosen = okay_square
 
-long Apply(extern "C" (long) => long f, long x) {
+function Apply(extern "C" (long) => long f, long x) -> long {
     unsafe {
         return f(x)
     }
 }
 
-void main() {
+function main() {
     print(Apply(okay_twice, 21))
     var s = Step { bias = 100, f = okay_square }
     unsafe {
@@ -420,11 +420,11 @@ void main() {
 ```okayscript error=OS2002
 module main
 
-long Plain(long x) {
+function Plain(long x) -> long {
     return x + 1
 }
 
-void main() {
+function main() {
     extern "C" (long) => long f = Plain
 }
 ```
@@ -439,7 +439,7 @@ main.okay:8:35: error OS2002: expected extern "C" (long) => long, found (long) =
 
 **Status: Implemented** (calls only; design note section 40).
 
-An `extern "C"` declaration may end with `...` (`int printf(ptr<unsigned char> format, ...)`). A call passes any number of
+An `extern "C"` declaration may end with `...` (`function printf(ptr<unsigned char> format, ...) -> int`). A call passes any number of
 further arguments, with C's default argument promotions: a `float` goes as a `double`; a whole number, `bool` or
 `char` narrower than 32 bits goes as an `int`; a whole-number literal as an `int` if it fits, else a `long`. Further
 arguments may be numbers, bools, chars, plain enums and pointers; a struct, `string_view`, slice, class or closure is refused
@@ -463,21 +463,21 @@ module main
 
 enum E { Bad }
 
-export "C" long okay_get(long x) throws E {
+export "C" function okay_get(long x) -> long throws E {
     if (x < 0) {
         throw E.Bad
     }
     return x
 }
 
-void main() {
+function main() {
 }
 ```
 
 ```text
-main.okay:5:41: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)
-    export "C" long okay_get(long x) throws E {
-                                            ^
+main.okay:5:53: error OS2095: `okay_get` cannot throw: an `export "C"` function is called by C, which cannot see an error of ours (return an error code instead: catch the error inside and return a number)
+    export "C" function okay_get(long x) -> long throws E {
+                                                        ^
 ```
 
 **Panics** inside an object end the whole process (next section). There is no way for the host to catch one.

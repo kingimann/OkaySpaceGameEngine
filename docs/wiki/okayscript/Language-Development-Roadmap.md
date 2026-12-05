@@ -23,7 +23,7 @@ only an order.
 
 - **Done:** the language for systems programs (sized numbers, structs, arrays, slices, pointers in `unsafe`, generics,
   interfaces with default bodies, bases and type parameters, `extend`, enums with data and `match`, closures,
-  operators, default arguments, `do`-`while`, `when` blocks per OS and build kind, ownership with `Cleanup`, `Box`,
+  operators, default arguments, `do`-`while`, `when` blocks per OS and build kind, ownership with destructors, `Box`,
   `List`, `Map`, `string`, classes with reference counts and `weak`, typed errors with no gaps left, threads with race
   checks), a
   standard library for text, collections, maths, files, folders, processes, clocks and threads, three targets, C
@@ -62,10 +62,10 @@ pass and the code that uses it is migrated. This table changes in the same chang
 
 | # | Point | Status | Native compiler | Script VM | Wiki page |
 |---|---|---|---|---|---|
-| 1 | `function Name(params) -> type` | **Planned** | no: `function` is refused (OS2011); the form is `long Add(long a, long b)` | `function F(a)` and `int F(int a)` yes; `-> type` is a parse error | [Functions and Control Flow](Functions-and-Control-Flow) |
-| 2 | `constructor` / `destructor` | **Planned** | no: methods named `Init` and `Cleanup` do the job | no: a constructor has the class's name, no destructor; `constructor(...)`/`destructor()` are refused with "not in OkayScript script files yet" (before 2026-12-04 `constructor` silently became a method) | [Structures and Objects](Structures-and-Objects), [Memory Management](Memory-Management) |
+| 1 | `function Name(params) -> type` | **Implemented** (2026-12-05) | yes, the only form for functions, methods, interface methods, `extern "C"` declarations and generics; no `->` means no result; the result type first (`long F()`, `void F()`) is OS2101, `-> void` too; tests `run/function_syntax`, `bad/old_function_*`, `bad/old_method`, `bad/arrow_void` | yes: `function F(int a) -> int` converts the result as before, `function F(a)` (no `->`) returns what it is given (the VM is typed while it runs); `int F()`, `void F()` and `f() { }` are OS2101; tests in `okayscript/tests/test_parser.cpp`, `tests/okayscript_cli/old_function_form` | [Functions and Control Flow](Functions-and-Control-Flow#functions) |
+| 2 | `constructor` / `destructor` | **Implemented** (2026-12-05) | yes: `constructor(params)` runs for `P(args)`, `destructor()` where `Cleanup` ran (same generated code); methods named `Init`/`Cleanup` are OS2101; tests `run/function_syntax`, `bad/ctor_*`, `bad/dtor_*` | yes: `constructor(params)` (one per number of values) runs for `new P(..)`; `destructor()` runs once the object's last reference has gone (when the call that held it returns, or when the top-level code ends; objects still referenced when the script stops, or held in a cycle, never run it); a constructor named like its class is OS2101; test `tests/okayscript_cli/constructor_destructor` | [Structures and Objects](Structures-and-Objects#constructor-making-a-value), [Memory Management](Memory-Management) |
 | 3 | `public`/`private`/`protected`/`internal`, enforced | **Incomplete** | `public` on top-level items is enforced across modules (OS2030); members are not enforced; the other three words do not exist | members private unless `public`, checked at run time; `private` accepted; `protected`/`internal` accepted and act as private (only the editor warns) | [Structures and Objects](Structures-and-Objects), [Language Reference](Language-Reference) |
-| 4 | Objects made without a keyword (`P(3)`) | **Incomplete** | yes: `P(3)` runs `Init`, `P { x = 1 }` | no: `new P(3)` is needed | [Structures and Objects](Structures-and-Objects) |
+| 4 | Objects made without a keyword (`P(3)`) | **Incomplete** | yes: `P(3)` runs the constructor, `P { x = 1 }` | no: `new P(3)` is needed | [Structures and Objects](Structures-and-Objects) |
 | 5 | `list<T>`/`map<K, V>`, literals, Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains, Find | **Incomplete** | `List<T>` and `Map<K, V>` with `Push`, `Pop`, `Length()`, `Has`, `Set`, `RemoveAt`, `Clear`...; no literals, no `foreach` over them, no `Add`, `Contains`, `Find`, `RemoveLast` | `[1, 2]` and `{"a": 1}` literals, `Add`, `Remove`, `RemoveAt`, `Clear`, `Count`, `Contains`, `Find`; no `RemoveLast`; element types not checked | [Arrays and Collections](Arrays-and-Collections), [Standard Library Reference](Standard-Library-Reference) |
 | 6 | `repeat N`, `repeat until`, `for i in a..b` | **Planned** | no (parse errors) | no: `repeat ...` and `a..b` are refused with "not in OkayScript yet" since 2026-12-04 (before, `repeat 3 { }` ran its block once and `for i in 0..3` ran zero times, without a word); `for i in range(0, 3)` works | [Functions and Control Flow](Functions-and-Control-Flow) |
 | 7 | Default parameters | **Implemented** | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
@@ -75,7 +75,7 @@ pass and the code that uses it is migrated. This table changes in the same chang
 | 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
 | 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |
 | 13 | One syntax for native and VM | **Planned** | module files | its own parser; since 2026-12-04 it refuses a module file at the `module` line instead of running it with float numbers (it printed `5000000000` for `5000000000 + 1`) | [Compiler Architecture](Compiler-Architecture), [Compiler Commands and Options](Compiler-Commands-and-Options) |
-| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names only; `okayscript migrate` is Planned | none | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names and declarations (functions, methods, constructors, destructors) of `.okay` files, wiki pages, C++ test strings and scenes; `okayscript migrate` is Planned | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
 | 15 | Tests for each point and this tracker | **Incomplete** | test folders `run/`, `bad/`, `panic/`, the benchmark check, the wiki example runner | VM tests in `okayscript/tests` and `tests/okayscript_cli` | this page |
 
 Fixed on 2026-12-04 while checking these points (no new syntax): the script VM refuses a module file; `repeat ...`,
@@ -95,7 +95,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 2 | First native programs (numbers, structs, functions, `unsafe`, system calls, static ELF) | **Done** | 2026-12-02 (section 15) | |
 | 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `string_view`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
 | 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47) | the `??` and `?.` operators of the design (not in the compiler); `extend` of a generic type, an interface with more than one base, methods with their own type parameters, `const` type parameters (OS2011) |
-| 5 | Ownership and the heap: moves, `own`/`ref`, `Cleanup`, `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
+| 5 | Ownership and the heap: moves, `own`/`ref`, destructors (then `Cleanup` methods), `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
 | 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
 | 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `std.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
@@ -123,7 +123,7 @@ in priority order. State on 2026-12-04:
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |
-| 8 | Heap, `Box`, `Cleanup`, moves | **Done** (`string_view` borrows not checked) |
+| 8 | Heap, `Box`, destructors (then `Cleanup` methods), moves | **Done** (`string_view` borrows not checked) |
 | 9 | `List`, `Map`, `string`, number formatting and parsing, sort | **Done** |
 | 10 | Interfaces with dynamic dispatch, `is`/`as` | **Done**, with default bodies, `extend`, a base interface, generic interfaces and generic structs implementing one (section 47) |
 | 11 | Function values and closures | **Done** |
@@ -147,7 +147,7 @@ The 1 MiB limit, as the compiler says it today:
 ```okayscript error=OS2021
 module big
 
-void main() {
+function main() {
     long[200000] a
     a[0] = 1
     print(a[0])
@@ -165,7 +165,7 @@ A `List` has no such limit:
 ```okayscript run
 module biglist
 
-void main() {
+function main() {
     List<long> a = List<long>()
     for (long i = 0; i < 200000; i++) {
         a.Push(i)

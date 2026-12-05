@@ -125,7 +125,7 @@ reads the program as a debug build (`when debug` is true): `okayscript check x.o
 ```okayscript check
 module hello
 
-void main() {
+function main() {
     print("Hello, world!")
 }
 ```
@@ -145,7 +145,7 @@ machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that t
 module args
 import std.os
 
-int main() {
+function main() -> int {
     List<string> a = os.Args()
     print(a.Length())
     for (unsigned long i = 1; i < a.Length(); i++) {
@@ -182,7 +182,7 @@ with OS2031, which names the target and the call:
 module rawopen
 import std.arch.linux_x64 as sys
 
-void main() {
+function main() {
     unsafe {
         sys.Syscall3(sys.OPEN, 0, 0, 0)
     }
@@ -213,11 +213,11 @@ that.
 ```okayscript panic
 module ov
 
-int Grow(int x) {
+function Grow(int x) -> int {
     return x * 2
 }
 
-void main() {
+function main() {
     int big = 2000000000
     print(Grow(big))
 }
@@ -234,11 +234,11 @@ The same program with `--release` wraps:
 ```okayscript run flags=--release
 module ov
 
-int Grow(int x) {
+function Grow(int x) -> int {
     return x * 2
 }
 
-void main() {
+function main() {
     int big = 2000000000
     print(Grow(big))
 }
@@ -263,11 +263,11 @@ library is printed too (about 8,800 lines for a two-function program in a debug 
 ```okayscript run
 module add
 
-long Add(long a, long b) {
+function Add(long a, long b) -> long {
     return a + b
 }
 
-void main() {
+function main() {
     print(Add(40, 2))
 }
 ```
@@ -378,11 +378,11 @@ The object needs no `main`. Without `--emit obj`, a file with no `main` is refus
 ```okayscript check
 module lib
 
-export "C" long okay_square(long x) {
+export "C" function okay_square(long x) -> long {
     return x * x
 }
 
-void main() {
+function main() {
 }
 ```
 
@@ -427,7 +427,7 @@ the lexer and parser and `OS2xxx` for the checker. As run:
 ```okayscript error=OS2002
 module bad
 
-void main() {
+function main() {
     int x = "five"
     print(x)
 }
@@ -467,7 +467,7 @@ not match its import name OS2029. `std.os.layer` is special: the target picks it
 ```okayscript file=geo.okay
 module geo
 
-public long Area(long w, long h) {
+public function Area(long w, long h) -> long {
     return w * h
 }
 ```
@@ -476,7 +476,7 @@ public long Area(long w, long h) {
 module main
 import geo
 
-void main() {
+function main() {
     print(geo.Area(6, 7))
 }
 ```

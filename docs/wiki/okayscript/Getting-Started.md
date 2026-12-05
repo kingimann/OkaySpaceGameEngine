@@ -61,7 +61,7 @@ A module file starts with `module` and a name. `main` is where the program start
 ```okayscript run
 module hello
 
-void main() {
+function main() {
     print("Hello, world!")
 }
 ```
@@ -71,7 +71,7 @@ Hello, world!
 ```
 
 - `module hello` names the module. It must be the first thing in the file (comments may come before it).
-- `void main()` takes nothing. It returns nothing (exit code 0) or an `int` (the exit code).
+- `function main()` takes nothing. It returns nothing (exit code 0) or an `int` (the exit code).
 - `print(x)` writes one number, `bool`, `char` or `string_view` and then a newline. `print()` writes only a newline.
 
 A slightly bigger program with a function, a loop and a variable:
@@ -79,11 +79,11 @@ A slightly bigger program with a function, a loop and a variable:
 ```okayscript run
 module squares
 
-int Square(int n) {
+function Square(int n) -> int {
     return n * n
 }
 
-void main() {
+function main() {
     int total = 0
     for (int i = 1; i <= 4; i++) {
         print(Square(i))
@@ -132,7 +132,7 @@ source line and a caret under the column, and ends with exit code 2.
 ```okayscript error=OS2002
 module oops
 
-void main() {
+function main() {
     int count = true
 }
 ```
@@ -150,7 +150,7 @@ program runs (an index out of range, an integer overflow, a division by zero) is
 ```okayscript panic
 module bounds
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     int i = 5
     print(a[i])
@@ -191,7 +191,7 @@ them.
 ```okayscript run exit=3
 module three
 
-int main() {
+function main() -> int {
     print("leaving with 3")
     return 3
 }
@@ -207,7 +207,7 @@ Command-line arguments come from `std.os`. `os.Args()` gives a `List<string>`; i
 module args
 import std.os
 
-void main() {
+function main() {
     List<string> a = os.Args()
     print(a.Length())
 }
@@ -242,11 +242,11 @@ public struct Point {
     int y
 }
 
-public int Dist(Point a, Point b) {
+public function Dist(Point a, Point b) -> int {
     return Abs(a.x - b.x) + Abs(a.y - b.y)
 }
 
-int Abs(int v) {
+function Abs(int v) -> int {
     if (v < 0) {
         return -v
     }
@@ -258,7 +258,7 @@ int Abs(int v) {
 module main
 import geo
 
-void main() {
+function main() {
     var p = geo.Point { x = 1, y = 2 }
     var q = geo.Point { x = 4, y = 6 }
     print(geo.Dist(p, q))

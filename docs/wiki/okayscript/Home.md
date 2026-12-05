@@ -22,10 +22,10 @@ Contents
 - **Our own language and compiler.** The lexer, parser, type checker, lowering, optimizer, machine-code writers and
   linkers are all written in this repository (`okayscript/`, `okayscript/native/`, `tools/okaycodegen/`). No code was
   taken from another compiler.
-- **Type-first, C-family syntax.** `int Add(int a, int b) { return a + b }`. Semicolons are optional. Types are known
+- **Type-first, C-family syntax.** `function Add(int a, int b) -> int { return a + b }`. Semicolons are optional. Types are known
   at compile time; there is no `null` (an optional value is `T?`).
 - **Memory without a garbage collector.** Values have one owner and are cleaned up when their owner ends (a
-  `Cleanup` method runs by itself). Parameters say whether they read (`T x`), change (`ref T x`) or take (`own T x`)
+  destructor runs by itself). Parameters say whether they read (`T x`), change (`ref T x`) or take (`own T x`)
   their argument, and the compiler checks it. `class` objects are reference-counted. Raw pointers (`ptr<T>`) exist but
   only inside `unsafe` blocks.
 - **Safe by default at run time.** Array indexes, slices, integer overflow and division by zero are checked. A failed
@@ -39,7 +39,7 @@ Contents
 ```okayscript run
 module hello
 
-void main() {
+function main() {
     print("Hello, world!")
 }
 ```

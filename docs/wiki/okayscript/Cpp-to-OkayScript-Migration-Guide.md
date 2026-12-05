@@ -13,7 +13,7 @@ first if you have never built an OkayScript program.
 - [Variables, numbers and casts](#variables-numbers-and-casts)
 - [Structs and methods](#structs-and-methods)
 - [Classes: shared objects (shared_ptr)](#classes-shared-objects-shared_ptr)
-- [RAII and destructors: Cleanup](#raii-and-destructors-cleanup)
+- [RAII and destructors](#raii-and-destructors)
 - [unique_ptr and moves: Box and own](#unique_ptr-and-moves-box-and-own)
 - [References and const references: ref and plain parameters](#references-and-const-references-ref-and-plain-parameters)
 - [Templates: generics](#templates-generics)
@@ -44,14 +44,15 @@ first if you have never built an OkayScript program.
 | struct / class by value | `struct` | copied on assignment; methods inside |
 | `std::shared_ptr<T>`, `weak_ptr` | `class`, `weak` field | counted references; no cycle collector |
 | `std::unique_ptr<T>` | `Box<T>` | one owner, freed at its end |
-| destructor | `void Cleanup(ref this)` | runs at scope end, newest first |
-| constructor | `void Init(ref this, ...)`, called as `T(args)` | or a literal `T { a = 1, b = 2 }` |
-| templates | generics `T Max<T>(T a, T b)`, constraints `<T: Shape>` | one compiled copy per type |
+| `R F(A a)` | `function F(A a) -> R` | the result type after `->`; nothing after the parameters for `void` |
+| destructor `~T()` | `destructor() { .. }` | runs at scope end, newest first |
+| constructor `T(..)` | `constructor(..) { .. }`, called as `T(args)` | or a literal `T { a = 1, b = 2 }`; one per type |
+| templates | generics `function Max<T>(T a, T b) -> T`, constraints `<T: Shape>` | one compiled copy per type |
 | virtual functions | `interface` + `struct S : I` | no inheritance of fields; an interface method may have a default body |
 | `#ifdef _WIN32` | `when os == windows { .. }` | only the kept branch is checked; no text preprocessor |
 | `do { } while (c);` | `do { } while (c)` | the same meaning |
 | `std::vector`, `std::unordered_map`, `std::string` | `List<T>`, `Map<K, V>`, `string` (and `string_view` for borrowed text) | in the prelude, no import needed |
-| exceptions | `T F() throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are enums (with data); no unwinding |
+| exceptions | `function F() -> T throws E`, `try F()`, `F() catch v`, `try { } catch (E e) { }` | errors are enums (with data); no unwinding |
 | `std::thread`, `std::mutex`, `std::atomic` | `spawn F(x)`, `Join()`, `sync.Mutex<T>`, `sync.Atomic<T>` | data races are compile errors |
 | undefined behaviour (overflow, out of bounds) | a panic with a stack trace (exit code 70) | overflow wraps with `--release` |
 | `std::cout << a << b` | `print(x)`: one value and a newline | build text with `string.Append...` |
@@ -69,7 +70,7 @@ int main() {
 ```okayscript run
 module hello
 
-void main() {
+function main() {
     print("Hello, world!")
 }
 ```
@@ -123,7 +124,7 @@ double d = a / 2;            // 3.0: integer division first
 ```okayscript run
 module numbers
 
-void main() {
+function main() {
     int a = 7
     long b = a                // widening within one signedness is implicit
     unsigned char c = (300 as unsigned int) as unsigned char
@@ -169,16 +170,16 @@ module vec
 struct Vec2 {
     float x
     float y
-    float Length2(this) {
+    function Length2(this) -> float {
         return x * x + y * y
     }
-    void Scale(ref this, float s) {
+    function Scale(ref this, float s) {
         x *= s
         y *= s
     }
 }
 
-void main() {
+function main() {
     Vec2 v = Vec2 { x = 3.0, y = 4.0 }
     print(v.Length2())
     v.Scale(2.0)
@@ -196,15 +197,16 @@ void main() {
 ```
 
 `this` reads (C++'s `const` method); `ref this` may change the struct. Fields are named directly inside methods.
-A struct literal must set every field that has no starting value (`float x = 1.0` gives one). A constructor is a method
-named `Init`; then `Vec2(1.0, 2.0)` calls it.
+A struct literal must set every field that has no starting value (`float x = 1.0` gives one). A constructor is written
+`constructor(float x0, float y0) { x = x0; y = y0 }` in the struct (no `this`, no result); then `Vec2(1.0, 2.0)` runs
+it. C++'s `float Length2() const` is `function Length2(this) -> float`: the result type comes after the parameters.
 
 ## Classes: shared objects (shared_ptr)
 
 **Status: Implemented** (all three targets).
 
 A `class` is an object on the heap with a reference count, like `std::shared_ptr<T>`: copying a reference adds one,
-a reference that ends takes one, and at zero `Cleanup` runs and the memory is freed. A `weak` field is a
+a reference that ends takes one, and at zero the destructor runs and the memory is freed. A `weak` field is a
 `std::weak_ptr`: it reads as `T?`. There is no cycle collector: two objects that hold each other strongly stay alive
 until a link is cut.
 
@@ -222,18 +224,18 @@ class Counter {
     long id
     long hits = 10
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Hit(ref this) {
+    function Hit(ref this) {
         hits += 1
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id * 100 + hits)
     }
 }
 
-void Run() {
+function Run() {
     Counter a = Counter(1)
     Counter b = a          // the same object: two references
     b.Hit()
@@ -241,11 +243,11 @@ void Run() {
     print(a == b)          // the same object
     {
         Counter c = Counter(2)
-    }                      // c ends: Cleanup prints 210
+    }                      // c ends: its destructor prints 210
     print(mem.LiveObjects())
-}                          // a and b end: Cleanup prints 111
+}                          // a and b end: the destructor prints 111
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
 }
@@ -262,9 +264,9 @@ true
 
 A plain `class` cannot go to another thread (OS2082); write `shareable class` for atomic counts.
 
-## RAII and destructors: Cleanup
+## RAII and destructors
 
-**Status: Implemented.** A struct with a `Cleanup(ref this)` method is cleaned up when its owner ends: at the end of
+**Status: Implemented.** A struct with a `destructor() { .. }` (C++'s `~T()`) is cleaned up when its owner ends: at the end of
 the scope (newest first), when it is overwritten, at `break` and `return`. A value that was moved away is not cleaned
 up twice (the compiler tracks moves that happen on some paths only).
 
@@ -280,16 +282,16 @@ module raii
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
 
-Res Make(int id) {
+function Make(int id) -> Res {
     return Res { id = id }
 }
 
-void main() {
+function main() {
     Res a = Make(1)
     Res b = Make(2)
     a = Make(3)              // the old a (1) is cleaned up first
@@ -309,7 +311,7 @@ void main() {
 -3
 ```
 
-`List`, `Map`, `string` and `Box` all have Cleanup, so a struct holding them needs nothing written: its fields end
+`List`, `Map`, `string` and `Box` all have destructors, so a struct holding them needs nothing written: its fields end
 with it. `std.mem`'s `LiveBlocks()` counts the heap blocks still in use; tests end with it at 0.
 
 ## unique_ptr and moves: Box and own
@@ -328,12 +330,12 @@ module moves
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
     print(r.id)
 }                            // r ends here
 
@@ -342,14 +344,14 @@ enum Tree {
     Node(long value, Box<Tree> left, Box<Tree> right),
 }
 
-long Sum(Tree t) {
+function Sum(Tree t) -> long {
     match (t) {
         Leaf => return 0
         Node(v, l, r) => return v + Sum(l.Get()) + Sum(r.Get())
     }
 }
 
-void main() {
+function main() {
     Res a = Res { id = 5 }
     Keep(own a)
     Tree t = Tree.Node(1, Box<Tree>(Tree.Node(2, Box<Tree>(Tree.Leaf), Box<Tree>(Tree.Leaf))), Box<Tree>(Tree.Leaf))
@@ -370,14 +372,14 @@ module usemoved
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
     }
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
 }
 
-void main() {
+function main() {
     Res a = Res { id = 5 }
     Keep(own a)
     print(a.id)
@@ -392,10 +394,10 @@ main.okay:15:11: error OS2059: `a` was moved on line 14: it cannot be used until
 
 | C++ | OkayScript |
 |---|---|
-| `void F(const Big& b)` | `void F(Big b)`: lent to read; a big struct is passed by address, not copied |
-| `void F(Big& b)` | `void F(ref Big b)`, called `F(ref x)` |
-| `int& At(size_t i)` | `ref int At(ref this, unsigned long i)`: a `ref` result is a place (`h.At(2) = 30`) |
-| `void F(Big b)` (a copy to change) | copy it into a local: `Big c = b` |
+| `function F(const Big& b)` | `function F(Big b)`: lent to read; a big struct is passed by address, not copied |
+| `function F(Big& b)` | `function F(ref Big b)`, called `F(ref x)` |
+| `int& At(size_t i)` | `function At(ref this, unsigned long i) -> ref int`: a `ref` result is a place (`h.At(2) = 30`) |
+| `function F(Big b)` (a copy to change) | copy it into a local: `Big c = b` |
 
 A plain parameter cannot be changed (OS2006); the caller must write `ref` at the call, so every change is visible
 where it happens.
@@ -407,13 +409,13 @@ void Swap(int& a, int& b) { int t = a; a = b; b = t; }
 ```okayscript run
 module refs
 
-void Swap(ref int a, ref int b) {
+function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-void main() {
+function main() {
     int x = 1
     int y = 2
     Swap(ref x, ref y)
@@ -444,7 +446,7 @@ template <class A, class B> struct Pair { A first; B second; };
 ```okayscript run
 module gen
 
-T Max<T>(T a, T b) {
+function Max<T>(T a, T b) -> T {
     if (a > b) return a
     return b
 }
@@ -454,7 +456,7 @@ struct Pair<A, B> {
     B second
 }
 
-void main() {
+function main() {
     print(Max(3, 7))
     print(Max(2.5, 1.5))
     print(Max<long>(10, -2))
@@ -494,20 +496,20 @@ std::vector<std::unique_ptr<Shape>> shapes;
 module shapes
 
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 
 struct Circle : Shape {
     double r
-    double Area(this) { return 3.0 * r * r }
+    function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) { return side * side }
+    function Area(this) -> double { return side * side }
 }
 
-void main() {
+function main() {
     List<Shape> shapes = List<Shape>()
     shapes.Push(Circle { r = 1.0 })
     shapes.Push(Square { side = 2.0 })
@@ -546,7 +548,7 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 ```okayscript run
 module coll
 
-void main() {
+function main() {
     List<long> l = List<long>()
     for (long i = 0; i < 5; i++) {
         l.Push(i * i)
@@ -600,7 +602,7 @@ enum Shape {
     Dot
 }
 
-long Area(Shape s) {
+function Area(Shape s) -> long {
     match (s) {
         Circle(r) => return 3 * r * r
         Rect(w, h) if w == h => return w * w
@@ -609,7 +611,7 @@ long Area(Shape s) {
     }
 }
 
-void main() {
+function main() {
     print(Area(Shape.Circle(2)))
     print(Area(Shape.Rect(2, 5)))
     int day = 3
@@ -637,7 +639,7 @@ reference that may be missing is written `Node?`.
 ```okayscript run
 module opt
 
-long? Find(long[4] xs, long want) {
+function Find(long[4] xs, long want) -> long? {
     for (unsigned long i = 0; i < 4; i++) {
         if (xs[i] == want) {
             return Optional<long>.Has(i as long)
@@ -646,7 +648,7 @@ long? Find(long[4] xs, long want) {
     return Optional<long>.None
 }
 
-void main() {
+function main() {
     long[4] xs = [5, 7, 9, 11]
     match (Find(xs, 9)) {
         Has(i) => print(i)
@@ -666,7 +668,7 @@ missing
 
 ## Exceptions: typed errors
 
-**Status: Implemented** (all three targets). A function that can fail says so: `T F(...) throws E`, where E is an
+**Status: Implemented** (all three targets). A function that can fail says so: `function F(...) -> T throws E`, where E is an
 enum (its cases may carry data, of any size, and may own a `string` or a `Box`). A small error comes back in a register
 next to the result, a larger one in a slot the caller gives: there are no tables, no unwinding and no cost on the path
 that works. Every call that can fail must be marked:
@@ -687,7 +689,7 @@ enum DivError {
     Negative,
 }
 
-long Div(long a, long b) throws DivError {
+function Div(long a, long b) -> long throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -697,11 +699,11 @@ long Div(long a, long b) throws DivError {
     return a / b
 }
 
-long Mean(long sum, long count) throws DivError {
+function Mean(long sum, long count) -> long throws DivError {
     return try Div(sum, count)
 }
 
-void main() {
+function main() {
     try {
         print(try Mean(10, 2))
         print(try Mean(10, 0))
@@ -729,11 +731,11 @@ module forgot
 
 enum E { Bad }
 
-long F() throws E {
+function F() -> long throws E {
     throw E.Bad
 }
 
-void main() {
+function main() {
     print(F())
 }
 ```
@@ -743,7 +745,7 @@ main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be igno
 ```
 
 What C++ exceptions do that typed errors do not: there is no `catch (...)` and no base class of errors (each function
-names one error enum); `Init`, `Cleanup`, `export "C"` and `extern "C"` functions and the function `spawn` starts
+names one error enum); constructors, destructors, `export "C"` and `extern "C"` functions and the function `spawn` starts
 cannot throw (OS2095). `main`, interface methods, lambdas and function values may throw when they say `throws E`; full
 rules: [Typed errors](Functions-and-Control-Flow#typed-errors-throws-try-catch). Bugs (out of bounds, overflow) are **panics**, not errors: they end the
 program with a stack trace, and no `catch` sees them.
@@ -757,15 +759,15 @@ that need cleanup are moved in) and can be returned or stored.
 ```okayscript run
 module lambdas
 
-int Apply((int, int) => int f, int x, int y) {
+function Apply((int, int) => int f, int x, int y) -> int {
     return f(x, y)
 }
 
-(int) => int MakeAdder(int n) {
+function MakeAdder(int n) -> (int) => int {
     return own (int x) => x + n
 }
 
-void main() {
+function main() {
     print(Apply((a, b) => a * b, 4, 5))
     int count = 0
     (int) => void bump = (int k) => { count += k }
@@ -798,12 +800,12 @@ module ops
 struct V2 {
     float x
     float y
-    V2 Plus(this, V2 o) { return V2 { x = x + o.x, y = y + o.y } }
-    V2 Times(this, float s) { return V2 { x = x * s, y = y * s } }
-    bool Equals(this, V2 o) { return x == o.x && y == o.y }
+    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
-void main() {
+function main() {
     V2 a = V2 { x = 1.0, y = 2.0 }
     V2 b = a + a * 2.0
     print(b.x)
@@ -840,14 +842,14 @@ import std.sync
 
 sync.Mutex<long> total
 
-void Add(long n, long step) {
+function Add(long n, long step) {
     for (long i = 0; i < n; i++) {
         var g = total.Lock()
         g.At() += step
     }
 }
 
-void main() {
+function main() {
     var a = spawn Add(10000, 1)
     var b = spawn Add(10000, 2)
     Add(10000, 3)
@@ -871,11 +873,11 @@ import std.thread
 
 long counter = 0
 
-void Bump() {
+function Bump() {
     counter += 1
 }
 
-void main() {
+function main() {
     var t = spawn Bump()
     t.Join()
 }
@@ -899,7 +901,7 @@ module ptrs
 
 struct Four { int a; int b; int c; int d }
 
-void main() {
+function main() {
     var f = Four { a = 0, b = 0, c = 0, d = 0 }
     unsafe {
         ptr<int> p = &f as ptr<int>
@@ -936,7 +938,7 @@ stack trace and ends with exit code 70):
 ```okayscript panic
 module oob
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     int i = 5
     print(a[0])

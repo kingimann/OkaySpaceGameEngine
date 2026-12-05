@@ -185,14 +185,14 @@ The fib program (it prints the 30th Fibonacci number):
 ```okayscript run flags=--release
 module fib
 
-long Fib(long n) {
+function Fib(long n) -> long {
     if (n < 2) {
         return n
     }
     return Fib(n - 1) + Fib(n - 2)
 }
 
-void main() {
+function main() {
     print(Fib(30))
 }
 ```

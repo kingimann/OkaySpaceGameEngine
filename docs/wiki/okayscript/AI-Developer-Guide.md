@@ -43,12 +43,12 @@ integer widths, no overflow checks) and may print a wrong answer without an erro
 module example
 import std.math
 
-// A function: result type first, then the name.
-long Square(long x) {
+// A function: `function`, the name, the parameters, then `->` and the result type.
+function Square(long x) -> long {
     return x * x
 }
 
-void main() {
+function main() {
     long n = 12
     print(Square(n))
     print(math.Sqrt(2.0))
@@ -78,13 +78,15 @@ item       = [ "public" ] ( func | struct | class | enum | interface | const | g
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
            | "export" "\"C\"" func                               // linux-x64 programs, or --emit obj
-func       = [ "unsafe" ] ( type | "void" | "ref" type ) ident [ "<" tparam { "," tparam } ">" ]
-             "(" [ param { "," param } ] ")" [ "throws" type ] block
+func       = [ "unsafe" ] "function" ident [ "<" tparam { "," tparam } ">" ]
+             "(" [ param { "," param } ] ")" [ "->" [ "ref" ] type ] [ "throws" type ] block   // no "->": no result
+ctor       = "constructor" "(" [ param { "," param } ] ")" block   // in a struct or class; no "this", no result
+dtor       = "destructor" "(" ")" block                            // in a struct or class; runs when the value ends
 tparam     = ident [ ":" ident { "+" ident } ]                   // T, T: Shape, T: Shape + Named
 param      = [ "ref" | "own" ] type ident [ "=" expr ]          // default values allowed
            | [ "ref" ] "this"                                    // first parameter of a method
-struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func } "}"
-class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func } "}"
+struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func | ctor | dtor } "}"
+class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func | ctor | dtor } "}"
 field      = [ "weak" ] type ident [ "=" expr ]                  // fields may be separated by ";" on one line
 enum       = "enum" ident [ tparams ] "{" case { "," case } [ "," ] "}"
 case       = ident [ "(" type ident { "," type ident } ")" ] [ "=" number ]
@@ -159,13 +161,14 @@ string escapes `\n \t \" \\ \u{...}`.
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
-| Methods | inside the struct, or added later with `extend T { .. }`; first parameter `this` (read) or `ref this` (change); fields named directly |
-| Constructors | a struct literal `P { x = 1, y = 2 }` (every field without a starting value set), or `P(args)` calling `Init(ref this, ...)` |
-| Cleanup | `void Cleanup(ref this)` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice |
+| Functions | `function Name(T a, U b) -> R { .. }`; no `->` for no result; `-> ref T` for a place in a parameter; `throws E` after the result. `R Name(..)` (the result type first) is OS2101 |
+| Methods | `function` inside the struct, or added later with `extend T { .. }`; first parameter `this` (read) or `ref this` (change); fields named directly |
+| Constructors | a struct literal `P { x = 1, y = 2 }` (every field without a starting value set), or `P(args)` running `constructor(params) { .. }` (no `this`: it fills in the new value; one per type) |
+| Destructors | `destructor() { .. }` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice; never called by hand |
 | Moves | a value needing cleanup moves on assignment, `own` argument, field store, return; the old name is dead (OS2059) |
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
 | Optional | `T?`, made by `Optional<T>.Has(v)` / `Optional<T>.None`, read with `match` (`Has(v) =>`, `None =>`) |
-| Errors | `T F() throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
+| Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
 | Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
@@ -182,7 +185,7 @@ shown; the `text` block under it is the real first line of the compiler's messag
 ```okayscript error=OS2012
 module m
 
-void main() {
+function main() {
     List<long> l = List<long>()
     l.Push(1)
     foreach (v in l) {
@@ -200,7 +203,7 @@ main.okay:6:19: error OS2012: `foreach` needs an array, a slice or a string_view
 ```okayscript error=OS1002
 module m
 
-void main() {
+function main() {
     int[3] xs = [1, 2, 3]
     for (x in xs) {
         print(x)
@@ -217,7 +220,7 @@ main.okay:5:12: error OS1002: expected the end of the statement, found 'in'
 ```okayscript error=OS2012
 module m
 
-void main() {
+function main() {
     long total = 5
     string_view s = "abc"
     print(total + s.length)
@@ -233,11 +236,11 @@ main.okay:6:17: error OS2012: `+` mixes long and unsigned long: convert one side
 ```okayscript error=OS2006
 module m
 
-void Bump(int n) {
+function Bump(int n) {
     n = n + 1
 }
 
-void main() {
+function main() {
     Bump(1)
 }
 ```
@@ -251,11 +254,11 @@ main.okay:4:5: error OS2006: `n` is a parameter: it can be read, not changed (`r
 ```okayscript error=OS2048
 module m
 
-void Bump(ref int n) {
+function Bump(ref int n) {
     n += 1
 }
 
-void main() {
+function main() {
     int x = 1
     Bump(x)
     print(x)
@@ -271,7 +274,7 @@ main.okay:9:10: error OS2048: `Bump` changes this argument: write `ref` before i
 ```okayscript error=OS2059
 module m
 
-void main() {
+function main() {
     string s = string("a")
     string t = s
     print(s.Length())
@@ -289,11 +292,11 @@ module m
 
 enum E { Bad }
 
-long F() throws E {
+function F() -> long throws E {
     throw E.Bad
 }
 
-void main() {
+function main() {
     print(F())
 }
 ```
@@ -307,19 +310,19 @@ main.okay:10:11: error OS2090: `F` can fail with E, and the error cannot be igno
 ```okayscript error=OS2008
 module m
 
-long Sign(long x) {
+function Sign(long x) -> long {
     if (x > 0) {
         return 1
     }
 }
 
-void main() {
+function main() {
     print(Sign(2))
 }
 ```
 
 ```text
-main.okay:3:6: error OS2008: `Sign` can reach its end without returning a value
+main.okay:3:10: error OS2008: `Sign` can reach its end without returning a value
 ```
 
 **9. A struct literal that leaves out a field** (give the field a starting value, or set it).
@@ -329,7 +332,7 @@ module m
 
 struct P { int x; int y }
 
-void main() {
+function main() {
     P p = P { x = 1 }
     print(p.x)
 }
@@ -351,6 +354,9 @@ variable twice to be changed in one call** (OS2049). **21. `math.WrappingMul` (a
 not have** (OS2100): the names used before 2026-12-04 (`i32` is now `int`, `u8` `unsigned char`, `i64` `long`, `u64`
 and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `string`), and C++ spellings outside the
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
+**23. The result type before the name** (OS2101): `long Add(long a)` is `function Add(long a) -> long` since
+2026-12-05, `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
+`destructor()`.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
 for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`. Every code has at least one test in
@@ -365,7 +371,7 @@ import std.math
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.
-long Parse(string_view s) throws ParseError {
+function Parse(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -379,13 +385,13 @@ long Parse(string_view s) throws ParseError {
 struct Stats {
     long count
     long total
-    void Add(ref this, long x) {
+    function Add(ref this, long x) {
         count += 1
         total += x
     }
 }
 
-void main() {
+function main() {
     // Build text with string, print it with AsStr().
     string line = string("sum=")
     // Index loop over a List.
@@ -453,13 +459,16 @@ Writing these gives an error; the compiler names a later stage for some of them.
   generic interfaces do exist since 2026-12-03.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
 - `const` generic parameters (`<const unsigned long N>`), template specialization.
-- Throwing from `Init`, `Cleanup`, `export "C"`/`extern "C"` functions, C function pointers or a function started with
+- Throwing from a constructor, a destructor, `export "C"`/`extern "C"` functions, C function pointers or a function started with
   `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
   says `throws E`.)
 - Spawning a lambda or a method (OS2080); write a function that takes its value with `own`.
 - Arrays over 1 MiB (OS2021).
 - `long long`, `short int`, `long double`, `signed`/`unsigned` alone, and the old names `i32`, `u8`, `f64`, `str`,
   `String`, `usize`, `byte`, `uint` (OS2100). `long` is 64-bit everywhere, also where C++ makes it 32-bit (Windows).
+- The result type before the name (`long F()`, `void F()`), and methods named `Init` or `Cleanup` for the constructor
+  and the destructor (OS2101, since 2026-12-05): write `function F() -> long`, `function F()`, `constructor(..)`,
+  `destructor()`.
 
 ## How to verify OkayScript you wrote
 
@@ -514,7 +523,7 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    (`bad/NAME.okay:4:16: error OS2002: ...`). A panic gets `panic/NAME.okay` with `panic/NAME.err` (the whole panic
    text) and `.out` if it printed first. A program of several files is a folder `NAME/` with `main.okay`.
 3. **New error codes** take the next free number: `grep -o '"OS2[0-9]*"' okayscript/native/src/*.cpp | sort -u |
-   tail -1` (OS2099 was the highest on 2026-12-04; OS1001 to OS1003 are the lexer and parser). Messages say what is
+   tail -1` (OS2101 was the highest on 2026-12-05; OS1001 to OS1003 are the lexer and parser). Messages say what is
    wrong and what to write instead, in plain words.
 4. **Run everything:** `bash okayscript/native/build.sh --test` (all three targets, interop, selfhost, thread stress,
    std.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)

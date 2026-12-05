@@ -60,7 +60,7 @@ module comments
 # another line comment
 /* a block
    comment */
-void main() {
+function main() {
     print(1) // after code
     print(2) # also after code
 }
@@ -88,9 +88,9 @@ Status: **Implemented**.
 ```okayscript run
 module lines
 
-int Add(int a, int b) { return a + b; }
+function Add(int a, int b) -> int { return a + b; }
 
-void main() { int x = 1; int y = 2; print(Add(x, y)); x = x
+function main() { int x = 1; int y = 2; print(Add(x, y)); x = x
     + 10
     print(x)
     print(Add(
@@ -142,7 +142,7 @@ Words with a meaning in module files:
 | `struct`, `class`, `shareable` | value types; reference-counted classes; `shareable class` for threads |
 | `enum`, `interface` | enums (plain or with data); interfaces |
 | `this` | the value a method is called on (`this`, `ref this`, `own this` as the first parameter) |
-| `ref`, `own` | parameter modes, and the same words at the call (`ref x`, `own x`); `ref T F(..)` a `ref` result |
+| `ref`, `own` | parameter modes, and the same words at the call (`ref x`, `own x`); `function F(..) -> ref T` a `ref` result |
 | `weak` | a field that does not keep a class object alive |
 | `unsafe` | an `unsafe` block or function: pointers and raw system calls |
 | `ptr` | `ptr<T>`, a raw pointer type |
@@ -157,7 +157,9 @@ Words with a meaning in module files:
 | `extend` | `extend T : I { methods }`: [adds methods and interfaces](Structures-and-Objects#extend-adding-methods-and-interfaces-to-a-type) to a struct or class declared elsewhere |
 | `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement) |
 | `true`, `false` | the two `bool` values |
-| `function` | refused in module files (OS2011): it is for script files |
+| `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
+| `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
+| `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
 | `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
@@ -220,7 +222,7 @@ Interpolated strings (`$"n = {n}"`) are **Planned** (OS2011).
 ```okayscript run
 module literals
 
-void main() {
+function main() {
     print(0xFF)
     print(0b1010)
     print(1e3)
@@ -344,7 +346,7 @@ Rules for the operands:
 ```okayscript run
 module ops
 
-void main() {
+function main() {
     print(2 + 3 * 4)
     print(10 - 2 - 3)
     print(7 / 2)
@@ -402,7 +404,7 @@ A literal converted with `as` takes the target type when it fits (`-1 as unsigne
 ```okayscript run
 module casts
 
-void main() {
+function main() {
     int x = 300
     print(x as unsigned char)
     print(x as signed char)
@@ -467,7 +469,7 @@ program:
 module newforms
 
 interface Named {
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "thing"                   // a default body
     }
 }
@@ -477,7 +479,7 @@ struct Box {
 }
 
 extend Box : Named {                     // Box gets the interface and one more method
-    long Twice(this) {
+    function Twice(this) -> long {
         return size * 2
     }
 }
@@ -488,7 +490,7 @@ when os == windows {
     const int kOsId = 1
 }
 
-void main() {
+function main() {
     long n = 0
     do {
         n += 3
@@ -513,16 +515,18 @@ thing
 Status: **Implemented** unless marked.
 
 ```text
-[public] R Name[<T, U: Iface>](params) [throws E] { body }     function (R is a type, or void)
-[public] ref R Name(params) { body }                            function whose result is a place in a parameter
-[public] unsafe R Name(params) { body }                         unsafe function: calls need an unsafe block
-export "C" R name(params) { body }                              callable from C
-extern "C" R name(params[, ...])                                a C function defined elsewhere (no body)
-extern "C" { R a(..)  R b(..) }                                 several of them
-[public] struct Name[<T>] [: Iface, Iface] { fields and methods }
-[public] [shareable] class Name[<T>] [: Iface] { fields and methods }
+[public] function Name[<T, U: Iface>](params) [-> R] [throws E] { body }   function (no -> R: it returns nothing)
+[public] function Name(params) -> ref R { body }                 function whose result is a place in a parameter
+[public] unsafe function Name(params) [-> R] { body }            unsafe function: calls need an unsafe block
+export "C" function name(params) [-> R] { body }                 callable from C
+extern "C" function name(params[, ...]) [-> R]                   a C function defined elsewhere (no body)
+extern "C" { function a(..) -> R  function b(..) }               several of them
+[public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor and methods }
+[public] [shareable] class Name[<T>] [: Iface] { fields, constructor, destructor and methods }
+constructor(params) { body }                                     in a struct or class: what T(args) runs
+destructor() { body }                                            in a struct or class: runs when the value ends
 [public] enum Name[<T>] [: base] { Case, Case(T a, U b), Case = 5 }
-[public] interface Name[<T>] [: Base] { R Method(this, T a) ... }   methods; a method with a body is a default
+[public] interface Name[<T>] [: Base] { function Method(this, T a) -> R ... }   a method with a body is a default
 extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
 when cond { items } [else when cond { items }] [else { items }] items kept only for some targets or build kinds
 [public] const [T] NAME = value                                  constant, worked out while compiling
@@ -534,7 +538,8 @@ when cond { items } [else when cond { items }] [else { items }] items kept only 
 Parameters: `T name`, `ref T name`, `own T name`, `T name = default` (defaults only on the last parameters, never on
 `ref`: OS2066). A method's first parameter may be `this`, `ref this` or `own this` (no word: it reads the value).
 Fields: `[public] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
-interface. A method cannot have its own type parameters yet (OS2011). There is no function overloading: two
+interface, with `function` like any other. A constructor and a destructor take no `this` (they always change the value
+being made or ended); a destructor takes no parameters; neither has a result type (OS2046). A method cannot have its own type parameters yet (OS2011). There is no function overloading: two
 functions with one name in one module is OS2004.
 
 A module variable starts with a value known while compiling (OS2020 otherwise) and cannot hold a value that needs
@@ -551,7 +556,7 @@ int counter
 var start = 7
 int[N] table
 
-int main() {
+function main() -> int {
     counter += 2
     table[1] = start
     print(counter)
@@ -595,7 +600,7 @@ Status: **Implemented**.
 ```okayscript file=shapes.okay
 module shapes
 
-public int Twice(int v) {
+public function Twice(int v) -> int {
     return v * 2
 }
 ```
@@ -605,7 +610,7 @@ module twonames
 import shapes
 import shapes as s
 
-void main() {
+function main() {
     print(shapes.Twice(4))
     print(s.Twice(5))
 }
@@ -636,11 +641,11 @@ Status: **Implemented** for top-level names; **Incomplete** for members.
 
 Status: **Implemented**.
 
-- Every program has exactly one `void main()` or `int main()` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
+- Every program has exactly one `function main()` or `function main() -> int` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
   (`main takes no parameters`) or another result type (`main returns int or nothing`) are OS2014.
-- `void main()` ends with exit code 0; `int main()` with the returned number. Arguments and the environment come from
+- `function main()` ends with exit code 0; `function main() -> int` with the returned number. Arguments and the environment come from
   `std.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
-- `main` may throw (`void main() throws E`): an error that leaves it is written on standard error with its place, and
+- `main` may throw (`function main() throws E`): an error that leaves it is written on standard error with its place, and
   the program ends with exit code 1 ([details](Functions-and-Control-Flow#a-main-that-throws)).
 
 ## Built-in functions
@@ -653,7 +658,7 @@ Status: **Implemented**. These need no import.
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
 | `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
-| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, or a struct with `unsigned long Hash()` |
+| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, or a struct with `function Hash() -> unsigned long` |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
 | `CheckIndex(i, n)` | panics with "index out of bounds" unless `i < n` |
 | `CleanupAt(p)` | in `unsafe`: runs the cleanup of the value `p` points at |
@@ -674,7 +679,7 @@ pointer needs no `unsafe`. See [Memory Management](Memory-Management).
 ```okayscript run
 module pointers
 
-void main() {
+function main() {
     int x = 1
     unsafe {
         ptr<int> p = &x
@@ -709,6 +714,8 @@ Every refusal is an error with a code; the compile stops at the first one and ex
 - **OS2089 to OS2095**: typed errors.
 - **OS2096 to OS2098**: classes.
 - **OS2099**: `when` (an unknown build constant or value, an `import` inside `when`).
+- **OS2100**: a type name OkayScript does not have (the names before 2026-12-04, C++ spellings it lacks).
+- **OS2101**: a declaration in the form before 2026-12-05 (the result type first, `Init`/`Cleanup` methods, `-> void`).
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:
@@ -716,7 +723,7 @@ Three refusals that surprise people coming from C, C++ or C#:
 ```okayscript error=OS1002
 module noternary
 
-void main() {
+function main() {
     int a = 1
     print(a > 0 ? 1 : 2)
 }
@@ -731,7 +738,7 @@ noternary.okay:5:17: error OS1002: expected ')', found '?'
 ```okayscript error=OS2011
 module nosuffix
 
-void main() {
+function main() {
     float x = 1.5f
 }
 ```
@@ -745,7 +752,7 @@ nosuffix.okay:4:15: error OS2011: a number suffix is not in the language: the ty
 ```okayscript error=OS2012
 module noconcat
 
-void main() {
+function main() {
     print("a" + "b")
 }
 ```

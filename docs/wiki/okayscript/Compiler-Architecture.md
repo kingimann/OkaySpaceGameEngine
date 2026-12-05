@@ -36,7 +36,7 @@ in, so a reader can go from a symptom to the code. Words a reader may not know a
                                     Lexer.cpp)                                    generics, moves, borrows,
                                                                                   races, errors)
                                                                                         │
-                       lowering (Lower.cpp): checks, Cleanup calls, error flags, vtables, trace sites
+                       lowering (Lower.cpp): checks, destructor calls, error flags, vtables, trace sites
                                                                                         v
                 OkayCodegen IR (tools/okaycodegen/ir) ─> optimizer (opt/) ─> selection + registers
                                                                               x64/select.cpp | arm64/select.cpp
@@ -143,7 +143,7 @@ that one). What it decides:
 - **Ownership** (design note 3): moves of values that need cleanup, use after move (OS2059), `own`/`ref` parameters,
   read-only parameters (OS2006), lending one thing twice in one call (OS2049), lambdas that borrow and must not
   outlive what they borrow (OS2064), where drop flags are needed (a move on some paths only).
-- **Classes**: counted references, `weak` fields, Init/field checks (OS2054), `shareable class` rules (OS2097, OS2098).
+- **Classes**: counted references, `weak` fields, constructor/field checks (OS2054), `shareable class` rules (OS2097, OS2098).
 - **Typed errors**: `throws`, `try`, `catch`, no ignored error (OS2089 to OS2095). The error comes back in the second
   result register (0: none) when it is up to 8 bytes and owns nothing; otherwise the caller passes the address of an
   error slot as a hidden argument and the register only says "failed" (design note 52). Interface methods and function
@@ -180,7 +180,7 @@ What lowering adds that the source does not show:
 |---|---|
 | Overflow checks on `+ - *` and unary `-` (branch to a call of `std.core.PanicSite`) | debug builds only (`LowerOptions::overflowChecks`) |
 | Bounds checks, division by zero, `MIN / -1`, shift width, `double as long` range | always |
-| `Cleanup` calls at scope end, overwrite, `break`, `return`; drop flags for moves on some paths | always |
+| destructor calls at scope end, overwrite, `break`, `return`; drop flags for moves on some paths | always |
 | The second result register for `throws` functions, and the branches after each `try` | when a function throws |
 | Reference count increments and decrements for `class` values (atomic for `shareable class`) | when classes are used |
 | vtables for interface values; closure environments | when used |
@@ -284,11 +284,11 @@ shows the caller's name with the inlined code's position. The same program, buil
 ```okayscript panic
 module tr
 
-long Pick(long[4] xs, long i) {
+function Pick(long[4] xs, long i) -> long {
     return xs[i]
 }
 
-void main() {
+function main() {
     long[4] xs = [1, 2, 3, 4]
     print(Pick(xs, 2))
     print(Pick(xs, 9))
@@ -305,7 +305,7 @@ panic: index out of bounds (index 9, length 4)
   at main (main.okay:10:11)
 ```
 
-With `--release` (as run): `panic: index out of bounds (index 9, length 4)` then only `  at main (tr.okay:4:14)`.
+With `--release` (as run): `panic: index out of bounds (index 9, length 4)` then only `  function main (tr.okay:4:14) -> at`.
 
 Debug information: Linux programs carry DWARF `.debug_line` (address to line), checked against the trace table by
 `tests/check_dwarf.cpp`, and `.eh_frame` with `.eh_frame_hdr`, so gdb and perf can walk the stack through OkayScript
@@ -394,6 +394,41 @@ vo.okay:2:1: `i32` is not a type in OkayScript any more: write `int`
 `.okbc` files written before the change still load: the old cast words in them are renamed when the file is read.
 Sources: `okayscript/src/Parser.cpp`, `okayscript/src/BytecodeFile.cpp`, the tests `okayscript/tests/test_errors.cpp`,
 `test_bytecode.cpp`, `tests/okayscript_cli/type_names.okay` and `old_type_name.okay`.
+
+Since 2026-12-05 a script file writes its functions and methods as module files do: `function Name(params) -> type`.
+The parameters and the result may have types or not (the VM is typed while it runs): `function F(a)` returns what its
+`return` gives, `function F(int a) -> int` converts the result to an `int` as a typed variable would. A class has
+`constructor(params) { ... }` (one per number of values, run by `new P(..)`) and may have one `destructor() { ... }`,
+which runs once the object's last reference has gone: when the function call that dropped it returns, or when the
+top-level code ends. A class it extends runs its own destructor after it. An object still referenced when the script
+stops, or held in a reference cycle, never runs it. The C#-style forms (`int F()`, `void Update()`, `public P(int h)`
+for a constructor) and `name(params) { }` with no word before it are refused at their first word with the same
+message as the native compiler's OS2101 (here with the code in the text, `error OS2101: ...`):
+
+```okayscript vm
+class Lamp {
+    public string name
+    constructor(string n) { name = n }
+    destructor() { print("off: " + name) }
+    public function Label() -> string { return "lamp " + name }
+}
+function Show() {
+    var l = new Lamp("desk")
+    print(l.Label())
+}
+Show()
+print("done")
+```
+
+```output
+lamp desk
+off: desk
+done
+```
+
+Sources: `okayscript/src/Parser.cpp` (FunctionAhead, ParseResultType, RefuseOldFunction, the class members),
+`okayscript/include/okayscript/detail/Runtime.ipp` (MakeInstance, RunDestructorsNow), the tests
+`okayscript/tests/test_parser.cpp` and `tests/okayscript_cli/constructor_destructor.okay`, `old_function_form.okay`.
 
 ## Self-hosting: the compiler in OkayScript
 

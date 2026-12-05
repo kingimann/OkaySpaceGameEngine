@@ -51,7 +51,7 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 module main
 import std.thread
 
-long SumRange(long from, long to) {
+function SumRange(long from, long to) -> long {
     long s = 0
     for (long i = from; i < to; i++) {
         s += i
@@ -59,7 +59,7 @@ long SumRange(long from, long to) {
     return s
 }
 
-string Greeting(own string name, long times) {
+function Greeting(own string name, long times) -> string {
     string out = string("")
     for (long i = 0; i < times; i++) {
         out.Append("hi ")
@@ -68,11 +68,11 @@ string Greeting(own string name, long times) {
     return out
 }
 
-void Work(int n) {
+function Work(int n) {
     print(n)
 }
 
-void main() {
+function main() {
     var a = spawn SumRange(0, 500000)
     var b = spawn SumRange(500000, 1000000)
     print(a.Join() + b.Join())
@@ -119,11 +119,11 @@ Transferable (OS2082); what `Shared<T>` holds must be Shareable (OS2083).
 module main
 import std.thread
 
-long Len(string_view s) {
+function Len(string_view s) -> long {
     return s.Length() as long
 }
 
-void main() {
+function main() {
     string text = string("hello")
     var h = spawn Len(text.AsStr())
     print(h.Join())
@@ -169,13 +169,13 @@ import std.sync
 sync.Atomic<long> hits
 sync.Atomic<bool> ready
 
-void Count(long n) {
+function Count(long n) {
     for (long i = 0; i < n; i++) {
         hits.Add(1, sync.Order.Relaxed)
     }
 }
 
-void main() {
+function main() {
     var a = spawn Count(100000)
     var b = spawn Count(100000)
     var c = spawn Count(100000)
@@ -205,7 +205,7 @@ true
 
 `sync.Mutex<T>` holds its data **inside** the lock, so the data cannot be reached without locking. `m.Lock()` waits
 until no other thread holds the lock and gives a `sync.Guard<T>`; `g.At()` changes the data and `g.Get()` reads it
-(each inside one statement). The lock is let go when the Guard ends (its `Cleanup`): at the end of its block, or
+(each inside one statement). The lock is let go when the Guard ends (its destructor): at the end of its block, or
 earlier if the Guard is put in a smaller `{ }` block.
 
 A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
@@ -219,14 +219,14 @@ import std.sync
 
 sync.Mutex<long> total
 
-void Add(long n, long step) {
+function Add(long n, long step) {
     for (long i = 0; i < n; i++) {
         var g = total.Lock()
         g.At() += step
     }
 }
 
-long Collect(own sync.Shared<sync.Mutex<List<long>>> seen, long n) {
+function Collect(own sync.Shared<sync.Mutex<List<long>>> seen, long n) -> long {
     for (long i = 0; i < n; i++) {
         var g = seen.Get().Lock()
         g.At().Push(i)
@@ -235,7 +235,7 @@ long Collect(own sync.Shared<sync.Mutex<List<long>>> seen, long n) {
     return g.Get().Length() as long
 }
 
-void main() {
+function main() {
     var a = spawn Add(50000, 1)
     var b = spawn Add(50000, 2)
     Add(50000, 3)
@@ -289,7 +289,7 @@ module main
 import std.thread
 import std.sync
 
-void Produce(own sync.Shared<sync.Channel<string>> ch, long n) {
+function Produce(own sync.Shared<sync.Channel<string>> ch, long n) {
     for (long i = 1; i <= n; i++) {
         string s = string("item ")
         s.AppendI64(i)
@@ -298,7 +298,7 @@ void Produce(own sync.Shared<sync.Channel<string>> ch, long n) {
     ch.Get().Close()
 }
 
-long Consume(own sync.Shared<sync.Channel<string>> ch) {
+function Consume(own sync.Shared<sync.Channel<string>> ch) -> long {
     long bytes = 0
     string got = string("")
     while (ch.Get().Receive(ref got)) {
@@ -307,7 +307,7 @@ long Consume(own sync.Shared<sync.Channel<string>> ch) {
     return bytes
 }
 
-void main() {
+function main() {
     var ch = sync.Shared<sync.Channel<string>>(sync.Channel<string>(4))
     var c = spawn Consume(ch.Clone())
     var p = spawn Produce(ch.Clone(), 100)
@@ -334,7 +334,7 @@ module main
 import std.thread
 import std.sync
 
-long SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) {
+function SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) -> long {
     long s = 0
     for (unsigned long i = first; i < end; i++) {
         s += data.Get().Get(i)
@@ -342,7 +342,7 @@ long SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned lon
     return s
 }
 
-void main() {
+function main() {
     List<long> l = List<long>()
     for (long i = 0; i < 100000; i++) {
         l.Push(i * 3)
@@ -362,7 +362,7 @@ void main() {
 module main
 import std.sync
 
-void main() {
+function main() {
     var data = sync.Shared<List<long>>(List<long>())
     data.Get().Push(5)
 }
@@ -380,7 +380,7 @@ main.okay:6:5: error OS2006: `Shared<List<long>>.Get` lends this place to be rea
 
 `thread.ParallelFor(job, count, parts)` cuts the range 0..count into `parts` ranges of nearly equal length, runs
 `job.Get().Run(first, end)` for each on its own thread, and returns when all are done. `job` is a
-`sync.Shared<J>`, where `J` is a struct with a method `void Run(this, unsigned long first, unsigned long end)`. Every thread reads the
+`sync.Shared<J>`, where `J` is a struct with a method `function Run(this, unsigned long first, unsigned long end)`. Every thread reads the
 job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` of 0 counts as 1, and more parts than
 items are cut down to `count`. A form that takes a lambda is not done yet.
 
@@ -392,7 +392,7 @@ import std.sync
 struct SumJob {
     sync.Atomic<long> total
 
-    void Run(this, unsigned long first, unsigned long end) {
+    function Run(this, unsigned long first, unsigned long end) {
         long s = 0
         for (unsigned long i = first; i < end; i++) {
             s += i as long
@@ -401,7 +401,7 @@ struct SumJob {
     }
 }
 
-void main() {
+function main() {
     var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
     thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
     print(job.Get().total.Load(sync.Order.SeqCst))
@@ -426,14 +426,14 @@ import std.thread
 
 threadlocal long counter = 5
 
-long Bump(long n) {
+function Bump(long n) -> long {
     for (long i = 0; i < n; i++) {
         counter++
     }
     return counter
 }
 
-void main() {
+function main() {
     counter = 100
     var a = spawn Bump(1000)
     var b = spawn Bump(2000)
@@ -458,7 +458,7 @@ thread (OS2082, OS2083). A `shareable class` counts with atomic operations and m
 `Channel`, inside a `Mutex` or `Shared`. In exchange:
 
 - every field must be Shareable (OS2097): numbers, `Atomic`, `Mutex`, `Channel`, `Shared`, other shareable classes;
-- fields are set only in `Init` and by starting values, then only read (OS2098); what changes goes through an `Atomic`
+- fields are set only in the constructor and by starting values, then only read (OS2098); what changes goes through an `Atomic`
   or `Mutex` field.
 
 ```okayscript run
@@ -471,12 +471,12 @@ shareable class Stats {
     sync.Mutex<List<long>> seen
     long limit
 
-    void Init(ref this, long l) {
+    constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    void Record(long v) {
+    function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -485,7 +485,7 @@ shareable class Stats {
     }
 }
 
-long Work(own Stats stats, long from, long to) {
+function Work(own Stats stats, long from, long to) -> long {
     long sum = 0
     for (long i = from; i < to; i++) {
         stats.Record(i)
@@ -494,7 +494,7 @@ long Work(own Stats stats, long from, long to) {
     return sum
 }
 
-void main() {
+function main() {
     Stats stats = Stats(1500)
     var h1 = spawn Work(stats, 0, 1000)
     var h2 = spawn Work(stats, 1000, 2000)
@@ -517,19 +517,19 @@ module main
 shareable class Config {
     long level
 
-    void Raise(ref this) {
+    function Raise(ref this) {
         level += 1
     }
 }
 
-void main() {
+function main() {
     Config c = Config { level = 1 }
     c.Raise()
 }
 ```
 
 ```text
-main.okay:7:9: error OS2098: `level` is a field of the shareable class Config: it is set by Init and then only read, as several threads may read it at once (keep what changes in an Atomic or a Mutex field)
+main.okay:7:9: error OS2098: `level` is a field of the shareable class Config: it is set by the constructor and then only read, as several threads may read it at once (keep what changes in an Atomic or a Mutex field)
             level += 1
             ^
 ```
@@ -548,11 +548,11 @@ import std.thread
 
 long counter
 
-void Bump() {
+function Bump() {
     counter++
 }
 
-void main() {
+function main() {
     var h = spawn Bump()
     h.Join()
 }
@@ -564,7 +564,7 @@ main.okay:7:5: error OS2084: `counter` is a module variable that every thread sh
         ^
 ```
 
-Two gaps the walk does not cover yet: calls through function values and interface values, and the implicit `Cleanup`
+Two gaps the walk does not cover yet: calls through function values and interface values, and the implicit destructor
 calls. `unsafe` code is trusted.
 
 ## Panics in threads
@@ -579,15 +579,15 @@ waits, so the two traces are never mixed. A panic is not passed to `Join`; there
 module main
 import std.thread
 
-long Divide(long a, long b) {
+function Divide(long a, long b) -> long {
     return a / b
 }
 
-long Worker(long n) {
+function Worker(long n) -> long {
     return Divide(100, n)
 }
 
-void main() {
+function main() {
     var h = spawn Worker(0)
     print(h.Join())
 }
@@ -625,10 +625,10 @@ repository's `okayscript/native/tests/bad/thread_*.err` and `class_*.err` files.
 ```okayscript error=OS2080
 module main
 
-void Work() {
+function Work() {
 }
 
-void main() {
+function main() {
     var h = spawn Work()
 }
 ```
@@ -645,7 +645,7 @@ import std.sync
 
 sync.Atomic<double> level
 
-void main() {
+function main() {
 }
 ```
 
@@ -681,16 +681,16 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 ```okayscript error=OS2011
 module main
 
-async void Load() {
+async function Load() {
 }
 
-void main() {
+function main() {
 }
 ```
 
 ```text
 main.okay:3:1: error OS2011: `async` is not in the language yet (a later stage)
-    async void Load() {
+    async function Load() {
     ^
 ```
 

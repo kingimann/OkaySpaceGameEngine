@@ -56,7 +56,7 @@ unlike C++ on Windows, where `long` is 32-bit.
 ```okayscript error=OS2100
 module oldname
 
-void main() {
+function main() {
     unsigned long n = 5
     i32 count = 3
 }
@@ -77,7 +77,7 @@ that type (OS2003). See [Language Reference](Language-Reference#literals).
 ```okayscript run
 module ints
 
-void main() {
+function main() {
     signed char small = -5
     int mid = 1000
     print(small + mid)
@@ -111,7 +111,7 @@ the program panics (exit code 70):
 ```okayscript panic
 module overflow
 
-void main() {
+function main() {
     signed char a = 127
     signed char b = 1
     print(a + b)
@@ -128,7 +128,7 @@ With `okayscript build --release` these operations wrap around instead (two's co
 ```okayscript run flags=--release
 module wraps
 
-void main() {
+function main() {
     int a = 2147483647
     a++
     print(a)
@@ -152,7 +152,7 @@ integer type):
 module wrapping
 import std.math
 
-void main() {
+function main() {
     unsigned int h = 4000000000
     print(math.WrappingAdd(h, 500000000 as unsigned int))
     print(math.WrappingMul(h, 3 as unsigned int))
@@ -177,7 +177,7 @@ Status: **Implemented**.
 ```okayscript error=OS2012
 module mixed
 
-void main() {
+function main() {
     int a = 1
     unsigned int b = 2
     var c = a + b
@@ -212,7 +212,7 @@ unless the place it goes to is `float`.
 ```okayscript run
 module floats
 
-void main() {
+function main() {
     double x = 3.7
     print(x as int)
     print(1e300 as int)
@@ -276,7 +276,7 @@ This is not C++'s `char`: there `char` is one byte and may be signed or unsigned
 ```okayscript run
 module chars
 
-void main() {
+function main() {
     char c = 'é'
     print(c as unsigned int)
     print(65 as char)
@@ -322,7 +322,7 @@ A `string_view` cannot be changed (`s[0] = 65` is OS2019). There is no `+` on st
 ```okayscript run
 module strs
 
-void main() {
+function main() {
     string_view s = "héllo"
     print(s.length)
     print(s[0])
@@ -357,7 +357,7 @@ Cutting a character in two panics:
 ```okayscript panic
 module cut
 
-void main() {
+function main() {
     string_view s = "héllo"
     print(s[0..2])
 }
@@ -399,7 +399,7 @@ return `false` for text that is not a number. Full list: [Standard Library Refer
 module strings
 import std.text
 
-void main() {
+function main() {
     string s = string("score: ")
     s.AppendI64(42)
     s.Push('!')
@@ -431,7 +431,7 @@ with the cases `None` and `Has(T value)`. Take it apart with `match`:
 ```okayscript run
 module optional
 
-int? Find(int[4] items, int wanted) {
+function Find(int[4] items, int wanted) -> int? {
     foreach (i, v in items) {
         if (v == wanted) {
             return Optional<int>.Has(i as int)
@@ -440,7 +440,7 @@ int? Find(int[4] items, int wanted) {
     return Optional<int>.None
 }
 
-void main() {
+function main() {
     int[4] items = [5, 8, 13, 21]
     match (Find(items, 13)) {
         Has(at) => print(at)
@@ -486,7 +486,7 @@ while compiling.
 ```okayscript run
 module sizes
 
-void main() {
+function main() {
     print(SizeOf<signed char>())
     print(SizeOf<long>())
     print(SizeOf<bool>())
@@ -538,7 +538,7 @@ var name = value    a variable whose type is the value's type
 ```okayscript error=OS2004
 module noshadow
 
-void main() {
+function main() {
     int x = 1
     {
         int x = 2
@@ -562,7 +562,7 @@ A variable declared without a value must be set on **every** path before it is r
 ```okayscript error=OS2007
 module beforeset
 
-void main() {
+function main() {
     int x
     int y = 2
     if (y > 1) {
@@ -601,7 +601,7 @@ const N = 3
 const long KB = 1 << 10
 const LIMIT = N * 100
 
-void main() {
+function main() {
     int[N] cells = [1, 2, 3]
     print(cells[N - 1])
     print(KB * 4)
@@ -636,12 +636,12 @@ module globals
 int calls
 long[4] history
 
-void Note(long v) {
+function Note(long v) {
     history[calls] = v
     calls += 1
 }
 
-void main() {
+function main() {
     Note(10)
     Note(20)
     print(calls)
@@ -667,7 +667,7 @@ literal `char`, a string literal `string_view`, `true`/`false` `bool`. Write the
 ```okayscript run
 module inference
 
-void main() {
+function main() {
     var a = 5
     var b = 1.5
     var c = 'x'

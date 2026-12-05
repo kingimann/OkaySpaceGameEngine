@@ -148,7 +148,7 @@ The same program, checked for each target:
 module portable
 import std.os
 
-void main() {
+function main() {
     List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
@@ -159,7 +159,7 @@ void main() {
 module portable
 import std.os
 
-void main() {
+function main() {
     List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
@@ -172,7 +172,7 @@ And run on this (linux-x64) machine:
 module portable
 import std.os
 
-void main() {
+function main() {
     List<string> a = os.Args()
     print(a.Length() > 0)
     print(os.CpuCount() > 0)
@@ -190,7 +190,7 @@ A raw Linux call that Windows has no equivalent for is refused for windows-x64 b
 module rawopen
 import std.arch.linux_x64 as sys
 
-void main() {
+function main() {
     unsafe {
         sys.Syscall3(sys.OPEN, 0, 0, 0)
     }
@@ -201,7 +201,7 @@ void main() {
 module rawopen
 import std.arch.linux_x64 as sys
 
-void main() {
+function main() {
     unsafe {
         sys.Syscall3(sys.OPEN, 0, 0, 0)
     }

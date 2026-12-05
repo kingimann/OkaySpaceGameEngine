@@ -35,7 +35,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 inside other values, or in the program's data (module variables).
 
 - An array without a value starts as zeros (every element). An array of a type that cannot start as zeros (a `string`,
-  which is made by its `Init`) must be given a value (OS2054).
+  which is made by its constructor) must be given a value (OS2054).
 - An **array literal** is `[1, 2, 3]`; its length must match the array's (OS2002). Literals nest:
   `var m = [[1, 2], [3, 4]]` is an array of two arrays of two numbers, read as `m[1][0]`.
 - `a.length` is N (an `unsigned long`); it cannot be assigned (OS2019).
@@ -49,7 +49,7 @@ module main
 
 const N = 5
 
-void main() {
+function main() {
     int[N] a
     for (int i = 0; i < 5; i++) {
         a[i] = i * 3
@@ -87,7 +87,7 @@ false
 ```okayscript panic
 module main
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     int i = 5
     print(a[i])
@@ -116,13 +116,13 @@ function can take arrays of every length.
 ```okayscript run
 module main
 
-void Fill(int[] s, int v) {
+function Fill(int[] s, int v) {
     for (unsigned long i = 0; i < s.length; i++) {
         s[i] = v + (i as int)
     }
 }
 
-int Sum(int[] s) {
+function Sum(int[] s) -> int {
     int t = 0
     foreach (x in s) {
         t += x
@@ -130,7 +130,7 @@ int Sum(int[] s) {
     return t
 }
 
-void main() {
+function main() {
     int[6] a
     Fill(a, 10)             // a is 10 11 12 13 14 15
     print(Sum(a))
@@ -154,20 +154,20 @@ void main() {
 ```okayscript error=OS2011
 module main
 
-int[] Middle(int[] s) {
+function Middle(int[] s) -> int[] {
     return s[1..2]
 }
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     print(Middle(a).length)
 }
 ```
 
 ```text
-main.okay:3:1: error OS2011: returning a slice is not in the language yet (stage 5: borrows)
-    int[] Middle(int[] s) {
-    ^
+main.okay:3:29: error OS2011: returning a slice is not in the language yet (stage 5: borrows)
+    function Middle(int[] s) -> int[] {
+                                ^
 ```
 
 ## Ranges
@@ -186,7 +186,7 @@ the start), `a[4..]` (to the end), `a[..]` (all). Ranges work on arrays, slices 
 ```okayscript run
 module main
 
-int Sum(int[] s) {
+function Sum(int[] s) -> int {
     int t = 0
     foreach (x in s) {
         t += x
@@ -194,7 +194,7 @@ int Sum(int[] s) {
     return t
 }
 
-void main() {
+function main() {
     int[10] a
     for (int i = 0; i < 10; i++) {
         a[i] = i
@@ -234,7 +234,7 @@ list.Length(); i++)`) and the slot loop for a Map ([below](#map)).
 ```okayscript run
 module main
 
-void main() {
+function main() {
     string_view[3] names = ["ann", "bob", "cy"]
     foreach (i, n in names) {
         print(i)
@@ -264,7 +264,7 @@ cy
 ```okayscript error=OS2012
 module main
 
-void main() {
+function main() {
     List<int> l = List<int>()
     foreach (x in l) {
         print(x)
@@ -290,7 +290,7 @@ and string literals, and [`std.text`](Standard-Library-Reference#stdtext-prelude
 ```okayscript run
 module main
 
-void main() {
+function main() {
     string_view s = "héllo"
     print(s.length)
     print(s[0])
@@ -325,19 +325,19 @@ cleaned up.
 | Member | What it does | Panics |
 |---|---|---|
 | `List<T>()` | an empty list | |
-| `unsigned long Length(this)` | the number of items | |
-| `void Push(ref this, own T value)` | adds at the end (the value moves in) | |
-| `T Pop(ref this)` | takes the last item out | `Pop on an empty List` |
-| `ref T Get(this, unsigned long i)` | item i, to read | `index out of bounds (index i, length n)` |
-| `ref T At(ref this, unsigned long i)` | item i, to change in place | same |
+| `function Length(this) -> unsigned long` | the number of items | |
+| `function Push(ref this, own T value)` | adds at the end (the value moves in) | |
+| `function Pop(ref this) -> T` | takes the last item out | `Pop on an empty List` |
+| `function Get(this, unsigned long i) -> ref T` | item i, to read | `index out of bounds (index i, length n)` |
+| `function At(ref this, unsigned long i) -> ref T` | item i, to change in place | same |
 | `list[i]`, `list[i] = v`, `list[i] += v` | `Get` / `At` through the index operator | same |
-| `void Insert(ref this, unsigned long i, own T value)` | puts a value at index i (0 to Length()), moving the rest up | same (i > Length()) |
-| `T RemoveAt(ref this, unsigned long i)` | takes item i out, moving the rest down | same |
-| `void Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | same |
-| `void Clear(ref this)` | cleans up every item; the room stays | |
-| `void Reserve(ref this, unsigned long need)` | makes room for at least `need` items in all | |
-| `void Sort(ref this)` | ascending by `<` | |
-| `void SortBy(ref this, (T, T) => bool before)` | in the order a function gives | whatever the function panics with |
+| `function Insert(ref this, unsigned long i, own T value)` | puts a value at index i (0 to Length()), moving the rest up | same (i > Length()) |
+| `function RemoveAt(ref this, unsigned long i) -> T` | takes item i out, moving the rest down | same |
+| `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | same |
+| `function Clear(ref this)` | cleans up every item; the room stays | |
+| `function Reserve(ref this, unsigned long need)` | makes room for at least `need` items in all | |
+| `function Sort(ref this)` | ascending by `<` | |
+| `function SortBy(ref this, (T, T) => bool before)` | in the order a function gives | whatever the function panics with |
 
 `Get`, `At` and the index give a place, not a copy (a `ref` result): `list.At(i).hp -= 5` changes the item, and the
 place is good only inside that statement. An item that needs cleanup cannot be copied out of a List (OS2058): take it
@@ -346,7 +346,7 @@ out with `Pop` or `RemoveAt`, or use it in place.
 ```okayscript run
 module main
 
-void main() {
+function main() {
     List<long> l = List<long>()
     for (long i = 0; i < 10; i++) {
         l.Push(i * i)
@@ -387,7 +387,7 @@ A list of lists, and a list of `string`s, work the same way; the inner values ar
 ```okayscript run
 module main
 
-void main() {
+function main() {
     List<List<int>> rows = List<List<int>>()
     for (int r = 0; r < 3; r++) {
         List<int> row = List<int>()
@@ -424,7 +424,7 @@ beta
 ```okayscript panic
 module main
 
-void main() {
+function main() {
     List<string> l = List<string>()
     string s = l.Pop()
 }
@@ -454,7 +454,7 @@ struct Player {
     int score
 }
 
-void main() {
+function main() {
     List<int> n = List<int>()
     n.Push(5)
     n.Push(-2)
@@ -496,15 +496,15 @@ slots are in use. A Map owns its keys and values.
 | Member | What it does | Panics |
 |---|---|---|
 | `Map<K, V>()` | an empty map | |
-| `unsigned long Length(this)` | the number of keys | |
-| `void Set(ref this, own K key, own V value)` | sets the value of `key` (an old value is cleaned up) | |
-| `bool Has(this, K key)` | is `key` there? | |
-| `ref V Get(this, K key)` | the value, to read | `the Map has no such key` |
-| `ref V At(ref this, K key)` | the value, to change in place | same |
+| `function Length(this) -> unsigned long` | the number of keys | |
+| `function Set(ref this, own K key, own V value)` | sets the value of `key` (an old value is cleaned up) | |
+| `function Has(this, K key) -> bool` | is `key` there? | |
+| `function Get(this, K key) -> ref V` | the value, to read | `the Map has no such key` |
+| `function At(ref this, K key) -> ref V` | the value, to change in place | same |
 | `map[key]`, `map[key] = v`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
-| `bool Remove(ref this, K key)` | removes the key and cleans up its key and value; `false` if it was not there | |
-| `unsigned long Slots(this)`, `bool Filled(this, unsigned long s)` | to walk every entry: slots 0 to Slots()-1, the filled ones hold an entry | `index out of bounds` |
-| `ref K KeyAt(this, unsigned long s)`, `ref V ValueAt(ref this, unsigned long s)` | the key and value in a filled slot | `this slot of the Map is empty` |
+| `function Remove(ref this, K key) -> bool` | removes the key and cleans up its key and value; `false` if it was not there | |
+| `function Slots(this) -> unsigned long`, `function Filled(this, unsigned long s) -> bool` | to walk every entry: slots 0 to Slots()-1, the filled ones hold an entry | `index out of bounds` |
+| `function KeyAt(this, unsigned long s) -> ref K`, `function ValueAt(ref this, unsigned long s) -> ref V` | the key and value in a filled slot | `this slot of the Map is empty` |
 
 `map[key] = v` does **not** add a key (it panics when the key is missing); use `Set` to add. A lookup that may miss is
 `Has` then `Get` (two searches; a single-search lookup is not in the library yet). The slot order is the hash order,
@@ -513,7 +513,7 @@ not the order keys were added: sort the keys yourself when order matters.
 ```okayscript run
 module main
 
-void main() {
+function main() {
     Map<string_view, int> counts = Map<string_view, int>()
     string_view text = "the cat and the dog and the bird"
     unsigned long start = 0
@@ -555,7 +555,7 @@ false
 ```okayscript panic
 module main
 
-void main() {
+function main() {
     Map<string_view, int> m = Map<string_view, int>()
     m["missing"] = 1
 }
@@ -572,7 +572,7 @@ panic: the Map has no such key
 **Status: Implemented.**
 
 A key type must be one of: a whole number, `bool`, `char`, a plain enum, `string_view`, or a struct with two methods,
-`unsigned long Hash(this)` and `bool Equals(this, T other)`. `string` has both, so `Map<string, V>` works. A struct key without
+`function Hash(this) -> unsigned long` and `function Equals(this, T other) -> bool`. `string` has both, so `Map<string, V>` works. A struct key without
 them is refused at the `Map` use (OS2010, "P has no method `Hash`").
 
 The intrinsics behind this are usable directly: `Hash(x)` gives an `unsigned long` (`HashU64` for whole numbers, bools, chars and
@@ -588,15 +588,15 @@ struct Cell {
     int x
     int y
 
-    unsigned long Hash(this) {
+    function Hash(this) -> unsigned long {
         return HashU64(((x as unsigned long) << 32) ^ (y as unsigned long & 4294967295))
     }
-    bool Equals(this, Cell o) {
+    function Equals(this, Cell o) -> bool {
         return x == o.x && y == o.y
     }
 }
 
-void main() {
+function main() {
     Map<Cell, string_view> board = Map<Cell, string_view>()
     board.Set(Cell { x = 1, y = 2 }, "rook")
     board.Set(Cell { x = -3, y = 0 }, "king")
@@ -633,7 +633,7 @@ with `string("text")`; `AsStr()` gives a `string_view` view of it. The full list
 ```okayscript run
 module main
 
-void main() {
+function main() {
     string s = string("total: ")
     s.AppendI64(42)
     s.Push(' ')
@@ -664,7 +664,7 @@ use, which is how the tests check that nothing leaks:
 ```okayscript run
 module main
 
-void Work() {
+function Work() {
     Map<int, List<string>> groups = Map<int, List<string>>()
     for (int i = 0; i < 20; i++) {
         string name = string("item")
@@ -680,7 +680,7 @@ void Work() {
     print(groups.Get(0).Length())
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

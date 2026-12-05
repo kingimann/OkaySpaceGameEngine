@@ -32,11 +32,20 @@ Contents
 Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
 
 ```text
-R Name(T1 a, T2 b) { ... }      returns a value of type R
-void Name(T1 a) { ... }         returns nothing
+function Name(T1 a, T2 b) -> R { ... }      returns a value of type R
+function Name(T1 a) { ... }                 returns nothing
 ```
 
-- The result type comes first, then the name, then the parameters. `function` is refused in module files (OS2011).
+- A function starts with `function`, then its name, then its parameters (each written `type name`), then `->` and
+  the result type; with nothing after the parameters it returns nothing (`-> void` is refused, OS2101). Prefixes go
+  before `function`: `public function`, `unsafe function`, `export "C" function`. Methods, interface methods,
+  `extern "C"` declarations and generic functions are written the same way (`function Max<T>(T a, T b) -> T`).
+- The old form with the result type first (`long Add(long a, long b)`, `void Run()`) is refused with OS2101, at its
+  first word, with what to write: ``a function is written `function Name(parameters) -> result`: write `function
+  Add(...) -> long` ``. `scripts/okayscript_migrate_types.py` rewrites old source (status: **Implemented**, since
+  2026-12-05).
+- `->` is for a declared result; function **types** and lambdas keep `=>`: `(int) => int`, `(int x) => x + 1`. A
+  function that returns a function value: `function Adder(long k) -> (long) => long`.
 - Functions can be written in any order and can call themselves (recursion) or each other. Any number of parameters
   is allowed, of any type (structs too).
 - There is **no overloading**: two functions with one name in one module is OS2004. Use different names or default
@@ -47,28 +56,28 @@ void Name(T1 a) { ... }         returns nothing
 ```okayscript run
 module recursion
 
-long Factorial(long n) {
+function Factorial(long n) -> long {
     if (n <= 1) {
         return 1
     }
     return n * Factorial(n - 1)
 }
 
-bool IsEven(unsigned int n) {
+function IsEven(unsigned int n) -> bool {
     if (n == 0) {
         return true
     }
     return IsOdd(n - 1)
 }
 
-bool IsOdd(unsigned int n) {
+function IsOdd(unsigned int n) -> bool {
     if (n == 0) {
         return false
     }
     return IsEven(n - 1)
 }
 
-void main() {
+function main() {
     print(Factorial(20))
     print(IsEven(10))
 }
@@ -101,21 +110,21 @@ How a parameter receives its argument is written on the parameter, and for `ref`
 ```okayscript run
 module modes
 
-void Bump(ref int n) {
+function Bump(ref int n) {
     n += 1
 }
 
-void Swap(ref int a, ref int b) {
+function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-void Keep(own string s) {
+function Keep(own string s) {
     print(s.AsStr())
 }
 
-void main() {
+function main() {
     int x = 5
     Bump(ref x)
     print(x)
@@ -138,11 +147,11 @@ Forgetting `ref`:
 ```okayscript error=OS2048
 module noref
 
-void Inc(ref int n) {
+function Inc(ref int n) {
     n += 1
 }
 
-void main() {
+function main() {
     int x = 1
     Inc(x)
 }
@@ -168,11 +177,11 @@ Status: **Implemented**.
 ```okayscript run
 module defaults
 
-int Add(int a, int b = 10, int c = 100) {
+function Add(int a, int b = 10, int c = 100) -> int {
     return a + b + c
 }
 
-void main() {
+function main() {
     print(Add(1))
     print(Add(1, 2))
     print(Add(1, 2, 3))
@@ -189,8 +198,8 @@ void main() {
 
 Status: **Implemented**.
 
-- `return value` gives the result; `return` alone ends a `void` function. A value in a `void` function, or none in a
-  function with a result, is OS2017.
+- `return value` gives the result; `return` alone ends a function with no result (nothing after its parameters). A
+  value in a function with no result, or none in a function with a result, is OS2017.
 - A function with a result must return on every path: if its end can be reached, it is OS2008. A path that ends in
   `panic(..)`, an endless loop with no `break`, or a `match` whose every arm returns, counts as not reaching the end.
 - A result can be any type: a number, a struct (copied out), a `string` or `List` (moved out), an enum, a `T?`.
@@ -199,7 +208,7 @@ Status: **Implemented**.
 ```okayscript error=OS2008
 module noreturn
 
-int Sign(int v) {
+function Sign(int v) -> int {
     if (v > 0) {
         return 1
     } else if (v < 0) {
@@ -207,15 +216,15 @@ int Sign(int v) {
     }
 }
 
-void main() {
+function main() {
     print(Sign(3))
 }
 ```
 
 ```text
-noreturn.okay:3:5: error OS2008: `Sign` can reach its end without returning a value
-    int Sign(int v) {
-        ^
+noreturn.okay:3:10: error OS2008: `Sign` can reach its end without returning a value
+    function Sign(int v) -> int {
+             ^
 ```
 
 Fix: end with `return 0`, or make the last branch a plain `else`.
@@ -224,7 +233,7 @@ Fix: end with `return 0`, or make the last branch a plain `else`.
 
 Status: **Implemented**.
 
-`ref T Name(..)` returns a **place** inside one of its parameters instead of a copy. The call can be read, assigned
+`function Name(..) -> ref T` returns a **place** inside one of its parameters instead of a copy. The call can be read, assigned
 to, passed on as `ref`, or used to call a method, within the statement. The compiler proves that the place really is
 inside a `ref` parameter (or a read parameter, then it is read-only), and refuses anything else, such as a local
 variable (OS2061).
@@ -236,11 +245,11 @@ struct Grid {
     int[4] cells
 }
 
-ref int Cell(ref Grid g, unsigned long i) {
+function Cell(ref Grid g, unsigned long i) -> ref int {
     return g.cells[i]
 }
 
-void main() {
+function main() {
     Grid g = Grid { cells = [0, 0, 0, 0] }
     Cell(ref g, 2) = 7
     Cell(ref g, 2) += 1
@@ -258,7 +267,7 @@ void main() {
 
 Status: **Implemented**.
 
-`R Name<T, U>(..)` declares type parameters. The compiler makes one copy of the function per list of type arguments
+`function Name<T, U>(..) -> R` declares type parameters. The compiler makes one copy of the function per list of type arguments
 it is used with (monomorphization), so a generic call costs the same as a normal one.
 
 - Type arguments are worked out from the arguments and from where the result goes (`Biggest(3, 9)` is
@@ -273,7 +282,7 @@ it is used with (monomorphization), so a generic call costs the same as a normal
 ```okayscript run
 module generics
 
-T Biggest<T>(T a, T b) {
+function Biggest<T>(T a, T b) -> T {
     if (a > b) {
         return a
     }
@@ -281,18 +290,18 @@ T Biggest<T>(T a, T b) {
 }
 
 interface Named {
-    string_view Name(this)
+    function Name(this) -> string_view
 }
 
 struct Cat : Named {
-    string_view Name(this) { return "cat" }
+    function Name(this) -> string_view { return "cat" }
 }
 
-void Greet<T: Named>(T who) {
+function Greet<T: Named>(T who) {
     print(who.Name())
 }
 
-void main() {
+function main() {
     print(Biggest(3, 9))
     print(Biggest<double>(2.5, 1.0))
     print(Biggest('a', 'q'))
@@ -326,19 +335,19 @@ Status: **Implemented**.
 ```okayscript run
 module lambdas
 
-int Apply((int) => int f, int v) {
+function Apply((int) => int f, int v) -> int {
     return f(v)
 }
 
-int Double(int v) {
+function Double(int v) -> int {
     return v * 2
 }
 
-(int) => int MakeAdder(int k) {
+function MakeAdder(int k) -> (int) => int {
     return own (int v) => v + k
 }
 
-void main() {
+function main() {
     print(Apply(Double, 4))
     print(Apply((v) => v * v, 5))
     int total = 0
@@ -370,11 +379,11 @@ Keeping a borrowing lambda too long:
 ```okayscript error=OS2064
 module escape
 
-(int) => int Bad(int k) {
+function Bad(int k) -> (int) => int {
     return (int v) => v + k
 }
 
-void main() {
+function main() {
     print(Bad(1)(2))
 }
 ```
@@ -395,7 +404,7 @@ optional for a single statement; `else if` chains work.
 ```okayscript run
 module ifs
 
-void main() {
+function main() {
     int a = 5
     if (a > 3) print("big") else print("small")
     if (a > 9) {
@@ -429,7 +438,7 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
 ```okayscript run
 module loops
 
-void main() {
+function main() {
     for (int i = 0; i < 3; i++) {
         print(i)
     }
@@ -474,7 +483,7 @@ Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, 
 module dowhile
 
 // Count the digits of a number: 0 has one digit, so the body must run at least once.
-long Digits(long v) {
+function Digits(long v) -> long {
     long n = v
     long count = 0
     do {
@@ -484,7 +493,7 @@ long Digits(long v) {
     return count
 }
 
-void main() {
+function main() {
     print(Digits(0))
     print(Digits(12345))
 
@@ -530,7 +539,7 @@ Forgetting the `while` part:
 ```okayscript error=OS1002
 module nowhile
 
-void main() {
+function main() {
     int a = 0
     do {
         a += 1
@@ -558,7 +567,7 @@ structs is refused (OS2012); use an index loop (`for (unsigned long i = 0; i < l
 ```okayscript run
 module foreachs
 
-void main() {
+function main() {
     int[4] a = [3, 1, 4, 1]
     int sum = 0
     foreach (v in a) {
@@ -599,7 +608,7 @@ There are no labels: to leave two loops, use a `bool` or a function with `return
 ```okayscript run
 module breaks
 
-void main() {
+function main() {
     int k = 0
     while (true) {
         k++
@@ -646,7 +655,7 @@ module switches
 
 enum Dir : unsigned char { North, East, South, West }
 
-void main() {
+function main() {
     for (int v = 1; v <= 4; v++) {
         switch (v) {
             case 1, 2:
@@ -714,7 +723,7 @@ enum Shape {
     Dot
 }
 
-double Area(Shape s) {
+function Area(Shape s) -> double {
     match (s) {
         Circle(r) => return 3.0 * r * r
         Rect(w, h) if w == h => return w * w
@@ -723,7 +732,7 @@ double Area(Shape s) {
     }
 }
 
-void Describe(int n) {
+function Describe(int n) {
     match (n) {
         0 => print("zero")
         1 => print("one")
@@ -731,7 +740,7 @@ void Describe(int n) {
     }
 }
 
-void main() {
+function main() {
     print(Area(Shape.Circle(1.0)))
     print(Area(Shape.Rect(2.0, 2.0)))
     print(Area(Shape.Rect(2.0, 3.0)))
@@ -762,7 +771,7 @@ module missing
 
 enum Color { Red, Green, Blue }
 
-void main() {
+function main() {
     Color c = Color.Green
     match (c) {
         Red => print("red")
@@ -809,24 +818,24 @@ module whens
 // At the top of a file: whole items for one target.
 when os == windows {
     const long kSep = 92                  // '\'
-    string_view OsName() {
+    function OsName() -> string_view {
         return "windows"
     }
 } else when os == linux {
     const long kSep = 47                  // '/'
-    string_view OsName() {
+    function OsName() -> string_view {
         return "linux"
     }
 }
 
 // A branch that is not taken is parsed but not checked, so it may name what exists only on another target.
 when os == windows && arch == arm64 {
-    void NotBuiltAnywhereYet() {
+    function NotBuiltAnywhereYet() {
         NoSuchFunction()
     }
 }
 
-void main() {
+function main() {
     print(OsName())
     print(kSep)
     // Inside a function: a block of its own.
@@ -860,7 +869,7 @@ A misspelled value:
 ```okayscript error=OS2099
 module whentypo
 
-void main() {
+function main() {
     when os == linxu {
         print("never")
     }
@@ -882,7 +891,7 @@ A function that can fail says so with `throws E`, where `E` is an **error enum**
 
 | Form | Meaning |
 |---|---|
-| `R F(..) throws E { .. }` | F can fail with an error of type `E` |
+| `function F(..) -> R throws E { .. }` | F can fail with an error of type `E` |
 | `throw E.Case` | fail: the error goes to the enclosing `try` block, or out of the function |
 | `try F(args)` | call F; if it fails, pass the error on the same way as `throw` |
 | `F(args) catch value` | call F; if it fails, use `value` instead (worked out only then) |
@@ -907,7 +916,7 @@ Rules:
   OS2095); function values and lambdas whose type says so (`(long) => long throws E`; a lambda made for a plain
   function type that uses `throw` or `try` is OS2091); functions with a `ref` result; and `main` (see below).
 - **What cannot throw** (OS2095): `export "C"` functions and `extern "C"` declarations (C sees no error of ours), C
-  function pointers, `Init` (write a function that makes the value and throws), `Cleanup` (it runs on every way out),
+  function pointers, a constructor (write a function that makes the value and throws), a destructor (it runs on every way out),
   and a function started with `spawn` (a thread has no caller to pass the error to).
 - An owned error is cleaned up like any value: `F(..) catch value` drops the error it does not use, and the name in
   `catch (E e)` owns it until the end of its block (unless the block moves it on with `throw e`).
@@ -922,7 +931,7 @@ enum ParseError {
     BadChar(int at)
 }
 
-long ParseDec(string_view s) throws ParseError {
+function ParseDec(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -936,11 +945,11 @@ long ParseDec(string_view s) throws ParseError {
     return v
 }
 
-long Sum(string_view a, string_view b) throws ParseError {
+function Sum(string_view a, string_view b) -> long throws ParseError {
     return try ParseDec(a) + try ParseDec(b)
 }
 
-void Show(string_view s) {
+function Show(string_view s) {
     print(ParseDec(s) catch -1)
     try {
         print(try Sum(s, "1"))
@@ -952,7 +961,7 @@ void Show(string_view s) {
     }
 }
 
-void main() {
+function main() {
     Show("41")
     Show("")
     Show("4x")
@@ -975,14 +984,14 @@ module ignored
 
 enum E { Bad }
 
-int Get(int v) throws E {
+function Get(int v) -> int throws E {
     if (v < 0) {
         throw E.Bad
     }
     return v
 }
 
-void main() {
+function main() {
     print(Get(1))
 }
 ```
@@ -1010,12 +1019,12 @@ enum ParseError {
 
 // An interface method that throws: its implementations must say the same.
 interface Source {
-    long Read(this, long i) throws ParseError
+    function Read(this, long i) -> long throws ParseError
 }
 
 struct Table : Source {
     long size
-    long Read(this, long i) throws ParseError {
+    function Read(this, long i) -> long throws ParseError {
         if (i >= size) {
             throw ParseError.At(i, 7)
         }
@@ -1023,19 +1032,19 @@ struct Table : Source {
     }
 }
 
-long Pull(Source s, long i) throws ParseError {
+function Pull(Source s, long i) -> long throws ParseError {
     return try s.Read(i)
 }
 
 // A `ref` result with an error: the place can be changed through `try`.
-ref long Slot(ref List<long> xs, unsigned long i) throws ParseError {
+function Slot(ref List<long> xs, unsigned long i) -> ref long throws ParseError {
     if (i >= xs.Length()) {
         throw ParseError.Named(string("no such slot"))
     }
     return xs.At(i)
 }
 
-void Report(ParseError e) {
+function Report(ParseError e) {
     match (e) {
         Empty => print("empty")
         At(line, col) => print(line * 100 + col)
@@ -1043,7 +1052,7 @@ void Report(ParseError e) {
     }
 }
 
-void main() {
+function main() {
     Table t = Table { size = 2 }
     try {
         print(try Pull(t, 1))
@@ -1085,7 +1094,7 @@ no such slot
 
 ### A main that throws
 
-`void main() throws E` and `int main() throws E` are allowed. When an error leaves `main`, the cleanups a `return`
+`function main() throws E` and `function main() -> int throws E` are allowed. When an error leaves `main`, the cleanups a `return`
 would run happen first, then the program writes the error's case and the place it left from on standard error and
 ends with exit code **1** (a panic ends with 70). A `main` that throws and does not fail ends as any `main` does.
 
@@ -1097,14 +1106,14 @@ enum LoadError {
     TooBig(int size),
 }
 
-long Load(long n) throws LoadError {
+function Load(long n) -> long throws LoadError {
     if (n > 3) {
         throw LoadError.TooBig(n as int)
     }
     return n * 10
 }
 
-void main() throws LoadError {
+function main() throws LoadError {
     print(try Load(2))
     print(try Load(5))
     print("not reached")
@@ -1135,11 +1144,11 @@ caught. `panic("message")` makes one by hand (the message must be a string liter
 ```okayscript panic
 module trace
 
-int Pick(int[3] a, int i) {
+function Pick(int[3] a, int i) -> int {
     return a[i]
 }
 
-void main() {
+function main() {
     int[3] a = [1, 2, 3]
     print(Pick(a, 1))
     print(Pick(a, 7))
@@ -1163,17 +1172,17 @@ The full list of panic messages is on [Common Errors and Solutions](Common-Error
 
 Status: **Implemented**.
 
-`unsafe R Name(..)` marks a function whose callers must be inside an `unsafe` block (OS2009 otherwise). Inside it,
+`unsafe function Name(..) -> R` marks a function whose callers must be inside an `unsafe` block (OS2009 otherwise). Inside it,
 pointer operations are allowed without another block. Use it for functions that take raw pointers and trust them.
 
 ```okayscript run
 module unsafefn
 
-unsafe int Peek(ptr<int> p) {
+unsafe function Peek(ptr<int> p) -> int {
     return *p
 }
 
-void main() {
+function main() {
     int x = 7
     unsafe {
         print(Peek(&x))

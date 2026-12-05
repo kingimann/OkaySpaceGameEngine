@@ -30,7 +30,7 @@ hold any value and scoping is dynamic. In a module file every value has a fixed 
 module files; the script mode is in `docs/scripting/okayscript.md`.
 
 **Does it look like C, C++ or C#?**
-The surface is C-family and type-first (`int Add(int a, int b) { .. }`, `for`, `while`, `switch`), with optional
+The surface is C-family and type-first (`function Add(int a, int b) -> int { .. }`, `for`, `while`, `switch`), with optional
 semicolons. The rules are its own: parameter modes (`ref`, `own`), no `null`, no implicit narrowing, `switch` without
 fall-through, `match` that must cover every case, typed errors. The
 [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide) maps C++ habits to OkayScript.
@@ -85,7 +85,7 @@ ready-made "read a line from standard input" function yet; reading standard inpu
 ## Memory, safety and errors
 
 **Is there a garbage collector?**
-No. Every value has one owner and is cleaned up when the owner ends (a `Cleanup` method runs by itself, then the
+No. Every value has one owner and is cleaned up when the owner ends (a destructor runs by itself, then the
 fields are cleaned up). Values move instead of being copied when they own memory, and the compiler refuses using a
 moved value (OS2059). `class` objects are shared and reference-counted; there is no cycle collector, so use `weak`
 fields for back links. See [Memory Management](Memory-Management).
@@ -110,7 +110,7 @@ In a normal build, overflow of `+ - *`, unary `-`, `++` and `--` panics. With `o
 shifts past the width always panic.
 
 **Are there exceptions?**
-No exceptions and no unwinding. Errors are typed values: `R F(..) throws E`, `throw`, `try F(..)`, `F(..) catch v`,
+No exceptions and no unwinding. Errors are typed values: `function F(..) -> R throws E`, `throw`, `try F(..)`, `F(..) catch v`,
 `try { } catch (E e) { }`, and the compiler refuses an ignored error (OS2090). Panics are for bugs and cannot be
 caught. See [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 

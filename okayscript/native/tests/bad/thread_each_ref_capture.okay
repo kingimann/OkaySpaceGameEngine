@@ -1,0 +1,9 @@
+// Design note 71: lending a borrowed local with `ref` from a task would let it change while other tasks read it.
+import okay.thread
+function Bump(ref long x) {
+    x += 1
+}
+long hits = 0
+thread.Each(10, 2, (a, b) => {
+    Bump(ref hits)
+})

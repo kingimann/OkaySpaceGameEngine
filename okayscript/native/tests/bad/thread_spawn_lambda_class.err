@@ -1,0 +1,1 @@
+bad/thread_spawn_lambda_class.okay:8:15: error OS2082: the lambda `spawn` runs uses `n`, and a Node cannot go to another thread: Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

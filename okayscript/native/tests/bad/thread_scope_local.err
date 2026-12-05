@@ -1,0 +1,1 @@
+bad/thread_scope_local.okay:6:27: error OS2173: a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits for its tasks: declare `mine` before thread.Scope (or give the value to the task with Gather)

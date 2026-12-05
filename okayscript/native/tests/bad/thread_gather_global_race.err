@@ -1,0 +1,1 @@
+bad/thread_gather_global_race.okay:6:5: error OS2084: `calls` is a module variable that every thread shares, and `Count` runs on the threads thread.Gather starts (bad/thread_gather_global_race.okay:10) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value

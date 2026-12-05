@@ -1,0 +1,1 @@
+bad/thread_throwing_direct.okay:9:31: error OS2170: `GatherThrowing` is what a call of `Gather` becomes when its lambda can fail: call `Gather` (its lambda is checked there)

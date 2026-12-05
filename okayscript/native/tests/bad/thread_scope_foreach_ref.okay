@@ -1,0 +1,11 @@
+// Design note 71: `foreach (ref x in xs)` changes the items: not in a task that borrows xs.
+import okay.thread
+List<long> xs = List<long>()
+xs.Push(1)
+thread.Scope((s) => {
+    s.Start(() => {
+        foreach (ref x in xs) {
+            x = 2
+        }
+    })
+})

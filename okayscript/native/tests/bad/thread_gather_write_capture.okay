@@ -1,0 +1,7 @@
+// Design note 71: a task of thread.Gather reads the caller's locals while other tasks do: it cannot change one.
+import okay.thread
+long count = 0
+List<long> r = thread.Gather(4, (i) => {
+    count += 1
+    return count
+})

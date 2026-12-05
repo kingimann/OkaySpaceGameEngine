@@ -1,0 +1,11 @@
+// Design note 71: a raw pointer is not checked across threads, even read only.
+import okay.thread
+long v = 4
+unsafe {
+    ptr<long> p = &v
+    List<long> r = thread.Gather(2, (i) => {
+        unsafe {
+            return p[0]
+        }
+    })
+}

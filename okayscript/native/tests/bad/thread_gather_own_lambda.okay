@@ -1,0 +1,4 @@
+// Design note 71: an `own` lambda keeps copies that every task would share and the first one would clean up.
+import okay.thread
+long k = 2
+List<long> r = thread.Gather(3, own (unsigned long i) => k)

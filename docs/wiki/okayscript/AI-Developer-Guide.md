@@ -193,6 +193,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Queries (round E6) | `xs.Keep((x) => x > 3).Convert((x) => x * 2).Total()`, `units.CountOf((u) => u.hp > 0)`, `foreach (i, x in xs.Indexed())`, `names.SortedBy((n) => n.Length())`, `items.Grouped((i) => i.kind)`, `words.Joined(", ")`, `(0..n).Convert(..)`, `Iterate(1, (x) => x * 2).First(10)`: compiled into the hand-written loop (no cost); a lambda in a query is one expression (OS2164); a view is walked where written (`var v = xs.Keep(..)` is OS2165: end it with `.ToList()`) |
 | Generics with lambdas (round E6) | a lambda given to a generic (or to a `(T) => R` parameter) gets its own copy of the function, called directly; `F: (T) => R` type parameters; methods with their own type parameters `function Map<U>(this, (T) => U f)`; `extend List<T> { .. }` for every List; `interface C : A, B` |
 | Tuples, `ref` locals, slices (round E6) | `-> (long, long)`, `var (q, r) = DivMod(a, b)` (no `.0`: OS2162); `ref var x = list.At(i)` names the item (ended when the List changes, OS2059); a slice can be a struct field and a result (of what the caller gave), `list.Items()` is a `T[]` |
+| Structured threads (round E7) | `List<R> r = thread.Gather(n, (i) => Work(i))` (results in order), `thread.Each(count, parts, (first, end) => ..)`, `thread.Scope((s) => { s.Start(() => ..) })`: every thread ends before the call returns, so lambdas read the caller's locals in place; they cannot change them (OS2171: use an Atomic/Mutex or Gather's results), a task of `Start` cannot use the Scope lambda's own locals or `s` (OS2173); a lambda that throws makes the call throw the first error in task order after all ended; `spawn () => ..` copies what it uses into a thread that may outlive its caller |
 | `switch` | integers, chars, enums; no fall-through; `case` values are constants |
 
 ## The mistakes that cost the most (with error codes)
@@ -464,7 +465,7 @@ More idioms, each shown working on another page:
 - Errors with data, from interface methods, lambdas and `main`:
   [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - Lists, maps, sorting with `SortBy`: [Arrays and Collections](Arrays-and-Collections).
-- Threads with `spawn`, `Mutex`, `Atomic`, `Channel`, `ParallelFor`: [Multithreading and Async](Multithreading-and-Async).
+- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`: [Multithreading and Async](Multithreading-and-Async).
 - Calling C and being called from C: [Native Library Interoperability](Native-Library-Interoperability).
 - C++ equivalents side by side: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide).
 

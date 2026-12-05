@@ -1,0 +1,55 @@
+module thread_scope_stress
+import okay.thread
+import okay.sync
+
+// Structured threads under the stress test (tests/thread_stress.sh runs every run/thread_*.okay many times, on the
+// ARM64 simulator with a different interleaving each run; design note 71): Scopes in a loop whose tasks start in any
+// order, a Gather inside a Scope's task, Each over a Mutex, and a failing task whose error must come out only after
+// the other tasks ended (their counts are all there when it is caught).
+enum Stop {
+    At(long round),
+}
+
+function main() {
+    sync.Atomic<long> sum = sync.Atomic<long>(0)
+    sync.Mutex<List<long>> order = sync.Mutex<List<long>>(List<long>())
+    long base = 7
+    for round in 0..6 {
+        thread.Scope((s) => {
+            s.Start(() => { sum.Add(base, sync.Order.Relaxed) })
+            s.Start(() => {
+                List<long> parts = thread.Gather(3, (i) => (i as long) + base)  // 7 + 8 + 9
+                foreach (p in parts) {
+                    sum.Add(p, sync.Order.Relaxed)
+                }
+            })
+            s.Start(() => { order.Lock().At().Push(round as long) })
+        })
+    }
+    print(sum.Load(sync.Order.SeqCst))           // 6 * (7 + 24) = 186
+    print(order.Lock().At().Length())            // 6
+    thread.Each(12, 4, (first, end) => {
+        for i in first..end {
+            order.Lock().At().Push(i as long)
+        }
+    })
+    print(order.Lock().At().Length())            // 18
+    sync.Atomic<long> ran = sync.Atomic<long>(0)
+    try {
+        try thread.Scope((s) => {
+            for k in 0..3 {
+                s.Start(() => { ran.Add(1, sync.Order.Relaxed) })
+            }
+            s.Start(() => {
+                ran.Add(1, sync.Order.Relaxed)
+                throw Stop.At(base)
+            })
+            for k in 0..3 {
+                s.Start(() => { ran.Add(1, sync.Order.Relaxed) })
+            }
+        })
+    } catch (Stop e) {
+        print(e)                                 // At(7)
+        print(ran.Load(sync.Order.SeqCst))       // 7: every task had ended
+    }
+}

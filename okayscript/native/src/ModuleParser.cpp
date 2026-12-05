@@ -1371,6 +1371,7 @@ private:
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
+        if (Peek().text == "spawn" && ArrowAfterParens(1)) return false;  // `spawn () => ..` as a statement (design note 71)
         if (Peek().text == "try" && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
             return false;  // `try F(x)` as a statement (design note 35)  // `spawn Worker(x)` as a statement (design note 30), not a variable of a type named spawn
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
@@ -2087,6 +2088,20 @@ private:
         Deeper deeper(*this);
         deeper.Add();
         const Token& at = Peek();
+        // `spawn () => body` (design note 71): the lambda runs on a new thread with copies of what it uses (an `own`
+        // lambda); it is okay.thread.RunOwned(lambda) spawned, so the value is its Handle as for `spawn F(args)`.
+        if (IsWord("spawn") && Peek(1).type == Tok::LParen && ArrowAfterParens(1)) {
+            Token sp = Next();
+            ExprP lam = Lambda(Peek(), true);
+            ExprP call = NewExpr(ExprKind::Call, sp.line, sp.column);
+            ExprP callee = NewExpr(ExprKind::Name, sp.line, sp.column);
+            callee->text = "RunOwned";
+            callee->qual = "okay.thread";
+            call->kids.push_back(std::move(callee));
+            call->kids.push_back(std::move(lam));
+            call->spawn = true;
+            return call;
+        }
         // `spawn F(args)`: F runs on a new thread (design note 30). `spawn` is a word only before a name.
         if (IsWord("spawn") && Peek(1).type == Tok::Ident) {
             Token sp = Next();

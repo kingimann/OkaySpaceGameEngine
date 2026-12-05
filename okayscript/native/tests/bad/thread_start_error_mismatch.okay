@@ -1,0 +1,22 @@
+// Design note 71: a Scope throws one error type; its tasks' errors must be the same one.
+import okay.thread
+enum A {
+    One,
+}
+enum B {
+    Two,
+}
+function FailA() throws A {
+    throw A.One
+}
+function FailB() throws B {
+    throw B.Two
+}
+try {
+    thread.Scope((s) => {
+        s.Start(() => { try FailA() })
+        s.Start(() => { try FailB() })
+    })
+} catch (A e) {
+    print(1)
+}

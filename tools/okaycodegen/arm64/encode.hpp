@@ -116,6 +116,11 @@ void ldxr(Image& im, int rt, int rn, int size);
 void ldaxr(Image& im, int rt, int rn, int size);
 void stxr(Image& im, int ws, int rt, int rn, int size);
 void stlxr(Image& im, int ws, int rt, int rn, int size);
+// FEAT_LSE atomics (ARMv8.1-A, Arm ARM C6.2), acquire and release: rt = the old [rn]; LDADDAL adds rs to it, SWPAL
+// stores rs, CASAL stores rt when the old value equals rs and puts the old value in rs.
+void ldaddal(Image& im, int rs, int rt, int rn, int size);
+void swpal(Image& im, int rs, int rt, int rn, int size);
+void casal(Image& im, int rs, int rt, int rn, int size);
 // LDAR (load-acquire) and STLR (store-release), size 1, 2, 4 or 8.
 void ldar(Image& im, int rt, int rn, int size);
 void stlr(Image& im, int rt, int rn, int size);

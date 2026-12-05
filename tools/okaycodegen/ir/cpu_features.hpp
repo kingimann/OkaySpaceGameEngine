@@ -4,8 +4,8 @@
 // (every ARMv8-A CPU that runs Linux or Windows has it). `--cpu` names a level:
 //   x86-64:  generic (= x86-64, the default), x86-64-v2, x86-64-v3, x86-64-v4 (the microarchitecture levels of the
 //            System V x86-64 psABI, section 3.1.1), or native (what the compiling machine has, read with CPUID);
-//   AArch64: generic (= armv8-a, the default), armv8.1-a, armv8.2-a, or native (the same as generic when compiling on
-//            another architecture).
+//   AArch64: generic (= armv8-a, the default), armv8.1-a (LSE atomics), armv8.2-a, or native (AT_HWCAP on AArch64
+//            Linux; the same as generic when compiling on another architecture).
 // A program built for a level above the baseline runs only on CPUs that have it. Feature bits from the Intel SDM
 // vol. 2A (CPUID leaves 1, 7 and 0x80000001, XGETBV) and the psABI's level table. Our own code.
 #include <string>

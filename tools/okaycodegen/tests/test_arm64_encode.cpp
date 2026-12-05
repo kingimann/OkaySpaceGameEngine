@@ -149,6 +149,13 @@ int main() {
     enc("stxr w2, x0, [x1]", [](Image& im) { stxr(im, X2, X0, X1, 8); }, 0xC8027C20);
     enc("ldaxrb w3, [x0]", [](Image& im) { ldaxr(im, X3, X0, 1); }, 0x085FFC03);  // size00
     enc("stlxrh w4, w3, [x0]", [](Image& im) { stlxr(im, X4, X3, X0, 2); }, 0x4804FC03);  // size01
+    // FEAT_LSE (--cpu armv8.1-a); the words checked against llvm-mc -mattr=+lse
+    enc("ldaddal x1, x2, [x0]", [](Image& im) { ldaddal(im, X1, X2, X0, 8); }, 0xF8E10002);
+    enc("ldaddalb w1, w2, [x0]", [](Image& im) { ldaddal(im, X1, X2, X0, 1); }, 0x38E10002);
+    enc("swpal x1, x2, [x0]", [](Image& im) { swpal(im, X1, X2, X0, 8); }, 0xF8E18002);
+    enc("swpal w1, w2, [x0]", [](Image& im) { swpal(im, X1, X2, X0, 4); }, 0xB8E18002);
+    enc("casal x3, x2, [x0]", [](Image& im) { casal(im, X3, X2, X0, 8); }, 0xC8E3FC02);
+    enc("casalh w3, w2, [x0]", [](Image& im) { casal(im, X3, X2, X0, 2); }, 0x48E3FC02);
     enc("fadd d0, d1, d2", [](Image& im) { fadd(im, 0, 1, 2, true); }, 0x1E622820);  // ftype01 opcode 0010
     enc("fsub d0, d1, d2", [](Image& im) { fsub(im, 0, 1, 2, true); }, 0x1E623820);
     enc("fmul d0, d1, d2", [](Image& im) { fmul(im, 0, 1, 2, true); }, 0x1E620820);

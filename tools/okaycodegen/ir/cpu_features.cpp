@@ -5,6 +5,9 @@
 #include "ir/cpu_features.hpp"
 
 #include <cstdint>
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#endif
 
 namespace okaycodegen {
 
@@ -127,6 +130,14 @@ CpuFeatures hostCpu() {
         cpuid(0x80000001u, 0, r);
         c.lzcnt = (r[2] >> 5) & 1;
     }
+    return c;
+#elif defined(__aarch64__) && defined(__linux__)
+    // Linux's AT_HWCAP bits for AArch64 (the kernel's Documentation/arch/arm64/elf_hwcaps): ATOMICS (bit 8, FEAT_LSE)
+    // and ASIMDDP (bit 20, FEAT_DotProd).
+    CpuFeatures c = baselineCpu(true);
+    const unsigned long hw = getauxval(AT_HWCAP);
+    c.lse = (hw >> 8) & 1;
+    c.dotprod = c.lse && ((hw >> 20) & 1);
     return c;
 #elif defined(__aarch64__)
     return baselineCpu(true);

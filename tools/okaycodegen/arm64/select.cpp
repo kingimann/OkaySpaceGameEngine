@@ -15,6 +15,7 @@
 #include "arm64/abi_aapcs64.hpp"
 #include "arm64/encode.hpp"
 #include "arm64/vector.hpp"
+#include "ir/cpu_features.hpp"
 
 #include <cstdint>
 #include <string>
@@ -332,6 +333,21 @@ bool emitAtomic(Image& im, const std::string& name) {
     }
     if (kind == "store") {
         stlr(im, X1, X0, size);
+        return true;
+    }
+    if (targetCpu().lse && (kind == "xadd" || kind == "xchg" || kind == "cas")) {
+        // --cpu armv8.1-a and up (design note 72): one LSE instruction instead of an exclusive loop.
+        if (kind == "xadd") {
+            ldaddal(im, X1, X2, X0, size);
+        } else if (kind == "xchg") {
+            swpal(im, X1, X2, X0, size);
+        } else {
+            movReg(im, X3, X1);  // x3 = expected (CAS compares only the low `size` bytes)
+            casal(im, X3, X2, X0, size);
+            movReg(im, X0, X3);
+            return true;
+        }
+        movReg(im, X0, X2);
         return true;
     }
     if (kind == "xadd") {

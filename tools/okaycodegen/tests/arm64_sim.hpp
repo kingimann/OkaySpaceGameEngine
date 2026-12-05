@@ -1026,6 +1026,24 @@ inline void Machine::step() {
         setX(rd, tpidr_, true);
     } else if ((w & 0xFFFFFFE0u) == 0xD51BD040u) {  // MSR TPIDR_EL0, Xt
         tpidr_ = getX(rd, true);
+    } else if (((w >> 24) & 0x3F) == 0x38 && ((w >> 21) & 1) && ((w >> 10) & 3) == 0 && ((w >> 12) & 7) == 0) {
+        // FEAT_LSE (Arm ARM C6.2): LDADD{A}{L} (o3 0) and SWP{A}{L} (o3 1). One instruction is one turn, so it is
+        // atomic here; the old value goes to Rt (zero-extended).
+        int bytes = 1 << (w >> 30);
+        std::uint64_t addr = getX(rn, true, true);
+        std::uint64_t old = read(addr, bytes);
+        std::uint64_t v = getX(rm, true);
+        write(addr, ((w >> 15) & 1) ? v : old + v, bytes);
+        setX(rd, old, true);
+    } else if (((w >> 24) & 0x3F) == 0x08 && ((w >> 21) & 1) && ((w >> 23) & 1) && ((w >> 10) & 31) == 31) {
+        // FEAT_LSE CAS{A}{L} (Arm ARM C6.2): Rs is compared with the memory (its low bytes) and gets the old value;
+        // Rt is stored when they are equal.
+        int bytes = 1 << (w >> 30);
+        std::uint64_t mask = bytes == 8 ? ~0ull : ((1ull << (8 * bytes)) - 1);
+        std::uint64_t addr = getX(rn, true, true);
+        std::uint64_t old = read(addr, bytes);
+        if (old == (getX(rm, true) & mask)) write(addr, getX(rd, true), bytes);
+        setX(rm, old, true);
     } else if (simdOp(w)) {  // Advanced SIMD (design note 61)
     } else if (((w >> 23) & 0x3F) == 0x22) {  // add/subtract immediate
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1, sh = (w >> 22) & 1;

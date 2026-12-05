@@ -1,0 +1,48 @@
+module thread_atomic_lse
+import okay.thread
+import okay.sync
+
+// thread_atomic_ops.okay built with --cpu armv8.1-a (thread_atomic_lse.flags; AArch64 only, .targets): the atomics are
+// then single LSE instructions (LDADDAL, SWPAL, CASAL; design note 72) instead of exclusive loops, with the same
+// results.
+// Compare-exchange, exchange, and/or/xor and narrow widths: a maximum kept with a CAS loop by 4 threads, a flag
+// handed over with Exchange, bit sets with Or, and a signed char and unsigned short that wrap.
+sync.Atomic<long> best
+sync.Atomic<unsigned int> bits
+sync.Atomic<signed char> small
+sync.Atomic<unsigned short> mid
+
+function Offer(long first, long n) {
+    for (long i = first; i < first + n; i++) {
+        long v = (i * 7919) % 100003
+        long cur = best.Load(sync.Order.Relaxed)
+        while (v > cur) {
+            long seen = best.CompareExchange(cur, v, sync.Order.SeqCst)
+            if (seen == cur) {
+                break
+            }
+            cur = seen
+        }
+        bits.Or((1 << ((i % 32) as unsigned int)) as unsigned int, sync.Order.Relaxed)
+        small.Add(1, sync.Order.Relaxed)
+        mid.Sub(1, sync.Order.Relaxed)
+    }
+}
+
+function main() {
+    var a = spawn Offer(0, 25000)
+    var b = spawn Offer(25000, 25000)
+    var c = spawn Offer(50000, 25000)
+    Offer(75000, 25000)
+    a.Join()
+    b.Join()
+    c.Join()
+    print(best.Load(sync.Order.SeqCst))
+    print(bits.Load(sync.Order.Acquire))
+    print(small.Load(sync.Order.SeqCst))
+    print(mid.Load(sync.Order.SeqCst))
+    print(bits.Exchange(7, sync.Order.SeqCst))
+    print(bits.And(5, sync.Order.SeqCst))
+    print(bits.Xor(1, sync.Order.SeqCst))
+    print(bits.Load(sync.Order.Relaxed))
+}

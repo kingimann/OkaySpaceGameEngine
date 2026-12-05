@@ -306,6 +306,21 @@ void ldxr(Image& im, int rt, int rn, int size) { exclusive(im, size, 1, 31, 0, r
 void ldaxr(Image& im, int rt, int rn, int size) { exclusive(im, size, 1, 31, 1, rt, rn); }
 void stxr(Image& im, int ws, int rt, int rn, int size) { exclusive(im, size, 0, ws, 0, rt, rn); }
 void stlxr(Image& im, int ws, int rt, int rn, int size) { exclusive(im, size, 0, ws, 1, rt, rn); }
+// Atomic memory operations: size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt (A = R = 1: acquire and release).
+static void atomicOp(Image& im, int size, int o3, int rs, int rt, int rn) {
+    int sz = sizeLog(size);
+    if (sz < 0) return bad(im, "bad atomic size");
+    emit32(im, u(sz) << 30 | 0x38u << 24 | 3u << 22 | 1u << 21 | u(rs) << 16 | u(o3) << 15 | u(rn) << 5 | u(rt));
+}
+void ldaddal(Image& im, int rs, int rt, int rn, int size) { atomicOp(im, size, 0, rs, rt, rn); }
+void swpal(Image& im, int rs, int rt, int rn, int size) { atomicOp(im, size, 1, rs, rt, rn); }
+// Compare and swap: size 001000 1 L 1 Rs o0 11111 Rn Rt (L = o0 = 1: acquire and release).
+void casal(Image& im, int rs, int rt, int rn, int size) {
+    int sz = sizeLog(size);
+    if (sz < 0) return bad(im, "bad atomic size");
+    emit32(im, u(sz) << 30 | 8u << 24 | 1u << 23 | 1u << 22 | 1u << 21 | u(rs) << 16 | 1u << 15 | 31u << 10 | u(rn) << 5 |
+                   u(rt));
+}
 // Load-acquire and store-release: the same class with o2 = 1 (bit 23), o0 = 1, Rs = Rt2 = 11111 (LDAR, STLR).
 void ldar(Image& im, int rt, int rn, int size) {
     int sz = sizeLog(size);

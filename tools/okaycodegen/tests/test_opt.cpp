@@ -1448,8 +1448,8 @@ void versionTests() {
         Inst panic = call("panic", -1, {v(8)});
         panic.noReturn = true;
         Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Mov, 5, n(0)), op(Op::Mov, 6, v(2)), jmp("loop")}),
-                                     block("loop", {op(Op::Mul, 6, v(6), n(6364136223846793005LL)),
-                                                    op(Op::Add, 6, v(6), n(1442695040888963407LL)), sh,
+                                     block("loop", {op(Op::Mul, 6, v(6), n(0x123456789ABCDEFLL)),
+                                                    op(Op::Add, 6, v(6), n(0x0FEDCBA987654321LL)), sh,
                                                     op(Op::Add, 8, v(7), n(1)), bad, br(v(9), "fail", "ok")}),
                                      block("ok", {op(Op::Add, 4, v(4), v(8)), op(Op::Add, 5, v(5), n(1)),
                                                   op(Op::Clt, 10, v(5), v(0)), br(v(10), "loop", "done")}),

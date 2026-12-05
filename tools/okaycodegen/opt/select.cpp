@@ -32,15 +32,13 @@ constexpr int kMaxSelects = 3;  // registers chosen at one join
 
 // Instructions a side may hold: they only write their register, cannot fault, and cost about one cycle.
 bool cheap(const Inst& in) {
-    if (in.fp || in.dst < 0 || in.op == Inst::Op::Vec) return false;
-    switch (in.op) {
-    case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And:
-    case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
-    case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
-    case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Select:
-        return true;
-    default:
+    if (in.fp || in.dst < 0 || !pureOp(in)) return false;
+    switch (in.op) {  // pure, but an address, a conversion, a square root or a division costs more than a cycle
+    case Inst::Op::Vec: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Local:
+    case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Div: case Inst::Op::Mod:
         return false;
+    default:
+        return true;
     }
 }
 

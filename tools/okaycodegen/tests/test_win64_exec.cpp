@@ -99,6 +99,21 @@ void* load(Image& im, const std::string& entry, std::size_t& size) {
     return static_cast<unsigned char*>(mem) + im.labels.at(entry);
 }
 
+// One of the three ways the hand-built programs are selected: variant 0 as written with registers, 1 with every value
+// in its stack slot (no register allocation), 2 after the optimizer. `what` names the target and the variant.
+Image selectVariant(Function f, x64::Target t, int variant, const char* slotsWord, std::string& what) {
+    Module m;
+    m.funcs.push_back(std::move(f));
+    if (variant == 2) optimizeModule(m, 2);
+    setAllocateRegisters(variant != 1);
+    Image im;
+    x64::selectFunction(im, m.funcs[0], t);
+    setAllocateRegisters(true);
+    what = std::string(t == x64::Target::Win64 ? "Windows x64" : "System V") +
+           (variant == 0 ? "" : variant == 1 ? slotsWord : ", optimized");
+    return im;
+}
+
 }  // namespace
 
 int main() {
@@ -370,15 +385,8 @@ int main() {
         for (x64::Target t : targets) {
             const bool win = t == x64::Target::Win64;
             for (int variant = 0; variant < 3; ++variant) {
-                Module m;
-                m.funcs.push_back(pickFunction("pick"));
-                if (variant == 2) optimizeModule(m, 2);
-                setAllocateRegisters(variant != 1);
-                Image im;
-                x64::selectFunction(im, m.funcs[0], t);
-                setAllocateRegisters(true);
-                const std::string what = std::string(win ? "Windows x64" : "System V") +
-                                         (variant == 0 ? "" : variant == 1 ? ", index in its slot" : ", optimized");
+                std::string what;
+                Image im = selectVariant(pickFunction("pick"), t, variant, ", index in its slot", what);
                 std::size_t size = 0;
                 void* fn = im.bad ? nullptr : load(im, "pick", size);
                 check(what + ": the switch selected and loaded", fn != nullptr, im.why);
@@ -405,15 +413,8 @@ int main() {
         for (x64::Target t : targets) {
             const bool win = t == x64::Target::Win64;
             for (int variant = 0; variant < 3; ++variant) {
-                Module m;
-                m.funcs.push_back(mixFunction("mix"));
-                if (variant == 2) optimizeModule(m, 2);
-                setAllocateRegisters(variant != 1);
-                Image im;
-                x64::selectFunction(im, m.funcs[0], t);
-                setAllocateRegisters(true);
-                const std::string what = std::string(win ? "Windows x64" : "System V") +
-                                         (variant == 0 ? "" : variant == 1 ? ", values in their slots" : ", optimized");
+                std::string what;
+                Image im = selectVariant(mixFunction("mix"), t, variant, ", values in their slots", what);
                 std::size_t size = 0;
                 void* fn = im.bad ? nullptr : load(im, "mix", size);
                 check(what + ": the selects selected and loaded", fn != nullptr, im.why);

@@ -685,8 +685,8 @@ bool D3D12Renderer::Init(void* adapter) {
     // Compile the shared HLSL (shader model 5.1 for D3D12).
     ID3DBlob* vsb = nullptr; ID3DBlob* psb = nullptr; ID3DBlob* err = nullptr;
     const SIZE_T n = (SIZE_T)std::strlen(kHLSL12);
-    if (FAILED(D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "VSMain", "vs_5_1", 0, 0, &vsb, &err)) ||
-        FAILED(D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "PSMain", "ps_5_1", 0, 0, &psb, &err))) {
+    if (FAILED(TimedShaderBuild([&] { return D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "VSMain", "vs_5_1", 0, 0, &vsb, &err); })) ||
+        FAILED(TimedShaderBuild([&] { return D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "PSMain", "ps_5_1", 0, 0, &psb, &err); }))) {
         if (err) err->Release();
         if (vsb) vsb->Release();
         Log::Error("[d3d12] shader compile failed"); Destroy(); return false;
@@ -748,7 +748,7 @@ bool D3D12Renderer::Init(void* adapter) {
     // Depth-only PSO for the shadow-map pass: position-only input, no pixel shader,
     // no render target, single-sample D32 depth, depth write on.
     ID3DBlob* vdb = nullptr; ID3DBlob* derr = nullptr;
-    if (SUCCEEDED(D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "VSDepth", "vs_5_1", 0, 0, &vdb, &derr)) && vdb) {
+    if (SUCCEEDED(TimedShaderBuild([&] { return D3DCompile(kHLSL12, n, "okay3d12", nullptr, nullptr, "VSDepth", "vs_5_1", 0, 0, &vdb, &derr); })) && vdb) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC dp{};
         dp.pRootSignature = p->rootSig;
         dp.VS = {vdb->GetBufferPointer(), vdb->GetBufferSize()};

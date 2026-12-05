@@ -10,6 +10,8 @@
 //   licm.cpp    loop-invariant code motion
 //   promote.cpp scalar replacement of stack slots (their parts in registers)
 //   cse.cpp     redundancy elimination (common subexpressions, repeated loads, compares a branch decided)
+//   version.cpp loop versioning: a loop whose bounds checks one test before it proves gets a copy without them
+//   select.cpp  if-conversion: a small if or if-else that only computes values becomes Select (a conditional move)
 // The IR is not SSA (a register may be set twice), and the passes work on that form with explicit dataflow facts
 // instead of renaming; docs/scripting/okayscript_systems_design.md says why.
 // Written from: Aho, Lam, Sethi, Ullman, "Compilers" (dataflow analysis, loops, code motion); Cooper, Harvey,
@@ -96,6 +98,13 @@ void copyInvariantsIntoLoops(Function& f);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers
+// If-conversion (level 2): a small if or if-else whose sides only compute integer values becomes straight-line code
+// with Select. Returns whether it changed f.
+bool convertToSelects(Function& f);
+// Loop versioning for bounds checks (level 2): an innermost loop counting i up by 1 to N, whose body checks base + i
+// against a length, runs a copy without the checks when one test in front of it shows they all pass. Returns whether
+// it changed f.
+bool versionLoops(Function& f);
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);

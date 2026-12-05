@@ -12,6 +12,7 @@
 
 #include "arm64_sim.hpp"
 #include "float_programs.hpp"
+#include "select_programs.hpp"
 #include "switch_programs.hpp"
 
 #include "arm64/linux_elf.hpp"
@@ -201,6 +202,28 @@ Module progFloatCalls(double& expected) {
                                             fpp::block("bad", {fpp::ret(fpp::n(1))})}));
     m.funcs.push_back(fpp::pressFunction("press", "heavy"));
     m.funcs.push_back(fpp::pressFunction("heavy"));
+    return m;
+}
+
+// Select (csel): main calls mix (tests/select_programs.hpp) with every test pair and compares the result with the
+// host's. Exit code 0, or 1 + the number of the first pair that went wrong.
+Module progSelect() {
+    namespace sp = select_programs;
+    int count = 0;
+    const long long (*xs)[2] = sp::mixArgs(count);
+    std::vector<Block> blocks;
+    for (int i = 0; i < count; ++i) {
+        const std::string next = i + 1 < count ? "t" + std::to_string(i + 1) : "good";
+        blocks.push_back(sp::block("t" + std::to_string(i),
+                                   {sp::call("mix", 2 * i, {sp::n(xs[i][0]), sp::n(xs[i][1])}),
+                                    sp::op(Op::Cne, 2 * i + 1, sp::v(2 * i), sp::n(sp::mixExpected(xs[i][0], xs[i][1]))),
+                                    sp::br(sp::v(2 * i + 1), "bad" + std::to_string(i), next)}));
+        blocks.push_back(sp::block("bad" + std::to_string(i), {sp::ret(sp::n(i + 1))}));
+    }
+    blocks.push_back(sp::block("good", {sp::ret(sp::n(0))}));
+    Module m;
+    m.funcs.push_back(sp::func("main", 0, blocks));
+    m.funcs.push_back(sp::mixFunction("mix"));
     return m;
 }
 
@@ -691,6 +714,16 @@ int main() {
         check(what + ": runs to exit", r6.ok, r6.error);
         check(what + ": the jump table goes to the right block for every argument", r6.ok && r6.exitCode == 0,
               "exit code " + std::to_string(r6.exitCode));
+    }
+    for (int variant = 0; variant < 2; ++variant) {
+        Module sm = progSelect();
+        setAllocateRegisters(variant == 0);
+        const std::string what = variant == 0 ? "select" : "select, values in their slots";
+        arm64sim::Result r7 = buildAndRun(dir, variant == 0 ? "arm64_select" : "arm64_select_slots", sm);
+        setAllocateRegisters(true);
+        check(what + ": runs to exit", r7.ok, r7.error);
+        check(what + ": every csel picks the right value", r7.ok && r7.exitCode == 0,
+              "exit code " + std::to_string(r7.exitCode));
     }
     return okaycodegen_test::finish("arm64 programs");
 }

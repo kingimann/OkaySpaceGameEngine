@@ -94,6 +94,11 @@ void imulImm(Image& im, int dst, int src, std::int32_t imm);  // 69 /r id
 void jccRel(Image& im, int cc, const std::string& target);  // 0F 80+cc: cc is the condition nibble (or a SETcc byte)
 void leaRbp(Image& im, int dst, std::int32_t disp);
 void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (the 0/1 of a condition in reg)
+// cmovcc dst, src (REX.W 0F 40+cc /r, Intel SDM vol. 2 "CMOVcc"): dst = src when the condition holds; flags unchanged.
+// cc is a condition nibble (or a SETcc/Jcc byte: only its low 4 bits are used).
+void cmovReg(Image& im, int cc, int dst, int src);
+// lea dst, [base + index * scale + disp] (REX.W 8D /r): an add into a third register, flags unchanged.
+void leaMem(Image& im, int dst, int base, int disp, int index = -1, int scale = 1);
 
 // SSE forms with any of xmm0-xmm15 (a REX prefix after the mandatory prefix when a register is xmm8 or above, Intel
 // SDM vol. 2 section 2.2.1). `prefix` is 0 (none), 0x66, 0xF2 or 0xF3; `opcode` the byte after 0F; `name` the

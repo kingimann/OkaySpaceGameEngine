@@ -1,0 +1,1 @@
+bad/thread_nested_lambda_write.okay:6:9: error OS2171: `total` may be read by other threads at the same time (a lambda given to thread.Gather, thread.Each, thread.Scope or Start uses it): it can be read, not changed, while they run (give each task's result back through thread.Gather, or keep it in an okay.sync Atomic or Mutex)

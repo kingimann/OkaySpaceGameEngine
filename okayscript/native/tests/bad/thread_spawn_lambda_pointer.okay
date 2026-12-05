@@ -1,0 +1,11 @@
+// Design note 71: `spawn () => ..` with a raw pointer: not checked across threads.
+import okay.thread
+long v = 1
+unsafe {
+    ptr<long> p = &v
+    var h = spawn () => {
+        unsafe {
+            return p[0]
+        }
+    }
+}

@@ -1,0 +1,1 @@
+bad/thread_spawn_lambda_pointer.okay:6:19: error OS2082: the lambda `spawn` runs uses `p`, and a ptr<long> cannot go to another thread: a raw pointer (ptr<long>) is not checked across threads

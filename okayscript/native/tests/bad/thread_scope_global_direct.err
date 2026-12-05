@@ -1,0 +1,1 @@
+bad/thread_scope_global_direct.okay:8:13: error OS2084: `seen` is a module variable that every thread shares, and `main.lambda` runs on the threads Tasks.Start starts (bad/thread_scope_global_direct.okay:7) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value

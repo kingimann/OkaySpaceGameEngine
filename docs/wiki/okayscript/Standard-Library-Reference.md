@@ -1086,12 +1086,19 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 | Name | Signature | What it does |
 |---|---|---|
 | `spawn F(args)` | (language) | starts `F(args)` on a new thread; gives a `thread.Handle<R>` |
+| `spawn () => body` | (language) | starts the lambda on a new thread with its own copies of what it uses (round E7); gives a `thread.Handle<R>` |
 | `Handle<T>` | `public struct Handle<T>` | a running thread. If it ends without `Join`, its destructor waits for the thread. |
 | `Join` | `function Join(own this) -> T` | waits for the thread; its function's result (`thread.NoResult` for a `void` function) |
 | `Number` | `function Number(this) -> unsigned long` | the thread's number: 1 for the first started, 2 for the next... |
 | `NoResult` | `public struct NoResult` | what `Join` gives for a function without a result |
 | `Current` | `function Current() -> unsigned long` | the number of the thread running this (0 on the main thread) |
-| `ParallelFor<J>` | `function ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned long parts)` | runs `job.Get().Run(first, end)` over 0..count cut into `parts` nearly equal ranges, each on its own thread; returns when all are done. `J` needs a method `function Run(this, unsigned long first, unsigned long end)`. |
+| `Gather<R, F>` | `function Gather<R, F: (unsigned long) => R>(unsigned long count, F task) -> List<R>` | runs `task(i)` for `i` in 0..count, each on its own thread (the caller runs the last); all have ended when it returns; the results in order of `i`. The lambda reads the caller's variables in place (design note 71). |
+| `Each<F>` | `function Each<F: (unsigned long, unsigned long) => void>(unsigned long count, unsigned long parts, F task)` | runs `task(first, end)` over 0..count cut into `parts` nearly equal ranges (at least 1, at most `count`), one thread each; returns when all have ended |
+| `Scope<F>` | `function Scope<F: (Tasks) => void>(F body)` | runs `body(s)`; every task it starts with `s.Start` has ended when `Scope` returns |
+| `Tasks` | `public struct Tasks` | a Scope's tasks; only lent to the Scope's lambda (it cannot be kept or given to a task) |
+| `Start<F>` | `function Start<F: () => void>(this, F task)` | starts `task()` on a thread of its own; the Scope waits for it |
+| `GatherThrowing`, `EachThrowing`, `ScopeThrowing`, `Tasks.StartThrowing` | (as above, with `throws E`) | what a call of `Gather`, `Each`, `Scope` or `Start` becomes when its lambda throws: every task ends, then the first error in task order is thrown. Written as `Gather` (..) in programs. |
+| `RunOwned`, `RunOwnedNothing` | `function RunOwned<R, F: () => R>(own F task) -> R` | **internal**: what `spawn () => body` starts |
 | `SpawnBlock`, `SpawnStart`, `ThreadEnter`, `ThreadLeave` | `unsafe` | **internal**: what the compiler's `spawn` calls |
 
 ```okayscript run

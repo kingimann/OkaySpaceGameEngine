@@ -1,0 +1,40 @@
+module thread_scope_bench
+import okay.thread
+import okay.sync
+
+// Comparative test (design note 71): what starting and joining threads costs. 3,000 rounds; in each, thread.Gather
+// runs 4 tasks that hash 20,000 values each and give back their sums, then thread.Scope starts 3 tasks that add their
+// parts of the same range into one Atomic. Every task reads `seed` and `round` in place. thread_scope_bench.cpp does
+// the same with std::thread (3 threads and the main thread doing the last part, as Gather and Each do).
+function Value(unsigned long i) -> unsigned long {
+    unsigned long x = (i ^ 0x9E3779B97F4A7C15) *% 0xD1B54A32D192ED03
+    return x ^ (x >> 29)
+}
+
+function Sum(unsigned long seed, unsigned long first, unsigned long end) -> unsigned long {
+    unsigned long s = 0
+    for i in first..end {
+        s += Value(seed + i) & 0xFFFFF
+    }
+    return s
+}
+
+function main() {
+    unsigned long seed = 12345
+    unsigned long per = 20000
+    unsigned long total = 0
+    sync.Atomic<unsigned long> shared = sync.Atomic<unsigned long>(0)
+    for round in 0..3000 as unsigned long {
+        List<unsigned long> parts = thread.Gather(4, (p) => Sum(seed + round, p * per, (p + 1) * per))
+        foreach (v in parts) {
+            total += v
+        }
+        thread.Scope((s) => {
+            s.Start(() => { shared.Add(Sum(seed + round, 0, per), sync.Order.Relaxed) })
+            s.Start(() => { shared.Add(Sum(seed + round, per, 2 * per), sync.Order.Relaxed) })
+            shared.Add(Sum(seed + round, 2 * per, 3 * per), sync.Order.Relaxed)
+        })
+    }
+    print(total)
+    print(shared.Load(sync.Order.SeqCst))
+}

@@ -462,9 +462,31 @@ std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
 }
 // A function only checked, never compiled: a generic body checked against its constraints, with type parameters as
 // its type arguments (and what it uses with them).
-bool CheckOnly(const FuncInfo& f) {
+// A type that names a type parameter somewhere in it (List<Handle<R>> in a generic body checked against its
+// constraints): its functions are never compiled.
+bool MentionsParam(const Program& p, const Type* t, int depth = 0) {
+    if (!t || depth > 16) return false;
+    switch (t->kind) {
+    case Type::Kind::Param: return true;
+    case Type::Kind::Struct:
+        for (const Type* a : p.structs[static_cast<std::size_t>(t->structId)].targs)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return false;
+    case Type::Kind::Enum:
+        for (const Type* a : p.enums[static_cast<std::size_t>(t->enumId)].targs)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return false;
+    case Type::Kind::Func:
+        for (const Type* a : t->fparams)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return MentionsParam(p, t->fresult, depth + 1);
+    default: return t->elem && MentionsParam(p, t->elem, depth + 1);
+    }
+}
+bool CheckOnly(const Program& p, const FuncInfo& f) {
+    if (f.templateCheck) return true;
     for (const auto& b : f.tbind)
-        if (b.second->kind == Type::Kind::Param) return true;
+        if (MentionsParam(p, b.second)) return true;
     return false;
 }
 
@@ -4602,7 +4624,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (fi.probe) continue;      // round E6: a query's lambda, checked only for its type
-        if (CheckOnly(fi)) continue;
+        if (CheckOnly(p, fi)) continue;
         // okay.core's MainError (design note 51) only for a `main` that throws.
         if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "okay.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
@@ -4627,6 +4649,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     for (int callee : p.spawns) {
         const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
+        if (CheckOnly(p, g)) continue;  // a spawn in a generic body checked against its constraints
         m.funcs.push_back(SpawnEntry(p, g));
         map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
     }

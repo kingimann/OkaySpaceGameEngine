@@ -1,0 +1,20 @@
+// Design note 71: a task's error comes out of the Scope at its end, not where the task was started: Start of a task
+// that can fail is not allowed inside a `try` block.
+import okay.thread
+enum Bad {
+    Oops,
+}
+function Fail() throws Bad {
+    throw Bad.Oops
+}
+try {
+    thread.Scope((s) => {
+        try {
+            s.Start(() => { try Fail() })
+        } catch (Bad e) {
+            print(1)
+        }
+    })
+} catch (Bad e) {
+    print(2)
+}

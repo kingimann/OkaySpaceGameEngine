@@ -1,0 +1,1 @@
+bad/thread_gather_view_result.okay:4:40: error OS2175: each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot: a string_view may point into a string that ends while the thread runs (send a string, or a literal "...")

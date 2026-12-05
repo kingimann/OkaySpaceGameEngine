@@ -1,0 +1,1 @@
+bad/thread_scope_tasks_capture.okay:5:9: error OS2173: a task started with Start uses `s`, a variable of the Scope's own lambda, which ends before the Scope waits for its tasks: declare `s` before thread.Scope (or give the value to the task with Gather)

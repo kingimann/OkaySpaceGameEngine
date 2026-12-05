@@ -1,0 +1,1 @@
+bad/thread_scope_keep_tasks.okay:5:25: error OS2057: `s` is only lent here (a parameter without `own`): its value cannot move out of it

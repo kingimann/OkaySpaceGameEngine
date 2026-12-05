@@ -1,0 +1,7 @@
+// Design note 71: a class object whose reference count is not atomic cannot be read by several threads at once.
+import okay.thread
+class Counter {
+    long n
+}
+Counter c = Counter()
+List<long> r = thread.Gather(3, (i) => c.n)

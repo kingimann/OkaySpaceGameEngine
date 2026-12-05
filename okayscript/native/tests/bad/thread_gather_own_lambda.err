@@ -1,0 +1,1 @@
+bad/thread_gather_own_lambda.okay:4:37: error OS2170: `thread.Gather` takes a lambda written here or a function's name: it runs on other threads, and only there can the checker see what it uses (a function value in a variable, or an `own` lambda that every thread would share, cannot be checked)

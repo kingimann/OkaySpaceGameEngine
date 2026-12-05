@@ -11,8 +11,8 @@
 #
 # okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [NEEDS <OTHER>...])
 #   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay; and
-#   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends) for the
-#   build's target and adds it to <target>; defines OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++
+#   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; <target>
+#   links okay_okayscript_host, which holds it) for the build's target and adds it to <target>; defines OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++
 #   header calls the OkayScript functions instead of its C++ fallback. NEEDS names systems whose C functions it calls.
 
 option(OKAY_OKAYSCRIPT_SYSTEMS "Build engine systems written in OkayScript (their C++ versions stay as the fallback)" ON)

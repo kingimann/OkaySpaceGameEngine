@@ -37,8 +37,13 @@ struct Options {
 
 /// Decodes a whole Brotli stream. On success `out` holds exactly the decoded bytes and `consumed` the input bytes the stream
 /// used. On any problem `out` is cleared, `why` says what and the result is false. Input may be any pointer when n == 0.
+/// The OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_BROTLI, okayscript/engine/core/brotli.okay),
+/// otherwise DecodeCpp; both give the same result, message, bytes and input count.
 bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::size_t& consumed,
             std::string& why);
+/// The C++ decoder: the fallback while the OkayScript version is being verified, and the reference its tests use.
+bool DecodeCpp(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::size_t& consumed,
+               std::string& why);
 inline bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::string& why) {
     std::size_t used = 0;
     return Decode(in, n, out, op, used, why);
@@ -58,6 +63,10 @@ struct TransformInfo { const char* prefix; int kind; const char* suffix; };
 TransformInfo Transform(int id);
 /// Section 8: word transformed by transform `id` into `dst` (room for 64 bytes); returns the length written.
 int TransformWord(const std::uint8_t* word, int length, int id, std::uint8_t* dst);
+/// Section 8: the static dictionary word `wordId` (transform number above the NDBITS[length] index bits) of a copy
+/// `length`, transformed into `dst` (room for 64 bytes): the length written, -1 for a length outside 4..24, -2 for a
+/// transform number above 120. The decoders (C++ and OkayScript) take every dictionary word from here.
+int DictionaryWord(int length, std::uint64_t wordId, std::uint8_t* dst);
 /// Section 7.1: the lookup tables Lut0, Lut1 and Lut2 (table 0..2, i 0..255).
 std::uint8_t ContextLut(int table, int i);
 /// Section 5: insert length codes 0..23, copy length codes 0..23; section 6: block count codes 0..25. Base and extra bits.

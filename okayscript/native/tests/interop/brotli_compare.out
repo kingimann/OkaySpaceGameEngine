@@ -1,0 +1,5 @@
+writer streams decode to what was written: all
+brotli: 2000 compared, 0 differ
+brotli damaged: 12000 compared, 0 differ
+brotli random bytes: 20000 compared, 0 differ
+brotli port: same results

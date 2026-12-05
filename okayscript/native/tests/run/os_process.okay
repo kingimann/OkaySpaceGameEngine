@@ -7,7 +7,7 @@ import std.os
 // a new simulator); windows-x64: CreateProcessW with the command line std.os.cmdline writes (the stand-ins run it with
 // fork and execve and hand the child that exact line).
 
-void main() {
+function main() {
     List<string> args = os.Args()
     if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
         string line = string("child got")

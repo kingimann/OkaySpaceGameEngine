@@ -1,11 +1,11 @@
 module interface_method_missing
 // A struct that implements an interface has all its methods (OS2063, section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
@@ -13,4 +13,4 @@ struct Rock {
 struct Bad : Shape {
     int x
 }
-void main() {}
+function main() {}

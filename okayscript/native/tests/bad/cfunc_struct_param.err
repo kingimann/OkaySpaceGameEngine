@@ -1,1 +1,1 @@
-bad/cfunc_struct_param.okay:7:35: error OS2041: a C function pointer's parameters and result are numbers, bools, pointers or C function pointers, found V (structs are not done yet)
+bad/cfunc_struct_param.okay:7:37: error OS2041: a C function pointer's parameters and result are numbers, bools, pointers or C function pointers, found V (structs are not done yet)

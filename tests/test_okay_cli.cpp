@@ -1090,7 +1090,7 @@ void TestScriptCommands(const fs::path& tmp) {
           Has(s.err, "error"));
     CHECK(Cli({"--project", P, "script", "check", "--json"}, s) == 1 && Has(s.out, "\"file\":\"Assets/Scripts/Bad.okay\"") &&
           Has(s.out, "\"severity\":\"error\"") && Has(s.out, "\"file\":\"Assets/Scripts/Player.okay\",\"problems\":[]"));
-    Write(proj / "Hello.okay", "function on_start()\n{\n    print(\"hello from start\");\n}\nvoid Main()\n{\n    print(\"main ran\");\n}\n"
+    Write(proj / "Hello.okay", "function on_start()\n{\n    print(\"hello from start\");\n}\nfunction Main()\n{\n    print(\"main ran\");\n}\n"
                                "function on_update(dt)\n{\n    print(\"tick\");\n}\n");
     CHECK(Cli({"--project", P, "script", "run", (proj / "Hello.okay").string(), "--frames", "2", "a", "b"}, s) == 0);
     CHECK(Has(s.out, "hello from start") && Has(s.out, "main ran"));
@@ -1122,7 +1122,7 @@ void TestSceneCommands(const fs::path& tmp) {
         hero->AddComponent<okay::ScriptComponent>()->SetPath("Assets/Scripts/Missing.okay");
         okay::GameObject* cam = sc.CreateGameObject("Cam");
         cam->AddComponent<okay::ScriptComponent>()->SetPath("Assets/Scripts/Real.okay");
-        Write(proj / "Assets" / "Scripts" / "Real.okay", "void on_start()\n{\n}\n");
+        Write(proj / "Assets" / "Scripts" / "Real.okay", "function on_start()\n{\n}\n");
         Write(proj / "Assets" / "Scenes" / "Broken.okayscene", okay::SceneSerializer::Serialize(sc));
     }
     CHECK(Cli({"--project", P, "scene", "check", "Assets/Scenes/Broken.okayscene"}, s) == 1 && Has(s.err, "Missing.okay") && Has(s.err, "error"));
@@ -1146,7 +1146,7 @@ void TestAssetCommands(const fs::path& tmp) {
     CHECK(okaycli::CreateEmptyProject(proj.string(), "AssetGame", "", err));
     const std::string P = proj.string();
     Write(proj / "Assets" / "Textures" / "grass.png", "not really a png");
-    Write(proj / "Assets" / "Scripts" / "Mover.okay", "void Start()\n{\n}\n");
+    Write(proj / "Assets" / "Scripts" / "Mover.okay", "function Start()\n{\n}\n");
     {
         okay::Scene sc("Field");
         sc.CreateGameObject("Walker")->AddComponent<okay::ScriptComponent>()->SetPath("Scripts/Mover.okay");

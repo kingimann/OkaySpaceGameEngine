@@ -128,7 +128,7 @@ std::vector<Case> Programs() {
         {"top_return", "print(1)\nif (true) return\nprint(2)"},
         {"fn_stray", "function f() { print(\"in\"); continue; print(\"no\"); }\nf()\nprint(\"out\")"},
         {"statics", "function f() { static int runs = 0; runs++; return runs; }\nf()\nf()\nprint(f())"},
-        {"classes", "class P { public int hp = 5; public void Hit(int d) { hp = hp - d; } public int Hp() { return hp; } }\n"
+        {"classes", "class P { public int hp = 5; public function Hit(int d) { hp = hp - d; } public function Hp() -> int { return hp; } }\n"
                     "var p = new P()\np.Hit(2)\nprint(p.Hp(), p.hp)"},
         {"interp", "var x = 4\nprint($\"x is {x * 2} and {x > 3}\")"},
         {"unset", "print(nothing, nothing + 1, -nothing, !nothing)"},
@@ -150,8 +150,8 @@ std::vector<Case> Programs() {
                     "function mk() { var k = 10; var g = v => v + k; return g(1); }\nprint(mk())\n"
                     "var big = (n) => { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; }\nprint(big(5))\n"
                     "var named = (p, q = 1) => p - q\nprint(named(q: 5, p: 2))"},
-        {"new", "class V2 { public float x; public float y; V2(float a, float b) { x = a; y = b; }\n"
-                "  public float Len2() { var s = x * x + y * y; return s; } }\nvar v = new V2(3, 4)\nprint(v.Len2(), v.x)\n"
+        {"new", "class V2 { public float x; public float y; constructor(float a, float b) { x = a; y = b; }\n"
+                "  public function Len2() -> float { var s = x * x + y * y; return s; } }\nvar v = new V2(3, 4)\nprint(v.Len2(), v.x)\n"
                 "var w = new V2(1, 1)\nw.x += 2\nprint(w.x)\nprint(new V2(1, 2).Len2())\nvar bad = new Nope()"},
         {"switch", "function name(n) {\n  switch (n) {\n    case 1: return \"one\";\n    case 2:\n    case 3: return \"few\";\n"
                    "    default: return \"many\";\n  }\n}\nprint(name(1), name(3), name(9))\nvar t = \"b\"\n"
@@ -202,8 +202,8 @@ std::vector<Case> Programs() {
         {"nullish_member", "var m\nprint(m?.x ?? \"none\", m?.Count, m?.ToString())\nvar s = \"ab\"\nprint(s?.Length, s?.ToUpper())"},
         {"methods", "var s = \"abc\"\nprint(s.ToUpper(), s.Substring(1))\nprint(s.Nope())"},
         {"nested_lists", "var g = [[1, 2], [3, [4, 5]]]\nprint(g, g[1][1][0], g[0].Count)\nvar e = []\nprint(e, e.Count)"},
-        {"compound_this", "class C { public int n; public void Inc() { this.n += 1; n += 10; } }\nvar c = new C()\nc.Inc()\nc.Inc()\nprint(c.n)"},
-        {"method_locals", "class Acc { public int total; public void AddAll(xs) { var i = 0; while (i < xs.Count) { total += xs[i]; i++; } } }\n"
+        {"compound_this", "class C { public int n; public function Inc() { this.n += 1; n += 10; } }\nvar c = new C()\nc.Inc()\nc.Inc()\nprint(c.n)"},
+        {"method_locals", "class Acc { public int total; public function AddAll(xs) { var i = 0; while (i < xs.Count) { total += xs[i]; i++; } } }\n"
                           "var acc = new Acc()\nacc.AddAll([1, 2, 3])\nprint(acc.total)"},
         {"globals_from_fn", "function setAll() { a = 1; b = \"two\"; var c = 3; }\nsetAll()\nprint(a, b, c)"},
         {"var_in_loop", "function f() { var t = 0; for (var i = 0; i < 3; i++) { var sq = i * i; t += sq; } return t + sq + i; }\nprint(f())"},
@@ -264,11 +264,11 @@ std::vector<Case> Programs() {
                        "function evens(xs) { foreach (var x in xs) { if (x % 2 == 0) yield x; } }\nvar total = 0\nforeach (var e in evens(range(10))) { total += e; }\nprint(total)\n"
                        "function bad() { yield 1; nope(); }\nvar b = bad()\nprint(b.next())\ntry { b.next(); } catch (err) { print(\"gen error:\", err); }\nprint(b.done())"},
         {"gen_top", "yield 1"},
-        {"iterators", "class Countdown { var n = 3; public bool MoveNext() { n--; return n >= 0; } public int Current { get { return n; } } }\n"
+        {"iterators", "class Countdown { var n = 3; public function MoveNext() -> bool { n--; return n >= 0; } public int Current { get { return n; } } }\n"
                       "foreach (var c in new Countdown()) { print(\"c\", c); }\n"
-                      "class Bag { var items = [\"a\", \"b\"]; public Countdown GetEnumerator() { return new Countdown(); } }\n"
+                      "class Bag { var items = [\"a\", \"b\"]; public function GetEnumerator() -> Countdown { return new Countdown(); } }\n"
                       "foreach (var x in new Bag()) { print(\"bag\", x); }\n"
-                      "class Gen { public int limit = 2; public Steps GetEnumerator() { return Steps(limit); } }\nfunction Steps(n) { for (var i = 0; i < n; i++) { yield \"s\" + i; } }\n"
+                      "class Gen { public int limit = 2; public function GetEnumerator() -> Steps { return Steps(limit); } }\nfunction Steps(n) { for (var i = 0; i < n; i++) { yield \"s\" + i; } }\n"
                       "foreach (var s in new Gen()) { print(s); }"},
         {"maplits", "var m = {\"a\": 1, b: [1, 2], \"c d\": {inner: true}}\nprint(m.a, m.b, m[\"c d\"].inner, m.Count, m.keys())\n"
                     "var e = {}\nprint(e.Count, typeof(e))\nprint({x: 1 + 2, y: \"t\"})\nfunction mk(v) { return {value: v, twice: v * 2}; }\nprint(mk(4).twice)"},
@@ -279,19 +279,19 @@ std::vector<Case> Programs() {
                     "print(\"hello\".starts_with(\"he\"), \"hello\".ends_with(\"lo\"), \"abc\".replace(\"b\", \"BB\"), \", \".join([1, 2, 3]), \"ab\".repeat(3), \"hé!\".chars(), \"abc\".reverse())\n"
                     "print(split(\"x y z\"), join([\"p\", \"q\"], \"/\"), replace(\"aaa\", \"a\", \"b\"), trim(\"  t  \"), upper(\"u\"), starts_with(\"abc\", \"ab\"), ends_with(\"abc\", \"bc\"), str_find(\"abc\", \"c\"))"},
         {"strings_bad", "print(1)\nvar t = \"\"\"never closed"},
-        {"classes2", "class Animal {\n  public string name;\n  public static int count = 0;\n  Animal(string n) { name = n; count += 1; }\n"
-                     "  public string Speak() { return name + \" makes a sound\"; }\n  public string Hello() { return \"I am \" + name + \": \" + Speak(); }\n"
-                     "  public static string Kind() { return \"animal\"; }\n}\nclass Dog : Animal {\n  public int tricks = 2;\n"
-                     "  Dog(string n) { super(n); tricks = 5; }\n  public string Speak() { return name + \" barks (\" + super.Speak() + \")\"; }\n}\n"
-                     "class Puppy : Dog { public string Speak() { return \"tiny \" + super.Speak(); } }\n"
+        {"classes2", "class Animal {\n  public string name;\n  public static int count = 0;\n  constructor(string n) { name = n; count += 1; }\n"
+                     "  public function Speak() -> string { return name + \" makes a sound\"; }\n  public function Hello() -> string { return \"I am \" + name + \": \" + Speak(); }\n"
+                     "  public static function Kind() -> string { return \"animal\"; }\n}\nclass Dog : Animal {\n  public int tricks = 2;\n"
+                     "  constructor(string n) { super(n); tricks = 5; }\n  public function Speak() -> string { return name + \" barks (\" + super.Speak() + \")\"; }\n}\n"
+                     "class Puppy : Dog { public function Speak() -> string { return \"tiny \" + super.Speak(); } }\n"
                      "var a = new Animal(\"cat\")\nvar d = new Dog(\"rex\")\nvar p = new Puppy(\"bit\")\nprint(a.Speak())\nprint(d.Speak(), d.tricks)\n"
                      "print(d.Hello())\nprint(p.Speak(), p.tricks)\nprint(Animal.count, Animal.Kind(), Dog.Kind())\nAnimal.count = 10\nprint(Animal.count)"},
-        {"operators", "class V2 {\n  public float x; public float y;\n  V2(float a, float b) { x = a; y = b; }\n"
+        {"operators", "class V2 {\n  public float x; public float y;\n  constructor(float a, float b) { x = a; y = b; }\n"
                       "  public static V2 operator +(V2 a, V2 b) { return new V2(a.x + b.x, a.y + b.y); }\n"
                       "  public static V2 operator *(V2 a, float k) { return new V2(a.x * k, a.y * k); }\n"
                       "  public static bool operator ==(V2 a, V2 b) { return a.x == b.x && a.y == b.y; }\n"
                       "  public static bool operator <(V2 a, V2 b) { return a.Len < b.Len; }\n"
-                      "  public string ToString() { return \"(\" + x + \", \" + y + \")\"; }\n"
+                      "  public function ToString() -> string { return \"(\" + x + \", \" + y + \")\"; }\n"
                       "  public float Len { get { return sqrt(x * x + y * y); } }\n  private float _s = 1;\n"
                       "  public float Scale { get => _s; set { _s = value * 2; } }\n  public float Area { get => x * y; }\n}\n"
                       "var v = new V2(1, 2) + new V2(2, 2)\nprint(v.x, v.y, $\"{v}\", \"v=\" + v, v == new V2(3, 4), v.Len, v * 2)\n"
@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
     // ---- Every node has its own instructions ----
     TEST("instructions for every node");
     const std::string all = Listing(
-        "class P { P(a) { } }\nvar v = xs.Count\nthis.hp = 2\nvar m = (o).k\n(o).k = 1\nvar f = x => x\nvar p = new P(1)\n"
+        "class P { constructor(a) { } }\nvar v = xs.Count\nthis.hp = 2\nvar m = (o).k\n(o).k = 1\nvar f = x => x\nvar p = new P(1)\n"
         "switch (v) { case 1: break; default: print(1); }\ntry { throw \"e\"; } catch (e) { }\nint n = 3\n"
         "var s = $\"{v}!\"\nvar c = (int)v\nvar w = v ?? 2\nk ??= 1\nxs[i()] += 1\nHit += Fn\nh(a: 1)\nvar u = (o)?.k");
     for (const char* op : {"load_qualified xs.Count", "assign_qualified this.hp", "member k", "member_set k",

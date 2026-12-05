@@ -59,7 +59,7 @@ const double TWO_M60 = 8.673617379884035e-19
 const double CW_LIMIT = 262144.0
 
 // The bits of a double (sign, 11 exponent bits, 52 fraction bits) as an unsigned long, and back.
-public unsigned long Bits(double v) {
+public function Bits(double v) -> unsigned long {
     var x = v
     unsigned long b = 0
     unsafe {
@@ -68,7 +68,7 @@ public unsigned long Bits(double v) {
     return b
 }
 
-public double FromBits(unsigned long v) {
+public function FromBits(unsigned long v) -> double {
     var b = v
     double x = 0.0
     unsafe {
@@ -77,7 +77,7 @@ public double FromBits(unsigned long v) {
     return x
 }
 
-public unsigned int BitsF32(float v) {
+public function BitsF32(float v) -> unsigned int {
     var x = v
     unsigned int b = 0
     unsafe {
@@ -86,7 +86,7 @@ public unsigned int BitsF32(float v) {
     return b
 }
 
-public float FromBitsF32(unsigned int v) {
+public function FromBitsF32(unsigned int v) -> float {
     var b = v
     float x = 0.0
     unsafe {
@@ -96,23 +96,23 @@ public float FromBitsF32(unsigned int v) {
 }
 
 // ---- classification, sign, min and max
-public bool IsNan(double x) { return x != x }
+public function IsNan(double x) -> bool { return x != x }
 // IsInf and Abs compare floats rather than cast bits where the answer is the same (Bits and FromBits go
 // through memory and are calls; section 34): only a NaN's sign needs the bits.
-public bool IsInf(double x) { return x == INF || x == -INF }
-public bool IsFinite(double x) { return (Bits(x) & ABS_MASK) < INF_BITS }
-public double Abs(double x) {
+public function IsInf(double x) -> bool { return x == INF || x == -INF }
+public function IsFinite(double x) -> bool { return (Bits(x) & ABS_MASK) < INF_BITS }
+public function Abs(double x) -> double {
     if (x != x) {
         return FromBits(Bits(x) & ABS_MASK)  // a NaN with its sign cleared
     }
     return AbsNumber(x)
 }
 // x with the sign of s (also for zeros and NaNs).
-public double CopySign(double x, double s) { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
+public function CopySign(double x, double s) -> double { return FromBits((Bits(x) & ABS_MASK) | (Bits(s) & SIGN)) }
 // |x| with float operations only, for the functions below: the same value as Abs for every x that is not a NaN (also
 // +0 for -0), but a NaN keeps its sign. Bits and FromBits go through memory and are calls; this is two instructions
 // once inlined (section 34).
-double AbsNumber(double x) {
+function AbsNumber(double x) -> double {
     if (x <= 0.0) {
         return 0.0 - x
     }
@@ -121,7 +121,7 @@ double AbsNumber(double x) {
 
 // IEEE 754-2019 minimumNumber and maximumNumber: a NaN counts as missing (the other operand is the answer), and -0 is
 // below +0.
-public double Min(double a, double b) {
+public function Min(double a, double b) -> double {
     if (a != a) {
         return b
     }
@@ -137,7 +137,7 @@ public double Min(double a, double b) {
     return FromBits(Bits(a) | Bits(b))  // equal: the same bits, or two zeros where -0 wins
 }
 
-public double Max(double a, double b) {
+public function Max(double a, double b) -> double {
     if (a != a) {
         return b
     }
@@ -154,7 +154,7 @@ public double Max(double a, double b) {
 }
 
 // lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). lo <= hi is the caller's promise.
-public double Clamp(double x, double lo, double hi) {
+public function Clamp(double x, double lo, double hi) -> double {
     if (x < lo) {
         return lo
     }
@@ -165,7 +165,7 @@ public double Clamp(double x, double lo, double hi) {
 }
 
 // ---- rounding to integers, on the bits: no conversion to an integer type, so every double works
-public double Trunc(double x) {
+public function Trunc(double x) -> double {
     unsigned long b = Bits(x)
     long e = (((b >> 52) & 2047) as long) - 1023
     if (e >= 52) {
@@ -178,7 +178,7 @@ public double Trunc(double x) {
     return FromBits(b - (b & below))
 }
 
-public double Ceil(double x) {
+public function Ceil(double x) -> double {
     double t = Trunc(x)
     if (x > t) {
         return t + 1.0
@@ -188,7 +188,7 @@ public double Ceil(double x) {
 
 // The nearest integer, halves away from zero (C's round). Adding half of the integer unit to the bits and cutting is
 // right even when the carry reaches the exponent (then the answer is the next power of two).
-public double Round(double x) {
+public function Round(double x) -> double {
     unsigned long b = Bits(x)
     long e = (((b >> 52) & 2047) as long) - 1023
     if (e >= 52) {
@@ -202,7 +202,7 @@ public double Round(double x) {
 
 // ---- Fmod: x - n*y with n = trunc(x/y), exact (IEEE 754 and C: the result has x's sign and |result| < |y|). Long
 // division on the significands, 11 bits per step.
-public double Fmod(double x, double y) {
+public function Fmod(double x, double y) -> double {
     unsigned long bx = Bits(x)
     unsigned long by = Bits(y)
     unsigned long sx = bx & SIGN
@@ -276,19 +276,19 @@ struct DD {
 // p = a * b), so each helper returns one double and the optimizer can inline it (a struct result goes through memory and
 // is not inlined; section 34).
 // s = a + b: the error a + b - s, exactly (Knuth's TwoSum).
-double TwoSumLo(double a, double b, double s) {
+function TwoSumLo(double a, double b, double s) -> double {
     double bb = s - a
     return (a - (s - bb)) + (b - bb)
 }
 
 // s = a + b with |a| >= |b| or a = 0: the error a + b - s, exactly (Dekker's QuickTwoSum).
-double QuickSumLo(double a, double b, double s) {
+function QuickSumLo(double a, double b, double s) -> double {
     return b - (s - a)
 }
 
 // p = a * b: the error a * b - p, exactly (Dekker: each factor cut into two halves of 26 bits with 2^27 + 1). |a|, |b|
 // below 2^995.
-double TwoProdLo(double a, double b, double p) {
+function TwoProdLo(double a, double b, double p) -> double {
     double ca = 134217729.0 * a
     double ah = ca - (ca - a)
     double al = a - ah
@@ -302,14 +302,14 @@ double TwoProdLo(double a, double b, double p) {
 // result goes through memory and stops the optimizer from inlining (section 34). Every input is read before `out`
 // is written, so `out` may be the place an input came from.
 // out = a + b as hi + lo, with |a| >= |b| or a = 0.
-void QuickSum(double a, double b, ref DD out) {
+function QuickSum(double a, double b, ref DD out) {
     double s = a + b
     out.lo = QuickSumLo(a, b, s)
     out.hi = s
 }
 
 // out = (nh + nl) / (dh + dl), with one correction step.
-void DivDD(double nh, double nl, double dh, double dl, ref DD out) {
+function DivDD(double nh, double nl, double dh, double dl, ref DD out) {
     double q = nh / dh
     double ph = q * dh
     double rem = (((nh - ph) - TwoProdLo(q, dh, ph)) + nl) - q * dl
@@ -317,24 +317,24 @@ void DivDD(double nh, double nl, double dh, double dl, ref DD out) {
 }
 
 // out = (ah + al) - (bh + bl)
-void SubDD(double ah, double al, double bh, double bl, ref DD out) {
+function SubDD(double ah, double al, double bh, double bl, ref DD out) {
     double sh = ah + -bh
     QuickSum(sh, (TwoSumLo(ah, -bh, sh) + al) - bl, ref out)
 }
 
 // out = sqrt(h + l) as hi + lo: the rounded root and one Newton correction with the exact square.
-void SqrtDD(double h, double l, ref DD out) {
+function SqrtDD(double h, double l, ref DD out) {
     double r = Sqrt(h)
     double sq = r * r
     QuickSum(r, (((h - sq) - TwoProdLo(r, r, sq)) + l) / (2.0 * r), ref out)
 }
 
 // 2^n for -1022 <= n <= 1023
-double Pow2(long n) { return FromBits(((n + 1023) as unsigned long) << 52) }
+function Pow2(long n) -> double { return FromBits(((n + 1023) as unsigned long) << 52) }
 
 // ---- hypot
 // sqrt(x^2 + y^2) without overflow or underflow on the way (C hypot: inf if either is inf, even with a NaN).
-public double Hypot(double x, double y) {
+public function Hypot(double x, double y) -> double {
     double ax = AbsNumber(x)
     double ay = AbsNumber(y)
     if (ax == INF || ay == INF) {
@@ -374,7 +374,7 @@ public double Hypot(double x, double y) {
 // exp(zh + zl) for |zl| tiny next to zh. exp(z) = 2^(k/64) * exp(r), k = round(z * 64 / ln 2), |r| <= ln2/128; the
 // table holds 2^(j/64) as hi + lo, exp(r) - 1 = r + r^2/2 + r^3 Q(r) (our Remez fit). Above 709.8 inf, below -745.2 0;
 // a subnormal result is rounded once, on the grid of 1 + y (Muller, "Elementary Functions", the scaling idea).
-double ExpCore(double zh, double zl) {
+function ExpCore(double zh, double zl) -> double {
     if (zh != zh) {
         return zh
     }
@@ -408,10 +408,10 @@ double ExpCore(double zh, double zl) {
     return (fin - 1.0) * TWO_M1022
 }
 
-public double Exp(double x) { return ExpCore(x, 0.0) }
+public function Exp(double x) -> double { return ExpCore(x, 0.0) }
 
 // 2^x = exp(x ln 2), with x ln 2 as hi + lo (so 2^n is exact).
-public double Exp2(double x) {
+public function Exp2(double x) -> double {
     if (x != x) {
         return x
     }
@@ -431,7 +431,7 @@ public double Exp2(double x) {
 // (Dekker's product; m*invc is within 2^-7 of 1). ln x = e ln2 + ln(1/invc) + ln(1 + r), ln(1 + r) = r - r^2/2 +
 // r^3 P(r) (our Remez fit). Intervals from 53 on (m >= 1.414) use m/2 so the reduction is centred on 1, and the
 // intervals next to 1 use invc = 1, so x near 1 is reduced exactly.
-void LogCore(double x, ref DD out) {
+function LogCore(double x, ref DD out) {
     unsigned long b = Bits(x)
     long e = (b >> 52) as long
     if (e == 0) {
@@ -463,7 +463,7 @@ void LogCore(double x, ref DD out) {
     QuickSum(ch, lo, ref out)
 }
 
-public double Log(double x) {
+public function Log(double x) -> double {
     if (x != x || x == INF) {
         return x
     }
@@ -479,7 +479,7 @@ public double Log(double x) {
 }
 
 // log_b x = ln x * (1 / ln b), the product taken as hi + lo, so log2(2^n) and log10(10^n) come out exact.
-double LogTimes(double x, double ch, double cl) {
+function LogTimes(double x, double ch, double cl) -> double {
     if (x != x || x == INF) {
         return x
     }
@@ -495,12 +495,12 @@ double LogTimes(double x, double ch, double cl) {
     return ph + (TwoProdLo(l.hi, ch, ph) + (l.hi * cl + l.lo * ch))
 }
 
-public double Log2(double x) { return LogTimes(x, INV_LN2_HI, INV_LN2_LO) }
-public double Log10(double x) { return LogTimes(x, INV_LN10_HI, INV_LN10_LO) }
+public function Log2(double x) -> double { return LogTimes(x, INV_LN2_HI, INV_LN2_LO) }
+public function Log10(double x) -> double { return LogTimes(x, INV_LN10_HI, INV_LN10_LO) }
 
 // ---- pow
 // 0 when y is not an integer, 1 when it is an odd integer, 2 when an even one (y finite and not 0).
-long IntegerKind(double y) {
+function IntegerKind(double y) -> long {
     unsigned long b = Bits(y)
     long e = (((b >> 52) & 2047) as long) - 1023
     if (e < 0) {
@@ -522,7 +522,7 @@ long IntegerKind(double y) {
 }
 
 // x^y: the special cases of ISO C Annex F.10.4.4, then exp(y ln|x|) with ln|x| and the product as hi + lo.
-public double Pow(double x, double y) {
+public function Pow(double x, double y) -> double {
     if (y == 0.0 || x == 1.0) {
         return 1.0
     }
@@ -597,7 +597,7 @@ public double Pow(double x, double y) {
 // x = n * pi/2 + (r.hi + r.lo), |r.hi + r.lo| <= pi/4, for finite |x| > pi/4; returns the quadrant n (0..3).
 // Below 2^18: Cody and Waite, pi/2 in four pieces (three of 33 bits, k * piece exact), the differences kept as
 // hi + lo. Above: Payne and Hanek, x * 2/pi worked out in integers with only the 192 bits of 2/pi that matter.
-long Reduce(double x, ref DD r) {
+function Reduce(double x, ref DD r) -> long {
     if (x < CW_LIMIT && x > -CW_LIMIT) {
         double kf = (x * INV_PIO2 + MAGIC) - MAGIC
         long k = kf as long
@@ -616,7 +616,7 @@ long Reduce(double x, ref DD r) {
 }
 
 // 32 bits of 2/pi starting at bit s after the binary point (s counts from 1; bits before 1 are 0).
-unsigned long TwoOverPiBits(long s) {
+function TwoOverPiBits(long s) -> unsigned long {
     long i0 = s - 1
     if (i0 <= -32) {
         return 0
@@ -636,7 +636,7 @@ unsigned long TwoOverPiBits(long s) {
 // x * 2/pi, which do not change the quadrant: they are skipped. P = m * (the next 192 bits) mod 2^192 holds the
 // quadrant in its top 2 bits and the fraction in the 190 below (from at least 128 good bits even in the worst case,
 // where the fraction starts with about 62 zeros). The fraction is then summed as hi + lo and times pi/2.
-long ReduceHuge(double x, ref DD out) {
+function ReduceHuge(double x, ref DD out) -> long {
     unsigned long b = Bits(x)
     long q = (((b >> 52) & 2047) as long) - 1075
     unsigned long m = (b & FRAC) | HIDDEN
@@ -699,13 +699,13 @@ long ReduceHuge(double x, ref DD out) {
 }
 
 // acc = acc + v, as hi + lo.
-void AddExact(ref DD acc, double v) {
+function AddExact(ref DD acc, double v) {
     double sh = acc.hi + v
     QuickSum(sh, TwoSumLo(acc.hi, v, sh) + acc.lo, ref acc)
 }
 
 // sin(rh + rl) for |rh| <= pi/4 as rh + SinLo(rh, rl): r + r^3 S(r^2) (our Remez fit), plus rl cos r.
-double SinLo(double rh, double rl) {
+function SinLo(double rh, double rl) -> double {
     double z = rh * rh
     double s = z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * (SIN_C4 + z * (SIN_C5 + z * SIN_C6))))))
     return rh * s + rl * (1.0 - 0.5 * z)
@@ -713,11 +713,11 @@ double SinLo(double rh, double rl) {
 
 // cos(rh + rl) as CosHi(rh) + CosLo(rh, rl): 1 - r^2/2 + r^4 C(r^2), with r^2 exact and the rounding of 1 - r^2/2
 // kept.
-double CosHi(double rh) {
+function CosHi(double rh) -> double {
     return 1.0 - 0.5 * (rh * rh)
 }
 
-double CosLo(double rh, double rl) {
+function CosLo(double rh, double rl) -> double {
     double z = rh * rh
     double hz = 0.5 * z
     double w = 1.0 - hz
@@ -725,7 +725,7 @@ double CosLo(double rh, double rl) {
     return ((((1.0 - w) - hz) - 0.5 * TwoProdLo(rh, rh, z)) + c) - rh * rl
 }
 
-public double Sin(double x) {
+public function Sin(double x) -> double {
     double ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M26) {
@@ -750,7 +750,7 @@ public double Sin(double x) {
     return v
 }
 
-public double Cos(double x) {
+public function Cos(double x) -> double {
     double ax = AbsNumber(x)
     if (ax <= PIO4) {
         if (ax < TWO_M27) {
@@ -776,7 +776,7 @@ public double Cos(double x) {
 }
 
 // tan = sin / cos (or -cos / sin in the odd quadrants), the division done on hi + lo values.
-public double Tan(double x) {
+public function Tan(double x) -> double {
     double ax = AbsNumber(x)
     if (ax < TWO_M27) {
         return x
@@ -815,7 +815,7 @@ public double Tan(double x) {
 // straight from y and x (one division for t, one plain one to pick j); atan t = t + t^3 A(t^2) (our Remez fit).
 // c has at most 3 significant bits, so c times the top 48 bits of a number (Veltkamp's split with 2^5 + 1) is exact,
 // and c times the rest too: c x and c y as hi + lo cost two multiplications each instead of an exact product.
-void AtanCore(double yh, double yl, double xh, double xl, ref DD out) {
+function AtanCore(double yh, double yl, double xh, double xl, ref DD out) {
     double jf = ((yh / xh) * 8.0 + MAGIC) - MAGIC
     long j = jf as long
     double c = jf * 0.125
@@ -850,7 +850,7 @@ void AtanCore(double yh, double yl, double xh, double xl, ref DD out) {
 }
 
 // The angle of the point (x, y) with x, y >= 0 given as hi + lo, in [0, pi/2], as hi + lo.
-void Angle(double yh, double yl, double xh, double xl, ref DD out) {
+function Angle(double yh, double yl, double xh, double xl, ref DD out) {
     if (yh <= xh) {
         AtanCore(yh, yl, xh, xl, ref out)
         return
@@ -859,7 +859,7 @@ void Angle(double yh, double yl, double xh, double xl, ref DD out) {
     SubDD(PIO2_HI, PIO2_LO, out.hi, out.lo, ref out)
 }
 
-public double Atan(double x) {
+public function Atan(double x) -> double {
     double ax = AbsNumber(x)
     if (ax < TWO_M27 || x != x) {
         return x  // atan x = x - x^3/3 rounds to x
@@ -876,7 +876,7 @@ public double Atan(double x) {
 }
 
 // The angle of (x, y) in (-pi, pi], with the special cases of ISO C Annex F.10.1.4.
-public double Atan2(double y, double x) {
+public function Atan2(double y, double x) -> double {
     if (x != x || y != y) {
         return x + y
     }
@@ -941,7 +941,7 @@ public double Atan2(double y, double x) {
 }
 
 // sqrt(1 - x^2) for 0 <= x < 1 as hi + lo (1 - x^2 is exact as hi + lo).
-void Cofactor(double ax, ref DD out) {
+function Cofactor(double ax, ref DD out) {
     double ph = ax * ax
     double sh = 1.0 + -ph
     QuickSum(sh, TwoSumLo(1.0, -ph, sh) - TwoProdLo(ax, ax, ph), ref out)
@@ -949,7 +949,7 @@ void Cofactor(double ax, ref DD out) {
 }
 
 // asin x = atan2(x, sqrt(1 - x^2)), acos x = atan2(sqrt(1 - x^2), x), both on hi + lo values.
-public double Asin(double x) {
+public function Asin(double x) -> double {
     double ax = AbsNumber(x)
     if (ax < TWO_M26 || x != x) {
         return x  // asin x = x + x^3/6 rounds to x
@@ -969,7 +969,7 @@ public double Asin(double x) {
     return a.hi + a.lo
 }
 
-public double Acos(double x) {
+public function Acos(double x) -> double {
     if (x != x) {
         return x
     }
@@ -996,10 +996,10 @@ public double Acos(double x) {
 // functions, Fmod, Abs, Min, Max, Clamp and CopySign that is exact; for the others the double result is within about half
 // a double ulp, so the float result is the correctly rounded one except when the true value is within about 2^-29 of an
 // float ulp from a halfway point.
-public bool IsNanF32(float x) { return x != x }
-public bool IsInfF32(float x) { return x == INF_F32 || x == -INF_F32 }
-public bool IsFiniteF32(float x) { return (BitsF32(x) & 2147483647) < 2139095040 }
-public float AbsF32(float x) {
+public function IsNanF32(float x) -> bool { return x != x }
+public function IsInfF32(float x) -> bool { return x == INF_F32 || x == -INF_F32 }
+public function IsFiniteF32(float x) -> bool { return (BitsF32(x) & 2147483647) < 2139095040 }
+public function AbsF32(float x) -> float {
     if (x != x) {
         return FromBitsF32(BitsF32(x) & 2147483647)
     }
@@ -1008,14 +1008,14 @@ public float AbsF32(float x) {
     }
     return x
 }
-public float CopySignF32(float x, float s) { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
-public float MinF32(float a, float b) { return Min(a, b) as float }
-public float MaxF32(float a, float b) { return Max(a, b) as float }
-public float ClampF32(float x, float lo, float hi) { return Clamp(x, lo, hi) as float }
-public float TruncF32(float x) { return Trunc(x) as float }
-public float CeilF32(float x) { return Ceil(x) as float }
-public float RoundF32(float x) { return Round(x) as float }
-public float FmodF32(float x, float y) { return Fmod(x, y) as float }
+public function CopySignF32(float x, float s) -> float { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
+public function MinF32(float a, float b) -> float { return Min(a, b) as float }
+public function MaxF32(float a, float b) -> float { return Max(a, b) as float }
+public function ClampF32(float x, float lo, float hi) -> float { return Clamp(x, lo, hi) as float }
+public function TruncF32(float x) -> float { return Trunc(x) as float }
+public function CeilF32(float x) -> float { return Ceil(x) as float }
+public function RoundF32(float x) -> float { return Round(x) as float }
+public function FmodF32(float x, float y) -> float { return Fmod(x, y) as float }
 // The float functions below compute in double with short polynomials and round once to float (design note 43). A float has 24
 // bits; each core's own error stays below about 2^-33 of the result, so the float is within 1 ulp of the exact value
 // (half an ulp from the final rounding, plus that). The double functions above carry double-double work to be good to
@@ -1027,7 +1027,7 @@ public float FmodF32(float x, float y) { return Fmod(x, y) as float }
 // |r| <= pi/4 (the double kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
 // argument does not come here: its sign must come back (sin -0 = -0), and the polynomial's sum gives +0.
 // which: 0 sin, 1 cos, 2 tan.
-double TrigF32(double x, long which) {
+function TrigF32(double x, long which) -> double {
     double kf = (x * INV_PIO2 + MAGIC) - MAGIC
     double r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
     long q = ((kf as long) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
@@ -1056,7 +1056,7 @@ double TrigF32(double x, long which) {
 // and 2^(n >> 6), the second exp(r) with r = (w - n/64) ln 2, |r| <= ln2/128, as 1 + r + r^2/2 + r^3/6 + r^4/24
 // (the next term is below 2^-41). The double result may be above the float range or below it; the caller's rounding to
 // float gives the infinity, the subnormal or the zero.
-double Exp2F32Core(double w) {
+function Exp2F32Core(double w) -> double {
     double nf = (w * 64.0 + MAGIC) - MAGIC
     long n = nf as long
     double r = (w - nf * 0.015625) * LN2_FULL_HI
@@ -1067,7 +1067,7 @@ double Exp2F32Core(double w) {
 // log2 x for a double x > 0 that came from a finite float (so it is normal in double): x = 2^e m with m in [sqrt(1/2),
 // sqrt 2), s = (m - 1)/(m + 1), ln m = 2 (s + s^3/3 + ... + s^13/13) (|s| <= 0.172; the next term is below 2^-46 of
 // it, enough for Pow, whose exponent multiplies it), log2 x = e + ln m / ln 2.
-double Log2F32Core(double x) {
+function Log2F32Core(double x) -> double {
     unsigned long b = Bits(x)
     long e = ((b >> 52) as long) - 1023
     double m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
@@ -1084,7 +1084,7 @@ double Log2F32Core(double x) {
 
 // atan a for a >= 0 (inf too): a > 1 uses pi/2 - atan(1/a); t > tan(pi/12) uses pi/6 + atan((t sqrt3 - 1)/(sqrt3 + t));
 // then |t| <= tan(pi/12) = 0.268 and atan t = t - t^3/3 + ... - t^15/15 (the next term is below 2^-34 of it).
-double AtanPosF32(double a) {
+function AtanPosF32(double a) -> double {
     bool inv = a > 1.0
     double t = a
     if (inv) {
@@ -1104,7 +1104,7 @@ double AtanPosF32(double a) {
     return r
 }
 
-public float HypotF32(float x, float y) {
+public function HypotF32(float x, float y) -> float {
     double a = x as double
     double b = y as double
     if (!(AbsNumber(a) < INF && AbsNumber(b) < INF)) {
@@ -1112,28 +1112,28 @@ public float HypotF32(float x, float y) {
     }
     return Sqrt(a * a + b * b) as float  // a float squared is exact in double, and the sum has no overflow
 }
-public float SinF32(float x) {
+public function SinF32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
         return Sin(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
     }
     return TrigF32(v, 0) as float
 }
-public float CosF32(float x) {
+public function CosF32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 524288.0)) {
         return Cos(v) as float
     }
     return TrigF32(v, 1) as float
 }
-public float TanF32(float x) {
+public function TanF32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
         return Tan(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
     }
     return TrigF32(v, 2) as float
 }
-public float AsinF32(float x) {
+public function AsinF32(float x) -> float {
     double v = x as double
     double a = AbsNumber(v)
     if (!(a < 1.0) || v == 0.0) {
@@ -1145,14 +1145,14 @@ public float AsinF32(float x) {
     }
     return r as float
 }
-public float AcosF32(float x) {
+public function AcosF32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 1.0)) {
         return Acos(v) as float
     }
     return (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as float
 }
-public float AtanF32(float x) {
+public function AtanF32(float x) -> float {
     double v = x as double
     if (v != v || v == 0.0) {
         return x  // a zero keeps its sign
@@ -1163,7 +1163,7 @@ public float AtanF32(float x) {
     }
     return r as float
 }
-public float Atan2F32(float y, float x) {
+public function Atan2F32(float y, float x) -> float {
     double b = y as double
     double a = x as double
     if (!(AbsNumber(a) < INF && AbsNumber(b) < INF) || a == 0.0 || b == 0.0) {
@@ -1178,35 +1178,35 @@ public float Atan2F32(float y, float x) {
     }
     return r as float
 }
-public float ExpF32(float x) {
+public function ExpF32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 600.0)) {
         return Exp(v) as float
     }
     return Exp2F32Core(v * INV_LN2_HI) as float
 }
-public float Exp2F32(float x) {
+public function Exp2F32(float x) -> float {
     double v = x as double
     if (!(AbsNumber(v) < 999.0)) {
         return Exp2(v) as float
     }
     return Exp2F32Core(v) as float
 }
-public float LogF32(float x) {
+public function LogF32(float x) -> float {
     double v = x as double
     if (!(v > 0.0 && v < INF)) {
         return Log(v) as float
     }
     return (Log2F32Core(v) * LN2_FULL_HI) as float
 }
-public float Log2F32(float x) {
+public function Log2F32(float x) -> float {
     double v = x as double
     if (!(v > 0.0 && v < INF)) {
         return Log2(v) as float
     }
     return Log2F32Core(v) as float
 }
-public float Log10F32(float x) {
+public function Log10F32(float x) -> float {
     double v = x as double
     if (!(v > 0.0 && v < INF)) {
         return Log10(v) as float
@@ -1215,7 +1215,7 @@ public float Log10F32(float x) {
 }
 // x^y = 2^(y log2 x) for 0 < x < inf and finite y; every other case (a negative or zero base, infinities, NaN, and
 // |y log2 x| >= 999) is the double Pow's, with its rules for odd whole exponents and the rest.
-public float PowF32(float x, float y) {
+public function PowF32(float x, float y) -> float {
     double a = x as double
     double b = y as double
     if (a > 0.0 && a < INF && AbsNumber(b) < INF) {

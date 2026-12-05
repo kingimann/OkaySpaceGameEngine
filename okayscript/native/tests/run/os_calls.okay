@@ -13,7 +13,7 @@ struct Two {
     Piece b
 }
 
-void main() {
+function main() {
     string_view first = "two pieces"
     string_view second = " in one writev\n"
     var parts = Two {

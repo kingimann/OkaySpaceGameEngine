@@ -6,10 +6,10 @@ class Node {
     long value
     weak Node parent
     List<Node> children
-    void Init(ref this, long v) {
+    constructor(long v) {
         value = v
     }
-    long Sum() {
+    function Sum() -> long {
         long s = value
         for (unsigned long i = 0; i < children.Length(); i++) {
             s += children.Get(i).Sum()
@@ -19,7 +19,7 @@ class Node {
 }
 
 // Builds a root with n children, checks a child's weak parent, then lets the root go while one child is still held.
-export "C" long okay_tree(long n) {
+export "C" function okay_tree(long n) -> long {
     Node keep = Node(-1)
     long sum = 0
     long parent = -1

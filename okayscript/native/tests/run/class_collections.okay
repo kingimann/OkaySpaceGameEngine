@@ -6,10 +6,10 @@ import std.collections
 // count, a slot that is overwritten or removed lets its object go, and a container that ends lets every object go.
 class Item {
     long id
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
@@ -19,7 +19,7 @@ struct Slot {
     long n
 }
 
-void Run() {
+function Run() {
     List<Item> list = List<Item>()
     for (long i = 1; i <= 3; i++) {
         list.Push(Item(i))
@@ -45,7 +45,7 @@ void Run() {
     print("end")
 }
 
-void main() {
+function main() {
     Run()                          // out (1), boxed (12), pair (11 9), map (6; keep still holds 2), keep (2)
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

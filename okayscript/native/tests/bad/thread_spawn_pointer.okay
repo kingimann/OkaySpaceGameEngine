@@ -1,13 +1,13 @@
 module thread_spawn_pointer
 import std.thread
 
-long Read(ptr<long> p) {
+function Read(ptr<long> p) -> long {
     unsafe {
         return *p
     }
 }
 
-void main() {
+function main() {
     long x = 5
     unsafe {
         var h = spawn Read(&x)

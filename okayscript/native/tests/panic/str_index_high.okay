@@ -1,6 +1,6 @@
 module ps1
 
-void main() {
+function main() {
     string_view s = "abc"
     print(s[2])
     unsigned long i = s.length

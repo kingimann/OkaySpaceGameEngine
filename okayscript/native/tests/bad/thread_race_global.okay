@@ -3,11 +3,11 @@ import std.thread
 
 long counter
 
-void Bump() {
+function Bump() {
     counter++
 }
 
-void main() {
+function main() {
     var h = spawn Bump()
     h.Join()
     print(counter)

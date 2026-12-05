@@ -2,6 +2,6 @@ module m
 
 enum Maybe<T> { Some(T v), Nothing }
 
-void main() {
+function main() {
     var m = Maybe.Nothing
 }

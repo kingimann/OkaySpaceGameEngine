@@ -5,13 +5,13 @@ import std.sync
 // Four threads add 1 a hundred thousand times each to one Atomic: exactly 400000, every run.
 sync.Atomic<long> hits
 
-void Count(long n) {
+function Count(long n) {
     for (long i = 0; i < n; i++) {
         hits.Add(1, sync.Order.Relaxed)
     }
 }
 
-void main() {
+function main() {
     var a = spawn Count(100000)
     var b = spawn Count(100000)
     var c = spawn Count(100000)

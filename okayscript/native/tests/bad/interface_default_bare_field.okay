@@ -1,14 +1,14 @@
 module interface_default_bare_field
 // A field named on its own is not seen inside a default body either.
 interface Sized {
-    long Size(this) {
+    function Size(this) -> long {
         return count
     }
 }
 struct Bag : Sized {
     long count
 }
-void main() {
+function main() {
     Bag b = Bag { count = 3 }
     print(b.Size())
 }

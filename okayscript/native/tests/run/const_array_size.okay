@@ -11,7 +11,7 @@ struct Grid {
 
 int[ROWS * 2] doubled
 
-void main() {
+function main() {
     int[COLS] a
     print(a.length)                // 4
     int[CELLS] b

@@ -22,7 +22,7 @@ public enum Tok : unsigned char {
     Eq, Ne, Lt, Gt, Le, Ge, Not, And, Or,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semicolon,
     Dot, PercentEq, BitAnd, BitOr, BitXor, Arrow,
-    BitNot, Shl, Shr, Is
+    BitNot, Shl, Shr, Is, ResultArrow
 }
 
 public struct Token {
@@ -43,12 +43,12 @@ public struct LexError {
     int column
 }
 
-public Token NewToken(Tok kind, int line) {
+public function NewToken(Tok kind, int line) -> Token {
     return Token { kind = kind, text = string(""), number = 0.0, line = line, column = 0, suffix = false, isLong = false }
 }
 
 // Token.hpp's TokName: a short readable name of a kind, for messages and the dump.
-public string_view TokName(Tok t) {
+public function TokName(Tok t) -> string_view {
     match (t) {
         End => return "end of file"
         Number => return "number"
@@ -111,6 +111,7 @@ public string_view TokName(Tok t) {
         Shl => return "'<<'"
         Shr => return "'>>'"
         Is => return "'is'"
+        ResultArrow => return "'->'"
     }
 }
 
@@ -122,20 +123,20 @@ const unsigned char APOS = 39
 const unsigned char BACKSLASH = 92
 const unsigned char DOT = 46
 
-bool IsDigit(unsigned char c) {
+function IsDigit(unsigned char c) -> bool {
     return c >= 48 && c <= 57
 }
-bool IsAlpha(unsigned char c) {
+function IsAlpha(unsigned char c) -> bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 }
-bool IsAlnum(unsigned char c) {
+function IsAlnum(unsigned char c) -> bool {
     return IsDigit(c) || IsAlpha(c)
 }
-bool IsXDigit(unsigned char c) {
+function IsXDigit(unsigned char c) -> bool {
     return IsDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 // What a backslash and `e` mean in a string: \n \t \" \\ and any other character for itself.
-unsigned char StringEscape(unsigned char e) {
+function StringEscape(unsigned char e) -> unsigned char {
     match (e) {
         110 => return NL
         116 => return 9
@@ -146,12 +147,12 @@ unsigned char StringEscape(unsigned char e) {
 // The value std::stod gives the number text s (digits and dots): the longest prefix that is a number (digits, then a
 // '.' and digits: "1.2.3" is 1.2, "0..3" is 0.), rounded to the nearest double. False when stod throws
 // std::out_of_range (C's ERANGE: too large, or so close to zero that it lost precision); `value` is set anyway.
-public bool StodValue(string_view s, ref double value) {
+public function StodValue(string_view s, ref double value) -> bool {
     return ParseF64Status(NumberPrefix(s, false), ref value) != 2
 }
 // The same prefix, and with `exponent` also an exponent (e or E, an optional sign, at least one digit): what strtod
 // reads.
-string_view NumberPrefix(string_view s, bool exponent) {
+function NumberPrefix(string_view s, bool exponent) -> string_view {
     unsigned long i = 0
     while (i < s.length && IsDigit(s[i])) {
         i++
@@ -179,7 +180,7 @@ string_view NumberPrefix(string_view s, bool exponent) {
 
 // Bytes from..to of s appended to out. The source may hold any bytes (it is not checked as UTF-8, as in the C++), so
 // it is never sliced as a string_view: a slice must start and end on a UTF-8 character boundary.
-void AppendRange(ref string out, string_view s, unsigned long from, unsigned long to) {
+function AppendRange(ref string out, string_view s, unsigned long from, unsigned long to) {
     unsafe {
         out.AppendBytes(s.Data() + from, to - from)
     }
@@ -187,7 +188,7 @@ void AppendRange(ref string out, string_view s, unsigned long from, unsigned lon
 
 // A message as the C++ shows it: its errors are std::runtime_errors, whose what() is a C string, so a message ends at
 // its first 0 byte ("unexpected character '" for a 0 byte in the source).
-void AppendMessage(ref string out, string_view text) {
+function AppendMessage(ref string out, string_view text) {
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 0) {
             return
@@ -206,22 +207,22 @@ struct Scanner {
     int errLine
     int errCol
 
-    public void Init(ref this, string_view source) {
+    public constructor(string_view source) {
         src = source
         pos = 0
         line = 1
         col = 1
     }
-    bool AtEnd(this) {
+    function AtEnd(this) -> bool {
         return pos >= src.length
     }
-    unsigned char Peek(this, unsigned long o) {
+    function Peek(this, unsigned long o) -> unsigned char {
         if (pos + o < src.length) {
             return src[pos + o]
         }
         return 0
     }
-    unsigned char Advance(ref this) {
+    function Advance(ref this) -> unsigned char {
         unsigned char c = src[pos]
         pos++
         if (c == NL) {
@@ -232,7 +233,7 @@ struct Scanner {
         }
         return c
     }
-    bool Fail(ref this, string_view text, int l, int c) {
+    function Fail(ref this, string_view text, int l, int c) -> bool {
         message.Clear()
         AppendMessage(ref message, text)
         errLine = l
@@ -240,7 +241,7 @@ struct Scanner {
         return false
     }
 
-    void SkipTrivia(ref this) {
+    function SkipTrivia(ref this) {
         while (!AtEnd()) {
             unsigned char c = Peek(0)
             if (c == 32 || c == 9 || c == CR || c == NL) {
@@ -269,7 +270,7 @@ struct Scanner {
         }
     }
 
-    bool Number(ref this, ref Token t) {
+    function Number(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         unsigned long start = pos
@@ -299,7 +300,7 @@ struct Scanner {
         return true
     }
 
-    bool StringLit(ref this, ref Token t) {
+    function StringLit(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         Advance()  // the opening quote
@@ -319,7 +320,7 @@ struct Scanner {
     }
 
     // C# char literal 'x' (or '\n'): a one-character string here (LexModule reads it again).
-    bool CharLit(ref this, ref Token t) {
+    function CharLit(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         Advance()
@@ -344,7 +345,7 @@ struct Scanner {
     }
 
     // $"Score: {score}": the inner text with its {expr} holes kept; the parser splits it.
-    bool InterpLit(ref this, ref Token t) {
+    function InterpLit(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         Advance()  // '$'
@@ -395,7 +396,7 @@ struct Scanner {
     }
 
     // """text""" and $"""...""": many lines, no escapes; a line break right after the opening quotes is dropped.
-    bool TripleLit(ref this, ref Token t, bool interp) {
+    function TripleLit(ref this, ref Token t, bool interp) -> bool {
         int sl = line
         int sc = col
         if (interp) {
@@ -431,7 +432,7 @@ struct Scanner {
     }
 
     // @"text": many lines, no escapes, "" is one quote.
-    bool VerbatimLit(ref this, ref Token t) {
+    function VerbatimLit(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         Advance()
@@ -458,7 +459,7 @@ struct Scanner {
     }
 
     // A name; dotted names (Input.GetKeyDown, transform.position.x) are one token.
-    void Ident(ref this, ref Token t) {
+    function Ident(ref this, ref Token t) {
         unsigned long start = pos
         while (IsAlnum(Peek(0)) || Peek(0) == 95) {
             Advance()
@@ -500,7 +501,7 @@ struct Scanner {
     }
 
     // `kind`, or `withEq` when the next byte is '=' (which it takes).
-    Tok OrEq(ref this, Tok kind, Tok withEq) {
+    function OrEq(ref this, Tok kind, Tok withEq) -> Tok {
         if (Peek(0) == 61) {
             Advance()
             return withEq
@@ -508,7 +509,7 @@ struct Scanner {
         return kind
     }
 
-    bool Operator(ref this, ref Token t) {
+    function Operator(ref this, ref Token t) -> bool {
         int sl = line
         int sc = col
         unsigned char c = Advance()
@@ -525,6 +526,9 @@ struct Scanner {
                 if (Peek(0) == 45) {
                     Advance()
                     k = Tok.Dec
+                } else if (Peek(0) == 62) {
+                    Advance()
+                    k = Tok.ResultArrow
                 } else {
                     k = OrEq(Tok.Minus, Tok.MinusEq)
                 }
@@ -588,7 +592,7 @@ struct Scanner {
     }
 
     // Every token, ending with one End; false at the first mistake.
-    bool Scan(ref this, ref List<Token> out) {
+    function Scan(ref this, ref List<Token> out) -> bool {
         while (!AtEnd()) {
             SkipTrivia()
             if (AtEnd()) {
@@ -632,7 +636,7 @@ struct Scanner {
     }
 }
 
-void SetError(ref LexError err, string_view code, string_view message, int line, int column) {
+function SetError(ref LexError err, string_view code, string_view message, int line, int column) {
     err.code.Clear()
     err.code.Append(code)
     err.message.Clear()
@@ -643,7 +647,7 @@ void SetError(ref LexError err, string_view code, string_view message, int line,
 
 // The tokens of `src` as okayscript/src/Lexer.cpp's Scan gives them (what script files and the VM read); false and
 // `err` (code "") at the first mistake.
-public bool Scan(string_view src, ref List<Token> out, ref LexError err) {
+public function Scan(string_view src, ref List<Token> out, ref LexError err) -> bool {
     Scanner sc = Scanner(src)
     if (!sc.Scan(ref out)) {
         SetError(ref err, "", sc.message.AsStr(), sc.errLine, sc.errCol)
@@ -655,14 +659,14 @@ public bool Scan(string_view src, ref List<Token> out, ref LexError err) {
 // ---- LexModule: okayscript/native/src/ModuleParser.cpp's Lex (Scan, SplitRanges, FixLiterals)
 
 // The list in the other order: items are then taken from the front with Pop.
-void Reverse(ref List<Token> list) {
+function Reverse(ref List<Token> list) {
     unsigned long n = list.Length()
     for (unsigned long i = 0; i < n / 2; i++) {
         list.Swap(i, n - 1 - i)
     }
 }
 
-bool DigitsOnly(string_view s) {
+function DigitsOnly(string_view s) -> bool {
     for (unsigned long i = 0; i < s.length; i++) {
         if (!IsDigit(s[i])) {
             return false
@@ -671,14 +675,14 @@ bool DigitsOnly(string_view s) {
     return true
 }
 
-Token Punct(Tok kind, int line, int column) {
+function Punct(Tok kind, int line, int column) -> Token {
     Token t = NewToken(kind, line)
     t.column = column
     return t
 }
 
 // A number of digits only, split out of a range; false (OS1001) when std::stod would throw.
-bool RangeNumber(string_view text, int line, int column, ref List<Token> out, ref LexError err) {
+function RangeNumber(string_view text, int line, int column, ref List<Token> out, ref LexError err) -> bool {
     Token t = Punct(Tok.Number, line, column)
     t.text.Append(text)
     if (!StodValue(text, ref t.number)) {
@@ -691,7 +695,7 @@ bool RangeNumber(string_view text, int line, int column, ref List<Token> out, re
 
 // The lexer reads `0..3` as the one number "0..3", and `i..3` as `i`, '.', then the number ".3". Put the range's two
 // dots back as two '.' tokens and the numbers beside them as numbers.
-bool SplitRanges(own List<Token> input, ref List<Token> out, ref LexError err) {
+function SplitRanges(own List<Token> input, ref List<Token> out, ref LexError err) -> bool {
     List<Token> rest = input
     Reverse(ref rest)
     while (rest.Length() > 0) {
@@ -735,12 +739,12 @@ bool SplitRanges(own List<Token> input, ref List<Token> out, ref LexError err) {
 }
 
 // RFC 3629: a Unicode scalar value (no surrogates, nothing above U+10FFFF).
-bool ValidScalar(unsigned long cp) {
+function ValidScalar(unsigned long cp) -> bool {
     return cp <= 1114111 && !(cp >= 55296 && cp <= 57343)
 }
 
 // The UTF-8 sequence at s[i] (no overlong forms, no surrogates, nothing above U+10FFFF) into cp; i moves past it.
-bool DecodeUtf8At(string_view s, ref unsigned long i, ref unsigned long cp) {
+function DecodeUtf8At(string_view s, ref unsigned long i, ref unsigned long cp) -> bool {
     unsigned char c = s[i]
     unsigned long n = 0
     unsigned long v = 0
@@ -780,7 +784,7 @@ bool DecodeUtf8At(string_view s, ref unsigned long i, ref unsigned long cp) {
 }
 
 // The escape at s[i] (a backslash) into cp, with i moved past it; "" or the message into `problem`.
-bool ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, string_view what, ref string problem) {
+function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, string_view what, ref string problem) -> bool {
     unsigned long start = i
     i++
     if (i >= s.length) {
@@ -848,13 +852,13 @@ bool ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, string
     return true
 }
 
-bool FailToken(ref LexError err, ref Token tk, string_view message) {
+function FailToken(ref LexError err, ref Token tk, string_view message) -> bool {
     SetError(ref err, "OS1001", message, tk.line, tk.column)
     return false
 }
 
 // 0x9E3779B1 and 0b1010: the lexer read `0` and a name; the value becomes the decimal text (what the checker reads).
-bool JoinBased(ref Token tk, string_view id, ref LexError err) {
+function JoinBased(ref Token tk, string_view id, ref LexError err) -> bool {
     unsigned long base = 2
     if (id[0] == 120 || id[0] == 88) {
         base = 16
@@ -894,7 +898,7 @@ bool JoinBased(ref Token tk, string_view id, ref LexError err) {
 }
 
 // Token `a` (whose text is `len` bytes long) is directly followed by `b` on its line.
-bool Adjacent(Token a, unsigned long len, Token b) {
+function Adjacent(Token a, unsigned long len, Token b) -> bool {
     return a.line == b.line && b.column == a.column + (len as int)
 }
 
@@ -902,7 +906,7 @@ bool Adjacent(Token a, unsigned long len, Token b) {
 // one-character string, and turns `\r`, `\0` and `\u{..}` in a string into other characters. Join and read those again
 // from the source, where each token says it starts (line, column). A character literal becomes a string token with
 // isLong set and its code point in `number`; its text is the UTF-8 bytes.
-bool FixLiterals(own List<Token> input, string_view src, ref List<Token> out, ref LexError err) {
+function FixLiterals(own List<Token> input, string_view src, ref List<Token> out, ref LexError err) -> bool {
     List<unsigned long> lineStart = List<unsigned long>()
     lineStart.Push(0)
     for (unsigned long i = 0; i < src.length; i++) {
@@ -1000,7 +1004,7 @@ bool FixLiterals(own List<Token> input, string_view src, ref List<Token> out, re
 
 // The tokens of a module file as the native compiler reads them (ModuleParser.cpp's Lex); false and `err` (code
 // OS1001) at the first mistake.
-public bool LexModule(string_view src, ref List<Token> out, ref LexError err) {
+public function LexModule(string_view src, ref List<Token> out, ref LexError err) -> bool {
     List<Token> raw = List<Token>()
     if (!Scan(src, ref raw, ref err)) {
         err.code.Append("OS1001")

@@ -1,6 +1,6 @@
 module collatz
 
-int steps(unsigned long start) {
+function steps(unsigned long start) -> int {
     unsigned long n = start
     int count = 0
     while (n != 1) {
@@ -14,7 +14,7 @@ int steps(unsigned long start) {
     return count
 }
 
-void main() {
+function main() {
     print(steps(27))
     unsigned long best = 1
     int bestSteps = 0

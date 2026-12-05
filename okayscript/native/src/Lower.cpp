@@ -2259,14 +2259,14 @@ private:
             if (!si.decl->fields[k].init) InitDefaults(Plus(p, si.fields[k].offset), si.fields[k].type);
         return p;
     }
-    // After an Init: every class reference field it had to set (no starting value) holds an object, else a panic (a
+    // After a constructor: every class reference field it had to set (no starting value) holds an object, else a panic (a
     // reference is never empty; design note 38). `base` is the object (a class) or the struct's address.
     void CheckFieldsSet(Operand base, const StructInfo& si) {
         for (std::size_t k = 0; k < si.fields.size(); ++k) {
             const FieldInfo& f = si.fields[k];
             if (!f.type->isClass || si.decl->fields[k].init) continue;
             PanicIf(R(Bin(Op::Ceq, R(Load(Plus(base, f.offset), 8, true)), I(0))), 0,
-                    si.name + ".Init did not set `" + f.name + "` (a reference to a class object is never empty)");
+                    "the constructor of " + si.name + " did not set `" + f.name + "` (a reference to a class object is never empty)");
         }
     }
     // The class reference `b` names a variable that keeps its object alive while the statement runs: a local, an

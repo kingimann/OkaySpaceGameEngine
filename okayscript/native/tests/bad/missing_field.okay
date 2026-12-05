@@ -2,6 +2,6 @@ module missingfield
 
 struct Vec2 { int x; int y }
 
-void main() {
+function main() {
     var v = Vec2 { x = 1 }
 }

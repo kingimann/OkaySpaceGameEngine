@@ -1,6 +1,6 @@
 module u64test
 
-void main() {
+function main() {
     unsigned long m = 18446744073709551615
     print(m)
     print(m / 10)

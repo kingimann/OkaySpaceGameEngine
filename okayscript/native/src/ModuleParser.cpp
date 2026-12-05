@@ -10,6 +10,7 @@
 
 #include "Diag.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/TypeNames.hpp"  // the messages for the old declaration forms (shared with the script VM)
 
 #include <cctype>
 #include <cstdint>
@@ -255,13 +256,54 @@ private:
         Expected("the end of the statement");
     }
     void CheckLaterStage(const Token& tk) {
-        std::string word = tk.text;
-        if (tk.type == Tok::Function) word = "function";
-        else if (tk.type != Tok::Ident) return;
-        if (word == "function")
-            Fail("OS2011", tk.line, tk.column, "`function` is for script files; a module file writes the result type");
-        if (const char* stage = LaterStage(word))
-            Fail("OS2011", tk.line, tk.column, "`" + word + "` is not in the language yet (" + stage + ")");
+        if (tk.type != Tok::Ident) return;
+        if (const char* stage = LaterStage(tk.text))
+            Fail("OS2011", tk.line, tk.column, "`" + tk.text + "` is not in the language yet (" + stage + ")");
+    }
+
+    // ---- the old declaration forms (2026-12-05: `function Name(params) -> T`, `constructor`, `destructor`)
+    // The source text of tokens [from, to), for messages: `unsigned long`, `List<int>`, `(int) => bool`.
+    std::string Spell(std::size_t from, std::size_t to) const {
+        std::string s;
+        bool word = false;  // the last token was a name or a number
+        for (std::size_t i = from; i < to && i < t_.size(); ++i) {
+            const Token& tk = t_[i];
+            const bool w = tk.type == Tok::Ident || tk.type == Tok::Number;
+            std::string text = w ? tk.text : tk.type == Tok::String ? "\"" + tk.text + "\"" : TokName(tk.type);
+            if (!w && tk.type != Tok::String && text.size() >= 2 && text.front() == '\'') text = text.substr(1, text.size() - 2);
+            if (tk.type == Tok::Comma) text += " ";
+            if (tk.type == Tok::Arrow) text = " => ";
+            if ((w || tk.type == Tok::String || tk.type == Tok::LParen) && word) s += " ";
+            s += text;
+            word = w || tk.type == Tok::String;
+        }
+        return s;
+    }
+    // A function written the old way, result type first (`long Add(long a)`, `void Run()`, `ref long At(..)`): refused
+    // with what to write. `start` is its first token (`ref`, `void` or the type), `nameAt` its name.
+    [[noreturn]] void OldFunction(std::size_t start, std::size_t nameAt, bool method) {
+        const Token& at = t_[start];
+        const std::string name = t_[nameAt].text;
+        const bool isRef = t_[start].type == Tok::Ident && t_[start].text == "ref";
+        const std::size_t typeFrom = isRef ? start + 1 : start;
+        const std::string type = Spell(typeFrom, nameAt);
+        if (method && (name == "Init" || name == "Cleanup")) OldSpecial(at, name);
+        Fail("OS2101", at.line, at.column, OldFunctionMessage(name, (isRef ? "ref " : "") + type, method));
+    }
+    // `Init` and `Cleanup` were the constructor and the destructor before 2026-12-05.
+    [[noreturn]] void OldSpecial(const Token& at, const std::string& name) {
+        Fail("OS2101", at.line, at.column, OldConstructorMessage(name, name == "Cleanup", false));
+    }
+    // At a member that does not start with `function`: read `[ref] T Name` or `void Name` and refuse it as the old
+    // form when a `(` or `<` follows; otherwise say what was expected.
+    [[noreturn]] void NotAFunction(const char* what) {
+        const std::size_t start = pos_;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
+        if (IsWord("void")) Next();
+        else Type();
+        const std::size_t nameAt = pos_;
+        if (Is(Tok::Ident) && (Peek(1).type == Tok::LParen || Peek(1).type == Tok::Lt)) OldFunction(start, nameAt, true);
+        Fail("OS1002", t_[start].line, t_[start].column, std::string("expected ") + what + ", found " + Describe(t_[start]));
     }
 
     // ---- types
@@ -427,6 +469,10 @@ private:
                     p.mode = ParamMode::Own;
                 }
                 if (IsWord("this") && (Peek(1).type == Tok::Comma || Peek(1).type == Tok::RParen)) {
+                    if (f.isMethod && (f.name == "Init" || f.name == "Cleanup"))
+                        Fail("OS2055", Peek().line, Peek().column,
+                             f.name == "Init" ? "a constructor has no `this` parameter: it always fills in the value being made"
+                                              : "a destructor has no `this` parameter: it always works on the value that ends");
                     if (!f.isMethod)
                         Fail("OS2055", Peek().line, Peek().column,
                              "`this` is a parameter of methods only (functions written inside a struct)");
@@ -452,6 +498,18 @@ private:
             }
         }
         Expect(Tok::RParen);
+        if (Is(Tok::ResultArrow)) {  // `-> T`, `-> ref T`: the result (none written: the function returns nothing)
+            const Token& arrow = Next();
+            if (IsWord("ref") && Peek(1).type == Tok::Ident) {  // `-> ref T`: a place in one of the parameters
+                Next();
+                f.refResult = true;
+            }
+            if (IsWord("void"))
+                Fail("OS2101", Peek().line, Peek().column,
+                     "leave out `-> void`: a function with nothing after its parameters returns nothing");
+            if (Peek().line != arrow.line) Expected("the result type after `->`");
+            f.result = Type();
+        }
         if (IsWord("throws") && !AtLineStart()) {  // `throws E` (design note 35)
             const Token& w = Next();
             if (f.cExtern)
@@ -626,10 +684,20 @@ private:
         f.isUnsafe = isUnsafe;
         f.cExport = c == 1;
         f.cExtern = c == 2;
-        std::unique_ptr<TypeRef> declType;
+        if (Is(Tok::Function)) {  // `function Name<T>(params) -> R throws E { body }`
+            if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
+            Next();
+            f.line = Peek().line;
+            f.col = Peek().column;
+            f.name = ExpectPlainIdent("a function name");
+            if (Is(Tok::Lt)) f.typeParams = TypeParams();
+            FuncRest(f);
+            m.funcs.push_back(std::move(f));
+            return;
+        }
+        const std::size_t start = pos_;
         bool isVar = false;
         if (IsWord("ref") && Peek(1).type == Tok::Ident) {
-            // `ref T Name(..)`: a function whose result is a place in one of its parameters
             Next();
             f.refResult = true;
             f.result = Type();
@@ -639,15 +707,15 @@ private:
             Next();
             isVar = true;
         } else {
-            declType = Type();
-            f.result = std::move(declType);
+            f.result = Type();
         }
         f.line = Peek().line;
         f.col = Peek().column;
-        f.name = ExpectPlainIdent("a function name");
-        if (Is(Tok::Lt) && !isVar) f.typeParams = TypeParams();
-        if (!Is(Tok::LParen) && f.refResult) Expected("'(' (only a function can have a `ref` result)");
-        if (!Is(Tok::LParen)) {
+        const std::size_t nameAt = pos_;
+        f.name = ExpectPlainIdent(c != 0 ? "`function`" : "a variable name");
+        if (!isVar && (Is(Tok::LParen) || Is(Tok::Lt))) OldFunction(start, nameAt, false);
+        if (f.refResult) Fail("OS1002", t_[start].line, t_[start].column, "only a function can have a `ref` result");
+        {
             // A module-level variable: `int count = 0`, `var total = 5`, or `int[8] cells` (zero until set).
             if (c != 0) Fail("OS2040", f.line, f.col, "`extern \"C\"` and `export \"C\"` go with functions");
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
@@ -667,35 +735,49 @@ private:
             }
             EndOfStatement();
             m.globals.push_back(std::move(g));
-            return;
         }
-        if (isVar) Expected("a type before the function name");
-        if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
-        FuncRest(f);
-        if (f.cExtern) {
-            m.funcs.push_back(std::move(f));
-            return;
-        }
-        m.funcs.push_back(std::move(f));
     }
 
-    // `[ref] R Name(params) { body }` inside a struct, or without the body inside an interface.
+    // `function Name(params) -> R { body }` inside a struct, a class or `extend`, or without the body inside an interface.
     FuncDecl Method(bool isPublic, bool isUnsafe, bool bodyless) {
+        if (!Is(Tok::Function)) NotAFunction("`function`, `constructor` or `destructor`");
+        Next();
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
-        if (IsWord("ref") && Peek(1).type == Tok::Ident) {
-            Next();
-            f.refResult = true;
-        }
-        if (IsWord("void") && !f.refResult) Next();
-        else f.result = Type();
         f.line = Peek().line;
         f.col = Peek().column;
         f.name = ExpectPlainIdent("a method name");
+        if (f.name == "Init" || f.name == "Cleanup") OldSpecial(t_[pos_ - 1], f.name);
+        if (f.name == "constructor" || f.name == "destructor")
+            Fail("OS2101", f.line, f.col, "a " + f.name + " is written without `function`: `" + f.name + "(...) { ... }`");
         if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
         FuncRest(f, bodyless);
+        return f;
+    }
+    // `constructor(params) { body }` or `destructor() { body }` in a struct, a class or `extend`. Inside the compiler
+    // they are the methods named Init and Cleanup (names nobody can write any more), which take `ref this`.
+    bool AtSpecial() const { return (IsWord("constructor") || IsWord("destructor")) && Peek(1).type == Tok::LParen; }
+    FuncDecl Special(bool isPublic, bool isUnsafe) {
+        const Token& w = Next();
+        const bool ctor = w.text == "constructor";
+        FuncDecl f;
+        f.isMethod = true;
+        f.isPublic = isPublic;
+        f.isUnsafe = isUnsafe;
+        f.line = w.line;
+        f.col = w.column;
+        f.name = ctor ? "Init" : "Cleanup";
+        f.thisMode = ParamMode::Ref;
+        const Token& open = Peek();
+        FuncRest(f);
+        if (f.result)
+            Fail("OS2046", f.result->line, f.result->col,
+                 std::string("a ") + w.text + " has no result type: it " +
+                     (ctor ? "fills in the value being made" : "runs when the value ends"));
+        if (!ctor && (!f.params.empty() || f.variadic))
+            Fail("OS2046", open.line, open.column, "a destructor takes no parameters: `destructor() { ... }`");
         return f;
     }
     // interface Name { R Method(this, T a) ... } (section 29): method declarations without bodies.
@@ -721,6 +803,8 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            if (AtSpecial())
+                Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
             if (f.refResult) Fail("OS2063", f.line, f.col, "an interface method cannot return a `ref` place");
             d.methods.push_back(std::move(f));
@@ -760,7 +844,8 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             const bool memberPublic = TakeWord("public");
-            d.methods.push_back(Method(memberPublic, TakeWord("unsafe"), false));
+            const bool memberUnsafe = TakeWord("unsafe");
+            d.methods.push_back(AtSpecial() ? Special(memberPublic, memberUnsafe) : Method(memberPublic, memberUnsafe, false));
         }
         Next();
         m.extends.push_back(std::move(d));
@@ -794,30 +879,24 @@ private:
                 Next();
                 memberUnsafe = true;
             }
-            if (!weak && (IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
+            if (!weak && AtSpecial()) {
+                s.methods.push_back(Special(memberPublic, memberUnsafe));
+                continue;
+            }
+            if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
                 continue;
             }
             FieldDecl fd;
             fd.isWeak = weak;
+            const std::size_t start = pos_;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
+            const std::size_t nameAt = pos_;
             fd.name = ExpectPlainIdent("a field name");
-            if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line) {  // (a `(` on the next line: a function type)
-                FuncDecl f;
-                f.isMethod = true;
-                f.isPublic = memberPublic;
-                f.result = std::move(fd.type);
-                f.line = fd.line;
-                f.col = fd.col;
-                f.name = fd.name;
-                if (Is(Tok::Lt))
-                    Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
-                FuncRest(f);
-                s.methods.push_back(std::move(f));
-                continue;
-            }
+            if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
+                OldFunction(start, nameAt, true);
             if (Is(Tok::Assign)) {  // a starting value
                 Next();
                 fd.init = Expression();

@@ -1,21 +1,21 @@
 module mutual
 
-bool isEven(unsigned int n) {
+function isEven(unsigned int n) -> bool {
     if (n == 0) { return true }
     return isOdd(n - 1)
 }
 
-bool isOdd(unsigned int n) {
+function isOdd(unsigned int n) -> bool {
     if (n == 0) { return false }
     return isEven(n - 1)
 }
 
-long gcd(long a, long b) {
+function gcd(long a, long b) -> long {
     if (b == 0) { return a }
     return gcd(b, a % b)
 }
 
-void main() {
+function main() {
     print(isEven(10))
     print(isOdd(7))
     print(isEven(7))

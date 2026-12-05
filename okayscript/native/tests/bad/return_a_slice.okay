@@ -1,8 +1,8 @@
 module b14
 
-int[] first(int[] s) {
+function first(int[] s) -> int[] {
     return s
 }
 
-void main() {
+function main() {
 }

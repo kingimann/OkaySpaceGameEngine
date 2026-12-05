@@ -1,6 +1,6 @@
 module str_slicing
 
-void main() {
+function main() {
     string_view s = "hello world"
     print(s[0..5])
     print(s[6..])

@@ -1,5 +1,5 @@
 module export_str_param
 
-export "C" unsigned long count(string_view s) { return s.length }
+export "C" function count(string_view s) -> unsigned long { return s.length }
 
-void main() {}
+function main() {}

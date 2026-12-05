@@ -1,6 +1,6 @@
 module b21
 
-void main() {
+function main() {
     string_view a = "x"
     string_view b = "y"
     print(a < b)

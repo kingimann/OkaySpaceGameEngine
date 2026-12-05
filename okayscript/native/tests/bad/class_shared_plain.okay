@@ -3,6 +3,6 @@ import std.sync
 class Node {
     long v
 }
-void main() {
+function main() {
     var s = sync.Shared<Node>(Node())
 }

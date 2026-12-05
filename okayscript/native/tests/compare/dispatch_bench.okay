@@ -8,37 +8,37 @@ import std.mem
 // Our own code.
 
 interface Shape {
-    double Area(this)
-    void Grow(ref this, double by)
+    function Area(this) -> double
+    function Grow(ref this, double by)
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return 3.25 * r * r }
-    void Grow(ref this, double by) { r = r + by }
+    function Area(this) -> double { return 3.25 * r * r }
+    function Grow(ref this, double by) { r = r + by }
 }
 struct Rect : Shape {
     double w
     double h
-    double Area(this) { return w * h }
-    void Grow(ref this, double by) { w = w + by }
+    function Area(this) -> double { return w * h }
+    function Grow(ref this, double by) { w = w + by }
 }
 struct Tri : Shape {
     double b
     double h
-    double Area(this) { return 0.5 * b * h }
-    void Grow(ref this, double by) { h = h + by }
+    function Area(this) -> double { return 0.5 * b * h }
+    function Grow(ref this, double by) { h = h + by }
 }
 
-unsigned long Fold((unsigned long, unsigned long) => unsigned long f, unsigned long n) {
+function Fold((unsigned long, unsigned long) => unsigned long f, unsigned long n) -> unsigned long {
     unsigned long acc = 1
     for (unsigned long i = 0; i < n; i++) {
         acc = f(acc, i)
     }
     return acc
 }
-unsigned long Step(unsigned long acc, unsigned long i) { return math.WrappingAdd(math.WrappingMul(acc, 31), i ^ (acc >> 7)) }
+function Step(unsigned long acc, unsigned long i) -> unsigned long { return math.WrappingAdd(math.WrappingMul(acc, 31), i ^ (acc >> 7)) }
 
-void main() {
+function main() {
     List<Shape> shapes = List<Shape>()
     for (unsigned long i = 0; i < 3000; i++) {
         double x = (i % 10) as double * 0.1 + 0.5

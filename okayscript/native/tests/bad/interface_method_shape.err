@@ -1,1 +1,1 @@
-bad/interface_method_shape.okay:15:11: error OS2063: `Bad.Area` does not match Shape.Area: it must be written `double Area(this)`
+bad/interface_method_shape.okay:15:14: error OS2063: `Bad.Area` does not match Shape.Area: it must be written `function Area(this) -> double`

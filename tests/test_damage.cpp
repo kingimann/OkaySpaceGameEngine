@@ -301,7 +301,7 @@ int main() {
         auto* sc = hero->AddComponent<ScriptComponent>(); std::string err;
         const bool ok = sc->LoadSource(
             "var a = 0\nvar b = 0\nvar m = 0\nvar d = 1\nvar c = 0\n"
-            "func on_start() {\n"
+            "function on_start() {\n"
             "  hurt(\"Both\", 30)\n a = get_hp(\"Both\")\n m = get_max_hp(\"Both\")\n"
             "  heal(\"Both\", 10)\n b = get_hp(\"Both\")\n d = is_dead(\"Both\")\n"
             "  hurt(\"HsOnly\", 25)\n c = get_hp(\"HsOnly\")\n}\n", &err);

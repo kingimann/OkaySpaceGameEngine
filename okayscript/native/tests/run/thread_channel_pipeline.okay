@@ -3,14 +3,14 @@ import std.thread
 import std.sync
 
 // A producer sends 1..10000 through a Channel of 16 items; the consumer adds them up: 50005000.
-void Produce(own sync.Shared<sync.Channel<long>> ch, long n) {
+function Produce(own sync.Shared<sync.Channel<long>> ch, long n) {
     for (long i = 1; i <= n; i++) {
         ch.Get().Send(i)
     }
     ch.Get().Close()
 }
 
-long Consume(own sync.Shared<sync.Channel<long>> ch) {
+function Consume(own sync.Shared<sync.Channel<long>> ch) -> long {
     long sum = 0
     long got = 0
     long count = 0
@@ -21,7 +21,7 @@ long Consume(own sync.Shared<sync.Channel<long>> ch) {
     return sum * 100000 + count
 }
 
-void main() {
+function main() {
     var ch = sync.Shared<sync.Channel<long>>(sync.Channel<long>(16))
     var c = spawn Consume(ch.Clone())
     var p = spawn Produce(ch.Clone(), 10000)

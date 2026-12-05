@@ -1,9 +1,9 @@
 module m
-
+// okayscript-migrate: keep (a test of a refused old form)
 struct P {
     int x
-    void Init(int v) { }
+    function Init(int v) { }
 }
 
-void main() {
+function main() {
 }

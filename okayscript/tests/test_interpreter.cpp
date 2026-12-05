@@ -111,7 +111,7 @@ int main() {
     CHECK_EQ(Run("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }\nprint(fib(20))"), std::string("6765\n"));
     CHECK_EQ(Run("function even(n) { return n == 0 ? true : odd(n - 1) }\nfunction odd(n) { return n == 0 ? false : even(n - 1) }\n"
                  "print(even(10), odd(7))"), std::string("true true\n"));
-    CHECK_EQ(Run("f(x) { return x * 3 }\nint Twice(int n) { return n * 2 }\nprint(f(2), Twice(4))"), std::string("6 8\n"));
+    CHECK_EQ(Run("function f(x) { return x * 3 }\nfunction Twice(int n) -> int { return n * 2 }\nprint(f(2), Twice(4))"), std::string("6 8\n"));
     {
         Interpreter in;
         okayscript::InstallStandardLibrary(in);
@@ -137,7 +137,7 @@ int main() {
     CHECK_EQ(Run("bool b = 1\nstring s = \"x\"\nfloat f = 2\nprint(b, s, f)"), std::string("true x 2\n"));
     CHECK_EQ(Run("int n = 1\nn = \"text\""), std::string("ERROR runtime 2: 'n' is an int, so it can't hold text (use int.Parse(text))"));
     CHECK_EQ(Run("const int MAX = 3\nprint(MAX)\nMAX = 4"), std::string("3\nERROR runtime 3: 'MAX' is const, so it can't change after it's set"));
-    CHECK_EQ(Run("int Half(int n) { return n / 2 }\nprint(Half(7))"), std::string("3\n"));   // the return type converts
+    CHECK_EQ(Run("function Half(int n) -> int { return n / 2 }\nprint(Half(7))"), std::string("3\n"));   // the return type converts
 
     TEST("text, lists and maps");
     CHECK_EQ(Run("var s = \"  Hello  \"\nprint(s.Trim().ToUpper(), s.Length, s.Trim().Length)"), std::string("HELLO 9 5\n"));

@@ -1,1 +1,1 @@
-bad/extern_in_executable.okay:4:9: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`
+bad/extern_in_executable.okay:4:14: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`

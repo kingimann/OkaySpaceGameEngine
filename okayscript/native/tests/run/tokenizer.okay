@@ -22,31 +22,31 @@ enum Expr {
 
 struct Stack<T> {
     List<T> items
-    public void Init(ref this) {
+    public constructor() {
         items = List<T>()
     }
-    public void Push(ref this, own T value) {
+    public function Push(ref this, own T value) {
         items.Push(value)
     }
-    public T Pop(ref this) {
+    public function Pop(ref this) -> T {
         return items.Pop()
     }
-    public ref T Top(ref this) {
+    public function Top(ref this) -> ref T {
         return items.At(items.Length() - 1)
     }
-    public bool Empty(this) {
+    public function Empty(this) -> bool {
         return items.Length() == 0
     }
 }
 
-bool IsDigit(unsigned char c) {
+function IsDigit(unsigned char c) -> bool {
     return c >= 48 && c <= 57
 }
-bool IsLetter(unsigned char c) {
+function IsLetter(unsigned char c) -> bool {
     return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
 }
 
-List<Token> Tokenize(string_view text) {
+function Tokenize(string_view text) -> List<Token> {
     List<Token> out = List<Token>()
     unsigned long i = 0
     while (i < text.length) {
@@ -83,7 +83,7 @@ List<Token> Tokenize(string_view text) {
     return out
 }
 
-void Describe(List<Token> toks) {
+function Describe(List<Token> toks) {
     string line = string("")
     for (unsigned long k = 0; k < toks.Length(); k++) {
         match (toks.Get(k)) {
@@ -103,7 +103,7 @@ void Describe(List<Token> toks) {
     print(line.AsStr())
 }
 
-int Precedence(char op) {
+function Precedence(char op) -> int {
     match (op) {
         '+' => return 1
         '-' => return 1
@@ -114,7 +114,7 @@ int Precedence(char op) {
 }
 
 // A precedence-climbing parser over the tokens; `at` moves on as it reads.
-Expr Primary(List<Token> toks, ref unsigned long at) {
+function Primary(List<Token> toks, ref unsigned long at) -> Expr {
     unsigned long here = at
     at = at + 1
     match (toks.Get(here)) {
@@ -129,7 +129,7 @@ Expr Primary(List<Token> toks, ref unsigned long at) {
     }
 }
 
-Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
+function Parse(List<Token> toks, ref unsigned long at, int minPrec) -> Expr {
     Expr left = Primary(toks, ref at)
     while (true) {
         char op = ' '
@@ -148,7 +148,7 @@ Expr Parse(List<Token> toks, ref unsigned long at, int minPrec) {
     return left
 }
 
-long Eval(Expr e, Map<string, long> vars) {
+function Eval(Expr e, Map<string, long> vars) -> long {
     match (e) {
         Num(v) => return v
         Var(n) => return vars.Get(n)
@@ -165,7 +165,7 @@ long Eval(Expr e, Map<string, long> vars) {
     }
 }
 
-void Show(Expr e, ref string out) {
+function Show(Expr e, ref string out) {
     match (e) {
         Num(v) => out.AppendI64(v)
         Var(n) => out.Append(n.AsStr())
@@ -181,7 +181,7 @@ void Show(Expr e, ref string out) {
     }
 }
 
-void Work() {
+function Work() {
     string_view src = "width * (height + 2) - depth / 4 + width * width"
     List<Token> toks = Tokenize(src)
     print(toks.Length())
@@ -235,7 +235,7 @@ void Work() {
     print(all.AsStr())
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

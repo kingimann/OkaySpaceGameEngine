@@ -1,16 +1,16 @@
 module constraint_method_missing
 // A generic body is checked against its constraints: T has only what Shape gives (section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
 }
-double F<T: Shape>(T s) {
+function F<T: Shape>(T s) -> double {
     return s.Perimeter()
 }
-void main() {}
+function main() {}

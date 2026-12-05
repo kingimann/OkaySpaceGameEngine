@@ -4,5 +4,5 @@ struct S {
     int[] items
 }
 
-void main() {
+function main() {
 }

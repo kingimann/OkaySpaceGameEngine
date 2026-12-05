@@ -2,5 +2,5 @@ module m
 
 enum List { Cons(int head, List tail), Empty }
 
-void main() {
+function main() {
 }

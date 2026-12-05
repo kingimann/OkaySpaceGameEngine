@@ -14,7 +14,7 @@ struct Record {
     List<long> values
 }
 
-string Repeat(string_view s, long n) throws BuildError {
+function Repeat(string_view s, long n) -> string throws BuildError {
     if (n > 5) {
         throw BuildError.TooLong(5)
     }
@@ -25,7 +25,7 @@ string Repeat(string_view s, long n) throws BuildError {
     return out
 }
 
-List<long> Squares(long n) throws BuildError {
+function Squares(long n) -> List<long> throws BuildError {
     List<long> out = List<long>()
     for (long i = 1; i <= n; i++) {
         if (i > 4) {
@@ -36,15 +36,15 @@ List<long> Squares(long n) throws BuildError {
     return out
 }
 
-Record MakeRecord(string_view name, long n) throws BuildError {
+function MakeRecord(string_view name, long n) -> Record throws BuildError {
     return Record { name = try Repeat(name, 2), values = try Squares(n) }
 }
 
-Box<Record> Boxed(string_view name, long n) throws BuildError {
+function Boxed(string_view name, long n) -> Box<Record> throws BuildError {
     return Box<Record>(try MakeRecord(name, n))
 }
 
-long Total(Record r) {
+function Total(Record r) -> long {
     long sum = 0
     for (unsigned long i = 0; i < r.values.Length(); i++) {
         sum = sum + r.values.Get(i)
@@ -52,7 +52,7 @@ long Total(Record r) {
     return sum
 }
 
-void Show(string_view name, long n) {
+function Show(string_view name, long n) {
     try {
         Box<Record> b = try Boxed(name, n)
         string line = string(b.Get().name.AsStr())
@@ -71,7 +71,7 @@ void Show(string_view name, long n) {
     }
 }
 
-void main() {
+function main() {
     Show("ab", 3)   // abab 14
     Show("ab", 6)   // too long, limit 4
     Show("x", 4)    // xx 30

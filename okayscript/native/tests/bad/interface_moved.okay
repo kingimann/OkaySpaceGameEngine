@@ -1,16 +1,16 @@
 module interface_moved
 // An interface value owns its struct: it moves, it is not copied (section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
 }
-void main() {
+function main() {
     Shape s = Circle { r = 1.0 }
     Shape t = s
     print(s.Area())

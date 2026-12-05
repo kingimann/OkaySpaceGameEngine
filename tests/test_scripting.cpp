@@ -541,7 +541,7 @@ int main() {
         Log::sink = [&errs](Log::Level l, const std::string& m) { if (l >= Log::Level::Error) errs.push_back(m); };
         auto vm = CreateScriptVM("okayscript");
         std::string err;
-        CHECK(vm->Load("int F(int n){return F(n+1)+1;} void on_start(){F(0);}", &err));
+        CHECK(vm->Load("function F(int n) -> int{return F(n+1)+1;} function on_start(){F(0);}", &err));
         vm->CallStart();
         bool reported = false;
         for (auto& e : errs) if (e.find("too deeply") != std::string::npos) reported = true;
@@ -592,7 +592,7 @@ int main() {
         for (const Case& c : {Case{"1", "+"}, Case{"true", "&&"}, Case{"false", "||"}, Case{"\"a\"", "+"}}) {
             const std::string big = chain(c.term, c.op, 100000);
             for (const std::string& src : {"var x = " + big + ";",
-                                           "function F() { return " + big + "; }\nvoid on_start() { var y = F(); }"}) {
+                                           "function F() { return " + big + "; }\nfunction on_start() { var y = F(); }"}) {
                 auto vm = CreateScriptVM("okayscript");
                 std::string err;
                 CHECK(!vm->Load(src, &err));

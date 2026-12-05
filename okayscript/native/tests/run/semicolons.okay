@@ -1,8 +1,8 @@
 module semis
 
-int add(int a, int b) { return a + b; }
+function add(int a, int b) -> int { return a + b; }
 
-void main() { int x = 1; int y = 2; print(add(x, y)); x = x
+function main() { int x = 1; int y = 2; print(add(x, y)); x = x
     + 10
     print(x)
     print(add(

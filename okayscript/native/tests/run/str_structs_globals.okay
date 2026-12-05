@@ -7,11 +7,11 @@ struct Named {
     unsigned long id
 }
 
-string_view pick(Named n) {
+function pick(Named n) -> string_view {
     return n.name
 }
 
-void main() {
+function main() {
     Named n = Named { name = "bob", id = 7 }
     print(n.name)
     print(n.name.length)

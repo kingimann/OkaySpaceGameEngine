@@ -2,5 +2,5 @@ module bd1
 import a
 import b as a
 
-void main() {
+function main() {
 }

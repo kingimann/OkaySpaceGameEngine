@@ -3,16 +3,16 @@ module geometry
 struct Vec2 {
     long x
     long y
-    long LengthSq() { return x * x + y * y }
-    void Scale(ref this, long k) { x *= k; y *= k }
-    Vec2 Plus(Vec2 o) { return Vec2 { x = x + o.x, y = this.y + o.y } }
-    long Twice() { return LengthSq() * 2 }
-    Vec2 Moved(own this, long d) { x += d; return this }
+    function LengthSq() -> long { return x * x + y * y }
+    function Scale(ref this, long k) { x *= k; y *= k }
+    function Plus(Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = this.y + o.y } }
+    function Twice() -> long { return LengthSq() * 2 }
+    function Moved(own this, long d) -> Vec2 { x += d; return this }
 }
 
-void Bump(ref long n, long by) { n += by }
+function Bump(ref long n, long by) { n += by }
 
-void main() {
+function main() {
     var a = Vec2 { x = 3, y = 4 }
     var b = a
     b.Scale(2)

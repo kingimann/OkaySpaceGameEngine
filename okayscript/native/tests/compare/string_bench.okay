@@ -6,7 +6,7 @@ import std.text
 // times from text and numbers in a string that is cleared and reused (as a game's HUD or log code does), then a hash
 // of its bytes and its length; and one long string grown to about 3 MB. Our own code.
 
-unsigned long Fnv(string_view s) {
+function Fnv(string_view s) -> unsigned long {
     unsigned long h = 14695981039346656037
     for (unsigned long i = 0; i < s.length; i++) {
         h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
@@ -14,7 +14,7 @@ unsigned long Fnv(string_view s) {
     return h
 }
 
-void main() {
+function main() {
     string line = string("")
     unsigned long total = 0
     unsigned long mix = 0

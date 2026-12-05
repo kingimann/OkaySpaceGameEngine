@@ -1,5 +1,5 @@
 module b15
 
-void main() {
+function main() {
     print(1114112 as char)
 }

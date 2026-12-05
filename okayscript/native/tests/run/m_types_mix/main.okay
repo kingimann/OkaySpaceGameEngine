@@ -1,7 +1,7 @@
 module m_types_mix
 import lib
 
-void main() {
+function main() {
     print(lib.first("héllo wörld"))
     print(lib.upper('q'))
     print(lib.upper('5'))

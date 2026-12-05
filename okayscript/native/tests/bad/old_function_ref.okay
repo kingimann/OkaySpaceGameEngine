@@ -1,0 +1,4 @@
+module old_function_ref
+// okayscript-migrate: keep (a test of a refused old form)
+ref long First(ref List<long> l) { return l.At(0) }
+function main() { }

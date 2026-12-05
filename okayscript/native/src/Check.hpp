@@ -336,6 +336,8 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+// The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
+std::string MemberWord(const std::string& name);
 // Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
 // a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
 bool TypeHasInits(const Program& p, const Type* t);

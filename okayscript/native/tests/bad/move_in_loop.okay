@@ -2,11 +2,11 @@ module move_in_loop
 
 // A variable from before a loop whose value moves out in the body would be used moved in the next round.
 
-void Take(own string s) {
+function Take(own string s) {
     print(s.Length())
 }
 
-void main() {
+function main() {
     string s = string("a")
     for (int i = 0; i < 3; i++) {
         Take(own s)

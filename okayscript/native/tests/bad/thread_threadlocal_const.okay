@@ -2,5 +2,5 @@ module thread_threadlocal_const
 
 threadlocal const long kLimit = 5
 
-void main() {
+function main() {
 }

@@ -1,6 +1,6 @@
 module float_basic
 
-void main() {
+function main() {
     double a = 1.5
     double b = 2.25
     print(a + b)

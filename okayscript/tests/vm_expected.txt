@@ -629,8 +629,17 @@ total 3
 [s=30000]
 #### cli:old_type_name.okay
 ERROR syntax 5: `decimal` is not a type in OkayScript any more: write `double`
-#### cli:constructor_word.okay
-ERROR syntax 5: `constructor` is not in OkayScript script files yet: a constructor has the class's name (`public P(...) { ... }`)
+#### cli:constructor_destructor.okay
+160
+off: hall
+off: desk
+40
+end
+lamp gone: bed
+off: bed
+
+#### cli:old_function_form.okay
+ERROR syntax 5: error OS2101: a function is written `function Name(parameters) -> result`: write `function Half(...) -> float`
 #### cli:module_file.okay
 ERROR syntax 1: this is a module file (`module foo`): the script runner can't run it; compile it with `okayscript run <file>` or `okayscript build <file>`
 #### cli:range_loop.okay

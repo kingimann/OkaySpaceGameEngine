@@ -1,5 +1,5 @@
 module lib
 
-public int something() {
+public function something() -> int {
     return 1
 }

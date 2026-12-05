@@ -5,13 +5,13 @@ import std.math
 // integer hash picks one of 8 gradients per lattice corner, a quintic fade, bilinear blend) summed in 5 octaves over a
 // 1024 x 1024 grid, as terrain code does. Our own code.
 
-unsigned int Hash2(int x, int y) {
+function Hash2(int x, int y) -> unsigned int {
     unsigned int h = math.WrappingMul(x as unsigned int, 374761393) ^ math.WrappingMul(y as unsigned int, 668265263)
     h = math.WrappingMul(h ^ (h >> 13), 1274126177)
     return h ^ (h >> 16)
 }
 
-double Grad(unsigned int h, double dx, double dy) {
+function Grad(unsigned int h, double dx, double dy) -> double {
     unsigned int g = h & 7
     if (g == 0) { return dx + dy }
     if (g == 1) { return dx - dy }
@@ -23,10 +23,10 @@ double Grad(unsigned int h, double dx, double dy) {
     return -dy
 }
 
-double Fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
-double Mix(double a, double b, double t) { return a + (b - a) * t }
+function Fade(double t) -> double { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+function Mix(double a, double b, double t) -> double { return a + (b - a) * t }
 
-double Noise(double x, double y) {
+function Noise(double x, double y) -> double {
     double fx = math.Floor(x)
     double fy = math.Floor(y)
     int ix = fx as int
@@ -42,7 +42,7 @@ double Noise(double x, double y) {
     return Mix(Mix(n00, n10, u), Mix(n01, n11, u), v)
 }
 
-double Fbm(double x, double y) {
+function Fbm(double x, double y) -> double {
     double sum = 0.0
     double amp = 0.5
     double freq = 1.0
@@ -54,7 +54,7 @@ double Fbm(double x, double y) {
     return sum
 }
 
-void main() {
+function main() {
     double total = 0.0
     double high = -10.0
     for (int j = 0; j < 1024; j++) {

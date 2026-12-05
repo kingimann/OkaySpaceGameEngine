@@ -5,18 +5,18 @@ enum ReadError {
     Bad(int at),
 }
 
-int Parse(string_view s) throws ReadError {
+function Parse(string_view s) -> int throws ReadError {
     if (s.length == 0) {
         throw ReadError.Missing
     }
     return 1
 }
 
-int Twice(string_view s) throws ReadError {
+function Twice(string_view s) -> int throws ReadError {
     return try Parse(s) * 2
 }
 
-void main() {
+function main() {
     try {
         print(try Twice("7"))
     } catch (ReadError problem) {

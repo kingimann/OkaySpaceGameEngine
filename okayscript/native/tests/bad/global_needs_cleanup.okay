@@ -4,6 +4,6 @@ module global_needs_cleanup
 
 List<int> all
 
-void main() {
+function main() {
     print(0)
 }

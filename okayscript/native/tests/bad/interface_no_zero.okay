@@ -1,11 +1,11 @@
 module interface_no_zero
 // An interface value has no zero: it always holds a struct (section 29).
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 struct Circle : Shape {
     double r
-    double Area(this) { return r }
+    function Area(this) -> double { return r }
 }
 struct Rock {
     int w
@@ -13,6 +13,6 @@ struct Rock {
 struct Holder {
     Shape s
 }
-void main() {
+function main() {
     Holder h = Holder()
 }

@@ -10,10 +10,10 @@ enum Oops {
 
 class Res {
     long id
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
@@ -21,13 +21,13 @@ class Res {
 class Holder {
     Res first
     Res second
-    void Init(ref this, Res a, Res b) {
+    constructor(Res a, Res b) {
         first = a
         second = b
     }
 }
 
-Holder MakeHolder(long k) throws Oops {
+function MakeHolder(long k) -> Holder throws Oops {
     Res a = Res(k)
     if (k > 50) {
         throw Oops.Worse(k as int)  // a is let go
@@ -35,7 +35,7 @@ Holder MakeHolder(long k) throws Oops {
     return Holder(a, Res(k + 1))
 }
 
-Res Make(long k) throws Oops {
+function Make(long k) -> Res throws Oops {
     Res r = Res(k)
     Res copy = r
     if (k > 2) {
@@ -44,14 +44,14 @@ Res Make(long k) throws Oops {
     return r
 }
 
-Res Twice(long k) throws Oops {
+function Twice(long k) -> Res throws Oops {
     Res a = try Make(k)
     Res b = try Make(k + 1)  // fails for k = 2: a is let go
     print(b.id)
     return a
 }
 
-void Run() {
+function Run() {
     for (long k = 1; k < 4; k++) {
         Res m = Make(k) catch Res(90 + k)
         print(m.id * 10)
@@ -85,7 +85,7 @@ void Run() {
     }
 }
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

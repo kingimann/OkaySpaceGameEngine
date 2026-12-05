@@ -1,0 +1,1 @@
+bad/old_interface_method.okay:4:5: error OS2101: a method is written `function Name(parameters) -> result`: write `function Area(...) -> double`

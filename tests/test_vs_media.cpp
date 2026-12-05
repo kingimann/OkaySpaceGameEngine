@@ -120,7 +120,7 @@ int main() {
         World w;
         auto* sc = w.other->AddComponent<ScriptComponent>();
         std::string err;
-        CHECK(sc->LoadSource("func on_start() {\n  camera_follow(\"Hero\", 0)\n}\n", &err));
+        CHECK(sc->LoadSource("function on_start() {\n  camera_follow(\"Hero\", 0)\n}\n", &err));
         w.scene.Start();
         w.scene.Update(1.0f / 60.0f);
         auto* f = w.cam->GetComponent<CameraFollow>();

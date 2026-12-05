@@ -1,0 +1,11 @@
+module init_not_a_method
+
+// Init is the compiler's own name of the constructor, not a method a program can call
+struct P {
+    long x
+    constructor(long v) { x = v }
+}
+function main() {
+    P p = P(1)
+    p.Init(2)
+}

@@ -5,10 +5,10 @@ import std.math
 // compiler's lexer is) over 2 MB of generated source text: identifiers, numbers, strings, line comments and one-
 // and two-character operators, counted by kind with a hash of every identifier. Our own code.
 
-bool IsIdStart(unsigned char c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
-bool IsDigit(unsigned char c) { return c >= 48 && c <= 57 }
+function IsIdStart(unsigned char c) -> bool { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
 
-void main() {
+function main() {
     // the source: pieces picked by a pseudo-random sequence
     List<unsigned char> src = List<unsigned char>()
     unsigned long seed = 99

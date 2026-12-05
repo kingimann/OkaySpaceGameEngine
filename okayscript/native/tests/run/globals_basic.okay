@@ -9,17 +9,17 @@ var title = 7
 unsigned char level = 250
 Pos spot = Pos { x = 3, y = -4 }
 
-void tick() {
+function tick() {
     counter++
     level += 1
 }
 
-int next() {
+function next() -> int {
     counter += 10
     return counter
 }
 
-void main() {
+function main() {
     print(counter)        // 0
     tick(); tick()
     print(counter)        // 2

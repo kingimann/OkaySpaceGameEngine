@@ -5,7 +5,7 @@ struct Vec2 {
     int y
 }
 
-void main() {
+function main() {
     var a = Vec2 { x = 3, y = 4 }
     var b = a
     b.x = 10

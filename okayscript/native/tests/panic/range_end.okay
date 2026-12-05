@@ -1,6 +1,6 @@
 module p4
 
-void main() {
+function main() {
     int[6] a
     int n = 9
     int[] s = a[1..n]

@@ -10,12 +10,12 @@ struct V3 {
     float y
     float z
 
-    V3 Plus(this, V3 o) { return V3 { x = x + o.x, y = y + o.y, z = z + o.z } }
-    V3 Minus(this, V3 o) { return V3 { x = x - o.x, y = y - o.y, z = z - o.z } }
-    V3 Times(this, float s) { return V3 { x = x * s, y = y * s, z = z * s } }
-    V3 Negate(this) { return V3 { x = -x, y = -y, z = -z } }
-    float Length(this) { return math.Sqrt(x * x + y * y + z * z) }
-    V3 Unit(this) {
+    function Plus(this, V3 o) -> V3 { return V3 { x = x + o.x, y = y + o.y, z = z + o.z } }
+    function Minus(this, V3 o) -> V3 { return V3 { x = x - o.x, y = y - o.y, z = z - o.z } }
+    function Times(this, float s) -> V3 { return V3 { x = x * s, y = y * s, z = z * s } }
+    function Negate(this) -> V3 { return V3 { x = -x, y = -y, z = -z } }
+    function Length(this) -> float { return math.Sqrt(x * x + y * y + z * z) }
+    function Unit(this) -> V3 {
         float m = Length()
         if (m > 0.000001) {
             return V3 { x = x / m, y = y / m, z = z / m }
@@ -24,20 +24,20 @@ struct V3 {
     }
 }
 
-float Dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z }
-V3 Cross(V3 a, V3 b) {
+function Dot(V3 a, V3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+function Cross(V3 a, V3 b) -> V3 {
     return V3 { x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
 }
-V3 Reflect(V3 v, V3 n) { return v - n * (2.0 * Dot(v, n)) }
+function Reflect(V3 v, V3 n) -> V3 { return v - n * (2.0 * Dot(v, n)) }
 
 // one spring step: velocity is changed in place, the new position is returned
-V3 Spring(V3 p, V3 target, ref V3 vel, float k, float dt) {
+function Spring(V3 p, V3 target, ref V3 vel, float k, float dt) -> V3 {
     V3 force = (target - p) * k - vel * 0.5
     vel = vel + force * dt
     return p + vel * dt
 }
 
-void main() {
+function main() {
     V3 p = V3 { x = 1.0, y = 2.0, z = 3.0 }
     V3 vel = V3 { x = 0.0, y = 0.0, z = 0.0 }
     V3 target = V3 { x = 10.0, y = -4.0, z = 7.5 }

@@ -14,11 +14,11 @@ struct Body {
 double g = 2.5
 float[3] gs = [0.5, 1.5, 2.5]
 
-Vec2 add(Vec2 a, Vec2 b) {
+function add(Vec2 a, Vec2 b) -> Vec2 {
     return Vec2 { x = a.x + b.x, y = a.y + b.y }
 }
 
-double total(double[4] xs) {
+function total(double[4] xs) -> double {
     double t = 0.0
     foreach (v in xs) {
         t += v
@@ -26,7 +26,7 @@ double total(double[4] xs) {
     return t
 }
 
-void main() {
+function main() {
     var v = add(Vec2 { x = 1.5, y = 2.5 }, Vec2 { x = 0.25, y = 0.5 })
     print(v.x)
     print(v.y)

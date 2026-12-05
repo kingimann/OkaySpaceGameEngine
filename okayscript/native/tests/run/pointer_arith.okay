@@ -2,7 +2,7 @@ module ptrarith
 
 struct Four { int a; int b; int c; int d }
 
-void main() {
+function main() {
     var f = Four { a = 0, b = 0, c = 0, d = 0 }
     unsafe {
         ptr<int> p = &f as ptr<int>

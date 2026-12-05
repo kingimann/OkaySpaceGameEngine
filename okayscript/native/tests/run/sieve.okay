@@ -2,7 +2,7 @@ module sieve
 
 const LIMIT = 50
 
-void main() {
+function main() {
     bool[LIMIT] composite
     int count = 0
     for (int n = 2; n < LIMIT; n++) {

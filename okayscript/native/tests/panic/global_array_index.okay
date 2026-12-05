@@ -2,7 +2,7 @@ module p18
 
 int[4] g
 
-void main() {
+function main() {
     for (int i = 0; i <= 4; i++) {
         g[i] = i
     }

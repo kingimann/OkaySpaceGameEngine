@@ -12,7 +12,7 @@ struct Unit {
     long hp
 }
 
-ref Unit Find(ref List<Unit> units, long id) throws Lookup {
+function Find(ref List<Unit> units, long id) -> ref Unit throws Lookup {
     for (unsigned long i = 0; i < units.Length(); i++) {
         if (units.Get(i).id == id) {
             return units.At(i)
@@ -26,18 +26,18 @@ enum Wide {
     Out(long index, long length, long extra),
 }
 
-ref long Slot(ref List<long> xs, unsigned long i) throws Wide {
+function Slot(ref List<long> xs, unsigned long i) -> ref long throws Wide {
     if (i >= xs.Length()) {
         throw Wide.Out(i as long, xs.Length() as long, 7)
     }
     return xs.At(i)
 }
 
-void Hit(ref List<Unit> units, long id, long damage) throws Lookup {
+function Hit(ref List<Unit> units, long id, long damage) throws Lookup {
     (try Find(ref units, id)).hp -= damage
 }
 
-void main() {
+function main() {
     List<Unit> units = List<Unit>()
     units.Push(Unit { id = 1, hp = 100 })
     units.Push(Unit { id = 2, hp = 50 })

@@ -19,43 +19,43 @@ struct Pair {
     long b
 }
 
-signed char SmallI8(bool fail) throws Oops {
+function SmallI8(bool fail) -> signed char throws Oops {
     if (fail) {
         throw Oops.No
     }
     return -100
 }
-unsigned short SmallU16(bool fail) throws Oops {
+function SmallU16(bool fail) -> unsigned short throws Oops {
     if (fail) {
         throw Oops.No
     }
     return 65000
 }
-bool Flag(bool fail) throws Oops {
+function Flag(bool fail) -> bool throws Oops {
     if (fail) {
         throw Oops.No
     }
     return true
 }
-char Letter(bool fail) throws Oops {
+function Letter(bool fail) -> char throws Oops {
     if (fail) {
         throw Oops.No
     }
     return 'é'
 }
-Color Pick(bool fail) throws Oops {
+function Pick(bool fail) -> Color throws Oops {
     if (fail) {
         throw Oops.No
     }
     return Color.Blue
 }
-string_view Word(bool fail) throws Oops {
+function Word(bool fail) -> string_view throws Oops {
     if (fail) {
         throw Oops.No
     }
     return "word"
 }
-string Text(bool fail) throws Oops {
+function Text(bool fail) -> string throws Oops {
     string s = string("owned ")
     s.Append("text")
     if (fail) {
@@ -63,20 +63,20 @@ string Text(bool fail) throws Oops {
     }
     return s
 }
-Pair MakePair(bool fail) throws Oops {
+function MakePair(bool fail) -> Pair throws Oops {
     if (fail) {
         throw Oops.No
     }
     return Pair { a = 7, b = 70000000000 }
 }
-int[3] Three(bool fail) throws Oops {
+function Three(bool fail) -> int[3] throws Oops {
     if (fail) {
         throw Oops.No
     }
     return [1, 2, 3]
 }
 
-void main() {
+function main() {
     print(SmallI8(false) catch 5)
     print(SmallI8(true) catch 5)
     print(SmallU16(false) catch 1)

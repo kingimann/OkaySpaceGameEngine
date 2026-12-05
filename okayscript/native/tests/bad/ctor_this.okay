@@ -1,0 +1,7 @@
+module ctor_this
+
+class P {
+    long x
+    constructor(ref this, long v) { x = v }
+}
+function main() { }

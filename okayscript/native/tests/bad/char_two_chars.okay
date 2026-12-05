@@ -1,5 +1,5 @@
 module b10
 
-void main() {
+function main() {
     char c = 'ab'
 }

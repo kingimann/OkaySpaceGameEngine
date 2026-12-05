@@ -1,6 +1,6 @@
 module when_unknown_value
 // A misspelled value is refused rather than silently false.
 when os == linxu {
-    void F() {}
+    function F() {}
 }
-void main() {}
+function main() {}

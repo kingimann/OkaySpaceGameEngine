@@ -1,11 +1,11 @@
 module exitsys
 import std.arch.linux_x64 as sys
 
-void finish(long code) {
+function finish(long code) {
     unsafe { sys.Syscall1(sys.EXIT, code) }
 }
 
-int main() {
+function main() -> int {
     print("before")
     finish(3)
     print("after")

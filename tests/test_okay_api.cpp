@@ -68,7 +68,7 @@ static void SceneEveryArea() {
     std::string typedErr;
     CHECK(typedSc->LoadSource(
         "class Mover : Behaviour {\n"
-        "    void Start() { Okay.Transform.MoveBy(new Vector3(0, 0, 2)); Okay.Store.Set(\"typed\", \"yes\"); }\n"
+        "    function Start() { Okay.Transform.MoveBy(new Vector3(0, 0, 2)); Okay.Store.Set(\"typed\", \"yes\"); }\n"
         "}\n", &typedErr));
     if (!typedErr.empty()) std::printf("  typed: %s\n", typedErr.c_str());
 
@@ -250,9 +250,9 @@ static void RemovedNames() {
     };
     CHECK(first("var x = 1;\n    Debug.Log(x);\n", "okayscript") ==
           "2:5 'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'");
-    CHECK(first("void Update() { }\n", "okayscript") == "1:6 'Update' is not part of the OkayEngine API; use 'on_update'");
+    CHECK(first("function Update() { }\n", "okayscript") == "1:6 'Update' is not part of the OkayEngine API; use 'on_update'");
     CHECK(first("function update(dt) {\n}\n", "okayscript") == "1:10 'update' is not part of the OkayEngine API; use 'on_update'");
-    CHECK(first("update(dt) {\n}\n", "okayscript") == "1:1 'update' is not part of the OkayEngine API; use 'on_update'");
+    CHECK(first("function update(dt) {\n}\n", "okayscript") == "1:1 'update' is not part of the OkayEngine API; use 'on_update'");
     CHECK(first("[Header(\"Speed\")]\nspeed = 2\n", "okayscript").rfind("1:2 'Header'", 0) == 0);
     CHECK(first("x = Mathf.Sin(1)\n", "okayscript").find("'Mathf'") != std::string::npos);
     CHECK(first("if (Input.GetKey(\"a\")) {}\n", "okayscript").find("use 'Okay.Input.key_held'") != std::string::npos);
@@ -269,7 +269,7 @@ static void RemovedNames() {
     std::string err;
     CHECK(!vm.Load("var n = 0;\nfunction on_start() {\n  Debug.Log(\"x\");\n}\n", &err));
     CHECK(err == "line 3, column 3: 'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'");
-    const auto all = vm.ValidateAll("void Start() {\n  Destroy(gameObject);\n}\n");
+    const auto all = vm.ValidateAll("function Start() {\n  Destroy(gameObject);\n}\n");
     CHECK(all.size() == 2);
     if (all.size() == 2) CHECK(all[0].line == 1 && all[1].line == 2 && all[1].column == 3);
     // and none of them is a builtin any more

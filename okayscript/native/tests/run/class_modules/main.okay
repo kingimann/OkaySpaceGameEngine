@@ -2,7 +2,7 @@ module main
 import std.mem
 import shapes
 
-void Run() {
+function Run() {
     shapes.Box a = shapes.Box(2, 3)
     shapes.Box b = shapes.Square(4)
     print(a.Area() + b.Area())       // 6 + 16 = 22
@@ -15,7 +15,7 @@ void Run() {
     print(n.Code())                  // 44
 }
 
-void main() {
+function main() {
     Run()                            // n and b let go of 44 (it ends), then a: 23
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

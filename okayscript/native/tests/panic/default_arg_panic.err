@@ -1,2 +1,2 @@
 panic: division by zero
-  at main (panic/default_arg_panic.okay:5:29)
+  at main (panic/default_arg_panic.okay:5:34)

@@ -1,0 +1,1 @@
+bad/ctor_result.okay:5:28: error OS2046: a constructor has no result type: it fills in the value being made

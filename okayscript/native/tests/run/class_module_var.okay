@@ -8,29 +8,29 @@ import std.mem
 class Game {
     long score
     string name
-    void Init(ref this, string_view n) {
+    constructor(string_view n) {
         name = string(n)
     }
-    void Restart(ref this) {
+    function Restart(ref this) {
         current = Optional<Game>.Has(Game("next"))  // replaces the object this method runs on
         score += 1                                   // still safe: the statement keeps this object alive
         print(score)
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(name.AsStr())
     }
 }
 
 Game? current
 
-long Score() {
+function Score() -> long {
     match (current) {
         Has(g) => return g.score
         None => return -1
     }
 }
 
-void main() {
+function main() {
     print(Score())                      // -1: None at the start
     current = Optional<Game>.Has(Game("first"))
     match (current) {

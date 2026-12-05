@@ -14,12 +14,12 @@ import std.os.cmdline as cmdline
 // The program's arguments as Strings: [0] the program as it was started, then each argument. Linux: the bytes the OS
 // gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (std.os.cmdline), as UTF-8.
 // Empty in an object linked into a C or C++ program (`--emit obj`) on Linux, whose main is the host's.
-public List<string> Args() {
+public function Args() -> List<string> {
     return layer.Args()
 }
 
 // All of `text` to file descriptor `fd` (1 standard output, 2 standard error), with no newline added.
-public void Write(long fd, string_view text) {
+public function Write(long fd, string_view text) {
     unsafe {
         WriteAll(fd, text.Data(), text.Length())
     }
@@ -27,28 +27,28 @@ public void Write(long fd, string_view text) {
 
 // The value of environment variable `name` appended to `out`; false when it is not set. Linux compares names exactly,
 // Windows without regard to case (as each system does).
-public bool Env(string_view name, ref string out) {
+public function Env(string_view name, ref string out) -> bool {
     return layer.Env(name, ref out)
 }
 
 // Every variable of the environment as "NAME=value", in the order the system keeps them. (Windows keeps a few hidden
 // ones whose names start with '=', for the current folder of each drive; they are left out.)
-public List<string> EnvList() {
+public function EnvList() -> List<string> {
     return layer.Environment()
 }
 
 // Nanoseconds on a clock that never goes back, from a fixed point: for measuring how long something takes.
-public long MonotonicNs() {
+public function MonotonicNs() -> long {
     return layer.MonotonicNs()
 }
 
 // The wall clock: nanoseconds since 1970-01-01 00:00:00 UTC (Unix time; it can jump when the system clock is set).
-public long UnixTimeNs() {
+public function UnixTimeNs() -> long {
     return layer.UnixTimeNs()
 }
 
 // Wait `ms` milliseconds (0 or less: return at once).
-public void SleepMs(long ms) {
+public function SleepMs(long ms) {
     if (ms > 0) {
         layer.SleepMs(ms)
     }
@@ -56,7 +56,7 @@ public void SleepMs(long ms) {
 
 // End the program now with exit code `code` (0 to 255 on Linux, a 32-bit code on Windows). Nothing is cleaned up;
 // output already written is not lost (writes are not buffered).
-public void Exit(int code) {
+public function Exit(int code) {
     unsafe {
         sys.Syscall1(sys.EXIT_GROUP, code as long)
     }
@@ -66,30 +66,30 @@ public void Exit(int code) {
 // another IoError when it could not be started. Its standard input, output and error are this program's. Linux finds a program without a '/'
 // through PATH; Windows (CreateProcessW) looks beside this program, in the current folder, the system folders and
 // PATH, and adds ".exe" when the name has no extension. A program ended by a signal (Linux) gives 128 + the signal.
-public long Run(string_view program, List<string> args) throws IoError {
+public function Run(string_view program, List<string> args) -> long throws IoError {
     string none = string("")
     return try Checked(layer.Run(program, args, false, ref none))
 }
 
 // Run as Run does, but what the program writes to its standard output is appended to `output`.
-public long RunCapture(string_view program, List<string> args, ref string output) throws IoError {
+public function RunCapture(string_view program, List<string> args, ref string output) -> long throws IoError {
     return try Checked(layer.Run(program, args, true, ref output))
 }
 
 // The current folder (a full path).
-public string CurrentDir() throws IoError {
+public function CurrentDir() -> string throws IoError {
     string out = string("")
     try Checked(layer.CurrentDir(ref out))
     return out
 }
 
 // How many CPUs this program can run on (at least 1).
-public long CpuCount() {
+public function CpuCount() -> long {
     return layer.CpuCount()
 }
 
 // The Windows command line of `program` and `args` (std.os.cmdline.Join), what Run hands CreateProcessW on Windows.
-public string CommandLine(string_view program, List<string> args) {
+public function CommandLine(string_view program, List<string> args) -> string {
     return cmdline.Join(program, args)
 }
 
@@ -119,7 +119,7 @@ public enum IoError {
 }
 
 // The IoError of a negative Linux error number (what std.os.layer gives).
-public IoError ErrorFromNumber(long number) {
+public function ErrorFromNumber(long number) -> IoError {
     match (-number) {
         2 => return IoError.NotFound
         1 => return IoError.NotAllowed
@@ -145,7 +145,7 @@ public IoError ErrorFromNumber(long number) {
 }
 
 // A result of std.os.layer: the number itself when it is 0 or more, else its error.
-public long Checked(long result) throws IoError {
+public function Checked(long result) -> long throws IoError {
     if (result < 0) {
         throw ErrorFromNumber(result)
     }
@@ -153,7 +153,7 @@ public long Checked(long result) throws IoError {
 }
 
 // An IoError in words.
-public string_view ErrorText(IoError e) {
+public function ErrorText(IoError e) -> string_view {
     match (e) {
         NotFound => return "no such file or folder"
         NotAllowed => return "permission denied"

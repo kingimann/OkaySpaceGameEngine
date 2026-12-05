@@ -1,6 +1,6 @@
 module p12
 
-void main() {
+function main() {
     long a = 4294967296
     long b = 4294967296
     print(a * b)

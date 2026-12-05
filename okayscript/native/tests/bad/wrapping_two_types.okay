@@ -1,7 +1,7 @@
 module wrapping_two_types
 import std.math
 
-void main() {
+function main() {
     unsigned int a = 5
     unsigned long b = 6
     print(math.WrappingAdd(a, b))

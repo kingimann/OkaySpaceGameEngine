@@ -1,0 +1,5 @@
+module result_arrow_next_line
+
+function F() ->
+    long { return 1 }
+function main() { }

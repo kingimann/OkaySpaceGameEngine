@@ -1,4 +1,4 @@
 module lib
 
-export "C" int okay_value() { return 2 }
-public int Other() { return 3 }
+export "C" function okay_value() -> int { return 2 }
+public function Other() -> int { return 3 }

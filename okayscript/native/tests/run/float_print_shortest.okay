@@ -2,7 +2,7 @@ module float_print_shortest
 
 // print(double) writes the fewest digits that read back as the same number (design note 17).
 // Plain notation for 1e-5 up to below 1e16, else `d.ddde[-]N`.
-void main() {
+function main() {
     double a = 0.1
     double b = 0.2
     print(a)

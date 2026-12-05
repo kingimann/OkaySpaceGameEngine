@@ -1,6 +1,6 @@
 module str_escapes
 
-void main() {
+function main() {
     print("tab\there")
     print("quote\"q")
     print("back\\slash")

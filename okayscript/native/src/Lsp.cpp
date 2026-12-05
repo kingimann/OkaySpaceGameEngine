@@ -342,10 +342,12 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     std::string s;
     if (f.isPublic) s += "public ";
     if (f.isUnsafe) s += "unsafe ";
-    if (f.refResult) s += "ref ";
-    s += TypeRefText(f.result.get()) + " " + (owner.empty() ? "" : owner + ".") + f.name + TypeParams(f.typeParams) + "(";
+    // `function Name<T>(params) -> R`; a constructor or a destructor without `function` and `this` (2026-12-05)
+    const bool special = f.isMethod && (f.name == "Init" || f.name == "Cleanup");
+    if (!special) s += "function ";
+    s += (owner.empty() ? "" : owner + ".") + (f.isMethod ? MemberWord(f.name) : f.name) + TypeParams(f.typeParams) + "(";
     bool first = true;
-    if (f.isMethod && f.thisMode != ParamMode::Read) {
+    if (f.isMethod && !special && f.thisMode != ParamMode::Read) {
         s += ModeWord(f.thisMode) + "this";
         first = false;
     }
@@ -356,6 +358,7 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     }
     if (f.variadic) s += ", ...";  // a C function's further arguments (design note 40)
     s += ")";
+    if (f.result) s += std::string(" -> ") + (f.refResult ? "ref " : "") + TypeRefText(f.result.get());
     if (f.errorType) s += " throws " + TypeRefText(f.errorType.get());  // design note 35
     return s;
 }
@@ -1300,14 +1303,15 @@ private:
             const StructInfo& s = P.structs[static_cast<std::size_t>(t->structId)];
             for (const FieldInfo& f : s.fields) out.push_back({f.name, 5, (f.type ? f.type->name : "?") + " " + f.name});
             for (const auto& m : s.methods) {
+                if (m.first == "Init" || m.first == "Cleanup") continue;  // they run by themselves, never called by name
                 const FuncInfo& f = P.funcs[static_cast<std::size_t>(m.second)];
                 out.push_back({m.first, 2, f.decl ? Signature(*f.decl, s.name) : m.first});
             }
         } else if (t->kind == Type::Kind::Str) {
             out.push_back({"length", 10, "unsigned long length   // bytes"});
-            out.push_back({"find", 2, "long find(string_view t)"});
-            out.push_back({"startsWith", 2, "bool startsWith(string_view t)"});
-            out.push_back({"endsWith", 2, "bool endsWith(string_view t)"});
+            out.push_back({"find", 2, "function find(string_view t) -> long"});
+            out.push_back({"startsWith", 2, "function startsWith(string_view t) -> bool"});
+            out.push_back({"endsWith", 2, "function endsWith(string_view t) -> bool"});
         } else if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Slice) {
             out.push_back({"length", 10, "unsigned long length"});
         }
@@ -1452,11 +1456,12 @@ private:
             for (const ImportDecl& im : core->imports)
                 if (const ModuleFile* m = StdTree(im.path)) AddTree(*m, true, items);
         }
-        items.push_back({"print", 3, "void print(value)   // a number, bool, char or string_view"});
+        items.push_back({"print", 3, "function print(value)   // a number, bool, char or string_view"});
         static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
                                             "try", "catch", "throw", "throws", "do", "interface", "extend",
+                                            "function", "constructor", "destructor",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});
         static const char* const types[] = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",
@@ -1506,7 +1511,8 @@ private:
                 kids += (kids.empty() ? "" : ",") +
                         Symbol(d.text, f.name, std::string(f.isWeak ? "weak " : "") + TypeRefText(f.type.get()), 8, f.line, f.col, "");
             for (const FuncDecl& f : s.methods)
-                kids += (kids.empty() ? "" : ",") + Symbol(d.text, f.name, Signature(f, s.name), 6, f.line, f.col, "");
+                kids += (kids.empty() ? "" : ",") + Symbol(d.text, MemberWord(f.name), Signature(f, s.name),
+                                                           f.name == "Init" ? 9 : 6, f.line, f.col, "");  // 9: Constructor
             list.push_back(Symbol(d.text, s.name, StructWord(s), s.isClass ? 5 : 23, s.line, s.col, kids));  // 5: Class
         }
         for (const EnumDecl& e : m->enums) {

@@ -11,7 +11,7 @@ struct TimeSpec {
     long nsec
 }
 
-long Now() {
+function Now() -> long {
     var t = TimeSpec { sec = 0, nsec = 0 }
     unsafe {
         sys.Syscall2(228, 1, &t as long)
@@ -22,7 +22,7 @@ long Now() {
 unsigned long[4096] xs
 unsigned long[4096] ys
 
-void main() {
+function main() {
     long f = cfg.FUNC
     long i = 0
     while (i < 4096) {

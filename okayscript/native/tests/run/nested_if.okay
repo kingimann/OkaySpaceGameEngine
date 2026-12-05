@@ -1,6 +1,6 @@
 module nestedif
 
-int classify(int n) {
+function classify(int n) -> int {
     if (n < 0) {
         if (n < -3) {
             return 1
@@ -18,7 +18,7 @@ int classify(int n) {
     }
 }
 
-void main() {
+function main() {
     print(classify(-5))
     print(classify(-1))
     print(classify(0))

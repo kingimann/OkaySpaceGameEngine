@@ -61,7 +61,7 @@ gameobject 6 "Ball"
   script "okayscript" "// The ball lands on the RIGHT enemy (x = 3). All three enemies are named \"Enemy\".
 // `other` is a reference to the exact object hit, so the right one is destroyed.
 public int hits;
-void on_hit_begin(string other) {
+function on_hit_begin(string other) {
   if (Okay.Objects.has_tag(\"Foe\", other)) {
     float x = Okay.Transform.position(other).x;
     Okay.log($\"Ball hit {other} at x = {x}\");
@@ -81,7 +81,7 @@ gameobject 7 "Spinner"
   script "okayscript" "// Body calls from a script (the OkayEngine API): the box spins and floats.
 // It also checks that Okay.Objects.find skips the switched-off \"Hidden Enemy\".
 public bool hiddenFound;
-void on_start() {
+function on_start() {
   Okay.Physics.set_gravity_scale(0);
   Okay.Physics.set_spin(vec3(0, 3, 0));
   hiddenFound = Okay.Objects.exists(Okay.Objects.find(\"Hidden Enemy\"));

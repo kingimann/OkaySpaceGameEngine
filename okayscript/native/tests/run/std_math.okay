@@ -3,7 +3,7 @@ import std.math
 
 // std.math from a program (design note 24). The expected values are the correctly rounded ones (checked against
 // g++'s <cmath> by tests/math/run_math.sh, which compares millions of inputs).
-void main() {
+function main() {
     print(math.Sin(1.0))               // 0.8414709848078965
     print(math.Cos(1.0))               // 0.5403023058681398
     print(math.Tan(1.0))               // 1.5574077246549023

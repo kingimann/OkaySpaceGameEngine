@@ -6,11 +6,11 @@ enum E {
     Fail,
 }
 
-long Work(long v) throws E {
+function Work(long v) -> long throws E {
     return v
 }
 
-void main() {
+function main() {
     var h = spawn Work(3)
     print(h.Join())
 }

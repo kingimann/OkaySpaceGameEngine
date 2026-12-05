@@ -3,7 +3,7 @@ module err_lambda_plain_throws
 enum E {
     Fail,
 }
-void main() {
+function main() {
     (long) => long f = (long v) => {
         throw E.Fail
     }

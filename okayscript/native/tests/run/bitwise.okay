@@ -1,6 +1,6 @@
 module bitwise
 
-void main() {
+function main() {
     unsigned char a = 202
     unsigned char b = 172
     print(a & b)

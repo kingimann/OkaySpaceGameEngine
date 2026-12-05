@@ -1,6 +1,6 @@
 module dup
 
-int f() { return 1 }
-int f() { return 2 }
+function f() -> int { return 1 }
+function f() -> int { return 2 }
 
-void main() {}
+function main() {}

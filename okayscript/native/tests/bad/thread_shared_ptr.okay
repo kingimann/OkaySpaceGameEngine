@@ -5,6 +5,6 @@ struct Holder {
     ptr<long> p
 }
 
-void main() {
+function main() {
     var s = sync.Shared<Holder>(Holder())
 }

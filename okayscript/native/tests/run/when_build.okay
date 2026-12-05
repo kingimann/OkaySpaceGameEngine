@@ -3,34 +3,34 @@ module when_build
 // `when` (design notes 23.4 and 48): a choice made while compiling from the build constants os, arch, release and
 // debug. Only the chosen branch is kept, so the others may name things that exist only on another target.
 when os == windows {
-    string_view OsName() {
+    function OsName() -> string_view {
         return "windows"
     }
     const long kSep = 92                  // '\'
 } else when os == linux {
-    string_view OsName() {
+    function OsName() -> string_view {
         return "linux"
     }
     const long kSep = 47                  // '/'
 }
 
 when arch == arm64 {
-    string_view ArchName() {
+    function ArchName() -> string_view {
         return "arm64"
     }
 } else {
-    string_view ArchName() {
+    function ArchName() -> string_view {
         return "x64"
     }
 }
 
 when os == windows && arch == arm64 {
-    void Impossible() {
+    function Impossible() {
         NotDefinedAnywhere()             // never checked: no target is windows on arm64 yet
     }
 }
 
-void main() {
+function main() {
     print(OsName())
     print(ArchName())
     print(kSep)

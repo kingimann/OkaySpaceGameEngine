@@ -10,7 +10,7 @@ import std.fs
 //   lexdump --numbers FILE...                 every line read as a number (std.text's ParseF64Status): status, bits
 // @LIST is a file that lists the files, one per line. The format is the C++ dump's; see lexdump.cpp.
 
-void Hex64(ref string out, unsigned long v) {
+function Hex64(ref string out, unsigned long v) {
     string_view digits = "0123456789abcdef"
     long shift = 60
     while (shift >= 0) {
@@ -20,7 +20,7 @@ void Hex64(ref string out, unsigned long v) {
 }
 
 // Printable ASCII as it is, except '"' and '\'; every other byte as \xHH.
-void Quoted(ref string out, string_view s) {
+function Quoted(ref string out, string_view s) {
     string_view digits = "0123456789abcdef"
     out.PushByte(34)
     for (unsigned long i = 0; i < s.length; i++) {
@@ -36,7 +36,7 @@ void Quoted(ref string out, string_view s) {
     out.PushByte(34)
 }
 
-unsigned long F64Bits(double v) {
+function F64Bits(double v) -> unsigned long {
     var x = v
     unsigned long bits = 0
     unsafe {
@@ -45,7 +45,7 @@ unsigned long F64Bits(double v) {
     return bits
 }
 
-void DumpTokens(ref string out, ref List<lexer.Token> toks) {
+function DumpTokens(ref string out, ref List<lexer.Token> toks) {
     for (unsigned long i = 0; i < toks.Length(); i++) {
         out.AppendU64(toks.Get(i).kind as unsigned long)
         out.Append(" ")
@@ -72,7 +72,7 @@ void DumpTokens(ref string out, ref List<lexer.Token> toks) {
 }
 
 // Lex one source; returns the token count (0 after an error) and appends the dump when `dump`.
-unsigned long LexOne(string_view src, bool module, bool dump, ref string out) {
+function LexOne(string_view src, bool module, bool dump, ref string out) -> unsigned long {
     List<lexer.Token> toks = List<lexer.Token>()
     lexer.LexError err = lexer.LexError { code = string(""), message = string(""), line = 0, column = 0 }
     bool ok = false
@@ -105,13 +105,13 @@ unsigned long LexOne(string_view src, bool module, bool dump, ref string out) {
     return toks.Length()
 }
 
-void Flush(ref string out) {
+function Flush(ref string out) {
     os.Write(1, out.AsStr())
     out.Clear()
 }
 
 // Each line of `text` as a number: "<status> <bits>" (status 1: not a number, bits 0).
-void DumpNumbers(string_view text, ref string out) {
+function DumpNumbers(string_view text, ref string out) {
     unsigned long start = 0
     for (unsigned long i = 0; i <= text.length; i++) {
         if (i == text.length || text[i] == 10) {
@@ -128,7 +128,7 @@ void DumpNumbers(string_view text, ref string out) {
     }
 }
 
-int main() {
+function main() -> int {
     List<string> args = os.Args()
     if (args.Length() < 3) {
         os.Write(2, "usage: lexdump --raw|--module|--numbers [--bench N] FILE... | @LIST\n")

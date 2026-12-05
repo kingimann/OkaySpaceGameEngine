@@ -1,7 +1,7 @@
 module hex_literal_too_big
 
 // a hexadecimal literal above 64 bits is refused while reading the file
-void main() {
+function main() {
     unsigned long x = 0x1FFFFFFFFFFFFFFFF
     print(x)
 }

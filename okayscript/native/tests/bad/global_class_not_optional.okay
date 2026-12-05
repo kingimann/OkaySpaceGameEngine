@@ -8,6 +8,6 @@ class Game {
 
 Game current
 
-void main() {
+function main() {
     print(0)
 }

@@ -49,7 +49,7 @@ Running& Current() { static Running r; return r; }
 // ---- What is added around the script, per language (after its last line, so its lines keep their numbers) ----------
 
 const char* kOkayScriptAfter =
-    "\nautomation_call(name, params) {\n"
+    "\nfunction automation_call(name, params) {\n"
     "    return from_json(automation_call_json(name, to_json(params)))\n"
     "}\n";
 

@@ -4,6 +4,6 @@ module cfunc_struct_param
 // done yet (design note 41).
 struct V { double x; double y }
 
-export "C" double run(extern "C" (V) => double f) {
+export "C" function run(extern "C" (V) => double f) -> double {
     return 0.0
 }

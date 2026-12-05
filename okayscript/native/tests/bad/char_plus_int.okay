@@ -1,6 +1,6 @@
 module b13
 
-void main() {
+function main() {
     char c = 'a'
     print(c + 1)
 }

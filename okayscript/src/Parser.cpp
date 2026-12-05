@@ -257,18 +257,12 @@ public:
             Expect(Tok::RBrace, "'}'");
             return;
         }
-        if (Check(Tok::Function)) {
+        if (FunctionAhead()) {                          // `[modifiers] function Name(params) [-> type] { }`
+            SkipModifiers();
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
-        } else if (IsTypedFunctionAhead()) {            // C#-style: void Start() { }
-            const int fl = Peek().line; std::string name; FunctionDecl decl = ParseTypedFunction(name);
-            decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
-        } else if (IsBareFunctionAhead()) {             // OkayScript: update(dt) { }
-            const int fl = Peek().line;
-            std::string name = Expect(Tok::Ident, "function name").text;
-            FunctionDecl decl = ParseParamsAndBody();
-            decl.name = name; decl.line = fl;
-            funcs[name] = std::move(decl);
+        } else if (IsTypedFunctionAhead() || IsBareFunctionAhead()) {
+            RefuseOldFunction("");                      // `void Start() { }`, `int F(int a) { }`, `update(dt) { }`
         } else {
             top.push_back(ParseStatement());
         }
@@ -364,10 +358,74 @@ private:
         }
     }
 
+    // `function Name(params) [-> type] { body }` (2026-12-05: the one way to write a named function or method). The
+    // parameters may have types (`int a`) or not; so may the result: with no `->` a script function returns whatever
+    // its `return` gives (the VM is typed while it runs), with `-> int` the value is converted as a typed variable's.
     FunctionDecl ParseFunction(std::string& nameOut) {
         Expect(Tok::Function, "'function'");
         nameOut = Expect(Tok::Ident, "function name").text;
-        return ParseParamsAndBody();
+        return ParseParamsAndBody(true);
+    }
+    // Modifier words before `function`, `var` or a type: `public`, `static`, `private` ...
+    static bool IsModifierWord(const std::string& w) {
+        static const std::set<std::string> k = {"public", "private", "protected", "internal", "static", "override",
+                                                "virtual", "abstract", "sealed", "async", "extern", "unsafe", "readonly", "new"};
+        return k.count(w) != 0;
+    }
+    // `[modifiers] function Name(`
+    bool FunctionAhead() const {
+        std::size_t i = m_pos;
+        while (m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text)) ++i;
+        return m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident;
+    }
+    void SkipModifiers() { while (Check(Tok::Ident) && IsModifierWord(Peek().text)) ++m_pos; }
+    // `-> type` after a function's parameters: the result (its kind; KAny for a class, a list or an array type).
+    unsigned char ParseResultType(const Token& arrow) {
+        const Token& t = Peek();
+        if (t.type != Tok::Ident || t.line != arrow.line)
+            throw ScriptError("parse error: expected the result type after '->', got " + GotText(), t.line, t.column);
+        if (t.text == "void")
+            throw ScriptError("error OS2101: leave out `-> void`: write nothing after the parameters", t.line, t.column);
+        std::string word;
+        const int n = BuiltinTypeAt(m_pos, word);   // `unsigned int` is two words; an old type word is an error here
+        if (!n) word = t.text;
+        m_pos += n ? n : 1;
+        const std::size_t after = SkipTypeSuffix(m_pos);
+        const bool suffix = after != m_pos;          // List<int>, int[]: kept as they come
+        m_pos = after;
+        return suffix ? (unsigned char)KAny : (unsigned char)(TypeKind(word) & 0x0F);
+    }
+    // The source text of tokens [from, to), for messages: `unsigned int`, `List<int>`, `int[]`.
+    std::string Spell(std::size_t from, std::size_t to) const {
+        std::string out;
+        for (std::size_t i = from; i < to; ++i) {
+            const Token& t = m_toks[i];
+            std::string w = t.type == Tok::Ident ? t.text : TokName(t.type);
+            if (t.type != Tok::Ident && w.size() >= 2 && w.front() == '\'') w = w.substr(1, w.size() - 2);
+            if (t.type == Tok::Ident && i > from && m_toks[i - 1].type == Tok::Ident) out += " ";
+            out += w;
+            if (t.type == Tok::Comma) out += " ";
+        }
+        return out;
+    }
+    // A function written the old ways (before 2026-12-05), at m_pos: `[modifiers] Type Name(` (C# style), a constructor
+    // named like its class `[modifiers] Name(`, or `name(params) {` with no word before it. An error OS2101 at its
+    // first word that says what to write. `cls`: the class being read ("" outside one).
+    [[noreturn]] void RefuseOldFunction(const std::string& cls) {
+        const Token& at = Peek();
+        std::size_t i = m_pos;
+        while (m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text) && m_toks[i + 1].type == Tok::Ident &&
+               m_toks[i + 1].line == at.line)
+            ++i;
+        // the words up to the name (the last word before '('): the result type, if any
+        std::size_t name = i, j = i;
+        while (m_toks[j].type == Tok::Ident && m_toks[j].line == at.line) { name = j; j = SkipTypeSuffix(j + 1); }
+        const std::string fname = m_toks[name].text;
+        if (!cls.empty() && fname == cls) throw ScriptError("error OS2101: " + OldConstructorMessage(cls, false, true), at.line, at.column);
+        std::string type = name > i ? Spell(i, name) : std::string("void");
+        if (type == "func" || type == "def" || type == "fn") type = "void";   // other languages' words, not result types
+        CheckTypeWords(i, name);   // an old type word is named as such first
+        throw ScriptError("error OS2101: " + OldFunctionMessage(fname, type, !cls.empty()), at.line, at.column);
     }
 
     // A C#-style method declaration like `void Update()` / `private void Start()`
@@ -467,26 +525,9 @@ private:
             if (BuiltinTypeAt(i, unused) == 2) ++i;
     }
 
-    FunctionDecl ParseTypedFunction(std::string& nameOut) {
-        // Consume modifier/type identifiers, keeping the last one (before '(')
-        // as the function name. The return type is real: `void` can't return a
-        // value, `int` / `float` / `bool` / `string` convert what's returned.
-        bool isVoid = false;
-        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i + 1].type != Tok::LParen; i = SkipTypeSuffix(i + 1))
-            if (m_toks[i].text == "void") isVoid = true;
-        const unsigned char ret = (unsigned char)(DeclKindAhead() & 0x0F);
-        nameOut = ConsumeIdentRun("type");
-        const bool prevVoid = m_inVoid; const std::string prevFn = m_fnName;
-        m_inVoid = isVoid; m_fnName = nameOut;
-        FunctionDecl decl = ParseParamsAndBody();
-        m_inVoid = prevVoid; m_fnName = prevFn;
-        decl.returnKind = ret;
-        return decl;
-    }
-
-    // Shared by `function f(...)` and `void F(...)`: parse the parameter list
-    // (params may be bare `a` or typed `int a`) and the body block.
-    FunctionDecl ParseParamsAndBody() {
+    // Shared by `function f(...)`, local functions and `function (..) { }` values: parse the parameter list
+    // (params may be bare `a` or typed `int a`), the result type after `->` when `result` allows one, and the body.
+    FunctionDecl ParseParamsAndBody(bool result = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
         if (!Check(Tok::RParen)) {
@@ -506,6 +547,13 @@ private:
             } while (Match(Tok::Comma));
         }
         Expect(Tok::RParen, "')'");
+        if (Check(Tok::ResultArrow)) {
+            const Token& arrow = m_toks[m_pos++];
+            if (!result)
+                throw ScriptError("a local function or a function value has no result type in a script file: leave out "
+                                  "`-> type` (it returns what its `return` gives)", arrow.line, arrow.column);
+            decl.returnKind = ParseResultType(arrow);
+        }
         decl.body = ParseBlock();
         return decl;
     }
@@ -532,7 +580,9 @@ private:
     unsigned char DeclKindAhead() const {
         unsigned char kind = KAny, flags = 0;
         std::vector<std::pair<std::size_t, bool>> run;   // (token, has a generic / array suffix)
-        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident;) {
+        // The words stay on one line, as in ScanIdentRun: `public int hp` then `public string name` on the next line
+        // took string for hp's type (and refused `hp = 3`).
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line;) {
             const std::size_t next = SkipTypeSuffix(i + 1);
             run.push_back({i, next != i + 1});
             i = next;
@@ -710,27 +760,43 @@ private:
                 Expect(Tok::RBrace, "'}'");
                 continue;
             }
-            {   // `constructor(...)` / `destructor()`: planned words, not here yet. They were read as a method named
-                // `constructor` and only `new` failed, at run time.
-                std::size_t i = m_pos + (Check(Tok::Function) ? 1 : 0);
-                while (m_toks[i].type == Tok::Ident && m_toks[i + 1].type == Tok::Ident) ++i;   // a result type
+            {   // `constructor(params) { }` and `destructor() { }` (2026-12-05), after any modifiers
+                std::size_t i = m_pos;
+                while (m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text)) ++i;
                 const Token& w = m_toks[i];
-                if (w.type == Tok::Ident && (w.text == "constructor" || w.text == "destructor") && m_toks[i + 1].type == Tok::LParen)
-                    throw ScriptError(w.text == "constructor"
-                                          ? "`constructor` is not in OkayScript script files yet: a constructor has the class's "
-                                            "name (`public " + name + "(...) { ... }`)"
-                                          : "`destructor` is not in OkayScript script files yet: a script class has no destructor",
-                                      w.line, w.column);
-            }
-            if (Check(Tok::Function) || IsTypedFunctionAhead() || IsBareFunctionAhead()) {
-                std::string mname;
-                FunctionDecl decl;
-                if (Check(Tok::Function)) decl = ParseFunction(mname);
-                else if (IsTypedFunctionAhead()) decl = ParseTypedFunction(mname);
-                else {
-                    mname = Expect(Tok::Ident, "function name").text;
-                    decl = ParseParamsAndBody();
+                if (w.type == Tok::Ident && (w.text == "constructor" || w.text == "destructor") && m_toks[i + 1].type == Tok::LParen) {
+                    m_pos = i + 1;
+                    const bool ctor = w.text == "constructor";
+                    if (isStatic) throw ScriptError("a " + w.text + " cannot be `static`", w.line, w.column);
+                    MethodDef md;
+                    md.decl = ParseParamsAndBody();
+                    md.isPublic = true;   // it runs when the object is made or ends, from wherever that happens
+                    md.decl.name = name + "." + w.text;
+                    if (ctor) {
+                        const int arity = (int)md.decl.params.size();
+                        if (cls.ctors.count(arity))
+                            throw ScriptError(name + " already has a constructor that takes " + std::to_string(arity) +
+                                              (arity == 1 ? " value" : " values"), w.line, w.column);
+                        cls.ctors.emplace(arity, std::move(md));
+                    } else {
+                        if (!md.decl.params.empty())
+                            throw ScriptError("a destructor takes no parameters: `destructor() { ... }`", w.line, w.column);
+                        if (cls.methods.count("~")) throw ScriptError(name + " already has a destructor", w.line, w.column);
+                        cls.methods.emplace("~", std::move(md));   // "~": no method can have that name
+                    }
+                    continue;
                 }
+            }
+            if (IsTypedFunctionAhead() || IsBareFunctionAhead()) RefuseOldFunction(name);
+            if (Check(Tok::Function)) {
+                const Token nameTok = m_toks[m_pos + 1];
+                const std::string& nm = nameTok.text;
+                if (nm == name || nm == "constructor" || nm == "destructor")
+                    throw ScriptError(nm == name ? "error OS2101: " + OldConstructorMessage(nm, false, true)
+                                                 : "a " + nm + " is written without `function`: `" + nm + "(...) { ... }`",
+                                      nameTok.line, nameTok.column);
+                std::string mname;
+                FunctionDecl decl = ParseFunction(mname);
                 MethodDef md;
                 md.decl = std::move(decl);
                 md.isPublic = isPublic;
@@ -742,17 +808,9 @@ private:
                     cls.staticMethods.emplace(mname, std::move(md));
                     continue;
                 }
-                if (mname == name) {
-                    const int arity = (int)md.decl.params.size();
-                    if (cls.ctors.count(arity))
-                        throw ScriptError(name + " already has a constructor that takes " + std::to_string(arity) +
-                                          (arity == 1 ? " value" : " values"), Peek().line);
-                    cls.ctors.emplace(arity, std::move(md));
-                } else {
-                    if (cls.methods.count(mname))
-                        throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
-                    cls.methods.emplace(mname, std::move(md));
-                }
+                if (cls.methods.count(mname))
+                    throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
+                cls.methods.emplace(mname, std::move(md));
                 continue;
             }
             if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
@@ -1076,11 +1134,7 @@ private:
         }
         if (Match(Tok::Return)) {
             ExprPtr e;
-            const int retLine = Prev().line, retCol = Prev().column;
             if (!Check(Tok::Semicolon) && !Check(Tok::RBrace)) e = ParseExpression();
-            if (e && m_inVoid)
-                m_semantic.push_back({retLine, m_fnName + "() is void, so it can't return a value. "
-                                               "Give it a return type (int, float, bool or string) or just write `return;`", 0, retCol});
             Match(Tok::Semicolon);
             return std::make_unique<ReturnStmt>(std::move(e));
         }
@@ -1214,9 +1268,7 @@ private:
     // The parameters and body of `function name(...) { }` or `function (...) { }` (m_pos at the '('), as a lambda.
     ExprPtr LambdaFromFunction() {
         StmtNestGuard guard(m_stmtNesting, *this);
-        const bool prevVoid = m_inVoid; m_inVoid = false;   // it may return a value
         FunctionDecl d = ParseParamsAndBody();
-        m_inVoid = prevVoid;
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
         lam->params = std::move(d.params);
@@ -1301,10 +1353,8 @@ private:
             Expect(Tok::RParen, "')'");
         }
         Expect(Tok::Arrow, "'=>'");
-        const bool prevVoid = m_inVoid; m_inVoid = false;   // a lambda may return a value
         if (Check(Tok::LBrace)) lam->body = ParseBlock();
         else lam->body.push_back(std::make_unique<ReturnStmt>(ParseExpression()));
-        m_inVoid = prevVoid;
         return lam;
     }
     ExprPtr ParseAssignment() {
@@ -1841,8 +1891,6 @@ private:
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass
     std::unordered_map<std::string, UserClass> m_classes;
     std::vector<Diagnostic> m_semantic;               // type mistakes found while parsing
-    bool m_inVoid = false;                                  // parsing the body of a `void` function
-    std::string m_fnName;
     std::unordered_map<std::string, double> m_enumValues;   // "State.Run" -> 1
 };
 

@@ -14,43 +14,43 @@ import std.os.cmdline as cmdline
 // SECURITY_ATTRIBUTES with the x64 layouts, the constants they name) and "System Error Codes".
 
 extern "C" {
-    ptr<unsigned short> GetCommandLineW()
-    ptr<unsigned short> GetEnvironmentStringsW()
-    int FreeEnvironmentStringsW(ptr<unsigned short> block)
-    unsigned int GetEnvironmentVariableW(ptr<unsigned short> name, ptr<unsigned short> buffer, unsigned int size)
-    int QueryPerformanceCounter(ptr<long> count)
-    int QueryPerformanceFrequency(ptr<long> frequency)
-    void GetSystemTimePreciseAsFileTime(ptr<unsigned long> time)
-    void Sleep(unsigned int ms)
-    unsigned int GetCurrentDirectoryW(unsigned int size, ptr<unsigned short> buffer)
-    void GetSystemInfo(ptr<unsigned char> info)
-    unsigned int GetLastError()
-    void SetLastError(unsigned int code)
-    unsigned long GetStdHandle(unsigned int which)
-    unsigned long CreateFileW(ptr<unsigned short> name, unsigned int access, unsigned int share, unsigned long security, unsigned int disposition, unsigned int flags, unsigned long template)
-    int ReadFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped)
-    int WriteFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped)
-    int CloseHandle(unsigned long handle)
-    int GetFileAttributesExW(ptr<unsigned short> name, int level, ptr<unsigned char> data)
-    int CreateDirectoryW(ptr<unsigned short> name, unsigned long security)
-    int DeleteFileW(ptr<unsigned short> name)
-    int RemoveDirectoryW(ptr<unsigned short> name)
-    int MoveFileExW(ptr<unsigned short> from, ptr<unsigned short> to, unsigned int flags)
-    unsigned long FindFirstFileW(ptr<unsigned short> pattern, ptr<unsigned char> data)
-    int FindNextFileW(unsigned long find, ptr<unsigned char> data)
-    int FindClose(unsigned long find)
-    int CreatePipe(ptr<unsigned long> readEnd, ptr<unsigned long> writeEnd, ptr<unsigned char> security, unsigned int size)
-    int SetHandleInformation(unsigned long handle, unsigned int mask, unsigned int flags)
-    int CreateProcessW(ptr<unsigned short> application, ptr<unsigned short> commandLine, unsigned long processSecurity, unsigned long threadSecurity, int inherit, unsigned int flags, unsigned long environment, unsigned long folder, ptr<unsigned char> startup, ptr<unsigned char> info)
-    unsigned int WaitForSingleObject(unsigned long handle, unsigned int ms)
-    int GetExitCodeProcess(unsigned long process, ptr<unsigned int> code)
+    function GetCommandLineW() -> ptr<unsigned short>
+    function GetEnvironmentStringsW() -> ptr<unsigned short>
+    function FreeEnvironmentStringsW(ptr<unsigned short> block) -> int
+    function GetEnvironmentVariableW(ptr<unsigned short> name, ptr<unsigned short> buffer, unsigned int size) -> unsigned int
+    function QueryPerformanceCounter(ptr<long> count) -> int
+    function QueryPerformanceFrequency(ptr<long> frequency) -> int
+    function GetSystemTimePreciseAsFileTime(ptr<unsigned long> time)
+    function Sleep(unsigned int ms)
+    function GetCurrentDirectoryW(unsigned int size, ptr<unsigned short> buffer) -> unsigned int
+    function GetSystemInfo(ptr<unsigned char> info)
+    function GetLastError() -> unsigned int
+    function SetLastError(unsigned int code)
+    function GetStdHandle(unsigned int which) -> unsigned long
+    function CreateFileW(ptr<unsigned short> name, unsigned int access, unsigned int share, unsigned long security, unsigned int disposition, unsigned int flags, unsigned long template) -> unsigned long
+    function ReadFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped) -> int
+    function WriteFile(unsigned long file, ptr<unsigned char> buffer, unsigned int count, ptr<unsigned int> done, unsigned long overlapped) -> int
+    function CloseHandle(unsigned long handle) -> int
+    function GetFileAttributesExW(ptr<unsigned short> name, int level, ptr<unsigned char> data) -> int
+    function CreateDirectoryW(ptr<unsigned short> name, unsigned long security) -> int
+    function DeleteFileW(ptr<unsigned short> name) -> int
+    function RemoveDirectoryW(ptr<unsigned short> name) -> int
+    function MoveFileExW(ptr<unsigned short> from, ptr<unsigned short> to, unsigned int flags) -> int
+    function FindFirstFileW(ptr<unsigned short> pattern, ptr<unsigned char> data) -> unsigned long
+    function FindNextFileW(unsigned long find, ptr<unsigned char> data) -> int
+    function FindClose(unsigned long find) -> int
+    function CreatePipe(ptr<unsigned long> readEnd, ptr<unsigned long> writeEnd, ptr<unsigned char> security, unsigned int size) -> int
+    function SetHandleInformation(unsigned long handle, unsigned int mask, unsigned int flags) -> int
+    function CreateProcessW(ptr<unsigned short> application, ptr<unsigned short> commandLine, unsigned long processSecurity, unsigned long threadSecurity, int inherit, unsigned int flags, unsigned long environment, unsigned long folder, ptr<unsigned char> startup, ptr<unsigned char> info) -> int
+    function WaitForSingleObject(unsigned long handle, unsigned int ms) -> unsigned int
+    function GetExitCodeProcess(unsigned long process, ptr<unsigned int> code) -> int
 }
 
 const unsigned long kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1
 
 // kernel32's last error as a negative Linux error number (the codes are from "System Error Codes"; one that has no
 // close Linux meaning is -5, an input/output error).
-long Errno() {
+function Errno() -> long {
     unsigned int e = 0
     unsafe {
         e = GetLastError()
@@ -82,7 +82,7 @@ long Errno() {
 }
 
 // `text` as UTF-16 with a 0 unit at the end; false when it is not UTF-8 or holds a 0 (it would be cut short there).
-bool Wide(string_view text, ref List<unsigned short> out) {
+function Wide(string_view text, ref List<unsigned short> out) -> bool {
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 0) {
             return false
@@ -95,12 +95,12 @@ bool Wide(string_view text, ref List<unsigned short> out) {
     return true
 }
 
-unsafe ptr<unsigned short> Units(ref List<unsigned short> w) {
+unsafe function Units(ref List<unsigned short> w) -> ptr<unsigned short> {
     return w.items
 }
 
 // How many units before the 0 unit.
-unsafe unsigned long WideLength(ptr<unsigned short> p) {
+unsafe function WideLength(ptr<unsigned short> p) -> unsigned long {
     unsigned long n = 0
     while (p[n] != 0) {
         n++
@@ -111,12 +111,12 @@ unsafe unsigned long WideLength(ptr<unsigned short> p) {
 // ---- the process
 
 // '/' and '\' both separate folders on Windows.
-public bool IsSeparator(unsigned char c) {
+public function IsSeparator(unsigned char c) -> bool {
     return c == 47 || c == 92
 }
 
 // The command-line arguments: GetCommandLineW split by Microsoft's rules (std.os.cmdline.Split), [0] the program.
-public List<string> Args() {
+public function Args() -> List<string> {
     string line = string("")
     unsafe {
         ptr<unsigned short> w = GetCommandLineW()
@@ -127,7 +127,7 @@ public List<string> Args() {
 
 // Every "NAME=value" of the environment block (GetEnvironmentStringsW: texts each ended by a 0, the last by two),
 // without the hidden "=C:=C:\..." entries (their names start with '=').
-public List<string> Environment() {
+public function Environment() -> List<string> {
     List<string> out = List<string>()
     unsafe {
         ptr<unsigned short> block = GetEnvironmentStringsW()
@@ -151,7 +151,7 @@ public List<string> Environment() {
 
 // The value of environment variable `name` (Windows compares names without regard to case) appended to `out`;
 // false when there is none (GetEnvironmentVariableW: 0 and ERROR_ENVVAR_NOT_FOUND).
-public bool Env(string_view name, ref string out) {
+public function Env(string_view name, ref string out) -> bool {
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(name, ref w) || name.length == 0) {
         return false
@@ -188,7 +188,7 @@ public bool Env(string_view name, ref string out) {
 }
 
 // QueryPerformanceCounter's ticks as nanoseconds (split so that ticks * 1e9 cannot overflow).
-public long MonotonicNs() {
+public function MonotonicNs() -> long {
     long count = 0
     long frequency = 1
     unsafe {
@@ -201,7 +201,7 @@ public long MonotonicNs() {
 }
 
 // GetSystemTimePreciseAsFileTime: 100-nanosecond steps since 1601-01-01 UTC; 1970 is 116444736000000000 of them.
-public long UnixTimeNs() {
+public function UnixTimeNs() -> long {
     unsigned long t = 0
     unsafe {
         GetSystemTimePreciseAsFileTime(&t)
@@ -209,7 +209,7 @@ public long UnixTimeNs() {
     return (t as long - 116444736000000000) * 100
 }
 
-public void SleepMs(long ms) {
+public function SleepMs(long ms) {
     long left = ms
     while (left > 0) {
         long step = left
@@ -224,7 +224,7 @@ public void SleepMs(long ms) {
 }
 
 // GetSystemInfo's dwNumberOfProcessors (offset 32 of SYSTEM_INFO, 48 bytes on x64), at least 1.
-public long CpuCount() {
+public function CpuCount() -> long {
     unsigned long[6] info
     unsafe {
         GetSystemInfo(&info[0] as ptr<unsigned char>)
@@ -237,7 +237,7 @@ public long CpuCount() {
 }
 
 // GetCurrentDirectoryW: the length without the 0 when it fits, else the size it needs with the 0.
-public long CurrentDir(ref string out) {
+public function CurrentDir(ref string out) -> long {
     List<unsigned short> w = List<unsigned short>()
     unsigned int room = 260
     while (true) {
@@ -267,7 +267,7 @@ public long CurrentDir(ref string out) {
 
 // What a path is (GetFileAttributesExW, WIN32_FILE_ATTRIBUTE_DATA: attributes at 0, the last-write FILETIME at 20, the
 // size's high and low DWORDs at 28 and 32). 0 or the error.
-long Attributes(ref List<unsigned short> w, ref long size, ref bool isDir, ref long modifiedNs) {
+function Attributes(ref List<unsigned short> w, ref long size, ref bool isDir, ref long modifiedNs) -> long {
     unsigned int[10] data
     unsafe {
         if (GetFileAttributesExW(Units(ref w), 0, &data[0] as ptr<unsigned char>) == 0) {
@@ -281,7 +281,7 @@ long Attributes(ref List<unsigned short> w, ref long size, ref bool isDir, ref l
     return 0
 }
 
-public long Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) {
+public function Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) -> long {
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(path, ref w)) {
         return -22
@@ -292,7 +292,7 @@ public long Stat(string_view path, ref long size, ref bool isDir, ref long modif
 // CreateFileW: mode 0 GENERIC_READ and OPEN_EXISTING; 1 GENERIC_WRITE and CREATE_ALWAYS (made or emptied); 2
 // FILE_APPEND_DATA and OPEN_ALWAYS (every write goes to the end). Others may read, write and delete it meanwhile
 // (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), as on Linux. A folder gives -21, as reading one does there.
-public long Open(string_view path, long mode) {
+public function Open(string_view path, long mode) -> long {
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(path, ref w)) {
         return -22
@@ -324,7 +324,7 @@ public long Open(string_view path, long mode) {
 }
 
 // ReadFile of at most 1 GiB (a DWORD count). The end of a pipe whose writer is gone (ERROR_BROKEN_PIPE) is the end, 0.
-public unsafe long Read(long file, ptr<unsigned char> p, unsigned long n) {
+public unsafe function Read(long file, ptr<unsigned char> p, unsigned long n) -> long {
     unsigned int done = 0
     unsigned long ask = n
     if (ask > 1073741824) {
@@ -340,7 +340,7 @@ public unsafe long Read(long file, ptr<unsigned char> p, unsigned long n) {
     return done as long
 }
 
-public unsafe long Write(long file, ptr<unsigned char> p, unsigned long n) {
+public unsafe function Write(long file, ptr<unsigned char> p, unsigned long n) -> long {
     unsigned int done = 0
     unsigned long ask = n
     if (ask > 1073741824) {
@@ -352,7 +352,7 @@ public unsafe long Write(long file, ptr<unsigned char> p, unsigned long n) {
     return done as long
 }
 
-public long Close(long file) {
+public function Close(long file) -> long {
     unsafe {
         if (CloseHandle(file as unsigned long) == 0) {
             return Errno()
@@ -362,7 +362,7 @@ public long Close(long file) {
 }
 
 // CreateDirectoryW; ERROR_ALREADY_EXISTS is -17, a missing parent (ERROR_PATH_NOT_FOUND) -2.
-public long MakeDir(string_view path) {
+public function MakeDir(string_view path) -> long {
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(path, ref w)) {
         return -22
@@ -376,7 +376,7 @@ public long MakeDir(string_view path) {
 }
 
 // RemoveDirectoryW for a folder (ERROR_DIR_NOT_EMPTY is -39), DeleteFileW for a file.
-public long Remove(string_view path) {
+public function Remove(string_view path) -> long {
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(path, ref w)) {
         return -22
@@ -403,7 +403,7 @@ public long Remove(string_view path) {
 }
 
 // MoveFileExW with MOVEFILE_REPLACE_EXISTING (1): a file already called `to` is replaced, as rename(2) does.
-public long Rename(string_view from, string_view to) {
+public function Rename(string_view from, string_view to) -> long {
     List<unsigned short> a = List<unsigned short>()
     List<unsigned short> b = List<unsigned short>()
     if (!Wide(from, ref a) || !Wide(to, ref b)) {
@@ -420,7 +420,7 @@ public long Rename(string_view from, string_view to) {
 // FindFirstFileW("path\*") and FindNextFileW: WIN32_FIND_DATAW (592 bytes) holds the name at byte 44 (260 units).
 // A path that is a file gives ERROR_DIRECTORY (-20); a folder with nothing in it (a drive's root) ERROR_FILE_NOT_FOUND
 // at once, which is an empty list.
-public long ListDir(string_view path, ref List<string> names) {
+public function ListDir(string_view path, ref List<string> names) -> long {
     string pattern = string(path)
     if (path.length > 0 && !IsSeparator(path[path.length - 1])) {
         pattern.PushByte(92)
@@ -477,7 +477,7 @@ public long ListDir(string_view path, ref List<string> names) {
 // (GetExitCodeProcess). Its standard handles are ours (STARTF_USESTDHANDLES, inherited), except standard output with
 // `capture`: the write end of a pipe (CreatePipe with an inheritable SECURITY_ATTRIBUTES; our read end is made not
 // inheritable with SetHandleInformation), read here until the child's end closes (ERROR_BROKEN_PIPE).
-public long Run(string_view program, List<string> args, bool capture, ref string output) {
+public function Run(string_view program, List<string> args, bool capture, ref string output) -> long {
     string line = cmdline.Join(program, args)
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(line.AsStr(), ref w)) {

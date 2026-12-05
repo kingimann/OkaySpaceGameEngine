@@ -1,7 +1,7 @@
 module type_long_long
 
 // `long long` is not a type: `long` is already 64 bits on every target
-void main() {
+function main() {
     long long x = 5
     print(x)
 }

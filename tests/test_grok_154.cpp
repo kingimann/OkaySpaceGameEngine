@@ -89,7 +89,7 @@ static void ParticlesOnReplays() {
     OkayScriptVM vm;
     vm.Bind(&host);
     std::string err;
-    CHECK(vm.Load("fx_on() { particles_on() }\nfx_off() { particles_on(false) }\n", &err));
+    CHECK(vm.Load("function fx_on() { particles_on() }\nfunction fx_off() { particles_on(false) }\n", &err));
     if (!err.empty()) std::cerr << "  load error: " << err << "\n";
 
     Run(*ps, 1);

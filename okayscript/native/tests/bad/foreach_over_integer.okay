@@ -1,6 +1,6 @@
 module b15
 
-void main() {
+function main() {
     int n = 3
     foreach (x in n) { }
 }

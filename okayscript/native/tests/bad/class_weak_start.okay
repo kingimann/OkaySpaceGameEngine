@@ -3,5 +3,5 @@ class Node {
     long v
     weak Node parent = Node()
 }
-void main() {
+function main() {
 }

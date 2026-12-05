@@ -1,7 +1,7 @@
 module voidvalue
 
-void f() {
+function f() {
     return 5
 }
 
-void main() { f() }
+function main() { f() }

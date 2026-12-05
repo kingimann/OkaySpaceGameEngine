@@ -5,19 +5,19 @@ import std.mem
 // class reference holds one count until the lambda ends.
 class Acc {
     long total
-    void Add(ref this, long v) {
+    function Add(ref this, long v) {
         total += v
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(total)
     }
 }
 
-T First<T>(List<T> l) {
+function First<T>(List<T> l) -> T {
     return l.Get(0)
 }
 
-void Each(List<long> l, (long) => void f) {
+function Each(List<long> l, (long) => void f) {
     for (unsigned long i = 0; i < l.Length(); i++) {
         f(l.Get(i))
     }
@@ -28,7 +28,7 @@ struct Pair<T> {
     T b
 }
 
-void Run() {
+function Run() {
     Acc acc = Acc()
     List<long> nums = List<long>()
     for (long i = 1; i <= 4; i++) {
@@ -46,7 +46,7 @@ void Run() {
     print(p.a.total + p.b.total) // 17
 }
 
-void main() {
+function main() {
     Run()                        // p.b (7), accs' second (0), acc (10)
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

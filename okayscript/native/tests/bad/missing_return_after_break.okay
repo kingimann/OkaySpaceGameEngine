@@ -1,10 +1,10 @@
 module b24
 
-int f(int n) {
+function f(int n) -> int {
     while (true) {
         if (n > 0) { break }
     }
 }
 
-void main() {
+function main() {
 }

@@ -1,6 +1,6 @@
 module operator_index
 // `list[i]` is list.Get(i): its bounds check panics inside Get.
-void main() {
+function main() {
     List<int> list = List<int>()
     list.Push(1)
     print(list[0])

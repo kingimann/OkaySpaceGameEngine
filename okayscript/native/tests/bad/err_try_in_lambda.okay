@@ -5,18 +5,18 @@ enum E {
     Fail,
 }
 
-int Get(int v) throws E {
+function Get(int v) -> int throws E {
     return v
 }
 
-int Apply((int) => int f) {
+function Apply((int) => int f) -> int {
     return f(3)
 }
 
-int Outer() throws E {
+function Outer() -> int throws E {
     return Apply((int v) => try Get(v))
 }
 
-void main() {
+function main() {
     print(Outer() catch 0)
 }

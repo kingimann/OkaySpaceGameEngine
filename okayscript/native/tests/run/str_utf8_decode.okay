@@ -1,6 +1,6 @@
 module str_utf8_decode
 
-void main() {
+function main() {
     string_view edges = "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}"
     print(edges.length)
     foreach (c in edges) {

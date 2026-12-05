@@ -1,12 +1,12 @@
 module forever
 
-int find(int target) {
+function find(int target) -> int {
     for (int i = 0; ; i++) {
         if (i * i >= target) { return i }
     }
 }
 
-void main() {
+function main() {
     print(find(10))     // 4
     print(find(16))     // 4
     print(find(17))     // 5

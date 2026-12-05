@@ -3,28 +3,28 @@ module gennest
 // A generic used with five types, generics inside generics, a generic calling a generic, and a recursive generic.
 struct Cell<T> {
     T value
-    Cell<T> With(T v) { return Cell<T> { value = v } }
+    function With(T v) -> Cell<T> { return Cell<T> { value = v } }
 }
 
 struct Grid<T> {
     Cell<T>[3] cells
-    T At(int i) { return cells[i].value }
-    void Put(ref this, int i, T v) { cells[i] = cells[i].With(v) }
+    function At(int i) -> T { return cells[i].value }
+    function Put(ref this, int i, T v) { cells[i] = cells[i].With(v) }
 }
 
-T Pick<T>(bool first, T a, T b) {
+function Pick<T>(bool first, T a, T b) -> T {
     if (first) return a
     return b
 }
 
-T PickTwice<T>(T a, T b) { return Pick(false, Pick(true, a, b), b) }
+function PickTwice<T>(T a, T b) -> T { return Pick(false, Pick(true, a, b), b) }
 
-long Depth<T>(T x, long n) {
+function Depth<T>(T x, long n) -> long {
     if (n == 0) return 0
     return 1 + Depth(x, n - 1)
 }
 
-void main() {
+function main() {
     print(Pick(true, 1, 2))               // int
     print(Pick(false, 1 as long, 2))       // long
     print(Pick(true, 'x', 'y'))           // char

@@ -1,0 +1,1 @@
+bad/result_arrow_next_line.okay:4:5: error OS1002: expected the result type after `->`, found 'long'

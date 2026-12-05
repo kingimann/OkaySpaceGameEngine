@@ -1,6 +1,6 @@
 module p17
 
-void main() {
+function main() {
     signed char c = 126
     c++
     print(c)

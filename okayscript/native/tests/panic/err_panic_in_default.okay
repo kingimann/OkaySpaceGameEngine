@@ -6,18 +6,18 @@ enum E {
     Fail,
 }
 
-unsigned char Small(int v) throws E {
+function Small(int v) -> unsigned char throws E {
     if (v > 255) {
         throw E.Fail
     }
     return v as unsigned char
 }
 
-unsigned char Fallback(unsigned char x) {
+function Fallback(unsigned char x) -> unsigned char {
     return x + 200
 }
 
-void main() {
+function main() {
     print(Small(7) catch Fallback(100))
     print(Small(700) catch Fallback(100))
 }

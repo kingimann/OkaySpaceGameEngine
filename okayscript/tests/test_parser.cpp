@@ -79,7 +79,7 @@ int main() {
     TEST("functions are hoisted out of the top level, in all three spellings");
     {
         Program prog;
-        ParseSource("function add(a, b) { return a + b }\nsq(x) { return x * x }\nint Half(int n, int d = 2) { return n / d }\nprint(add(1, 2))", prog);
+        ParseSource("function add(a, b) { return a + b }\nfunction sq(x) { return x * x }\nfunction Half(int n, int d = 2) -> int { return n / d }\nprint(add(1, 2))", prog);
         CHECK_EQ(prog.functions.size(), (std::size_t)3);
         CHECK_EQ(prog.top.size(), (std::size_t)1);
         CHECK_EQ(prog.functions.at("add").params.size(), (std::size_t)2);
@@ -110,7 +110,7 @@ int main() {
     CHECK_EQ(Err("function f() {\n  return 1\n"), std::string("3: parse error: expected '}', got end of file"));
     CHECK_EQ(Err("a = 1 +\n"), std::string("2: parse error: unexpected end of file"));
     CHECK_EQ(Err("1 = 2"), std::string("1: invalid assignment target"));
-    CHECK_EQ(Err("f(a, a) { }"), std::string("1: parameter 'a' is already in this function"));
+    CHECK_EQ(Err("function f(a, a) { }"), std::string("1: parameter 'a' is already in this function"));
     CHECK_EQ(Err("print(1)\nprint($\"{1 + }\")"), std::string("2: parse error: unexpected end of file"));
     {
         std::string deep(300, '(');
@@ -120,16 +120,16 @@ int main() {
     // What the parser used to accept and run wrongly, without a word (the syntax inspection of 2026-12-04): each is
     // refused now at its line and column.
     TEST("a module file is refused, not run with script rules");
-    CHECK_EQ(Err("// a comment first\nmodule foo\nlong Big() { return 5000000000 }"),
+    CHECK_EQ(Err("// a comment first\nmodule foo\nfunction Big() -> long { return 5000000000 }"),
              std::string("2: this is a module file (`module foo`): the script runner can't run it; compile it with "
                          "`okayscript run <file>` or `okayscript build <file>`"));
     CHECK_EQ(Err("var module = 1\nmodule = 2\nprint(module)"), std::string("no error"));   // still a plain name
     {
-        const auto d = ValidateSource("module foo\nvoid main() { }");
+        const auto d = ValidateSource("module foo\nfunction main() { }");
         CHECK_EQ(d.size(), (std::size_t)1);
         if (!d.empty()) { CHECK_EQ(d[0].line, 1); CHECK_EQ(d[0].column, 1); }
     }
-    TEST("repeat, ranges and constructor are refused until they exist");
+    TEST("repeat and ranges are refused until they exist");
     CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"),
              std::string("1: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or "
                          "`while (...) { ... }`"));
@@ -147,15 +147,40 @@ int main() {
     CHECK_EQ(Err("var x = 0x10").substr(0, 10), std::string("1: '0x10' "));
     CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));
     CHECK_EQ(Err("var x = 5f\nvar y = 2L\nvar z = 3 * x"), std::string("no error"));   // suffixes stay as they were
-    CHECK_EQ(Err("class P {\n  public int hp\n  public constructor(int h) { hp = h }\n}"),
-             std::string("3: `constructor` is not in OkayScript script files yet: a constructor has the class's name "
-                         "(`public P(...) { ... }`)"));
+    TEST("function Name(params) -> type, constructor and destructor (2026-12-05); the old forms are OS2101");
+    CHECK_EQ(oktest::Run("class P {\n  public int hp\n  public constructor(int h) { hp = h }\n}\nvar p = new P(3)\nprint(p.hp)"),
+             std::string("3\n"));
+    CHECK_EQ(oktest::Run("function Half(int n) -> int { return n / 2 }\nprint(Half(7))"), std::string("3\n"));
+    CHECK_EQ(oktest::Run("function Same(x) { return x }\nprint(Same(2.5))"), std::string("2.5\n"));   // no `->`: as it comes
+    CHECK_EQ(oktest::Run("class R {\n  public var n = 0\n  constructor(int k) { n = k }\n  destructor() { print(\"end\", n) }\n}\n"
+                 "function Use() { var r = new R(4)\n print(r.n) }\nUse()\nprint(\"after\")"),
+             std::string("4\nend 4\nafter\n"));   // the last reference ends with the call
     CHECK_EQ(Err("class P {\n  function destructor() { }\n}"),
-             std::string("2: `destructor` is not in OkayScript script files yet: a script class has no destructor"));
+             std::string("2: a destructor is written without `function`: `destructor(...) { ... }`"));
+    CHECK_EQ(Err("class P {\n  destructor(int why) { }\n}"),
+             std::string("2: a destructor takes no parameters: `destructor() { ... }`"));
+    CHECK_EQ(Err("int Add(int a) { return a }"),   // okayscript-migrate: keep
+             std::string("1: error OS2101: a function is written `function Name(parameters) -> result`: write "
+                         "`function Add(...) -> int`"));
+    CHECK_EQ(Err("public static void Run() { }"),   // okayscript-migrate: keep
+             std::string("1: error OS2101: a function is written `function Name(parameters) -> result`: write "
+                         "`function Run(...)` (no result: nothing after the parameters)"));
+    CHECK_EQ(Err("update(dt) { }"),   // okayscript-migrate: keep
+             std::string("1: error OS2101: a function is written `function Name(parameters) -> result`: write "
+                         "`function update(...)` (no result: nothing after the parameters)"));
+    CHECK_EQ(Err("class P {\n  public P(int h) { }\n}"),   // okayscript-migrate: keep
+             std::string("2: error OS2101: a constructor is written `constructor(parameters) { ... }`: a method named like "
+                         "its class (`P`) is not a constructor any more"));
+    CHECK_EQ(Err("class P {\n  public List<int> Items() { return [] }\n}"),   // okayscript-migrate: keep
+             std::string("2: error OS2101: a method is written `function Name(parameters) -> result`: write "
+                         "`function Items(...) -> List<int>`"));
+    CHECK_EQ(Err("function F() -> void { }"), std::string("1: error OS2101: leave out `-> void`: write nothing after the parameters"));
+    CHECK_EQ(Err("var f = function (a) -> int { return a }").substr(0, 43),
+             std::string("1: a local function or a function value has"));
     TEST("a number, a string or a block straight after a statement on its line is refused");
     CHECK_EQ(Err("print(1) 2"), std::string("1: parse error: expected the end of the statement (a new line or ';'), got '2'"));
     CHECK_EQ(Err("var a = 1 \"x\""), std::string("1: parse error: expected the end of the statement (a new line or ';'), got string"));
-    CHECK_EQ(Err("f() { }\nf() { print(1) }"), std::string("no error"));   // a bare function, defined twice
+    CHECK_EQ(Err("function f() { }\nfunction f() { print(1) }"), std::string("no error"));   // a function, defined twice
     CHECK_EQ(Err("function f() {\n  g() {\n  }\n}"), std::string("2: parse error: expected the end of the statement (a new line or ';'), got '{'"));
     CHECK_EQ(Err("a() b()\nvar x = 1; var y = 2"), std::string("no error"));   // side by side, as scripts write them
     TEST_RESULT();

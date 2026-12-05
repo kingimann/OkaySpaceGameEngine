@@ -5,7 +5,7 @@ module char_encoding
 // put into a string takes 1 to 4 bytes. `signed char` and `unsigned char` are 8-bit INTEGERS, not characters: they
 // print as numbers. Expected output worked out by hand.
 
-void main() {
+function main() {
     print(SizeOf<char>())                         // 4
     char top = '\u{10FFFF}'
     print(top as unsigned int)                    // 1114111: the largest, read as unsigned

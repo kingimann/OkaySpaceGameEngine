@@ -3,5 +3,5 @@ import std.sync
 
 sync.Atomic<string> name
 
-void main() {
+function main() {
 }

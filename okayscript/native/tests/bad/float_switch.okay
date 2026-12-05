@@ -1,6 +1,6 @@
 module b6
 
-void main() {
+function main() {
     double x = 1.5
     switch (x) {
     default:

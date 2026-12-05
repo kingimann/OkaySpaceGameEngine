@@ -5,7 +5,7 @@ module own_cleanup_order
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print("cleanup")
         print(id)
     }
@@ -16,30 +16,30 @@ struct Pair {
     Res b
 }
 
-Res Make(int id) {
+function Make(int id) -> Res {
     return Res{id = id}
 }
 
-void Take(own Res r) {
+function Take(own Res r) {
     print("take")
     print(r.id)
 }
 
-void Look(Res r) {
+function Look(Res r) {
     print(r.id)
 }
 
 struct Holder {
     int[4] vals
-    ref int At(ref this, unsigned long i) {
+    function At(ref this, unsigned long i) -> ref int {
         return vals[i]
     }
-    ref int Get(this, unsigned long i) {
+    function Get(this, unsigned long i) -> ref int {
         return vals[i]
     }
 }
 
-void main() {
+function main() {
     Res a = Make(1)
     Res b = Make(2)
     Take(own b)

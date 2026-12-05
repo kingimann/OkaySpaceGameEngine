@@ -1,6 +1,6 @@
 module char_cast_boundaries
 
-void main() {
+function main() {
     unsigned int lo = 55295
     print(lo as char)
     unsigned int hi = 57344

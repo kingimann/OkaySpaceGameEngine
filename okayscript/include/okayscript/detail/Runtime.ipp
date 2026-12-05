@@ -500,6 +500,14 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     if (cit == classes.end()) throw RuntimeError("no class named '" + type + "'", 0);
     UserClass& c = *const_cast<UserClass*>(cit->second);
     V inst = V::MakeMap();
+    if (HasDestructor(&c)) {   // when its last reference goes, its fields wait in `dying` for the destructor
+        using Map = typename V::Map;
+        std::weak_ptr<Dying> to = dying;
+        inst = V(std::shared_ptr<Map>(new Map(), [to](Map* m) {
+            if (auto d = to.lock()) d->Add(std::move(*m));
+            delete m;
+        }));
+    }
     (*inst.AsMap())["__class"] = V{type};
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
     // `self` the new object.
@@ -528,6 +536,38 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
                            (args.size() == 1 ? " value" : " values"), 0);
     }
     return inst;
+}
+template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
+    for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
+        if (c->methods.count("~")) return true;
+    return false;
+}
+template <class V> void BasicRuntime<V>::RunDestructorsNow() {
+    struct Running {   // one loop at a time: a destructor's own calls do not start another
+        bool& on;
+        explicit Running(bool& b) : on(b) { on = true; }
+        ~Running() { on = false; }
+    } running(runningDestructors);
+    typename V::Map fields;
+    while (dying->Take(fields)) {
+        auto tag = fields.find("__class");
+        const UserClass* c = tag != fields.end() && tag->second.IsString() ? FindClass(tag->second.AsString()) : nullptr;
+        if (!c) continue;
+        const std::string type = c->name;
+        // The object again, for `this` in the destructor (made without the deleter: a destructor runs once). Its own
+        // class's destructor first, then those of the classes it extends.
+        V obj(std::make_shared<typename V::Map>(std::move(fields)));
+        fields = typename V::Map();
+        for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard) {
+            auto it = c->methods.find("~");
+            if (it == c->methods.end()) continue;
+            detail::SelfScope<V> scope(*this, obj, type, c);
+            FunctionDecl& decl = const_cast<MethodDef&>(it->second).decl;
+            if (decl.name.empty()) decl.name = c->name + ".destructor";
+            std::vector<V> none;
+            Invoke(decl, none, nullptr);
+        }
+    }
 }
 template <class V> V* BasicRuntime<V>::StaticField(const UserClass* c, const std::string& name) {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard) {
@@ -810,6 +850,12 @@ template <class V> V DefaultArg(BasicRuntime<V>& rt, const FunctionDecl& fn, std
 
 template <class V>
 V BasicRuntime<V>::Invoke(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
+    V ret = InvokeCall(fn, args, argc, names);
+    RunDestructors();   // the call's locals have ended: objects only they held run their destructors now
+    return ret;
+}
+template <class V>
+V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
     auto what = [&fn] { return fn.name + "()"; };
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
     const Chunk& code = CodeFor(fn.params, fn.body, fn.code);
@@ -963,6 +1009,11 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
 }
 
 template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& args, const std::vector<std::string>* names) {
+    V ret = CallLambdaBody(f, args, names);
+    RunDestructors();   // as Invoke
+    return ret;
+}
+template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>& args, const std::vector<std::string>* names) {
     auto m = f.AsMap();
     if (!m) throw RuntimeError("not a function", 0);
     auto it = m->find("__lambda");

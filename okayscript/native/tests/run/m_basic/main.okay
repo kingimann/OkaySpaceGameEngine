@@ -1,7 +1,7 @@
 module m_basic
 import mathx
 
-void main() {
+function main() {
     print(mathx.add(2, 3))
     print(mathx.square(7))
     mathx.Point p = mathx.Point { x = 3, y = 4 }

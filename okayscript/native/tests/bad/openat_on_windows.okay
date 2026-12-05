@@ -3,7 +3,7 @@ import std.arch.linux_x64 as sys
 
 // A Linux system call that has no Windows function in the one table (Target.cpp): refused on windows-x64 (OS2031).
 // std.fs opens files through std.os.layer, whose Windows file calls CreateFileW (design note 28).
-void main() {
+function main() {
     unsafe {
         print(sys.Syscall4(sys.OPENAT, -100, 0, 0, 0))
     }

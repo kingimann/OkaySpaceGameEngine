@@ -1,0 +1,1 @@
+bad/dtor_params.okay:5:15: error OS2046: a destructor takes no parameters: `destructor() { ... }`

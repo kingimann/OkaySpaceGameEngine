@@ -1,6 +1,6 @@
 module exitcode
 
 // main's result is the process exit code
-int main() {
+function main() -> int {
     return 42
 }

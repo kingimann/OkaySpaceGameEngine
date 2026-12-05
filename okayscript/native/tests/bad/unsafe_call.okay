@@ -1,8 +1,8 @@
 module unsafecall
 
-unsafe void poke(ptr<int> p) { *p = 1 }
+unsafe function poke(ptr<int> p) { *p = 1 }
 
-void main() {
+function main() {
     int x = 0
     unsafe {
         ptr<int> p = &x

@@ -1,5 +1,5 @@
 module b4
 
-void main() {
+function main() {
     float x = 3.5e38
 }

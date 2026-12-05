@@ -2,5 +2,5 @@ module m
 
 enum Small : unsigned char { A, B = 300 }
 
-void main() {
+function main() {
 }

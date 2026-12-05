@@ -4,15 +4,15 @@ module array_not_zeroable
 
 struct Handle {
     int id
-    void Init(ref this, int id0) {
+    constructor(int id0) {
         id = id0
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
 
-void main() {
+function main() {
     Handle[3] hs
     print(hs.length)
 }

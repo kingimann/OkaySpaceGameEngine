@@ -496,7 +496,7 @@ int main() {
             t.Set(k, "en", std::string("text of ") + k);
 
         std::vector<std::pair<std::string, std::string>> files = {
-            {"Scripts/menu.okay", "start() {\n  title = loc(\"menu.title\")\n  b = T('menu.start')\n  s = Localization.Get(\"hud.score\")\n"
+            {"Scripts/menu.okay", "function start() {\n  title = loc(\"menu.title\")\n  b = T('menu.start')\n  s = Localization.Get(\"hud.score\")\n"
                                   "  q = okay::Localization::GetOr(\"menu.quit\", \"Quit\")\n  bad = loc(\"missing.key\")\n  w = loc(\"shop.\" + item)\n"
                                   "  n = loc(\"coins\", 3)\n  alloc(\"not.a.key\")\n  Format(\"nope.key\")\n}\n"},
             {"Scripts/Player.cs", "void Start() { string c = Localization.Get(\"hud.coins\"); var x = Loc(\"cs.undefined\"); }\n"},

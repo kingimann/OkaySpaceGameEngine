@@ -9,7 +9,7 @@ sync.Atomic<unsigned int> bits
 sync.Atomic<signed char> small
 sync.Atomic<unsigned short> mid
 
-void Offer(long first, long n) {
+function Offer(long first, long n) {
     for (long i = first; i < first + n; i++) {
         long v = (i * 7919) % 100003
         long cur = best.Load(sync.Order.Relaxed)
@@ -26,7 +26,7 @@ void Offer(long first, long n) {
     }
 }
 
-void main() {
+function main() {
     var a = spawn Offer(0, 25000)
     var b = spawn Offer(25000, 25000)
     var c = spawn Offer(50000, 25000)

@@ -1,6 +1,6 @@
 module char_basic
 
-void main() {
+function main() {
     char a = 'a'
     print(a)
     print('z')

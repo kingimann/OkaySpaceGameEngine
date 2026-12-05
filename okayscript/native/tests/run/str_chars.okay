@@ -1,6 +1,6 @@
 module str_chars
 
-void main() {
+function main() {
     string_view s = "aé😀z"
     unsigned long count = 0
     foreach (c in s) {

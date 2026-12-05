@@ -1,1 +1,1 @@
-bad/interface_extends_same_name.okay:7:12: error OS2004: method `Area` is already in Solid (from Shape)
+bad/interface_extends_same_name.okay:7:14: error OS2004: method `Area` is already in Solid (from Shape)

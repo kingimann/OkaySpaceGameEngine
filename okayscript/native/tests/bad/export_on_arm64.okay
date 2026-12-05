@@ -2,6 +2,6 @@ module export_on_arm64
 
 // A linux-arm64 executable has no C caller: `export "C"` is for linux-arm64 objects (`--emit obj`, section 37). This
 // file is built for linux-arm64 (export_on_arm64.flags) on every test pass.
-export "C" int okay_one() { return 1 }
+export "C" function okay_one() -> int { return 1 }
 
-void main() {}
+function main() {}

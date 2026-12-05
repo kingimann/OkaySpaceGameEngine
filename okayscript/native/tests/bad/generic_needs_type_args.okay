@@ -2,6 +2,6 @@ module m
 
 struct Box1<T> { T v }
 
-void main() {
+function main() {
     Box1 b
 }

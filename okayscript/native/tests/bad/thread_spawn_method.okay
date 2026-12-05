@@ -1,7 +1,7 @@
 module thread_spawn_method
 import std.thread
 
-void main() {
+function main() {
     List<long> l = List<long>()
     var h = spawn l.Length()
 }

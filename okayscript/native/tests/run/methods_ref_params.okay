@@ -4,10 +4,10 @@ module refparams
 struct Counter {
     int hits
     int misses
-    void Hit(ref this) { hits++ }
-    void Miss(ref this, int n) { misses += n; Note() }
-    void Note(ref this) { hits = hits + 0 }
-    int Total() { return hits + misses }
+    function Hit(ref this) { hits++ }
+    function Miss(ref this, int n) { misses += n; Note() }
+    function Note(ref this) { hits = hits + 0 }
+    function Total() -> int { return hits + misses }
 }
 
 struct Pair {
@@ -15,19 +15,19 @@ struct Pair {
     Counter right
 }
 
-void Swap(ref int a, ref int b) {
+function Swap(ref int a, ref int b) {
     int t = a
     a = b
     b = t
 }
 
-void Fill(ref int[4] cells, int v) {
+function Fill(ref int[4] cells, int v) {
     for (int i = 0; i < 4; i++) cells[i] = v + i
 }
 
-void Reset(ref Counter c) { c = Counter { hits = 0, misses = 0 } }
+function Reset(ref Counter c) { c = Counter { hits = 0, misses = 0 } }
 
-void main() {
+function main() {
     var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
     p.left.Hit()
     p.left.Hit()

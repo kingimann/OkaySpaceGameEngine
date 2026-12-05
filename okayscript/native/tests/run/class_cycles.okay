@@ -7,15 +7,15 @@ class Person {
     long id
     Person? friend
     weak Person boss
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
 
-void Strong() {
+function Strong() {
     Person a = Person(1)
     Person b = Person(2)
     a.friend = Optional<Person>.Has(b)
@@ -24,7 +24,7 @@ void Strong() {
     a.friend = Optional<Person>.None // the cycle is cut: both end with the locals
 }
 
-void Weak() {
+function Weak() {
     Person a = Person(3)
     Person b = Person(4)
     a.friend = Optional<Person>.Has(b)
@@ -35,14 +35,14 @@ void Weak() {
     }
 }
 
-void SelfLoop() {
+function SelfLoop() {
     Person p = Person(5)
     p.boss = p                       // weak: the object does not keep itself alive
     p.friend = Optional<Person>.Has(p)
     p.friend = Optional<Person>.None // strong to itself, then cut
 }
 
-void main() {
+function main() {
     Strong()                         // b's local ends first: 2, and its friend link lets a go; then a: 1
     Weak()                           // b's local ends (a still holds b), then a: 3, and b with it: 4
     SelfLoop()

@@ -8,14 +8,14 @@ class Node {
     weak Node parent
     List<Node> children
 
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
-    void Add(Node c) {
+    function Add(Node c) {
         children.Push(c)
         c.parent = this
     }
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
@@ -26,7 +26,7 @@ struct Link {
     long k
 }
 
-long LinkId(Link l) {
+function LinkId(Link l) -> long {
     match (l.to) {
         Has(n) => return n.id
         None => return -1
@@ -34,7 +34,7 @@ long LinkId(Link l) {
     return -2
 }
 
-long ParentId(Node n) {
+function ParentId(Node n) -> long {
     match (n.parent) {
         Has(p) => return p.id
         None => return -1
@@ -42,7 +42,7 @@ long ParentId(Node n) {
     return -2
 }
 
-long Depth(Node n) {
+function Depth(Node n) -> long {
     long d = 0
     Node? p = n.parent
     while (true) {
@@ -57,7 +57,7 @@ long Depth(Node n) {
     return d
 }
 
-void Run() {
+function Run() {
     Node leaf = Node(3)
     {
         Node root = Node(1)
@@ -88,7 +88,7 @@ void Run() {
     print(LinkId(links.Get(0)) + LinkId(links.Get(1)))  // 4 + -1 = 3
 }
 
-void main() {
+function main() {
     Run()                        // other (4), leaf (3)
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

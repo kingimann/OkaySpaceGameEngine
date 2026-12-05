@@ -1,6 +1,6 @@
 module float_int_to_float
 
-void main() {
+function main() {
     int n = -7
     print(n as double)
     unsigned char b = 200

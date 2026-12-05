@@ -5,7 +5,7 @@ import std.math
 // polynomial 0xEDB88320 of ISO 3309 / ITU-T V.42, a 256-entry table built at start) over a 1 MB buffer of
 // pseudo-random bytes, 40 times, each time with one byte changed. Our own code.
 
-void main() {
+function main() {
     unsigned int[256] table
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n

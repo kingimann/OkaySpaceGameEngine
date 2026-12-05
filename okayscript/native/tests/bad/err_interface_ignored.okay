@@ -6,11 +6,11 @@ enum E {
 }
 
 interface Source {
-    long Next(ref this) throws E
+    function Next(ref this) -> long throws E
 }
 
-void Use(ref Source s) {
+function Use(ref Source s) {
     print(s.Next())
 }
 
-void main() {}
+function main() {}

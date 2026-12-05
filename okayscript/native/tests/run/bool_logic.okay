@@ -1,11 +1,11 @@
 module boollogic
 
-bool noisy(bool v, int tag) {
+function noisy(bool v, int tag) -> bool {
     print(tag)
     return v
 }
 
-void main() {
+function main() {
     if (noisy(false, 1) && noisy(true, 2)) {
         print(100)
     } else {

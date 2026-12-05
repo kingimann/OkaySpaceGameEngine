@@ -11,7 +11,7 @@ class Node {
     long value
     weak Node parent
     List<Node> children
-    void Init(ref this, long v) {
+    constructor(long v) {
         value = v
     }
 }
@@ -20,11 +20,11 @@ struct Ref {
     weak Node to
 }
 
-unsigned long Step(unsigned long x) {
+function Step(unsigned long x) -> unsigned long {
     return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
 }
 
-long Walk(Node n, long depth) {
+function Walk(Node n, long depth) -> long {
     long s = n.value * depth
     for (unsigned long i = 0; i < n.children.Length(); i++) {
         s += Walk(n.children.Get(i), depth + 1)
@@ -33,7 +33,7 @@ long Walk(Node n, long depth) {
 }
 
 // Is `a` above `b` (or b itself)? Walks up b's parents.
-bool Above(Node a, Node b) {
+function Above(Node a, Node b) -> bool {
     Node? at = Optional<Node>.Has(b)
     while (true) {
         match (at) {
@@ -49,7 +49,7 @@ bool Above(Node a, Node b) {
     return false
 }
 
-void Detach(Node n) {
+function Detach(Node n) {
     match (n.parent) {
         Has(p) => {
             for (unsigned long i = 0; i < p.children.Length(); i++) {
@@ -64,7 +64,7 @@ void Detach(Node n) {
     }
 }
 
-void main() {
+function main() {
     unsigned long n = 100000
     unsigned long seed = 7
     Node root = Node(0)

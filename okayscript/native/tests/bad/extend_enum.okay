@@ -4,8 +4,8 @@ enum Color {
     Red,
 }
 extend Color {
-    long Code(this) {
+    function Code(this) -> long {
         return 1
     }
 }
-void main() {}
+function main() {}

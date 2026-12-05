@@ -9,19 +9,19 @@ enum LoadError {
 
 struct Note {
     long id
-    void Cleanup(ref this) {
+    destructor() {
         print(id)
     }
 }
 
-long Load(long n) throws LoadError {
+function Load(long n) -> long throws LoadError {
     if (n > 3) {
         throw LoadError.TooBig(n as int)
     }
     return n * 10
 }
 
-void main() throws LoadError {
+function main() throws LoadError {
     Note a = Note { id = 1 }
     long v = Load(2) catch 0
     print(v)

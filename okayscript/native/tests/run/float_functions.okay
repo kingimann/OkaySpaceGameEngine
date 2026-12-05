@@ -1,14 +1,14 @@
 module float_functions
 
-double square(double x) {
+function square(double x) -> double {
     return x * x
 }
 
-float half(float x) {
+function half(float x) -> float {
     return x / 2.0
 }
 
-double power(double base, int exp) {
+function power(double base, int exp) -> double {
     double r = 1.0
     for (int i = 0; i < exp; i++) {
         r *= base
@@ -16,22 +16,22 @@ double power(double base, int exp) {
     return r
 }
 
-double fact(int n) {
+function fact(int n) -> double {
     if (n <= 1) {
         return 1.0
     }
     return (n as double) * fact(n - 1)
 }
 
-double mixed(int a, double b, unsigned char c, float d) {
+function mixed(int a, double b, unsigned char c, float d) -> double {
     return (a as double) + b + (c as double) + d
 }
 
-bool bigger(double a, double b) {
+function bigger(double a, double b) -> bool {
     return a > b
 }
 
-void main() {
+function main() {
     print(square(1.5))
     print(half(5.0))
     print(power(1.5, 10))

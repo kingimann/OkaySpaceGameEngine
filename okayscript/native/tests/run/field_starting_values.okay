@@ -18,7 +18,7 @@ struct Player {
     int level = 1
     string title = string("rookie")
 
-    void Init(ref this, int startLevel) {
+    constructor(int startLevel) {
         level = level + startLevel   // the starting value is set before Init runs
     }
 }
@@ -30,7 +30,7 @@ struct Pair<T> {
 
 Stats globalStats
 
-void Show(Stats s) {
+function Show(Stats s) {
     print(s.hp)
     print(s.speed)
     print(s.alive)
@@ -39,7 +39,7 @@ void Show(Stats s) {
     print(s.kills)
 }
 
-void main() {
+function main() {
     Stats a = Stats()
     Show(a)
     Stats b = Stats { hp = 5, name = "bob", kills = 3 }   // the others from their starting values

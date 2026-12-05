@@ -7,7 +7,7 @@ double g1 = 1.5 * 4.0
 double g2 = -2.5
 float g3 = 0.75 + 0.5
 
-void main() {
+function main() {
     print(g1)
     print(g2)
     print(g3)

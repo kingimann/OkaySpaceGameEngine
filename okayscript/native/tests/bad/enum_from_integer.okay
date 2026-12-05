@@ -2,6 +2,6 @@ module m
 
 enum Color { Red, Green }
 
-void main() {
+function main() {
     var c = 1 as Color
 }

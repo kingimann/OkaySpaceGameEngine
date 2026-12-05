@@ -93,7 +93,7 @@ int main() {
         // Its lint: a TODO is a note, a FIXME a warning with a quick fix; they reach the Script Editor's Problems list.
         pluginreg::DocContext ctx;
         ctx.language = "okayscript"; ctx.path = "Player.okay";
-        ctx.text = "void Update()\n{\n    // TODO: jump\n    move(1); // FIXME speed\n}\n";
+        ctx.text = "function Update()\n{\n    // TODO: jump\n    move(1); // FIXME speed\n}\n";
         auto problems = pluginreg::ScriptProblems(reg, ctx, {});
         CHECK(problems.size() == 2);
         if (problems.size() == 2) {
@@ -117,18 +117,18 @@ int main() {
         OkayScriptVM vm;
         oked::RegisterScriptEditorApi(vm, reg, "p.okay", "P");
         std::string err;
-        CHECK(vm.Load("on_start() {\n"
+        CHECK(vm.Load("function on_start() {\n"
                       "  script_completion(\"words\")\n"
                       "  script_formatter(\"fmt\", \"lua\")\n"
                       "  script_hover(\"hov\")\n"
                       "  script_snippet(\"fori\", \"for i = 1, 10 do\\nend\", \"lua\", \"numeric for\")\n"
                       "  script_panel(\"Notes\", \"draw\")\n"
                       "}\n"
-                      "words(prefix, language) { script_suggest(prefix + \"Thing\", \"from P\") }\n"
-                      "fmt(text, language) { return trim(text) }\n"
-                      "hov(word, language) {\n  if (word == \"speed\") return \"how fast\"\n  return \"\"\n}\n"
+                      "function words(prefix, language) { script_suggest(prefix + \"Thing\", \"from P\") }\n"
+                      "function fmt(text, language) { return trim(text) }\n"
+                      "function hov(word, language) {\n  if (word == \"speed\") return \"how fast\"\n  return \"\"\n}\n"
                       "drawn = 0\n"
-                      "draw() { drawn = drawn + 1 }\n", &err));
+                      "function draw() { drawn = drawn + 1 }\n", &err));
         vm.CallStart();
         pluginreg::DocContext ctx; ctx.language = "lua"; ctx.word = "my"; ctx.text = "  x = 1  ";
         auto items = reg.Complete(ctx);

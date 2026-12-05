@@ -18,7 +18,7 @@ const long kAtCwd = -100        // AT_FDCWD: a relative path is from the current
 const long kCloexec = 524288    // O_CLOEXEC: not passed on to a program this one starts
 
 // `path` and a 0 byte, as the calls want it; false when the path holds a 0 byte (it would be cut short there).
-bool CPath(string_view path, ref string out) {
+function CPath(string_view path, ref string out) -> bool {
     for (unsigned long i = 0; i < path.length; i++) {
         if (path[i] == 0) {
             return false
@@ -30,7 +30,7 @@ bool CPath(string_view path, ref string out) {
 }
 
 // The bytes at p up to the 0 byte.
-unsafe void AppendCString(ref string out, ptr<unsigned char> p) {
+unsafe function AppendCString(ref string out, ptr<unsigned char> p) {
     unsigned long n = 0
     while (p[n] != 0) {
         n++
@@ -41,13 +41,13 @@ unsafe void AppendCString(ref string out, ptr<unsigned char> p) {
 // ---- the process
 
 // '/' separates folders; on Linux '\' is a byte of a name like any other.
-public bool IsSeparator(unsigned char c) {
+public function IsSeparator(unsigned char c) -> bool {
     return c == 47
 }
 
 // argc and argv from the start code (std.arch.linux_x64's ProcessArgs), or 0 in an object linked into a C or C++
 // program (its main is the host's).
-unsafe ptr<unsigned long> Argv(ref unsigned long count) {
+unsafe function Argv(ref unsigned long count) -> ptr<unsigned long> {
     ptr<unsigned long> args = sys.ProcessArgs()
     if ((args as unsigned long) == 0) {
         count = 0
@@ -58,7 +58,7 @@ unsafe ptr<unsigned long> Argv(ref unsigned long count) {
 }
 
 // The command-line arguments, [0] the program as it was started.
-public List<string> Args() {
+public function Args() -> List<string> {
     List<string> out = List<string>()
     unsafe {
         unsigned long count = 0
@@ -73,7 +73,7 @@ public List<string> Args() {
 }
 
 // The environment: the 0-ended list of "NAME=value" texts just after argv's 0 (System V ABI 3.4.1).
-unsafe ptr<unsigned long> Envp() {
+unsafe function Envp() -> ptr<unsigned long> {
     unsigned long count = 0
     ptr<unsigned long> argv = Argv(ref count)
     if ((argv as unsigned long) == 0) {
@@ -83,7 +83,7 @@ unsafe ptr<unsigned long> Envp() {
 }
 
 // Every "NAME=value" of the environment, in its order.
-public List<string> Environment() {
+public function Environment() -> List<string> {
     List<string> out = List<string>()
     unsafe {
         ptr<unsigned long> env = Envp()
@@ -102,7 +102,7 @@ public List<string> Environment() {
 
 // The value of the environment variable `name` (names are case-sensitive on Linux) appended to `out`; false when
 // there is none.
-public bool Env(string_view name, ref string out) {
+public function Env(string_view name, ref string out) -> bool {
     unsafe {
         ptr<unsigned long> env = Envp()
         if ((env as unsigned long) == 0) {
@@ -130,7 +130,7 @@ struct TimeSpec {
     long nsec
 }
 
-long Clock(long which) {
+function Clock(long which) -> long {
     var t = TimeSpec { sec = 0, nsec = 0 }
     unsafe {
         sys.Syscall2(sys.CLOCK_GETTIME, which, &t as long)  // clock_gettime(2)
@@ -139,17 +139,17 @@ long Clock(long which) {
 }
 
 // Nanoseconds from a fixed point (CLOCK_MONOTONIC: it never goes back, it does not count time asleep on every system).
-public long MonotonicNs() {
+public function MonotonicNs() -> long {
     return Clock(1)
 }
 
 // Nanoseconds since 1970-01-01 00:00:00 UTC (CLOCK_REALTIME).
-public long UnixTimeNs() {
+public function UnixTimeNs() -> long {
     return Clock(0)
 }
 
 // Wait `ms` milliseconds (nanosleep(2); a signal that cuts it short sleeps the rest).
-public void SleepMs(long ms) {
+public function SleepMs(long ms) {
     var want = TimeSpec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     var left = TimeSpec { sec = 0, nsec = 0 }
     unsafe {
@@ -160,7 +160,7 @@ public void SleepMs(long ms) {
 }
 
 // How many CPUs this process may run on (sched_getaffinity(2): the bits set in its CPU mask), at least 1.
-public long CpuCount() {
+public function CpuCount() -> long {
     unsigned long[16] mask  // 1024 CPUs
     long n = 0
     unsafe {
@@ -181,7 +181,7 @@ public long CpuCount() {
 }
 
 // The current folder, a full path, appended to `out`; 0 or the error (getcwd(2)).
-public long CurrentDir(ref string out) {
+public function CurrentDir(ref string out) -> long {
     unsigned char[4096] buffer
     long n = 0
     unsafe {
@@ -198,7 +198,7 @@ public long CurrentDir(ref string out) {
 
 // Open `path`: mode 0 to read, 1 to write (made if missing, emptied if there), 2 to add to its end (made if missing).
 // The descriptor, or the error.
-public long Open(string_view path, long mode) {
+public function Open(string_view path, long mode) -> long {
     string c = string("")
     if (!CPath(path, ref c)) {
         return -22
@@ -215,7 +215,7 @@ public long Open(string_view path, long mode) {
 }
 
 // Up to `n` bytes into p: how many (0 at the end), or the error. A signal before any byte came is retried.
-public unsafe long Read(long file, ptr<unsigned char> p, unsigned long n) {
+public unsafe function Read(long file, ptr<unsigned char> p, unsigned long n) -> long {
     while (true) {
         long got = sys.Syscall3(sys.READ, file, p as long, n as long)
         if (got != -4) {
@@ -226,7 +226,7 @@ public unsafe long Read(long file, ptr<unsigned char> p, unsigned long n) {
 }
 
 // Up to `n` bytes from p: how many were written, or the error.
-public unsafe long Write(long file, ptr<unsigned char> p, unsigned long n) {
+public unsafe function Write(long file, ptr<unsigned char> p, unsigned long n) -> long {
     while (true) {
         long done = sys.Syscall3(sys.WRITE, file, p as long, n as long)
         if (done != -4) {
@@ -236,7 +236,7 @@ public unsafe long Write(long file, ptr<unsigned char> p, unsigned long n) {
     return 0
 }
 
-public long Close(long file) {
+public function Close(long file) -> long {
     unsafe {
         return sys.Syscall1(sys.CLOSE, file)
     }
@@ -244,7 +244,7 @@ public long Close(long file) {
 
 // What a path is (statx(2), following symbolic links): its size in bytes, whether it is a folder, when it was last
 // changed (nanoseconds since 1970, UTC). 0 or the error.
-public long Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) {
+public function Stat(string_view path, ref long size, ref bool isDir, ref long modifiedNs) -> long {
     string c = string("")
     if (!CPath(path, ref c)) {
         return -22
@@ -266,7 +266,7 @@ public long Stat(string_view path, ref long size, ref bool isDir, ref long modif
 }
 
 // Make one folder (mkdirat(2), permissions 0777 less the umask); -17 when the path is there, -2 when its parent is not.
-public long MakeDir(string_view path) {
+public function MakeDir(string_view path) -> long {
     string c = string("")
     if (!CPath(path, ref c)) {
         return -22
@@ -277,7 +277,7 @@ public long MakeDir(string_view path) {
 }
 
 // Remove a file, or a folder that is empty (unlinkat(2); a folder gives -21 to the first, then AT_REMOVEDIR).
-public long Remove(string_view path) {
+public function Remove(string_view path) -> long {
     string c = string("")
     if (!CPath(path, ref c)) {
         return -22
@@ -292,7 +292,7 @@ public long Remove(string_view path) {
 }
 
 // Give `from` the name `to`, replacing a file that has it (renameat2(2) with no flags).
-public long Rename(string_view from, string_view to) {
+public function Rename(string_view from, string_view to) -> long {
     string a = string("")
     string b = string("")
     if (!CPath(from, ref a) || !CPath(to, ref b)) {
@@ -305,7 +305,7 @@ public long Rename(string_view from, string_view to) {
 
 // The names in folder `path` (not "." and ".."), in the order the file system gives, appended to `names`; 0 or the
 // error (-20 when it is not a folder). getdents64(2): records of { unsigned long inode, long offset, unsigned short length, unsigned char type, name }.
-public long ListDir(string_view path, ref List<string> names) {
+public function ListDir(string_view path, ref List<string> names) -> long {
     long dir = Open(path, 0)
     if (dir < 0) {
         return dir
@@ -346,7 +346,7 @@ public long ListDir(string_view path, ref List<string> names) {
 
 // The program the environment's PATH finds for `program` (the first folder where it is a file), or the name as it is
 // when it holds a '/' or nothing is found (execve then gives the error).
-void FindProgram(string_view program, ref string out) {
+function FindProgram(string_view program, ref string out) {
     for (unsigned long i = 0; i < program.length; i++) {
         if (program[i] == 47) {
             out.Append(program)
@@ -388,7 +388,7 @@ void FindProgram(string_view program, ref string out) {
 // How: pipe2(2) for the output and one more (closed on exec) that carries the error when execve fails; clone(2) with
 // only SIGCHLD (a copy of this process, as fork does; arm64 has no fork); in the copy dup3(2) puts the pipe on
 // descriptor 1, then execve(2); here wait4(2).
-public long Run(string_view program, List<string> args, bool capture, ref string output) {
+public function Run(string_view program, List<string> args, bool capture, ref string output) -> long {
     string path = string("")
     FindProgram(program, ref path)
     path.PushByte(0)
@@ -419,7 +419,7 @@ public long Run(string_view program, List<string> args, bool capture, ref string
     return result
 }
 
-long RunWith(string_view path, unsigned long argv, bool capture, ref string output) {
+function RunWith(string_view path, unsigned long argv, bool capture, ref string output) -> long {
     unsigned long empty = 0
     int[2] out
     int[2] fail

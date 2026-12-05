@@ -1,6 +1,6 @@
 module p11
 
-void main() {
+function main() {
     unsigned char x = 3
     unsigned char y = 4
     print(x - y)

@@ -60,6 +60,7 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
     LimitScope limits(m_rt.limits);
     try {
         m_rt.RunBody(prog.top, prog.topCode);   // `return` (or a stray break) at the top level ends the program
+        m_rt.RunDestructors();                  // objects the top-level code let go of
     } catch (RuntimeError& e) {
         m_rt.Stamp(e);
         m_rt.scopes.resize(1);

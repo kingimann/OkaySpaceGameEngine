@@ -1,0 +1,1 @@
+bad/ctor_function_word.okay:5:14: error OS2101: a constructor is written without `function`: `constructor(...) { ... }`

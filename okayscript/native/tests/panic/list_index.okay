@@ -2,7 +2,7 @@ module list_index
 
 // List.At and List.Get check the index (section 22): index 3 of a List of 3 is a panic, with both numbers.
 
-void main() {
+function main() {
     List<int> l = List<int>()
     l.Push(1)
     l.Push(2)

@@ -1,7 +1,7 @@
 module float_to_int
 
 // `float as int` truncates toward zero, clamps to the integer's range, and turns nan into 0.
-void main() {
+function main() {
     double a = 3.99
     double b = -3.99
     print(a as int)

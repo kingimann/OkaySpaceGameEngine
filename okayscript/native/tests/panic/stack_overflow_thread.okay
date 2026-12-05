@@ -3,15 +3,15 @@ import std.thread
 
 // The same on a spawned thread: its stack (1 MiB, std.thread) runs out; the panic says which thread, and its trace
 // ends at the spawned function's call. linux-x64 only (stack_overflow_thread.targets).
-long Deeper(long n) {
+function Deeper(long n) -> long {
     return Deeper(n + 1) + 1
 }
 
-long Worker(long n) {
+function Worker(long n) -> long {
     return Deeper(n)
 }
 
-void main() {
+function main() {
     print(1)
     var h = spawn Worker(0)
     print(h.Join())

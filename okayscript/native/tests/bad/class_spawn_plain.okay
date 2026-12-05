@@ -3,10 +3,10 @@ import std.thread
 class Node {
     long v
 }
-long Read(own Node n) {
+function Read(own Node n) -> long {
     return n.v
 }
-void main() {
+function main() {
     var h = spawn Read(Node())
     print(h.Join())
 }

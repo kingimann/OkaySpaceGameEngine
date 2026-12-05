@@ -1,6 +1,6 @@
 module i64test
 
-void main() {
+function main() {
     long x = 9223372036854775807
     print(x)
     x += 1

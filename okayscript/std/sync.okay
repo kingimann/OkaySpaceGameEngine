@@ -26,10 +26,10 @@ public enum Order { Relaxed, Acquire, Release, AcqRel, SeqCst }
 public struct Atomic<T> {
     T value
 
-    public void Init(ref this, T start) {
+    public constructor(T start) {
         value = start
     }
-    public T Load(this, Order order) {
+    public function Load(this, Order order) -> T {
         if (order == Order.Release || order == Order.AcqRel) {
             panic("an Atomic load cannot take Order.Release or Order.AcqRel")
         }
@@ -37,7 +37,7 @@ public struct Atomic<T> {
             return sys.AtomicLoad(&value)
         }
     }
-    public void Store(this, T v, Order order) {
+    public function Store(this, T v, Order order) {
         unsafe {
             if (order == Order.SeqCst) {
                 sys.AtomicStore(&value, v)
@@ -49,29 +49,29 @@ public struct Atomic<T> {
         }
     }
     // The value before; v is stored.
-    public T Exchange(this, T v, Order order) {
+    public function Exchange(this, T v, Order order) -> T {
         unsafe {
             return sys.AtomicExchange(&value, v)
         }
     }
     // If the value is `expected`, it becomes `desired`. The value before either way (equal to expected when it changed).
-    public T CompareExchange(this, T expected, T desired, Order order) {
+    public function CompareExchange(this, T expected, T desired, Order order) -> T {
         unsafe {
             return sys.AtomicCompareExchange(&value, expected, desired)
         }
     }
     // Whole numbers: the value before; the value plus (minus) v is stored, wrapping as two's complement does.
-    public T Add(this, T v, Order order) {
+    public function Add(this, T v, Order order) -> T {
         unsafe {
             return sys.AtomicAdd(&value, v)
         }
     }
-    public T Sub(this, T v, Order order) {
+    public function Sub(this, T v, Order order) -> T {
         unsafe {
             return sys.AtomicAdd(&value, math.WrappingSub(T(), v))
         }
     }
-    public T And(this, T v, Order order) {
+    public function And(this, T v, Order order) -> T {
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -83,7 +83,7 @@ public struct Atomic<T> {
             }
         }
     }
-    public T Or(this, T v, Order order) {
+    public function Or(this, T v, Order order) -> T {
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -95,7 +95,7 @@ public struct Atomic<T> {
             }
         }
     }
-    public T Xor(this, T v, Order order) {
+    public function Xor(this, T v, Order order) -> T {
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -110,7 +110,7 @@ public struct Atomic<T> {
 }
 
 // A fence: what comes before it in this thread is seen by others before what comes after it.
-public void Fence(Order order) {
+public function Fence(Order order) {
     unsafe {
         sys.AtomicFence()
     }
@@ -118,17 +118,17 @@ public void Fence(Order order) {
 
 // ---- waiting on a 32-bit word (futex)
 // Sleep while *w == value (it may also come back early; callers check again).
-unsafe void WaitWord(ptr<unsigned int> w, unsigned int value) {
+unsafe function WaitWord(ptr<unsigned int> w, unsigned int value) {
     sys.Syscall6(sys.FUTEX, w as long, 128, value as long, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
 }
 // Wake up to `count` threads sleeping on w.
-unsafe void WakeWord(ptr<unsigned int> w, long count) {
+unsafe function WakeWord(ptr<unsigned int> w, long count) {
     sys.Syscall6(sys.FUTEX, w as long, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
 }
 
 // A lock word: 0 free, 1 held, 2 held and someone may be waiting. Taking it: 0 to 1 when free; else mark it 2 and
 // sleep while it stays 2. Giving it back: set 0, and wake one sleeper if it was 2.
-unsafe void LockWord(ptr<unsigned int> w) {
+unsafe function LockWord(ptr<unsigned int> w) {
     if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
         return
     }
@@ -136,18 +136,18 @@ unsafe void LockWord(ptr<unsigned int> w) {
         WaitWord(w, 2)
     }
 }
-unsafe void UnlockWord(ptr<unsigned int> w) {
+unsafe function UnlockWord(ptr<unsigned int> w) {
     if (sys.AtomicExchange(w, 0) == 2) {
         WakeWord(w, 1)
     }
 }
 // A notice (a condition variable): a counter that waiters read under the lock, then sleep on while it is unchanged.
-unsafe void Notify(ptr<unsigned int> n) {
+unsafe function Notify(ptr<unsigned int> n) {
     sys.AtomicAdd(n, 1)
     WakeWord(n, 2147483647)
 }
 // Wait for the next Notify of n; `lock` is let go while waiting and held again after.
-unsafe void AwaitNotice(ptr<unsigned int> n, ptr<unsigned int> lock) {
+unsafe function AwaitNotice(ptr<unsigned int> n, ptr<unsigned int> lock) {
     unsigned int seen = sys.AtomicLoad(n)
     UnlockWord(lock)
     WaitWord(n, seen)
@@ -159,11 +159,11 @@ public struct Mutex<T> {
     unsigned int state
     T data
 
-    public void Init(ref this, own T value) {
+    public constructor(own T value) {
         data = value
     }
     // Wait until no other thread holds the lock, then hold it until the Guard ends.
-    public Guard<T> Lock(this) {
+    public function Lock(this) -> Guard<T> {
         unsafe {
             LockWord(&state)
             return Guard<T>(&data, &state)
@@ -176,22 +176,22 @@ public struct Guard<T> {
     ptr<T> data
     ptr<unsigned int> lock
 
-    public void Init(ref this, ptr<T> d, ptr<unsigned int> l) {
+    public constructor(ptr<T> d, ptr<unsigned int> l) {
         data = d
         lock = l
     }
     // The data, to change (`g.At() += 5`, `g.At().Push(x)`) or to read (`g.Get()`), inside one statement.
-    public ref T At(ref this) {
+    public function At(ref this) -> ref T {
         unsafe {
             return *data
         }
     }
-    public ref T Get(this) {
+    public function Get(this) -> ref T {
         unsafe {
             return *data
         }
     }
-    void Cleanup(ref this) {
+    destructor() {
         unsafe {
             if (lock as unsigned long != 0) {
                 UnlockWord(lock)
@@ -213,7 +213,7 @@ public struct Channel<T> {
     unsigned long head
     unsigned long count
 
-    public void Init(ref this, unsigned long capacity) {
+    public constructor(unsigned long capacity) {
         if (capacity == 0) {
             panic("a Channel needs room for at least 1 item")
         }
@@ -222,7 +222,7 @@ public struct Channel<T> {
         }
         room = capacity
     }
-    public bool Send(this, own T value) {
+    public function Send(this, own T value) -> bool {
         unsafe {
             LockWord(&lock)
             while (count == room && closed == 0) {
@@ -242,7 +242,7 @@ public struct Channel<T> {
         }
     }
     // The next item into `out` (its old value is cleaned up), or false once the channel is closed and empty.
-    public bool Receive(this, ref T out) {
+    public function Receive(this, ref T out) -> bool {
         unsafe {
             LockWord(&lock)
             while (count == 0 && closed == 0) {
@@ -262,7 +262,7 @@ public struct Channel<T> {
             return true
         }
     }
-    public void Close(this) {
+    public function Close(this) {
         unsafe {
             LockWord(&lock)
             ptr<unsigned int> cl = &closed
@@ -272,7 +272,7 @@ public struct Channel<T> {
             UnlockWord(&lock)
         }
     }
-    void Cleanup(ref this) {
+    destructor() {
         unsafe {
             if (items as unsigned long != 0) {
                 while (count > 0) {
@@ -293,13 +293,13 @@ public struct Channel<T> {
 public shareable class Shared<T> {
     T value
 
-    public void Init(ref this, own T v) {
+    public constructor(own T v) {
         value = v
     }
-    public Shared<T> Clone(this) {
+    public function Clone(this) -> Shared<T> {
         return this
     }
-    public ref T Get(this) {
+    public function Get(this) -> ref T {
         return value
     }
 }

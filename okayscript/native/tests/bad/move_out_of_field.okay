@@ -6,7 +6,7 @@ struct Holder {
     string name
 }
 
-void main() {
+function main() {
     Holder h = Holder{name = string("a")}
     string n = h.name
     print(n.Length())

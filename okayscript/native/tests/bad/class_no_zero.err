@@ -1,1 +1,1 @@
-bad/class_no_zero.okay:9:17: error OS2054: the fields of a new Machine cannot start as zeros: a Part always refers to an object: give it one (Part(..)), or write Part? for one that may be none (give the field a starting value, or Machine an Init method)
+bad/class_no_zero.okay:9:17: error OS2054: the fields of a new Machine cannot start as zeros: a Part always refers to an object: give it one (Part(..)), or write Part? for one that may be none (give the field a starting value, or Machine a constructor)

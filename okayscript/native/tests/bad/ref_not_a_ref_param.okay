@@ -1,8 +1,8 @@
 module m
 
-void Show(int n) { print(n) }
+function Show(int n) { print(n) }
 
-void main() {
+function main() {
     int a = 1
     Show(ref a)
 }

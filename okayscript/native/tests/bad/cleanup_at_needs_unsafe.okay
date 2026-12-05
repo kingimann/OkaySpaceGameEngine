@@ -2,7 +2,7 @@ module cleanup_at_needs_unsafe
 
 // CleanupAt runs the cleanup of what a pointer points at: only in unsafe code.
 
-void main() {
+function main() {
     string s = string("a")
     CleanupAt(&s)
 }

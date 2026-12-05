@@ -1,10 +1,10 @@
 module m
 
-T Max<T>(T a, T b) {
+function Max<T>(T a, T b) -> T {
     if (a > b) return a
     return b
 }
 
-void main() {
+function main() {
     print(Max(true, false))
 }

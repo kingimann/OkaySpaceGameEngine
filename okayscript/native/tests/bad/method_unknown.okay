@@ -2,7 +2,7 @@ module m
 
 struct P { int x }
 
-void main() {
+function main() {
     var p = P { x = 1 }
     p.Grow()
 }

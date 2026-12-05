@@ -7,7 +7,7 @@ const unsigned char TOP = 255
 const FLAG = true
 const AREA = WIDTH * HEIGHT + 1
 
-void main() {
+function main() {
     const LOCAL = 3
     const int DOUBLE = LOCAL * 2
     print(WIDTH)

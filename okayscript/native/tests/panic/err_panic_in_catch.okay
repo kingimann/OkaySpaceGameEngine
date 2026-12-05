@@ -7,14 +7,14 @@ enum E {
     Fail,
 }
 
-int Step(int v) throws E {
+function Step(int v) -> int throws E {
     if (v > 2) {
         throw E.Fail
     }
     return v
 }
 
-void Handle(int v) {
+function Handle(int v) {
     try {
         print(try Step(v))
     } catch (E e) {
@@ -23,11 +23,11 @@ void Handle(int v) {
     }
 }
 
-void Run() {
+function Run() {
     Handle(1)
     Handle(5)
 }
 
-void main() {
+function main() {
     Run()
 }

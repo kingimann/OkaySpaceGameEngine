@@ -1,4 +1,4 @@
 // a script file, not a module file
-void main() {
+function main() {
     print(1)
 }

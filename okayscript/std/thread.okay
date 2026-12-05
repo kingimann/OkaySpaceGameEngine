@@ -42,7 +42,7 @@ public struct Handle<T> {
     unsigned long block
 
     // Wait until the thread ends; F's result.
-    public T Join(own this) {
+    public function Join(own this) -> T {
         unsafe {
             WaitFor(block)
             T value = *(Payload(block) as ptr<T>)
@@ -52,12 +52,12 @@ public struct Handle<T> {
         }
     }
     // The thread's number: 1 for the first thread started, 2 for the next ... (the main thread is 0).
-    public unsigned long Number(this) {
+    public function Number(this) -> unsigned long {
         unsafe {
             return (block as ptr<unsigned long>)[2]
         }
     }
-    void Cleanup(ref this) {
+    destructor() {
         if (block != 0) {
             unsafe {
                 WaitFor(block)
@@ -70,7 +70,7 @@ public struct Handle<T> {
 }
 
 // The number of the thread that runs this: 0 on the main thread.
-public unsigned long Current() {
+public function Current() -> unsigned long {
     unsafe {
         unsigned long tp = sys.ThreadPointer()
         if (tp == 0) {
@@ -80,12 +80,12 @@ public unsigned long Current() {
     }
 }
 
-unsafe unsigned long Payload(unsigned long block) {
+unsafe function Payload(unsigned long block) -> unsigned long {
     return block + kHeader + sys.ThreadLocalSize()
 }
 
 // A new thread's block with `payload` bytes after its thread-local variables (the compiler's `spawn` calls this).
-public unsafe unsigned long SpawnBlock(unsigned long payload) {
+public unsafe function SpawnBlock(unsigned long payload) -> unsigned long {
     unsigned long tls = sys.ThreadLocalSize()
     unsigned long size = kHeader + tls + payload
     ptr<unsigned char> b = mem.Alloc(size)
@@ -104,7 +104,7 @@ public unsafe unsigned long SpawnBlock(unsigned long payload) {
 }
 
 // Start the thread of `block` at `entry` (the compiler's entry function for the spawned function).
-public unsafe void SpawnStart(unsigned long block, unsigned long entry) {
+public unsafe function SpawnStart(unsigned long block, unsigned long entry) {
     mem.ShareHeap()
     ptr<unsigned long> w = block as ptr<unsigned long>
     w[2] = sys.AtomicAdd(&started, 1) + 1
@@ -131,7 +131,7 @@ public unsafe void SpawnStart(unsigned long block, unsigned long entry) {
 }
 
 // The first thing a new thread does: its block becomes the thread pointer.
-public unsafe void ThreadEnter(unsigned long block) {
+public unsafe function ThreadEnter(unsigned long block) {
     sys.SetThreadPointer(block)
     when os == linux && arch == x64 {
         StackGuardStart((block as ptr<unsigned long>)[3] + kGuard + kStack)
@@ -140,7 +140,7 @@ public unsafe void ThreadEnter(unsigned long block) {
 
 // The last thing a thread does. Linux: exit (this thread only); the kernel clears the tid word and wakes the joiner
 // once the thread no longer uses its stack. Windows: the done word, then ExitThread.
-public unsafe void ThreadLeave(unsigned long block) {
+public unsafe function ThreadLeave(unsigned long block) {
     if (sys.OnWindows()) {
         sys.AtomicStore((block + 12) as ptr<unsigned int>, 1)
         sys.Syscall6(sys.FUTEX, (block + 12) as long, 129, 2147483647, 0, 0, 0)
@@ -149,7 +149,7 @@ public unsafe void ThreadLeave(unsigned long block) {
 }
 
 // Wait until the thread of `block` has ended.
-unsafe void WaitFor(unsigned long block) {
+unsafe function WaitFor(unsigned long block) {
     if (sys.OnWindows()) {
         ptr<unsigned int> done = (block + 12) as ptr<unsigned int>
         while (sys.AtomicLoad(done) == 0) {
@@ -168,7 +168,7 @@ unsafe void WaitFor(unsigned long block) {
     }
 }
 
-unsafe void Release(unsigned long block) {
+unsafe function Release(unsigned long block) {
     ptr<unsigned long> w = block as ptr<unsigned long>
     if (w[3] != 0) {
         sys.Syscall2(sys.MUNMAP, w[3] as long, w[4] as long)
@@ -180,7 +180,7 @@ unsafe void Release(unsigned long block) {
 // its own thread; returns when all are done. J is any struct with a `void Run(this, unsigned long first, unsigned long end)` method; it
 // is read by every thread at once (Shared), so its results go into what it holds (an Atomic, a Mutex). When closures
 // are in the language, a form that takes a function value will sit next to this one.
-public void ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned long parts) {
+public function ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned long parts) {
     unsigned long n = parts
     if (n == 0) {
         n = 1
@@ -205,6 +205,6 @@ public void ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned lon
     }
 }
 
-void RunPart<J>(own sync.Shared<J> job, unsigned long first, unsigned long end) {
+function RunPart<J>(own sync.Shared<J> job, unsigned long first, unsigned long end) {
     job.Get().Run(first, end)
 }

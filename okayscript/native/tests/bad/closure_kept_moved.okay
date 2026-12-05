@@ -1,7 +1,7 @@
 module closure_kept_moved
 // A variable that holds a borrowing lambda cannot move (section 29).
-void Take(own () => int f) {}
-void main() {
+function Take(own () => int f) {}
+function main() {
     int k = 1
     () => int f = () => k
     Take(own f)

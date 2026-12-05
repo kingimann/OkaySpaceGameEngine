@@ -1,7 +1,7 @@
 module old_type_usize
 
 // isize and usize are refused (write long, unsigned long); here usize, in a C-style cast
-void main() {
+function main() {
     int x = 3
     print((usize)x)
 }

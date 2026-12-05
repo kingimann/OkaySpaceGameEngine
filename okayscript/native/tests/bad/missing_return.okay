@@ -1,9 +1,9 @@
 module noreturn
 
-int f(int a) {
+function f(int a) -> int {
     if (a > 0) {
         return 1
     }
 }
 
-void main() { print(f(1)) }
+function main() { print(f(1)) }

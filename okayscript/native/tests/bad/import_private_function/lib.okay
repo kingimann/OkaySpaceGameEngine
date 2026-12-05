@@ -1,9 +1,9 @@
 module lib
 
-int hidden() {
+function hidden() -> int {
     return 1
 }
 
-public int shown() {
+public function shown() -> int {
     return 2
 }

@@ -92,15 +92,15 @@ void DrawScriptDocs() {
         ImGui::TextWrapped("on_start() sets things up once; on_update(dt) drives behaviour "
             "every frame. The movement one-liners (walk, spin, follow, platformer, ...) "
             "are already dt-scaled, so you never write '* dt'.");
-        code("on_start() {\n    set_pos(0, 0);\n    set(\"score\", 0);\n}\n\n"
-             "on_update(dt) {\n    on_key_move(5);   // WASD / arrows, 5 units/sec\n}");
+        code("function on_start() {\n    set_pos(0, 0);\n    set(\"score\", 0);\n}\n\n"
+             "function on_update(dt) {\n    on_key_move(5);   // WASD / arrows, 5 units/sec\n}");
 
         SectionHeader("6. Your own functions");
         ImGui::TextWrapped("Group steps into a function and call it by name (or with "
             "call(\"name\") for state machines). No 'function' keyword needed, and a "
             "single-line if/for/while needs no braces.");
-        code("hurt() {\n    set(\"score\", get(\"score\") - 1);\n}\n\n"
-             "on_update(dt) {\n    if (key_down(\"x\")) hurt();\n}");
+        code("function hurt() {\n    set(\"score\", get(\"score\") - 1);\n}\n\n"
+             "function on_update(dt) {\n    if (key_down(\"x\")) hurt();\n}");
 
         ImGui::TextWrapped("That's the whole language. The rest is the built-in "
             "commands below (move, key, spawn, set/get, …). Hit Compile & Run in the "
@@ -1560,7 +1560,7 @@ const ScriptHelp* ScriptHelpFor(const std::string& key) {
             "var near = overlap_sphere3(x, y, z, 5);\nprint(count(near) + \" caught in the blast\");"}},
         {"contact_point", {"Inside a collision / trigger handler: where the touch happened (a vector). "
             "Also contact_normal, contact_x/_y/_z, impact_speed and other_tag.",
-            "void OnCollisionEnter(string other)\n{\n    if (impact_speed > 8) spawn3(\"Sparks\", contact_x, contact_y, contact_z);\n}"}},
+            "function OnCollisionEnter(string other)\n{\n    if (impact_speed > 8) spawn3(\"Sparks\", contact_x, contact_y, contact_z);\n}"}},
         // ---- C# / API
         {"Input.GetAxis", {"-1..1 from the keyboard (A/D, arrows) or a stick. \"Horizontal\" or \"Vertical\".",
             "float h = Input.GetAxis(\"Horizontal\");\nfloat v = Input.GetAxis(\"Vertical\");\ntransform.position += new Vector3(h, 0, v) * speed * Time.deltaTime;"}},
@@ -1671,7 +1671,7 @@ const ScriptHelp* ScriptHelpFor(const std::string& key) {
         {"SetActive", {"Turn the object on or off.",
             "door.SetActive(false);"}},
         {"CompareTag", {"True when the object has that tag (faster than tag == ...).",
-            "void OnCollisionEnter(Collision other)\n{\n    if (other.gameObject.CompareTag(\"Enemy\"))\n        TakeDamage(10);\n}"}},
+            "function OnCollisionEnter(Collision other)\n{\n    if (other.gameObject.CompareTag(\"Enemy\"))\n        TakeDamage(10);\n}"}},
         {"GetComponent", {"Find a component on this object.",
             "Rigidbody rb = GetComponent<Rigidbody>();\nrb.AddForce(Vector3.up * 5f);"}},
         {"AddForce", {"Push a Rigidbody.",
@@ -1709,7 +1709,7 @@ const ScriptHelp* ScriptHelpFor(const std::string& key) {
         {"ToUpper", {"An upper-case copy of the string.",
             "string shout = message.ToUpper();"}},
         {"StartCoroutine", {"Run an IEnumerator over several frames.",
-            "StartCoroutine(Blink());\n\nIEnumerator Blink()\n{\n    yield return new WaitForSeconds(0.5f);\n}"}},
+            "StartCoroutine(Blink());\n\nfunction Blink() -> IEnumerator\n{\n    yield return new WaitForSeconds(0.5f);\n}"}},
         {"Instantiate", {"Spawn a copy of a prefab or object.",
             "GameObject b = Instantiate(bulletPrefab, transform.position, transform.rotation);"}},
         {"Destroy", {"Remove an object (optionally after a delay).",
@@ -1738,22 +1738,22 @@ const ScriptHelp* ScriptHelpFor(const std::string& key) {
         {"switch", {"Pick a branch by value.",
             "switch (state)\n{\n    case 0: Idle(); break;\n    case 1: Run(); break;\n    default: break;\n}"}},
         {"class", {"Not needed: a script's fields and functions are already the component, so a class wrapper does nothing.",
-            "public int value = 1;\n\nvoid Start()\n{\n    Debug.Log(value);\n}"}},
+            "public int value = 1;\n\nfunction Start()\n{\n    Debug.Log(value);\n}"}},
         {"const", {"A value that never changes. Assigning to it again is an error.",
             "const float GRAVITY = 9.8;"}},
         {"static", {"One value shared by every object running this script.",
-            "static int alive = 0;\n\nvoid Start() { alive++; }"}},
+            "static int alive = 0;\n\nfunction Start() { alive++; }"}},
         {"enum", {"A named set of values.",
             "enum State { Idle, Walk, Jump }\nState state = State.Idle;"}},
         {"return", {"Leave the function (with a value, if it returns one).",
-            "int Double(int x)\n{\n    return x * 2;\n}"}},
+            "function Double(int x) -> int\n{\n    return x * 2;\n}"}},
         {"new", {"Create an object.",
             "Vector3 p = new Vector3(0, 1, 0);"}},
         // ---- OkayScript one-liners
-        {"spin", {nullptr, "void Update()\n{\n    spin(90);   // 90 degrees per second\n}"}},
+        {"spin", {nullptr, "function Update()\n{\n    spin(90);   // 90 degrees per second\n}"}},
         {"walk", {nullptr, "walk(1, 0, 3);   // right at 3 units/second"}},
-        {"on_key_move", {nullptr, "void Update()\n{\n    on_key_move(5);\n}"}},
-        {"platformer", {nullptr, "void Update()\n{\n    platformer(6, 8);   // speed, jump\n}"}},
+        {"on_key_move", {nullptr, "function Update()\n{\n    on_key_move(5);\n}"}},
+        {"platformer", {nullptr, "function Update()\n{\n    platformer(6, 8);   // speed, jump\n}"}},
         {"follow", {nullptr, "follow(\"Player\", 3, 1.5);"}},
         {"timer", {nullptr, "if (timer(\"spawn\", 2))\n    spawn(\"Enemy\", 0, 5);"}},
         {"cooldown", {nullptr, "if (key_down(\"space\") && cooldown(\"shoot\", 0.3))\n    shoot();"}},

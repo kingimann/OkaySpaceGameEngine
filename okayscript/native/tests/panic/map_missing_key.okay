@@ -2,7 +2,7 @@ module map_missing_key
 
 // Map.Get of a key the Map does not have is a panic (section 22: ask Has first).
 
-void main() {
+function main() {
     Map<string_view, int> m = Map<string_view, int>()
     m.Set("a", 1)
     print(m.Get("a"))

@@ -2,5 +2,5 @@ module class_shareable_field
 shareable class Log {
     string_view name
 }
-void main() {
+function main() {
 }

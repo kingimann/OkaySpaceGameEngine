@@ -93,7 +93,7 @@ std::vector<std::string> Seeds() {
     std::vector<std::string> sources = {
         "var s = 0\nfor (var i = 0; i < 10; i++) { s += i * 2 }\nprint(s, $\"s={s}!\", s > 3 ? \"big\" : \"small\")",
         "function f(a, b = 2) { var t = a; foreach (var x in [1, 2]) { t += x } try { throw \"e\" } catch (e) { t += 1 } finally { t += 1 } return t + b }\nprint(f(1), f(b: 3, a: 1))",
-        "class P { public int x = 1; static int n = 0; P(int v) { x = v; n++; } public int Get() { return x; }\n"
+        "class P { public int x = 1; static int n = 0; constructor(int v) { x = v; n++; } public function Get() -> int { return x; }\n"
         "  public static P operator +(P a, P b) { return new P(a.x + b.x); } }\nvar p = new P(2) + new P(3)\nprint(p.Get(), P.n, p?.x)",
         "function g(k) { for (var i = 0; i < k; i++) { yield i } }\nprint(g(3).to_list())\nvar mk = (b) => (x) => b + x\nprint(mk(1)(2))\n"
         "var m = {a: 1}\nm.b = 2\nm[\"a\"] += 3\nvar [q, w] = [1, 2]\nvar {a} = m\nprint(m, q, w, a, m ?? 0)\nvar z\nz ??= 5\n"

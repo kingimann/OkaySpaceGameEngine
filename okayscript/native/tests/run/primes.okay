@@ -1,6 +1,6 @@
 module primes
 
-bool isPrime(int n) {
+function isPrime(int n) -> bool {
     if (n < 2) { return false }
     int d = 2
     while (d * d <= n) {
@@ -10,7 +10,7 @@ bool isPrime(int n) {
     return true
 }
 
-void main() {
+function main() {
     int shown = 0
     int n = 2
     while (shown < 10) {

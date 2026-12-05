@@ -8,7 +8,7 @@ enum DivError {
     Negative,
 }
 
-long Div(long a, long b) throws DivError {
+function Div(long a, long b) -> long throws DivError {
     if (b == 0) {
         throw DivError.ByZero
     }
@@ -19,11 +19,11 @@ long Div(long a, long b) throws DivError {
 }
 
 // passes the error of Div on: no handling here
-long Mean(long sum, long count) throws DivError {
+function Mean(long sum, long count) -> long throws DivError {
     return try Div(sum, count)
 }
 
-void Show(long a, long b) {
+function Show(long a, long b) {
     try {
         long m = try Mean(a, b)
         print(m)
@@ -35,7 +35,7 @@ void Show(long a, long b) {
     }
 }
 
-bool Works(long a, long b) {
+function Works(long a, long b) -> bool {
     try {
         try Div(a, b)
         return true
@@ -44,7 +44,7 @@ bool Works(long a, long b) {
     }
 }
 
-void main() {
+function main() {
     Show(10, 2)        // 5
     Show(10, 0)        // by zero
     Show(-10, 2)       // negative

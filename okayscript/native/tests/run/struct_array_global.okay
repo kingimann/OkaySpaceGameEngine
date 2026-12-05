@@ -4,11 +4,11 @@ struct Particle { int x; int vx }
 
 Particle[3] ps
 
-void step() {
+function step() {
     for (int i = 0; i < 3; i++) { ps[i].x += ps[i].vx }
 }
 
-void main() {
+function main() {
     for (int i = 0; i < 3; i++) { ps[i] = Particle { x = i, vx = i + 1 } }
     step()
     step()

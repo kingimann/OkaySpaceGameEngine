@@ -2,5 +2,5 @@ module class_weak_not_class
 class Node {
     weak long v
 }
-void main() {
+function main() {
 }

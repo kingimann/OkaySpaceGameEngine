@@ -1,0 +1,6 @@
+module old_interface_method
+// okayscript-migrate: keep (a test of a refused old form)
+interface Shape {
+    double Area(this)
+}
+function main() { }

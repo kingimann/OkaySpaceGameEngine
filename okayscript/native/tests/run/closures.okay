@@ -5,16 +5,16 @@ module closures
 // in when they need cleanup), so it can be returned, stored and given away.
 import std.mem
 
-int Add(int a, int b) {
+function Add(int a, int b) -> int {
     return a + b
 }
-int Apply((int, int) => int f, int x, int y) {
+function Apply((int, int) => int f, int x, int y) -> int {
     return f(x, y)
 }
-(int) => int MakeAdder(int n) {
+function MakeAdder(int n) -> (int) => int {
     return own (int x) => x + n
 }
-(int) => int Twice(own (int) => int f) {
+function Twice(own (int) => int f) -> (int) => int {
     return own (int x) => f(f(x))
 }
 struct Holder {
@@ -23,7 +23,7 @@ struct Holder {
 }
 struct Counter {
     int n
-    void Run(ref this, int times) {
+    function Run(ref this, int times) {
         (int) => void add = (int k) => { n += k }  // borrows `this` (the field n) and changes it
         for (int i = 0; i < times; i += 1) {
             add(i)
@@ -35,13 +35,13 @@ struct Big {
     long b
     long c
 }
-Big Grow(Big x) {
+function Grow(Big x) -> Big {
     return Big { a = x.a + 1, b = x.b * 2, c = x.c - 3 }
 }
-double Mix(double a, float b, int c) {
+function Mix(double a, float b, int c) -> double {
     return a * 2.0 + (b as double) + (c as double)
 }
-void main() {
+function main() {
     print(Apply(Add, 2, 3))
     print(Apply((a, b) => a * b, 4, 5))
     int total = 10

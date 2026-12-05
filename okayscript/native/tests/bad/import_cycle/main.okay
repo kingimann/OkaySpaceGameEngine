@@ -1,6 +1,6 @@
 module mc
 import a
 
-void main() {
+function main() {
     print(a.one())
 }

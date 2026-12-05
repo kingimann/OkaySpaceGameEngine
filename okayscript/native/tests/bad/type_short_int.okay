@@ -1,7 +1,7 @@
 module type_short_int
 
 // `short int` is not a type: write `short`
-void main() {
+function main() {
     short int x = 5
     print(x)
 }

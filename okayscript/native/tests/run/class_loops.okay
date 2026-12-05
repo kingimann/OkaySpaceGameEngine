@@ -12,7 +12,7 @@ class Unit {
     long id
     State state
     long steps
-    void Init(ref this, long i) {
+    constructor(long i) {
         id = i
     }
 }
@@ -23,7 +23,7 @@ class World {
     long ticks
     Unit? leader
 
-    void Tick() {
+    function Tick() {
         for (unsigned long i = 0; i < units.Length(); i++) {
             Unit u = units.Get(i)
             match (u.state) {
@@ -37,7 +37,7 @@ class World {
     }
 }
 
-void Run() {
+function Run() {
     World w = World()
     for (long i = 0; i < 4; i++) {
         w.units.Push(Unit(i))
@@ -71,7 +71,7 @@ void Run() {
     print(u.id)                      // 3
 }
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

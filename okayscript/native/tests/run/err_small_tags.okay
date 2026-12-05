@@ -35,26 +35,26 @@ enum Eight {
     None,
 }
 
-Tiny FailTiny(Tiny t) throws Tiny {
+function FailTiny(Tiny t) -> Tiny throws Tiny {
     throw t
 }
-Signed FailSigned(Signed s) throws Signed {
+function FailSigned(Signed s) -> Signed throws Signed {
     throw s
 }
-long FailWide(Wide w) throws Wide {
+function FailWide(Wide w) -> long throws Wide {
     throw w
 }
-bool FailTwo(unsigned char v) throws Two {
+function FailTwo(unsigned char v) -> bool throws Two {
     throw Two.Small(v)
 }
-bool FailFour(unsigned short v) throws Four {
+function FailFour(unsigned short v) -> bool throws Four {
     throw Four.Pair(v)
 }
-bool FailEight(int v) throws Eight {
+function FailEight(int v) -> bool throws Eight {
     throw Eight.Big(v)
 }
 
-void main() {
+function main() {
     try { try FailTiny(Tiny.C) } catch (Tiny e) { print(e as long) }
     try { try FailTiny(Tiny.A) } catch (Tiny e) { print(e as long) }
     try { try FailSigned(Signed.Low) } catch (Signed e) { print(e as long) }

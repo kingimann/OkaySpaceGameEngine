@@ -1,1 +1,1 @@
-bad/export_struct_with_str.okay:6:28: error OS2041: Named cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)
+bad/export_struct_with_str.okay:6:33: error OS2041: Named cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)

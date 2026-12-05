@@ -5,29 +5,29 @@ public struct Vec {
     float y
 }
 
-public string_view first(string_view s) {
+public function first(string_view s) -> string_view {
     return s[0..s.find(" ") as unsigned long]
 }
 
-public char upper(char c) {
+public function upper(char c) -> char {
     if (c >= 'a' && c <= 'z') {
         return ((c as unsigned int) - 32) as char
     }
     return c
 }
 
-public float avg(float a, float b) {
+public function avg(float a, float b) -> float {
     return (a + b) / 2.0
 }
 
-public Vec make(float x, float y) {
+public function make(float x, float y) -> Vec {
     return Vec { x = x, y = y }
 }
 
-public unsigned long length_of(string_view s) {
+public function length_of(string_view s) -> unsigned long {
     return s.length
 }
 
-public bool starts_with_h(string_view s) {
+public function starts_with_h(string_view s) -> bool {
     return s.startsWith("h")
 }

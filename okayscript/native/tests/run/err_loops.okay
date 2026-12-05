@@ -8,18 +8,18 @@ enum Stop {
     Here(int at),
 }
 
-int Check(int v) throws Stop {
+function Check(int v) -> int throws Stop {
     if (v % 7 == 6) {
         throw Stop.Here(v)
     }
     return v
 }
 
-void Keep(own string s) {
+function Keep(own string s) {
     print(s.AsStr())
 }
 
-int Grid() throws Stop {
+function Grid() -> int throws Stop {
     int sum = 0
     for (int y = 0; y < 5; y++) {
         for (int x = 0; x < 5; x++) {
@@ -29,7 +29,7 @@ int Grid() throws Stop {
     return sum
 }
 
-void main() {
+function main() {
     int skipped = 0
     int total = 0
     for (int i = 0; i < 20; i++) {

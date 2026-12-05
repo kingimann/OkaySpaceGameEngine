@@ -4,61 +4,61 @@ import std.mem
 // Interface methods with default bodies (design note 2.3): a struct or class that does not write the method gets the
 // default, which sees only the interface's own methods. A struct that writes it keeps its own.
 interface Shape {
-    double Area(this)
-    string_view Name(this) {
+    function Area(this) -> double
+    function Name(this) -> string_view {
         return "shape"
     }
-    double Double(this) {
+    function Double(this) -> double {
         return Area() * 2.0              // another interface method, called on its own
     }
-    void Describe(this) {
+    function Describe(this) {
         print(this.Name())
         print(this.Area())
     }
-    void Grow(ref this, double by) {
+    function Grow(ref this, double by) {
         // a default that changes nothing: a shape that cannot grow
     }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) {
+    function Area(this) -> double {
         return side * side
     }
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "square"
     }
-    void Grow(ref this, double by) {
+    function Grow(ref this, double by) {
         side = side + by
     }
 }
 
 struct Dot : Shape {
-    double Area(this) {
+    function Area(this) -> double {
         return 0.0
     }
 }
 
 class Circle : Shape {
     double r
-    void Init(ref this, double r0) {
+    constructor(double r0) {
         r = r0
     }
-    double Area(this) {
+    function Area(this) -> double {
         return 3.0 * r * r
     }
 }
 
-void Show(Shape s) {
+function Show(Shape s) {
     s.Describe()
     print(s.Double())
 }
 
-double TwiceOf<T: Shape>(T s) {
+function TwiceOf<T: Shape>(T s) -> double {
     return s.Double()                    // static dispatch reaches the default too
 }
 
-void Run() {
+function Run() {
     Square sq = Square { side = 2.0 }
     Show(sq)
     sq.Grow(1.0)
@@ -83,6 +83,6 @@ void Run() {
     print(total)                         // 2 + 0 + 24
 }
 
-void main() {
+function main() {
     Run()
 }

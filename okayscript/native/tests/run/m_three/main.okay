@@ -2,7 +2,7 @@ module m_three
 import a
 import b
 
-void main() {
+function main() {
     print(a.calc(5))
     print(b.base())
     print(a.reveal())

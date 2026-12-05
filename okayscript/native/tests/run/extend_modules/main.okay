@@ -4,28 +4,28 @@ import geometry
 
 // `extend` (design note 2.3): the program gives the library's Rect and Ring its own interface, and new methods.
 interface Shape {
-    double Area(this)
-    string_view Name(this) {
+    function Area(this) -> double
+    function Name(this) -> string_view {
         return "shape"
     }
 }
 
 extend geometry.Rect : Shape {
-    string_view Name(this) {
+    function Name(this) -> string_view {
         return "rect"
     }
-    double Perimeter(this) {
+    function Perimeter(this) -> double {
         return 2.0 * (w + h)
     }
 }
 
 extend geometry.Ring : Shape {
-    double Area(this) {
+    function Area(this) -> double {
         return 3.0 * r * r
     }
 }
 
-double Total(List<Shape> all) {
+function Total(List<Shape> all) -> double {
     double t = 0.0
     for (unsigned long i = 0; i < all.Length(); i++) {
         print(all.Get(i).Name())
@@ -34,7 +34,7 @@ double Total(List<Shape> all) {
     return t
 }
 
-void Run() {
+function Run() {
     geometry.Rect a = geometry.Rect { w = 2.0, h = 3.0 }
     print(a.Perimeter())
     List<Shape> all = List<Shape>()
@@ -43,6 +43,6 @@ void Run() {
     print(Total(all))
 }
 
-void main() {
+function main() {
     Run()
 }

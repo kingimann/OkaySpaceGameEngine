@@ -2,11 +2,11 @@ module m
 
 struct P {
     int x
-    int F() {
+    function F() -> int {
         int x = 2
         return x
     }
 }
 
-void main() {
+function main() {
 }

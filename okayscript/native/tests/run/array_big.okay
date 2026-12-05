@@ -2,13 +2,13 @@ module arrbig
 
 struct Big { int[100] v; int tail }
 
-int sumv(int[100] a) {
+function sumv(int[100] a) -> int {
     int s = 0
     foreach (x in a) s += x
     return s
 }
 
-void main() {
+function main() {
     int[1000] a
     for (int i = 0; i < 1000; i++) { a[i] = i }
     int[1000] b = a

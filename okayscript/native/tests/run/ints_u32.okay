@@ -1,6 +1,6 @@
 module u32test
 
-void main() {
+function main() {
     unsigned int a = 4294967295
     a += 1
     print(a)

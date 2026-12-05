@@ -8,7 +8,7 @@ enum ParseError {
     Bad(int at),
 }
 
-long Digit(string_view s) throws ParseError {
+function Digit(string_view s) -> long throws ParseError {
     if (s.length == 0) {
         throw ParseError.Empty
     }
@@ -19,7 +19,7 @@ long Digit(string_view s) throws ParseError {
     return c - 48
 }
 
-long ApplyAll(List<string_view> items, (string_view) => long throws ParseError f) throws ParseError {
+function ApplyAll(List<string_view> items, (string_view) => long throws ParseError f) -> long throws ParseError {
     long total = 0
     for (unsigned long i = 0; i < items.Length(); i++) {
         total += try f(items.Get(i))
@@ -27,11 +27,11 @@ long ApplyAll(List<string_view> items, (string_view) => long throws ParseError f
     return total
 }
 
-double Half(long v, (long) => double throws ParseError g) {
+function Half(long v, (long) => double throws ParseError g) -> double {
     return g(v) catch -1.0                    // a float result through a throwing value
 }
 
-void main() {
+function main() {
     (string_view) => long throws ParseError d = Digit  // a named function as a value
     print(d("7") catch -1)                    // 7
     print(d("x") catch -1)                    // -1

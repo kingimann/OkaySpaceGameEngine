@@ -166,9 +166,9 @@ def main():
     h = hover("int total")
     check("hover type word: int", "32-bit signed integer" in h, h)
     h = hover("area(b)")
-    check("hover call: signature", "int area(Shape s)" in h, h)
+    check("hover call: signature", "function area(Shape s) -> int" in h, h)
     h = hover("Sum()", 1)
-    check("hover method call", "int Point.Sum()" in h, h)
+    check("hover method call", "function Point.Sum() -> int" in h, h)
     h = hover("x = 3")
     check("hover struct literal field", "int Point.x" in h, h)
     h = hover("LIMIT", 1)
@@ -245,6 +245,9 @@ def main():
         kids = {k["name"]: k for k in names["Node"].get("children", [])}
         check("symbols: class", names["Node"]["kind"] == 5 and names["Node"]["detail"] == "class"
               and kids.get("up", {}).get("detail") == "weak Node", names["Node"])
+        check("symbols: constructor and destructor", kids.get("constructor", {}).get("kind") == 9
+              and kids.get("constructor", {}).get("detail") == "Node.constructor(int d)"
+              and kids.get("destructor", {}).get("detail") == "Node.destructor()" and "Init" not in kids, names["Node"])
     if "area" in names:
         check("symbols: function", names["area"]["kind"] == 12 and names["area"]["selectionRange"]["start"] == pos(good, "area("), names["area"])
 

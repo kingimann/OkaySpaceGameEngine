@@ -9,11 +9,11 @@ struct Box {
     long v
 }
 
-ref long Inside(ref Box b) throws E {
+function Inside(ref Box b) -> ref long throws E {
     return b.v
 }
 
-void main() {
+function main() {
     Box b = Box { v = 3 }
     print(Inside(ref b) catch 0)
 }

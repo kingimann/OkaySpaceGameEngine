@@ -2,10 +2,10 @@ module m
 
 struct P {
     int x
-    int Add(int k) { return x + k }
+    function Add(int k) -> int { return x + k }
 }
 
-void main() {
+function main() {
     var p = P { x = 1 }
     print(p.Add())
 }

@@ -1,7 +1,7 @@
 module argcount
 
-int f(int a) { return a }
+function f(int a) -> int { return a }
 
-void main() {
+function main() {
     print(f(1, 2))
 }

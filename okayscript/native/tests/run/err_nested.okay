@@ -14,7 +14,7 @@ enum High {
     Twice,
 }
 
-int Read(int n) throws Low {
+function Read(int n) -> int throws Low {
     if (n == 0) {
         throw Low.Gone
     }
@@ -25,7 +25,7 @@ int Read(int n) throws Low {
 }
 
 // Low becomes High here, case by case
-int Load(int n) throws High {
+function Load(int n) -> int throws High {
     try {
         return try Read(n)
     } catch (Low e) {
@@ -36,7 +36,7 @@ int Load(int n) throws High {
     }
 }
 
-int LoadTwice(int a, int b) throws High {
+function LoadTwice(int a, int b) -> int throws High {
     int total = 0
     try {
         total = total + try Load(a)
@@ -58,7 +58,7 @@ int LoadTwice(int a, int b) throws High {
     return total
 }
 
-void Show(int a, int b) {
+function Show(int a, int b) {
     try {
         print(try LoadTwice(a, b))
     } catch (High e) {
@@ -70,7 +70,7 @@ void Show(int a, int b) {
     }
 }
 
-void main() {
+function main() {
     Show(1, 2)    // 2 + 4 + 1 = 7
     Show(1, 0)    // 2 + 1000 + 1 = 1003
     Show(0, 5)    // outer catch: NoSuchThing => -1

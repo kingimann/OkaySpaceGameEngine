@@ -5,10 +5,10 @@ import std.sync
 // An Atomic is shared safely through its methods; assigning the whole Atomic is a plain write, and a race.
 sync.Atomic<long> hits
 
-void Reset() {
+function Reset() {
     hits = sync.Atomic<long>(0)
 }
 
-void main() {
+function main() {
     var h = spawn Reset()
 }

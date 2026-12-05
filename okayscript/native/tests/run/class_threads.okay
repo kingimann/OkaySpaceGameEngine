@@ -11,12 +11,12 @@ shareable class Stats {
     sync.Mutex<List<long>> seen
     long limit
 
-    void Init(ref this, long l) {
+    constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    void Record(long v) {
+    function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -29,14 +29,14 @@ shareable class Job {
     long from
     long to
     Stats stats
-    void Init(ref this, long a, long b, Stats s) {
+    constructor(long a, long b, Stats s) {
         from = a
         to = b
         stats = s
     }
 }
 
-long Work(own Job job) {
+function Work(own Job job) -> long {
     long sum = 0
     for (long i = job.from; i < job.to; i++) {
         job.stats.Record(i)
@@ -47,12 +47,12 @@ long Work(own Job job) {
 
 shareable class Queue {
     sync.Channel<Job> ch
-    void Init(ref this, unsigned long size) {
+    constructor(unsigned long size) {
         ch = sync.Channel<Job>(size)
     }
 }
 
-long Drain(own Queue q) {
+function Drain(own Queue q) -> long {
     long total = 0
     Job j = Job(0, 0, Stats(0))
     while (q.ch.Receive(ref j)) {
@@ -61,7 +61,7 @@ long Drain(own Queue q) {
     return total
 }
 
-void Run() {
+function Run() {
     Stats stats = Stats(1500)
     var h1 = spawn Work(Job(0, 1000, stats))
     var h2 = spawn Work(Job(1000, 2000, stats))
@@ -82,7 +82,7 @@ void Run() {
     print(stats.hits.Load(sync.Order.SeqCst))  // 1580
 }
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

@@ -7,14 +7,14 @@ enum Failure {
     Loud(long code, long detail),
 }
 
-long Step(long n) throws Failure {
+function Step(long n) -> long throws Failure {
     if (n == 2) {
         throw Failure.Loud(n, n * 100)
     }
     return n
 }
 
-void main() throws Failure {
+function main() throws Failure {
     print(try Step(1))
     print(try Step(2))
 }

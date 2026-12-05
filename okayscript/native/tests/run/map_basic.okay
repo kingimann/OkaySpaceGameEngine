@@ -5,7 +5,7 @@ import std.math
 // (change in place), Remove (and setting a removed key again), growing past many sizes, going through every slot,
 // values that need cleanup (Strings, Lists, Boxes); then LiveBlocks() is 0.
 
-void Work() {
+function Work() {
     Map<long, long> m = Map<long, long>()
     for (long i = 0; i < 20000; i++) {
         m.Set(i * 7, i)
@@ -92,7 +92,7 @@ void Work() {
     print(Hash(-1) == HashU64(18446744073709551615))
 }
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

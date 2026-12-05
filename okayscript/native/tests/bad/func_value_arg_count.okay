@@ -1,6 +1,6 @@
 module func_value_arg_count
 // A function value is called with as many arguments as its type has parameters (section 29).
-void main() {
+function main() {
     (int) => int f = (int x) => x
     print(f(1, 2))
 }

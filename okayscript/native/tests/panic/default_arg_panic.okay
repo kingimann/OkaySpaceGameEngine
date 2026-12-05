@@ -2,11 +2,11 @@ module default_arg_panic
 // A default argument value is worked out at the call that leaves it out.
 int zero = 0
 
-int Ratio(int a, int b = 10 / zero) {
+function Ratio(int a, int b = 10 / zero) -> int {
     return a + b
 }
 
-void main() {
+function main() {
     print(Ratio(1, 2))
     print(Ratio(1))
 }

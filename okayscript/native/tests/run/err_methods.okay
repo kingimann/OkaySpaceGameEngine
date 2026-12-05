@@ -10,36 +10,36 @@ enum StackError {
 struct Stack<T> {
     List<T> items
     int limit
-    public void Init(ref this, int most) {
+    public constructor(int most) {
         items = List<T>()
         limit = most
     }
-    public void Push(ref this, own T v) throws StackError {
+    public function Push(ref this, own T v) throws StackError {
         if (items.Length() >= limit as unsigned long) {
             throw StackError.Full(limit)
         }
         items.Push(v)
     }
-    public T Pop(ref this) throws StackError {
+    public function Pop(ref this) -> T throws StackError {
         if (items.Length() == 0) {
             throw StackError.Empty
         }
         return items.Pop()
     }
-    public unsigned long Size(this) {
+    public function Size(this) -> unsigned long {
         return items.Length()
     }
 }
 
 struct Account {
     long balance
-    public void Take(ref this, long amount) throws StackError {
+    public function Take(ref this, long amount) throws StackError {
         if (amount > balance) {
             throw StackError.Empty
         }
         balance = balance - amount
     }
-    public long After(this, long amount) throws StackError {
+    public function After(this, long amount) -> long throws StackError {
         if (amount > balance) {
             throw StackError.Empty
         }
@@ -47,7 +47,7 @@ struct Account {
     }
 }
 
-long SumAll(ref Stack<long> s) throws StackError {
+function SumAll(ref Stack<long> s) -> long throws StackError {
     long sum = 0
     while (s.Size() > 0) {
         sum = sum + try s.Pop()
@@ -55,7 +55,7 @@ long SumAll(ref Stack<long> s) throws StackError {
     return sum
 }
 
-void main() {
+function main() {
     Stack<long> s = Stack<long>(3)
     for (long i = 1; i <= 5; i++) {
         try {

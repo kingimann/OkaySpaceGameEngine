@@ -1,5 +1,5 @@
 module b22
 import nothing_here
 
-void main() {
+function main() {
 }

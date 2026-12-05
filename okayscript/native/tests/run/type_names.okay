@@ -21,16 +21,16 @@ struct Mixed {
     bool l
 }
 
-long twice(int x) { return x * 2 }
-unsigned long widen(unsigned int x) { return x as unsigned long }
-unsigned char low(unsigned short x) { return (x & 255) as unsigned char }
+function twice(int x) -> long { return x * 2 }
+function widen(unsigned int x) -> unsigned long { return x as unsigned long }
+function low(unsigned short x) -> unsigned char { return (x & 255) as unsigned char }
 
-T Pick<T>(bool first, T a, T b) {
+function Pick<T>(bool first, T a, T b) -> T {
     if (first) { return a }
     return b
 }
 
-void main() {
+function main() {
     int i = -3
     long l = 9000000000
     unsigned char b = 255

@@ -2,9 +2,9 @@ module class_weak_ref_arg
 class Node {
     weak Node parent
 }
-void Set(ref Node? n) {
+function Set(ref Node? n) {
 }
-void main() {
+function main() {
     Node a = Node()
     Set(ref a.parent)
 }

@@ -2,9 +2,9 @@ module cfunc_needs_unsafe
 
 // A call through a C function pointer runs C's code: it needs `unsafe`, as a call of an extern "C" function does
 // (design note 41).
-export "C" long twice(long x) { return x * 2 }
+export "C" function twice(long x) -> long { return x * 2 }
 
-export "C" long run() {
+export "C" function run() -> long {
     extern "C" (long) => long f = twice
     return f(4)
 }

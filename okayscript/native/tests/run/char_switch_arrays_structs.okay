@@ -8,7 +8,7 @@ struct Pair {
 const char SEP = ','
 char letter = 'k'
 
-char shout(char c) {
+function shout(char c) -> char {
     switch (c) {
     case 'a', 'e':
         return 'A'
@@ -19,11 +19,11 @@ char shout(char c) {
     }
 }
 
-char second_of(Pair p) {
+function second_of(Pair p) -> char {
     return p.second
 }
 
-void main() {
+function main() {
     print(shout('a'))
     print(shout('e'))
     print(shout('z'))

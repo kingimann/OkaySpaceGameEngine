@@ -1,5 +1,5 @@
 module wrong
 
-public int something() {
+public function something() -> int {
     return 1
 }

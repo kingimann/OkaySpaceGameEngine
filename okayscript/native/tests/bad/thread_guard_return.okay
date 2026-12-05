@@ -2,12 +2,12 @@ module thread_guard_return
 import std.sync
 
 // A Guard returned from the function that locked would outlive its Mutex (here a local one): refused.
-sync.Guard<long> Get() {
+function Get() -> sync.Guard<long> {
     var m = sync.Mutex<long>(5)
     return m.Lock()
 }
 
-void main() {
+function main() {
     var g = Get()
     print(g.Get())
 }

@@ -1,10 +1,24 @@
-// `constructor(...)` is planned, not here yet: a script class's constructor has the class's name (`public P(int h)`).
-// It used to become an ordinary method named `constructor`, and only `new P(3)` failed, at run time.
-class P {
-    public int hp
-    public constructor(int h) {
-        hp = h
-    }
+// `constructor(...)` and `destructor()` in a script class (2026-12-05). The constructor runs when `new` makes the
+// object (one per number of values); the destructor runs once the last reference to the object has gone: when the
+// function call that held it returns, or when the top-level code ends. A class it extends runs its own after it.
+class Light {
+    public string name
+    public int watts
+    constructor(string n) { name = n; watts = 60 }
+    constructor(string n, int w) { name = n; watts = w }
+    destructor() { print("off: " + name) }
 }
-var p = new P(3)
-print(p.hp)
+class Lamp : Light {
+    constructor(string n) { super(n, 40) }
+    destructor() { print("lamp gone: " + name) }
+}
+function Room() {
+    var a = new Light("desk")
+    var b = new Light("hall", 100)
+    print(a.watts + b.watts)
+}
+Room()
+var l = new Lamp("bed")
+print(l.watts)
+l = null
+print("end")

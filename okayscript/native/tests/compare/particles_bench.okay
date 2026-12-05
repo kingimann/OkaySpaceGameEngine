@@ -15,7 +15,7 @@ struct Particle {
     float life
 
     // one step; true when the particle ran out of life and starts again
-    bool Step(ref this, float dt) {
+    function Step(ref this, float dt) -> bool {
         vy = vy - 9.81 * dt
         vx = vx * 0.999
         vz = vz * 0.999
@@ -38,7 +38,7 @@ struct Particle {
     }
 }
 
-void main() {
+function main() {
     List<Particle> ps = List<Particle>()
     unsigned int seed = 7
     for (int i = 0; i < 20000; i++) {

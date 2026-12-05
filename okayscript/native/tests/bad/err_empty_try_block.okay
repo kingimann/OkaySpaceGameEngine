@@ -5,7 +5,7 @@ enum E {
     Fail,
 }
 
-void main() {
+function main() {
     try {
         print(1)
     } catch (E e) {

@@ -5,11 +5,11 @@ module stack_overflow
 // (where in it the stack ran out depends on where the stack started, so not that row), then the call that began the
 // deep calls. linux-x64 only (stack_overflow.targets): on linux-arm64 and windows-x64 the operating system's stack
 // fault still ends the program (std.core, "Stack overflow").
-long Deeper(long n) {
+function Deeper(long n) -> long {
     return Deeper(n + 1) + 1
 }
 
-void main() {
+function main() {
     print(1)
     print(Deeper(0))
 }

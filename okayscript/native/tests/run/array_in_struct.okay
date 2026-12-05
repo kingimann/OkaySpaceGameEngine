@@ -6,18 +6,18 @@ struct Bag {
     unsigned char[3] marks
 }
 
-Bag fill(int start) {
+function fill(int start) -> Bag {
     var b = Bag { count = 4, items = [start, start + 1, start + 2, start + 3], marks = [1, 2, 3] }
     return b
 }
 
-int sum(Bag b) {
+function sum(Bag b) -> int {
     int s = 0
     for (int i = 0; i < b.count; i++) { s += b.items[i] }
     return s
 }
 
-void main() {
+function main() {
     var b = fill(10)
     print(sum(b))                    // 46
     Bag c = b                        // copies the array inside

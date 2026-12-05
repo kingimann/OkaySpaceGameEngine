@@ -5,11 +5,11 @@ enum E {
     Fail,
 }
 
-export "C" int okay_get(int v) throws E {
+export "C" function okay_get(int v) -> int throws E {
     if (v < 0) {
         throw E.Fail
     }
     return v
 }
 
-void main() {}
+function main() {}

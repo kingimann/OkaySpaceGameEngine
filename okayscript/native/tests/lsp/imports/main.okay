@@ -2,6 +2,6 @@ module app
 
 import helper
 
-void main() {
+function main() {
     print(helper.Twice(4))
 }

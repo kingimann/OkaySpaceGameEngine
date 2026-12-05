@@ -1,6 +1,6 @@
 module a
 import b
 
-public int one() {
+public function one() -> int {
     return b.two() - 1
 }

@@ -5,5 +5,5 @@ class Plain {
 shareable class Holder {
     weak Plain p
 }
-void main() {
+function main() {
 }

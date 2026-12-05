@@ -1,6 +1,6 @@
 module b6
 
-void main() {
+function main() {
     int x = 1
     switch (x) {
         case 1:

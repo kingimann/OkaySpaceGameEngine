@@ -1,5 +1,5 @@
 module b
 
-public int two() {
+public function two() -> int {
     return 2
 }

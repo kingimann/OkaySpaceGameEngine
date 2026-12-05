@@ -7,7 +7,7 @@ module own_moves
 
 struct Res {
     int id
-    void Cleanup(ref this) {
+    destructor() {
         print(-id)
     }
 }
@@ -22,21 +22,21 @@ enum Slot {
     Full(Res r),
 }
 
-Res Make(int id) {
+function Make(int id) -> Res {
     return Res{id = id}
 }
 
 // a result moves out of a local: the local is not cleaned up
-Res Pass(own Res r) {
+function Pass(own Res r) -> Res {
     print(r.id)
     return r
 }
 
-void Keep(own Res r) {
+function Keep(own Res r) {
     print(r.id)
 }
 
-void Maybe(bool give) {
+function Maybe(bool give) {
     Res a = Make(30)
     if (give) {
         Keep(own a)
@@ -44,12 +44,12 @@ void Maybe(bool give) {
     print(0)
 }  // a is cleaned up here only when it was not given away
 
-Box<long> Boxed(long v) {
+function Boxed(long v) -> Box<long> {
     Box<long> b = Box<long>(v)
     return b
 }
 
-void Work() {
+function Work() {
     Res a = Make(1)
     Res b = a              // moves: only b is cleaned up
     Res c = Pass(own b)    // prints 1; b moved into Pass, the result into c
@@ -79,7 +79,7 @@ void Work() {
     print(last.id)
 }  // 9 (last), list(8), bx, e(7), d(5), s(3), t(c=1, 2)
 
-void main() {
+function main() {
     Work()
     print(LiveBlocks())
 }

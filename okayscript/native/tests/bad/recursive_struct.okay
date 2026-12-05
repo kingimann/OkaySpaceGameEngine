@@ -5,4 +5,4 @@ struct Node {
     Node next
 }
 
-void main() {}
+function main() {}

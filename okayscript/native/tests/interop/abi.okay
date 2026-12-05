@@ -11,40 +11,40 @@ struct Big { long a; long b; long c; double d }      // 32 bytes: MEMORY
 struct Small { unsigned char a; bool b; short c }           // 4 bytes: one INTEGER eightbyte
 
 extern "C" {
-    int host_add(int a, int b)
-    double host_scale(double v, float by)
-    Vec3 host_cross(Vec3 a, Vec3 b)
-    Big host_big(Big b, long extra)
-    unsigned char host_narrow(unsigned char v)
-    void host_note(ptr<unsigned char> text, unsigned long length)
+    function host_add(int a, int b) -> int
+    function host_scale(double v, float by) -> double
+    function host_cross(Vec3 a, Vec3 b) -> Vec3
+    function host_big(Big b, long extra) -> Big
+    function host_narrow(unsigned char v) -> unsigned char
+    function host_note(ptr<unsigned char> text, unsigned long length)
 }
 
-export "C" int okay_add_i32(int a, int b) { return a + b }
-export "C" unsigned char okay_narrow(unsigned char a, signed char b, unsigned short c, bool d) {
+export "C" function okay_add_i32(int a, int b) -> int { return a + b }
+export "C" function okay_narrow(unsigned char a, signed char b, unsigned short c, bool d) -> unsigned char {
     if (d) { return (a as int + b as int + c as int) as unsigned char }
     return 7
 }
-export "C" float okay_mix(int a, float b, long c, double d) { return (a as float) * b + (c as double * d) as float }
-export "C" Vec3 okay_vec_add(Vec3 a, Vec3 b) { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
-export "C" float okay_vec_dot(ptr<Vec3> a, ptr<Vec3> b) {
+export "C" function okay_mix(int a, float b, long c, double d) -> float { return (a as float) * b + (c as double * d) as float }
+export "C" function okay_vec_add(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+export "C" function okay_vec_dot(ptr<Vec3> a, ptr<Vec3> b) -> float {
     unsafe { return a[0].x * b[0].x + a[0].y * b[0].y + a[0].z * b[0].z }
 }
-export "C" Pair okay_pair(long a, long b) { return Pair { a = b, b = a } }
-export "C" Mixed okay_mixed(Mixed m) { return Mixed { n = m.n * 2, w = m.w * 2.0, d = m.d * 2.0 } }
-export "C" FirstFloat okay_first_float(FirstFloat f) { return FirstFloat { d = f.d + 1.0, n = f.n + 1 } }
-export "C" Big okay_big(Big b) { return Big { a = b.d as long, b = b.a + b.b, c = b.c, d = b.a as double } }
-export "C" Small okay_small(Small s) { return Small { a = s.a + 1, b = !s.b, c = s.c * 2 } }
+export "C" function okay_pair(long a, long b) -> Pair { return Pair { a = b, b = a } }
+export "C" function okay_mixed(Mixed m) -> Mixed { return Mixed { n = m.n * 2, w = m.w * 2.0, d = m.d * 2.0 } }
+export "C" function okay_first_float(FirstFloat f) -> FirstFloat { return FirstFloat { d = f.d + 1.0, n = f.n + 1 } }
+export "C" function okay_big(Big b) -> Big { return Big { a = b.d as long, b = b.a + b.b, c = b.c, d = b.a as double } }
+export "C" function okay_small(Small s) -> Small { return Small { a = s.a + 1, b = !s.b, c = s.c * 2 } }
 // Ten integers and ten floats: rdi..r9 and xmm0..7, then the argument area in order.
-export "C" long okay_many(long a, long b, long c, long d, long e, long f, long g, long h, double x0, double x1, double x2, double x3,
-                         double x4, double x5, double x6, double x7, double x8, double x9, int i, int j) {
+export "C" function okay_many(long a, long b, long c, long d, long e, long f, long g, long h, double x0, double x1, double x2, double x3,
+                         double x4, double x5, double x6, double x7, double x8, double x9, int i, int j) -> long {
     double fs = x0 + x1 * 2.0 + x2 * 3.0 + x3 * 4.0 + x4 * 5.0 + x5 * 6.0 + x6 * 7.0 + x7 * 8.0 + x8 * 9.0 + x9 * 10.0
     return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + (i as long) * 9 + (j as long) * 10 + fs as long
 }
 // A struct passed by value after the registers are used up goes to the argument area whole.
-export "C" long okay_late_struct(long a, long b, long c, long d, long e, Pair p) { return a + b + c + d + e + p.a * 100 + p.b * 1000 }
+export "C" function okay_late_struct(long a, long b, long c, long d, long e, Pair p) -> long { return a + b + c + d + e + p.a * 100 + p.b * 1000 }
 
 // Calls into C.
-export "C" int okay_calls_host() {
+export "C" function okay_calls_host() -> int {
     unsafe {
         int s = host_add(40, 2)
         double v = host_scale(1.5, 2.0)
@@ -64,7 +64,7 @@ export "C" int okay_calls_host() {
 
 // Module state and the std runtime (print over write(2)) inside a host's process.
 unsigned long counter = 0
-export "C" unsigned long okay_count() {
+export "C" function okay_count() -> unsigned long {
     counter += 1
     print(counter)
     return counter

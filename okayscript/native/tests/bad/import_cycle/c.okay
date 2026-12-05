@@ -1,6 +1,6 @@
 module c
 import a
 
-public int three() {
+public function three() -> int {
     return 3
 }

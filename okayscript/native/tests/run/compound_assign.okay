@@ -2,7 +2,7 @@ module compound
 
 struct Box { int v }
 
-void main() {
+function main() {
     int x = 10
     x += 5
     x -= 3

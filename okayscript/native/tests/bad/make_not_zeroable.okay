@@ -2,6 +2,6 @@ module m
 
 enum Level { Low = 1, High = 2 }
 
-void main() {
+function main() {
     var l = Level()
 }

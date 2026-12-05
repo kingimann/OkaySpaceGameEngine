@@ -1,0 +1,90 @@
+module function_syntax
+
+// Declarations as written since 2026-12-05: `function Name(params) -> result`, nothing after the parameters for no
+// result, `-> ref T` for a place in a parameter, `throws E` after the result; `constructor` and `destructor` in a
+// struct or a class (`this` is implied in both).
+
+enum Problem { TooBig }
+
+interface Shape {
+    function Area(this) -> long
+    function Name(this) -> string_view { return "shape" }
+}
+
+struct Counter : Shape {
+    long n
+    long step
+    constructor(long start, long by = 1) {
+        n = start
+        step = by
+    }
+    destructor() { print(-n) }  // runs when the owner of the value ends
+    function Area(this) -> long { return n * step }
+    function Bump(ref this) { n += step }
+    function Slot(ref this) -> ref long { return n }
+}
+
+class Node {
+    string_view name
+    constructor(string_view n) { name = n }
+    destructor() { print(name) }
+}
+
+struct Box<T> {
+    T value
+    constructor(T v) { value = v }
+    function Get(this) -> T { return value }
+}
+
+extend Counter {
+    function Twice(this) -> long { return n * 2 }
+}
+
+function Pick<T>(T a, T b, bool second) -> T {
+    if (second) { return b }
+    return a
+}
+
+function Check(long x) -> long throws Problem {
+    if (x > 100) { throw Problem.TooBig }
+    return x
+}
+
+function Adder(long k) -> (long) => long {
+    return own (long x) => x + k
+}
+
+function Show(Shape s) { print(s.Area()) }
+
+function main() {
+    {
+        Counter c = Counter(5, 2)  // 5, step 2
+        c.Bump()                   // 7
+        c.Slot() += 1              // 8
+        print(c.n)                 // 8
+        print(c.Area())            // 16
+        print(c.Twice())           // 16
+        print(c.Name())            // shape
+        Show(c)                    // 16
+        Counter d = Counter(3)     // step 1 by default
+        print(d.Area())            // 3
+    }                              // d, then c end: -3, -8
+    {
+        Node a = Node("a")
+        Node b = a                 // the same object
+        print(b.name)              // a
+    }                              // the last reference ends: a
+    var bx = Box(41)
+    print(bx.Get() + 1)            // 42
+    print(Pick(3, 9, true))        // 9
+    print(Pick(2.5, 1.5, false))   // 2.5
+    var add = Adder(10)
+    print(add(5))                  // 15
+    try {
+        print(try Check(7))        // 7
+        print(try Check(500))      // throws: the next line is skipped
+        print(0)
+    } catch (Problem e) {
+        print(-1)                  // -1
+    }
+}

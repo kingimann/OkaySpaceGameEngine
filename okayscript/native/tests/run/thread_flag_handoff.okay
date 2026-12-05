@@ -7,7 +7,7 @@ import std.sync
 sync.Atomic<unsigned int> turn
 sync.Atomic<long>[8] data
 
-long Reader(long rounds) {
+function Reader(long rounds) -> long {
     long bad = 0
     for (long r = 0; r < rounds; r++) {
         while (turn.Load(sync.Order.Acquire) != 1) {
@@ -22,7 +22,7 @@ long Reader(long rounds) {
     return bad
 }
 
-void main() {
+function main() {
     var h = spawn Reader(2000)
     for (long r = 0; r < 2000; r++) {
         while (turn.Load(sync.Order.Acquire) != 0) {

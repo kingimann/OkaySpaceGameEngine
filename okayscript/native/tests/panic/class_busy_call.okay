@@ -6,12 +6,12 @@ class Bag {
     List<long> items
 }
 
-void Fill(ref List<long> l, Bag b) {
+function Fill(ref List<long> l, Bag b) {
     b.items = List<long>()
     l.Push(1)
 }
 
-void main() {
+function main() {
     Bag b = Bag()
     b.items.Push(5)
     print(b.items.Length())

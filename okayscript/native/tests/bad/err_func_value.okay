@@ -6,14 +6,14 @@ enum E {
     Fail,
 }
 
-int Get(int v) throws E {
+function Get(int v) -> int throws E {
     return v
 }
 
-int Apply((int) => int f) {
+function Apply((int) => int f) -> int {
     return f(1)
 }
 
-void main() {
+function main() {
     print(Apply(Get))
 }

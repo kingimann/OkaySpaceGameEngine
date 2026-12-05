@@ -1,14 +1,14 @@
 module float_widen_narrow
 
-double widen(float x) {
+function widen(float x) -> double {
     return x
 }
 
-void show(double v) {
+function show(double v) {
     print(v)
 }
 
-void main() {
+function main() {
     float a = 0.1
     double b = a
     print(b)

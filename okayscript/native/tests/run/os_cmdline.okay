@@ -6,7 +6,7 @@ import std.os.cmdline as cmdline
 // were worked out by hand from Microsoft's "Parsing C command-line arguments"; the round trips must give the arguments
 // back exactly. Also UTF-8 to UTF-16 and back (std.text), which every Windows call goes through.
 
-void Show(string_view line) {
+function Show(string_view line) {
     List<string> args = cmdline.Split(line)
     string out = string("")
     for (unsigned long i = 0; i < args.Length(); i++) {
@@ -17,7 +17,7 @@ void Show(string_view line) {
     print(out.AsStr())
 }
 
-void RoundTrip(string_view program, List<string> args) {
+function RoundTrip(string_view program, List<string> args) {
     string line = cmdline.Join(program, args)
     print(line.AsStr())
     List<string> back = cmdline.Split(line.AsStr())
@@ -28,7 +28,7 @@ void RoundTrip(string_view program, List<string> args) {
     print(same)
 }
 
-void main() {
+function main() {
     Show("prog a b c")
     Show("\"C:\\Program Files\\x.exe\" -v \"two words\"")
     Show("p a\\\\\\\"b")             // a\\\"b: three backslashes and a quote: one backslash and a quote

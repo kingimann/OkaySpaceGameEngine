@@ -15,7 +15,7 @@ const unsigned long kSpread = 0x9E3779B97F4A7C15
 
 // A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
 // around two multiplications by kSpread.
-public unsigned long HashU64(unsigned long x) {
+public function HashU64(unsigned long x) -> unsigned long {
     unsigned long h = x ^ (x >> 31)
     h = math.WrappingMul(h, kSpread)
     h = h ^ (h >> 29)
@@ -24,7 +24,7 @@ public unsigned long HashU64(unsigned long x) {
 }
 
 // The bytes of a string_view, one at a time into a running value, then mixed.
-public unsigned long HashStr(string_view s) {
+public function HashStr(string_view s) -> unsigned long {
     unsigned long h = math.WrappingMul(s.length, kSpread)
     for (unsigned long i = 0; i < s.length; i++) {
         h = math.WrappingMul(h ^ (s[i] as unsigned long), kSpread)
@@ -40,11 +40,11 @@ public struct List<T> {
     unsigned long count
     unsigned long room
 
-    public unsigned long Length(this) {
+    public function Length(this) -> unsigned long {
         return count
     }
     // Make room for at least `need` items in all.
-    public void Reserve(ref this, unsigned long need) {
+    public function Reserve(ref this, unsigned long need) {
         if (need <= room) {
             return
         }
@@ -60,7 +60,7 @@ public struct List<T> {
         }
         room = next
     }
-    public void Push(ref this, own T value) {
+    public function Push(ref this, own T value) {
         if (count == room) {
             Reserve(count + 1)
         }
@@ -70,7 +70,7 @@ public struct List<T> {
         count++
     }
     // The last item, taken out.
-    public T Pop(ref this) {
+    public function Pop(ref this) -> T {
         if (count == 0) {
             panic("Pop on an empty List")
         }
@@ -79,20 +79,20 @@ public struct List<T> {
             return items[count]
         }
     }
-    public ref T At(ref this, unsigned long i) {
+    public function At(ref this, unsigned long i) -> ref T {
         CheckIndex(i, count)
         unsafe {
             return items[i]
         }
     }
-    public ref T Get(this, unsigned long i) {
+    public function Get(this, unsigned long i) -> ref T {
         CheckIndex(i, count)
         unsafe {
             return items[i]
         }
     }
     // Put `value` in at index i (0 to Length()), moving the items from i on up by one.
-    public void Insert(ref this, unsigned long i, own T value) {
+    public function Insert(ref this, unsigned long i, own T value) {
         CheckIndex(i, count + 1)
         if (count == room) {
             Reserve(count + 1)
@@ -104,7 +104,7 @@ public struct List<T> {
         count++
     }
     // The item at index i, taken out; the items after it move down by one.
-    public T RemoveAt(ref this, unsigned long i) {
+    public function RemoveAt(ref this, unsigned long i) -> T {
         CheckIndex(i, count)
         unsafe {
             T value = items[i]
@@ -114,7 +114,7 @@ public struct List<T> {
         }
     }
     // Clean up every item; the room stays.
-    public void Clear(ref this) {
+    public function Clear(ref this) {
         if (NeedsCleanup<T>()) {
             for (unsigned long i = 0; i < count; i++) {
                 unsafe {
@@ -124,7 +124,7 @@ public struct List<T> {
         }
         count = 0
     }
-    public void Swap(ref this, unsigned long i, unsigned long j) {
+    public function Swap(ref this, unsigned long i, unsigned long j) {
         CheckIndex(i, count)
         CheckIndex(j, count)
         unsafe {
@@ -135,7 +135,7 @@ public struct List<T> {
     }
     // Sort into ascending order by `<` (for the types that have it: numbers, chars, and structs with a Compare
     // method). The same introsort as SortBy, with `<` compared in place instead of called through a function value.
-    public void Sort(ref this) {
+    public function Sort(ref this) {
         unsafe {
             SortItems(items, count, SortDepth(count), NaturalOrder<T> { unused = 0 })
         }
@@ -143,12 +143,12 @@ public struct List<T> {
     // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
     // is true when a must come first, as `<` is for Sort). Introsort (SortItems below), so O(n log n) for every
     // input. Not stable. Items are only swapped, never copied, so any T can be sorted.
-    public void SortBy(ref this, (T, T) => bool before) {
+    public function SortBy(ref this, (T, T) => bool before) {
         unsafe {
             SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
         }
     }
-    void Cleanup(ref this) {
+    destructor() {
         Clear()
         unsafe {
             Free(items as ptr<unsigned char>, room * SizeOf<T>())
@@ -163,13 +163,13 @@ public struct List<T> {
 // inlined), OrderByFunction through the caller's function value.
 struct NaturalOrder<T> {
     unsigned char unused
-    bool Before(this, T a, T b) {
+    function Before(this, T a, T b) -> bool {
         return a < b
     }
 }
 struct OrderByFunction<T> {
     ptr<(T, T) => bool> before  // the SortBy argument, which lives for the whole sort
-    bool Before(this, T a, T b) {
+    function Before(this, T a, T b) -> bool {
         unsafe {
             return before[0](a, b)
         }
@@ -177,7 +177,7 @@ struct OrderByFunction<T> {
 }
 
 // Twice the number of halvings of n: the depth at which introsort gives up on quicksort.
-unsigned long SortDepth(unsigned long count) {
+function SortDepth(unsigned long count) -> unsigned long {
     unsigned long depth = 0
     unsigned long n = count
     while (n > 1) {
@@ -190,7 +190,7 @@ unsigned long SortDepth(unsigned long count) {
 // Introsort (a textbook algorithm): quicksort with the median of three as the pivot, insertion sort for short runs,
 // and heapsort when the quicksort goes too deep, so it is O(n log n) for every input. Sorts the n items at `first`.
 // The loops walk pointers rather than indices (one add per step instead of a multiply and add per item reached).
-unsafe void SortItems<T, O>(ptr<T> first0, unsigned long n0, unsigned long depth0, O order) {
+unsafe function SortItems<T, O>(ptr<T> first0, unsigned long n0, unsigned long depth0, O order) {
     ptr<T> first = first0
     unsigned long n = n0
     unsigned long depth = depth0
@@ -262,13 +262,13 @@ unsafe void SortItems<T, O>(ptr<T> first0, unsigned long n0, unsigned long depth
 }
 
 // Swap the items at two places.
-unsafe void SwapAt<T>(ptr<T> x, ptr<T> y) {
+unsafe function SwapAt<T>(ptr<T> x, ptr<T> y) {
     T t = x[0]
     x[0] = y[0]
     y[0] = t
 }
 
-unsafe void HeapSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
+unsafe function HeapSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
     unsigned long start = n / 2
     while (start > 0) {
         start--
@@ -282,7 +282,7 @@ unsafe void HeapSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
     }
 }
 
-unsafe void SiftDownItems<T, O>(ptr<T> a, unsigned long at, unsigned long n, O order) {
+unsafe function SiftDownItems<T, O>(ptr<T> a, unsigned long at, unsigned long n, O order) {
     unsigned long root = at
     while (root * 2 + 1 < n) {
         unsigned long child = root * 2 + 1
@@ -309,11 +309,11 @@ public struct Map<K, V> {
     unsigned long used
     unsigned long room
 
-    public unsigned long Length(this) {
+    public function Length(this) -> unsigned long {
         return count
     }
     // The slot that holds `key`, or room when there is none.
-    unsigned long Find(this, K key) {
+    function Find(this, K key) -> unsigned long {
         if (room == 0) {
             return room
         }
@@ -329,11 +329,11 @@ public struct Map<K, V> {
         }
         return room
     }
-    public bool Has(this, K key) {
+    public function Has(this, K key) -> bool {
         return Find(key) != room
     }
     // The value of `key`, to read or to change; a panic when the Map has no such key (ask Has first).
-    public ref V Get(this, K key) {
+    public function Get(this, K key) -> ref V {
         unsigned long i = Find(key)
         if (i == room) {
             panic("the Map has no such key")
@@ -342,7 +342,7 @@ public struct Map<K, V> {
             return vals[i]
         }
     }
-    public ref V At(ref this, K key) {
+    public function At(ref this, K key) -> ref V {
         unsigned long i = Find(key)
         if (i == room) {
             panic("the Map has no such key")
@@ -352,7 +352,7 @@ public struct Map<K, V> {
         }
     }
     // Set the value of `key` (the old value, if any, is cleaned up; so is the key passed when the Map has it already).
-    public void Set(ref this, own K key, own V value) {
+    public function Set(ref this, own K key, own V value) {
         if ((used + 1) * 4 > room * 3) {
             Grow()
         }
@@ -382,7 +382,7 @@ public struct Map<K, V> {
         count++
     }
     // Remove `key` and clean up its key and value; false when the Map has no such key.
-    public bool Remove(ref this, K key) {
+    public function Remove(ref this, K key) -> bool {
         unsigned long i = Find(key)
         if (i == room) {
             return false
@@ -396,16 +396,16 @@ public struct Map<K, V> {
         return true
     }
     // The slots, to go through everything: for s from 0 to Slots(), the full ones (Filled(s)) hold KeyAt(s), ValueAt(s).
-    public unsigned long Slots(this) {
+    public function Slots(this) -> unsigned long {
         return room
     }
-    public bool Filled(this, unsigned long slot) {
+    public function Filled(this, unsigned long slot) -> bool {
         CheckIndex(slot, room)
         unsafe {
             return state[slot] == 1
         }
     }
-    public ref K KeyAt(this, unsigned long slot) {
+    public function KeyAt(this, unsigned long slot) -> ref K {
         CheckIndex(slot, room)
         unsafe {
             if (state[slot] != 1) {
@@ -414,7 +414,7 @@ public struct Map<K, V> {
             return keys[slot]
         }
     }
-    public ref V ValueAt(ref this, unsigned long slot) {
+    public function ValueAt(ref this, unsigned long slot) -> ref V {
         CheckIndex(slot, room)
         unsafe {
             if (state[slot] != 1) {
@@ -423,7 +423,7 @@ public struct Map<K, V> {
             return vals[slot]
         }
     }
-    void Grow(ref this) {
+    function Grow(ref this) {
         unsigned long next = room * 2
         if (next < 8) {
             next = 8
@@ -461,7 +461,7 @@ public struct Map<K, V> {
             Free(oldVals as ptr<unsigned char>, oldRoom * SizeOf<V>())
         }
     }
-    void Cleanup(ref this) {
+    destructor() {
         unsafe {
             for (unsigned long s = 0; s < room; s++) {
                 if (state[s] == 1) {

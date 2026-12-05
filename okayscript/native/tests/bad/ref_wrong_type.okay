@@ -1,8 +1,8 @@
 module m
 
-void Inc(ref long n) { n++ }
+function Inc(ref long n) { n++ }
 
-void main() {
+function main() {
     int a = 1
     Inc(ref a)
 }

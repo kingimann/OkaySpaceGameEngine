@@ -9,14 +9,14 @@ class Node {
     Node? next
 }
 
-void Pair(long a, long b) {
+function Pair(long a, long b) {
     var x = Node { id = a, next = Optional<Node>.None }
     var y = Node { id = b, next = Optional<Node>.None }
     x.next = Optional<Node>.Has(y)
     y.next = Optional<Node>.Has(x)  // a cycle: neither ends
 }
 
-void main() {
+function main() {
     Pair(1, 2)
     Pair(3, 4)
     var ring = Node { id = 5, next = Optional<Node>.None }

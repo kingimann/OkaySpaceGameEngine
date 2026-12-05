@@ -3,11 +3,11 @@ import std.thread
 class Counter {
     long n
 }
-long Bump(own Counter c) {
+function Bump(own Counter c) -> long {
     c.n += 1
     return c.n
 }
-void main() {
+function main() {
     Counter c = Counter()
     var h = spawn Bump(c)
     print(h.Join())

@@ -5,6 +5,6 @@ public enum Code : unsigned char {
     Down = 99,
 }
 
-public int Number(Code c) {
+public function Number(Code c) -> int {
     return c as int
 }

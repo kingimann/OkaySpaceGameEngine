@@ -1,6 +1,6 @@
 module shifts
 
-void main() {
+function main() {
     unsigned char x = 1
     x = x << 7
     print(x)

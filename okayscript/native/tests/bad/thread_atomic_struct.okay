@@ -6,6 +6,6 @@ struct Pair {
     long b
 }
 
-void main() {
+function main() {
     sync.Atomic<Pair> p = sync.Atomic<Pair>(Pair())
 }

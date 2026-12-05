@@ -32,6 +32,12 @@ bool BehindRawPointer(const Expr& e) {
 
 // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
+// The name a method is shown by: the constructor and the destructor are the methods Init and Cleanup inside the
+// compiler (names a program cannot write since 2026-12-05).
+std::string MemberWord(const std::string& name) {
+    return name == "Init" ? "constructor" : name == "Cleanup" ? "destructor" : name;
+}
+
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
     // a closure may own its captures, an interface value its struct, a type parameter anything (section 29); a class
@@ -951,7 +957,8 @@ private:
             const int sid = t->structId;
             for (const FuncDecl& md : ed.methods) {
                 if (md.name == "Init" || md.name == "Cleanup")
-                    Fail("OS2046", md.line, md.col, "`" + md.name + "` belongs in the declaration of " + si.name + ", not in `extend`");
+                    Fail("OS2046", md.line, md.col, "the " + MemberWord(md.name) + " belongs in the declaration of " + si.name +
+                                                        ", not in `extend`");
                 DeclareMethod(sid, md, ms);
             }
             for (const auto& r : ed.implements) P.structs[static_cast<std::size_t>(sid)].extendImplements.push_back({r, ms.name});
@@ -1027,9 +1034,11 @@ private:
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
     static std::string Shape(const FuncInfo& want, const std::string&) {
-        std::string out = "`" + want.result->name + " " + want.name + "(" + ModeWord(want.modes[0]) + "this";
+        std::string out = "`function " + want.name + "(" + ModeWord(want.modes[0]) + "this";
         for (std::size_t k = 1; k < want.params.size(); ++k) out += ", " + ModeWord(want.modes[k]) + want.params[k]->name;
-        return out + ")`";
+        out += ")";
+        if (want.result && want.result->kind != Type::Kind::Void) out += " -> " + want.result->name;
+        return out + "`";
     }
     // Whether a value of type t can be seen as interface `iface`: a struct that implements it, or a type parameter
     // constrained by it.
@@ -1495,27 +1504,29 @@ private:
 
     // A method of struct `sid` (a non-generic struct, or an instance of a generic one): a function whose first
     // parameter is `this`, named "Struct.Method" in messages and "module.Struct.Method" in the executable.
+    // A function's name in messages: `P.constructor` and `P.destructor` for those two, else the name as written.
+    static std::string ShownName(const FuncInfo& f) {
+        return f.methodOf >= 0 && (f.decl->name == "Init" || f.decl->name == "Cleanup") ? f.display : f.decl->name;
+    }
     int DeclareMethod(int sid, const FuncDecl& md, const ModScope& ms, const std::map<std::string, const Type*>* ifaceBind = nullptr) {
         StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
         auto dup = si.methods.find(md.name);
+        const bool special = md.name == "Init" || md.name == "Cleanup";  // the constructor or the destructor
         if (dup != si.methods.end())
             Fail("OS2004", md.line, md.col,
-                 "`" + md.name + "` is already defined in " + si.name + " (line " +
-                     std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")");
+                 (special ? si.name + " already has a " + MemberWord(md.name) : "`" + md.name + "` is already defined in " + si.name) +
+                     " (line " + std::to_string(P.funcs[static_cast<std::size_t>(dup->second)].decl->line) + ")" +
+                     (md.name == "Init" ? ": one constructor per type (default values give it optional parameters)" : ""));
         for (const FieldDecl& fd : si.decl->fields)
-            if (fd.name == md.name)
+            if (!special && fd.name == md.name)
                 Fail("OS2004", md.line, md.col, "`" + md.name + "` is already a field of " + si.name + " (line " +
                                                     std::to_string(fd.line) + ")");
-        if (md.name == "Cleanup" && (md.thisMode != ParamMode::Ref || !md.params.empty() || md.result))
-            Fail("OS2046", md.line, md.col, "a Cleanup method is written `void Cleanup(ref this)`");
-        if (md.name == "Init" && (md.thisMode != ParamMode::Ref || md.result))
-            Fail("OS2046", md.line, md.col, "an Init method is written `void Init(ref this, ...)`");
         if (si.isClass && md.thisMode == ParamMode::Own)
             Fail("OS2096", md.line, md.col, "a method of the class " + si.name + " cannot take `own this`: `this` is a "
                                             "reference to the object, which other references may share");
         FuncInfo fi;
         fi.name = md.name;
-        fi.display = si.name + "." + md.name;
+        fi.display = si.name + "." + MemberWord(md.name);
         fi.module = ms.name;
         fi.file = ms.file;
         fi.decl = &md;
@@ -2526,7 +2537,7 @@ private:
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
         if (f.decl->result && f.module != "std.sync")
-            GuardStays(f.result, "the result of `" + f.decl->name + "`", f.decl->result->line, f.decl->result->col);
+            GuardStays(f.result, "the result of `" + ShownName(f) + "`", f.decl->result->line, f.decl->result->col);
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
@@ -2540,14 +2551,15 @@ private:
             f.error = Resolve(er, ms);
             ErrorType(f.error, er.line, er.col);
             auto refuse = [&](const std::string& why) {
-                Fail("OS2095", er.line, er.col, "`" + f.decl->name + "` cannot throw: " + why);
+                Fail("OS2095", er.line, er.col, "`" + ShownName(f) + "` cannot throw: " + why);
             };
             if (f.cAbi)
                 refuse("an `export \"C\"` function is called by C, which cannot see an error of ours (return an error "
                        "code instead: catch the error inside and return a number)");
             if (f.methodOf >= 0 && (f.decl->name == "Init" || f.decl->name == "Cleanup"))
-                refuse(f.decl->name == "Init" ? "`T(args)` cannot pass an error (write a function that makes the value and throws)"
-                                              : "a cleanup runs on every way out, where no one could handle the error");
+                refuse(f.decl->name == "Init" ? "a constructor cannot pass an error: `T(args)` has no `try` (write a function "
+                                                "that makes the value and throws)"
+                                              : "a destructor runs on every way out, where no one could handle the error");
         }
         std::set<std::string> names;
         for (const Param& p : f.decl->params) {
@@ -3373,7 +3385,7 @@ private:
                 if (bt && bt->isClass) {  // a field of a class object: changeable through any reference (design note 38)
                     if (bt->shareable && !InOwnInit(bt))
                         FailAt("OS2098", *root, "`" + root->text + "` is a field of the shareable class " + bt->name +
-                                                    ": it is set by Init and then only read, as several threads may read it "
+                                                    ": it is set by the constructor and then only read, as several threads may read it "
                                                     "at once (keep what changes in an Atomic or a Mutex field)");
                     return -1;
                 }
@@ -3395,7 +3407,7 @@ private:
                 FailAt("OS2006", call, "`[ ]` on " + si.name + " lends its items to be read only (it has no `At` method)");
             FuncInfo& g = P.funcs[static_cast<std::size_t>(at->second)];
             if (!g.refResult || g.modes[0] != ParamMode::Ref || g.decl->params.size() != 1)
-                FailAt("OS2065", call, "`" + g.display + "` cannot be the `[ ]` operator for a change: it is written `ref T At(ref this, I index)`");
+                FailAt("OS2065", call, "`" + g.display + "` cannot be the `[ ]` operator for a change: it is written `function At(ref this, I index) -> ref T`");
             if (!IsTemporary(recv)) {
                 int r = Changeable(recv);
                 if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
@@ -4065,8 +4077,8 @@ private:
                 const std::string method = hasGet ? "Get" : "At";
                 const FuncInfo& g = P.funcs[static_cast<std::size_t>(si.methods.at(method))];
                 if (!g.refResult || g.decl->params.size() != 1)
-                    Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `[ ]` operator: it is written `ref T " + method +
-                                                      "(" + (method == "At" ? "ref this" : "this") + ", I index)`");
+                    Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `[ ]` operator: it is written `function " + method +
+                                                      "(" + (method == "At" ? "ref this" : "this") + ", I index) -> ref T`");
                 e.kids[0]->prechecked = true;
                 std::unique_ptr<Expr> recv = std::move(e.kids[0]);
                 std::vector<std::unique_ptr<Expr>> args;
@@ -4338,8 +4350,8 @@ private:
         const std::size_t want1 = unary ? 0 : 1;
         if (g.decl->params.size() != want1 || g.modes[0] != ParamMode::Read || g.refResult)
             Fail("OS2065", e.line, e.col,
-                 "`" + g.display + "` cannot be the `" + op + "` operator: it is written `T " + method + "(this" +
-                     (unary ? "" : ", T other") + ")`");
+                 "`" + g.display + "` cannot be the `" + op + "` operator: it is written `function " + method + "(this" +
+                     (unary ? "" : ", T other") + ") -> T`");
         if (method == "Equals" && g.result != boolT)
             Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `" + op + "` operator: it must return bool");
         if (method == "Compare" && !(g.result->IsInt() && g.result->isSigned))
@@ -4516,7 +4528,15 @@ private:
         if (bt->kind == Type::Kind::Struct) {
             DefaultMember(base, member, callee.line, callee.col);
             const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
-            auto m = si.methods.find(member);
+            if (member == "constructor" || member == "destructor") {
+                if (member == "destructor")
+                    Fail("OS2045", callee.line, callee.col,
+                         "the destructor runs by itself when the owner of the value ends; it is not called by hand");
+                Fail("OS2045", callee.line, callee.col,
+                     "the constructor runs when the value is made (`" + si.name + "(..)`); it is not called by hand");
+            }
+            // Init and Cleanup are the compiler's names of the constructor and the destructor, not methods to call.
+            auto m = member == "Init" || member == "Cleanup" ? si.methods.end() : si.methods.find(member);
             if (m == si.methods.end()) {
                 for (const FieldInfo& f : si.fields) {
                     if (f.name != member || (f.type->kind != Type::Kind::Func && f.type->kind != Type::Kind::CFunc)) continue;
@@ -4526,9 +4546,6 @@ private:
                 }
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
-            if (member == "Cleanup")
-                Fail("OS2045", callee.line, callee.col,
-                     "Cleanup runs by itself when the owner of the value ends; it is not called by hand");
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
@@ -4804,7 +4821,7 @@ private:
                 return false;
             }
             if (si.methods.count("Init")) {
-                why = si.name + " is made by its Init method: write " + si.name + "(..) with Init's arguments";
+                why = si.name + " is made by its constructor: write " + si.name + "(..) with the constructor's arguments";
                 return false;
             }
             return FieldsZeroable(si, why);
@@ -4870,7 +4887,7 @@ private:
         const Type* t = nullptr;
         int sid = FindNamed(name, *mod, kFindStruct, callee.line, callee.col);
         if (sid >= 0 && P.structs[static_cast<std::size_t>(sid)].isGeneric && callee.typeArgs.empty()) {
-            // `Box(5)`: the type arguments from the Init method's parameters
+            // `Box(5)`: the type arguments from the constructor's parameters
             const StructInfo& tp = P.structs[static_cast<std::size_t>(sid)];
             const FuncDecl* init = nullptr;
             for (const FuncDecl& m : tp.decl->methods)
@@ -4886,7 +4903,7 @@ private:
             }
             if (e.kids.size() - 1 > params.size() || e.kids.size() - 1 < needed)
                 Fail("OS2005", callee.line, callee.col,
-                     "`" + tp.name + ".Init` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
+                     "the constructor of `" + tp.name + "` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
             std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
             instLine_ = callee.line;
             instCol_ = callee.col;
@@ -4934,12 +4951,12 @@ private:
         if (nargs != 0)
             Fail("OS2005", callee.line, callee.col,
                  "`" + t->name + "()` makes a value that starts as zeros and takes no arguments" +
-                     (t->kind == Type::Kind::Struct ? " (" + t->name + " has no Init method)" : std::string()));
+                     (t->kind == Type::Kind::Struct ? " (" + t->name + " has no constructor)" : std::string()));
         std::string why;
         if (t->isClass) {  // a new object: zeros, then the field starting values (design note 38)
             if (!FieldsZeroable(P.structs[static_cast<std::size_t>(t->structId)], why))
                 Fail("OS2054", callee.line, callee.col, "the fields of a new " + t->name + " cannot start as zeros: " + why +
-                                                            " (give the field a starting value, or " + t->name + " an Init method)");
+                                                            " (give the field a starting value, or " + t->name + " a constructor)");
             return t;
         }
         if (!Zeroable(t, why)) Fail("OS2054", callee.line, callee.col, t->name + " cannot start as zeros: " + why);

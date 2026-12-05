@@ -60,8 +60,8 @@ std::string VerifyCode(std::vector<okayscript::Instr> code, int maxStack = 4,
 }
 
 const char* kProgram =
-    "class Counter {\n  public int n = 2;\n  static int made = 0;\n  Counter(int start) { n = start; made++; }\n"
-    "  public int Next() { n += 1; return n; }\n  public static string Kind() { return \"counter\"; }\n}\n"
+    "class Counter {\n  public int n = 2;\n  static int made = 0;\n  constructor(int start) { n = start; made++; }\n"
+    "  public function Next() -> int { n += 1; return n; }\n  public static function Kind() -> string { return \"counter\"; }\n}\n"
     "function add(a, b = 10) { return a + b; }\n"
     "function gen(k) { for (var i = 0; i < k; i++) { yield i * i; } }\n"
     "var c = new Counter(5)\nprint(c.Next(), c.Next(), Counter.made, Counter.Kind())\n"

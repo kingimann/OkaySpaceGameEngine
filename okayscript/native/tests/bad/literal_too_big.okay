@@ -1,5 +1,5 @@
 module toobig
 
-void main() {
+function main() {
     unsigned char b = 256
 }

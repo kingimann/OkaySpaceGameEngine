@@ -8,16 +8,16 @@ import std.mem
 class Vec {
     long x
     long y
-    void Init(ref this, long a, long b) {
+    constructor(long a, long b) {
         x = a
         y = b
     }
-    Vec Plus(this, Vec o) { return Vec(x + o.x, y + o.y) }
-    Vec Minus(this, Vec o) { return Vec(x - o.x, y - o.y) }
-    Vec Times(this, long k) { return Vec(x * k, y * k) }
-    Vec Negate(this) { return Vec(-x, -y) }
-    bool Equals(this, Vec o) { return x == o.x && y == o.y }
-    int Compare(this, Vec o) {
+    function Plus(this, Vec o) -> Vec { return Vec(x + o.x, y + o.y) }
+    function Minus(this, Vec o) -> Vec { return Vec(x - o.x, y - o.y) }
+    function Times(this, long k) -> Vec { return Vec(x * k, y * k) }
+    function Negate(this) -> Vec { return Vec(-x, -y) }
+    function Equals(this, Vec o) -> bool { return x == o.x && y == o.y }
+    function Compare(this, Vec o) -> int {
         long a = x * x + y * y
         long b = o.x * o.x + o.y * o.y
         if (a < b) return -1
@@ -28,10 +28,10 @@ class Vec {
 
 class Name {
     string text
-    void Init(ref this, string_view s) {
+    constructor(string_view s) {
         text = string(s)
     }
-    bool Equals(this, Name o) {
+    function Equals(this, Name o) -> bool {
         return text.Length() == o.text.Length()
     }
 }
@@ -43,21 +43,21 @@ class Plain {
 // A struct that owns heap memory: `+` joins two texts into a new one.
 struct Text {
     string s
-    void Init(ref this, string_view t) {
+    constructor(string_view t) {
         s = string(t)
     }
-    Text Plus(this, Text o) {
+    function Plus(this, Text o) -> Text {
         Text r = Text("")
         r.s.Append(s.AsStr())
         r.s.Append(o.s.AsStr())
         return r
     }
-    bool Equals(this, Text o) {
+    function Equals(this, Text o) -> bool {
         return s.Equals(o.s)
     }
 }
 
-void Run() {
+function Run() {
     Vec a = Vec(1, 2)
     Vec b = Vec(3, 4)
     Vec c = a + b + Vec(10, 10) - Vec(1, 1)
@@ -83,7 +83,7 @@ void Run() {
     print(mem.LiveObjects())      // a, b, c, d, x, y, p (q is p)
 }
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())      // 0
     print(mem.LiveBlocks())       // 0

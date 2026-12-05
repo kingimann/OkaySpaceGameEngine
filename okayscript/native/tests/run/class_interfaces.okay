@@ -4,37 +4,37 @@ import std.mem
 // A class implements interfaces like a struct does (design note 38). The interface value holds the reference (one
 // count), so the object stays alive while either the class reference or the interface value does.
 interface Shape {
-    double Area(this)
-    void Grow(ref this, double by)
+    function Area(this) -> double
+    function Grow(ref this, double by)
 }
 
 class Circle : Shape {
     double r
-    void Init(ref this, double r0) {
+    constructor(double r0) {
         r = r0
     }
-    double Area(this) {
+    function Area(this) -> double {
         return r * r * 3.0
     }
-    void Grow(ref this, double by) {
+    function Grow(ref this, double by) {
         r = r + by
     }
-    void Cleanup(ref this) {
+    destructor() {
         print("circle gone")
     }
 }
 
 struct Square : Shape {
     double side
-    double Area(this) {
+    function Area(this) -> double {
         return side * side
     }
-    void Grow(ref this, double by) {
+    function Grow(ref this, double by) {
         side = side + by
     }
 }
 
-double Total(List<Shape> shapes) {
+function Total(List<Shape> shapes) -> double {
     double t = 0.0
     for (unsigned long i = 0; i < shapes.Length(); i++) {
         t = t + shapes.Get(i).Area()
@@ -42,12 +42,12 @@ double Total(List<Shape> shapes) {
     return t
 }
 
-Shape Bigger(Circle c) {
+function Bigger(Circle c) -> Shape {
     c.Grow(1.0)
     return c
 }
 
-void Run() {
+function Run() {
     Circle c = Circle(2.0)
     Shape s = c
     s.Grow(1.0)               // through the interface: the same object
@@ -72,7 +72,7 @@ void Run() {
     print("cleared")
 }
 
-void main() {
+function main() {
     Run()                     // the 4.0 circle ends with c, s, k's scope, t
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

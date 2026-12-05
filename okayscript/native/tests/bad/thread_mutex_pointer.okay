@@ -3,5 +3,5 @@ import std.sync
 
 sync.Mutex<ptr<unsigned char>> m
 
-void main() {
+function main() {
 }

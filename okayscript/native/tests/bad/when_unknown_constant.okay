@@ -1,6 +1,6 @@
 module when_unknown_constant
 // `when` tests only the build constants.
-void main() {
+function main() {
     when platform == linux {
         print(1)
     }

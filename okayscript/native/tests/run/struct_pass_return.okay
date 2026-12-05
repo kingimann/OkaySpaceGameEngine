@@ -2,20 +2,20 @@ module passreturn
 
 struct Vec2 { int x; int y }
 
-Vec2 add(Vec2 a, Vec2 b) {
+function add(Vec2 a, Vec2 b) -> Vec2 {
     return Vec2 { x = a.x + b.x, y = a.y + b.y }
 }
 
-Vec2 scale(Vec2 v, int k) {
+function scale(Vec2 v, int k) -> Vec2 {
     var r = v
     r.x *= k
     r.y *= k
     return r
 }
 
-int dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y }
+function dot(Vec2 a, Vec2 b) -> int { return a.x * b.x + a.y * b.y }
 
-void main() {
+function main() {
     var r = add(Vec2 { x = 1, y = 2 }, Vec2 { x = 10, y = 20 })
     print(r.x)
     print(r.y)

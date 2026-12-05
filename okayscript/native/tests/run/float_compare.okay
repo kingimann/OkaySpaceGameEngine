@@ -1,6 +1,6 @@
 module float_compare
 
-void main() {
+function main() {
     double a = 1.5
     double b = 2.5
     print(a < b)

@@ -1,14 +1,14 @@
 module interface_base_needed
 // A struct that implements Solid needs Shape's methods too.
 interface Shape {
-    double Area(this)
+    function Area(this) -> double
 }
 interface Solid : Shape {
-    double Volume(this)
+    function Volume(this) -> double
 }
 struct Box : Solid {
-    double Volume(this) {
+    function Volume(this) -> double {
         return 1.0
     }
 }
-void main() {}
+function main() {}

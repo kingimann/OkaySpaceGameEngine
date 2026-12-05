@@ -10,7 +10,7 @@ struct Pos {
 
 class Tag {
     string text
-    void Init(ref this, string_view s) {
+    constructor(string_view s) {
         text = string(s)
     }
 }
@@ -23,16 +23,16 @@ class Thing {
     Thing? next
     List<string> notes
 
-    void Init(ref this, double x) {
+    constructor(double x) {
         at.x = x
     }
 }
 
-void Rename(Thing t, string_view s) {
+function Rename(Thing t, string_view s) {
     t.name = string(s)           // a field of an object is changed through any reference
 }
 
-void Run() {
+function Run() {
     Thing a = Thing(1.5)
     print(a.name.Length())       // 5
     print(a.at.x + a.at.y)       // 1.5
@@ -58,7 +58,7 @@ void Run() {
     print(mem.LiveObjects())     // a, b, the shared tag: 3 (both "none" tags ended)
 }
 
-void main() {
+function main() {
     Run()
     print(mem.LiveObjects())
     print(mem.LiveBlocks())

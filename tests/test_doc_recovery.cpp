@@ -151,7 +151,7 @@ static void RestoreQuestion(const std::string& dir) {
         const std::string folder = dir + "/rq_apply";
         KilledSession(folder, "killed", {EncodeBundle({{"graph", "/p/Assets/AI.okayvs", "# OkayVS graph\nnode 1 OnStart\n"},
                                                        {"scene", "/p/Assets/Scenes/Main.okayscene", "scene text"},
-                                                       {"closed", "/p/Assets/Hero.okay", "update(dt) { }\n"},
+                                                       {"closed", "/p/Assets/Hero.okay", "function update(dt) { }\n"},
                                                        {"closed", "untitled:4", "# OkayVS graph\n"},
                                                        {"closed-script", "untitled-script", "print(1)"}})});
         auto next = RestartedEditor(folder);
@@ -206,14 +206,14 @@ int main() {
     {
         std::vector<Buffer> docs = {
             {"graph", "untitled:3", "node 1 OnStart\n"},
-            {"script", "/proj/Assets/Hero.okay", "update(dt) { }\n"},
+            {"script", "/proj/Assets/Hero.okay", "function update(dt) { }\n"},
         };
         std::vector<Buffer> back;
         std::string err;
         CHECK(DecodeBundle(EncodeBundle(docs), back, &err));
         CHECK(back.size() == 2);
         CHECK(back[0].kind == "graph" && back[0].key == "untitled:3" && back[0].text == "node 1 OnStart\n");
-        CHECK(back[1].text == "update(dt) { }\n");
+        CHECK(back[1].text == "function update(dt) { }\n");
         CHECK(BufferWorthRestoring("changed", "saved", true));
         CHECK(!BufferWorthRestoring("same", "same", true));
         CHECK(BufferWorthRestoring("hello", "", false));

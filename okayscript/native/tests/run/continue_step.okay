@@ -1,6 +1,6 @@
 module continuestep
 
-void main() {
+function main() {
     int evens = 0
     for (int i = 0; i < 10; i++) {
         if (i % 2 == 1) { continue }     // the step i++ still runs

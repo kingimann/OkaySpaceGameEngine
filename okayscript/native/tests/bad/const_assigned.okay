@@ -2,6 +2,6 @@ module b10
 
 const LIMIT = 10
 
-void main() {
+function main() {
     LIMIT = 11
 }

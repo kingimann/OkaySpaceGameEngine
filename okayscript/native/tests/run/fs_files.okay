@@ -8,20 +8,20 @@ import std.fs
 // `try` block, so a failure prints the step and the error in words and the next step goes on. The expected output is
 // the same on linux-x64, linux-arm64 and windows-x64.
 
-void Done(string_view what) {
+function Done(string_view what) {
     string line = string(what)
     line.Append(": ok")
     print(line.AsStr())
 }
 
-void Failed(string_view what, os.IoError e) {
+function Failed(string_view what, os.IoError e) {
     string line = string(what)
     line.Append(": ")
     line.Append(os.ErrorText(e))
     print(line.AsStr())
 }
 
-void main() {
+function main() {
     string base = string("")
     if (!os.Env("OKAY_TEST_DIR", ref base)) {
         base.Append(".")

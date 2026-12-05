@@ -10,25 +10,25 @@ enum Err {
 
 struct Tag {
     long id
-    public void Cleanup(ref this) {
+    public destructor() {
         string line = string("cleanup ")
         line.AppendI64(id)
         print(line.AsStr())
     }
 }
 
-Tag MakeTag(long id) {
+function MakeTag(long id) -> Tag {
     return Tag { id = id }
 }
 
-long Use(Tag t, long v) throws Err {
+function Use(Tag t, long v) -> long throws Err {
     if (v < 0) {
         throw Err.Fail
     }
     return t.id + v
 }
 
-long Inner(long v) throws Err {
+function Inner(long v) -> long throws Err {
     Tag a = MakeTag(1)
     string s = string("heap text that needs a block")
     List<string> list = List<string>()
@@ -42,7 +42,7 @@ long Inner(long v) throws Err {
     return v + a.id
 }
 
-long Outer(long v) throws Err {
+function Outer(long v) -> long throws Err {
     Tag c = MakeTag(4)
     for (long i = 0; i < 3; i++) {
         Tag d = MakeTag(10 + i)
@@ -53,7 +53,7 @@ long Outer(long v) throws Err {
     return 0
 }
 
-void main() {
+function main() {
     print("ok run")
     print(Outer(5) catch -1)
     print("failing run")

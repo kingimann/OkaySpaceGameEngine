@@ -4,9 +4,9 @@ module err_func_value_mismatch
 enum E {
     Fail,
 }
-long Twice(long v) {
+function Twice(long v) -> long {
     return v * 2
 }
-void main() {
+function main() {
     (long) => long throws E f = Twice
 }

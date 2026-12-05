@@ -5,10 +5,10 @@ module varargs_struct_arg
 struct P { int x; int y }
 
 extern "C" {
-    int host_log(ptr<unsigned char> what, ...)
+    function host_log(ptr<unsigned char> what, ...) -> int
 }
 
-export "C" int okay_log() {
+export "C" function okay_log() -> int {
     string_view w = "p"
     var p = P { x = 1, y = 2 }
     unsafe { return host_log(w.Data(), p) }

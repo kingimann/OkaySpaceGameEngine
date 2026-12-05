@@ -1,0 +1,8 @@
+module ctor_twice
+
+struct P {
+    long x
+    constructor(long v) { x = v }
+    constructor() { x = 0 }
+}
+function main() { }

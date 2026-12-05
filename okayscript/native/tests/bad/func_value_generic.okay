@@ -1,8 +1,8 @@
 module func_value_generic
 // A generic function is not one function: it cannot be a value (section 29).
-T Id<T>(T x) {
+function Id<T>(T x) -> T {
     return x
 }
-void main() {
+function main() {
     (int) => int f = Id
 }

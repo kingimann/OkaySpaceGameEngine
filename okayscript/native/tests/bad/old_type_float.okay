@@ -1,7 +1,7 @@
 module old_type_float
 
 // f32 and f64 are refused; here f64, in an `as` cast
-void main() {
+function main() {
     int x = 3
     print(x as f64)
 }

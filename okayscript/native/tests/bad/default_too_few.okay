@@ -1,7 +1,7 @@
 module default_too_few
-int Add(int a, int b = 2, int c = 3) {
+function Add(int a, int b = 2, int c = 3) -> int {
     return a + b + c
 }
-void main() {
+function main() {
     print(Add())
 }

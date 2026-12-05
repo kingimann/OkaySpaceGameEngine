@@ -3,15 +3,15 @@ module class_method_panic
 // A panic inside a method of a class (design note 38): the trace names the method.
 class Ratio {
     long den
-    void Init(ref this, long d) {
+    constructor(long d) {
         den = d
     }
-    long Div(long v) {
+    function Div(long v) -> long {
         return v / den
     }
 }
 
-void main() {
+function main() {
     Ratio r = Ratio(2)
     print(r.Div(10))
     Ratio z = Ratio(0)

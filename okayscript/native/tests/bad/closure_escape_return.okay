@@ -1,7 +1,7 @@
 module closure_escape_return
 // A lambda that borrows a local cannot be returned: the local ends with the function (section 29).
-(int) => int F() {
+function F() -> (int) => int {
     int k = 2
     return (int x) => x + k
 }
-void main() {}
+function main() {}

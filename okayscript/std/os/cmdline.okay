@@ -7,7 +7,7 @@ module std.os.cmdline
 // uses them, and so do the kernel32 stand-ins of the tests. Our own code, written from Microsoft's documentation
 // "Parsing C command-line arguments" (the rules of the Microsoft C runtime since 2008) and CreateProcessW's page.
 
-bool IsBlank(unsigned char c) {
+function IsBlank(unsigned char c) -> bool {
     return c == 32 || c == 9  // space, tab
 }
 
@@ -18,7 +18,7 @@ bool IsBlank(unsigned char c) {
 // - inside a quoted part, "" gives one " and the part goes on;
 // - other backslashes are themselves.
 // "" alone is an empty argument.
-public List<string> Split(string_view line) {
+public function Split(string_view line) -> List<string> {
     List<string> out = List<string>()
     unsigned long i = 0
     unsigned long n = line.length
@@ -96,7 +96,7 @@ public List<string> Split(string_view line) {
 
 // Append `arg` to `line` so that Split gives it back as one argument: as it is when it has no space, tab, newline,
 // vertical tab or ", else in quotes with each " and the backslashes before it (and those at the end) escaped.
-public void AppendArgument(ref string line, string_view arg) {
+public function AppendArgument(ref string line, string_view arg) {
     bool plain = arg.length > 0
     for (unsigned long i = 0; i < arg.length; i++) {
         unsigned char c = arg[i]
@@ -140,7 +140,7 @@ public void AppendArgument(ref string line, string_view arg) {
 
 // The command line of `program` and `args`: the program in quotes when it has a space or a tab (its rule has no
 // escapes, so a program name cannot hold a "), then each argument after a space.
-public string Join(string_view program, List<string> args) {
+public function Join(string_view program, List<string> args) -> string {
     string line = string("")
     bool blank = false
     for (unsigned long i = 0; i < program.length; i++) {

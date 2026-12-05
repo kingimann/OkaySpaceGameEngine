@@ -4,7 +4,7 @@ import std.math
 // Comparative test (section 22, 32): the same work as matmul_bench.cpp, same checksums. C = A * B for 160 x 160 double
 // matrices kept row by row in Lists (the i-k-j loop order), 30 times with A changed each time. Our own code.
 
-void main() {
+function main() {
     unsigned long n = 160
     List<double> a = List<double>()
     List<double> b = List<double>()

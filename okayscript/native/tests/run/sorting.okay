@@ -2,7 +2,7 @@ module sorting
 
 const N = 8
 
-void sort(int[] a) {
+function sort(int[] a) {
     for (unsigned long i = 0; i + 1 < a.length; i++) {
         for (unsigned long j = 0; j + 1 < a.length - i; j++) {
             if (a[j] > a[j + 1]) {
@@ -14,7 +14,7 @@ void sort(int[] a) {
     }
 }
 
-void main() {
+function main() {
     int[N] data = [5, -2, 9, 0, 3, 3, -8, 7]
     sort(data)
     foreach (v in data) print(v)     // -8 -2 0 3 3 5 7 9

@@ -1,7 +1,7 @@
 module m_const_sizes
 import lib
 
-void main() {
+function main() {
     int[lib.N] arr = [1, 2, 3, 4]
     int total = 0
     foreach (v in arr) {

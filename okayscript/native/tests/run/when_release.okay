@@ -1,7 +1,7 @@
 module when_release
 
 // The `release` build constant follows `okayscript build --release` (this program's .flags).
-void main() {
+function main() {
     when release {
         print("release")
     }

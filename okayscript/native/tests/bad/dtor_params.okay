@@ -1,0 +1,7 @@
+module dtor_params
+
+struct P {
+    long x
+    destructor(long why) { }
+}
+function main() { }

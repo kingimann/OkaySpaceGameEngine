@@ -6,7 +6,7 @@ struct P {
     int x
 }
 
-void main() {
+function main() {
     Map<P, int> m = Map<P, int>()
     m.Set(P{x = 1}, 2)
 }

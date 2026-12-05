@@ -9,26 +9,26 @@ public struct Point {
 
 public int counter = 0
 
-public int add(int a, int b) {
+public function add(int a, int b) -> int {
     return a + b
 }
 
-public int square(int v) {
+public function square(int v) -> int {
     return v * v
 }
 
-public int dist2(Point p) {
+public function dist2(Point p) -> int {
     return p.x * p.x + p.y * p.y
 }
 
-public void bump() {
+public function bump() {
     counter += 1
 }
 
-public double scale(double v) {
+public function scale(double v) -> double {
     return v * 2.0
 }
 
-public Point make(int x, int y) {
+public function make(int x, int y) -> Point {
     return Point { x = x, y = y }
 }

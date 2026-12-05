@@ -1,6 +1,6 @@
 module b16
 
-void main() {
+function main() {
     char c = 'a'
     print(c as unsigned char)
 }

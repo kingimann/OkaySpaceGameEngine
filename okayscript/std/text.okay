@@ -12,13 +12,13 @@ public struct string {
     unsigned long room
 
     // A string holding a copy of `s`.
-    public void Init(ref this, string_view s) {
+    public constructor(string_view s) {
         Append(s)
     }
-    public unsigned long Length(this) {
+    public function Length(this) -> unsigned long {
         return count
     }
-    public void Reserve(ref this, unsigned long need) {
+    public function Reserve(ref this, unsigned long need) {
         if (need <= room) {
             return
         }
@@ -39,7 +39,7 @@ public struct string {
         }
         room = next
     }
-    public void Append(ref this, string_view s) {
+    public function Append(ref this, string_view s) {
         Reserve(count + s.length)
         unsafe {
             CopyBytes(bytes + count, s.Data(), s.length)
@@ -49,7 +49,7 @@ public struct string {
     // `n` bytes from `p` (the caller makes sure they are there; std.fs and std.os read the OS's bytes with it).
     // When p is already the end of the text (the OS wrote the bytes into the room Reserve made, as File.Read does),
     // they are only counted.
-    public unsafe void AppendBytes(ref this, ptr<unsigned char> p, unsigned long n) {
+    public unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n) {
         Reserve(count + n)
         if (p as unsigned long != (bytes + count) as unsigned long) {
             CopyBytes(bytes + count, p, n)
@@ -58,7 +58,7 @@ public struct string {
     }
     // `n` UTF-16 code units from `p` (RFC 2781; Windows text, design note 28) as UTF-8. A surrogate without its pair
     // becomes U+FFFD (it has no UTF-8 form).
-    public unsafe void AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n) {
+    public unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n) {
         unsigned long i = 0
         while (i < n) {
             unsigned int u = p[i] as unsigned int
@@ -74,20 +74,20 @@ public struct string {
         }
     }
     // One char, as its UTF-8 bytes.
-    public void Push(ref this, char c) {
+    public function Push(ref this, char c) {
         Reserve(count + 4)
         unsafe {
             count = count + Utf8Encode(c as unsigned int, bytes + count)
         }
     }
-    public void PushByte(ref this, unsigned char b) {
+    public function PushByte(ref this, unsigned char b) {
         Reserve(count + 1)
         unsafe {
             bytes[count] = b
         }
         count++
     }
-    public void AppendU64(ref this, unsigned long v) {
+    public function AppendU64(ref this, unsigned long v) {
         unsigned char[20] digits
         unsigned long n = 0
         unsigned long x = v
@@ -108,7 +108,7 @@ public struct string {
             }
         }
     }
-    public void AppendI64(ref this, long v) {
+    public function AppendI64(ref this, long v) {
         if (v < 0) {
             PushByte(45)
             // the magnitude of the most negative long does not fit a long, but it does fit an unsigned long
@@ -118,7 +118,7 @@ public struct string {
         AppendU64(v as unsigned long)
     }
     // The shortest text that reads back as v (what `print` shows for a double).
-    public void AppendF64(ref this, double v) {
+    public function AppendF64(ref this, double v) {
         unsigned char[64] text
         unsafe {
             unsigned long n = FormatF64(v, &text[0])
@@ -128,7 +128,7 @@ public struct string {
         }
     }
     // The text, as a string_view (see the note at the top: it points into this string).
-    public string_view AsStr(this) {
+    public function AsStr(this) -> string_view {
         string_view s = ""
         unsafe {
             ptr<unsigned long> w = &s as ptr<unsigned long>
@@ -138,19 +138,19 @@ public struct string {
         return s
     }
     // Bytes from..to of the text (a panic when the range is outside it), as a string_view that points into this string.
-    public string_view Slice(this, unsigned long from, unsigned long to) {
+    public function Slice(this, unsigned long from, unsigned long to) -> string_view {
         return AsStr()[from..to]
     }
-    public void Clear(ref this) {
+    public function Clear(ref this) {
         count = 0
     }
-    public bool Equals(this, string other) {
+    public function Equals(this, string other) -> bool {
         return AsStr() == other.AsStr()
     }
-    public unsigned long Hash(this) {
+    public function Hash(this) -> unsigned long {
         return HashStr(AsStr())
     }
-    void Cleanup(ref this) {
+    destructor() {
         unsafe {
             Free(bytes, room)
             bytes = 0 as ptr<unsigned char>
@@ -162,7 +162,7 @@ public struct string {
 
 // The whole number written in s (an optional - or +, then the digits 0-9), into `out`; false (and out unchanged) when
 // s is not one or it does not fit a long.
-public bool ParseI64(string_view s, ref long out) {
+public function ParseI64(string_view s, ref long out) -> bool {
     unsigned long i = 0
     bool negative = false
     if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
@@ -201,7 +201,7 @@ public bool ParseI64(string_view s, ref long out) {
 // `e` or `E` with an optional sign and digits) into `out`, rounded to the nearest double (ties to even), as C's strtod
 // does; false (and out unchanged) when s is not one. Too large gives +-inf, too close to zero the nearest subnormal or
 // +-0 (ParseF64Status says when that happened).
-public bool ParseF64(string_view s, ref double out) {
+public function ParseF64(string_view s, ref double out) -> bool {
     return ParseF64Status(s, ref out) != 1
 }
 
@@ -216,7 +216,7 @@ public bool ParseF64(string_view s, ref double out) {
 // quotient and a remainder, which give the 53-bit result, the rounding bit and whether anything is left. Our own code,
 // from IEEE 754's rounding rule, the C standard's strtod (7.22.1.3) and W. D. Clinger, "How to read floating point
 // numbers accurately" (1990); long division one bit at a time.
-public int ParseF64Status(string_view s, ref double out) {
+public function ParseF64Status(string_view s, ref double out) -> int {
     unsigned long i = 0
     bool negative = false
     if (s.length > 0 && (s[0] == 45 || s[0] == 43)) {
@@ -362,7 +362,7 @@ public int ParseF64Status(string_view s, ref double out) {
 // range (see ParseF64Status). The big numbers get only the limbs the values can need: 10^d is below 2^(3.4 d), and
 // the scaling below adds at most 56 bits (at most 160 limbs, 5120 bits, for the inputs ParseF64Status sends here: at
 // most 801 digits, 10^-1131 < value < 10^310, about 3,800 bits).
-unsigned long ExactF64Bits(string_view s, unsigned long at, unsigned long n, bool more, long exp10, ref int status) {
+function ExactF64Bits(string_view s, unsigned long at, unsigned long n, bool more, long exp10, ref int status) -> unsigned long {
     unsigned int[160] aWords
     unsigned int[160] bWords
     unsigned int[160] tWords
@@ -460,7 +460,7 @@ unsigned long ExactF64Bits(string_view s, unsigned long at, unsigned long n, boo
 
 // The bits of the double nearest q * 2^-shift (q from 2^53 up to 2^54; `rest`: the value is a little above that); status
 // 2 when it is out of range.
-unsigned long RoundedF64Bits(unsigned long q0, long shift, bool rest0, ref int status) {
+function RoundedF64Bits(unsigned long q0, long shift, bool rest0, ref int status) -> unsigned long {
     unsigned long q = q0
     bool rest = rest0
     unsigned long one = 1
@@ -508,7 +508,7 @@ double[23] kPow10 = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 100
 
 // The UTF-16 code units (RFC 2781) of the UTF-8 text `s`, appended to `out` (Windows text, design note 28); false when s
 // is not valid UTF-8 (out then holds the units before the bad byte). No 0 unit is added.
-public bool AppendUtf16(ref List<unsigned short> out, string_view s) {
+public function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool {
     unsigned long i = 0
     unsigned int cp = 0
     while (i < s.length) {

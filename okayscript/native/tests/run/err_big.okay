@@ -9,7 +9,7 @@ enum ParseError {
     Range(long low, long high, long got),
 }
 
-long Digit(long v, long pos) throws ParseError {
+function Digit(long v, long pos) -> long throws ParseError {
     if (v < 0) {
         throw ParseError.At(7, pos)
     }
@@ -19,13 +19,13 @@ long Digit(long v, long pos) throws ParseError {
     return v
 }
 
-long Two(long a, long b) throws ParseError {
+function Two(long a, long b) -> long throws ParseError {
     long x = try Digit(a, 1)
     long y = try Digit(b, 2)
     return x * 10 + y
 }
 
-long Deep(long n, long a) throws ParseError {
+function Deep(long n, long a) -> long throws ParseError {
     if (n == 0) {
         if (a == 0) {
             throw ParseError.Empty
@@ -37,7 +37,7 @@ long Deep(long n, long a) throws ParseError {
 
 // A float result comes back through memory when the function throws (design note 35); a struct result too: both
 // with the error slot after them.
-double Ratio(double a, double b, long c, long d, long e, long f, long g) throws ParseError {
+function Ratio(double a, double b, long c, long d, long e, long f, long g) -> double throws ParseError {
     if (b == 0.0) {
         throw ParseError.Range(c + d, e + f, g)
     }
@@ -50,12 +50,12 @@ struct Pair {
     long c
 }
 
-Pair MakePair(long v) throws ParseError {
+function MakePair(long v) -> Pair throws ParseError {
     long d = try Digit(v, 3)
     return Pair { a = d, b = d * 2, c = d * 3 }
 }
 
-void Show(ParseError e) {
+function Show(ParseError e) {
     match (e) {
         Empty => print("empty")
         At(line, col) => print(line * 100 + col)
@@ -63,7 +63,7 @@ void Show(ParseError e) {
     }
 }
 
-void Report(long a, long b) {
+function Report(long a, long b) {
     try {
         long v = try Two(a, b)
         print(v)
@@ -73,25 +73,25 @@ void Report(long a, long b) {
 }
 
 interface Reader {
-    long Read(ref this) throws ParseError
+    function Read(ref this) -> long throws ParseError
 }
 
 struct Fixed : Reader {
     long v
-    long Read(ref this) throws ParseError {
+    function Read(ref this) -> long throws ParseError {
         return try Digit(v, 9)
     }
 }
 
-long One(long v) throws ParseError {
+function One(long v) -> long throws ParseError {
     return try Digit(v, 4)
 }
 
-long Apply((long) => long throws ParseError f, long v) throws ParseError {
+function Apply((long) => long throws ParseError f, long v) -> long throws ParseError {
     return try f(v)
 }
 
-void main() {
+function main() {
     print(Two(1, 2) catch -1)                 // 12
     print(Two(1, -1) catch -1)                // -1
     Report(3, 4)                              // 34

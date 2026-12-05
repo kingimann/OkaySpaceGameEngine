@@ -2,7 +2,7 @@ module m
 
 enum Shape { Circle(int r), Dot }
 
-void main() {
+function main() {
     var s = Shape.Dot
     match (s) {
         Circle("big") => print(1)

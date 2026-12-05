@@ -1,1 +1,1 @@
-bad/interface_own_this.okay:14:10: error OS2063: an interface method takes `this` or `ref this` (the interface value keeps its struct)
+bad/interface_own_this.okay:14:14: error OS2063: an interface method takes `this` or `ref this` (the interface value keeps its struct)

@@ -1,6 +1,6 @@
 module closure_borrowed_moved
 // A name a kept lambda borrows cannot move out while the lambda may still run (section 29).
-void main() {
+function main() {
     string s = string("a")
     () => unsigned long f = () => s.Length()
     string t = s

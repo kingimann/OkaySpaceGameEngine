@@ -3,7 +3,7 @@ import std.thread
 import std.sync
 
 // One List read by four threads at once through Shared (read-only): each sums a quarter.
-long SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) {
+function SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) -> long {
     long s = 0
     for (unsigned long i = first; i < end; i++) {
         s += data.Get().Get(i)
@@ -11,7 +11,7 @@ long SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned lon
     return s
 }
 
-void main() {
+function main() {
     List<long> l = List<long>()
     for (long i = 0; i < 100000; i++) {
         l.Push(i * 3)

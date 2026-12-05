@@ -29,7 +29,7 @@ struct Digits {
 
 // Write `len` bytes at `p` to file `fd` (1 standard output, 2 standard error); write(2) may take fewer than asked, so
 // it goes on until all are out.
-public unsafe void WriteAll(long fd, ptr<unsigned char> p, unsigned long len) {
+public unsafe function WriteAll(long fd, ptr<unsigned char> p, unsigned long len) {
     ptr<unsigned char> at = p
     unsigned long left = len
     while (left > 0) {
@@ -44,7 +44,7 @@ public unsafe void WriteAll(long fd, ptr<unsigned char> p, unsigned long len) {
 
 // The decimal digits of `magnitude` and a newline, written backwards so they end at `end`, with a '-' in front when
 // `negative`. Returns where the text starts.
-unsafe ptr<unsigned char> Format(ptr<unsigned char> end, unsigned long magnitude, bool negative) {
+unsafe function Format(ptr<unsigned char> end, unsigned long magnitude, bool negative) -> ptr<unsigned char> {
     ptr<unsigned char> p = end - 1
     *p = 10
     unsigned long n = magnitude
@@ -63,7 +63,7 @@ unsafe ptr<unsigned char> Format(ptr<unsigned char> end, unsigned long magnitude
     return p
 }
 
-public void PrintU64(unsigned long v) {
+public function PrintU64(unsigned long v) {
     var buf = Digits { a = 0, b = 0, c = 0 }
     unsafe {
         ptr<unsigned char> end = (&buf as ptr<unsigned char>) + 24
@@ -72,7 +72,7 @@ public void PrintU64(unsigned long v) {
     }
 }
 
-public void PrintI64(long v) {
+public function PrintI64(long v) {
     var buf = Digits { a = 0, b = 0, c = 0 }
     unsigned long magnitude = v as unsigned long
     if (v < 0) {
@@ -86,7 +86,7 @@ public void PrintI64(long v) {
 }
 
 // The text and a newline in one writev(2); if the kernel takes fewer bytes, the rest goes through WriteAll.
-public void PrintStr(string_view s) {
+public function PrintStr(string_view s) {
     string_view nl = "\n"
     var parts = IoVec2 {
         first = IoVec { base = s.Data(), len = s.Length() },
@@ -105,7 +105,7 @@ public void PrintStr(string_view s) {
     }
 }
 
-public void PrintBool(bool b) {
+public function PrintBool(bool b) {
     if (b) {
         PrintStr("true")
     } else {
@@ -113,7 +113,7 @@ public void PrintBool(bool b) {
     }
 }
 
-public void PrintNewline() {
+public function PrintNewline() {
     string_view nl = "\n"
     unsafe {
         WriteAll(1, nl.Data(), 1)
@@ -128,7 +128,7 @@ public void PrintNewline() {
 
 // The big numbers are `n` limbs of 32 bits, lowest first (40 for printing; std.text's ParseF64 uses more). Public for
 // std.text only.
-public unsafe void BigSet(ptr<unsigned int> a, unsigned long n, unsigned long v) {
+public unsafe function BigSet(ptr<unsigned int> a, unsigned long n, unsigned long v) {
     unsigned long i = 0
     while (i < n) {
         a[i] = 0
@@ -139,7 +139,7 @@ public unsafe void BigSet(ptr<unsigned int> a, unsigned long n, unsigned long v)
 }
 
 // a = a * m, for m below 2^32
-public unsafe void BigMul(ptr<unsigned int> a, unsigned long n, unsigned long m) {
+public unsafe function BigMul(ptr<unsigned int> a, unsigned long n, unsigned long m) {
     unsigned long carry = 0
     unsigned long i = 0
     while (i < n) {
@@ -151,7 +151,7 @@ public unsafe void BigMul(ptr<unsigned int> a, unsigned long n, unsigned long m)
 }
 
 // a = a * 2^k
-public unsafe void BigShl(ptr<unsigned int> a, unsigned long n, unsigned long k) {
+public unsafe function BigShl(ptr<unsigned int> a, unsigned long n, unsigned long k) {
     unsigned long left = k
     unsigned long chunk = 2147483648
     while (left >= 31) {
@@ -165,7 +165,7 @@ public unsafe void BigShl(ptr<unsigned int> a, unsigned long n, unsigned long k)
 }
 
 // a = a * 10^k
-public unsafe void BigMulPow10(ptr<unsigned int> a, unsigned long n, unsigned long k) {
+public unsafe function BigMulPow10(ptr<unsigned int> a, unsigned long n, unsigned long k) {
     unsigned long left = k
     while (left >= 9) {
         BigMul(a, n, 1000000000)
@@ -178,7 +178,7 @@ public unsafe void BigMulPow10(ptr<unsigned int> a, unsigned long n, unsigned lo
 }
 
 // -1, 0 or 1 as a is below, equal to or above b
-public unsafe long BigCmp(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
+public unsafe function BigCmp(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) -> long {
     unsigned long i = n
     while (i > 0) {
         i = i - 1
@@ -193,7 +193,7 @@ public unsafe long BigCmp(ptr<unsigned int> a, ptr<unsigned int> b, unsigned lon
 }
 
 // dst = a + b (dst may be a or b)
-public unsafe void BigAdd(ptr<unsigned int> dst, ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
+public unsafe function BigAdd(ptr<unsigned int> dst, ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
     unsigned long carry = 0
     unsigned long i = 0
     while (i < n) {
@@ -205,7 +205,7 @@ public unsafe void BigAdd(ptr<unsigned int> dst, ptr<unsigned int> a, ptr<unsign
 }
 
 // a = a - b, where a is not below b
-public unsafe void BigSub(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
+public unsafe function BigSub(ptr<unsigned int> a, ptr<unsigned int> b, unsigned long n) {
     unsigned long borrow = 0
     unsigned long i = 0
     while (i < n) {
@@ -223,7 +223,7 @@ public unsafe void BigSub(ptr<unsigned int> a, ptr<unsigned int> b, unsigned lon
 }
 
 // a = a / 2, rounded down
-public unsafe void BigShr1(ptr<unsigned int> a, unsigned long n) {
+public unsafe function BigShr1(ptr<unsigned int> a, unsigned long n) {
     unsigned long i = 0
     while (i + 1 < n) {
         a[i] = (a[i] >> 1) | ((a[i + 1] & 1) << 31)
@@ -233,7 +233,7 @@ public unsafe void BigShr1(ptr<unsigned int> a, unsigned long n) {
 }
 
 // How many bits a needs (0 for zero)
-public unsafe unsigned long BigBitLength(ptr<unsigned int> a, unsigned long n) {
+public unsafe function BigBitLength(ptr<unsigned int> a, unsigned long n) -> unsigned long {
     unsigned long i = n
     while (i > 0) {
         i = i - 1
@@ -252,7 +252,7 @@ public unsafe unsigned long BigBitLength(ptr<unsigned int> a, unsigned long n) {
 
 // The shortest digits of f * 2^e (f is below 2^p; hiBit is 2^(p-1); minE the smallest e) as ASCII in `digits`: how
 // many, and in `kOut` the power of ten k with value = 0.DIGITS * 10^k.
-unsafe unsigned long ShortestDigits(unsigned long f, long e, long minE, unsigned long hiBit, ptr<unsigned char> digits, ptr<long> kOut) {
+unsafe function ShortestDigits(unsigned long f, long e, long minE, unsigned long hiBit, ptr<unsigned char> digits, ptr<long> kOut) -> unsigned long {
     unsigned int[40] rA
     unsigned int[40] sA
     unsigned int[40] mpA
@@ -425,7 +425,7 @@ unsafe unsigned long ShortestDigits(unsigned long f, long e, long minE, unsigned
 }
 
 // The text of the number into `out` (with the sign, and a newline); returns its length.
-unsafe unsigned long FormatFloatText(ptr<unsigned char> out, bool negative, ptr<unsigned char> digits, unsigned long n, long k) {
+unsafe function FormatFloatText(ptr<unsigned char> out, bool negative, ptr<unsigned char> digits, unsigned long n, long k) -> unsigned long {
     unsigned long at = 0
     if (negative) {
         out[at] = 45
@@ -510,7 +510,7 @@ unsafe unsigned long FormatFloatText(ptr<unsigned char> out, bool negative, ptr<
     return at + 1
 }
 
-unsafe void PrintFloatDigits(bool negative, unsigned long f, long e, long minE, unsigned long hiBit) {
+unsafe function PrintFloatDigits(bool negative, unsigned long f, long e, long minE, unsigned long hiBit) {
     unsigned char[32] digits
     unsigned char[64] text
     long[1] kBox
@@ -521,7 +521,7 @@ unsafe void PrintFloatDigits(bool negative, unsigned long f, long e, long minE, 
 
 // The shortest text that reads back as v (as `print` shows it, without the newline) into `out` (room for 64 bytes);
 // returns its length. Also what std.text's string.AppendF64 writes.
-public unsafe unsigned long FormatF64(double v, ptr<unsigned char> out) {
+public unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long {
     var x = v
     unsigned long bits = (&x as ptr<unsigned long>)[0]
     bool negative = (bits >> 63) != 0
@@ -561,7 +561,7 @@ public unsafe unsigned long FormatF64(double v, ptr<unsigned char> out) {
     return FormatFloatText(out, negative, &digits[0], n, kBox[0]) - 1  // without its newline
 }
 
-public void PrintF64(double v) {
+public function PrintF64(double v) {
     unsigned char[64] text
     unsafe {
         unsigned long len = FormatF64(v, &text[0])
@@ -570,7 +570,7 @@ public void PrintF64(double v) {
     }
 }
 
-public void PrintF32(float v) {
+public function PrintF32(float v) {
     var x = v
     unsigned int bits = 0
     unsafe {
@@ -609,7 +609,7 @@ public void PrintF32(float v) {
 }
 
 // UTF-8 (RFC 3629): the bytes of a code point (a Unicode scalar value) into `out`; returns how many (1 to 4).
-public unsafe unsigned long Utf8Encode(unsigned int cp, ptr<unsigned char> out) {
+public unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long {
     if (cp < 128) {
         out[0] = cp as unsigned char
         return 1
@@ -632,7 +632,7 @@ public unsafe unsigned long Utf8Encode(unsigned int cp, ptr<unsigned char> out) 
     return 4
 }
 
-public void PrintChar(char ch) {
+public function PrintChar(char ch) {
     var buf = Digits { a = 0, b = 0, c = 0 }
     unsafe {
         ptr<unsigned char> p = &buf as ptr<unsigned char>
@@ -645,7 +645,7 @@ public void PrintChar(char ch) {
 // ---- string_view helpers the compiler calls: `a == b`, `s.find(t)`, `s.startsWith(t)`, `s.endsWith(t)` and `foreach (c in s)`. A
 // string_view is UTF-8 bytes; equality and searching are by bytes (which is right for UTF-8: a match of whole characters is a
 // match of bytes, and the other way round, because no character's bytes occur inside another's).
-public bool StrEq(string_view a, string_view b) {
+public function StrEq(string_view a, string_view b) -> bool {
     unsigned long n = a.Length()
     if (n != b.Length()) {
         return false
@@ -665,7 +665,7 @@ public bool StrEq(string_view a, string_view b) {
 }
 
 // Does the text `t` match `s` at byte `at`? (the caller made sure it fits)
-unsafe bool StrMatchesAt(ptr<unsigned char> s, unsigned long at, ptr<unsigned char> t, unsigned long n) {
+unsafe function StrMatchesAt(ptr<unsigned char> s, unsigned long at, ptr<unsigned char> t, unsigned long n) -> bool {
     unsigned long i = 0
     while (i < n) {
         if (s[at + i] != t[i]) {
@@ -677,7 +677,7 @@ unsafe bool StrMatchesAt(ptr<unsigned char> s, unsigned long at, ptr<unsigned ch
 }
 
 // The byte offset of the first `t` in `s`, or -1 (an empty `t` is found at 0).
-public long StrFind(string_view s, string_view t) {
+public function StrFind(string_view s, string_view t) -> long {
     unsigned long n = t.Length()
     unsigned long len = s.Length()
     if (n == 0) {
@@ -699,7 +699,7 @@ public long StrFind(string_view s, string_view t) {
     return -1
 }
 
-public bool StrStarts(string_view s, string_view t) {
+public function StrStarts(string_view s, string_view t) -> bool {
     unsigned long n = t.Length()
     if (n > s.Length()) {
         return false
@@ -709,7 +709,7 @@ public bool StrStarts(string_view s, string_view t) {
     }
 }
 
-public bool StrEnds(string_view s, string_view t) {
+public function StrEnds(string_view s, string_view t) -> bool {
     unsigned long n = t.Length()
     unsigned long len = s.Length()
     if (n > len) {
@@ -721,7 +721,7 @@ public bool StrEnds(string_view s, string_view t) {
 }
 
 // Is the byte the continuation byte of a UTF-8 sequence (10xxxxxx)?
-unsafe bool IsContinuation(ptr<unsigned char> p, unsigned long i) {
+unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
     return (p[i] & 192) == 128
 }
 
@@ -729,7 +729,7 @@ unsafe bool IsContinuation(ptr<unsigned char> p, unsigned long i) {
 // took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
 // not valid give U+FFFD and take 1 byte (a string_view made by the compiler is always valid; this only matters for bytes an
 // `unsafe` program put there).
-public unsigned long Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) {
+public function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
     unsafe {
         unsigned int b0 = p[0] as unsigned int
         if (b0 < 128) {
@@ -769,11 +769,11 @@ public unsigned long Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<un
 // and a length ("index 7, length 5"), 2 a range and a length ("range 2..9, length 5"), 5 a shift count ("count 40"),
 // 6 a value ("value 55296");
 // bits 16, 32 and 64 say that a, b, c are to be shown as unsigned numbers.
-unsafe void ErrStr(string_view s) {
+unsafe function ErrStr(string_view s) {
     WriteAll(2, s.Data(), s.Length())
 }
 
-unsafe void ErrNumber(long v, bool unsignedValue) {
+unsafe function ErrNumber(long v, bool unsignedValue) {
     var buf = Digits { a = 0, b = 0, c = 0 }
     unsigned long magnitude = v as unsigned long
     bool negative = v < 0 && !unsignedValue
@@ -793,7 +793,7 @@ unsafe void ErrNumber(long v, bool unsignedValue) {
 // image, 5 the function count, 6 the row count, 8, 9 and 10 the byte offsets of the function, row and file lists).
 
 // The function whose code holds the byte before the return address `ret`, or -1.
-unsafe long TraceFunction(ptr<unsigned int> w, unsigned long base, unsigned long ret) {
+unsafe function TraceFunction(ptr<unsigned int> w, unsigned long base, unsigned long ret) -> long {
     if (ret <= base) {
         return -1
     }
@@ -813,7 +813,7 @@ unsafe long TraceFunction(ptr<unsigned int> w, unsigned long base, unsigned long
 }
 
 // The last row at or before the byte before `ret`, or -1.
-unsafe long TraceRow(ptr<unsigned int> w, unsigned long base, unsigned long ret) {
+unsafe function TraceRow(ptr<unsigned int> w, unsigned long base, unsigned long ret) -> long {
     if (ret <= base) {
         return -1
     }
@@ -832,7 +832,7 @@ unsafe long TraceRow(ptr<unsigned int> w, unsigned long base, unsigned long ret)
     return best
 }
 
-unsafe void ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char> file, unsigned long fileLen, unsigned long line, unsigned long col) {
+unsafe function ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char> file, unsigned long fileLen, unsigned long line, unsigned long col) {
     unsigned long fn = (w[8] as unsigned long) / 4 + func * 4
     ErrStr("  at ")
     WriteAll(2, (w as ptr<unsigned char>) + (w[fn + 2] as unsigned long), w[fn + 3] as unsigned long)
@@ -846,7 +846,7 @@ unsafe void ErrFrame(ptr<unsigned int> w, unsigned long func, ptr<unsigned char>
 }
 
 // One frame line for function `func` at row `row` of the table (its file, line and column), or at "?" for -1.
-unsafe void ErrRowFrame(ptr<unsigned int> w, unsigned long func, long row) {
+unsafe function ErrRowFrame(ptr<unsigned int> w, unsigned long func, long row) {
     if (row >= 0) {
         unsigned long at = (w[9] as unsigned long) / 4 + (row as unsigned long) * 4
         unsigned long fa = (w[10] as unsigned long) / 4 + (w[at + 1] as unsigned long) * 2
@@ -860,7 +860,7 @@ unsafe void ErrRowFrame(ptr<unsigned int> w, unsigned long func, long row) {
 // The frames, innermost first: the function that holds the failed check (its position is the check's own), then the
 // callers, each at the call that is still running.
 // Whether function `func` of the trace table is a thread's entry (`__okay_spawn.NAME`, made by the compiler for spawn).
-unsafe bool ThreadEntryFrame(ptr<unsigned int> w, unsigned long func) {
+unsafe function ThreadEntryFrame(ptr<unsigned int> w, unsigned long func) -> bool {
     unsigned long fn = (w[8] as unsigned long) / 4 + func * 4
     string_view prefix = "__okay_spawn."
     if ((w[fn + 3] as unsigned long) < prefix.Length()) {
@@ -876,7 +876,7 @@ unsafe bool ThreadEntryFrame(ptr<unsigned int> w, unsigned long func) {
     return true
 }
 
-unsafe void ErrTrace(ptr<unsigned long> site, ptr<unsigned long> fp, ptr<unsigned int> w) {
+unsafe function ErrTrace(ptr<unsigned long> site, ptr<unsigned long> fp, ptr<unsigned int> w) {
     unsigned long base = (w as ptr<unsigned long>)[0] - (w[4] as unsigned long)
     unsigned long shown = 0
     unsigned long total = 0
@@ -917,7 +917,7 @@ unsigned int panicking = 0  // threads (design note 30): the first panic prints 
 // The start of every panic's message: the first panic goes on (a second one, on another thread, waits for the first
 // to end the process), and says "panic: ", or "panic in thread N: " on a spawned thread (its number in the order
 // threads started; main is 0; the trace after it is that thread's own frames).
-unsafe void PanicStart() {
+unsafe function PanicStart() {
     if (sys.AtomicExchange(&panicking, 1) != 0) {
         while (true) {
             sys.SpinHint()  // another thread is printing its panic and will end the process (exit_group)
@@ -937,7 +937,7 @@ unsafe void PanicStart() {
     }
 }
 
-public void PanicSite(ptr<unsigned long> site, long a, long b, long c) {
+public function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
     unsafe {
         PanicStart()
         unsigned long kind = site[6]
@@ -1025,7 +1025,7 @@ when os == linux && arch == x64 {
     // Give this thread its signal stack (kSignalStackBytes at `stack`; 0: made here, for the main thread, which keeps
     // it to the end) and (again, harmless) the SIGSEGV handler. Quietly does nothing when the memory or the calls are
     // refused: the program then ends as it did without it.
-    public void StackGuardStart(unsigned long stack) {
+    public function StackGuardStart(unsigned long stack) {
         unsafe {
             long at = stack as long
             if (at == 0) {
@@ -1045,7 +1045,7 @@ when os == linux && arch == x64 {
         }
     }
 
-    export "C" void __okay_stack_overflow(int signal, ptr<unsigned long> info, ptr<unsigned long> context) {
+    export "C" function __okay_stack_overflow(int signal, ptr<unsigned long> info, ptr<unsigned long> context) {
         unsafe {
             unsigned long fault = info[2]  // si_addr
             unsigned long sp = 0
@@ -1113,7 +1113,7 @@ when os == linux && arch == x64 {
 // An error left `main` (design note 51): say which one and where it left, then end the program with exit code 1. The
 // compiler calls this from `main` with a run-time check record ([0] and [1] the error's name, such as `E.Fail`,
 // [2] and [3] the file, [4] the line and [5] the column of the `throw` or `try` it left from).
-public void MainError(ptr<unsigned long> site) {
+public function MainError(ptr<unsigned long> site) {
     unsafe {
         ErrStr("error: `main` ended with the error ")
         WriteAll(2, site[0] as ptr<unsigned char>, site[1])
@@ -1139,7 +1139,7 @@ public enum Optional<T> {
 // how many on standard error, and where they were made, and the program ends as it would have. `sites` is the
 // compiler's list of the places that make objects (design note 38.7): their number, then the address of each one's
 // record ([0] its objects alive, [1] and [2] the class name, [3] and [4] the file, [5] line, [6] column).
-public void ClassLeakCheck(ptr<unsigned long> sites) {
+public function ClassLeakCheck(ptr<unsigned long> sites) {
     long n = mem.LiveObjects()
     if (n == 0) {
         return

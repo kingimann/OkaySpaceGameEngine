@@ -1,6 +1,6 @@
 module bp3
 import lib
 
-void main() {
+function main() {
     print(lib.LIMIT)
 }

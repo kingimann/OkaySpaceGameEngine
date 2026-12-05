@@ -1,10 +1,10 @@
 module pf4
 
-int half(int v) {
+function half(int v) -> int {
     return 100 / (v - 3)
 }
 
-int sum(int n) {
+function sum(int n) -> int {
     int total = 0
     for (int i = 0; i < n; i++) {
         total += half(i)
@@ -12,7 +12,7 @@ int sum(int n) {
     return total
 }
 
-void main() {
+function main() {
     print(sum(3))
     print(sum(5))
 }

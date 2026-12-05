@@ -6,7 +6,7 @@ import cfg
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
 // math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (a float's in the low 32 bits).
 
-public unsigned long Run(long f, unsigned long a, unsigned long b) {
+public function Run(long f, unsigned long a, unsigned long b) -> unsigned long {
     if (f >= 32) {
         float x = math.FromBitsF32(a as unsigned int)
         float y = math.FromBitsF32(b as unsigned int)
@@ -15,14 +15,14 @@ public unsigned long Run(long f, unsigned long a, unsigned long b) {
     return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
 }
 
-double Bool(bool v) {
+function Bool(bool v) -> double {
     if (v) {
         return 1.0
     }
     return 0.0
 }
 
-double Run64(long f, double x, double y) {
+function Run64(long f, double x, double y) -> double {
     switch (f) {
     case 0: return math.Sqrt(x)
     case 1: return math.Abs(x)
@@ -56,7 +56,7 @@ double Run64(long f, double x, double y) {
     return 0.0
 }
 
-float Run32(long f, float x, float y) {
+function Run32(long f, float x, float y) -> float {
     switch (f) {
     case 0: return math.Sqrt(x)
     case 1: return math.AbsF32(x)
@@ -90,7 +90,7 @@ float Run32(long f, float x, float y) {
     return 0.0
 }
 
-public bool TwoArgs(long f) {
+public function TwoArgs(long f) -> bool {
     long g = f % 32
     return g >= 17 && g <= 24
 }
@@ -99,7 +99,7 @@ public bool TwoArgs(long f) {
 unsigned long state = 0
 
 // xorshift64* (Vigna): the state's shifts, then a multiplication that wraps.
-public unsigned long Next() {
+public function Next() -> unsigned long {
     if (state == 0) {
         state = math.WrappingMul(cfg.SEED as unsigned long, 2654435761) | 1
     }
@@ -110,9 +110,9 @@ public unsigned long Next() {
 }
 
 // in [0, 1)
-public double Unit() { return ((Next() >> 11) as long as double) * 1.1102230246251565e-16 }
+public function Unit() -> double { return ((Next() >> 11) as long as double) * 1.1102230246251565e-16 }
 
-public double Uniform(double lo, double hi) { return lo + (hi - lo) * Unit() }
+public function Uniform(double lo, double hi) -> double { return lo + (hi - lo) * Unit() }
 
 double[40] EDGES = [
     0.0, -0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 5e-324, -5e-324,
@@ -122,12 +122,12 @@ double[40] EDGES = [
     4503599627370497.0, 1e16, 88.72283935546875, -103.97208404541016, 3.4028234663852886e38, 1.401298464324817e-45
 ]
 
-public long EdgeCount() { return 40 }
+public function EdgeCount() -> long { return 40 }
 
 // The i-th input value of the run (as a double; the float runs round it). The first inputs are the edge values (each
 // pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
 // 2^EMAX with either sign, and a function's hard places.
-public unsigned long Input(long f, long i, long slot) {
+public function Input(long f, long i, long slot) -> unsigned long {
     bool single = f >= 32
     long g = f % 32
     long n = 40
@@ -163,10 +163,10 @@ public unsigned long Input(long f, long i, long slot) {
     return Pack(Hard(g, slot), single)
 }
 
-double Trunc(double x) { return math.Trunc(x) }
+function Trunc(double x) -> double { return math.Trunc(x) }
 
 // Places where a function is hard to get right.
-double Hard(long g, long slot) {
+function Hard(long g, long slot) -> double {
     unsigned long r = Next()
     double k = ((r >> 40) as long) as double  // up to 2^24
     long nudge = ((r & 15) as long) - 8
@@ -204,12 +204,12 @@ double Hard(long g, long slot) {
     return Uniform(cfg.LO, cfg.HI)
 }
 
-unsigned long Pack(double v, bool single) {
+function Pack(double v, bool single) -> unsigned long {
     if (single) {
         return math.BitsF32(v as float) as unsigned long
     }
     return math.Bits(v)
 }
 
-public unsigned long Bits64(double v) { return math.Bits(v) }
-public unsigned long Bits32(double v) { return math.BitsF32(v as float) as unsigned long }
+public function Bits64(double v) -> unsigned long { return math.Bits(v) }
+public function Bits32(double v) -> unsigned long { return math.BitsF32(v as float) as unsigned long }

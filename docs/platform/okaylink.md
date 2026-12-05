@@ -39,7 +39,7 @@ Wine, or any other linker. The sources are documents:
 |---|---|
 | COFF objects: header, section table, symbol table, string table, relocations, the relocation-count overflow form | Microsoft, "PE Format" (learn.microsoft.com), sections "COFF File Header", "Section Table", "COFF Relocations", "COFF Symbol Table" |
 | x64 relocation types (ADDR64, ADDR32, ADDR32NB, REL32 to REL32_5, SECTION, SECREL) | "PE Format", "Type Indicators", x64 processors |
-| Grouped sections (`.text$mn`, `.CRT$XCU`: the part after `$` orders the pieces) | "PE Format", "Grouped Sections (Object Only)" |
+| Grouped sections (`.text$mn`, `.CRT$XCU`: the part after `$` orders the pieces; a name with no `$` comes before one ending in `$`, so the MSVC runtime's `_tls_start` in `.tls` is before the `.tls$` variables) | "PE Format", "Grouped Sections (Object Only)" |
 | COMDAT selection (no duplicates, any, same size, exact match, associative, largest) | "PE Format", "COMDAT Sections (Object Only)" and the section-definition auxiliary record |
 | Weak externals and their search rules | "PE Format", "Auxiliary Format 3: Weak Externals" |
 | Common symbols (undefined with a size) | "PE Format", "Section Number Values" and "Storage Class" |

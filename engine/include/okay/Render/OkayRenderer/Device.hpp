@@ -133,6 +133,15 @@ struct ProgramDesc {
     std::vector<Attrib> attribs;         ///< the vertex inputs, in the vertex stage's order
 };
 
+/// A program the OkayRenderer shader pipeline built (ShaderCompile.hpp: okr::BuildProgram, the shader cache or the hot-reload
+/// library) for this device's target (ShaderTargetFor(caps.backend)): the two bgfx shader files as they are, and the
+/// uniforms and samplers either stage reads (okr::UniformsOf), so FindUniform knows them by name.
+struct ProgramBinaryDesc {
+    std::string name;
+    std::vector<std::uint8_t> vertex, fragment;
+    std::vector<UniformDecl> uniforms;
+};
+
 /// A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
 struct ViewDesc {
     RenderTargetHandle target;
@@ -185,7 +194,10 @@ public:
     virtual TextureHandle      RenderTargetDepth(RenderTargetHandle rt) = 0;
     /// Invalid (with LastError) when the device has no source in its language or the driver refuses it.
     virtual ProgramHandle      CreateProgram(const ProgramDesc& desc) = 0;
-    /// A uniform of `program` by name (as declared in its ProgramDesc).
+    /// A program from bgfx shader files the shader pipeline made (ProgramBinaryDesc). Invalid (with LastError) when bgfx
+    /// refuses a file, the two stages do not pair or the driver refuses the code.
+    virtual ProgramHandle      CreateProgramFromBinaries(const ProgramBinaryDesc& desc) = 0;
+    /// A uniform of `program` by name (as declared in its ProgramDesc or ProgramBinaryDesc).
     virtual UniformHandle      FindUniform(ProgramHandle program, const std::string& name) = 0;
 
     virtual void Destroy(VertexBufferHandle h) = 0;

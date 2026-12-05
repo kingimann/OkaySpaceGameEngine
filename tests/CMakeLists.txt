@@ -897,6 +897,17 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
     set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# The shader pipeline's programs through bgfx itself: every program and target on the Noop renderer (bgfx's own reader and
+# stage pairing), then the clear and lit programs drawn on bgfx's OpenGL under Xvfb (that part skips without a display).
+add_executable(test_okr_shaders_bgfx test_okr_shaders_bgfx.cpp)
+target_link_libraries(test_okr_shaders_bgfx PRIVATE okay::engine)
+target_compile_definitions(test_okr_shaders_bgfx PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_test(NAME okr_shaders_bgfx COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okr_shaders_bgfx>)
+else()
+    add_test(NAME okr_shaders_bgfx COMMAND test_okr_shaders_bgfx)
+endif()
+set_tests_properties(okr_shaders_bgfx PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
 # Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
 if(NOT EMSCRIPTEN)

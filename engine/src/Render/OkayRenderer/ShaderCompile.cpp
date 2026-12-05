@@ -89,5 +89,52 @@ ProgramBinaries BuildProgram(const std::string& source, const oshader::ProgramOp
     return b;
 }
 
+bool ShaderTargetFor(Backend b, ShaderTarget& out) {
+    switch (b) {
+        case Backend::OpenGL: case Backend::Noop: out = ShaderTarget::Glsl; return true;
+        case Backend::Vulkan: out = ShaderTarget::Spirv; return true;
+        case Backend::Metal: out = ShaderTarget::Msl; return true;
+        case Backend::Direct3D11: case Backend::Direct3D12: out = ShaderTarget::Dxbc; return true;
+        default: return false;
+    }
+}
+
+std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b) {
+    std::vector<UniformDecl> out;
+    for (const std::vector<std::uint8_t>* file : {&b.vertex, &b.fragment}) {
+        ShaderBinary sb;
+        if (!ReadShaderBinary(file->data(), file->size(), sb)) continue;
+        for (const BinaryUniform& u : sb.uniforms) {
+            if (IsPredefinedUniform(u.name)) continue;
+            bool seen = false;
+            for (const UniformDecl& d : out) if (d.name == u.name) seen = true;
+            if (seen) continue;
+            UniformDecl d;
+            d.name = u.name;
+            const std::uint8_t t = (std::uint8_t)(u.type & 0x0F);
+            d.type = (u.type & kUniformSamplerBit) || t == kUniformSampler ? UniformType::Sampler : t == kUniformMat4 ? UniformType::Mat4 : UniformType::Vec4;
+            d.count = d.type == UniformType::Sampler ? 1 : u.num;
+            out.push_back(d);
+        }
+    }
+    return out;
+}
+
+ProgramBinaryDesc ToProgramBinaryDesc(const ProgramBinaries& b) {
+    ProgramBinaryDesc d;
+    d.name = b.info.name;
+    d.vertex = b.vertex;
+    d.fragment = b.fragment;
+    d.uniforms = UniformsOf(b);
+    return d;
+}
+
+bool BackendShadersAvailable(Backend b, bool inCache, std::string* why) {
+    ShaderTarget t;
+    if (!ShaderTargetFor(b, t)) { if (why) *why = std::string(BackendName(b)) + " takes no bgfx shaders"; return false; }
+    if (inCache) return true;
+    return CanCompileTarget(t, why);
+}
+
 } // namespace okr
 } // namespace okay

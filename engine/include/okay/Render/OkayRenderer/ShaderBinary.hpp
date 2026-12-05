@@ -84,6 +84,8 @@ bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& 
 
 /// bgfx's id of an attribute name ("a_position" -> 0x0001); 0 for a name bgfx does not know.
 std::uint16_t AttributeId(const std::string& name);
+/// One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
+bool IsPredefinedUniform(const std::string& name);
 /// The hash both stages agree on: FNV-1a 32 of the varyings ("vec2 v_uv;" ...), never 0.
 std::uint32_t VaryingHash(const oshader::CompiledProgram& p);
 

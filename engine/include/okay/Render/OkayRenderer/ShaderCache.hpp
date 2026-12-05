@@ -78,6 +78,12 @@ bool ReadRequest(const ProgramRequest& req, std::string& source, oshader::Progra
 int Precompile(ShaderCache& cache, const std::vector<ProgramRequest>& programs, const std::vector<ShaderTarget>& targets,
                std::vector<std::string>* errors = nullptr, std::vector<std::string>* skipped = nullptr);
 
+/// The cache every BuildProgram call reads first (ShaderCompile.hpp): the player sets the game's shipped
+/// <data>/ShaderCache (read-only), so the programs the exporter precompiled are never compiled again; the editor may set
+/// the project's (written on a miss). Empty `dir`: none (the default).
+void SetRuntimeShaderCache(const std::string& dir, bool readOnly);
+ShaderCache* RuntimeShaderCache();
+
 class ShaderLibrary {
 public:
     struct Program {

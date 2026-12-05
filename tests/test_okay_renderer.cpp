@@ -175,16 +175,60 @@ int main() {
         SetEnv("OKAY_RENDERER", nullptr);
         CHECK(RendererWanted() == OnByDefault());   // not set: the default decides
         ShutdownShared();
-        // Without the CPU fallback (how the editor and player use it when it is on by default) and no device: no frame, so
-        // the host's own renderers draw.
+        // No legacy fallback (owner, 2026-12-05: "i just want our main renderer no fall back"): what the editor and the
+        // player get when no GPU backend starts is OkayRenderer's own software backend, drawing every frame, never
+        // "nothing" (which made the hosts draw with the old GL / Direct3D renderers).
+        TEST_STEP("a failed GPU start goes to OkayRenderer's software backend, never to the old renderers");
+        CHECK(EnvironmentConfig().allowSoftwareFallback);
         {
-            Config nf; nf.backend = Backend::Metal; nf.readEnvironment = false; nf.allowSoftwareFallback = false;
-            auto none = OkayRenderer::Create(nf);
-            CHECK(!none->GetDevice() && !none->Draws());
+            Config ec = EnvironmentConfig();
+            ec.backend = CurrentOs() == Os::MacOS ? Backend::Direct3D12 : Backend::Metal;   // a backend this build lacks
+            ec.readEnvironment = false;
+            auto r = OkayRenderer::Create(ec);
+            CHECK(!r->GetDevice());
+            CHECK(r->ActiveBackend() == Backend::Software);
+            CHECK(r->Draws());
             Scene empty{"empty"};
             const float c0[4] = {0, 0, 0, 0};
-            CHECK(none->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) == nullptr);
+            CHECK(r->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) != nullptr);
+            CHECK(r->SoftwareFrames() == 1);
         }
+        {
+            // The shared renderer the hosts use, asked for a backend that cannot start: it still draws (software).
+            SetEnv("OKAY_RENDERER", CurrentOs() == Os::MacOS ? "d3d12" : "metal");
+            ShutdownShared();
+            OkayRenderer* shared = FromEnvironment();
+            CHECK(shared != nullptr && shared->Draws());
+            if (shared) {
+                CHECK(shared->ActiveBackend() == Backend::Software);
+                Scene empty{"empty"};
+                const float c0[4] = {0, 0, 0, 0};
+                CHECK(shared->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) != nullptr);
+            }
+            ShutdownShared();
+            SetEnv("OKAY_RENDERER", "legacy");   // the temporary opt-in still works, and says so in the log
+            CHECK(LegacyRequested() && !RendererWanted() && FromEnvironment() == nullptr);
+            SetEnv("OKAY_RENDERER", nullptr);
+            CHECK(!LegacyRequested());
+        }
+    }
+
+    {
+        TEST_STEP("IndexCorners: equal corners share one vertex, the triangles stay the same");
+        // A quad as two triangles (6 corners, 2 repeated), 3 floats per corner.
+        const std::vector<float> corners = {0, 0, 0, 1, 0, 0, 1, 1, 0,   0, 0, 0, 1, 1, 0, 0, 1, 0};
+        std::vector<float> verts;
+        std::vector<std::uint32_t> idx;
+        IndexCorners(corners, 3, verts, idx);
+        CHECK(verts.size() == 4 * 3 && idx.size() == 6);
+        bool same = idx.size() == 6;
+        for (std::size_t i = 0; same && i < idx.size(); ++i)
+            for (int k = 0; k < 3; ++k) same = same && idx[i] * 3 + k < verts.size() && verts[idx[i] * 3 + k] == corners[i * 3 + k];
+        CHECK(same);
+        // Corners that differ in any float (here the last) stay apart.
+        const std::vector<float> apart = {0, 0, 0, 0, 0, 1e-7f};
+        IndexCorners(apart, 3, verts, idx);
+        CHECK(verts.size() == 6 && idx.size() == 2 && idx[0] != idx[1]);
     }
 
     const bool haveBgfx = BackendCompiled(Backend::Noop);
@@ -221,6 +265,36 @@ int main() {
             r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
+
+            TEST_STEP("instancing: copies of one mesh with one material are one draw (colour and shadows)");
+            {
+                Scene many{"many cubes"};
+                const Mesh cube = Mesh::Cube(0.5f);
+                for (int i = 0; i < 24; ++i) {
+                    GameObject* go = many.CreateGameObject("Cube");
+                    auto* mr = go->AddComponent<MeshRenderer>();
+                    mr->mesh = cube;
+                    mr->color = Color::FromBytes(90, 160, 220);
+                    go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 1.5f};
+                }
+                many.CreateGameObject("Sun")->AddComponent<Light>();
+                many.Start(); many.Update(0.0f);
+                ApplySceneLight(many);
+                const Vec3 eye{0, 6, 8};
+                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",
+                                st.items, st.colorDraws, st.shadowDraws, st.instancedDraws, st.instances);
+                    CHECK(st.items == 24);
+                    CHECK(st.colorDraws == 1);                 // all 24 in one draw
+                    CHECK(st.instancedDraws >= 2);             // the colour pass and at least one cascade
+                    CHECK(st.instances >= 24 + 24);
+                    CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
+                }
+                CHECK(dev->LastFrame().draws < 24);
+            }
 
             TEST_STEP("one device per process");
             std::string why;

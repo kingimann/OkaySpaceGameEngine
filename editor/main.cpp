@@ -1230,7 +1230,7 @@ static okay::okr::OkayRenderer* OkayRendererForViews() {
     static okay::okr::OkayRenderer* r = nullptr;
     if (!asked) {
         asked = true;
-        if (std::getenv("OKAY_RENDERER")) {
+        if (okay::okr::RendererWanted()) {   // OKAY_RENDERER, or on by default (OKAY_RENDERER=legacy: the old renderers)
             okay::platform::Backend* glb = okay::platform::Default();
             const okay::platform::GLCurrent prevGL = glb->CurrentGL();
             glb->ReleaseCurrent();
@@ -1320,9 +1320,13 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
         okay::platform::Backend* glb = okay::platform::Default();
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
-        px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore);
+        okr->SetDrawParticles(true);   // particles inside the frame, as the GL renderer here (g_view3DGpuParticles)
+        px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore, 4);   // 4x MSAA, as the GL and Direct3D 11 views
         glb->RestoreGL(prevGL);
-        if (px) okay::FrameOverlay::RendererName() = okr->FrameLabel();
+        if (px) {
+            okay::FrameOverlay::RendererName() = okr->FrameLabel();
+            g_view3DGpuParticles = okr->GetDevice() != nullptr;   // the software fallback leaves them to the overlay
+        }
     }
     if (!px && g_gpuRender && okay::platform::TicksMs32() >= s_gpuRetryAt) {
 #if defined(_WIN32)
@@ -1463,11 +1467,12 @@ const std::uint32_t* Render3DPassPixels(const Scene& scene, const okay::CameraPa
         okay::platform::Backend* glb = okay::platform::Default();
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         glb->ReleaseCurrent();
-        px = okr->RenderScene(scene, pass.vp, pass.eye, rw, rh, clearP, pass.ignore);
+        okr->SetDrawParticles(false);   // a camera stack is composited on the CPU: the views draw its particles over it
+        px = okr->RenderScene(scene, pass.vp, pass.eye, rw, rh, clearP, pass.ignore, 4);
         glb->RestoreGL(prevGL);
     }
 #if defined(_WIN32)
-    if (tryGpu && g_d3dReady && g_d3dRenderer) {
+    if (!px && tryGpu && g_d3dReady && g_d3dRenderer) {
         g_d3dRenderer->SetReadbackStream(-1);
         px = g_d3dRenderer->RenderToPixels(scene, pass.vp, pass.eye, rw, rh, 4,
                                            pass.clearR, pass.clearG, pass.clearB, pass.clearA, pass.ignore);
@@ -45703,7 +45708,12 @@ int main(int argc, char** argv) {
             if (g_gpuRender && g_glReady && g_glRenderer && g_glRenderer->SupportsGpuSkinning()) {
                 gpuSkin = true; maxJoints = g_glRenderer->GpuSkinJoints();
             }
-            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING") && !OkayRendererForViews();   // OkayRenderer skins on the CPU (stage 1)
+            okay::okr::OkayRenderer* okr = OkayRendererForViews();
+            if (okr && okr->Draws()) {   // OkayRenderer draws the views: its own skinning
+                gpuSkin = okr->SupportsGpuSkinning();
+                maxJoints = okr->GpuSkinJoints();
+            }
+            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING");
             okay::SkinnedMesh::GpuMaxJoints() = maxJoints;
             static int s_skinWas = -1;   // say once when it changes
             const int now = okay::SkinnedMesh::GpuSkinning() ? 1 : 0;

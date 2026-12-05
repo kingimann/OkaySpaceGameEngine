@@ -49,7 +49,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles"};
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"};
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 
@@ -222,14 +222,14 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its six textures at stages 0..5; the shadow map is sampled with an explicit level.
-        CHECK(plain.textures.size() == 6);
+        // Lit's samplers: its nine textures at stages 0..8; the shadow map is sampled with an explicit level.
+        CHECK(plain.textures.size() == 9);
         CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap"));
         CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleLevel(s_shadowMapSampler"));
         CHECK(Has(plain.fragment.msl, "s_shadowMap.sample(s_shadowMapSampler"));
-        // A surface's textures come first: terrain's three, then lit's six.
+        // A surface's textures come first: terrain's three, then lit's nine.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
-        CHECK(terr.textures.size() == 9 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+        CHECK(terr.textures.size() == 12 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
     }
 
     TEST_STEP("post with every post-chain pass");

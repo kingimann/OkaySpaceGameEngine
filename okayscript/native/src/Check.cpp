@@ -5980,7 +5980,8 @@ private:
     // okay.math's names before round E2 (design note 64, owner default: one generic name for every number type, the old
     // names refused with a message naming the new one): OS2120. scripts/okayscript_migrate_types.py rewrites them.
     static void OldMathName(const std::string& n, int line, int col) {
-        static const char* const funcs[] = {"IsNan", "IsInf", "IsFinite", "Abs", "CopySign", "Min", "Max", "Clamp",
+        // the same names are in the migration tool (Python), which rewrites what this refuses
+        static const char* const funcs[] = {"IsNan", "IsInf", "IsFinite", "Abs", "CopySign", "Min", "Max", "Clamp",  // dup-allow: C++ and Python lists
                                             "Trunc", "Ceil", "Round", "Fmod", "Hypot", "Sin", "Cos", "Tan", "Asin", "Acos",
                                             "Atan", "Atan2", "Exp", "Exp2", "Log", "Log2", "Log10", "Pow", "Bits",
                                             "FromBits"};

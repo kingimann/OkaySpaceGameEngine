@@ -1,0 +1,45 @@
+// Round E6 (X12): a lambda (or a named function) given to a generic gets a copy of it in which the call is direct, so
+// the lambda is inlined; a function value held in a variable still goes through the value. Also a type parameter that
+// is a function (`F: (T) => R`), and SortBy with a lambda. Design note 70.
+function CountIf<T>(T[] items, (T) => bool keep) -> long {
+    long n = 0
+    foreach (x in items) {
+        if (keep(x)) {
+            n++
+        }
+    }
+    return n
+}
+function Twice<T, F: (T) => T>(T x, F f) -> T {
+    return f(f(x))
+}
+function Apply(long x, (long) => long f) -> long {
+    return f(x)
+}
+function Half(long x) -> long {
+    return x / 2
+}
+struct Score {
+    string_view name
+    int points
+}
+
+long[6] a = [5, 1, 8, 3, 9, 2]
+long limit = 4
+print(CountIf(a[..], (x) => x > limit))
+limit = 7
+print(CountIf(a[..], (x) => x > limit))   // the lambda reads limit when it runs
+print(Twice(10 as long, (x) => x * 3))
+print(Twice(100 as long, Half))
+(long) => long f = (x) => x + 1
+print(Apply(41, f))                        // a function value: called through it
+print(Apply(41, Half))
+print(Apply(41, (x) => x - 1))
+List<Score> s = List<Score>()
+s.Push(Score { name = "ann", points = 3 })
+s.Push(Score { name = "bob", points = 9 })
+s.Push(Score { name = "cy", points = 5 })
+s.SortBy((x, y) => x.points > y.points)
+foreach (x in s) {
+    print(x.name)
+}

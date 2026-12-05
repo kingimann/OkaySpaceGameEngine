@@ -874,6 +874,32 @@ bool unsignedMagic(std::uint64_t d, DivMagic& out) {
     return true;
 }
 
+// Signed division by a constant d (3 <= d < 2^31, not a power of two) as a multiply (Granlund and Montgomery 1994,
+// section 5): with p the smallest number from 64 up for which 2^p > nc * (d - 2^p mod d), where nc is the largest
+// n below 2^63 with n mod d == d - 1, m = (2^p + d - 2^p mod d) / d (below 2^64) and s = p - 64; then
+// q = (high(n * m), plus n when m read as signed is negative) >> s, plus 1 when that is negative (rounding toward 0).
+// Worked out with 128-bit arithmetic; checked against plain division for every d below 5000 and many n (round E6).
+bool signedMagic(std::int64_t d, DivMagic& out) {
+    if (d < 3 || d >= (1ll << 31) || (d & (d - 1)) == 0) return false;
+    typedef unsigned __int128 U128;
+    const U128 two63 = static_cast<U128>(1) << 63;
+    const U128 ud = static_cast<U128>(d);
+    const U128 nc = two63 - 1 - two63 % ud;
+    for (int p = 64; p < 128; ++p) {
+        const U128 tp = static_cast<U128>(1) << p;
+        const U128 r = tp % ud;
+        if (tp > nc * (ud - r)) {
+            const U128 m = (tp + ud - r) / ud;
+            if (m >> 64) return false;
+            out.m = static_cast<std::uint64_t>(m);
+            out.s = p - 64;
+            out.add = static_cast<std::int64_t>(out.m) < 0;
+            return true;
+        }
+    }
+    return false;
+}
+
 // A vector instruction (design note 61): x64/vector.cpp, told where this function keeps its values.
 void emitVec(Image& im, const Inst& in) {
     VecEnv env;
@@ -1095,6 +1121,43 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
                 aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
                 storeReg(im, in.dst, Rcx);
             }
+            break;
+        }
+        // round E6: a signed n / d by a constant d: the quotient in rdx (n stays in rcx); then n % d = n - q * d
+        auto signedResult = [&]() {
+            if (in.op == Inst::Op::Div) {
+                storeReg(im, in.dst, Rdx);
+                return;
+            }
+            imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
+            aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
+            storeReg(im, in.dst, Rcx);
+        };
+        if (!in.uns && in.b.kind == Operand::Kind::Imm && signedMagic(in.b.imm, mg)) {
+            // by a multiply: rdx = the high half of n * m
+            loadRcx(im, in.a);
+            movImm(im, Rax, static_cast<std::int64_t>(mg.m));
+            unaryF7(im, Rcx, 5);  // IMUL /5: rdx:rax = rax * rcx, signed
+            if (mg.add) aluReg(im, 0x01, Rdx, Rcx);  // add rdx, rcx
+            if (mg.s > 0) shiftImm(im, Rdx, 7, mg.s);  // sar rdx, s
+            movReg(im, Rax, Rdx);
+            shiftImm(im, Rax, 5, 63);  // shr rax, 63: 1 when the quotient so far is negative
+            aluReg(im, 0x01, Rdx, Rax);  // add rdx, rax
+            signedResult();
+            break;
+        }
+        if (!in.uns && in.b.kind == Operand::Kind::Imm && in.b.imm >= 2 && in.b.imm < (1ll << 31) &&
+            (in.b.imm & (in.b.imm - 1)) == 0) {
+            // by 2^k: add 2^k - 1 to a negative n (rounding toward 0), then shift (q * d is the same as q << k)
+            int k = 0;
+            while ((1ll << k) < in.b.imm) ++k;
+            loadRcx(im, in.a);
+            movReg(im, Rdx, Rcx);
+            shiftImm(im, Rdx, 7, 63);      // sar rdx, 63: all ones when n < 0
+            shiftImm(im, Rdx, 5, 64 - k);  // shr rdx, 64 - k: 2^k - 1 when n < 0
+            aluReg(im, 0x01, Rdx, Rcx);    // add rdx, rcx
+            shiftImm(im, Rdx, 7, k);       // sar rdx, k: the quotient
+            signedResult();
             break;
         }
         loadRax(im, in.a);

@@ -1,0 +1,1 @@
+bad/iterate_never_ends.okay:2:40: error OS2165: `Iterate` never ends: take `.First(n)` of it (or end with Any, All, FindFirst or IndexOf, which stop at the first match)

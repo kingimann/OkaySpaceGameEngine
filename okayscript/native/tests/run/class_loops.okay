@@ -47,8 +47,8 @@ function Run() {
         w.Tick()
     }
     long total = 0
-    for (unsigned long i = 0; i < w.units.Length(); i++) {
-        total += w.units.Get(i).steps
+    foreach (item in w.units) {
+        total += item.steps
     }
     w.weights[0] = 1
     w.weights[2] = 4

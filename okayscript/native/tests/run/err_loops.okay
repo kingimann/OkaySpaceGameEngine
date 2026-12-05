@@ -21,8 +21,8 @@ function Keep(own string s) {
 
 function Grid() -> int throws Stop {
     int sum = 0
-    for (int y = 0; y < 5; y++) {
-        for (int x = 0; x < 5; x++) {
+    for y in 0..5 {
+        for x in 0..5 {
             sum = sum + try Check(y * 5 + x)  // fails at 6: leaves both loops and the function
         }
     }
@@ -32,7 +32,7 @@ function Grid() -> int throws Stop {
 function main() {
     int skipped = 0
     int total = 0
-    for (int i = 0; i < 20; i++) {
+    for i in 0..20 {
         try {
             total = total + try Check(i)
             if (total > 100) {
@@ -59,7 +59,7 @@ function main() {
         }
     }
     // a string that moves out inside the try block, or not, depending on where the error comes
-    for (int round = 0; round < 3; round++) {
+    for round in 0..3 {
         string s = string("kept ")
         s.AppendI64(round as long)
         try {

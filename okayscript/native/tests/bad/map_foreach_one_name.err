@@ -1,0 +1,1 @@
+bad/map_foreach_one_name.okay:3:10: error OS2163: a Map gives a key and a value: write `foreach (key, value in m)`

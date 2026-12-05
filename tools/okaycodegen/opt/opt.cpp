@@ -108,6 +108,10 @@ bool pureOp(const Inst& in) {
     case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame:
     case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt:
         return true;
+    case Inst::Op::Div: case Inst::Op::Mod:
+        // round E6: by a constant that is neither 0 nor (signed) -1, an integer division cannot fault, so it may be
+        // moved out of a loop (opt/licm.cpp) or merged like the others
+        return !in.fp && in.b.kind == Operand::Kind::Imm && in.b.imm != 0 && (in.uns || in.b.imm != -1);
     default:
         return false;
     }

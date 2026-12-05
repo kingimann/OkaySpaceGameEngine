@@ -1,0 +1,3 @@
+panic: index out of bounds (index 1, length 1)
+  at okay.collections.List<long>.Get (okay/collections.okay:67:9)
+  at main (panic/reversed_shrink.okay:7:15)

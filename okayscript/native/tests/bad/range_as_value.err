@@ -1,0 +1,1 @@
+bad/range_as_value.okay:2:11: error OS2161: a range is walked, not kept: `for i in a..b`, `foreach (i in a..b)`, or the start of a query (`(a..b).Convert(..)`)

@@ -1,0 +1,8 @@
+// Round E6 (X22): a slice of a pointer needs `unsafe`.
+long[2] a = [1, 2]
+unsafe {
+    ptr<long> p = &a[0]
+}
+function F(ptr<long> p) -> long {
+    return p[0..2].length as long
+}

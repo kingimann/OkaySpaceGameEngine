@@ -70,7 +70,7 @@ Words(s, ref words)
 print(words.Length())
 print(words.Get(1))
 List<Token> toks = Tokens("a, bb ,ccc")
-for (unsigned long i = 0; i < toks.Length(); i++) {
+for i in 0..toks.Length() {
     print($"{toks.Get(i).at}:{toks.Get(i).text}")
 }
 Doc d = Doc(string("report"))
@@ -96,7 +96,7 @@ foreach (c in s) {                              // walking the string, changing 
     count++
 }
 print(count)
-for (int i = 0; i < 2; i++) {
+for i in 0..2 {
     string_view again = s.AsStr()               // taken inside the loop: every round has its own
     print(again.length)
     s.Append("?")

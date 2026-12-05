@@ -8,8 +8,8 @@ function Length(own string s) -> long {
 
 function Doubled(own List<long> l) -> List<long> {
     List<long> out = List<long>()
-    for (unsigned long i = 0; i < l.Length(); i++) {
-        out.Push(l.Get(i) * 2)
+    foreach (item in l) {
+        out.Push(item * 2)
     }
     out.Push(999)
     return out

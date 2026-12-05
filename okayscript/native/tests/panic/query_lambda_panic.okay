@@ -1,0 +1,8 @@
+// Round E6: a query's lambda runs in place in the loop, so a check failing in it is reported in the function that
+// wrote the query (the lambda has no frame of its own).
+long[3] table = [10, 20, 30]
+List<long> xs = List<long>()
+for i in 0..5 {
+    xs.Push(i as long)
+}
+print(xs.Convert((i) => table[i]).Total())

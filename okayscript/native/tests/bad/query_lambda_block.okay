@@ -1,0 +1,6 @@
+// Round E6: a lambda in a query is one expression.
+List<long> xs = List<long>()
+print(xs.Keep((x) => {
+    long y = x * 2
+    return y > 3
+}).Total())

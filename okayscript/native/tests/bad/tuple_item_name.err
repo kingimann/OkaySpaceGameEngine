@@ -1,0 +1,1 @@
+bad/tuple_item_name.okay:3:9: error OS2162: a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a struct, whose fields have names

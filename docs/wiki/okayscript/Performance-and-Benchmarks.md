@@ -68,6 +68,7 @@ the engine's CookieStore does. Measured here: 0.127 s against 0.090 s (1.40x), a
 | `matmul_bench` | dense matrix multiply with bounds-checked indexes |
 | `noise_bench` | the engine's Noise functions (value, Perlin, simplex, Worley) |
 | `particles_bench` | a struct-of-fields particle update loop |
+| `query_bench` | round E6's queries (Keep, Convert, Total, CountOf, Any, Grouped) and a generic given a lambda, over 10,000,000 numbers |
 | `scene_bench` | a 100,000-node scene graph of `class` objects (against `std::shared_ptr`) |
 | `string_bench` | `string` building, number formatting, parsing |
 | `thread_sum` | four threads hash 200,000,000 numbers (against `std::thread`) |
@@ -105,6 +106,15 @@ instruction-count check `+0.00%` on every benchmark (run for this page on 2026-1
 
 History (design note 32.2): on 2026-12-03, before the optimizer work of that day, the geometric mean was **2.52x**
 (matmul 17.85x, vec3 8.27x); after it, three runs gave 1.04, 1.06 and 1.08.
+
+Round E6 (2026-12-05, design note 70): the same run over 18 benchmarks gave a geometric mean of **1.07**, every one within
+2x, all outputs the same bytes: crc 0.98, derive 0.79, dispatch 0.91 (1.22 before: a lambda given to a function now
+gets a copy of it that calls the lambda directly), json 1.25, json_typed 1.31, lexer 1.05, list 1.31, map 0.52, matmul
+1.45, noise 1.04, particles 1.25, **query_bench 1.32** (0.437 s against 0.331 s), raster 1.33, scene 0.80, string 0.85,
+text 1.57, thread_sum 1.36, vec3 0.83. query_bench's queries take the time of the same loops written by hand (their IR
+is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with random numbers every filter's branch is a
+coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
+there, written as a query or by hand.
 
 ## The benchmark check: instruction counts
 

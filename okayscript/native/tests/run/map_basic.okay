@@ -62,7 +62,7 @@ function Work() {
     print(words.Get("bird"))
 
     Map<string, List<int>> lists = Map<string, List<int>>()
-    for (int i = 0; i < 30; i++) {
+    for i in 0..30 {
         string key = string("k")
         key.AppendI64((i % 5) as long)
         if (!lists.Has(key)) {

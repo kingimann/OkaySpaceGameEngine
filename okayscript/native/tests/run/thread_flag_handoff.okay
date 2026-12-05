@@ -9,7 +9,7 @@ sync.Atomic<long>[8] data
 
 function Reader(long rounds) -> long {
     long bad = 0
-    for (long r = 0; r < rounds; r++) {
+    for r in 0..rounds {
         while (turn.Load(sync.Order.Acquire) != 1) {
         }
         for (unsigned long k = 0; k < 8; k++) {

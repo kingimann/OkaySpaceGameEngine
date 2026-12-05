@@ -21,7 +21,7 @@ function Show(string_view text) {
 function ShowBytes(unsigned char[4] bytes, unsigned long n) {
     string s = string("")
     s.PushByte(34)
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         s.PushByte(bytes[i])
     }
     s.PushByte(34)

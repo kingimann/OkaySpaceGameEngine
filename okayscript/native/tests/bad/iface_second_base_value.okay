@@ -1,0 +1,19 @@
+// Round E6: a value of an interface is passed on as its first base only.
+interface A {
+    function F(this) -> long
+}
+interface B {
+    function G(this) -> long
+}
+interface C : A, B {
+}
+struct S : C {
+    function F(this) -> long {
+        return 1
+    }
+    function G(this) -> long {
+        return 2
+    }
+}
+C c = S {}
+B b = c

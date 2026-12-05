@@ -189,7 +189,7 @@ public function ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned
     unsigned long each = count / n
     unsigned long extra = count % n
     unsigned long first = 0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         unsigned long len = each
         if (i < extra) {
             len++

@@ -1,0 +1,5 @@
+// Round E6: Indexed() gives two values per turn.
+List<long> xs = List<long>()
+foreach (x in xs.Indexed()) {
+    print(x)
+}

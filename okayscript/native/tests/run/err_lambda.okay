@@ -35,12 +35,12 @@ function main() {
     print(Apply(explain, 8))
     print(Apply(explain, 9))
     List<int> values = List<int>()
-    for (int i = 0; i < 6; i++) {
+    for i in 0..6 {
         values.Push(i)
     }
     int sum = 0
-    for (unsigned long i = 0; i < values.Length(); i++) {
-        sum = sum + Apply(half, values.Get(i))
+    foreach (item in values) {
+        sum = sum + Apply(half, item)
     }
     print(sum)  // 0 -1 1 -1 2 -1 = 0
 }

@@ -94,7 +94,7 @@ public struct List<T> {
     // Clean up every item; the room stays.
     public function Clear(ref this) {
         if (NeedsCleanup<T>()) {
-            for (unsigned long i = 0; i < count; i++) {
+            for i in 0..count {
                 unsafe {
                     CleanupAt(items + i)
                 }
@@ -119,11 +119,11 @@ public struct List<T> {
         }
     }
     // Sort so that no item comes after one it goes `before` (section 29: a lambda or a function value; `before(a, b)`
-    // is true when a must come first, as `<` is for Sort). Introsort (SortItems below), so O(n log n) for every
-    // input. Not stable. Items are only swapped, never copied, so any T can be sorted.
-    public function SortBy(ref this, (T, T) => bool before) {
+    // is true when a must come first, as `<` is for Sort; F is the lambda's own type, round E6, so the sort calls it
+    // directly). Introsort (SortItems below), so O(n log n) for every input. Not stable. Items are only swapped.
+    public function SortBy<F: (T, T) => bool>(ref this, F before) {
         unsafe {
-            SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
+            SortItems(items, count, SortDepth(count), OrderByFunction<T, F> { before = &before })
         }
     }
     // ---- what okay.core's Equality, Hashing, Ordered, Copying and Text give (round E3): item by item, in order, with
@@ -132,7 +132,7 @@ public struct List<T> {
         if (count != other.count) {
             return false
         }
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             unsafe {
                 if (items[i] != other.items[i]) {
                     return false
@@ -143,7 +143,7 @@ public struct List<T> {
     }
     public function Hash(this) -> unsigned long {
         unsigned long h = count
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             unsafe {
                 h = h *% 31 +% items[i].Hash()
             }
@@ -156,7 +156,7 @@ public struct List<T> {
         if (other.count < n) {
             n = other.count
         }
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             unsafe {
                 int c = items[i].Compare(other.items[i])
                 if (c != 0) {
@@ -169,7 +169,7 @@ public struct List<T> {
     public function Copy(this) -> List<T> {
         List<T> out = List<T>()
         out.Reserve(count)
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             unsafe {
                 out.Push(items[i].Copy())
             }
@@ -179,7 +179,7 @@ public struct List<T> {
     // The items' text with `sep` between them (round E5, X8): `words.Join(", ")`, the reverse of okay.text's Split.
     public function Join(this, string_view sep) -> string {
         string out = string()
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             if (i > 0) {
                 out.Append(sep)
             }
@@ -192,7 +192,7 @@ public struct List<T> {
     // `[a, b, c]`
     public function AppendText(this, ref string out) {
         out.Append("[")
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             if (i > 0) {
                 out.Append(", ")
             }
@@ -221,8 +221,8 @@ struct NaturalOrder<T> {
         return a < b
     }
 }
-struct OrderByFunction<T> {
-    ptr<(T, T) => bool> before  // the SortBy argument, which lives for the whole sort
+struct OrderByFunction<T, F> {
+    ptr<F> before  // the SortBy argument, which lives for the whole sort
     function Before(this, T a, T b) -> bool {
         unsafe {
             return before[0](a, b)
@@ -493,13 +493,13 @@ public struct Map<K, V> {
             state = Alloc(next)
             keys = Alloc(next * SizeOf<K>()) as ptr<K>
             vals = Alloc(next * SizeOf<V>()) as ptr<V>
-            for (unsigned long z = 0; z < next; z++) {
+            for z in 0..next {
                 state[z] = 0
             }
             room = next
             used = count
             unsigned long mask = next - 1
-            for (unsigned long s = 0; s < oldRoom; s++) {
+            for s in 0..oldRoom {
                 if (oldState[s] == 1) {
                     unsigned long i = Hash(oldKeys[s]) & mask
                     while (state[i] != 0) {
@@ -581,5 +581,15 @@ public struct Map<K, V> {
         room = 0
         count = 0
         used = 0
+    }
+}
+
+// ---- round E6 (X22): a List's items as a slice, to pass where a T[] is taken (the view rule keeps the slice from
+// outliving the List or being used after the List changes, as for a string's view). Our own code.
+extend List<T> {
+    public function Items(this) -> T[] {
+        unsafe {
+            return items[0..count]
+        }
     }
 }

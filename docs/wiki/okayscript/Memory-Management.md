@@ -508,7 +508,9 @@ new block, and when it ends they are freed, so the compiler checks **the view ru
 Values that hold views follow the same rule: a struct or enum with a `string_view` field, `List<string_view>`, an
 `Optional`, a lambda that captured a view. A call that returns a view is taken to look into every string and view it was
 given (`First(s)` looks into `s`): simple and safe, though sometimes stricter than needed. Copy the text
-(`string(v)`) to keep it past a change. A slice of an array (`T[]`) is not under this rule yet.
+(`string(v)`) to keep it past a change. Since round E6 a slice (`T[]`) is a view under the same rule: a slice of a
+List cannot be used after the List changes, a slice is not kept longer than its array or List, and a function returns
+only slices of what it was given (an array's items stay where they are, so changing them does not end its slices).
 
 ```okayscript run
 string s = string("hello world")
@@ -1024,8 +1026,6 @@ panic: stack overflow: the calls went too deep (does a function call itself with
 
 These are real gaps. Code that runs into them compiles and may misbehave.
 
-- **A slice (`T[]`) taken from an array** is not under the view rule (only text views are, round E5); keep it while the
-  array is there.
 - **Raw pointer code** is trusted, including a copy of a value that needs cleanup out of memory.
 - **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
   points at freed memory (design note 30.6).

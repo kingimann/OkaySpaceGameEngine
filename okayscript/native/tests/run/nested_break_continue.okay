@@ -2,16 +2,16 @@ module nestedloops
 
 function main() {
     // break leaves only the inner loop
-    for (int i = 0; i < 3; i++) {
-        for (int j = 0; j < 5; j++) {
+    for i in 0..3 {
+        for j in 0..5 {
             if (j == 2) { break }
             print(i * 10 + j)
         }
     }
     // continue in the inner loop skips the odd b: for each a, b is 0 and 2
     int total = 0
-    for (int a = 0; a < 4; a++) {
-        for (int b = 0; b < 4; b++) {
+    for a in 0..4 {
+        for b in 0..4 {
             if (b % 2 == 1) { continue }
             total += a * 100 + b
         }

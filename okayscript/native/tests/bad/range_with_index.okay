@@ -1,0 +1,4 @@
+// Round E6: a range gives one number per turn.
+foreach (i, n in 0..3) {
+    print(n)
+}

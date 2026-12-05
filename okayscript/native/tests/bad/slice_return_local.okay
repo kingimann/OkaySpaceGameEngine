@@ -1,0 +1,5 @@
+// Round E6 (X22): a function returns only slices of what its caller gave it.
+function F() -> long[] {
+    long[3] a = [1, 2, 3]
+    return a[..]
+}

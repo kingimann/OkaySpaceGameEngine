@@ -354,7 +354,7 @@ import okay.hash
                 i--
                 bytes[i + k] = bytes[i]
             }
-            for (unsigned long j = 0; j < k; j++) {
+            for j in 0..k {
                 bytes[from + j] = if (zeros) 48 else 32
             }
         }
@@ -927,7 +927,7 @@ public function Replace(string_view s, string_view from, string_view to) -> stri
 public function Repeat(string_view s, unsigned long n) -> string {
     string out = string()
     out.Reserve(s.length * n)
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         out.Append(s)
     }
     return out

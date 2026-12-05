@@ -1,0 +1,1 @@
+bad/slice_after_list_change.okay:6:7: error OS2155: `v` looks into `l`, which was changed, moved or lent to be changed on line 5: a view cannot be used after its List changes (its items may have moved); set it again after the change

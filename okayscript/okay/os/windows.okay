@@ -161,7 +161,7 @@ public function Env(string_view name, ref string out) -> bool {
     unsigned int room = 256
     while (true) {
         value.Clear()
-        for (unsigned int i = 0; i < room; i++) {
+        for i in 0..room {
             value.Push(0 as unsigned short)
         }
         unsigned int n = 0
@@ -240,7 +240,7 @@ public function CurrentDir(ref string out) -> long {
     unsigned int room = 260
     while (true) {
         w.Clear()
-        for (unsigned int i = 0; i < room; i++) {
+        for i in 0..room {
             w.Push(0 as unsigned short)
         }
         unsigned int n = 0

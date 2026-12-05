@@ -1,0 +1,1 @@
+bad/iface_method_type_params.okay:3:14: error OS2160: an interface method cannot have type parameters of its own: a call through an interface value would not know which copy to run (make it a function, or a method of the types themselves)

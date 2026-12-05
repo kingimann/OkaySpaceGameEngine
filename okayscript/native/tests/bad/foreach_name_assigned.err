@@ -1,1 +1,1 @@
-bad/foreach_name_assigned.okay:6:9: error OS2006: `x` is a `foreach` name: it can be read, not changed
+bad/foreach_name_assigned.okay:6:9: error OS2006: `x` is a `foreach` name: it can be read, not changed (`foreach (ref x in xs)` changes the items in place)

@@ -80,6 +80,7 @@ const std::unordered_set<std::string>& LibraryFunctions() {
         "fmod", "fmin", "fmax", "min", "max", "clamp", "saturate", "mix", "step", "smoothstep", "fma", "length",
         "length_squared", "distance", "distance_squared", "dot", "cross", "normalize", "reflect", "refract", "faceforward",
         "select", "all", "any", "isnan", "isinf", "isfinite", "discard_fragment", "dfdx", "dfdy", "fwidth",
+        "level",   // a sampling option (section 6.12: texture.sample(s, coord, level(lod))), used by OkayShader programs' sampleLevel
     };
     return f;
 }

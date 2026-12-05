@@ -1,0 +1,784 @@
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's bgfx backend: okr::Device on bgfx (docs/rendering/okay_renderer.md, "The bgfx backend").
+//
+// THE ONLY PLACE (with the other files in this folder) that includes bgfx, bx or bimg headers; scripts/branch_lint.py
+// bgfx fails a branch that includes them anywhere else. Compiled with C++20 in its own library (okay_renderer_bgfx),
+// because bx needs it; the rest of the engine stays C++17 and sees only okay/Render/OkayRenderer/Device.hpp.
+//
+// Written from bgfx's public header (bgfx/bgfx.h, the pinned version in third_party/bgfx/README.okay.md). Shader
+// containers come from OkayRenderer's shader pipeline (okay/Render/OkayRenderer/ShaderBinary.hpp, ShaderCompile.hpp:
+// one writer and one D3DCompile call for the whole engine). Our own code.
+//
+// bgfx runs single-threaded here (BGFX_CONFIG_MULTITHREADED=0): every call is made on the thread that created the device.
+// It starts headless (no window: SwapChain::nwh null): everything is drawn into our own render targets and read back,
+// like the old renderers' RenderToPixels. A bgfx fatal error does not end the program: our callback records it, the
+// device reports Failed() and OkayRenderer falls back to the software renderer.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"
+#include "okay/Core/Log.hpp"
+#include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Core/StringId.hpp"
+
+#include <bgfx/bgfx.h>
+#include <bx/allocator.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#if defined(_WIN32)
+#   include <windows.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
+#   include <dlfcn.h>
+#endif
+
+namespace okay {
+namespace okr {
+
+namespace {
+
+std::atomic<bool> g_deviceAlive{false};
+
+// The type-byte flag of a sampler read with a depth compare (bgfx_p.h kUniformCompareBit), and bgfx's id of a 2D texture.
+constexpr std::uint8_t kUniformCompareBit = 0x80;
+constexpr std::uint8_t kTexDimension2D = 0x02;
+
+// The hash two stages of one program agree on (bgfx refuses a pair whose vertex hashOut is not the fragment's hashIn):
+// the engine's string hash of the text that links them, 31 bits (bit 31 of a fragment hashOut is a flag to bgfx).
+std::uint32_t LinkHash(const std::string& text) {
+    const std::uint64_t h = StringId::HashOf(text);
+    const std::uint32_t v = (std::uint32_t)(h ^ (h >> 32)) & 0x7fffffffu;
+    return v ? v : 1u;
+}
+
+// bgfx reports here. fatal() must not end the program: it is remembered and the device stops drawing.
+struct Callback final : bgfx::CallbackI {
+    std::string fatalText;
+    bool failed = false;
+    ~Callback() override = default;
+    void fatal(const char* file, uint16_t line, bgfx::Fatal::Enum code, const char* str) override {
+        char head[96];
+        std::snprintf(head, sizeof head, "bgfx fatal 0x%08x: ", (unsigned)code);
+        fatalText = std::string(head) + (str ? str : "") + " (" + (file ? file : "?") + ":" + std::to_string(line) + ")";
+        if (code != bgfx::Fatal::DebugCheck) failed = true;
+        Log::Error("[OkayRenderer] ", fatalText);
+    }
+    // bgfx's trace lines (only in a bgfx built with BGFX_CONFIG_DEBUG=1) go to stderr when OKAY_RENDERER_TRACE is set.
+    void traceVargs(const char* file, uint16_t line, const char* format, va_list args) override {
+        static const bool on = std::getenv("OKAY_RENDERER_TRACE") != nullptr;
+        if (!on) return;
+        std::fprintf(stderr, "[bgfx] %s:%u: ", file ? file : "?", (unsigned)line);
+        std::vfprintf(stderr, format, args);
+    }
+    void profilerBegin(const char*, uint32_t, const char*, uint16_t) override {}
+    void profilerBeginLiteral(const char*, uint32_t, const char*, uint16_t) override {}
+    void profilerEnd() override {}
+    uint32_t cacheReadSize(uint64_t) override { return 0; }
+    bool cacheRead(uint64_t, void*, uint32_t) override { return false; }
+    void cacheWrite(uint64_t, const void*, uint32_t) override {}
+    void screenShot(const char*, uint32_t, uint32_t, uint32_t, bgfx::TextureFormat::Enum, const void*, uint32_t, bool) override {}
+    void captureBegin(uint32_t, uint32_t, uint32_t, bgfx::TextureFormat::Enum, bool) override {}
+    void captureEnd() override {}
+    void captureFrame(const void*, uint32_t) override {}
+};
+
+bgfx::RendererType::Enum ToBgfx(Backend b) {
+    switch (b) {
+        case Backend::Direct3D11: return bgfx::RendererType::Direct3D11;
+        case Backend::Direct3D12: return bgfx::RendererType::Direct3D12;
+        case Backend::Vulkan:     return bgfx::RendererType::Vulkan;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+        case Backend::OpenGL:     return bgfx::RendererType::OpenGLES;
+#else
+        case Backend::OpenGL:     return bgfx::RendererType::OpenGL;
+#endif
+        case Backend::Metal:      return bgfx::RendererType::Metal;
+        case Backend::Noop:       return bgfx::RendererType::Noop;
+        default:                  return bgfx::RendererType::Count;
+    }
+}
+
+Backend FromBgfx(bgfx::RendererType::Enum t) {
+    switch (t) {
+        case bgfx::RendererType::Direct3D11: return Backend::Direct3D11;
+        case bgfx::RendererType::Direct3D12: return Backend::Direct3D12;
+        case bgfx::RendererType::Vulkan:     return Backend::Vulkan;
+        case bgfx::RendererType::OpenGL:
+        case bgfx::RendererType::OpenGLES:   return Backend::OpenGL;
+        case bgfx::RendererType::Metal:      return Backend::Metal;
+        case bgfx::RendererType::Noop:       return Backend::Noop;
+        default:                             return Backend::Count;
+    }
+}
+
+bgfx::Attrib::Enum ToBgfx(Attrib a) {
+    switch (a) {
+        case Attrib::Position:  return bgfx::Attrib::Position;
+        case Attrib::Normal:    return bgfx::Attrib::Normal;
+        case Attrib::Tangent:   return bgfx::Attrib::Tangent;
+        case Attrib::Color0:    return bgfx::Attrib::Color0;
+        case Attrib::TexCoord0: return bgfx::Attrib::TexCoord0;
+        case Attrib::TexCoord1: return bgfx::Attrib::TexCoord1;
+        default:                return bgfx::Attrib::Count;
+    }
+}
+
+std::uint16_t BlobAttribId(Attrib a) {
+    switch (a) {
+        case Attrib::Position:  return AttributeId("a_position");
+        case Attrib::Normal:    return AttributeId("a_normal");
+        case Attrib::Tangent:   return AttributeId("a_tangent");
+        case Attrib::Color0:    return AttributeId("a_color0");
+        case Attrib::TexCoord0: return AttributeId("a_texcoord0");
+        case Attrib::TexCoord1: return AttributeId("a_texcoord1");
+        default:                return 0;
+    }
+}
+
+const char* GlslAttribName(Attrib a) {
+    switch (a) {
+        case Attrib::Position:  return "a_position";
+        case Attrib::Normal:    return "a_normal";
+        case Attrib::Tangent:   return "a_tangent";
+        case Attrib::Color0:    return "a_color0";
+        case Attrib::TexCoord0: return "a_texcoord0";
+        case Attrib::TexCoord1: return "a_texcoord1";
+        default:                return "a_unknown";
+    }
+}
+
+const char* HlslSemantic(Attrib a) {
+    switch (a) {
+        case Attrib::Position:  return "POSITION";
+        case Attrib::Normal:    return "NORMAL";
+        case Attrib::Tangent:   return "TANGENT";
+        case Attrib::Color0:    return "COLOR0";
+        case Attrib::TexCoord0: return "TEXCOORD0";
+        case Attrib::TexCoord1: return "TEXCOORD1";
+        default:                return "TEXCOORD7";
+    }
+}
+
+bgfx::VertexLayout ToBgfx(const VertexLayout& l) {
+    bgfx::VertexLayout out;
+    out.begin();
+    for (int i = 0; i < l.count; ++i) out.add(ToBgfx(l.elements[i].attrib), l.elements[i].floats, bgfx::AttribType::Float);
+    out.end();
+    return out;
+}
+
+bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
+    switch (f) {
+        case TextureFormat::RGBA8:    return bgfx::TextureFormat::RGBA8;
+        case TextureFormat::RGBA16F:  return bgfx::TextureFormat::RGBA16F;
+        case TextureFormat::Depth24:  return bgfx::TextureFormat::D24S8;
+        case TextureFormat::Depth32F: return bgfx::TextureFormat::D32F;
+    }
+    return bgfx::TextureFormat::RGBA8;
+}
+
+std::uint64_t SamplerFlags(const SamplerDesc& s) {
+    std::uint64_t f = BGFX_SAMPLER_NONE;
+    if (s.clamp) f |= BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    if (!s.linear) f |= BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT;
+    if (s.compareLessEqual) f |= BGFX_SAMPLER_COMPARE_LEQUAL;
+    return f;
+}
+
+std::uint64_t StateBits(const RenderState& s) {
+    std::uint64_t st = 0;
+    if (s.colorWrite) st |= BGFX_STATE_WRITE_RGB;
+    if (s.alphaWrite) st |= BGFX_STATE_WRITE_A;
+    if (s.depthWrite) st |= BGFX_STATE_WRITE_Z;
+    if (s.depth == RenderState::Depth::Less) st |= BGFX_STATE_DEPTH_TEST_LESS;
+    else if (s.depth == RenderState::Depth::LessEqual) st |= BGFX_STATE_DEPTH_TEST_LEQUAL;
+    // Front faces are counter-clockwise: culling back faces culls the clockwise ones.
+    if (s.cull == RenderState::Cull::Back) st |= BGFX_STATE_CULL_CW;
+    else if (s.cull == RenderState::Cull::Front) st |= BGFX_STATE_CULL_CCW;
+    if (s.alphaBlend) st |= BGFX_STATE_BLEND_ALPHA;
+    return st;
+}
+
+std::vector<std::uint8_t> Bytes(const std::string& s) { return std::vector<std::uint8_t>(s.begin(), s.end()); }
+
+// ---- OpenGL: bgfx's own context must not leak into the host's ------------------------------------------------------
+// bgfx makes its context current when it starts and keeps believing it is current (it remembers, and does not ask again).
+// The editor and the player draw with their own GL context on the same thread, and Mesa's GL dispatch (glvnd) lets only
+// one of EGL and GLX be current on a thread. So around every bgfx call that runs GL (init, frame, shutdown) we put bgfx's
+// context back first, and afterwards we remember it and leave the thread with no context current; the host then makes
+// its own current again (it does that before drawing anyway). Linux: EGL (bgfx loads libEGL.so.1; so do we). Windows:
+// WGL from opengl32.dll.
+class GlContextGuard {
+public:
+    void Load() {
+#if defined(_WIN32)
+        HMODULE m = GetModuleHandleA("opengl32.dll");
+        if (!m) m = LoadLibraryA("opengl32.dll");
+        if (!m) return;
+        m_getCtx = (void* (WINAPI*)())(void*)GetProcAddress(m, "wglGetCurrentContext");
+        m_getDc = (void* (WINAPI*)())(void*)GetProcAddress(m, "wglGetCurrentDC");
+        m_make = (int (WINAPI*)(void*, void*))(void*)GetProcAddress(m, "wglMakeCurrent");
+        m_ok = m_getCtx && m_getDc && m_make;
+#elif defined(__linux__) && !defined(__ANDROID__)
+        void* h = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!h) return;
+        m_getCtx = (void* (*)())dlsym(h, "eglGetCurrentContext");
+        m_getDpy = (void* (*)())dlsym(h, "eglGetCurrentDisplay");
+        m_getSurf = (void* (*)(int))dlsym(h, "eglGetCurrentSurface");
+        m_make = (unsigned (*)(void*, void*, void*, void*))dlsym(h, "eglMakeCurrent");
+        m_ok = m_getCtx && m_getDpy && m_getSurf && m_make;
+#endif
+    }
+    bool Active() const { return m_ok && m_saved; }
+    /// Put bgfx's context back before bgfx runs GL.
+    void Enter() {
+        if (!m_ok || !m_saved) return;
+#if defined(_WIN32)
+        m_make(m_dc, m_ctx);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        m_make(m_dpy, m_draw, m_read, m_ctx);
+#endif
+    }
+    /// After bgfx ran GL: remember its context, then leave none current.
+    void Leave() {
+        if (!m_ok) return;
+#if defined(_WIN32)
+        void* ctx = m_getCtx();
+        if (!ctx) return;
+        m_ctx = ctx; m_dc = m_getDc(); m_saved = true;
+        m_make(nullptr, nullptr);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        void* ctx = m_getCtx();
+        if (!ctx) return;
+        m_ctx = ctx; m_dpy = m_getDpy(); m_draw = m_getSurf(0x3059 /*EGL_DRAW*/); m_read = m_getSurf(0x305A /*EGL_READ*/);
+        m_saved = true;
+        m_make(m_dpy, nullptr, nullptr, nullptr);
+#endif
+    }
+private:
+    bool m_ok = false, m_saved = false;
+    void* m_ctx = nullptr;
+#if defined(_WIN32)
+    void* m_dc = nullptr;
+    void* (WINAPI* m_getCtx)() = nullptr;
+    void* (WINAPI* m_getDc)() = nullptr;
+    int (WINAPI* m_make)(void*, void*) = nullptr;
+#else
+    void* m_dpy = nullptr; void* m_draw = nullptr; void* m_read = nullptr;
+    void* (*m_getCtx)() = nullptr;
+    void* (*m_getDpy)() = nullptr;
+    void* (*m_getSurf)(int) = nullptr;
+    unsigned (*m_make)(void*, void*, void*, void*) = nullptr;
+#endif
+};
+
+bool IsSampler(UniformType t) { return t == UniformType::Sampler || t == UniformType::ShadowSampler; }
+
+// ---- declarations the device writes in front of each stage (Device.hpp, ProgramSource) ----------------------------
+std::string GlslHeader(const ProgramDesc& d, bool vertex) {
+    std::string h;
+    h += "#define OKR_GLSL 1\n";
+    h += "#define OKR_SAMPLE(s, uv) texture(s, uv)\n";
+    h += "#define OKR_SHADOW(s, uvz) texture(s, uvz)\n";
+    for (const UniformDecl& u : d.uniforms) {
+        switch (u.type) {
+            case UniformType::Vec4:
+                h += "uniform vec4 " + u.name + (u.count > 1 ? "[" + std::to_string(u.count) + "]" : std::string()) + ";\n"; break;
+            case UniformType::Mat4:
+                h += "uniform mat4 " + u.name + (u.count > 1 ? "[" + std::to_string(u.count) + "]" : std::string()) + ";\n"; break;
+            case UniformType::Sampler:       h += "uniform sampler2D " + u.name + ";\n"; break;
+            case UniformType::ShadowSampler: h += "uniform sampler2DShadow " + u.name + ";\n"; break;
+        }
+    }
+    if (vertex) {
+        for (Attrib a : d.attribs) {
+            int floats = a == Attrib::TexCoord0 || a == Attrib::TexCoord1 ? 2 : a == Attrib::Color0 ? 4 : 3;
+            h += std::string("in vec") + std::to_string(floats) + " " + GlslAttribName(a) + ";\n";
+        }
+    } else {
+        h += "out vec4 bgfx_FragColor;\n";
+    }
+    return h;
+}
+
+struct HlslLayout {
+    std::string header;
+    std::vector<BinaryUniform> vertexUniforms, fragmentUniforms;
+    std::uint16_t cbSize = 0;
+};
+
+HlslLayout BuildHlslLayout(const ProgramDesc& d) {
+    HlslLayout L;
+    std::string cb = "cbuffer OkrParams : register(b0) {\n";   // dup-allow: declarations written from a program's uniform list, not a shader
+    std::string tex;
+    std::uint16_t offset = 0, stage = 0;
+    for (const UniformDecl& u : d.uniforms) {
+        if (IsSampler(u.type)) {
+            const bool cmp = u.type == UniformType::ShadowSampler;
+            tex += "Texture2D " + u.name + "Tex : register(t" + std::to_string(stage) + ");\n";
+            tex += std::string(cmp ? "SamplerComparisonState " : "SamplerState ") + u.name + "Smp : register(s" + std::to_string(stage) + ");\n";
+            BinaryUniform bu;
+            bu.name = u.name;
+            bu.type = (std::uint8_t)(kUniformSampler | kUniformSamplerBit | kUniformFragmentBit | (cmp ? kUniformCompareBit : 0));
+            bu.num = 1; bu.regIndex = stage; bu.regCount = 1; bu.texDimension = kTexDimension2D;
+            L.fragmentUniforms.push_back(bu);
+            ++stage;
+            continue;
+        }
+        const bool m4 = u.type == UniformType::Mat4;
+        const std::uint16_t regs = (std::uint16_t)((m4 ? 4 : 1) * u.count);
+        cb += std::string(m4 ? "  float4x4 " : "  float4 ") + u.name + (u.count > 1 ? "[" + std::to_string(u.count) + "]" : std::string()) + ";\n";
+        BinaryUniform bu;
+        bu.name = u.name;
+        bu.type = m4 ? kUniformMat4 : kUniformVec4;
+        bu.num = u.count; bu.regIndex = offset; bu.regCount = regs;
+        L.vertexUniforms.push_back(bu);
+        bu.type = (std::uint8_t)(bu.type | kUniformFragmentBit);
+        L.fragmentUniforms.push_back(bu);
+        offset = (std::uint16_t)(offset + regs * 16);
+    }
+    cb += "};\n";
+    L.cbSize = offset;
+    L.header = "#define OKR_HLSL 1\n"
+               "#define OKR_SAMPLE(s, uv) s##Tex.Sample(s##Smp, uv)\n"
+               "#define OKR_SHADOW(s, uvz) s##Tex.SampleCmpLevelZero(s##Smp, (uvz).xy, (uvz).z)\n";
+    if (offset > 0) L.header += cb;
+    L.header += tex;
+    return L;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+class BgfxDevice final : public Device {
+public:
+    bool Start(Backend want, std::string* why) {
+        bgfx::Init init;
+        init.type = ToBgfx(want);
+        init.vendorId = BGFX_PCI_ID_NONE;
+        init.fallback = false;                 // OkayRenderer chooses the next backend itself and records why
+        init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
+        init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
+        init.swapChain.height = 0;
+        init.reset = BGFX_RESET_NONE;
+        init.callback = &m_cb;
+        init.debug = false;
+        init.profile = false;
+        if (init.type == bgfx::RendererType::Count) { if (why) *why = "not a bgfx backend"; return false; }
+        m_gl = want == Backend::OpenGL;
+        if (m_gl) m_guard.Load();
+        const bool started = bgfx::init(init);
+        if (m_gl) m_guard.Leave();
+        if (!started) {
+            if (why) *why = m_cb.failed ? m_cb.fatalText : std::string("the API did not start (bgfx::init failed)");
+            return false;
+        }
+        const bgfx::Caps* c = bgfx::getCaps();
+        m_caps.backend = FromBgfx(c->rendererType);
+        if (m_caps.backend != want) {
+            Shutdown();
+            if (why) *why = std::string("bgfx started ") + bgfx::getRendererName(c->rendererType) + " instead";
+            return false;
+        }
+        m_caps.rendererName = bgfx::getRendererName(c->rendererType);
+        char adapter[48];
+        std::snprintf(adapter, sizeof adapter, "pci %04x:%04x", (unsigned)c->vendorId, (unsigned)c->deviceId);
+        m_caps.adapter = adapter;
+        m_caps.softwareRasterizer = c->vendorId == BGFX_PCI_ID_SOFTWARE_RASTERIZER;
+        m_caps.homogeneousDepth = c->homogeneousDepth;
+        m_caps.originBottomLeft = c->originBottomLeft;
+        m_caps.index32 = (c->supported & BGFX_CAPS_INDEX32) != 0;
+        m_caps.maxTextureSize = c->limits.maxTextureSize;
+        m_caps.maxViews = c->limits.maxViews;
+        m_caps.maxTextureSamplers = c->limits.maxTextureSamplers;
+        switch (m_caps.backend) {
+            case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
+            case Backend::Noop:       m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
+            case Backend::Direct3D11:
+            case Backend::Direct3D12: m_caps.shaderLanguage = ShaderLanguage::Hlsl5; break;
+            case Backend::Vulkan:     m_caps.shaderLanguage = ShaderLanguage::SpirV; break;
+            case Backend::Metal:      m_caps.shaderLanguage = ShaderLanguage::Msl; break;
+            default:                  m_caps.shaderLanguage = ShaderLanguage::None; break;
+        }
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+        if (m_caps.backend == Backend::OpenGL) m_caps.shaderLanguage = ShaderLanguage::None;   // GLSL ES sources: not written yet
+#endif
+        m_started = true;
+        return true;
+    }
+
+    ~BgfxDevice() override {
+        if (!m_started) return;
+        for (auto& p : m_programs) if (p.used) FreeProgram(p);
+        for (auto& rt : m_targets) if (rt.used) FreeTarget(rt);
+        RunFrame();   // let the destroys run before shutdown
+        Shutdown();
+        g_deviceAlive = false;
+    }
+
+    const Caps& GetCaps() const override { return m_caps; }
+    const std::string& LastError() const override { return m_error; }
+    bool Failed() const override { return m_cb.failed; }
+
+    VertexBufferHandle CreateVertexBuffer(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) override {
+        m_error.clear();
+        if (!data || vertexCount == 0 || layout.count == 0) { m_error = "empty vertex buffer"; return {}; }
+        const bgfx::VertexLayout bl = ToBgfx(layout);
+        const bgfx::VertexBufferHandle h = bgfx::createVertexBuffer(bgfx::copy(data, vertexCount * layout.Stride()), bl);
+        if (!bgfx::isValid(h)) { m_error = "out of vertex buffer handles"; return {}; }
+        return VertexBufferHandle{h.idx};
+    }
+
+    IndexBufferHandle CreateIndexBuffer(const std::uint32_t* indices, std::uint32_t count) override {
+        m_error.clear();
+        if (!indices || count == 0) { m_error = "empty index buffer"; return {}; }
+        bgfx::IndexBufferHandle h;
+        if (m_caps.index32) {
+            h = bgfx::createIndexBuffer(bgfx::copy(indices, count * 4u), BGFX_BUFFER_INDEX32);
+        } else {
+            std::vector<std::uint16_t> narrow(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                if (indices[i] > 0xffffu) { m_error = "index above 65535 on a device without 32-bit indices"; return {}; }
+                narrow[i] = (std::uint16_t)indices[i];
+            }
+            h = bgfx::createIndexBuffer(bgfx::copy(narrow.data(), count * 2u));
+        }
+        if (!bgfx::isValid(h)) { m_error = "out of index buffer handles"; return {}; }
+        m_index32[h.idx] = m_caps.index32;
+        return IndexBufferHandle{h.idx};
+    }
+
+    TextureHandle CreateTexture(const TextureDesc& d, const void* rgba) override {
+        m_error.clear();
+        const std::uint32_t maxSize = m_caps.maxTextureSize ? m_caps.maxTextureSize : 16384u;   // Noop reports none
+        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > maxSize || (std::uint32_t)d.height > maxSize) {
+            m_error = "texture size out of range"; return {};
+        }
+        const bgfx::Memory* mem = nullptr;
+        if (rgba && d.format == TextureFormat::RGBA8) mem = bgfx::copy(rgba, (std::uint32_t)d.width * (std::uint32_t)d.height * 4u);
+        const bgfx::TextureHandle h = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1,
+                                                            ToBgfx(d.format), SamplerFlags(d.sampler), mem);
+        if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
+        return TextureHandle{h.idx};
+    }
+
+    RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& d) override {
+        m_error.clear();
+        if (d.width <= 0 || d.height <= 0 || (!d.color && !d.depth)) { m_error = "bad render target"; return {}; }
+        Target t;
+        t.width = d.width; t.height = d.height;
+        bgfx::TextureHandle att[2];
+        std::uint8_t n = 0;
+        if (d.color) {
+            t.color = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.colorFormat),
+                                            BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+            att[n++] = t.color;
+        }
+        if (d.depth) {
+            const std::uint64_t df = d.depthSampled
+                ? (BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL)
+                : BGFX_TEXTURE_RT_WRITE_ONLY;
+            t.depth = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.depthFormat), df);
+            att[n++] = t.depth;
+        }
+        t.fb = bgfx::createFrameBuffer(n, att, false);
+        if (!bgfx::isValid(t.fb)) { FreeTarget(t); m_error = "the frame buffer could not be made"; return {}; }
+        if (d.readBack && d.color) {
+            t.readback = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.colorFormat),
+                                               BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+            t.colorFormat = d.colorFormat;
+        }
+        t.used = true;
+        for (std::size_t i = 0; i < m_targets.size(); ++i)
+            if (!m_targets[i].used) { m_targets[i] = t; return RenderTargetHandle{(std::uint16_t)i}; }
+        m_targets.push_back(t);
+        return RenderTargetHandle{(std::uint16_t)(m_targets.size() - 1)};
+    }
+
+    TextureHandle RenderTargetColor(RenderTargetHandle rt) override {
+        const Target* t = TargetOf(rt);
+        return t && bgfx::isValid(t->color) ? TextureHandle{t->color.idx} : TextureHandle{};
+    }
+    TextureHandle RenderTargetDepth(RenderTargetHandle rt) override {
+        const Target* t = TargetOf(rt);
+        return t && bgfx::isValid(t->depth) ? TextureHandle{t->depth.idx} : TextureHandle{};
+    }
+
+    ProgramHandle CreateProgram(const ProgramDesc& d) override {
+        m_error.clear();
+        const ProgramSource* src = nullptr;
+        for (const ProgramSource& s : d.sources) if (s.language == m_caps.shaderLanguage) src = &s;
+        const ProgramBinary* prebuilt = nullptr;
+        for (const ProgramBinary& b : d.binaries)
+            if (b.language == m_caps.shaderLanguage && !b.vertex.empty() && !b.fragment.empty()) prebuilt = &b;
+        if (!src && !prebuilt) {
+            m_error = std::string("program '") + d.name + "' has no " + ShaderLanguageName(m_caps.shaderLanguage) +
+                      " source (" + m_caps.rendererName + " needs it)";
+            return {};
+        }
+        std::vector<std::uint8_t> vb, fb;
+        if (prebuilt) {   // containers made by the shader pipeline (ShaderCompile.hpp BuildProgram, or its cache)
+            vb = prebuilt->vertex;
+            fb = prebuilt->fragment;
+        } else {
+            const std::uint32_t link = LinkHash(d.name + "|" + src->vertex);
+            ShaderBinary vs, fs;
+            vs.kind = 'V'; vs.hashIn = LinkHash(d.name); vs.hashOut = link;
+            fs.kind = 'F'; fs.hashIn = link; fs.hashOut = LinkHash(d.name + "|out");
+            if (src->language == ShaderLanguage::Glsl430) {
+                // OpenGL finds uniforms by name after linking; the container lists none (as bgfx's own GLSL output does).
+                vs.code = Bytes(GlslHeader(d, true) + src->vertex);
+                fs.code = Bytes(GlslHeader(d, false) + src->fragment);
+            } else if (src->language == ShaderLanguage::Hlsl5) {
+                const HlslLayout L = BuildHlslLayout(d);
+                std::string err;
+                if (!CompileHlsl(L.header + src->vertex, oshader::Stage::Vertex, vs.code, err) ||
+                    !CompileHlsl(L.header + src->fragment, oshader::Stage::Fragment, fs.code, err)) {
+                    m_error = std::string("program '") + d.name + "': " + err;
+                    return {};
+                }
+                vs.uniforms = L.vertexUniforms;   fs.uniforms = L.fragmentUniforms;
+                for (Attrib a : d.attribs) vs.attributes.push_back(BlobAttribId(a));
+                vs.blockSize = fs.blockSize = L.cbSize;
+            } else {
+                m_error = std::string("program '") + d.name + "': " + ShaderLanguageName(src->language) + " sources are taken only as built containers (ProgramDesc::binaries)";
+                return {};
+            }
+            vb = WriteShaderBinary(vs);
+            fb = WriteShaderBinary(fs);
+        }
+        // bgfx fills these names itself (its predefined uniforms) and refuses to make them: a program must use others.
+        static const char* const kReserved[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj",
+            "u_viewProj", "u_invViewProj", "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4"};
+        for (const UniformDecl& u : d.uniforms)
+            for (const char* r : kReserved)
+                if (u.name == r) { m_error = std::string("program '") + d.name + "': '" + r + "' is a name bgfx keeps for itself"; return {}; }
+        Program p;
+        // Our uniform handles first, with the declared types and counts: bgfx then finds them by name.
+        for (const UniformDecl& u : d.uniforms) {
+            const bgfx::UniformType::Enum t = IsSampler(u.type) ? bgfx::UniformType::Sampler
+                                            : u.type == UniformType::Mat4 ? bgfx::UniformType::Mat4 : bgfx::UniformType::Vec4;
+            const bgfx::UniformHandle uh = bgfx::createUniform(u.name.c_str(), t, IsSampler(u.type) ? 1 : u.count);
+            if (!bgfx::isValid(uh)) { FreeProgram(p); m_error = "out of uniform handles"; return {}; }
+            p.uniforms[u.name] = uh;
+        }
+        const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::copy(vb.data(), (std::uint32_t)vb.size()));
+        const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::copy(fb.data(), (std::uint32_t)fb.size()));
+        if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
+            if (bgfx::isValid(vsh)) bgfx::destroy(vsh);
+            if (bgfx::isValid(fsh)) bgfx::destroy(fsh);
+            FreeProgram(p);
+            m_error = std::string("program '") + d.name + "': bgfx refused a shader";
+            return {};
+        }
+        p.program = bgfx::createProgram(vsh, fsh, true);
+        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + d.name + "': bgfx refused to link it"; return {}; }
+        // Shader compile errors surface when bgfx runs the creation (the next frame): run one now so a broken program
+        // is reported here, not in the middle of a scene.
+        RunFrame();
+        if (m_cb.failed) { m_error = m_cb.fatalText; FreeProgram(p); return {}; }
+        p.used = true;
+        for (std::size_t i = 0; i < m_programs.size(); ++i)
+            if (!m_programs[i].used) { m_programs[i] = std::move(p); return ProgramHandle{(std::uint16_t)i}; }
+        m_programs.push_back(std::move(p));
+        return ProgramHandle{(std::uint16_t)(m_programs.size() - 1)};
+    }
+
+    UniformHandle FindUniform(ProgramHandle program, const std::string& name) override {
+        if (program.id >= m_programs.size() || !m_programs[program.id].used) return {};
+        auto it = m_programs[program.id].uniforms.find(name);
+        return it == m_programs[program.id].uniforms.end() ? UniformHandle{} : UniformHandle{it->second.idx};
+    }
+
+    void Destroy(VertexBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::VertexBufferHandle{h.id}); }
+    void Destroy(IndexBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::IndexBufferHandle{h.id}); m_index32.erase(h.id); } }
+    void Destroy(TextureHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::TextureHandle{h.id}); }
+    void Destroy(RenderTargetHandle h) override { if (Target* t = TargetOf(h)) { FreeTarget(*t); *t = Target{}; } }
+    void Destroy(ProgramHandle h) override {
+        if (h.id < m_programs.size() && m_programs[h.id].used) { FreeProgram(m_programs[h.id]); m_programs[h.id] = Program{}; }
+    }
+
+    void SetView(std::uint16_t view, const ViewDesc& d) override {
+        const bgfx::ViewId v = (bgfx::ViewId)view;
+        const Target* t = TargetOf(d.target);
+        bgfx::setViewFrameBuffer(v, t ? t->fb : bgfx::FrameBufferHandle{bgfx::kInvalidHandle});
+        bgfx::setViewRect(v, (std::int16_t)d.x, (std::int16_t)d.y, (std::uint16_t)d.width, (std::uint16_t)d.height);
+        std::uint16_t flags = 0;
+        if (d.clearColor) flags |= BGFX_CLEAR_COLOR;
+        if (d.clearDepth) flags |= BGFX_CLEAR_DEPTH;
+        auto to8 = [](float f) { f = f < 0 ? 0 : (f > 1 ? 1 : f); return (std::uint32_t)(f * 255.0f + 0.5f); };
+        const std::uint32_t rgba = (to8(d.clear[0]) << 24) | (to8(d.clear[1]) << 16) | (to8(d.clear[2]) << 8) | to8(d.clear[3]);
+        bgfx::setViewClear(v, flags, rgba, d.clearDepthValue, 0);
+        bgfx::setViewMode(v, d.sequential ? bgfx::ViewMode::Sequential : bgfx::ViewMode::Default);
+        bgfx::touch(v);   // a view with only a clear still clears
+        if (view + 1u > m_viewsUsed) m_viewsUsed = view + 1u;
+    }
+
+    void SetUniform(UniformHandle u, const float* values, std::uint16_t count) override {
+        if (u.Valid() && values) bgfx::setUniform(bgfx::UniformHandle{u.id}, values, count);
+    }
+    void SetTexture(std::uint8_t stage, UniformHandle sampler, TextureHandle tex, const SamplerDesc& s) override {
+        if (sampler.Valid() && tex.Valid())
+            bgfx::setTexture(stage, bgfx::UniformHandle{sampler.id}, bgfx::TextureHandle{tex.id}, (std::uint32_t)SamplerFlags(s));
+    }
+    void SetVertexBuffer(VertexBufferHandle vb) override { if (vb.Valid()) bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{vb.id}); }
+    bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) override {
+        const bgfx::VertexLayout bl = ToBgfx(layout);
+        if (!data || vertexCount == 0 || bgfx::getAvailTransientVertexBuffer(vertexCount, bl) < vertexCount) return false;
+        bgfx::TransientVertexBuffer tvb;
+        bgfx::allocTransientVertexBuffer(&tvb, vertexCount, bl);
+        std::memcpy(tvb.data, data, (std::size_t)vertexCount * layout.Stride());
+        bgfx::setVertexBuffer(0, &tvb);
+        return true;
+    }
+    void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first, std::uint32_t count) override {
+        if (ib.Valid()) bgfx::setIndexBuffer(bgfx::IndexBufferHandle{ib.id}, first, count == 0xffffffffu ? UINT32_MAX : count);
+    }
+    void SetState(const RenderState& s) override { bgfx::setState(StateBits(s)); }
+    void Submit(std::uint16_t view, ProgramHandle program) override {
+        if (program.id >= m_programs.size() || !m_programs[program.id].used) { bgfx::discard(); return; }
+        bgfx::submit((bgfx::ViewId)view, m_programs[program.id].program);
+        ++m_draws;
+    }
+
+    void Frame() override {
+        RunFrame();
+        m_last.draws = m_draws;
+        m_last.views = m_viewsUsed;
+        ++m_last.frame;
+        m_draws = 0;
+        m_viewsUsed = 0;
+    }
+
+    bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgba) override {
+        m_error.clear();
+        Target* t = TargetOf(rt);
+        if (!t || !bgfx::isValid(t->readback) || !rgba) { m_error = "not a readable target"; return false; }
+        if (t->colorFormat != TextureFormat::RGBA8) { m_error = "only RGBA8 targets are read back"; return false; }
+        // The copy goes in the last view, after every view that draws into the target.
+        const bgfx::ViewId copyView = (bgfx::ViewId)(m_caps.maxViews > 0 ? m_caps.maxViews - 1 : 255);
+        bgfx::TextureRegion dst, src;
+        dst.init(t->readback);
+        src.init(t->color);
+        bgfx::blit(copyView, dst, src);
+        const std::size_t bytes = (std::size_t)t->width * (std::size_t)t->height * 4u;
+        m_readScratch.assign(bytes, 0);
+        bgfx::TextureRegion rd;
+        rd.init(t->readback);
+        const std::uint32_t ready = bgfx::read(rd, m_readScratch.data());
+        std::uint32_t now = 0;
+        for (int i = 0; i < 4 && now < ready; ++i) { now = RunFrame(); Account(); }
+        if (m_cb.failed) { m_error = m_cb.fatalText; return false; }
+        if (now < ready) { m_error = "the read-back did not arrive"; return false; }
+        // Rows: bottom first where the API's pictures start at the bottom (OpenGL); our callers want them top-down.
+        const std::size_t row = (std::size_t)t->width * 4u;
+        for (int y = 0; y < t->height; ++y) {
+            const int sy = m_caps.originBottomLeft ? t->height - 1 - y : y;
+            std::memcpy(rgba + (std::size_t)y * row, m_readScratch.data() + (std::size_t)sy * row, row);
+        }
+        return true;
+    }
+
+    FrameStats LastFrame() const override { return m_last; }
+
+private:
+    std::uint32_t RunFrame() {
+        if (m_gl) m_guard.Enter();
+        const std::uint32_t n = bgfx::frame();
+        if (m_gl) m_guard.Leave();
+        return n;
+    }
+    void Shutdown() {
+        if (m_gl) m_guard.Enter();
+        bgfx::shutdown();
+    }
+    struct Target {
+        bool used = false;
+        int width = 0, height = 0;
+        TextureFormat colorFormat = TextureFormat::RGBA8;
+        bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle color = BGFX_INVALID_HANDLE, depth = BGFX_INVALID_HANDLE, readback = BGFX_INVALID_HANDLE;
+    };
+    struct Program {
+        bool used = false;
+        bgfx::ProgramHandle program = BGFX_INVALID_HANDLE;
+        std::unordered_map<std::string, bgfx::UniformHandle> uniforms;
+    };
+    Target* TargetOf(RenderTargetHandle h) {
+        return h.id < m_targets.size() && m_targets[h.id].used ? &m_targets[h.id] : nullptr;
+    }
+    static void FreeTarget(Target& t) {
+        if (bgfx::isValid(t.fb)) bgfx::destroy(t.fb);
+        if (bgfx::isValid(t.color)) bgfx::destroy(t.color);
+        if (bgfx::isValid(t.depth)) bgfx::destroy(t.depth);
+        if (bgfx::isValid(t.readback)) bgfx::destroy(t.readback);
+        t.fb = BGFX_INVALID_HANDLE; t.color = t.depth = t.readback = BGFX_INVALID_HANDLE;
+    }
+    static void FreeProgram(Program& p) {
+        if (bgfx::isValid(p.program)) bgfx::destroy(p.program);
+        for (auto& kv : p.uniforms) bgfx::destroy(kv.second);
+        p.uniforms.clear();
+        p.program = BGFX_INVALID_HANDLE;
+    }
+    // The frames ReadRenderTarget runs count like Frame()'s.
+    void Account() {
+        if (m_draws || m_viewsUsed) { m_last.draws = m_draws; m_last.views = m_viewsUsed; }
+        ++m_last.frame;
+        m_draws = 0; m_viewsUsed = 0;
+    }
+
+    Callback m_cb;
+    GlContextGuard m_guard;
+    bool m_gl = false;
+    Caps m_caps;
+    bool m_started = false;
+    std::string m_error;
+    std::vector<Target> m_targets;
+    std::vector<Program> m_programs;
+    std::unordered_map<std::uint16_t, bool> m_index32;
+    std::vector<std::uint8_t> m_readScratch;
+    std::uint32_t m_draws = 0, m_viewsUsed = 0;
+    FrameStats m_last;
+};
+
+} // namespace
+
+std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
+    if (b == Backend::Software || b == Backend::Auto || b == Backend::Count) { if (why) *why = "not a bgfx backend"; return nullptr; }
+    if (!BackendCompiled(b)) { if (why) *why = std::string(BackendName(b)) + " is not in this build"; return nullptr; }
+    bool expected = false;
+    if (!g_deviceAlive.compare_exchange_strong(expected, true)) {
+        if (why) *why = "another OkayRenderer device is running (bgfx allows one per process)";
+        return nullptr;
+    }
+#if BGFX_CONFIG_MULTITHREADED
+    bgfx::renderFrame();   // a bgfx built with its render thread: this thread renders (single-threaded use)
+#endif
+    auto dev = std::make_unique<BgfxDevice>();
+    if (!dev->Start(b, why)) { dev.reset(); g_deviceAlive = false; return nullptr; }
+    return dev;
+}
+
+bool BackendCompiled(Backend b) {
+    switch (b) {
+        case Backend::Software:   return true;
+#if defined(OKAY_RENDERER_HAS_BGFX)
+        case Backend::Noop:       return true;
+        case Backend::Direct3D11: return BGFX_CONFIG_RENDERER_DIRECT3D11 != 0;
+        case Backend::Direct3D12: return BGFX_CONFIG_RENDERER_DIRECT3D12 != 0;
+        case Backend::Vulkan:     return BGFX_CONFIG_RENDERER_VULKAN != 0;
+        case Backend::OpenGL:     return BGFX_CONFIG_RENDERER_OPENGL != 0 || BGFX_CONFIG_RENDERER_OPENGLES != 0;
+        case Backend::Metal:      return BGFX_CONFIG_RENDERER_METAL != 0;
+#endif
+        default:                  return false;
+    }
+}
+
+} // namespace okr
+} // namespace okay

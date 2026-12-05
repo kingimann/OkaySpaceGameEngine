@@ -58,6 +58,7 @@
 #include "okay/Render/OcclusionOverlay.hpp"
 #include "okay/Render/D3D11Renderer.hpp" // optional GPU (Direct3D 11) 3D renderer (Windows)
 #include "okay/Render/D3D12Renderer.hpp" // optional GPU (Direct3D 12) 3D renderer (Windows, opt-in)
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"   // OkayRenderer (bgfx): the 3D frame first when OKAY_RENDERER is set
 #include "Splash.hpp"                   // branded boot loading frame (no black screen at launch)
 #include "okay/UI/UIRenderer.hpp"       // the in-game UI pass (engine)
 #include "okay/UI/TooltipPlace.hpp"
@@ -1290,7 +1291,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     for (const char* v : {"join", "connect", "password", "room", "match-players", "match-min", "region",
                           "login", "log", "config", "scene", "port", "name", "max-players", "tick",
                           "status", "run-for", "public-addr", "max-speed", "rate-limit", "kick-after",
-                          "anticheat", "host-key", "game-dir", "save-dir", "pad-capture", "pad-replay"})
+                          "anticheat", "host-key", "game-dir", "save-dir", "pad-capture", "pad-replay",
+                          "renderer"})   // --renderer NAME: OkayRenderer's backend (as OKAY_RENDERER)
         pcl.Value(v, "VALUE");
     pcl.OptionalValue("find-match", "MODE");
     for (const char* f : {"server", "auth", "no-encryption", "report-kicks", "fixed-tick", "authoritative",
@@ -2149,6 +2151,29 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         }
     }
 #endif
+    // OkayRenderer (docs/rendering/okay_renderer.md): set OKAY_RENDERER=auto|d3d11|d3d12|vulkan|gl|software (or
+    // --renderer <name>) and the 3D frame goes through it first: its own device (bgfx) chosen for this machine, the software
+    // renderer if that cannot start. Without it the renderers above draw, as before (stage 1: OkayRenderer does not draw
+    // everything they do yet). It reads pixels back, so the no-read-back paths are off while it runs.
+    if (!pcl.Get("renderer").empty()) {
+#if defined(_WIN32)
+        _putenv_s("OKAY_RENDERER", pcl.Get("renderer").c_str());
+#else
+        setenv("OKAY_RENDERER", pcl.Get("renderer").c_str(), 1);
+#endif
+    }
+    okay::okr::OkayRenderer* okRenderer = nullptr;
+    {
+        const okay::platform::GLCurrent prevGL = pb->CurrentGL();
+        pb->ReleaseCurrent();                         // bgfx's OpenGL context and ours never current together
+        okRenderer = okay::okr::FromEnvironment();
+        pb->RestoreGL(prevGL);
+        if (okRenderer) {
+            pb->Log(okRenderer->GetChoice().Summary().c_str());
+            glShared = false;
+            d3dShared = false;
+        }
+    }
 #ifndef __EMSCRIPTEN__
     {   // The renderer that will draw (the same order as the frame loop: D3D12, D3D11, OpenGL, else software), for okay::hw.
         okay::rhi::Caps used;   // default: Software
@@ -2732,7 +2757,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         // full mesh re-upload. (D3D12 and the software fallback skin on the CPU.)
         {
             bool gpuSkin = false; int maxJoints = okay::SkinnedMesh::kMaxGpuJoints;
-            if (cfg.gpu && gpuFails < 3) {
+            if (cfg.gpu && gpuFails < 3 && !okRenderer) {   // OkayRenderer skins on the CPU (stage 1)
 #if defined(_WIN32)
                 if (d3d12Ready) gpuSkin = false;
                 else if (d3dReady && d3dRenderer) gpuSkin = d3dRenderer->SupportsGpuSkinning();
@@ -2943,7 +2968,14 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                         okay::RenderCullingMask() = p.cullingMask;
                         okay::visibility::RenderViewFovY() = p.fovY;
                         const std::uint32_t* got = nullptr;
-                        if (cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
+                        if (okRenderer) {
+                            const float clearP[4] = {p.clearR, p.clearG, p.clearB, p.clearA};
+                            const okay::platform::GLCurrent prevGL = pb->CurrentGL();
+                            pb->ReleaseCurrent();
+                            got = okRenderer->RenderScene(scene, p.vp, p.eye, p.w, p.h, clearP, p.ignore);
+                            pb->RestoreGL(prevGL);
+                        }
+                        if (!got && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)
                             if (!got && d3d12Ready && d3d12Renderer) {
                                 d3d12Renderer->SetReadbackStream(-1);   // stacked cameras are composited now: this frame's pixels
@@ -3037,7 +3069,17 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                         pb->Log("OpenGL: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
                     }
                 }
-                if (!direct && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
+                if (!direct && !px && okRenderer) {   // OkayRenderer first when it is on (OKAY_RENDERER)
+                    const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const okay::platform::GLCurrent prevGL = pb->CurrentGL();
+                    pb->ReleaseCurrent();
+                    px = okRenderer->RenderScene(scene, vp, camPos, vw, vh, clear0, ignore);
+                    pb->RestoreGL(prevGL);
+                    static std::string okLabel;
+                    okLabel = okRenderer->FrameLabel();
+                    if (px) rendererUsed = okLabel.c_str();
+                }
+                if (!direct && !px && cfg.gpu && (d3d12Ready || d3dReady || glReady) && gpuFails < 3) {
 #if defined(_WIN32)
                     if (!px && d3d12Ready && d3d12Renderer) {
                         // The single camera's frame streams: the newest frame the GPU has finished, no wait for this one.

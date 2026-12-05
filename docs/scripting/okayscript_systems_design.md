@@ -5825,8 +5825,29 @@ scalar remainder); the Intel SDM vol. 2 (CPUID, XGETBV, the SSE4.1/4.2 instructi
   compared the output: 287 programs on linux-x64 and on linux-arm64 (simulator), all the same except dynamic_json_big,
   which overflows the 8 MB stack in both `--release` builds (also with the compiler before this change; its test runs
   pass in the suite's modes) and so stops at a different frame.
+- **Stack frames: register compaction (2026-12-05, the bug in dynamic_json_big).** Both back ends keep a register
+  that is not in a machine register at a fixed slot, 8 * (r + 1) bytes below the frame, so a frame is as big as the
+  highest register number. Inlining makes new numbers and the later passes remove most of what they hold: at
+  `--release` okay.dynamic.JsonObject used 451 numbers up to 1770 (a 14.6 KB frame), JsonValue 219 up to 781, and the
+  recursive JSON reader overflowed the 8 MB stack at 512 levels (the deepest okay.json reads). This was there before
+  the vectorizer. `opt/compact.cpp` (our own code) now renumbers the registers in use to 0, 1, 2, ... in their old
+  order as the optimizer's last step (parameters keep their numbers); JsonObject's frame is 4.1 KB. The order is kept,
+  so the register allocator makes the same choices; smaller frames make shorter offsets, and every benchmark ran fewer
+  AArch64 instructions (dispatch -2.4%, derive -1.5%, text -1.3%, raster -1.0%, the rest 0 to -0.8%). Test:
+  `tests/run/release_deep_json.okay` (`--release`; it panicked with "stack overflow" before). Not done: sharing one
+  slot between registers that are never live at once (that would shrink frames further).
+- **`--cpu` on AArch64: LSE atomics.** With `armv8.1-a` or above (or `native` on an AArch64 Linux machine whose
+  AT_HWCAP has ATOMICS), the atomic helpers that okay.sync and okay.thread use become one instruction each: LDADDAL
+  (add), SWPAL (exchange, also the atomic store) and CASAL (compare and exchange), from the Arm ARM C6.2, instead of
+  LDAXR/STLXR loops. The encodings are checked against llvm-mc in `tests/test_arm64_encode.cpp`, the simulator
+  (`tests/arm64_sim.hpp`) runs them, and every `tests/run` program passes on linux-arm64 built with `--cpu
+  armv8.1-a`; `tests/run/thread_atomic_lse.okay` keeps that in the suite. Unverified on ARM hardware.
 - **Not done yet.** Function multiversioning (one binary with a generic and an SSE4.2/AVX2 copy chosen by CPUID at
   run time); 256-bit AVX2 registers; SLP (vectorizing the fields of one struct, such as a Vec3, with no loop); loops
   with stride other than one, mixed widths (byte to int), float reductions with an explicit "fast" permission;
   POPCNT/LZCNT/TZCNT/BMI instructions (the IR has no operations for them yet); FMA only where a fused result is
-  allowed. The `--cpu` level is not yet passed to the AArch64 back end (it uses the baseline only).
+  allowed: OkayScript keeps float results bit for bit and has no fused multiply-add function or permission yet, so
+  there is no place where FMA would give the same result (a language change, outside the back end). SLP was looked at
+  for vec3_bench and particles_bench: their struct fields are already in separate scalar registers (vec3, 0.83x of
+  C++) or 28 bytes apart in a List (particles), so packing them into vectors would cost more moves than it saves; not
+  built.

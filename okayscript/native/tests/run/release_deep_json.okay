@@ -1,0 +1,42 @@
+module release_deep_json
+
+// JSON nested 512 deep (the deepest okay.json reads) read, printed, copied and compared in a --release build
+// (release_deep_json.flags). The reader is recursive and --release inlines into it; before register compaction
+// (opt/compact.cpp) each level's frames held a stack slot for every register number inlining had made, used or not
+// (okay.dynamic.JsonObject took 14 KB), and 512 levels overflowed the 8 MB stack. dynamic_json_big.okay does the same
+// work in a debug build.
+
+function Deep(long levels, bool objects) {
+    string text = string("")
+    for i in 0..levels {
+        if (objects) {
+            text.Append("{\"k\":")
+        } else {
+            text.PushByte(91)
+        }
+    }
+    text.Append("7")
+    for i in 0..levels {
+        if (objects) {
+            text.PushByte(125)
+        } else {
+            text.PushByte(93)
+        }
+    }
+    try {
+        dynamic v = try ParseJson(text.AsStr())
+        string back = v.ToJson()
+        print(back.AsStr() == text.AsStr())
+        dynamic copy = v.Copy()
+        print(copy == v)
+    } catch (JsonError e) {
+        string m = DescribeJsonError(e)
+        print(m.AsStr())
+    }
+}
+
+function main() {
+    Deep(512, false)
+    Deep(512, true)
+    print(LiveBlocks())
+}

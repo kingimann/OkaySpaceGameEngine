@@ -153,6 +153,7 @@ void run(Module& m, int level) {
         rotateLoops(f);
         if (level >= 2) copyInvariantsIntoLoops(f);
         placeColdBlocks(f);
+        compactRegisters(f);
     }
 }
 

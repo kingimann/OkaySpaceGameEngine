@@ -5,6 +5,7 @@
 
 #include "ir/build.hpp"
 #include "ir/ir.hpp"
+#include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
 #include <cstdint>
@@ -701,7 +702,15 @@ void deadCodeTests() {
         Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, v(0)), op(Op::Mov, 2, v(1)), op(Op::Mov, 3, v(2)),
                                                      op(Op::Add, 4, v(3), n(5)), ret(v(4))})}));
         optimizeModule(m);
-        check("copy chain", text(m) == "func f\nentry:\n  add v4, v0, 5\n  ret v4\n", text(m));
+        // (the registers the chain left unused are compacted away: v4 becomes v1, opt/compact.cpp)
+        check("copy chain", text(m) == "func f\nentry:\n  add v1, v0, 5\n  ret v1\n", text(m));
+    }
+    {  // register compaction: unused numbers go, the order stays, parameters keep theirs
+        Module m = one(func("f", 2, {block("entry", {op(Op::Add, 9, v(1), n(1)), op(Op::Add, 30, v(9), v(0)),
+                                                     op(Op::Mul, 17, v(30), v(9)), ret(v(17))})}));
+        okaycodegen::opt::compactRegisters(m.funcs[0]);
+        check("compact registers", text(m) == "func f\nentry:\n  add v2, v1, 1\n  add v4, v2, v0\n  mul v3, v4, v2\n"
+                                                "  ret v3\n", text(m));
     }
     {  // a register whose address is taken is not propagated through
         Module m = one(func("f", 1, {block("entry", {op(Op::Mov, 1, n(5)), op(Op::Lea, 2, v(1)), store(v(2), n(9), 8),

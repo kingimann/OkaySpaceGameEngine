@@ -245,11 +245,11 @@ bool LoopVectorizer::findChain() {
         if (xin && yin) {
             // a conditional block: entered only from here, it goes on to the branch's other side, which is entered
             // only from here and from it
-            auto goesTo = [&](int t, int j) {
-                if (t == h_ || t == latch_ || j == h_ || g_.pred[static_cast<std::size_t>(t)].size() != 1) return false;
-                const Block& tb = f_.blocks[static_cast<std::size_t>(t)];
+            auto goesTo = [&](int c, int j) {
+                if (c == h_ || c == latch_ || j == h_ || g_.pred[static_cast<std::size_t>(c)].size() != 1) return false;
+                const Block& tb = f_.blocks[static_cast<std::size_t>(c)];
                 const int tt = termIndex(tb);
-                if (tt < 0) return t + 1 == j;
+                if (tt < 0) return c + 1 == j;
                 return tb.code[static_cast<std::size_t>(tt)].op == Op::Jmp && g_.id.at(tb.code[static_cast<std::size_t>(tt)].label) == j;
             };
             int tBlock, jBlock;

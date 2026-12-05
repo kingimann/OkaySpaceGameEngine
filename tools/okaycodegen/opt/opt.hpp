@@ -106,6 +106,11 @@ void rotateLoops(Function& f);
 // Loop vectorization (opt/vectorize.cpp, design note 72): innermost counted loops over consecutive elements get a
 // vector copy in front of them. Level 2 only; true when a loop changed.
 bool vectorizeLoops(Function& f);
+// Register compaction (opt/compact.cpp): renumbers the registers the function still uses to 0, 1, 2, ... in their old
+// order, so the numbers the passes left unused (inlining and the other passes make new ones, later passes remove many)
+// take no stack slot: the back ends give register r the slot at 8 * (r + 1) below the frame. Parameters keep their
+// numbers. Runs last.
+void compactRegisters(Function& f);
 
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
 // top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.

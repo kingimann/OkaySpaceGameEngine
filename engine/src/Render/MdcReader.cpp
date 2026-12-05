@@ -10,6 +10,7 @@
 // Bounds-checked, per-file budgets, no recursion, no allocation from an unchecked count.
 // See okay/Render/ModelData.hpp and docs/content/model_readers.md.
 #include "BinReader.hpp"
+#include "Q3Surface.hpp"
 #include "ReaderCommon.hpp"
 #include "TextReaderUtil.hpp"
 #include "okay/Render/ModelData.hpp"
@@ -32,18 +33,13 @@ constexpr std::uint32_t kHeaderBytes = 112, kSurfaceHeaderBytes = 124, kFrameByt
 // real files and far below what a small hostile file could otherwise ask for.
 constexpr std::uint32_t kMaxFrames = 65535, kMaxTags = 4096, kMaxSurfaces = 1024;
 constexpr std::uint64_t kMaxTotalTris = 500000, kMaxTotalVerts = 500000;
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kXyzScale = 1.0 / 64.0;     // base-frame coordinates are 16 bit fixed point, 1/64 unit
 constexpr double kOfsScale = 0.05;           // compressed offsets: units of 0.05, biased by 127
 constexpr int kOfsBias = 127;
 
 bool Fail(std::string* err, const std::string& m) { if (err) *err = "MDC: " + m; return false; }
 
-// The stored normal is two bytes: latitude and longitude as 1/256 of a turn (same packing as MD3).
-Vec3 DecodeNormal(std::uint16_t n) {
-    const double lat = (double)(n >> 8) * (2.0 * kPi / 256.0), lng = (double)(n & 255) * (2.0 * kPi / 256.0);
-    return Vec3{(float)(std::cos(lat) * std::sin(lng)), (float)(std::sin(lat) * std::sin(lng)), (float)std::cos(lng)};
-}
+using detail::q3::DecodeNormal;   // latitude / longitude bytes, as in MD3 (Q3Surface.hpp)
 
 } // namespace mdc
 } // namespace
@@ -139,27 +135,11 @@ static bool ReadMdcImpl(const std::string& bytes, ImportedModel& out, std::strin
         // texture coordinates, one pair per vertex
         Br t(bytes);
         if (!t.Seek(surf + (std::uint64_t)oSt) || !t.Fits((std::uint64_t)nVerts, 8)) return Fail(err, "the file ends inside the texture coordinates of " + at);
-        std::vector<Vec2> uv((std::size_t)nVerts);
-        for (Vec2& u : uv) {
-            float a = t.F32(), c = t.F32();
-            if (!std::isfinite(a) || !std::isfinite(c) || std::fabs(a) > 1e9f || std::fabs(c) > 1e9f) { a = 0; c = 0; ++nonFiniteUv; }
-            u = Vec2{a, c};   // as written, like MD3
-        }
+        const std::vector<Vec2> uv = detail::q3::ReadTexCoords(t, nVerts, nonFiniteUv);   // as written, like MD3
         // triangles: three vertex numbers each; Quake III models wind clockwise, so two corners swap
         Br tr(bytes);
         if (!tr.Seek(surf + (std::uint64_t)oTris) || !tr.Fits((std::uint64_t)nTris, 12)) return Fail(err, "the file ends inside the triangles of " + at);
-        soup.ci.reserve((std::size_t)nTris * 3);
-        soup.cuv.reserve((std::size_t)nTris * 3);
-        if (compIdx < 0) soup.cnrm.reserve((std::size_t)nTris * 3);
-        for (std::int32_t i = 0; i < nTris; ++i) {
-            const std::uint32_t a = tr.U32(), c = tr.U32(), d = tr.U32();
-            if (a >= (std::uint32_t)nVerts || c >= (std::uint32_t)nVerts || d >= (std::uint32_t)nVerts) { ++badVert; continue; }
-            for (std::uint32_t k : {a, d, c}) {
-                soup.ci.push_back(k);
-                soup.cuv.push_back(uv[k]);
-                if (compIdx < 0) soup.cnrm.push_back(nrm[k]);
-            }
-        }
+        detail::q3::ReadTriangles(tr, nTris, nVerts, uv, compIdx < 0 ? &nrm : nullptr, soup, badVert);
         // first shader: a 64 byte name and a number
         std::string shader;
         if (nShaders > 0) {

@@ -4,6 +4,7 @@
 // Quake III Arena source, qfiles.h, and the format notes built on it). Bounds-checked, capped, no recursion.
 // See okay/Render/ModelData.hpp and docs/content/model_readers.md.
 #include "BinReader.hpp"
+#include "Q3Surface.hpp"
 #include "ReaderCommon.hpp"
 #include "TextReaderUtil.hpp"
 #include "okay/Render/ModelData.hpp"
@@ -23,15 +24,10 @@ using detail::bin::Br;
 constexpr std::size_t kMaxFileBytes = 256u * 1024u * 1024u;
 constexpr std::uint32_t kMaxSurfaces = 4096, kMaxVerts = 2000000, kMaxTris = 4000000, kMaxTags = 100000;
 constexpr std::size_t kMaxOutVerts = 20000000;
-constexpr double kPi = 3.14159265358979323846;
 
 bool Fail(std::string* err, const std::string& m) { if (err) *err = "MD3: " + m; return false; }
 
-// The stored normal is two bytes: latitude and longitude as 1/256 of a turn.
-Vec3 DecodeNormal(std::uint16_t n) {
-    const double lat = (double)(n >> 8) * (2.0 * kPi / 256.0), lng = (double)(n & 255) * (2.0 * kPi / 256.0);
-    return Vec3{(float)(std::cos(lat) * std::sin(lng)), (float)(std::sin(lat) * std::sin(lng)), (float)std::cos(lng)};
-}
+using detail::q3::DecodeNormal;   // latitude / longitude bytes (Q3Surface.hpp)
 
 // Rotation matrix with the given column vectors to a quaternion. Returns false when the columns are not a rotation
 // (not unit length, not perpendicular, or a mirror).
@@ -114,23 +110,11 @@ static bool ReadMd3Impl(const std::string& bytes, ImportedModel& out, std::strin
         // texture coordinates, one pair per vertex
         Br t(bytes);
         if (!t.Seek(surf + (std::uint64_t)oSt) || !t.Fits((std::uint64_t)nVerts, 8)) return Fail(err, "the file ends inside the texture coordinates of surface " + std::to_string(si));
-        std::vector<Vec2> uv((std::size_t)nVerts);
-        for (Vec2& u : uv) {
-            float a = t.F32(), c = t.F32();
-            if (!std::isfinite(a) || !std::isfinite(c) || std::fabs(a) > 1e9f || std::fabs(c) > 1e9f) { a = 0; c = 0; ++nonFiniteUv; }
-            u = Vec2{a, c};   // top-down like the picture rows, as written (the engine's convention for Quake and DirectX formats)
-        }
+        const std::vector<Vec2> uv = detail::q3::ReadTexCoords(t, nVerts, nonFiniteUv);
         // triangles: three vertex numbers each; Quake III winds clockwise, so two corners swap
         Br tr(bytes);
         if (!tr.Seek(surf + (std::uint64_t)oTris) || !tr.Fits((std::uint64_t)nTris, 12)) return Fail(err, "the file ends inside the triangles of surface " + std::to_string(si));
-        soup.ci.reserve((std::size_t)nTris * 3);
-        soup.cuv.reserve((std::size_t)nTris * 3);
-        soup.cnrm.reserve((std::size_t)nTris * 3);
-        for (std::int32_t i = 0; i < nTris; ++i) {
-            const std::uint32_t a = tr.U32(), c = tr.U32(), d = tr.U32();
-            if (a >= (std::uint32_t)nVerts || c >= (std::uint32_t)nVerts || d >= (std::uint32_t)nVerts) { ++badVert; continue; }
-            for (std::uint32_t k : {a, d, c}) { soup.ci.push_back(k); soup.cuv.push_back(uv[k]); soup.cnrm.push_back(nrm[k]); }
-        }
+        detail::q3::ReadTriangles(tr, nTris, nVerts, uv, &nrm, soup, badVert);
         // first shader name
         std::string shader;
         if (nShaders > 0) {

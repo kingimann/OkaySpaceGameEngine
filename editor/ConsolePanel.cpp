@@ -66,38 +66,6 @@ std::string ClockText(double sec) {
     return b;
 }
 
-// A leading `[tag] ` is a category. Tags with ':' or '/' are source references.
-bool SplitCategory(const std::string& msg, std::string& category, std::string& rest) {
-    if (msg.size() < 3 || msg[0] != '[') return false;
-    std::size_t close = msg.find(']');
-    if (close == std::string::npos || close < 2 || close > 33) return false;
-    for (std::size_t i = 1; i < close; ++i) {
-        char c = msg[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                  c == '_' || c == '-' || c == '.';
-        if (!ok) return false;
-    }
-    category = msg.substr(1, close - 1);
-    std::size_t r = close + 1;
-    if (r < msg.size() && msg[r] == ' ') ++r;
-    rest = msg.substr(r);
-    return true;
-}
-
-void MergeSource(okay::ConsoleSource& src, const okay::ConsoleSource& extra) {
-    if (src.kind == okay::ConsoleSource::Kind::None && extra.kind != okay::ConsoleSource::Kind::None)
-        src.kind = extra.kind;
-    else if (extra.kind == okay::ConsoleSource::Kind::Object || extra.kind == okay::ConsoleSource::Kind::Script ||
-             extra.kind == okay::ConsoleSource::Kind::Graph)
-        src.kind = extra.kind;
-    if (!extra.path.empty()) src.path = extra.path;
-    if (!extra.guid.empty()) src.guid = extra.guid;
-    if (!extra.component.empty()) src.component = extra.component;
-    if (!extra.nodeId.empty()) src.nodeId = extra.nodeId;
-    if (extra.line) src.line = extra.line;
-    if (extra.column) src.column = extra.column;
-}
-
 std::string RowLabel(const okay::ConsoleRow& row) {
     const okay::ConsoleEntry& e = row.entry;
     // A merged row shows the time of the NEWEST message and an "x37" count badge.
@@ -139,9 +107,9 @@ void ConsoleLog(const std::string& msg, int level) {
     if (!g_clockSet) { g_model.SetClock(WallClock); g_clockSet = true; }
     std::string category, text = msg;
     std::string cat, rest;
-    if (SplitCategory(msg, cat, rest)) { category = std::move(cat); text = std::move(rest); }
+    if (okay::SplitConsoleCategory(msg, cat, rest)) { category = std::move(cat); text = std::move(rest); }
     okay::ConsoleSource src = okay::ParseConsoleSource(text);
-    MergeSource(src, okay::ActiveConsoleSource());
+    okay::MergeConsoleSource(src, okay::ActiveConsoleSource());
     g_model.SetPauseOnError(g_errorPause);
     g_model.Add(ToLevel(level), text, category, src);
     if (g_model.ConsumePauseRequest()) g_paused = true;

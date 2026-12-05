@@ -431,6 +431,16 @@ int main() {
     }
 #endif
 
+    {   // the shared helpers the editor's Console panel uses too
+        std::string cat, rest;
+        CHECK(SplitConsoleCategory("[Audio] no device", cat, rest) && cat == "Audio" && rest == "no device");
+        CHECK(!SplitConsoleCategory("[a.cpp:3] boom", cat, rest));   // a source reference, not a category
+        CHECK(!SplitConsoleCategory("[] x", cat, rest) && !SplitConsoleCategory("plain", cat, rest));
+        ConsoleSource src; ConsoleSource extra; extra.kind = ConsoleSource::Kind::Script; extra.path = "a.okayscript"; extra.line = 4;
+        MergeConsoleSource(src, extra);
+        CHECK(src.kind == ConsoleSource::Kind::Script && src.path == "a.okayscript" && src.line == 4 && src.column == 0);
+    }
+
     Log::sink = oldSink;
     Log::console = oldConsole;
     Log::minLevel = oldMin;

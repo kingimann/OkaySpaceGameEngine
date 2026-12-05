@@ -142,7 +142,7 @@ ConsoleSource ParseConsoleSource(const std::string& m) {
 }
 
 // A leading `[tag] ` that is a category, not a source reference.
-static bool SplitCategoryPrefix(const std::string& msg, std::string& category, std::string& rest) {
+bool SplitConsoleCategory(const std::string& msg, std::string& category, std::string& rest) {
     if (msg.size() < 3 || msg[0] != '[') return false;
     std::size_t close = msg.find(']');
     if (close == std::string::npos || close < 2 || close > 33) return false;
@@ -156,6 +156,20 @@ static bool SplitCategoryPrefix(const std::string& msg, std::string& category, s
     if (r < msg.size() && msg[r] == ' ') ++r;
     rest = msg.substr(r);
     return true;
+}
+
+void MergeConsoleSource(ConsoleSource& src, const ConsoleSource& extra) {
+    if (extra.kind != ConsoleSource::Kind::None && src.kind == ConsoleSource::Kind::None)
+        src.kind = extra.kind;
+    else if (extra.kind == ConsoleSource::Kind::Script || extra.kind == ConsoleSource::Kind::Graph ||
+             extra.kind == ConsoleSource::Kind::Object)
+        src.kind = extra.kind;
+    if (!extra.path.empty()) src.path = extra.path;
+    if (!extra.guid.empty()) src.guid = extra.guid;
+    if (!extra.component.empty()) src.component = extra.component;
+    if (!extra.nodeId.empty()) src.nodeId = extra.nodeId;
+    if (extra.line) src.line = extra.line;
+    if (extra.column) src.column = extra.column;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,25 +200,12 @@ struct ConsoleModel::Impl {
     std::size_t SizeLocked() const { return ring.size(); }
     const ConsoleEntry& At(std::size_t i) const { return ring[(head + i) % ring.size()]; }
 
-    static void MergeSource(ConsoleSource& src, const ConsoleSource& extra) {
-        if (extra.kind != ConsoleSource::Kind::None && src.kind == ConsoleSource::Kind::None)
-            src.kind = extra.kind;
-        else if (extra.kind == ConsoleSource::Kind::Script || extra.kind == ConsoleSource::Kind::Graph ||
-                 extra.kind == ConsoleSource::Kind::Object)
-            src.kind = extra.kind;
-        if (!extra.path.empty()) src.path = extra.path;
-        if (!extra.guid.empty()) src.guid = extra.guid;
-        if (!extra.component.empty()) src.component = extra.component;
-        if (!extra.nodeId.empty()) src.nodeId = extra.nodeId;
-        if (extra.line) src.line = extra.line;
-        if (extra.column) src.column = extra.column;
-    }
     void Push(Log::Level level, std::string message, std::string category, const ConsoleSource* explicitSrc) {
         ConsoleSource src = ParseConsoleSource(message);
-        if (explicitSrc) MergeSource(src, *explicitSrc);
+        if (explicitSrc) MergeConsoleSource(src, *explicitSrc);
         const ConsoleSource ambient = ActiveConsoleSource();
         if (ambient.kind != ConsoleSource::Kind::None || !ambient.guid.empty() || !ambient.nodeId.empty())
-            MergeSource(src, ambient);
+            MergeConsoleSource(src, ambient);
         SpinGuard g(lock);
         if (paused) { ++dropped; return; }
         ConsoleEntry e;
@@ -225,7 +226,7 @@ struct ConsoleModel::Impl {
         std::string category, rest;
         bool parse;
         { SpinGuard g(lock); parse = parsePrefix; }
-        if (parse && SplitCategoryPrefix(msg, category, rest)) Push(level, std::move(rest), std::move(category), nullptr);
+        if (parse && SplitConsoleCategory(msg, category, rest)) Push(level, std::move(rest), std::move(category), nullptr);
         else Push(level, msg, std::string(), nullptr);
     }
 

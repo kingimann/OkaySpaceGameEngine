@@ -61,6 +61,12 @@ ConsoleSource ActiveConsoleSource();
 ///   `Assets/Level1.okayscene:12` or `script.okayscript:12:5` anywhere  -> Kind::Asset, with line/column
 /// The tag names are case insensitive. Returns Kind::None when nothing matches.
 ConsoleSource ParseConsoleSource(const std::string& message);
+/// Splits a leading "[tag] " category off a message (the tag: 1 to 32 letters, digits, '_', '-' or '.'; so "[a.cpp:3]",
+/// a source reference, is not one). False when there is none.
+bool SplitConsoleCategory(const std::string& msg, std::string& category, std::string& rest);
+/// Adds what `extra` knows to `src`: its kind when src has none or extra names an object, script or graph, and every
+/// field extra sets (path, guid, component, node, line, column).
+void MergeConsoleSource(ConsoleSource& src, const ConsoleSource& extra);
 
 struct ConsoleEntry {
     std::uint64_t seq = 0;         // counts up from 0 over the model's life

@@ -45006,6 +45006,10 @@ int main(int argc, char** argv) {
         okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
         g_imguiFeed.Shutdown(ImGui::GetIO());
         ImGui::DestroyContext();
+        // OkayRenderer (bgfx) goes first, while the painter's Direct3D 11 device it may share and the windows still exist. Left
+        // to the end of the program, bgfx::shutdown ran from a static destructor after bx's own statics were gone and crashed
+        // in EnterCriticalSection (owner's crash report, 2.904.0.744, "Last step: Shutdown").
+        okay::okr::ShutdownShared();
         // Tear down the optional GPU renderer: free its GL objects with its own context
         // current, then drop the context + hidden window.
         if (g_glRenderer || g_glCtx) {

@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 70 headers, 733 names.
+Back to the [code index](../code_index.md). 71 headers, 739 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -403,16 +403,20 @@ Back to the [code index](../code_index.md). 70 headers, 733 names.
 - `RenderTargetDesc` struct, line 95: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
 - `UniformType` enum, line 106: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
 - `UniformDecl` struct, line 108
-- `ProgramSource` struct, line 125: A program's sources, one entry per shading language it was written in. The device takes the one it runs.
-- `ProgramBinary` struct, line 133: Both stages already built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-- `ProgramDesc` struct, line 138
-- `ViewDesc` struct, line 147: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
-- `RenderState` struct, line 158: Fixed-function state of one draw.
-- `FrameStats` struct, line 170: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `Device` class, line 177: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 227
-- `ParseBackend` function, line 229: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 230
+- `ProgramBinary` struct, line 117: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 122
+- `ViewDesc` struct, line 129: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 140: Fixed-function state of one draw.
+- `FrameStats` struct, line 152: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `Device` class, line 159: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 209
+- `ParseBackend` function, line 211: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 212
+
+## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
+
+- `EmbeddedEngineShader` function, line 15: The embedded text of an engine program by its file name without ".okayshader" ("lit"); null for an unknown name.
+- `EngineShaderSource` function, line 19: Where an engine program comes from: the file in OKAY_SHADER_DIR when that folder has it (then 'path' is set and the
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -431,11 +435,10 @@ Back to the [code index](../code_index.md). 70 headers, 733 names.
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `SceneProgramDesc` function, line 32: The scene program's sources (SceneShaders.cpp), for the device and for tests that check them.
-- `ShadowProgramDesc` function, line 33
-- `SceneVertexLayout` function, line 35: The vertex layout the scene program reads: position 3, normal 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 39: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `SceneRenderer` class, line 41
+- `BuildSceneProgram` function, line 39: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
+- `SceneVertexLayout` function, line 41: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 46: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `SceneRenderer` class, line 48
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
@@ -447,7 +450,8 @@ Back to the [code index](../code_index.md). 70 headers, 733 names.
 - `WriteShaderBinary` function, line 80: The container's bytes.
 - `ReadShaderBinary` function, line 83: Read a container (versions 12 to 14, as bgfx does). False and 'error' set on anything malformed: a short file, a
 - `AttributeId` function, line 86: bgfx's id of an attribute name ("a_position" -> 0x0001); 0 for a name bgfx does not know.
-- `VaryingHash` function, line 88: The hash both stages agree on: FNV-1a 32 of the varyings ("vec2 v_uv;" ...), never 0.
+- `IsPredefinedUniform` function, line 88: One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
+- `VaryingHash` function, line 90: The hash both stages agree on: the engine string hash of the varyings, folded to 32 bits ("vec2 v_uv;" ...), never 0.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderCache.hpp`
 
@@ -458,11 +462,16 @@ Back to the [code index](../code_index.md). 70 headers, 733 names.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp`
 
-- `ProgramInfo` struct, line 27: What the engine needs to know about a program to use it (kept in the shader cache with the binaries, so a cache
-- `ProgramBinaries` struct, line 35
-- `CanCompileTarget` function, line 47: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
-- `CompileHlsl` function, line 51: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
-- `BuildProgram` function, line 57: The same from an already compiled program (no second compile).
+- `ProgramInfo` struct, line 28: What the engine needs to know about a program to use it (kept in the shader cache with the binaries, so a cache
+- `ProgramBinaries` struct, line 36
+- `CanCompileTarget` function, line 48: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
+- `CompileHlsl` function, line 52: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
+- `BuildProgram` function, line 58: The same from an already compiled program (no second compile).
+- `ShaderTargetFor` function, line 69: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+- `UniformsOf` function, line 72: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+- `LanguageOf` function, line 75: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+- `ToProgramDesc` function, line 78: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+- `BackendShadersAvailable` function, line 81: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 

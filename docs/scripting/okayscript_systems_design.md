@@ -5575,3 +5575,108 @@ design note 22); no other language's format grammar, names or code. Error codes 
   binary value), the published FNV-1a parameters and test values, the SplitMix64 paper, and the textbook zero-byte
   test; our own code and names. The format marks are our own short set in our own order (owner default 10), not a copy
   of another language's format grammar. Possible IP conflicts: none found.
+
+## 70. Expressiveness round E6: queries (2026-12-05)
+
+The sixth round of the expressiveness plan (items X10, X11, X12, X9, X21, X18 and X22) with the two syntax-plan points
+it needed (5: `foreach` over a List and a Map; 6: `for i in a..b`). Native compiler (`okayscript/native/src/`),
+OkayCodegen's x64 back end and optimizer (`tools/okaycodegen/`), and the library (`okayscript/okay/`). Owner defaults 4
+(our own names for the query steps) and 12 (unnamed tuples, no `.0`) of the plan taken. Our own design from general
+ideas (generic instantiation per argument type, loop fusion, borrowing by flow analysis, division by multiplication
+from Granlund and Montgomery's paper); no other language's collection API, names or code. Error codes OS2160 to OS2165.
+
+- **X12 first: a copy per lambda (rule 2b).** A lambda written as an argument (or a function named there) where a
+  generic function, a method of a generic struct's instance or any function of the program takes a function value
+  (`(T) => bool f`) gets **its own type** (`Type::lambdaFn`: laid out as the function type it fits, `plainFn`), and the
+  call goes to a copy of the callee made for it (`Specialize`: one per function and list of lambda arguments, from an
+  unchecked copy of the declaration, `FuncInfo::pristine`, kept when a signature has a function parameter). In the copy
+  a call of that parameter is a direct call of the lambda (`Lower.cpp` kCallValue), which OkayCodegen's inliner takes
+  in: `Count(xs, (x) => x > 2)` compiles to `cgt` in the loop where the plain copy has `call *v12`. A function value
+  held in a variable is still called through it. A type parameter can be a function: `function Twice<T, F: (T) => T>(T
+  x, F f)` (the constraint gives a lambda its parameter types; F is the lambda's own type; `List.SortBy` is now
+  `SortBy<F: (T, T) => bool>(ref this, F before)`, so a sort calls its comparator directly). Lambdas whose parameter
+  types are left out are worked out from the generic's parameter after the other arguments (`TypeArgsOf`'s last pass),
+  and their result decides the rest (`p.Map2((x) => x * 1.5)` makes U a double). A copy's symbol ends in `$n`, which a
+  panic's trace leaves out. Benchmark: dispatch_bench (a lambda and a named function given to `Fold`, 15,000,000 calls
+  each) went from 121,315,458 to 77,065,457 executed AArch64 instructions (-36.5%); every other count of the benchmark
+  check stayed the same.
+- **X10: a method's own type parameters.** `function Map2<U>(this, (A) => U f) -> Pair<U>` in a struct (or a generic
+  struct: each instance's method is a template of its own, instantiated per list of arguments with the struct's T and
+  Self bound beside U). An interface method cannot have them (OS2160: a call through an interface value would not know
+  which copy to run).
+- **X11.** `extend List<T> { .. }` from any module gives every instance of the generic type the methods (instances made
+  before the extend and after it; checked in the extending module, only when called, as an instance's own methods are);
+  `extend List<long>` is OS2160 (an extend names type parameters). `interface C : A, B`: C has A's methods, then B's
+  (a method both bases share is one), a struct listing C implements A and B, and a constraint `T: C` gives all three; a
+  C value is passed on as its first base only (its method table starts with A's), so `B b = c` is OS2160.
+- **Point 5: `foreach` over a List and a Map.** `foreach (x in list)` and `foreach (i, x in list)` walk the items in
+  place (the List's pointer and count, read once; no per-item bounds check, so it is cheaper than the index loop it
+  replaces); `foreach (key, value in map)` walks the filled slots (a Map gives two names, OS2163). The collection is
+  frozen in the loop as a `dynamic` is (OS2006 on Push or Set). `foreach (ref x in xs)` (X21) changes items in place
+  (Lists, arrays, slices; `foreach (k, ref v in map)` the values).
+- **Point 6: ranges.** `for i in a..b body` (and `foreach (i in a..b)`) is `{ T $end = b  for (T i = a; i < $end; i++)
+  body }`: b worked out once, i read only in the body, T the type of the ends (int for two literals that fit). The test
+  comes before the step, so i never passes b (no overflow at the type's top). `..=` is for `match` patterns. A range is
+  not a value of its own (OS2161) but can start a query: `(0..n).Convert((i) => i * i).Total()`.
+- **X9: queries, compiled into one loop.** On a List, an array, a slice, a Map (key and value), text (characters), a
+  range, `Iterate(start, step)` and any struct with `Next() -> T?` (round E5's walk shape, so `text.Split(",")` too):
+  views `Keep`, `Convert`, `Indexed`, `First`, `After`, `Reversed` (first, on a List, array or slice), `Paired`; results
+  `Total`, `Combine`, `CountOf`, `Any`, `All`, `FindFirst`, `IndexOf`, `Smallest`, `Largest`, `SmallestBy`,
+  `LargestBy`, `ToList`, `Sorted`, `SortedBy`, `Unique`, `Grouped`, `Joined`. **Design choice, and how it differs from
+  the plan:** the plan sketched views as library structs with `Next()` that the optimizer would reduce to the loop. A
+  first measurement showed it does not yet (an inlined `Next()` leaves the `T?` in a stack slot, stored and loaded per
+  item, and a lambda kept in a struct needs a lifetime for what it borrows). So the checker compiles a query where it is
+  written (`QueryValue`, `QueryLoop`): the source's own loop (foreach, range, a backwards index loop, Iterate's loop),
+  each lambda's expression in place with its parameters renamed to the item's variables (`QApply`; a lambda in a query
+  is one expression, OS2164), and the result in a hidden variable that starts as zeros (an empty List or Map, None,
+  0). The steps' types are worked out on a copy of each lambda (`QResultType`), which is never compiled. Nothing is
+  allocated until a step that makes a List, a Map or a string. **Zero cost, checked:** `tests/same_code/queries.okay`
+  (Keep+Total over a List, CountOf over a slice of structs, Convert+Total over a range, Any with a break, Keep+ToList,
+  Indexed over a slice, a foreach over Keep+Convert, Total over a Map) compiles to the same `--release --ir` as the loops
+  written by hand (`queries.ref.okay`) on every target. A view is walked where it is written: keeping one in a
+  variable (`var big = xs.Keep(..)`) is OS2165, as is `Iterate` with nothing that ends it.
+- **X21: `ref` locals.** `ref var x = place` / `ref T x = place` names a place (a variable, a field or item of one, a
+  slice's item, or a call with a `ref` result: `items.At(i)`, `items[i]`, `map.At(k)`); like a `match` name it points
+  into its variable, so changing, moving or lending that variable ends it (OS2059). It can change the place when the
+  place can be changed (At, or `[ ]` on a List the function may change, which becomes At); else it is read only. A new
+  value or a class object's field is OS2161.
+- **X18: tuples (owner default 12).** `(A, B)` up to four items is okay.core's `Tuple2<A, B>` .. `Tuple4` (named `(A,
+  B)` in messages), made by `(a, b)`, given back by a function (`-> (long, long)`), taken apart by `var (q, r) = ..`
+  (`_` skips an item; an item that owns something is a `ref` into the hidden tuple, which keeps it). `==`, Hash, order
+  and Copy come from the items (Equality, Hashing, Ordered, Copying listed, made only where used), print writes `(a,
+  b)`; a tuple can be a Map key. Items have no names (OS2162); a struct is for that.
+- **X22: slices as struct fields and results (the plan's E8 item, done here because List views need it).** A function
+  may return a slice of what its caller gave it, a struct (not a class: OS2161) may hold a slice, and
+  `List.Items()` is a List's items as a slice. **Adapted to what exists now:** round E5's view rule already followed
+  string views through structs, calls and returns; a slice is now a view too (`SeesText`), a slice of an array looks into
+  the array, and a call returning a slice looks into the Lists and arrays it was lent (`OwnsItems`). An array's items
+  never move, so changing an array does not end the views of it (`BytesMove`); changing a List does (OS2155). A slice of
+  an array literal lives in the function's frame (`kRootFrame`: kept anywhere in the function, never returned). In
+  unsafe code `p[a..b]` makes a slice from a pointer (no check). This closes design note 69's "array slices can outlive
+  their array".
+- **Speed (rule 2b).** OkayCodegen: a signed division or remainder by a constant (3 to 2^31 - 1, not a power of two)
+  on x64 is a multiply by a magic number (Granlund and Montgomery, PLDI 1994, section 5: the smallest p from 64 up with
+  2^p > nc (d - 2^p mod d), m = (2^p + d - 2^p mod d) / d, then the high half, a shift and the sign's correction; checked
+  against plain division for every d below 5,000 and 13 million n), by a power of two a shift with the rounding
+  correction; and a division by a constant other than 0 and -1 cannot fault, so `opt::pureOp` lets it move out of loops
+  (licm) and merge (cse). arm64 keeps `sdiv` (one instruction; the benchmark check counts instructions). The benchmark
+  check after the round: dispatch_bench -36.5%, lexer_bench -0.10%, the others +0.00%; **query_bench** added (filters,
+  converts, totals, Any, a generic function given a lambda, Grouped, over 10,000,000 numbers). Wall clock (CPU seconds,
+  best of 7, this machine): query_bench (queries) and the same program with the loops written by hand within 1-3% of
+  each other (noise; their IR is the same), and 1.2x to 1.3x the C++ twin. **Measured and left:** with random numbers
+  every filter's branch is a coin toss; g++ turns `if (x > limit) t += x` into a conditional move and OkayCodegen does
+  not (no if-conversion yet), so a branchy loop, written by hand or as a query, is about 3x the C++ on random data. The
+  benchmark uses a sawtooth (`i * 7919 mod 1,000,000`) so it measures the queries; if-conversion is listed below.
+- **Migration (one tool, rule 19d).** `scripts/okayscript_migrate_types.py --loops` (step 8, self-tested): an index
+  loop over a List, array or slice declared in the file whose body uses the index only as `xs[i]` (read, no method
+  called on it) becomes `foreach (x in xs)`, and `for (int i = 0; i < N; i++)` with a constant N and an index the body
+  does not change becomes `for i in 0..N`. Counts are in the round's report and STATUS.md. thread_sum (ranges and a
+  foreach over `r.Items()[1..]`) and map_bench (ranges) were rewritten by hand: tokens 271 to 255 and 254 to 219,
+  checksums the same.
+- **Not done:** keeping a view in a variable or passing it to a function (the library structs and the optimizer work
+  above); a block lambda in a query; `.0` on tuples (owner default 12: not planned); if-conversion (conditional moves)
+  in OkayCodegen; signed magic division on arm64; `extend List<long>` for one instance; a slice in a class object.
+- **Written from** the design note's earlier sections (2.2 generics, 22 collections, 29 lambdas, 66 constraints, 69
+  the view rule), Granlund and Montgomery's paper for the division, and textbook loop fusion; our own code and names.
+  The query step names are our own list (owner default 4), not another language's collection API. Possible IP
+  conflicts: none found.

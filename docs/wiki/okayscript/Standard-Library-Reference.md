@@ -171,6 +171,7 @@ Everything works on all three targets.
 | `Copying` | `public interface Copying { function Copy(this) -> Self }` | round E3: `Copy` made field by field; each field that owns something gets its own copy |
 | `Text` | `public interface Text { function AppendText(this, ref string out) }` | round E3: `AppendText` made as `Name { field = value, ... }`; what `print` writes |
 | `PrintText` | `function PrintText<T>(T value)` | round E3: what `print(x)` calls for a value with text: its AppendText, then a newline |
+| `Tuple2`, `Tuple3`, `Tuple4` | `public struct Tuple2<A, B> : Equality, Hashing, Ordered, Copying` and so on | round E6: the tuple types `(A, B)` .. `(A, B, C, D)` ([Language Reference](Language-Reference#tuples)); written with parentheses, named that way in messages; `==`, Hash, `<` and Copy from the items, text `(a, b)` (`TupleText`) |
 | `SliceEquals`, `SliceHash`, `SliceCompare`, `SliceText` | `function SliceEquals<T>(T[] a, T[] b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare` and `AppendText` on arrays call: item by item (text `[1, 2, 3]`) |
 | `EnumEquals`, `EnumHash`, `EnumCompare`, `EnumCopy`, `EnumText` | `function EnumEquals<E>(E a, E b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare`, `Copy()` and `AppendText` on an enum with values call: the case, then its values in order (text `Rect(2.0, 3.0)`), written with okay.meta's `meta.Cases` |
 | `FormatF32` | `unsafe function FormatF32(float v, ptr<unsigned char> out) -> unsigned long` | round E3: the shortest text of a `float` (as `print` shows it) into `out` (room for 64 bytes); returns its length |
@@ -241,7 +242,8 @@ Collections](Arrays-and-Collections).
 | `Join` | `function Join(this, string_view sep) -> string` | round E5: the items' text (their AppendText) with `sep` between them, the reverse of okay.text's `Split` | |
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
-| `SortBy` | `function SortBy(ref this, (T, T) => bool before)` | in the order `before` gives (not stable) | |
+| `SortBy` | `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order `before` gives (not stable); round E6: F is the lambda's own type, so the sort calls it directly | |
+| `Items` | `function Items(this) -> T[]` | round E6: the items as a slice; the view rule ends it when the List changes (OS2155) | |
 | `Equals`, `Hash`, `Compare`, `Copy`, `AppendText` | `function Equals(this, List<T> other) -> bool` and so on | round E3: item by item with the items' own; `Compare` is the first item that differs (a shorter List that is the start of the other comes first); text `[a, b]`. Each is checked only when used, so a List has it when its items do | |
 | `Map<K, V>` | `public struct Map<K, V>` | hash table; `Map<K, V>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | key count | |
@@ -255,6 +257,16 @@ Collections](Arrays-and-Collections).
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |
 | `ValueAt` | `function ValueAt(ref this, unsigned long slot) -> ref V` | value in a filled slot | `this slot of the Map is empty` |
 | `Equals`, `Copy`, `AppendText` | `function Equals(this, Map<K, V> other) -> bool` and so on | round E3: the same keys with equal values (any order); a copy of every key and value; text `{key: value, ...}` in slot order | |
+
+**Queries** (round E6, design note 70): on a `List`, an array, a slice, a `Map` (a key and a value), text (its
+characters), a range `(a..b)`, a struct with `Next() -> T?`, and `Iterate(start, step)` (start, step(start), ..., which
+never ends: take `First(n)`). The compiler writes each query as one loop where it is used (no library function runs;
+nothing is allocated until a step that makes a List, Map or string). Views: `Keep(f)`, `Convert(f)`, `Indexed()`,
+`First(n)`, `After(n)`, `Reversed()` (first, on a List, array or slice), `Paired(other)`. Results: `Total()`,
+`Total(f)`, `Combine(start, f)`, `CountOf()`, `CountOf(f)` (unsigned long), `Any(f)`, `All(f)`, `FindFirst(f)` (T?),
+`IndexOf(v)` (unsigned long?), `Smallest()`, `Largest()`, `SmallestBy(key)`, `LargestBy(key)` (T?), `ToList()`,
+`Sorted()`, `SortedBy(key)`, `Unique()` (List<T>), `Grouped(key)` (Map<K, List<T>>), `Joined(sep)` (string). Every step
+with examples: [Arrays and Collections](Arrays-and-Collections#queries).
 
 ## okay.text (prelude)
 

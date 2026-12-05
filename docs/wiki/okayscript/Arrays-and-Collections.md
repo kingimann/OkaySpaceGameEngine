@@ -4,7 +4,8 @@ OkayScript has three built-in ways to hold many values of one type, and three st
 **fixed array** `T[N]` holds exactly N values inline (no heap). A **slice** `T[]` is a view of part of an array, used to
 pass arrays of any length to a function. A **`string_view`** is read-only UTF-8 text that can be indexed by byte. On the heap,
 `List<T>` is a growable array, `Map<K, V>` a hash table, and `string` growable text. This page covers each one: how
-to make it, read it, change it and walk it, what is checked, what panics, and what the compiler refuses.
+to make it, read it, change it and walk it, what is checked, what panics, and what the compiler refuses, and the
+queries that filter, convert and total any of them in one loop.
 
 All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for module files (compiled with
 `okayscript build`). `List`, `Map`, `string` and `Box` are part of the prelude: no `import` is needed.
@@ -22,6 +23,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 - [Map keys and hashing](#map-keys-and-hashing)
 - [string](#string)
 - [Collections of values that need cleanup](#collections-of-values-that-need-cleanup)
+- [Queries](#queries)
 - [Which one to use](#which-one-to-use)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
@@ -93,7 +95,7 @@ panic: index out of bounds (index 5, length 3)
 
 ## Slices: T[]
 
-**Status: Implemented** (as parameters and locals; slices in struct fields and as results are not).
+**Status: Implemented** (parameters, locals, struct fields and results; round E6 added the last two).
 
 A slice `int[]` is a view: a pointer to the first element it sees and a length. It does not own the elements;
 changing an element through a slice changes the array it looks at. An array goes wherever a slice is wanted, so one
@@ -101,9 +103,14 @@ function can take arrays of every length.
 
 - `s.length` is the number of elements; `s[i]` is checked like an array index.
 - A slice of a slice is another view of the same array.
-- A slice **cannot be stored in a struct field** or **returned** (OS2011): it would outlive what it looks at. It can be
-  a parameter or a local variable.
-- An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`).
+- A slice can be a parameter, a local, a **struct field** and a **result**, under the view rule
+  ([Memory Management](Memory-Management)): a function returns only slices of what its caller gave it (OS2157), a slice
+  is kept only where what it looks into lives at least as long (OS2156), and a slice of a `List` cannot be used after
+  the List changes (OS2155: its items may have moved). Changing an array's items does not end its slices (they stay
+  where they are). A class object cannot hold a slice (OS2161).
+- An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`); its items live as long as the function.
+- `list.Items()` is a List's items as a slice. In `unsafe` code, `p[a..b]` makes a slice from a pointer (nothing is
+  checked).
 
 ```okayscript run
 function Fill(int[] s, int v) {
@@ -139,28 +146,74 @@ print(Sum([4, 5, 6]))
 15
 ```
 
-```okayscript error=OS2011
-module main
+A slice as a result and as a field (round E6):
 
-function Middle(int[] s) -> int[] {
-    return s[1..2]
+```okayscript run
+struct Window {
+    long[] items
+    unsigned long at
 }
 
-function main() {
-    int[3] a = [1, 2, 3]
-    print(Middle(a).length)
+function Middle(long[] s) -> long[] {
+    return s[1..s.length - 1]
+}
+
+long[5] a = [1, 2, 3, 4, 5]
+long[] m = Middle(a)
+print(m.length)
+var w = Window { items = a[2..], at = 0 }
+print(w.items[0])
+List<long> l = List<long>()
+l.Push(7)
+l.Push(8)
+print(Middle(l.Items()).length)
+```
+
+```output
+3
+3
+0
+```
+
+```okayscript error=OS2157
+function Make() -> long[] {
+    long[3] a = [1, 2, 3]
+    return a[..]
 }
 ```
 
 ```text
-main.okay:3:29: error OS2011: returning a slice is not in the language yet (stage 5: borrows)
-    function Middle(int[] s) -> int[] {
-                                ^
+main.okay:3:13: error OS2157: this returns a view of `a`, which ends with this function: return a List (`.ToList()`) instead, or take the items as a parameter
+        return a[..]
+                ^
 ```
 
 ## Ranges
 
 **Status: Implemented.**
+
+`for i in a..b` walks the whole numbers from `a` up to, not including, `b` (round E6). `b` is worked out once, before
+the loop; `i` is read only in the body; its type is the ends' (int when both are literals). `foreach (i in a..b)` is the
+same. A range is not a value of its own (OS2161), but it can start a [query](#queries): `(0..n).Convert(..)`.
+
+```okayscript run
+for i in 0..3 {
+    print(i)
+}
+long n = 4
+long t = 0
+for i in 1..n {
+    t += i
+}
+print(t)
+```
+
+```output
+0
+1
+2
+6
+```
 
 `a[from..to]` is the slice from index `from` up to, not including, `to`. Either end may be left out: `a[..2]` (from
 the start), `a[4..]` (to the end), `a[..]` (all). Ranges work on arrays, slices and `string_view`s (a range of a `string_view` gives a
@@ -206,14 +259,18 @@ world
 
 ## foreach
 
-**Status: Implemented** for arrays, slices, `string_view`s and `dynamic` lists and maps; **not** for `List` or `Map`.
+**Status: Implemented** for arrays, slices, `string_view`s, `List`, `Map`, `dynamic` lists and maps, and any struct with
+`Next() -> T?` (round E5's walk shape: `text.Split`).
 
-`foreach (v in xs) { ... }` walks an array, a slice, a `string_view` or a `dynamic` list or map (a map gives its values in the order the keys were added; [dynamic](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)). `foreach (i, v in xs)` also names the index (an `unsigned long`).
+`foreach (v in xs) { ... }` walks an array, a slice, a `string_view`, a `List` or a `dynamic` list or map (a map gives its values in the order the keys were added; [dynamic](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)). `foreach (i, v in xs)` also names the index (an `unsigned long`).
+`foreach (key, value in map)` walks a `Map` (in slot order, as the slot loop does; a Map always gives two names, OS2163).
 `var` may be written before the names. The names are read-only (OS2006), and the collection is lent for the whole
-body. `break` and `continue` work as in other loops.
+body: a List or Map cannot change in the loop (OS2006, its items would move). `break` and `continue` work as in other
+loops. A List's items are read in place, with no bounds check per item, so a foreach costs less than the index loop it
+replaces.
 
-`foreach` over a `List` or a `Map` is refused (OS2012): use an index loop for a List (`for (unsigned long i = 0; i <
-list.Length(); i++)`) and the slot loop for a Map ([below](#map)).
+`foreach (ref x in xs)` names each item itself, to change it in place (a List, an array or a slice); `foreach (k, ref v
+in map)` changes a Map's values.
 
 ```okayscript run
 string_view[3] names = ["ann", "bob", "cy"]
@@ -241,21 +298,45 @@ cy
 10
 ```
 
-```okayscript error=OS2012
-module main
+```okayscript run
+List<long> l = List<long>()
+l.Push(3)
+l.Push(4)
+foreach (i, x in l) {
+    print(i * 10 + x as unsigned long)
+}
+foreach (ref x in l) {
+    x *= 100
+}
+print(l[1])
+Map<string_view, int> ages = Map<string_view, int>()
+ages.Set("ann", 31)
+ages.Set("bob", 40)
+int sum = 0
+foreach (name, age in ages) {
+    sum += age
+}
+print(sum)
+```
 
-function main() {
-    List<int> l = List<int>()
-    foreach (x in l) {
-        print(x)
-    }
+```output
+3
+14
+400
+71
+```
+
+```okayscript error=OS2163
+Map<int, int> m = Map<int, int>()
+foreach (v in m) {
+    print(v)
 }
 ```
 
 ```text
-main.okay:5:19: error OS2012: `foreach` needs an array, a slice, a string_view or a dynamic, found List<int>
-        foreach (x in l) {
-                      ^
+main.okay:2:10: error OS2163: a Map gives a key and a value: write `foreach (key, value in m)`
+    foreach (v in m) {
+             ^
 ```
 
 ## string_view as bytes and characters
@@ -313,7 +394,8 @@ cleaned up.
 | `function Clear(ref this)` | cleans up every item; the room stays | |
 | `function Reserve(ref this, unsigned long need)` | makes room for at least `need` items in all | |
 | `function Sort(ref this)` | ascending by `<` | |
-| `function SortBy(ref this, (T, T) => bool before)` | in the order a function gives | whatever the function panics with |
+| `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order a function gives (F is the lambda's own type: the sort calls it directly) | whatever the function panics with |
+| `function Items(this) -> T[]` | the items as a slice (round E6), good until the List changes | |
 
 `Get`, `At` and the index give a place, not a copy (a `ref` result): `list.At(i).hp -= 5` changes the item, and the
 place is good only inside that statement. An item that needs cleanup cannot be copied out of a List (OS2058): take it
@@ -633,6 +715,94 @@ item5
 0
 ```
 
+## Queries
+
+**Status: Implemented** (round E6, design note 70) for the source and steps below, written where they are walked.
+
+A query takes a source and some steps, and ends in a result, or is walked by `foreach`. It is compiled into the one
+loop a person writes by hand: the source's own loop, each lambda's expression in place, and the result built in a
+hidden variable. Nothing is stored between the steps, nothing is called through a function value, and nothing is
+allocated until a step that makes a List, a Map or a string (`tests/same_code/queries.okay` shows the code is the same
+as the hand-written loop).
+
+Sources: a `List`, an array, a slice, a `Map` (a key and a value), a `string_view` or `string` (its characters), a range
+`(a..b)`, `Iterate(start, step)` (start, step(start), ...; it never ends, so take `First(n)`), and any struct with
+`Next() -> T?` (`text.Split(s, ",")`).
+
+| Step | What it gives |
+|---|---|
+| `Keep(f)` | the items for which `f(x)` is true |
+| `Convert(f)` | `f(x)` for each item |
+| `Indexed()` | each item with its number (0, 1, ...): two values |
+| `First(n)`, `After(n)` | the first n items; the items after the first n |
+| `Reversed()` | a List's, array's or slice's items from the end (first in the query) |
+| `Paired(other)` | each item with the item of `other` (a List, array, slice or walk) at the same place: two values; stops at the shorter |
+| `Total()`, `Total(f)` | the sum (of `f(x)`) |
+| `Combine(start, f)` | `f(...f(f(start, x0), x1)..., xn)` |
+| `CountOf()`, `CountOf(f)` | how many items (for which `f(x)` is true), an `unsigned long` |
+| `Any(f)`, `All(f)` | whether some item / every item passes; stop at the first that decides |
+| `FindFirst(f)` | the first item that passes, or None (`T?`) |
+| `IndexOf(v)` | the number of the first item equal to v, or None |
+| `Smallest()`, `Largest()`, `SmallestBy(key)`, `LargestBy(key)` | the item (by its key), or None when there is none |
+| `ToList()`, `Sorted()`, `SortedBy(key)`, `Unique()` | a new List of the items (sorted; by key; each value once, first kept) |
+| `Grouped(key)` | a `Map<K, List<T>>` of the items by key |
+| `Joined(sep)` | the items' text with `sep` between them, a `string` |
+
+A lambda in a query is one expression (OS2164); it may read the variables around it. Over two values (a Map's key and
+value, `Indexed`, `Paired`) a lambda takes two parameters, or one, which is a [tuple](Language-Reference#tuples).
+A query view is walked where it is written: `var v = xs.Keep(..)` is OS2165 (end it with a result, or walk it with
+`foreach`). Items that own something (a `string`) are copied into a result with their `Copy()`.
+
+```okayscript run
+struct Unit {
+    string_view name
+    int hp
+    int team
+}
+
+Unit[4] units = [Unit { name = "ann", hp = 3, team = 1 }, Unit { name = "bob", hp = 0, team = 1 },
+                 Unit { name = "cy", hp = 7, team = 2 }, Unit { name = "di", hp = 5, team = 2 }]
+print(units.CountOf((u) => u.hp > 0))
+print(units.Keep((u) => u.team == 2).Total((u) => u.hp))
+print((units.LargestBy((u) => u.hp) ?? units[0]).name)
+print(units.SortedBy((u) => u.hp).Convert((u) => u.name).ToList())
+foreach (i, u in units.Keep((u) => u.hp > 0).Indexed()) {
+    print($"{i}: {u.name}")
+}
+print((0..5).Convert((i) => i * i).Total())
+print(Iterate(1 as long, (x) => x * 3).First(4).ToList())
+Map<string_view, int> stock = Map<string_view, int>()
+stock.Set("apple", 3)
+stock.Set("fig", 12)
+print(stock.Total((k, v) => v))
+print("a,bb,ccc".Split(",").Convert((p) => p.Length()).Joined("+"))
+```
+
+```output
+3
+12
+cy
+[bob, ann, di, cy]
+0: ann
+1: cy
+2: di
+30
+[1, 3, 9, 27]
+15
+1+2+3
+```
+
+```okayscript error=OS2165
+List<long> xs = List<long>()
+var big = xs.Keep((x) => x > 3)
+```
+
+```text
+main.okay:2:14: error OS2165: a query view is walked where it is written: walk it with `foreach (x in ..)`, or end it with a result such as `.ToList()`, `.Total()` or `.CountOf()`
+    var big = xs.Keep((x) => x > 3)
+                 ^
+```
+
 ## Which one to use
 
 | Need | Use |
@@ -648,8 +818,9 @@ item5
 
 ## Not done yet
 
-- `foreach` over `List` and `Map` (OS2012); use index and slot loops.
-- Slices as struct fields or results (OS2011), and a slice view of a `List`'s items.
+- A query view kept in a variable or passed to a function (OS2165), and a lambda of more than one expression in a
+  query (OS2164).
+- A slice in a class object (OS2161).
 - A Map lookup that searches once and gives "the value or nothing" (today: `Has`, then `Get`).
 - Arrays over 1 MiB, growable byte buffers other than `List<unsigned char>` (design note 23.2 row 23).
 - `==` on arrays (OS2012).
@@ -660,8 +831,11 @@ item5
 
 - Standard library: `okayscript/okay/collections.okay` (List, Map, hashing, sorting), `okayscript/okay/text.okay`
   (`string`), `okayscript/okay/mem.okay` (Box).
-- Compiler: `okayscript/native/src/Check.cpp` (arrays, slices, ranges, `foreach`, index operators).
+- Compiler: `okayscript/native/src/Check.cpp` (arrays, slices, ranges, `foreach`, index operators, queries:
+  `QueryValue`, `QueryLoop`).
 - Design: `docs/scripting/okayscript_systems_design.md` sections 16 (arrays and bounds), 19 (`string_view`), 22 (List, Map,
-  `string`), 29 (`SortBy`, index operators).
+  `string`), 29 (`SortBy`, index operators), 70 (round E6: foreach over List and Map, ranges, queries, slices as fields
+  and results).
 - Tests: `okayscript/native/tests/run/` `array_*`, `slice_*`, `foreach_forms`, `str_*`, `list_basic`, `map_basic`,
-  `string_basic`, `sorting`; `tests/panic/` `index_*`, `range_*`, `list_*`, `map_missing_key`.
+  `string_basic`, `sorting`, `foreach_collections`, `ranges`, `queries`, `slice_views`; `tests/panic/` `index_*`,
+  `range_*`, `list_*`, `map_missing_key`, `query_lambda_panic`, `reversed_shrink`.

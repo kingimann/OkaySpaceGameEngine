@@ -14,7 +14,7 @@ function main() {
     unsigned long n = 1000000
     Map<unsigned long, unsigned long> m = Map<unsigned long, unsigned long>()
     unsigned long seed = 1
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         seed = Step(seed)
         m.Set(seed >> 20, i)
     }
@@ -22,7 +22,7 @@ function main() {
     unsigned long sum = 0
     unsigned long found = 0
     seed = 1
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         seed = Step(seed)
         unsigned long k = seed >> 20
         if (m.Has(k)) {
@@ -34,7 +34,7 @@ function main() {
     print(sum)
     unsigned long misses = 0
     unsigned long other = 7
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         other = Step(other)
         if (!m.Has((other >> 20) | 17592186044416)) {
             misses++
@@ -43,7 +43,7 @@ function main() {
     print(misses)
     seed = 1
     unsigned long removed = 0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         seed = Step(seed)
         if (i % 2 == 0 && m.Remove(seed >> 20)) {
             removed++
@@ -53,7 +53,7 @@ function main() {
     print(m.Length())
     sum = 0
     seed = 1
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         seed = Step(seed)
         unsigned long k = seed >> 20
         if (m.Has(k)) {

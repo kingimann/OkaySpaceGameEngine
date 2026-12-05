@@ -1410,8 +1410,8 @@ static int UpdatePollWorker(void*) {
         if (!target.test && !target.index.ok) target.index = okayversions::LoadIndex(VersionSources(), FetchTextFile);
         const okayversions::Index& idx = target.test ? target.devIndex : target.index;
         const okaychanged::Decision d = ProgramsChangedBy(idx, target.version);
-        okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::DecisionLogLine(target.version, d));
-        if (d.verdict == okaychanged::Verdict::NothingChanged) {
+        if (d.verdict == okaychanged::Verdict::NothingChanged) {   // (logged only then: the poll runs every 5 minutes; the real check logs every verdict)
+            okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::DecisionLogLine(target.version, d));
             MoveLabelForward(target.version, target, idx);
             okayupdater::Offer none;   // (Nothing: the main thread compares with the moved label and shows nothing)
             PostFound(target.version, std::string(), none, false);

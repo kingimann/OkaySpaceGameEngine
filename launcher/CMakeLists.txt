@@ -46,7 +46,7 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
 if(WIN32)
     enable_language(RC)
     list(APPEND OKAY_LAUNCHER_SOURCES okayspace.rc
-         TrayWin32.cpp)   # the system-tray icon and its menu (Shell_NotifyIconW); the decisions are in TrayLogic.hpp
+         ${CMAKE_SOURCE_DIR}/shared/TrayWin32.cpp)   # the system-tray icon and its menu (Shell_NotifyIconW, shared with OkayInput.exe); the decisions are in TrayLogic.hpp
 endif()
 # Our own image decoder (cover art, avatars, chat images): self-contained, std-only, so it is
 # compiled straight into the launcher rather than linking the engine.
@@ -92,7 +92,7 @@ else()
 endif()
 # The Windows system-tray icon (Shell_NotifyIcon) lives in shell32.
 if(WIN32)
-    target_link_libraries(okayspace-launcher PRIVATE shell32 comdlg32 ole32 user32 ws2_32 winhttp)   # + file dialogs, voice UDP, native HTTPS
+    target_link_libraries(okayspace-launcher PRIVATE shell32 comdlg32 ole32 user32 ws2_32 winhttp wtsapi32)   # + file dialogs, voice UDP, native HTTPS, the tray's session messages
 endif()
 set_target_properties(okayspace-launcher PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

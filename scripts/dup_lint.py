@@ -768,7 +768,7 @@ def deprecated_names(root, rev):
             continue
         if path.startswith(COMPILER_TEST_PROGRAMS):   # programs that test our compilers' [[deprecated]]: not our API
             continue
-        if path.startswith("third_party/"):  # another project's deprecations (metal-cpp's `argument()`, `used()`): not ours
+        if path.startswith("third_party/") or excluded(path):  # another project's or vendored code's deprecations (EXCLUDE, metal-cpp's `argument()`, `used()`): not our retired names
             continue
         text = read_blob(root, rev, path) or ""
         clean = strip_comments(text, lf[1])

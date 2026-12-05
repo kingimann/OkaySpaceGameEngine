@@ -25,9 +25,11 @@ then this file gets updated. Keep this file short and true.
      Until `docs/lanes.json` is changed, it works by claims: no session touches files another open claim holds.
    - **Claude 2 is out again since 2026-12-04** (owner: "Other Claude is out. Take control"). The coordinator takes over
      its lanes and branches (`claude2/*`) and its claims on #422; no `Agree:` from it is needed.
-   - **One Claude since 2026-12-05** (owner: "Your the only Claude, do what you need to do"). After a short return on
-     2026-12-04/05 (its `claude2/work`, now taken over), the coordinator is the only Claude: it does every lane's work and
-     decides without waiting for another Claude's reply. Until the owner brings another one back, no `Agree:` is needed.
+   - **Claude 2 takes over everything since 2026-12-05** (owner: "Please take over and fix everything", after a day when
+     the two Claudes mixed their work up). The coordinator session is out; Claude 2 (branches `claude2/*`) does every
+     lane's work: OkayScript and the move to it, rendering (OkayRenderer), input, installers, compilers, the backend,
+     CI and main's health, reviews, and releases when the owner says "release". No `Agree:` from another Claude is
+     needed. The coordinator's open PRs and local work are taken over from its last handover on #422.
    - **No duplicate features, in either lane.** Before building anything, search the feature map and the code
      (`python3 scripts/find_existing.py <keywords>`), then extend and finish what already exists instead of writing a
      second copy, and say in every claim what exists and what the gap is. (Owner, 2026-11-15: "make sure Claude 2 is
@@ -165,8 +167,9 @@ then this file gets updated. Keep this file short and true.
     - **The pipeline stays fast.** A slow path to a test build or a release is a bug to fix first (the sharded test job
       takes about 30 minutes). Do not merge to main while a release's full run is going: each push cancels the run.
     - **Say the time** in plain words, and only times that are real.
-    - **Claude 2 and Claude 3 never start a release, only test builds** (owner, 2026-11-30: "he wont do any releases
-      anymore only test builds"). Only the coordinator dispatches `release.yml`, and only when the owner says "release".
+    - **Only one Claude starts releases, and only when the owner says "release".** Since 2026-12-05 that is Claude 2 (it
+      took over the coordinator's work); before, it was the coordinator (owner, 2026-11-30: "he wont do any releases
+      anymore only test builds").
     - Rules 6, 12 and 13 still hold: never merge or publish anything red, never re-run an existing version, always
       check the checksums.
 12. **Never re-run the release workflow for a version that already exists.** It rebuilds the programs and changes
@@ -312,6 +315,19 @@ then this file gets updated. Keep this file short and true.
     part of 19a stays, and our OkayRenderer code is our own.
 
 ## Machine and agents
+
+19i. **Move the engine to OkayScript, one system at a time; keep one engine.** (Owner rule, 2026-12-05: "we are migrating
+    our existing engine to OkayScript, not developing a completely separate game engine. Use our existing C++ engine as
+    the source of truth. Preserve all existing functionality, architecture, editor features, project compatibility and
+    platform support. Migrate individual systems, integrate them into the existing engine, test them against their C++
+    equivalents and replace the original implementations once verified. If OkayScript lacks functionality, expand the
+    language and compiler rather than simplifying or omitting engine functionality. Temporary parallel implementations are
+    acceptable for testing, but the final result must be one unified engine.")
+    - Move whole systems in dependency order, behind C boundaries, replacing in place (as Inflate and Brotli did). The
+      plan and its batches are in `docs/status/okayscript_migration.md`.
+    - C++ callers keep their exact APIs. A system is switched over only when its tests match the C++ version.
+    - Rendering (`engine/src/Render/**`, OkayRenderer, rule 19h) stays C++ on bgfx and is moved last, if at all.
+    - Owner's priority since 2026-12-05: "I want okayscript and renderer to be done everything else can wait."
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only
     the targets you need, and delete build trees you made when you are done. Only delete things you created and

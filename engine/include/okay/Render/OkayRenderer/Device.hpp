@@ -118,7 +118,7 @@ struct UniformDecl {
 ///              writes `bgfx_FragColor` (declared for it). Varyings are the stages' own `out` / `in` lines.
 ///   HLSL 5:    one `cbuffer` at b0 holding every Vec4 / Mat4 in declaration order (column-major), sampler i as
 ///              `Texture2D <name>Tex : register(ti)` with `SamplerState` (or `SamplerComparisonState`) `<name>Smp :
-///              register(si)`; entry points VSMain / PSMain; vertex inputs use the semantics POSITION, NORMAL, TANGENT,
+///              register(si)`; entry point `main` in both stages (ShaderCompile.hpp CompileHlsl); vertex inputs use the semantics POSITION, NORMAL, TANGENT,
 ///              COLOR0, TEXCOORD0, TEXCOORD1.
 ///   Both get OKR_SAMPLE(name, uv) and OKR_SHADOW(name, uvz) to read a picture or a shadow map.
 struct ProgramSource {
@@ -126,9 +126,18 @@ struct ProgramSource {
     std::string vertex, fragment;
 };
 
+/// Both stages already built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+/// .okayshader program (ShaderCompile.hpp BuildProgram, ShaderBinary.hpp), the way SPIR-V (Vulkan) and MSL (Metal)
+/// programs reach a device. The uniform list in ProgramDesc must name the uniforms the containers read.
+struct ProgramBinary {
+    ShaderLanguage language = ShaderLanguage::None;
+    std::vector<std::uint8_t> vertex, fragment;
+};
+
 struct ProgramDesc {
     std::string name;
     std::vector<ProgramSource> sources;
+    std::vector<ProgramBinary> binaries;   ///< used before `sources` when one matches the device's language
     std::vector<UniformDecl> uniforms;   ///< every uniform and sampler either stage reads (GLSL names = HLSL names)
     std::vector<Attrib> attribs;         ///< the vertex inputs, in the vertex stage's order
 };

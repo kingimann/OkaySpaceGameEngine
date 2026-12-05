@@ -35,7 +35,7 @@ rendering foundation are not used.
  okr::SceneRenderer (scene -> draws)  ---- okr::Device (plain types, handles)      <- engine-facing, C++17, no bgfx
         |                                  |
  ------------------------------------------+---------------------------------------
- engine/src/Render/OkayRenderer/bgfx/: BgfxDevice, ShaderBlob                        <- the ONLY bgfx code (C++20)
+ engine/src/Render/OkayRenderer/bgfx/: BgfxDevice                                    <- the ONLY bgfx code (C++20)
         |
  third_party/bgfx: bgfx (+ bx, bimg)  ->  Direct3D 11 / 12, Vulkan, OpenGL, Metal, Noop
  software fallback: RenderMeshesSS (our CPU renderer)
@@ -47,7 +47,7 @@ rendering foundation are not used.
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
 | `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `SceneShaders.cpp` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
-| Shader container | `bgfx/ShaderBlob.hpp/.cpp` | Our writer of bgfx's shader binary (version 14), worked out from bgfx's reader. |
+| Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (sources, uniforms, attributes as plain structs), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
 | The fork | `third_party/bgfx/` | bgfx, bx, bimg at pinned commits, our CMake, `README.okay.md`. |
 
@@ -87,7 +87,7 @@ Only one bgfx device can exist in a process (bgfx is a singleton): a second `Cre
 ## Shaders
 
 bgfx's own shader compiler (shaderc) needs glslang, SPIRV-Cross and SPIRV-Tools, which we do not vendor. OkayRenderer
-writes bgfx's shader container itself (`ShaderBlob`):
+writes bgfx's shader container itself, with the shader pipeline's writer (`WriteShaderBinary`, `ShaderBinary.hpp`):
 
 | Backend | What goes in the container | State |
 |---|---|---|
@@ -99,8 +99,11 @@ writes bgfx's shader container itself (`ShaderBlob`):
 
 The device writes each stage's declarations itself from the program's uniform list (GLSL `uniform` lines; the HLSL
 `cbuffer` at b0, `Texture2D`/`SamplerState` pairs), so the layout in the shader and in the container cannot disagree.
-The shaders agent's branch (`claude2/okayrenderer-shaders-1`) compiles `.okayshader` into bgfx binaries (with a cache and hot
-reload); when it lands, the scene program's SPIR-V and MSL come from there and the hand-written GLSL / HLSL can go.
+The shader pipeline (`claude2/okayrenderer-shaders-1`, merged into this branch; `docs/rendering/okay_renderer_shaders.md`)
+compiles `.okayshader` programs into bgfx containers for every target (GLSL, SPIR-V, MSL, DXBC) with a cache and hot
+reload. A device takes such containers through `ProgramDesc::binaries`. The next step is to draw the scene with its
+`assets/shaders/okr/lit.okayshader` (then Vulkan and Metal get the scene program) and delete the hand-written GLSL / HLSL
+in `SceneShaders.cpp`; stage 1 does not do that yet.
 
 ## The scene material (stage 1)
 

@@ -67,7 +67,7 @@ backend switches per platform, `-msse4.2` on x86 (as upstream: bx's SIMD code ne
    now includes must be added to the "What was kept" table with its licence, and to `docs/status/THIRD_PARTY.md` and
    `dist/THIRD_PARTY_NOTICES.txt`.
 5. The shader container version: bgfx's reader is in `bgfx/src/bgfx_p.h` (`createShader`). If its version number moved past
-   14, update `engine/src/Render/OkayRenderer/bgfx/ShaderBlob.hpp` from the new reader.
+   14, update `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp` (and its writer and reader) from the new reader.
 6. Run the tests `okay_renderer`, `okay_renderer_gl` and `okay_renderer_isolation`, update the commits table above and
    the date, and say in the change what moved.
 

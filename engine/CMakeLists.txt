@@ -153,6 +153,11 @@ add_library(okay_engine
     src/Render/GLRendererResources.cpp
     src/Render/OkayShader.cpp
     src/Render/Spirv.cpp
+    # OkayRenderer's shader pipeline: .okayshader programs to bgfx shader binaries, cache, hot reload
+    # (docs/rendering/okay_renderer_shaders.md)
+    src/Render/OkayRenderer/ShaderBinary.cpp
+    src/Render/OkayRenderer/ShaderCompile.cpp
+    src/Render/OkayRenderer/ShaderCache.cpp
     # RHI: the rendering hardware interface (docs/rendering/rhi.md)
     src/Render/RHI/RHI.cpp
     src/Render/RHI/SoftwareDevice.cpp
@@ -698,8 +703,7 @@ target_link_libraries(okay_engine PUBLIC okay_crypto okay_physcore okay_browser 
 # cycle. OKAY_RENDERER_BGFX=OFF leaves OkayRenderer with the software renderer only.
 if(OKAY_RENDERER_BGFX)
     add_library(okay_renderer_bgfx OBJECT
-        src/Render/OkayRenderer/bgfx/BgfxDevice.cpp
-        src/Render/OkayRenderer/bgfx/ShaderBlob.cpp)
+        src/Render/OkayRenderer/bgfx/BgfxDevice.cpp)
     target_include_directories(okay_renderer_bgfx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(okay_renderer_bgfx PRIVATE okay_bgfx)
     target_compile_features(okay_renderer_bgfx PRIVATE cxx_std_20)

@@ -1,0 +1,28 @@
+// OkayRenderer: a water surface for the lit program (compile lit.okayshader with this file as its surface). The wave
+// shape itself is in the mesh (Water's Gerstner waves, Environment/WaterWaves.hpp); this adds the fine moving detail:
+// two ripple layers of noise drifting in two directions turn the normal, the colour goes from shallow to deep with the
+// vertex colour's red channel (Water writes the depth there), and white caps show where the ripples peak.
+shader "Okay/Water";
+property color shallow = (0.10, 0.55, 0.55);
+property color deep = (0.02, 0.10, 0.22);
+property float rippleScale = 0.6 range(0.05, 8);
+property float rippleStrength = 0.35 range(0, 2);
+property vec2 drift = (0.05, 0.03);
+property float foam = 0.4 range(0, 1);
+surface {
+    vec2 p = position.xz * rippleScale;
+    vec2 a = p + drift * time * 10.0;
+    vec2 b = p * 1.7 - drift.yx * time * 13.0;
+    float e = 0.05;
+    float h = noise(a) + 0.5 * noise(b);
+    float hx = noise(a + vec2(e, 0.0)) + 0.5 * noise(b + vec2(e, 0.0));
+    float hz = noise(a + vec2(0.0, e)) + 0.5 * noise(b + vec2(0.0, e));
+    vec3 bump = vec3(h - hx, 0.0, h - hz) * (rippleStrength / e);
+    normal = normalize(normal + bump);
+    albedo = mix(shallow, deep, clamp(vcolor.r, 0.0, 1.0));
+    float cap = smoothstep(1.15, 1.4, h) * foam;
+    albedo = mix(albedo, vec3(1.0), cap);
+    specular = max(specular, 0.8) * (1.0 - cap);
+    shininess = 96.0;
+    metallic = 0.0;
+}

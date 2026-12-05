@@ -64,10 +64,10 @@ enum Op : std::uint16_t {
     OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65,
     OpDecorate = 71, OpMemberDecorate = 72,
     OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82,
-    OpImageSampleImplicitLod = 87,
-    OpConvertSToF = 111,
+    OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88,
+    OpConvertFToS = 110, OpConvertSToF = 111,
     OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpFSub = 131, OpFMul = 133, OpFDiv = 136,
-    OpVectorTimesScalar = 142, OpMatrixTimesVector = 145, OpDot = 148,
+    OpVectorTimesScalar = 142, OpMatrixTimesVector = 145, OpMatrixTimesMatrix = 146, OpDot = 148,
     OpLogicalEqual = 164, OpLogicalNotEqual = 165, OpLogicalOr = 166, OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169,
     OpSLessThan = 177,
     OpFOrdEqual = 180, OpFUnordNotEqual = 183, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188,
@@ -81,6 +81,7 @@ enum Glsl : std::uint32_t {
     GlslFAbs = 4, GlslFSign = 6, GlslFloor = 8, GlslCeil = 9, GlslFract = 10, GlslRadians = 11, GlslDegrees = 12,
     GlslSin = 13, GlslCos = 14, GlslTan = 15, GlslAsin = 16, GlslAcos = 17, GlslAtan = 18, GlslAtan2 = 25, GlslPow = 26,
     GlslExp = 27, GlslLog = 28, GlslExp2 = 29, GlslLog2 = 30, GlslSqrt = 31, GlslFMin = 37, GlslFMax = 40, GlslFClamp = 43,
+    GlslSClamp = 45,
     GlslFMix = 46, GlslStep = 48, GlslSmoothStep = 49, GlslLength = 66, GlslDistance = 67, GlslCross = 68, GlslNormalize = 69,
     GlslReflect = 71
 };
@@ -100,6 +101,8 @@ struct BlockMember {
     std::string name;
     MemberType type = MemberType::Float;
     std::uint32_t offset = 0;
+    /// 0: one value. n > 0: an array of n values (Vec4 or Mat4 only), ArrayStride 16 (Vec4) or 64 (Mat4), the std140 rule.
+    std::uint32_t count = 0;
 };
 
 class Module {
@@ -120,6 +123,10 @@ public:
     Id TPtr(StorageClass sc, Id pointee);
     Id TFn(Id ret);                              ///< a function taking nothing
     Id TSampledImage2D();                        ///< a sampled 2D float image (a combined image and sampler)
+    Id TImage2D();                               ///< a 2D float image that is sampled (the image of TSampledImage2D)
+    Id TSampler();                               ///< a sampler (separate from its image: bgfx's Vulkan binding model)
+    /// An array of `n` `elem` with ArrayStride `stride` (made once per element, length and stride).
+    Id TArray(Id elem, std::uint32_t n, std::uint32_t stride);
     Id TStruct(const std::vector<Id>& members);  ///< never shared (decorated per use)
     /// Components of a float / bool scalar or vector type (1..4), 0 for anything else.
     int Width(Id type) const;
@@ -145,6 +152,9 @@ public:
     Id BlockMemberType(MemberType t);
     /// A sampled 2D image variable (UniformConstant) at `set`, `binding`.
     Id SampledImage(std::uint32_t set, std::uint32_t binding, const char* name);
+    /// A separate 2D image variable / a sampler variable (UniformConstant) at `set`, `binding`.
+    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name);
+    Id SamplerVar(std::uint32_t set, std::uint32_t binding, const char* name);
     Id Input(Id type, int location, const char* name);    ///< a stage input at `location`
     Id Output(Id type, int location, const char* name);   ///< a stage output at `location`
     Id BuiltInVar(StorageClass sc, Id type, BuiltIn b, const char* name);
@@ -160,6 +170,8 @@ public:
     Id Load(Id ptr);
     void Store(Id ptr, Id value);
     Id Member(Id blockVar, std::uint32_t member);          ///< load member `member` of a uniform block variable
+    /// Load element `index` (a 32-bit int value) of array member `member` of a uniform block variable.
+    Id MemberElement(Id blockVar, std::uint32_t member, Id index);
     Id Ext(Glsl inst, Id resultType, const std::vector<Id>& args);
     Id Extract(Id composite, std::uint32_t index);
     Id Shuffle(Id a, Id b, const std::vector<std::uint32_t>& comps);
@@ -173,6 +185,11 @@ public:
     Id Select(Id cond, Id a, Id b);
     Id Sample(Id sampledImageVar, Id uv);                    ///< vec4: OpImageSampleImplicitLod (fragment stage only)
     Id MatTimesVec(Id m, Id v);
+    Id MatTimesMat(Id a, Id b);
+    /// vec4: a separate image and sampler combined (OpSampledImage), then sampled. lod = 0: implicit LOD (fragment
+    /// stage only); else an explicit level of detail (the float value `lod`), allowed in every stage.
+    Id SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod = 0);
+    Id FloatToInt(Id f);                                     ///< OpConvertFToS (a float scalar to a 32-bit int)
 
     // Structured control flow.
     Id NewLabel() { return NewId(); }
@@ -208,6 +225,7 @@ private:
     std::vector<Id> m_pointee;
     std::map<Id, std::vector<Id>> m_structMembers;
     std::map<std::uint32_t, Id> m_floatConsts;   // float bits -> constant
+    std::map<std::vector<std::uint32_t>, Id> m_arrays;   // {elem, n, stride} -> array type
     Id m_tVoid = 0, m_tBool = 0, m_tFloat = 0, m_tInt = 0, m_tVec[5] = {}, m_tBVec[5] = {};
     template <class T> static T& At(std::vector<T>& v, Id id) { if (id >= v.size()) v.resize(id + 64); return v[id]; }
     std::vector<Id> m_interface;

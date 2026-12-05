@@ -221,7 +221,7 @@ void main() { bgfx_FragColor = vec4(0.0); }
 const char* kHlslVertex = R"(
 struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; };
 struct VSOut { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 nrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 col : TEXCOORD3; };
-VSOut VSMain(VSIn i) {
+VSOut main(VSIn i) {
     VSOut o;
     float4 wp = mul(u_model, float4(i.pos, 1.0));
     o.world = wp.xyz;
@@ -294,7 +294,7 @@ float shadowFactor(float3 wp, float3 n, float3 toSun) {
     }
     return 1.0;
 }
-float4 PSMain(VSOut i) : SV_Target {
+float4 main(VSOut i) : SV_Target {
     float alpha = u_mat[0].w;
     float3 N = normalize(i.nrm);
     float3 base = u_mat[0].rgb * i.col.rgb;
@@ -390,14 +390,14 @@ float4 PSMain(VSOut i) : SV_Target {
 )";
 
 const char* kHlslShadowVertex = R"(
-float4 VSMain(float3 pos : POSITION) : SV_POSITION {
+float4 main(float3 pos : POSITION) : SV_POSITION {
     float4 c = mul(u_shadowMvp, float4(pos, 1.0));
     c.z = c.z * u_frame[0].x + c.w * u_frame[0].y;
     return c;
 }
 )";
 const char* kHlslShadowFragment = R"(
-float4 PSMain() : SV_Target { return float4(0.0, 0.0, 0.0, 0.0); }
+float4 main() : SV_Target { return float4(0.0, 0.0, 0.0, 0.0); }
 )";
 
 } // namespace

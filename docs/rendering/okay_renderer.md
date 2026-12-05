@@ -45,7 +45,7 @@ rendering foundation are not used.
 |---|---|---|
 | `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (sources per shading language, uniforms, vertex inputs), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `SceneShaders.cpp` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (sources, uniforms, attributes as plain structs), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
@@ -101,14 +101,18 @@ The device writes each stage's declarations itself from the program's uniform li
 `cbuffer` at b0, `Texture2D`/`SamplerState` pairs), so the layout in the shader and in the container cannot disagree.
 The shader pipeline (`claude2/okayrenderer-shaders-1`, merged into this branch; `docs/rendering/okay_renderer_shaders.md`)
 compiles `.okayshader` programs into bgfx containers for every target (GLSL, SPIR-V, MSL, DXBC) with a cache and hot
-reload. A device takes such containers through `ProgramDesc::binaries`. The next step is to draw the scene with its
-`assets/shaders/okr/lit.okayshader` (then Vulkan and Metal get the scene program) and delete the hand-written GLSL / HLSL
-in `SceneShaders.cpp`; stage 1 does not do that yet.
+reload. A device takes such containers through `ProgramDesc::binaries`. The scene draws with
+`assets/shaders/okr/lit.okayshader` and `shadow.okayshader` (built into the engine; `OKAY_SHADER_DIR` names a folder of
+copies that win and are hot reloaded), compiled when the renderer starts for the device's backend: GLSL for OpenGL, SPIR-V
+for Vulkan, MSL for Metal, Direct3D bytecode through `D3DCompile` on Windows. The hand-written GLSL / HLSL of
+`SceneShaders.cpp` is deleted. Vulkan and Metal now pass the capability check (their scene programs exist), but neither
+has run here (no Vulkan driver, no Mac): unverified.
 
 ## The scene material (stage 1)
 
 Ported from the OpenGL renderer's standard material (`GLRendererShaders.cpp`, itself mirroring `okay::Lighting` and
-`okay::ShadowMath`), written again for OkayRenderer's uniform blocks in GLSL 4.30 and HLSL 5 (`SceneShaders.cpp`):
+`okay::ShadowMath`), written once in `.okayshader` (`assets/shaders/okr/lit.okayshader`; the uniforms it reads are listed at
+its top):
 
 - base colour x vertex / face colour x the material's picture (`MeshRenderer::texture`, tiling, offset, Pixel filter);
 - unlit materials (`unlit` or the Unlit shader) show colour + emission exactly;
@@ -118,8 +122,9 @@ Ported from the OpenGL renderer's standard material (`GLRendererShaders.cpp`, it
 - Blinn-Phong highlights, metalness (diffuse cut, highlight tint), sky reflection with Schlick's term, rim glow, emission;
 - the soft roll-off of summed light, or the filmic path (ACES, sRGB encode) when the scene's tone mapping is on;
 - distance fog (linear, exponential, height);
-- the sun's shadow: up to 4 cascades from `PlanShadows`, side by side in one depth atlas, hardware depth compare, the same
-  normal-offset bias, blocker ring and 12-tap rotated Poisson filter, cascade blend and distance fade;
+- the sun's shadow: up to 4 cascades from `PlanShadows`, side by side in one depth atlas read as plain depth and compared
+  in the program, the same normal-offset bias, a 12-tap rotated golden-angle disk (no blocker-ring early-out yet),
+  cascade blend and distance fade;
 - transparent materials (alpha < 1) blended after the opaque ones without writing depth; both faces drawn (the GL
   renderer never culls).
 

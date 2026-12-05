@@ -8,9 +8,7 @@
 > **Status:** the compiler, the bgfx shader files, the cache and hot reload are written and tested on Linux. GLSL is
 > compiled, linked and drawn on Mesa. SPIR-V passes our own checker. MSL passes our own text checks only (no Mac).
 > Direct3D bytecode can only be made on Windows and has never been made (no Windows here): **unverified**. The
-> OkayRenderer device takes the programs (`Device::CreateProgramFromBinaries`), and the clear and lit programs are
-> drawn through bgfx's own OpenGL renderer in a test; the scene path (`SceneRenderer`) still uses its hand-written
-> GLSL / HLSL until it switches to these programs (see "Handing over").
+> OkayRenderer scene path draws with `lit.okayshader` and `shadow.okayshader` on every backend (see "The scene path").
 >
 > **Last checked:** 2026-12-05.
 
@@ -19,9 +17,10 @@
 | Piece | File | What it does |
 |---|---|---|
 | Program language | `engine/include/okay/Render/OkayShader.hpp` (`CompileProgram`) | `.okayshader` files that say `program;` hold a whole vertex + fragment program in the surface language |
-| bgfx shader files | `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp` | writes and reads bgfx's shader container (version 14); the device's own `bgfxblob` goes through it, so the engine has one writer |
+| bgfx shader files | `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp` | writes and reads bgfx's shader container (version 14); the device writes its own source-path containers with it too, so the engine has one writer |
 | Compile per target | `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp` | `BuildProgram(source, options, target)`: both stages as bgfx shader files; `CanCompileTarget`, `ShaderTargetFor(backend)`, `ToProgramBinaryDesc`, `BackendShadersAvailable` |
-| Device entry | `engine/include/okay/Render/OkayRenderer/Device.hpp` | `Device::CreateProgramFromBinaries(ProgramBinaryDesc)`: a program from the two files, its uniforms known to `FindUniform` |
+| Device entry | `engine/include/okay/Render/OkayRenderer/Device.hpp` | `ProgramDesc::binaries` (`okr::ToProgramDesc`): a program from the two files, its uniforms known to `FindUniform` |
+| Engine programs in the binary | `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp` | the `assets/shaders/okr` texts embedded at build time; `OKAY_SHADER_DIR` copies win |
 | Cache and hot reload | `engine/include/okay/Render/OkayRenderer/ShaderCache.hpp` | `ShaderCache` (disk, keyed by text + target + defines), `Precompile` (export), `ShaderLibrary` (hot reload) |
 | Engine programs | `assets/shaders/okr/*.okayshader` | clear, UI, shadow (and alpha-cutout shadow), lit (PBR-style), post (hosts every post-chain pass), sky, particles; terrain and water surfaces |
 | SPIR-V | `engine/include/okay/Render/Spirv.hpp` | our own SPIR-V writer and checker, now with separate images and samplers, arrays in blocks, explicit-LOD sampling, matrix products, float-to-int and SClamp |
@@ -183,21 +182,25 @@ spliced into. **Not wired yet** into the editor's frame loop: OkayRenderer calls
   compiled and linked as GLSL 4.30 and as ESSL 3.00; the clear program, an arrays / loop / mat4 / clamped-index program
   and the lit program drawn and their centre pixels checked against hand-worked values.
 - `okr_shaders_bgfx` (`tests/test_okr_shaders_bgfx.cpp`): every program (with every surface and post pass) for glsl, spirv
-  and msl handed to `Device::CreateProgramFromBinaries` on bgfx's Noop renderer, so bgfx's own `createShader` reads every
+  and msl handed to `Device::CreateProgram (ProgramDesc::binaries)` on bgfx's Noop renderer, so bgfx's own `createShader` reads every
   file and `createProgram` pairs the stages (a mismatched pair is refused); then, under Xvfb, the clear and lit programs
   drawn by bgfx's OpenGL renderer into a read-back target and their pixels checked.
 - Existing `okayshader`, `okayshader_spirv`, `okayshader_msl` still pass (surfaces unchanged; the lexer now knows `[` `]`).
 
-## Handing over to the scene path
+## The scene path
 
-`SceneRenderer` (the lead's `claude2/okayrenderer-1`) still makes its programs from `SceneShaders.cpp` (GLSL and HLSL by
-hand). Switching it: build `lit.okayshader` and `shadow.okayshader` with `ShaderTargetFor(caps.backend)` through a
-`ShaderLibrary` (project cache), make them with `CreateProgramFromBinaries`, set the uniforms listed at the top of
-`lit.okayshader` (materials as `okp_<property>`), bind a white picture to every texture a material lacks, sample the
-shadow atlas without hardware compare (the program compares), build `u_cascadeMatrix` straight to shadow-map
-coordinates with the caps, and call `ShaderLibrary::Poll` once a frame (that is the editor's hot reload). Then Vulkan
-and Metal have scene programs too. Note: `SceneShaders.cpp` declares its own `u_model`, which is one of bgfx's
-predefined names (bgfx fills it from `setTransform`, not from `setUniform`).
+`SceneRenderer` builds `lit` and `shadow` for `ShaderTargetFor(caps.backend)` when it starts (`BuildSceneProgram`,
+`EngineShaders.hpp`: the copies built into the engine, or `OKAY_SHADER_DIR`'s) and hands them to the device as
+`ProgramDesc::binaries`. It folds the device's depth range into its matrices (`u_viewProjection`, `u_shadowMvp`) and builds
+`u_cascadeMatrix` straight to shadow-map coordinates with the caps, so the program text is the same on every backend; it
+binds the white picture to every map a material lacks and reads the shadow atlas without hardware compare (the program
+compares). With `OKAY_SHADER_DIR` set (a folder with `lit.okayshader` and `shadow.okayshader`), it polls the files every
+250 ms through `ShaderLibrary`: an edit that compiles replaces the program at once; one that does not keeps the old one
+and logs `[okr shader] file:line:col: error: ...`. The hand-written GLSL / HLSL (`SceneShaders.cpp`) is deleted.
+
+Try it: set `OKAY_RENDERER=gl` and `OKAY_SHADER_DIR` to a copy of `assets/shaders/okr`, start the editor, change
+`baseColor` handling or the ambient line in the copy of `lit.okayshader`, save: the Scene view changes within a second.
+(The Windows release runs Direct3D first, which needs D3DCompile at start; unverified.)
 
 ## Written from
 

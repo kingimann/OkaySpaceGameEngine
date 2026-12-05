@@ -61,7 +61,7 @@ ProgramBinaries BuildProgram(const oshader::CompiledProgram& program, ShaderTarg
 //   okr::ShaderTarget t;
 //   if (okr::ShaderTargetFor(dev.GetCaps().backend, t)) {
 //       const okr::ProgramBinaries b = cache.Build(source, options, t);
-//       if (b.ok) prog = dev.CreateProgramFromBinaries(okr::ToProgramBinaryDesc(b));
+//       if (b.ok) prog = dev.CreateProgram(okr::ToProgramDesc(b));
 //   }
 
 /// The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
@@ -70,8 +70,12 @@ bool ShaderTargetFor(Backend b, ShaderTarget& out);
 /// Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
 /// u_viewProj, ...: bgfx sets those and refuses to create them).
 std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b);
-/// What Device::CreateProgramFromBinaries takes.
-ProgramBinaryDesc ToProgramBinaryDesc(const ProgramBinaries& b);
+/// The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+/// Spirv -> SpirV, Msl -> Msl, Dxbc -> Hlsl5.
+ShaderLanguage LanguageOf(ShaderTarget t);
+/// A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+/// Device::CreateProgram takes.
+ProgramDesc ToProgramDesc(const ProgramBinaries& b);
 /// Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 /// shader cache holds them. `why` says what is missing. The capability check: a backend that is false here is not offered.
 bool BackendShadersAvailable(Backend b, bool inCache, std::string* why = nullptr);

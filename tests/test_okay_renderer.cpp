@@ -6,7 +6,10 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -74,29 +77,43 @@ int main() {
         Caps views = c; views.maxViews = 4;
         CHECK(!CheckCaps(views).empty());
         Caps vk = c; vk.backend = Backend::Vulkan; vk.shaderLanguage = ShaderLanguage::SpirV;
-        CHECK(CheckCaps(vk).find("SPIR-V") != std::string::npos);   // honest: no Vulkan scene program yet
+        CHECK(CheckCaps(vk).empty());   // the scene programs compile to SPIR-V (assets/shaders/okr; never run here: no driver)
+        Caps mtl = c; mtl.backend = Backend::Metal; mtl.shaderLanguage = ShaderLanguage::Msl;
+        CHECK(CheckCaps(mtl).empty());
+#ifndef _WIN32
+        Caps d3d = c; d3d.backend = Backend::Direct3D11; d3d.shaderLanguage = ShaderLanguage::Hlsl5;
+        CHECK(CheckCaps(d3d).find("Windows") != std::string::npos);   // Direct3D bytecode needs D3DCompile
+#endif
         Caps noop; noop.backend = Backend::Noop;
         CHECK(CheckCaps(noop).empty());
     }
 
-    TEST_STEP("the scene program's sources");
+    TEST_STEP("the scene programs: lit.okayshader and shadow.okayshader for every target built here");
     {
-        const ProgramDesc d = SceneProgramDesc();
-        bool glsl = false, hlsl = false;
-        for (const auto& s : d.sources) {
-            if (s.language == ShaderLanguage::Glsl430) glsl = !s.vertex.empty() && s.fragment.find("bgfx_FragColor") != std::string::npos;
-            if (s.language == ShaderLanguage::Hlsl5) hlsl = s.vertex.find("main(") != std::string::npos && s.fragment.find("SV_Target") != std::string::npos;
+        for (ShaderTarget t : {ShaderTarget::Glsl, ShaderTarget::Spirv, ShaderTarget::Msl}) {
+            for (const char* n : {"lit", "shadow"}) {
+                const ProgramBinaries b = BuildSceneProgram(n, t);
+                CHECK(b.ok);
+                if (!b.ok) { std::printf("  %s: %s\n", n, b.error.c_str()); continue; }
+                const ProgramDesc d = ToProgramDesc(b);
+                CHECK(d.binaries.size() == 1 && d.binaries[0].language == LanguageOf(t));
+                for (const UniformDecl& u : d.uniforms) CHECK(u.name != "u_model" && u.name != "u_viewProj");   // bgfx's own names
+            }
         }
-        CHECK(glsl && hlsl);
+        const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
         int samplers = 0;
-        for (const auto& u : d.uniforms) samplers += u.type == UniformType::Sampler || u.type == UniformType::ShadowSampler;
-        CHECK(samplers == 2);
-        CHECK(SceneVertexLayout().Stride() == 48);
+        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
+        CHECK(samplers == 6);   // albedo, normal, metal-roughness, emissive, AO, the shadow atlas
+        CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
+        CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);
         std::vector<float> v;
         ExpandMesh(cube, v);
-        CHECK(v.size() == cube.triangles.size() * 12);
-        CHECK(v.size() >= 12 && v[11] == 1.0f);   // colour alpha
+        CHECK(v.size() == cube.triangles.size() * kSceneFloatsPerVertex);
+        CHECK(v.size() >= 15 && v[14] == 1.0f);   // colour alpha
+        // The face tangent is a unit vector along the face (perpendicular to its normal).
+        CHECK(std::fabs(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] - 1.0f) < 1e-4f);
+        CHECK(std::fabs(v[3] * v[6] + v[4] * v[7] + v[5] * v[8]) < 1e-4f);
     }
 
     TEST_STEP("software renderer requested: the CPU renderer, same picture as RenderMeshesSS");

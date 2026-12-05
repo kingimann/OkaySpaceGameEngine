@@ -120,11 +120,24 @@ std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b) {
     return out;
 }
 
-ProgramBinaryDesc ToProgramBinaryDesc(const ProgramBinaries& b) {
-    ProgramBinaryDesc d;
+ShaderLanguage LanguageOf(ShaderTarget t) {
+    switch (t) {
+        case ShaderTarget::Glsl: return ShaderLanguage::Glsl430;
+        case ShaderTarget::Spirv: return ShaderLanguage::SpirV;
+        case ShaderTarget::Msl: return ShaderLanguage::Msl;
+        case ShaderTarget::Dxbc: return ShaderLanguage::Hlsl5;
+    }
+    return ShaderLanguage::None;
+}
+
+ProgramDesc ToProgramDesc(const ProgramBinaries& b) {
+    ProgramDesc d;
     d.name = b.info.name;
-    d.vertex = b.vertex;
-    d.fragment = b.fragment;
+    ProgramBinary pb;
+    pb.language = LanguageOf(b.target);
+    pb.vertex = b.vertex;
+    pb.fragment = b.fragment;
+    d.binaries.push_back(std::move(pb));
     d.uniforms = UniformsOf(b);
     return d;
 }

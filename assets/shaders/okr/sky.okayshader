@@ -1,7 +1,7 @@
 // OkayRenderer: the sky dome (Physical mode of the OpenGL renderer's sky, GLRendererShaders.cpp kSkyFrag): the
 // zenith / horizon / ground gradient, horizon haze warmed toward the sun, the sun disc and halo, twinkling stars at
 // night and a cloud layer on a plane above the camera. Drawn as a full-screen triangle at the far plane; the view ray
-// comes from bgfx's u_invViewProj. Stars and clouds use this language's own noise and hash (the OpenGL text has its
+// comes from u_invViewProjection. Stars and clouds use this language's own noise and hash (the OpenGL text has its
 // own value noise), so the pattern differs while the look and the controls are the same.
 shader "Okay/Sky";
 program;
@@ -9,6 +9,7 @@ program;
 attribute vec2 a_position;
 varying vec2 v_ndc;
 
+uniform mat4 u_invViewProjection;
 uniform vec4 u_eye;
 uniform vec4 u_time;
 uniform vec4 u_sunDir;       // xyz toward the sun
@@ -26,7 +27,7 @@ vertex {
     clip = vec4(a_position, 1.0, 1.0);   // the far plane on every backend
 }
 fragment {
-    vec4 far = u_invViewProj * vec4(v_ndc, 1.0, 1.0);
+    vec4 far = u_invViewProjection * vec4(v_ndc, 1.0, 1.0);
     vec3 dir = normalize(far.xyz / far.w - u_eye.xyz);
     float y = dir.y;
     vec3 col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));

@@ -68,7 +68,7 @@ void DrawScriptDocs() {
     // ---- Tutorial: teach the language from scratch ----
     if (ImGui::CollapsingHeader("Learn the basics", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextWrapped("OkayScript is a small, friendly language for game logic. "
-            "You write two functions: start() runs once, update(dt) runs every frame "
+            "You write two functions: on_start() runs once, on_update(dt) runs every frame "
             "(dt = seconds since the last frame). Everything below is just those two "
             "plus values, math, and the built-in commands.");
 
@@ -97,8 +97,9 @@ void DrawScriptDocs() {
 
         SectionHeader("6. Your own functions");
         ImGui::TextWrapped("Group steps into a function and call it by name (or with "
-            "call(\"name\") for state machines). No 'function' keyword needed, and a "
-            "single-line if/for/while needs no braces.");
+            "call(\"name\") for state machines). Start it with 'function'; add '-> int' "
+            "(or another type) after the parameters when it returns one. A single-line "
+            "if/for/while needs no braces.");
         code("function hurt() {\n    set(\"score\", get(\"score\") - 1);\n}\n\n"
              "function on_update(dt) {\n    if (key_down(\"x\")) hurt();\n}");
 

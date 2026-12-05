@@ -1438,8 +1438,8 @@ private:
                     std::unique_ptr<ModuleFile> keep;
                     if (const ModuleFile* m = ModuleTree(d, im.path, keep)) AddTree(*m, true, items);
                     if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt, kMathFloor)
-                        items.push_back({"Sqrt", 3, "double Sqrt(double x)   // also float"});
-                        items.push_back({"Floor", 3, "double Floor(double x)   // also float"});
+                        items.push_back({"Sqrt", 3, "function Sqrt(double x) -> double   // also float"});
+                        items.push_back({"Floor", 3, "function Floor(double x) -> double   // also float"});
                     }
                     return ItemsJson(items, prefix);
                 }

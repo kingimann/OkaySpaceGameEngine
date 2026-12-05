@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 #include "ScriptIde.hpp"
 #include "PluginRegistry.hpp"
+#include "okayscript/Error.hpp"
+#include "okayscript/Parser.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -266,6 +268,21 @@ int main() {
         CHECK(ExtensionFor("csharp") == "cs");
         CHECK(StarterScriptNamed("csharp", "My Door").find("public class My_Door : Script") != std::string::npos);
         CHECK(DefaultScriptPath("/p", "Door", "csharp") == "/p/Assets/Scripts/Door.cs");
+        // Every OkayScript template and snippet is text the script VM's parser takes (`function name(...)`, 2026-12-05:
+        // the old `void F()` and `name(...) { }` forms are refused with OS2101). A snippet with a hole to fill in
+        // (`/* condition */`) is not a whole program.
+        auto parses = [](const std::string& what, const std::string& text) {
+            try { okayscript::Program prog; okayscript::ParseSource(text, prog); return true; }
+            catch (const std::exception& e) { std::printf("  %s does not parse: %s\n", what.c_str(), e.what()); return false; }
+        };
+        int okayTexts = 0;
+        for (const auto& t : ot) { CHECK(parses("template " + t.id, FillTemplate(t.body, "Door"))); ++okayTexts; }
+        for (const auto& sn : BuiltinSnippets()) {
+            if (sn.language != "okayscript" || sn.body.find("/* condition */") != std::string::npos) continue;
+            CHECK(parses("snippet " + sn.title, sn.body));
+            ++okayTexts;
+        }
+        CHECK(okayTexts > 60);
     }
 
     // ---- local history ----

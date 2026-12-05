@@ -904,10 +904,6 @@ can see it. A **test build** skips all of that: the coordinator builds one branc
 and your launcher offers it **only if you switched "Get test builds" on**. It never touches the normal "latest" update, and a normal player never
 sees it. It may be broken: that is what a test is. Rules and files: [release_channels.md](../release/release_channels.md#test-builds-for-the-owner-to-try-a-branch-not-a-channel-for-players).
 
-**Only engine changes make one (since 2026-12-05).** A merge or pull request that only changes docs, tests or CI checks no longer starts a test
-build, so the launcher stops offering a new build that has nothing new in it. To check: after such a merge, the **Start test builds** run on GitHub
-says "No test build: nothing that ships changed.", and the launcher offers nothing new.
-
 **How to try it.**
 
 1. **Ask the coordinator** to start a test build of a branch ("start a test build of walk-vs-run"). They start the workflow **Test build (dev

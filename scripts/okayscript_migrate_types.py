@@ -157,7 +157,8 @@ visibility word is private to its type):
   the methods that implement an interface (which must be public). The word goes before the declaration (after its
   attributes); an `internal` or `private` written there is replaced by a wider word, never by a narrower one. Code
   files: every .okay file given is checked as a program (a folder NAME/ with NAME/main.okay: main.okay); --markdown:
-  every ```okayscript block (not vm) with the `file=` blocks before it beside it. The library's files
+  every ```okayscript block (not vm) with the `file=` blocks before it beside it. The tests of the refusals (a test
+  whose NAME.err, or a block whose `error=`, is OS2190 or OS2192) are left as they are. The library's files
   (okayscript/okay/*.okay) are inside the compiler: the step edits them and says so; build the compiler again
   (okayscript/native/build.sh) and run the step again until it changes nothing. --okayscript PATH names the compiler
   (default okayscript/native/build/okayscript).
@@ -1759,6 +1760,20 @@ def self_test():
         if got != (want if want is not None else src):
             bad += 1
             print(f"FAIL loops: {src!r}\n  want {want!r}\n  got  {got!r}")
+    # step 9: where the word goes (the compiler finds the places; the tool only writes the word there)
+    vis_cases = [
+        (["    long x"], 1, 5, "public", ["    public long x"]),
+        (["    @json(skip) long x"], 1, 17, "public", ["    @json(skip) public long x"]),
+        (["    internal long x"], 1, 5, "public", ["    public long x"]),
+        (["    public long x"], 1, 5, "internal", ["    public long x"]),  # never narrower
+        (["struct P { long a; long b }"], 1, 20, "public", ["struct P { long a; public long b }"]),
+    ]
+    for lines, line, col, word, want in vis_cases:
+        got = list(lines)
+        _vis_apply(got, line, col, word)
+        if got != want:
+            bad += 1
+            print(f"FAIL visibility: {lines!r} {line}:{col} {word}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
@@ -1815,12 +1830,19 @@ def _vis_where(printed, cwd, root):
     return os.path.normpath(os.path.join(cwd, printed))
 
 
+VIS_REFUSALS = ("OS2190", "OS2192")  # the tests of these refusals keep their missing words
+
+
 def _vis_entries(paths):
-    """The programs to check: each .okay file, or a test folder's main.okay."""
+    """The programs to check: each .okay file, or a test folder's main.okay; not the tests whose expected error (NAME.err)
+    is one of the visibility refusals."""
     for f in files(paths, "code"):
         d = os.path.dirname(f)
         if os.path.exists(os.path.join(d, "main.okay")) and os.path.basename(f) != "main.okay":
             continue  # a module of a test folder: checked through its main.okay
+        err = f[:-5] + ".err"
+        if os.path.exists(err) and any(c in open(err, encoding="utf-8").read() for c in VIS_REFUSALS):
+            continue
         yield f
 
 
@@ -1858,7 +1880,8 @@ def visibility(paths, kind, ok, check=False):
                     j += 1
                 body = "\n".join(lines[i + 1:j]) + "\n"
                 i = j + 1
-                if "vm" in info:
+                if "vm" in info or any(w in ("error=" + c for c in VIS_REFUSALS) for w in info):
+                    pending = [] if "vm" not in info else pending  # a refusal's blocks keep their missing words
                     continue
                 name = next((w.split("=", 1)[1] for w in info if w.startswith("file=")), None)
                 d = os.path.join(tmp, f"b{len(md_blocks)}")

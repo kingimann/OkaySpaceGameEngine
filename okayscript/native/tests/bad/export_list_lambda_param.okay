@@ -1,0 +1,5 @@
+// Round E8 (X27): a function value carries captures, which C cannot call with.
+function Apply(long x, (long) => long f) -> long { return f(x) }
+export "C" "okay_" {
+    apply = Apply
+}

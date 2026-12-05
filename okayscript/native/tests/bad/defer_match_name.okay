@@ -1,0 +1,8 @@
+// Round E8: a `match` name points into the variable it came from, which may change before the `defer` runs.
+List<long>? box = None
+match (box) {
+    Has(l) => {
+        defer print(l.Length())
+    }
+    None => {}
+}

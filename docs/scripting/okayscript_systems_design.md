@@ -5773,3 +5773,105 @@ them). Error codes OS2170 to OS2175.
   and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
   twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
   found.
+
+## 72. Expressiveness round E8: interop and safety (2026-12-05)
+
+The eighth and last round of the expressiveness plan: X27 (`export "C"` lists), the rest of X22 (safe forms that
+replace the common `unsafe` pointer patterns of the interop ports and the library; slices as fields and results came in
+round E6, section 70) and X25 (`defer`). Native compiler (`okayscript/native/src/`), the library (`okayscript/okay/`)
+and the engine ports (`okayscript/engine/`). Owner default 15 of the plan taken: the name prefix is written once. Our
+own design from general ideas (generated wrapper functions, scope-exit actions run by the existing cleanup list); no
+other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 not used).
+
+- **X27: `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`.** The parser keeps the list (`ModuleFile::
+  exportLists`, `ExportList`/`ExportEntry`; `Vec3.Plus` is one token, split at the dot). The checker makes one
+  `export "C"` function per entry (`Checker::ExportLists`, `ExportEntryFunc`) after every signature and interface
+  default body is known, so `Vec3.Plus` from math.Fieldwise is found: a `FuncDecl` owned by its `FuncInfo`
+  (`ownDecl`), its types named with `TypeRefOf` (the `$typeN` names the query code already uses), its C symbol checked
+  by the one helper the hand-written ones use (`CSymbol`, split out of `Declare`: OS2040 where C functions cannot be,
+  OS2042 for a name used twice). Then it is checked and lowered as if written by hand, so every type rule (OS2041) is
+  the existing one, shown at the entry. Its parameters: a method's `this` by value (`ptr<T>` for `ref this`), each
+  parameter by value, `ptr<T>` for `ref`, `ptr<T>` and `unsigned long` for a slice; its body, in `unsafe`: a null
+  pointer (`ref`) or a null pointer with a count above 0 (slice) is a panic that names the function and the parameter,
+  then the call with `p[0]` (lent with `ref`) and `p[0..n]`. Refused: a target that is not a function or a struct's
+  method of the module (OS2180; another module's function: write one here that calls it), a bad prefix or an empty list
+  (OS2180), a generic target, a constructor or destructor, a C function, a target that throws, a `ref` or slice result
+  (OS2181). Default argument values do not apply (C passes every parameter).
+- **Zero cost.** `tests/same_code/export_list` (methods by value and through a pointer, a `ref` parameter, a slice)
+  compiles to the same `--release --ir` as the wrappers written by hand with the same checks, on all three targets
+  (`--emit obj`: same_code cases may now have a `.flags` file; the comparison puts functions in name order first, since
+  the list's functions come after the module's own, and numbers panic sites in order of first use as it did strings).
+  The added work against the old hand-written wrappers, which did not check, is the null test: one or two compares per
+  pointer per call.
+- **X22: the safe forms, and the ports moved to them.** Most `unsafe` code in the ports was one of five patterns, each
+  with a safe form: a pointer and a count read with `p[i]` (a slice), a pointer to an output (`ref`), an output buffer
+  with no length (a slice: C now says how much room there is, and writing past it is a panic, where it wrote over
+  memory before), a pointer cast to read a float's bits (`math.Bits`/`math.FromBits`), and the C wrapper that
+  dereferences C's pointers (an `export "C"` list). The library gained the slice forms its ports needed, written once
+  around the existing code (rule 19d): okay.core's `Utf8DecodeAt` and `Utf8EncodeAt` (the one decoder and encoder, on a
+  slice; the encoder writes through a 4-byte local and copies with checked indexes), and `hash.Fnv1aBytes` takes a slice
+  (it took a pointer and a count). `tests/same_code/safe_forms` shows a `ref` parameter instead of a pointer to a local,
+  `math.Bits`/`FromBits` instead of a pointer cast and a slice from C's pointer walked with `foreach` the same IR as the
+  unsafe code on all three targets. A safe function that takes a slice and is also kept as a function of its own (not
+  only inlined) receives the slice by its address: two loads more at its entry, its loop the same (checksum's CRC-32
+  loop: the same instructions per byte; Adler-32 takes each 5,552-byte run as a slice of the slice, two range checks a
+  run).
+  - Ports moved (all seven that only the comparison programs link): `engine/math/vec3.okay`, `bounds.okay`,
+    `noise.okay`, `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay`. Lines inside `unsafe` (blocks
+    and unsafe functions, counted by a script that follows the braces): 457 to 61; `unsafe` blocks 51 to 7, unsafe
+    functions 27 to 0. What stays: the two adapters that give a `string_view`'s bytes to Crc32 and Adler32, bounds'
+    timing loop (kept as it was, so the timing measures Raycast and not a new loop around it: a loop over two slices was
+    6% slower), and four hot loops (Base64's encoder, lenient and padded decoders, UTF-8's ToUtf32) that check the output's room once and
+    then go through `s.Data()` (new: a slice's first item as a pointer, as `string_view.Data()`; taking it is safe):
+    with every index checked they were 2.4x slower (encode and lenient decode) and 9-14% slower (padded, ToUtf32) in
+    the comparison programs' timing, and a measured path may not get slower (rule 2b). Their whole files 1,285 to
+    1,218 code lines (9,744 to 8,269 tokens). Timing of the comparison programs (`OKAY_INTEROP_TIMING=1`, `--release`,
+    best of two runs, this shared machine; before is HEAD's port with its harness): base64 encode 0.49 and 0.49 ns a
+    byte, lenient 0.60 and 0.60, padded 10.9 and 10.7; utf8 length, is_valid and to_utf32 within 5% (noise of the
+    machine); rng NextUInt32 1.34 and 1.32 ns; checksum CRC-32 2.10 and 2.09, Adler-32 the same; bounds raycast 28-29
+    ns both; noise unchanged (only its C entry and a `ref` changed; same IR). C signatures that changed (the comparison programs follow them):
+    every output buffer gains its room (`okay_base64_encode(p, n, out, room, ..)`, the utf8 converters, rng's
+    get_state), and rng's `fork`, `fork_named` and `get_state` take the Rng by value (they only read it). Unchanged: checksum's (the engine links it).
+  - Not moved: inflate, deflate, brotli and png_filter (2,273 lines inside `unsafe`): the engine links them with fixed
+    C signatures and they are measured paths (PNG, HTTP, WOFF2); png_filter reads 8 bytes at a time through a pointer
+    cast, which has no safe form yet (a checked little-endian load of a slice would be one). The language's own interop
+    tests (`tests/interop/*.okay`) test the raw forms on purpose and stay.
+  - Soundness fixes in the library: okay.core's `Utf8Decode` (reads `left` bytes at a pointer) and the prelude's
+    `PanicSite`, `MainError`, `ClassLeakCheck` (compiled code calls them with its own records) were plain functions
+    taking pointers, so safe code could call them with any address; they are `unsafe function`s now, as is inflate's
+    private `Le32`. The library (`okayscript/okay/**`): lines inside `unsafe` 2,766 to 2,760, `unsafe` blocks 207 to 204,
+    unsafe functions 78 to 81 (four that were wrongly safe now say so; `Fnv1aBytes` is no longer one); five pointer
+    casts became `math.Bits`/`FromBits`, and the two slice forms add two small blocks. Most of the library's `unsafe`
+    is the heap, the collections and the operating system layer, which are pointer code by nature.
+- **X25: `defer statement`.** Runs the statement at every way out of the block it is written in, the latest first,
+  mixed in that order with the cleanup of the block's own values. Lowering: one more kind of entry in the list of what
+  a block owns (`Owned::kind == kDefer`, the statement), so `CleanTo`, which every way out already calls (a block's
+  end, `return`, `break`, `continue`, an error leaving through `SendError`), lowers the statement there; a deferred
+  statement is lowered once per way out. While compiling (section 57) a block runs its `defer`s when it is left. A
+  panic does not run them (no unwinding, section 35). Checked where it is written (`DeferStmt`, called only from
+  `BlockStmts`, so only directly in a block, OS2183; also no declaration or `defer` as its statement), and kept sound
+  by four rules: it cannot leave its own code (`return`, `throw`, `break`/`continue` to a loop outside it, a `try`
+  whose error would leave it: OS2184; `loops` and `tries` are emptied while it is checked); it cannot move a variable
+  from outside it, and no variable it uses can move before its block ends (OS2185; the names it uses are recorded as
+  they are checked, `DeferUsesVar`, and the move path of `Consume` asks, `DeferMoveCheck`); it cannot use a name that
+  points into another variable or a view (a `match` or `is` name, a `ref` local, a `string_view`, slice or struct
+  holding one, a lambda that borrows names: OS2186), whose target could change before it runs; a view parameter may be
+  used, and then cannot be set again (OS2185). The flow after a `defer` is the flow before it (it runs later). `Tidy`
+  no longer merges a block that holds a `defer` into the block around it. `defer` stays a usable name (`AtDefer`: a
+  statement only when a name, `{` or `if` follows on the same line).
+- **Tests.** run: `defer_basic` (loops with break and continue, return from an inner block, errors, owned values and
+  defers in one order, switch, match, a `try` inside a defer, lambdas, the top level), `defer_handles` (a block from
+  `mem.Alloc` freed on every way out: LiveBlocks 0), `defer_compile_time`, `hash_fnv` (the slice form); panic:
+  `defer_panic` (not run on a panic), `export_list_null`, `export_list_null_slice` (linux-x64: an executable with
+  `export "C"`); bad: `defer_*` (13) and `export_list_*` (15); same_code: `export_list`, `safe_forms`; interop:
+  `export_list` (C++ calling a list's functions: a method by value and through a pointer, slices read and written,
+  `ref` parameters) and the seven moved ports' comparisons, the same results bit for bit as before; `run/slice_data` (`s.Data()`). Results (`build.sh --test`, this machine): run 290/290, panic 73/73, bad 541/541, same_code 5/5 on linux-x64; run 290/290, panic 69/69, bad 541/541, same_code 5/5 on linux-arm64 (simulator); run 291/291, panic 69/69, bad 541/541, same_code 5/5 on windows-x64 (stand-ins); interop 24/24 linux-x64, 24/24 linux-x64-shared, 22/22 windows-stand-ins, 24 linux-arm64 and windows-x64 objects built (the okay-cc ARM64 run needs an okay-cc build, not here); selfhost, commands (14/14), lsp and okay.math pass; wiki examples 376/376.
+- **Speed (rule 2b).** No change to the code the compiler makes for existing programs: the benchmark check +0.00% on all 19 benchmarks (arm64 instruction counts; the x64 counter is not available on this machine). The ports' timings are in the X22 item above.
+- **Not done:** `string_view` parameters in an `export "C"` list (C text would have to be checked as UTF-8 first); a
+  list naming another module's function; a safe little-endian load of a slice (png_filter); moving inflate, deflate,
+  brotli and png_filter; `string.AppendBytes` on a slice (its pointer callers would only move their `unsafe`, and json's
+  writer is a measured path); `defer` in the script VM. Unverified: real Windows and real ARM64 machines (stand-ins and
+  the simulator only).
+- **Written from** the design note's sections 3 (memory model), 21, 33 and 37 (C interop), 22 (cleanup), 35 (errors),
+  57 (compile-time calls), 69 (the view rule) and 70 (slices as views); generated wrappers and scope-exit actions as
+  general ideas; our own code, names and messages. Possible IP conflicts: none found.

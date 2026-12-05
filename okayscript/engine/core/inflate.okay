@@ -863,7 +863,7 @@ unsafe function RawInto(ptr<unsigned char> input, unsigned long n, ref Output ou
     return kOk
 }
 
-function Le32(ptr<unsigned char> p) -> unsigned int {
+unsafe function Le32(ptr<unsigned char> p) -> unsigned int {
     unsafe {
         return (p[0] as unsigned int) | ((p[1] as unsigned int) << 8) | ((p[2] as unsigned int) << 16) | ((p[3] as unsigned int) << 24)
     }

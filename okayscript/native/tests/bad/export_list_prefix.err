@@ -1,0 +1,1 @@
+bad/export_list_prefix.okay:3:12: error OS2180: the prefix "okay-" is not the start of a C name (letters, digits and '_', not a digit first)

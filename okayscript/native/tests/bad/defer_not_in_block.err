@@ -1,0 +1,1 @@
+bad/defer_not_in_block.okay:3:12: error OS2183: `defer` goes directly in a block (`{ .. }`): here it would run at once

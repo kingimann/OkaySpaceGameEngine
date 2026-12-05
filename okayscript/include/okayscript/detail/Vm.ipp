@@ -91,6 +91,22 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         for (int k = 0; k < c.iterators; ++k) iters[(std::size_t)k] = std::move(gen->iters[(std::size_t)k]);
         for (int k = 0; k < c.loops; ++k) counters[k] = gen->counters[(std::size_t)k];
     }
+    // A generator or async body stopping (a `yield`, or an `await` of a task not done yet): park everything in flight
+    // in gen so the next Resume carries on at resumePc. The handlers go with it until it resumes.
+    auto park = [&](int resumePc) {
+        gen->started = true;
+        gen->pc = resumePc;
+        gen->sp = sp;
+        gen->stack.resize((std::size_t)sp);
+        for (int k = 0; k < sp; ++k) gen->stack[(std::size_t)k] = std::move(bp[k]);
+        gen->handlers = std::move(handlers);
+        handlers.clear();
+        openTries -= (int)gen->handlers.size();
+        gen->pending = std::move(pending);
+        gen->iters.resize((std::size_t)c.iterators);
+        for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
+        gen->counters.assign(counters, counters + c.loops);
+    };
     // A local's declaration: the slot holds v from now on, with no type rule (as `var` always was).
     auto declare = [&](int i, V&& v) {
         slots[i] = std::move(v);
@@ -429,18 +445,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::GenYield: {
                         if (!gen) throw RuntimeError("'yield' with a value only works in a function (it makes a generator)", Ln(in.a));
                         gen->value = std::move(bp[--sp]);
-                        gen->started = true;
-                        gen->pc = pc;
-                        gen->sp = sp;
-                        gen->stack.resize((std::size_t)sp);
-                        for (int k = 0; k < sp; ++k) gen->stack[(std::size_t)k] = std::move(bp[k]);
-                        gen->handlers = std::move(handlers);
-                        handlers.clear();
-                        openTries -= (int)gen->handlers.size();   // parked with the generator until it resumes
-                        gen->pending = std::move(pending);
-                        gen->iters.resize((std::size_t)c.iterators);
-                        for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
-                        gen->counters.assign(counters, counters + c.loops);
+                        park(pc);
                         return Flow::Yield;
                     }
                     case Op::Unpack: {
@@ -461,18 +466,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                                 // again once the task has ended and woken this one
                                 t->waiters.push_back(runningTask);
                                 gen->value = V{};
-                                gen->started = true;
-                                gen->pc = pc - 1;
-                                gen->sp = sp;
-                                gen->stack.resize((std::size_t)sp);
-                                for (int k = 0; k < sp; ++k) gen->stack[(std::size_t)k] = std::move(bp[k]);
-                                gen->handlers = std::move(handlers);
-                                handlers.clear();
-                                openTries -= (int)gen->handlers.size();
-                                gen->pending = std::move(pending);
-                                gen->iters.resize((std::size_t)c.iterators);
-                                for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
-                                gen->counters.assign(counters, counters + c.loops);
+                                park(pc - 1);
                                 return Flow::Yield;
                             }
                             RunTasksUntil(bp[sp - 1], Ln(in.a));   // the top level: run the tasks until it ends

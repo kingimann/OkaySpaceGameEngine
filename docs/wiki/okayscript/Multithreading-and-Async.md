@@ -918,7 +918,7 @@ print(Plain())
 ```
 
 ```text
-main.okay:8:14: error OS2202: `await` only works in an `async function` (outside one, `t.Wait()` waits for a task)
+main.okay:8:14: error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, and this thread sleeps meanwhile)
 ```
 
 | Code | Refused |

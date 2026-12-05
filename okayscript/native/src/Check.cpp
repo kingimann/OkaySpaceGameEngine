@@ -9639,10 +9639,16 @@ private:
     }
     // ---- round E6 (X18): `var (a, b) = value` takes a tuple apart: `var $t = value`, then each name is a copy of its
     // item (a `ref` into $t for an item that owns something, which $t keeps and cleans up). `_` skips an item.
-    bool IsTuple(const Type* t) const {
-        if (!t || t->kind != Type::Kind::Struct || t->isClass) return false;
+    // The name of the okay.core generic struct `t` is made from (Tuple2, Event, ...), or null when it is not one.
+    const std::string* CoreTemplateName(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return nullptr;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        return si.templ >= 0 && si.module == "okay.core" && P.structs[static_cast<std::size_t>(si.templ)].name.compare(0, 5, "Tuple") == 0;
+        if (si.templ < 0 || si.module != "okay.core") return nullptr;
+        return &P.structs[static_cast<std::size_t>(si.templ)].name;
+    }
+    bool IsTuple(const Type* t) const {
+        const std::string* n = CoreTemplateName(t);
+        return n && n->compare(0, 5, "Tuple") == 0;
     }
     void Destructure(Stmt& s) {
         const int line = s.line, col = s.col;
@@ -9846,9 +9852,8 @@ private:
         return InstStruct(t->second, {f});
     }
     bool IsEvent(const Type* t) const {
-        if (!t || t->kind != Type::Kind::Struct || t->isClass) return false;
-        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        return si.templ >= 0 && si.module == "okay.core" && P.structs[static_cast<std::size_t>(si.templ)].name == "Event";
+        const std::string* n = CoreTemplateName(t);
+        return n && *n == "Event";
     }
     // The function type (T, U) => void an event's handlers have.
     const Type* EventFn(const Type* ev) const {

@@ -275,10 +275,12 @@ private:
         }
         const Type* t = Eff(*e.kids[0]);
         Bytes a = Eval(*e.kids[0]), b = Eval(*e.kids[1]);
-        return Arith(op, a, b, t, e.line, e.col);
+        return Arith(op, a, b, t, e.line, e.col, Eff(*e.kids[1]));
     }
-    // a op b on values of type t; comparisons give a bool.
-    Bytes Arith(const std::string& op, const Bytes& a, const Bytes& b, const Type* t, int line, int col) {
+    // a op b on values of type t; comparisons give a bool. A shift's count has its own type `tb` (an `int` count of
+    // an `unsigned long` value is 4 bytes, not 8), so it is read with that type.
+    Bytes Arith(const std::string& op, const Bytes& a, const Bytes& b, const Type* t, int line, int col,
+                const Type* tb = nullptr) {
         const bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
         if (t->IsFloat()) {
             double x = ReadFloat(a.data(), t->size), y = ReadFloat(b.data(), t->size);
@@ -310,7 +312,8 @@ private:
                 return Bool((a == b) == (op == "=="));
             Stop(line, col, "the operator `" + op + "` on " + t->name + " is not run while compiling");
         }
-        i128 x = ReadInt(a.data(), t), y = ReadInt(b.data(), t);
+        const bool shift = op == "<<" || op == ">>";
+        i128 x = ReadInt(a.data(), t), y = ReadInt(b.data(), shift && tb && IntLike(tb) ? tb : t);
         if (cmp)
             return Bool(op == "==" ? x == y : op == "!=" ? x != y : op == "<" ? x < y : op == "<=" ? x <= y
                                                 : op == ">" ? x > y : x >= y);

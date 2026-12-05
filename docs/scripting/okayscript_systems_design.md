@@ -4739,7 +4739,7 @@ engine calls it under `OKAY_OKAYSCRIPT_BROTLI` on the `okay_brotli` library; the
   `okay_engine`; the launcher, the browser program and `test_brotli` link `okay_brotli` without the engine, so
   `engine/src/Core/OkayScriptHost.cpp` is now the small library `okay_okayscript_host` that `okay_engine` and
   `okay_brotli` both link (one copy; `okay::Log` is header-only).
-- **A compiler bug worked around, for the compiler's owner:** the compile-time evaluator (note 57) reads a shift
+- **A compiler bug, worked around here and since fixed** (`CompileTime.cpp` now reads a shift's count with the count's own type; test `tests/run/compile_time_shift_count.okay`): the compile-time evaluator (note 57) reads a shift
   count of type `int` (a literal such as `s >> 6`) with 32 stray bits on top, so `OS2020 shift past the width of
   unsigned long (count 0x55bb00000006)`; whether it shows depends on what was in that slot (it failed on the
   windows-x64 target every time and on linux-x64 for some statements). Smallest case: a function run while compiling

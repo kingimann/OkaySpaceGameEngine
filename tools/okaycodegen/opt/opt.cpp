@@ -151,6 +151,8 @@ void run(Module& m, int level) {
     if (level >= 2) optimizeMore(m);
     for (Function& f : m.funcs) {
         rotateLoops(f);
+        for (int k = 0; level >= 2 && k < 64 && reduceAddresses(f); ++k) {
+        }
         if (level >= 2) copyInvariantsIntoLoops(f);
         placeColdBlocks(f);
     }

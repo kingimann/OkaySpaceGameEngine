@@ -434,6 +434,47 @@ int main() {
             }
         }
     }
+    {  // float loads read as the memory operand of the float operation after them (planFloatLoads), through every
+       // shape: b from memory, a from memory (an add, swapped), an integer instruction and another load in between,
+       // a divide and a subtract (not swapped)
+        using float_programs::fop;
+        auto ld = [](int dst, int addr) {
+            Inst i = op(Inst::Op::Load, dst, v(addr));
+            i.extra = 8;
+            return i;
+        };
+        Function fn = func("memfp", 3,
+                           {block("entry", {ld(3, 0), ld(4, 1), fop(Inst::Op::Mul, 7, v(3), v(4)),
+                                            op(Inst::Op::Add, 10, v(0), n(8)), op(Inst::Op::Add, 11, v(1), n(8)),
+                                            ld(5, 10), ld(6, 11), fop(Inst::Op::Sub, 8, v(5), v(6)),
+                                            op(Inst::Op::Add, 12, v(1), n(16)), ld(13, 12), op(Inst::Op::Add, 14, v(0), n(16)),
+                                            fop(Inst::Op::Div, 15, v(7), v(13)), fop(Inst::Op::Add, 16, v(15), v(8)),
+                                            ld(17, 14), fop(Inst::Op::Add, 18, v(17), v(16)),
+                                            store(v(2), v(18), 8), ret(n(0))})});
+        const double pa[3] = {1.5, -2.25, 0.1}, qa[3] = {3.0, 0.5, 7.0};
+        const double want = (pa[0] * qa[0]) / qa[2] + (pa[1] - qa[1]);
+        const double want2 = pa[2] + want;
+        const x64::Target targets[] = {x64::Target::SysV, x64::Target::Win64};
+        for (x64::Target t : targets) {
+            const bool win = t == x64::Target::Win64;
+            for (int variant = 0; variant < 3; ++variant) {
+                std::string what;
+                Image im = selectVariant(fn, t, variant, ", values in their slots", what);
+                std::size_t size = 0;
+                void* f = im.bad ? nullptr : load(im, "memfp", size);
+                check(what + ": float memory operands selected and loaded", f != nullptr, im.why);
+                if (!f) continue;
+                double out = 0;
+                long long P = reinterpret_cast<long long>(pa), Q = reinterpret_cast<long long>(qa),
+                          O = reinterpret_cast<long long>(&out);
+                if (win) reinterpret_cast<MS long long (*)(long long, long long, long long)>(f)(P, Q, O);
+                else reinterpret_cast<long long (*)(long long, long long, long long)>(f)(P, Q, O);
+                check(what + ": float operations reading memory give the same bits", std::memcmp(&out, &want2, 8) == 0);
+                munmap(static_cast<unsigned char*>(f) - im.labels.at("memfp"), size);
+            }
+        }
+        (void)want;
+    }
     return okaycodegen_test::finish("win64_exec");
 }
 

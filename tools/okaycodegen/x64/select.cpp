@@ -488,6 +488,10 @@ struct BranchPlan {
     // pending condition.
     std::map<const Inst*, bool> selects;
     std::map<const Inst*, std::string> next;   // each block's last instruction: the name of the block after it
+    // Float loads read as the memory operand of the float operation after them (planFloatLoads): the operation and
+    // its load (whose own code is left out), and whether the load is the operation's a (an add or multiply, swapped).
+    std::map<const Inst*, std::pair<const Inst*, bool>> memFp;
+    std::set<const Inst*> foldedLoads;
     const Inst* last = nullptr;                // the function's last instruction (a Ret there falls into the epilogue)
 };
 BranchPlan curPlan;
@@ -547,6 +551,72 @@ BranchPlan planBranches(const Function& f) {
             break;
         }
     return p;
+}
+
+// A float load read once, by a scalar float add, subtract, multiply or divide later in the same block, becomes that
+// operation's memory operand (`mulsd xmm1, [rbx+r12*8]` instead of `movsd xmm2, [..]; mulsd xmm1, xmm2`; ADDSD,
+// SUBSD, MULSD and DIVSD take m64 as their second operand, Intel SDM vol. 2). Only when nothing in between writes
+// memory or calls, and nothing in between sets the address's registers or a register in the same place (the
+// allocator may give a register whose value ends at the load to a value made after it).
+void planFloatLoads(const Function& f, BranchPlan& p) {
+    std::map<int, int> uses, defs;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            auto use = [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg) ++uses[o.reg];
+            };
+            use(in.a);
+            use(in.b);
+            for (const Operand& x : in.args) use(x);
+            for (const Operand& x : in.memArgs) use(x);
+            for (const Operand& x : in.fpArgs) use(x);
+            if (in.dst >= 0) ++defs[in.dst];
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) defs[in.b.reg] += 2;
+        }
+    for (const Block& b : f.blocks)
+        for (std::size_t k = 0; k < b.code.size(); ++k) {
+            const Inst& op = b.code[k];
+            if (!op.fp || (op.extra != 4 && op.extra != 8) ||
+                (op.op != Inst::Op::Add && op.op != Inst::Op::Sub && op.op != Inst::Op::Mul && op.op != Inst::Op::Div))
+                continue;
+            for (int swap = 0; swap < 2; ++swap) {
+                if (swap && op.op != Inst::Op::Add && op.op != Inst::Op::Mul) break;
+                const Operand& o = swap ? op.a : op.b;
+                const Operand& other = swap ? op.b : op.a;
+                if (o.kind != Operand::Kind::Reg || uses[o.reg] != 1 || defs[o.reg] != 1 || fpHome(o.reg) < 0) continue;
+                if (other.kind == Operand::Kind::Reg && other.reg == o.reg) continue;
+                // the load, earlier in this block
+                std::size_t j = k;
+                const Inst* ld = nullptr;
+                while (j-- > 0) {
+                    if (b.code[j].dst == o.reg) {
+                        ld = &b.code[j];
+                        break;
+                    }
+                }
+                if (!ld || ld->op != Inst::Op::Load || ld->extra != op.extra || ld->a.kind != Operand::Kind::Reg ||
+                    p.foldedLoads.count(ld))
+                    continue;
+                std::vector<int> addr = {ld->a.reg};
+                if (ld->scale > 0 && !ld->args.empty() && ld->args[0].kind == Operand::Kind::Reg)
+                    addr.push_back(ld->args[0].reg);
+                bool ok = true;
+                for (std::size_t m = j + 1; m < k && ok; ++m) {
+                    const Inst& mid = b.code[m];
+                    if (mid.op == Inst::Op::Store || mid.op == Inst::Op::GStore || mid.op == Inst::Op::Call ||
+                        mid.op == Inst::Op::Vec || terminatesBlock(mid.op))
+                        ok = false;
+                    for (int r : addr) {
+                        if (mid.dst == r) ok = false;
+                        if (mid.dst >= 0 && intRegOf(mid.dst) >= 0 && intRegOf(mid.dst) == intRegOf(r)) ok = false;
+                    }
+                }
+                if (!ok) continue;
+                p.memFp[&op] = {ld, swap != 0};
+                p.foldedLoads.insert(ld);
+                break;
+            }
+        }
 }
 
 std::string nextBlock(const Inst& in) {
@@ -980,6 +1050,28 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     }
     if (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Sub || in.op == Inst::Op::Mul || in.op == Inst::Op::Div)) {
         // acc = a, then acc = acc <op> b (ADDSS 58, MULSS 59, SUBSS 5C, DIVSS 5E; SD with F2).
+        auto mem = curPlan.memFp.find(&in);
+        if (mem != curPlan.memFp.end()) {
+            // the operand b (or, swapped, a) is read from memory where its load would have read it (planFloatLoads)
+            const Inst& ld = *mem->second.first;
+            const Operand& a = mem->second.second ? in.b : in.a;
+            int acc = fpHome(in.dst) >= 0 ? fpHome(in.dst) : 0;
+            loadXmm(im, a, acc, in.extra);
+            int base = intReg(ld.a);
+            if (base < 0) {
+                loadReg(im, Rax, ld.a);
+                base = Rax;
+            }
+            const int index = memIndex(im, ld);
+            int op = in.op == Inst::Op::Add ? 0x58 : in.op == Inst::Op::Sub ? 0x5C : in.op == Inst::Op::Mul ? 0x59 : 0x5E;
+            const char* name = in.op == Inst::Op::Add ? (single ? "addss" : "addsd")
+                               : in.op == Inst::Op::Sub ? (single ? "subss" : "subsd")
+                               : in.op == Inst::Op::Mul ? (single ? "mulss" : "mulsd")
+                                                        : (single ? "divss" : "divsd");
+            sseMem(im, name, scalarPrefix, op, acc, base, ld.disp, index, ld.scale);
+            storeXmm(im, acc, in.dst, in.extra);
+            return;
+        }
         const int acc = fpAcc(in);
         loadXmm(im, in.a, acc, in.extra);
         int op = 0x58;
@@ -1549,6 +1641,7 @@ void emitMem(Image& im, const Inst& in, int localOff) {
         break;
     }
     case Inst::Op::Load: {
+        if (curPlan.foldedLoads.count(&in)) break;  // read by the float operation after it (planFloatLoads)
         int base = intReg(in.a);
         if (base < 0) {
             loadReg(im, Rax, in.a);
@@ -1628,6 +1721,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     }
     curHomes = &homes;
     curPlan = planBranches(f);
+    planFloatLoads(f, curPlan);
     pending = Pending();
     curPool.clear();
     curPoolOwner = f.name;

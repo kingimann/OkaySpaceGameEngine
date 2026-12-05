@@ -891,6 +891,33 @@ void licmTests() {
         check("div by zero in loop still faults", runFunction(m, "f", {3, 9, 0}).trap, text(m));
         check("div loop zero trips fine", !runFunction(m, "f", {0, 9, 0}).trap, text(m));
     }
+    {  // float arithmetic of values the loop does not change leaves it (s = s - 9.81 * dt), the loop's own does not
+        auto fop = [](Op o, int d, Operand a, Operand b) {
+            Inst i = op(o, d, a, b);
+            i.fp = true;
+            i.extra = 8;
+            return i;
+        };
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 3, n(0)), op(Op::Mov, 6, v(2)), jmp("test")}),
+                                     block("test", {op(Op::Clt, 4, v(3), v(0)), br(v(4), "body", "out")}),
+                                     block("body", {fop(Op::Mul, 5, v(1), n(0x40239EB851EB851FLL)), fop(Op::Sub, 6, v(6), v(5)),
+                                                    op(Op::Add, 3, v(3), n(1)), jmp("test")}),
+                                     block("out", {ret(v(6))})}));
+        optimizeModule(m);
+        int mulsInLoop = 0, subsInLoop = 0;
+        for (const Block& b : m.funcs[0].blocks) {
+            bool loop = false;
+            for (const Inst& in : b.code)
+                if ((in.op == Op::Br || in.op == Op::Jmp) && (in.label == b.name || in.label2 == b.name)) loop = true;
+            if (!loop) continue;
+            for (const Inst& in : b.code) {
+                mulsInLoop += in.op == Op::Mul && in.fp;
+                subsInLoop += in.op == Op::Sub && in.fp;
+            }
+        }
+        check("licm: an invariant float multiply leaves the loop, the running subtract stays", mulsInLoop == 0 && subsInLoop == 1,
+              text(m));
+    }
     {  // a load is not hoisted: a store in the loop may change it
         Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), jmp("loop")}),
                                      block("loop", {op(Op::Load, 4, v(1)), op(Op::Add, 4, v(4), n(1)), store(v(1), v(4), 8),
@@ -1459,6 +1486,45 @@ Module versionModule(bool unsignedLoop, bool indexIsI) {
     return m;  // panic is defined elsewhere (the interpreter returns 0 from it): it cannot be inlined
 }
 
+// Strength reduction of addresses (opt/strength.cpp): base + ((x + i) << 3) in a loop becomes p + (i << 3), p made in
+// front of the loop. f(base, x, n) stores i * 3 at item x + i for i < n, then sums the items (x + i) again in a second
+// loop, the operands of each add the other way round; the loops then read neither base nor x.
+void strengthTests() {
+    Inst ld = op(Op::Load, 17, v(16));
+    ld.extra = 8;
+    Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Clt, 20, n(0), v(2)), br(v(20), "fill", "sum0")}),
+                                 block("fill", {op(Op::Add, 10, v(1), v(4)), op(Op::Shl, 11, v(10), n(3)),
+                                                op(Op::Add, 12, v(0), v(11)), op(Op::Mul, 13, v(4), n(3)),
+                                                store(v(12), v(13), 8), op(Op::Add, 4, v(4), n(1)),
+                                                op(Op::Clt, 21, v(4), v(2)), br(v(21), "fill", "sum0")}),
+                                 block("sum0", {op(Op::Mov, 5, n(0)), op(Op::Mov, 6, n(0)), op(Op::Clt, 22, n(0), v(2)),
+                                                br(v(22), "sum", "done")}),
+                                 block("sum", {op(Op::Add, 14, v(5), v(1)), op(Op::Shl, 15, v(14), n(3)),
+                                               op(Op::Add, 16, v(15), v(0)), ld, op(Op::Add, 6, v(6), v(17)),
+                                               op(Op::Add, 5, v(5), n(1)), op(Op::Clt, 23, v(5), v(2)),
+                                               br(v(23), "sum", "done")}),
+                                 block("done", {ret(v(6))})}));
+    Module before = m;
+    optimizeModule(m);
+    bool loopsReadNeither = true;
+    for (const Block& b : m.funcs[0].blocks) {
+        if (b.name == "entry" || b.name == "sum0") continue;
+        bool loop = false;
+        for (const Inst& in : b.code)
+            if (in.op == Op::Br && (in.label == b.name || in.label2 == b.name)) loop = true;
+        if (!loop) continue;
+        for (const Inst& in : b.code)
+            for (const Operand* o : {&in.a, &in.b})
+                if (o->kind == Operand::Kind::Reg && (o->reg == 0 || o->reg == 1)) loopsReadNeither = false;
+    }
+    check("strength: the loops address items from a pointer made in front of them", loopsReadNeither, text(m));
+    bool same = true;
+    for (const auto& in : std::vector<std::vector<std::int64_t>>{
+             {0x100000, 0, 10}, {0x100000, 5, 7}, {0x200000, -3, 4}, {0x100000, 2, 0}, {0x300000, 100, 1}})
+        same = same && runFunction(before, "f", in) == runFunction(m, "f", in);
+    check("strength: the same results", same, text(m));
+}
+
 void versionTests() {
     const std::vector<std::vector<std::int64_t>> inputs = {
         {10, 0, 10, 0},  {10, 0, 9, 0},   {10, 5, 20, 0},  {10, 5, 14, 0},   {10, -3, 100, 0}, {5, 0, 10, -2},
@@ -1513,6 +1579,7 @@ void versionTests() {
 }
 
 int main() {
+    strengthTests();
     versionTests();
     selectTests();
     switchTests();

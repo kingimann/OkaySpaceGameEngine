@@ -109,7 +109,8 @@ void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, b
 void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp);
 // sseMem: reg and the memory operand [base + disp] for any base register (the vector loads and stores of design note 61:
 // movups, movdqu).
-void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp);
+void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp, int index = -1,
+            int scale = 1);
 // sseRip: reg and the memory operand [rip + label] (ModRM mod 00, r/m 101: RIP + disp32, Intel SDM vol. 2, 2.2.1.6), the
 // disp32 a Rel32 fix to `label` inside the image (the constant pool after a function, x64/select.cpp).
 void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label);

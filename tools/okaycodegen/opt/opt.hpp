@@ -95,6 +95,13 @@ void hoistInvariants(Function& f);   // loop-invariant code motion
 // Innermost loops read copies of the registers they only read (made in the block in front), so the allocator can keep
 // the loop's part of a long live range in a register. Run last: copy propagation would undo it.
 void copyInvariantsIntoLoops(Function& f);
+// Strength reduction of addresses in innermost loops (level 2, before copyInvariantsIntoLoops): base + ((x + i) << s)
+// with base and x set nowhere in the loop becomes p + (i << s), p = base + (x << s) made once in front of the loop.
+bool reduceAddresses(Function& f);  // one loop per call; true when it changed f
+// The natural loop of each header (licm.cpp): blocks that reach a back edge's tail without passing the header.
+std::map<int, std::vector<char>> naturalLoops(const Cfg& g, const std::vector<int>& idom);
+// Where code made in front of a loop goes in block hb: before its Jmp or Br, and before the compare that Br reads.
+std::size_t exitInsertPoint(const Block& hb);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers

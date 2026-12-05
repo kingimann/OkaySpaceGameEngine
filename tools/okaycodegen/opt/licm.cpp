@@ -3,7 +3,7 @@
 // A loop is found from a back edge t -> h where h dominates t (dominators from cfg.cpp); its blocks are those that reach t
 // without passing h. An instruction in it moves to the block before h (the preheader) when
 //   - it only writes its register, and cannot fault (opt::pureOp: no Load, no Div or Mod but by a constant other than 0
-//     and -1, no Call; no float code),
+//     and -1, no Call; of float code only + - * / and copies and sign flips, which never trap with exceptions masked),
 //   - every register it reads is set nowhere in the loop, or only by an instruction that moves too,
 //   - its register is set by this instruction alone in the loop, and is not live at the top of h (so no path reads
 //     the register's old value, and no path can leave the loop without having run the instruction first, so running it
@@ -46,7 +46,21 @@ bool forBodyInsts(const Function& f, const Cfg& g, const std::vector<char>& body
 }
 
 bool movable(const Inst& in) {
-    if (in.fp || !pureOp(in) || in.dst < 0) return false;
+    if (in.dst < 0 || in.op == Inst::Op::Vec) return false;
+    if (in.fp) {
+        // Float arithmetic (the Faster-Than-Cpp plan, M4): IEEE 754 gives the same bits for the same operands under the
+        // one rounding mode programs run with, and with exceptions masked (the default) no operation traps, a divide
+        // by zero included; so computing it once in front of the loop is the same as computing it every turn
+        // (`vy - 9.81 * dt` with dt unchanged).
+        switch (in.op) {
+        case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div:
+        case Inst::Op::Xor:
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (!pureOp(in)) return false;
     switch (in.op) {
     case Inst::Op::Local:     // each Local is its own frame slot: leave the slot where the code put it
     case Inst::Op::LeaFrame:
@@ -204,6 +218,8 @@ bool tryLoop(Function& f, const Cfg& g, const std::vector<char>& body, int h, co
     return true;
 }
 
+}  // namespace
+
 // The natural loop of each header (the blocks that reach a back edge's tail without passing the header), the loops
 // that share a header merged.
 std::map<int, std::vector<char>> naturalLoops(const Cfg& g, const std::vector<int>& idom) {
@@ -234,7 +250,15 @@ std::map<int, std::vector<char>> naturalLoops(const Cfg& g, const std::vector<in
     return loops;
 }
 
-}  // namespace
+std::size_t exitInsertPoint(const Block& hb) {
+    std::size_t at = hb.code.size();
+    if (!hb.code.empty() && (hb.code.back().op == Inst::Op::Jmp || hb.code.back().op == Inst::Op::Br)) at -= 1;
+    // in front of the compare a branch reads, so the two stay together (x64/select.cpp fuses them)
+    if (!hb.code.empty() && hb.code.back().op == Inst::Op::Br && at > 0 && hb.code.back().a.kind == Operand::Kind::Reg &&
+        hb.code[at - 1].dst == hb.code.back().a.reg)
+        at -= 1;
+    return at;
+}
 
 void hoistInvariants(Function& f) {
     if (!understood(f)) return;
@@ -396,12 +420,7 @@ void copyInvariantsIntoLoops(Function& f) {
             copyOf[pr.second] = next++;
             moves.push_back(mv);
         }
-        std::size_t at = hb.code.size();
-        if (!hb.code.empty() && (hb.code.back().op == Inst::Op::Jmp || hb.code.back().op == Inst::Op::Br)) at -= 1;
-        // in front of the compare a branch reads, so the two stay together (x64/select.cpp fuses them)
-        if (!hb.code.empty() && hb.code.back().op == Inst::Op::Br && at > 0 && hb.code.back().a.kind == Operand::Kind::Reg &&
-            hb.code[at - 1].dst == hb.code.back().a.reg)
-            at -= 1;
+        const std::size_t at = exitInsertPoint(hb);
         hb.code.insert(hb.code.begin() + static_cast<std::ptrdiff_t>(at), moves.begin(), moves.end());
         for (int b = 0; b < g.n; ++b) {
             if (!body[static_cast<std::size_t>(b)]) continue;

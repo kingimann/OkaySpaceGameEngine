@@ -63,7 +63,7 @@ std::string LStrip(const std::string& s) {
     while (a < s.size() && IsSpace(s[a])) ++a;
     return s.substr(a);
 }
-std::vector<std::string> SplitLines(const std::string& s) {
+std::vector<std::string> SplitLines(const std::string& s) {   // dup-allow: okayscript_lang has no engine headers (okay::str is in the engine); keeps a last empty line
     std::vector<std::string> out;
     std::size_t at = 0;
     while (true) {

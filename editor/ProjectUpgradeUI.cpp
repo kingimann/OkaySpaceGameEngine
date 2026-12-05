@@ -10,9 +10,10 @@
 #include "ProjectState.hpp"
 #include "AppRestart.hpp"
 #include "okayscript/Migrate.hpp"   // the OkayScript upgrade (okayscript migrate): File > Project Upgrade... > Upgrade scripts
+#include "okay/Core/Jobs.hpp"         // the scan runs on a job-system worker (no <future>: MinGW win32 threads)
 
 #include <cstdlib>
-#include <future>
+#include <memory>
 #include <optional>
 
 namespace oked {
@@ -52,7 +53,8 @@ OutsideSave g_outside;
 // the Console line only, no window.
 struct ScriptUpgrade {
     std::string dir;                                        // the project the scan is for
-    std::future<okayscript::migrate::ProjectResult> pending;
+    okay::JobHandle pending;                                // the scan on a job-system worker (okay/Core/Jobs.hpp)
+    std::shared_ptr<okayscript::migrate::ProjectResult> pendingResult;   // what that job fills
     bool have = false;                                      // scan holds a finished look
     okayscript::migrate::ProjectResult scan;
     bool announced = false;                                 // the Console line and the offer were given for this project
@@ -65,13 +67,19 @@ ScriptUpgrade g_scripts;
 void StartScriptScan(const std::string& dir) {
     g_scripts.dir = dir;
     g_scripts.have = false;
-    g_scripts.pending = std::async(std::launch::async, [dir] { return okayscript::migrate::ScanProject(dir); });
+    auto out = std::make_shared<okayscript::migrate::ProjectResult>();
+    g_scripts.pendingResult = out;
+    g_scripts.pending = okay::JobSystem::Global().Submit([dir, out] { *out = okayscript::migrate::ScanProject(dir); });
 }
 
 // Picks up a finished scan; on the first one for a project, the Console line and the offer.
 void PollScriptScan() {
-    if (!g_scripts.pending.valid() || g_scripts.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    g_scripts.scan = g_scripts.pending.get();
+    if (!g_scripts.pending.Valid() || !g_scripts.pending.IsDone() || !g_scripts.pendingResult) return;
+    auto out = std::move(g_scripts.pendingResult);
+    const bool ran = g_scripts.pending.Completed();
+    g_scripts.pending = okay::JobHandle();
+    if (!ran) return;   // cancelled or failed: no scan this time
+    g_scripts.scan = std::move(*out);
     g_scripts.have = true;
     const auto& sc = g_scripts.scan;
     if (g_scripts.announced || !sc.error.empty()) return;

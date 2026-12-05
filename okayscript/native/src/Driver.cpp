@@ -266,7 +266,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     for (std::size_t i = 0; o.emitRuntime && i < r.files.size() && i < p->files.size(); ++i)
         for (const std::string& in : o.inputs)
             if (r.files[i].path == in) systems.insert(p->files[i]->name);
-    if (o.emitRuntime) TrimRuntime(*p, m, systems);
+    if (o.emitRuntime) PruneRuntime(*p, m, systems);
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);

@@ -178,7 +178,7 @@ void SplitSystemObject(const Program& p, okaycodegen::Module& m, const std::stri
     m.hiddenRefs.push_back(mark);
 }
 
-void TrimRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems) {
+void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems) {
     std::set<std::string> roots;  // the systems' functions and data: what the runtime must serve
     for (const FuncInfo& fi : p.funcs)
         if (systems.count(fi.module)) {

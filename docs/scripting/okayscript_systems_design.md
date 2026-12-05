@@ -5896,7 +5896,7 @@ not import another system's module (inflate called CRC-32 and Adler-32 through t
   uses any more is dropped (a reachability walk from the global symbols and the `export "C"` bodies).
 - `okayscript build --emit runtime a.okay b.okay ... -o okayscript_runtime.o`: the program is a module that imports
   every named system (`CheckRuntimeSources`; the files are taken as named, whatever their folder). Before optimizing,
-  only what the systems' functions reach is kept (`TrimRuntime`: the runtime is not every function of every imported
+  only what the systems' functions reach is kept (`PruneRuntime`: the runtime is not every function of every imported
   module, as each plain object was); after optimizing, the systems' own code is taken out (each is in its own object)
   and the rest becomes global and hidden (`FinishRuntime`). An engine module a system imports that is not one of the
   named systems (inflate's checksum, when `-DOKAY_OKAYSCRIPT_CHECKSUMS=OFF`) goes into the runtime, so a system that

@@ -39,7 +39,7 @@ void SplitSystemObject(const Program& p, okaycodegen::Module& m, const std::stri
 // --emit runtime, before optimizing `m` (lowered from CheckRuntimeSources' program `p`; `systems`: the modules of the
 // files named, each built to its own object): keep only the functions the systems reach (so the runtime is not every
 // function of every module they import).
-void TrimRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems);
+void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems);
 
 // --emit runtime, after optimizing: take out the systems' own code and data (each is in its own object), make the rest
 // global and hidden (the standard library, and an engine module a system imports that is not one of the systems named,

@@ -223,7 +223,8 @@ public:
     // ---- one draw: set what it needs, then Submit (which clears the draw's settings) ----
     virtual void SetUniform(UniformHandle u, const float* values, std::uint16_t count = 1) = 0;
     virtual void SetTexture(std::uint8_t stage, UniformHandle sampler, TextureHandle tex, const SamplerDesc& s) = 0;
-    virtual void SetVertexBuffer(VertexBufferHandle vb) = 0;
+    /// Vertices [first, first + count) of `vb` for this draw (all of them by default).
+    virtual void SetVertexBuffer(VertexBufferHandle vb, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu) = 0;
     /// Vertices for this draw only (copied now; gone after the frame). False when the frame's space ran out.
     virtual bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
     /// Per-instance data for this draw only (instancing, Caps::instancing): `count` records of `stride` bytes (a

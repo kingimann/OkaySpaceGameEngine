@@ -194,7 +194,7 @@ int main() {
     };
     struct Case { std::string what; oshader::CompiledProgram p; };
     std::vector<Case> cases;
-    for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth"}) cases.push_back({n, compile(n, "", {})});
+    for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"}) cases.push_back({n, compile(n, "", {})});
     cases.push_back({"lit skinned", compile("lit", "", {{"SKINNED", 1.0f}})});
     for (const char* e : {"lava", "rim_glow", "dissolve"})
         cases.push_back({std::string("lit + ") + e, compile("lit", ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/shaders/" + e + ".okayshader"), {})});

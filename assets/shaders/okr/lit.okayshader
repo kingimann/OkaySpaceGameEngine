@@ -8,8 +8,10 @@
 // outer 18 % of each cascade blended into the next (the last one fades out).
 // Spot / point / area light shadows: one tile per spot light, six cube-face tiles per point or area light, in a 4 x 4
 // atlas, 12 golden-angle taps.
-// Not here yet (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), the ring early-out
-// of the shadow filter. The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
+// Rectangle Area-light panels (3 x 3 points) and light masks (cookies) for the sun and spot lights.
+// The sun filter's blocker ring: six taps on a ring first; where none is shadowed the point is lit, where some are the
+// disk widens by the sun's Soft Edges (u_sunSoft.x) times the share shadowed (the OpenGL renderer's sunCascade).
+// The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
 //
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
 //
@@ -71,12 +73,18 @@ uniform vec4 u_frame;
 uniform vec4 u_shadow;
 uniform vec4 u_shadowSun;
 uniform vec4 u_sunDir;
+uniform vec4 u_sunSoft;   // x the sun's Soft Edges (LightSample::shadowSoftness)
 uniform mat4 u_cascadeMatrix[4];
 uniform vec4 u_cascadeSphere[4];
 uniform vec4 u_cascadeInfo[4];
 uniform mat4 u_localMatrix[16];   // world -> a local shadow tile's (u, v, depth), each 0..1 inside the tile
 uniform vec4 u_localShadow[16];   // per light: x first tile (-1: no shadow), y strength, z bias scale, w texel size at 1 m
-uniform vec4 u_localAtlas;        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
+uniform vec4 u_localAtlas;
+uniform vec4 u_lightRect[16];     // per light: x panel half width, y half height (an Area light with both > 0 is a
+                                  // rectangle), z light-mask row in lightMasks (-1: none), w mask scale (sun)
+uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
+uniform vec4 u_lightUp[16];       // xyz the light's up axis
+uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 
 property color baseColor = (1, 1, 1);
 property color emissiveColor = (0, 0, 0);
@@ -113,6 +121,7 @@ texture aoMap;
 texture shadowMap;
 texture localShadowMap;
 texture glossMap;
+texture lightMasks;   // the light masks (LightCookies): 64 x 64 each, one row per mask, the value in every channel
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -249,14 +258,26 @@ fragment {
                         float s = 12.0;
                         if (q.z < 1.0) {
                             float e = 1.0 / u_shadow.z;
-                            float r = u_shadow.w / u_shadow.z;
-                            s = 0.0;
-                            for k in 0..12 {   // a golden-angle disk: tap k at angle k * 137.5 degrees, radius sqrt((k + 0.5) / 12)
-                                float a = k * 2.3999632 + rot;
-                                float rad = sqrt((k + 0.5) / 12.0) * r;
-                                vec2 tp = clamp(q.xy + vec2(cos(a), sin(a)) * rad, vec2(e), vec2(1.0 - e));
+                            float r0 = u_shadow.w / u_shadow.z;
+                            float sr = r0 + (1.5 + 4.0 * u_sunSoft.x) / u_shadow.z;
+                            float bl = 0.0;
+                            for k in 0..6 {   // the blocker ring: six taps 60 degrees apart
+                                float a = k * 1.0471976 + rot;
+                                vec2 tp = clamp(q.xy + vec2(sin(a), cos(a)) * sr, vec2(e), vec2(1.0 - e));
                                 float depth = sampleLevel(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), 0.0).r;
-                                s += q.z <= depth ? 1.0 : 0.0;
+                                bl += q.z <= depth ? 0.0 : 1.0;
+                            }
+                            float r = r0 * (1.0 + 2.0 * u_sunSoft.x * (bl / 6.0));
+                            s = 12.0;   // no ring tap shadowed: lit
+                            if (bl > 0.05) {
+                                s = 0.0;
+                                for k in 0..12 {   // a golden-angle disk: tap k at angle k * 137.5 degrees, radius sqrt((k + 0.5) / 12)
+                                    float a = k * 2.3999632 + rot;
+                                    float rad = sqrt((k + 0.5) / 12.0) * r;
+                                    vec2 tp = clamp(q.xy + vec2(cos(a), sin(a)) * rad, vec2(e), vec2(1.0 - e));
+                                    float depth = sampleLevel(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), 0.0).r;
+                                    s += q.z <= depth ? 1.0 : 0.0;
+                                }
                             }
                         }
                         if (c == pick) sPick = s / 12.0; else sNext = s / 12.0;
@@ -307,7 +328,68 @@ fragment {
                     }
                 }
                 float ndl = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
+                vec4 lrc = u_lightRect[i];
+                if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
+                    // A rectangle Area light: 3 x 3 points over the panel, each lighting by the cosine at the receiver
+                    // and at the panel times the falloff (okay::Lighting's panel, the OpenGL renderer's rectTerm).
+                    vec3 axis = normalize(ld.xyz);
+                    float sum = 0.0;
+                    for j in 0..3 {
+                        for k in 0..3 {
+                            float fu = (k - 1.0) * 0.6666667;
+                            float fv = (j - 1.0) * 0.6666667;
+                            vec3 pq = lp.xyz + u_lightRight[i].xyz * (fu * lrc.x) + u_lightUp[i].xyz * (fv * lrc.y) - v_world;
+                            float pd = length(pq);
+                            if (pd < 0.0001) {
+                                sum += 1.0;
+                            } else {
+                                vec3 pl = pq / pd;
+                                float recv = dot(N, pl);
+                                float emit = dot(axis, -pl);
+                                if (recv > 0.0 && emit > 0.0) {
+                                    float prng = max(ld.w, 0.0001);
+                                    float pa = 0.0;
+                                    if (lc.w > 0.5) {
+                                        float pr = pd / prng;
+                                        float pw = max(1.0 - pr * pr * pr * pr, 0.0);
+                                        pa = pw * pw / (1.0 + 8.0 * pd * pd / (prng * prng));
+                                    } else {
+                                        pa = max(1.0 - pd / prng, 0.0);
+                                        pa = pa * pa;
+                                    }
+                                    sum += recv * emit * pa;
+                                }
+                            }
+                        }
+                    }
+                    ndl = sum / 9.0;
+                    at = 1.0;
+                }
                 if (toon) ndl = ceil(ndl * toonBands) / toonBands;
+                if (lrc.z > -0.5 && (lp.w < 0.5 || (lp.w > 1.5 && lp.w < 2.5))) {
+                    // A light mask (cookie): laid across the world for a sun (repeating), fitted to the cone for a spot.
+                    float mask = 1.0;
+                    vec2 muv = vec2(0.5);
+                    bool inside = true;
+                    if (lp.w < 0.5) {
+                        float msc = max(lrc.w, 0.05);
+                        muv = fract(vec2(dot(v_world, u_lightRight[i].xyz) / msc + 0.5, 0.5 - dot(v_world, u_lightUp[i].xyz) / msc));
+                    } else {
+                        vec3 dd = v_world - lp.xyz;
+                        float mz = dot(dd, normalize(ld.xyz));
+                        float th = sqrt(max(1.0 - cone.x * cone.x, 0.0)) / max(cone.x, 0.001);
+                        float mk = 0.5 / (max(mz, 0.0001) * max(th, 0.001));
+                        muv = vec2(0.5 + dot(dd, u_lightRight[i].xyz) * mk, 0.5 - dot(dd, u_lightUp[i].xyz) * mk);
+                        inside = mz > 0.0001 && muv.x >= 0.0 && muv.x <= 1.0 && muv.y >= 0.0 && muv.y <= 1.0;
+                    }
+                    if (inside) {
+                        muv = clamp(muv, vec2(0.0078125), vec2(0.9921875));
+                        mask = sample(lightMasks, vec2(muv.x, (lrc.z + muv.y) / max(u_lightMasks.x, 1.0))).r;
+                    } else {
+                        mask = 0.0;
+                    }
+                    at *= mask;
+                }
                 float lsh = 1.0;
                 if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
                 vec4 linfo = u_localShadow[i];

@@ -1,0 +1,17 @@
+// OkayRenderer: the ground contact shadow, drawn when the sun casts but shadow maps are off (the OpenGL renderer's
+// planar fallback): the object's own mesh flattened onto its ground plane along the light (Mat4::PlanarShadow, folded
+// into u_csMvp by the renderer) as translucent black.
+shader "Okay/ContactShadow";
+program;
+
+attribute vec3 a_position;
+
+uniform mat4 u_csMvp;      // the flattened object's clip matrix in the device's clip space
+uniform vec4 u_csAlpha;    // x how dark (MeshRenderer::groundShadowStrength, 0..1)
+
+vertex {
+    clip = u_csMvp * vec4(a_position, 1.0);
+}
+fragment {
+    color = vec4(0.0, 0.0, 0.0, u_csAlpha.x);
+}

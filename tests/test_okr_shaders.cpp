@@ -49,7 +49,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth"};
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"};
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 

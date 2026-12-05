@@ -520,7 +520,9 @@ public:
         if (sampler.Valid() && tex.Valid())
             bgfx::setTexture(stage, bgfx::UniformHandle{sampler.id}, bgfx::TextureHandle{tex.id}, (std::uint32_t)SamplerFlags(s));
     }
-    void SetVertexBuffer(VertexBufferHandle vb) override { if (vb.Valid()) bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{vb.id}); }
+    void SetVertexBuffer(VertexBufferHandle vb, std::uint32_t first, std::uint32_t count) override {
+        if (vb.Valid()) bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{vb.id}, first, count == 0xffffffffu ? UINT32_MAX : count);
+    }
     bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) override {
         const bgfx::VertexLayout bl = ToBgfx(layout);
         if (!data || vertexCount == 0 || bgfx::getAvailTransientVertexBuffer(vertexCount, bl) < vertexCount) return false;

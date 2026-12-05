@@ -26,6 +26,7 @@
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -50,7 +51,9 @@ constexpr int kSceneFloatsPerVertex = 15;
 
 /// One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
 /// box-projected uv where it has no uv, a face tangent from the uv, face colour times vertex colour). 15 floats per vertex.
-void ExpandMesh(const Mesh& mesh, std::vector<float>& out);
+/// `slotRanges` (optional): with material slots (Mesh::triSlot) the triangles are written grouped by slot and each
+/// group's {slot, first vertex, vertex count} is recorded, so each slot can draw with its own picture (as the GL renderer).
+void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::array<int, 3>>* slotRanges = nullptr);
 
 class SceneRenderer {
 public:
@@ -86,6 +89,7 @@ public:
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
         std::uint32_t particleBatches = 0;
+        std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
     };
     const Stats& LastStats() const { return m_stats; }
@@ -100,6 +104,7 @@ private:
         const void* up = nullptr; std::size_t un = 0;
         std::uint64_t sampleHash = 0;
         std::uint64_t lastUse = 0;
+        std::vector<std::array<int, 3>> slotRanges;   // {slot, first vertex, count} per material slot (empty: none)
     };
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
@@ -107,7 +112,7 @@ private:
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     bool EnsureDepthTarget(int w, int h);
     bool EnsureLocalAtlas(int size);
-    bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched);
+    bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
@@ -122,6 +127,10 @@ private:
         bool writesAlpha = false;
     };
     CustomLit* CustomFor(const std::string& path);
+    TextureHandle MaskAtlas();
+    static constexpr int kMaskRows = 8;   // light masks in the atlas (the OpenGL renderer's limit)
+    TextureHandle m_masks;
+    std::size_t m_maskCount = 0;
     std::unordered_map<std::string, CustomLit> m_custom;
     const std::unordered_map<std::string, std::uint8_t>* m_bindStage = nullptr;   // the stages Bind uses (null: lit's)
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
@@ -155,6 +164,8 @@ private:
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;
+    PassProgram m_contactProg;
+    bool m_contactTried = false, m_contactOk = false;
     bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
     bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
     bool m_drawParticles = false;

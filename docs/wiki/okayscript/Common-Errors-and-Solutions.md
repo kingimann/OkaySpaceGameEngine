@@ -66,7 +66,7 @@ program. Codes not in this list are not used.
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
 | OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
-| OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare string_view values`; `\`foreach\` needs an array, a slice or a string_view, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
+| OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice or a string_view, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | no `main`, or a wrong one | `no \`main\` function`; `\`main\` takes no parameters`; `\`main\` returns int or nothing` |
 | OS2015 | constant division by zero, shift past the width | `division by zero`; `shift by 32 is past the width of int` |
@@ -140,6 +140,12 @@ program. Codes not in this list are not used.
 | OS2107 | `with` misused | `C is a class (its values refer to one shared object): \`with\` copies only struct values`; `\`parent\` is a \`weak\` field: set it with \`=\` after the copy` |
 | OS2108 | a branch's value looks into a value that ends with the branch | `this branch gives a string_view that looks into a new value made here, which ends with the branch: keep that value in a variable before the \`if\`, \`match\` or \`??\`` |
 | OS2109 | a removed library call | `\`math.WrappingAdd(a, b)\` is now the operator \`a +% b\` (and \`+%=\`); scripts/okayscript_migrate_types.py rewrites the calls` |
+| OS2120 | an okay.math name before round E2 | `\`math.AbsF32\` is now \`math.Abs\`: one name for float and double (and, where it means something, every number type); scripts/okayscript_migrate_types.py rewrites the calls`; `\`math.PI_F32\` is now \`math.PI\`, which takes the type where it is used` |
+| OS2121 | `Self` outside a type | `\`Self\` is the type a method belongs to: it can be written in an interface and in the methods of a struct or class, not here` |
+| OS2122 | a constraint used as a value's type | `Joinable is a constraint only (its methods take or give \`Self\`, the type that implements it): write a generic, \`function F<T: Joinable>(T x)\``; `expected Ordered, found int: Ordered is a constraint only` |
+| OS2123 | `when T == type` outside a generic | `\`T\` is not a type parameter here: \`when T == float\` chooses by type only in a generic function or struct that has the type parameter \`T\`` |
+| OS2124 | an operation a type parameter's constraints do not give | `\`%\` on \`T\` needs \`T: math.Integer\``; `a number literal where a T is wanted needs \`T: math.Number\`` |
+| OS2125 | a struct that lists math.Number, math.Integer or math.Floating | `only the built-in number types are math.Number: Money cannot list it (a struct can be Ordered, with a method \`function Compare(this, Money other) -> int\`)` |
 
 ## Common mistakes and fixes
 
@@ -1535,6 +1541,63 @@ function main() {
 ```output
 3410065408
 ```
+
+### OS2120 to OS2125: generic maths (round E2)
+
+Round E2 (2026-12-05; native compiler only) made okay.math one generic library (`math.Abs(x)` for every number type),
+gave generics the constraints the built-in types meet (`Ordered`, `math.Number`, `math.Integer`, `math.Floating`),
+a choice by type (`when T == float`) and `Self` ([Language Reference](Language-Reference#generics-and-constraints)).
+Their refusals:
+
+- **OS2120**: an okay.math name ending in `F32` (`math.SinF32`, `math.BitsF32`) or `PI_F32` and the other float
+  constants. Write the name without `F32`; the type comes from the argument (`math.Sin<float>(0.5)` when only literals
+  are given). `python3 scripts/okayscript_migrate_types.py FILE_OR_FOLDER` rewrites them (its step 5).
+- **OS2121**: `Self` in a plain function or a type: it names the type in an interface and in a struct's methods only.
+- **OS2122**: a value of an interface whose methods take `Self` (`Ordered`, or your own): such an interface is a
+  constraint, `function F<T: Ordered>(T x)`.
+- **OS2123**: `when T == float` in code that has no type parameter `T`.
+- **OS2124**: inside a generic, an operator, a literal or an `as` that the constraints of `T` do not give: `+` needs
+  `math.Number`, `%` and the bit operators `math.Integer`, a float literal `math.Floating`, `<` `Ordered`.
+- **OS2125**: `struct S : math.Number` (or `Integer`, `Floating`): only the built-in number types are those. A struct
+  can be `Ordered`, with `function Compare(this, S other) -> int`.
+
+A type argument that does not meet a constraint is OS2062, which names the types that do: `math.Sin(3)` gives "int
+does not implement math.Floating (float and double), which Sin needs of `T`".
+
+```okayscript error=OS2120
+module oldmath
+import okay.math
+
+function main() {
+    float x = -2.5
+    print(math.AbsF32(x))
+}
+```
+
+Fix for OS2120: `print(math.Abs(x))`.
+
+```okayscript error=OS2124
+module needint
+import okay.math
+
+function Odd<T: math.Number>(T x) -> bool {
+    return x % 2 == 1
+}
+
+function main() {}
+```
+
+Fix for OS2124: `function Odd<T: math.Integer>(T x) -> bool` (a float has no `%`).
+
+```okayscript error=OS2122
+module ordvalue
+
+function main() {
+    Ordered o = 5
+}
+```
+
+Fix for OS2122: take the value as a type parameter, `function Show<T: Ordered>(T o)`.
 
 ## Runtime panics
 

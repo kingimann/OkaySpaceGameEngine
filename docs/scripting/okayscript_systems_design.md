@@ -4528,3 +4528,86 @@ defaults of the plan were taken (questions 1, 5, 13, 14). Error codes OS2103 to 
 - Used in existing code: `okayscript/engine/math/vec3.okay`, `tests/compare/scene_bench.okay`, the self-hosted lexer's
   `Ident`/`OrEq`/`Operator`, and 44 `if (c) { return a } return b` shapes in `okay/math.okay`, `okay/os/*.okay` and
   `okay/thread.okay`. The benchmark check: every count the same except scene_bench, 0.47% fewer instructions.
+
+## 64. Expressiveness round E2: generic maths (2026-12-05)
+
+The second round of the expressiveness plan (item X5): one generic okay.math for every number type, the constraints
+the built-in types meet, ordering for text, and `Self`. Native compiler only (`okayscript/native/src/`); the script VM
+has none of it. Our own design, from the language's generics and interfaces (sections 2.3 and 29) and general compiler
+ideas (constraints checked once, a choice made per monomorphized copy); owner default 6 of the plan was taken (one
+generic `math.Abs` and so on for every number type, the old `*F32` names refused with a message naming the new one, no
+second spelling). Error codes OS2120 to OS2125.
+
+- **Built-in constraints.** Four interfaces the compiler knows by module and name (`Check.cpp` `BuiltinIface`):
+  `core.Ordered` (`function Compare(this, Self other) -> int`; met by every number type, `char`, `string_view`, and a
+  struct that lists it, `string` among them), `math.Number : Ordered` (the integer types, `float`, `double`),
+  `math.Integer : Number` and `math.Floating : Number`. A built-in type meets them without listing them; a struct cannot
+  list the three number ones (OS2125). A body checked once against its constraints (section 2.3) gets what they give
+  `T`: comparisons for Ordered; `+ - * /`, unary `-`, compound assignment, whole-number literals and `as` to and from
+  numbers for Number; `% & | ^ << >> ++ -- +% -% *%` for Integer; float literals for Floating. Anything else is OS2124,
+  which names the constraint that would give it. A type parameter with one of these constraints is read as a plain
+  copied value there (no cleanup); each instance is checked again with its real type (as before), so a step the type
+  lacks is refused at the instance, naming it and where it was made (`math.Min` of two `string`s: OS2057, since it
+  would move one of two borrowed values). A failed constraint (OS2062) now names the types that meet a built-in one and
+  is reported in the file that states the constraint (it was the caller's file with the library's line).
+- **A choice by type.** `when T == float { } else when T != long && os == linux { } else { }` inside a generic function
+  or a generic struct's methods (the parser knows the type parameters in scope, `TypeScope`, and reads such a `when` as
+  the statement `TypeChoice`; build constants in it are decided as before). The checker, working on the instance's own
+  copy of the body, keeps the first block whose condition holds and replaces the statement by it; the other blocks are
+  neither checked nor lowered for that instance. In the once-only check against the constraints nothing can be decided:
+  no block is checked, and a chain with an `else` counts as leaving on every path. Outside a generic, `when T == float`
+  is OS2123.
+- **Self.** In an interface's methods `Self` is a placeholder for the implementing type: a struct method matches it
+  with its own type, a call on a type parameter puts that parameter in its place. An interface that takes or gives
+  `Self` cannot be the type of a value (OS2122: the vtable call would not know which type its argument must be), and
+  neither can a built-in constraint (`Ordered o = 5`). In a struct's or class's methods and in a default body an
+  interface gives them, `Self` is that type (a binding in the method's type parameters). Elsewhere OS2121.
+- **Text order.** `<`, `<=`, `>`, `>=` on `string_view` call okay.core's new `StrCompare` (bytes, which for UTF-8 is
+  code point order; a prefix first) and compare its result with 0; `x.Compare(y)` is built in on numbers, `char` and
+  `string_view` (`(x > y) - (x < y)` on numbers, so a NaN gives 0); `string` implements Ordered with `Compare`, so the
+  operator methods of section 29 give it `<` and `List<string>.Sort()` works. `<` on `string_view` was OS2012 before.
+- **Generic okay.math.** Each function with a `float` and a `double` version is one generic, `function Sin<T:
+  Floating>(T x) -> T { when T == float { the old SinF32 body } else { the old Sin body } }`; `Abs<T: Number>`,
+  `Min`/`Max<T: Ordered>` add a block for the other types (`-x` below zero, unsigned as is; the smaller of two, the first
+  when neither is). Inside the float blocks the calls of the double functions got `as double` where the old code relied
+  on a float argument widening to a `double` parameter (a generic call would have made the float version again).
+  `Clamp<T: Ordered>` has one body for every type; for `float` it clamps in `float` where ClampF32 went through
+  `double`: the same values, except that a signaling NaN is no longer quieted. `Sqrt` and `Floor` stay intrinsics, and
+  accept a `math.Floating` parameter in a constraint-only check. `Bits` and `FromBits` cannot be one generic (the
+  result's type follows the argument's width), so the checker sends `math.Bits(x)` to the private `DoubleBits` or
+  `FloatBits` by the argument's type, as Sqrt does (an integer literal to `FromBits` is an `unsigned long`). `PI`,
+  `TAU`, `E`, `INF`, `NAN` lost their type: like literals they take the type where they are used, so `float p =
+  math.PI` is the old `PI_F32` (the double nearest pi rounded once to float is the float nearest pi; the same for TAU
+  and E, checked by the test). The 28 `...F32` functions and 5 `..._F32` constants are refused with OS2120.
+- **Same code.** A generic is compiled once per type it is used with, as a direct call: the instance's body is the old
+  function's body, so the code is the same. Measured on a program calling Sin (float and double), Abs, Min, Pow and Clamp
+  with the old compiler (F32 names) and the new one (`scratchpad` script `asmcmp.py`: names mapped, offsets, panic-site
+  numbers and alignment padding left out): the x86-64 machine code of all 40 okay.math functions both programs contain
+  is the same instruction for instruction, and the IR of all 40 is the same for linux-x64, linux-arm64 and windows-x64.
+  The executable is smaller (196,272 to 168,232 bytes on linux-x64): a non-generic public function was compiled whether
+  used or not, an instance only when used. Results, old against new, on the inputs of `tests/math/run_math.sh` (edge
+  values, random bits, uniform and log-uniform values, each function's hard places): the record files are byte for byte
+  the same for 55 of the 56 functions (200,000 records each on linux-x64, 20,000 in the arm64 simulator, 50,000 through
+  the windows-x64 stand-ins); the 56th, float Clamp, differs in 116 of 200,000 records, each one a signaling NaN input
+  (old: quieted, new: as given). `run/generic_math` prints the bits of every function on special inputs; its expected
+  output was printed by the old compiler from the same program with the old names. The benchmark check: every count the
+  same as before the round.
+- **Migration.** `scripts/okayscript_migrate_types.py` step 5 (`--maths-only`; self-tests added): the old names (a call
+  with only literal arguments gets `<float>` written, a literal given to `BitsF32`/`FromBitsF32` gets its type, a
+  float constant keeps its type with `as float` unless it initializes a `float`), and a module's private copies of
+  Clamp (block or one-line form, bounds as parameters or constants) and of Min, Max and Abs on whole numbers are deleted
+  and their calls rewritten. Private float copies whose rule differs from okay.math's are kept and listed: C++'s
+  `a < b ? a : b` (Mathf::Min, std::min) and `n < 0 ? -n : n` give a NaN or a zero's sign differently from IEEE 754
+  minimumNumber and from fabs, and the ports must stay bit-identical to their C++. On this branch: vec3.okay's Clamp01,
+  noise.okay's Clamp1 and Clamp01 went to math.Clamp; vec3's Min and Max and noise's Abs stay (C++ rules); the c2 ports
+  (`bounds.okay`, `raster_bench.okay`, not on this branch) were run through the tool on a copy: bounds' Clamp goes,
+  its MinF/MaxF and raster_bench's MinD, MaxD, AbsD, MinF, MaxF stay for the same reason. Wiki examples that write a
+  private helper on purpose keep it (Markdown: names only).
+- **Counts** (scratchpad `sloc.py`, code lines / tokens, before and after this round): `engine/math/vec3.okay` 90 / 900
+  to 89 / 884 (C glue not counted), `engine/math/noise.okay` 307 / 2,489 to 297 / 2,466, c2's `bounds.okay` (tool run
+  on a copy, not compiled) 173 / 1,426 to 168 / 1,410; the library itself grew, `okay/math.okay` 1,129 / 6,988 to
+  1,181 / 7,066 (each pair of functions became one generic with a `when` block per type, and the constraints were
+  added). Fewer names: 33 public okay.math names (28 functions, 5 constants) are gone.
+- Not done: the script VM; `Sign`, `Sorted2` and the Fieldwise maths of the plan (X4, round E3); a type choice in an
+  interface's default body; `Self` in a field's type; `math.Min`/`Max`/`Clamp` on `string` values (they would move a
+  borrowed value; use `string_view`).

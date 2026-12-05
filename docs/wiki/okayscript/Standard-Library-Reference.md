@@ -132,7 +132,8 @@ A `string_view` is read-only UTF-8 text (a pointer and a byte count). **Implemen
 | `s[a..b]`, `s[a..]`, `s[..b]` | a `string_view` of bytes a to b; panics if the range is outside the text or cuts a UTF-8 character |
 | `s.find(t)` | the byte offset of the first `t` in `s` (`long`), or -1; an empty `t` is found at 0 |
 | `s.startsWith(t)`, `s.endsWith(t)` | `bool` |
-| `s == t`, `s != t` | byte-for-byte equality (`<` and `>` are refused, OS2012) |
+| `s == t`, `s != t` | byte-for-byte equality |
+| `s < t`, `s <= t`, `s > t`, `s >= t`, `s.Compare(t)` | order by bytes, which for UTF-8 is the order of the characters (code points); a text that is the start of a longer one comes first. `Compare` gives an `int` below 0, 0 or above 0 (round E2, **Implemented**; core.Ordered) |
 | `foreach (c in s)` | each `char`, decoded from UTF-8 |
 | `s.Data()` | the address of the first byte (`ptr<unsigned char>`), for `unsafe` code and C interop |
 
@@ -157,6 +158,8 @@ Everything works on all three targets.
 | `Utf8Encode` | `unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
 | `Utf8Decode` | `function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `find`, `startsWith`, `endsWith` on `string_view` call |
+| `StrCompare` | `function StrCompare(string_view a, string_view b) -> int` | what `<`, `<=`, `>`, `>=` and `Compare` on text call: below 0, 0 or above 0, by bytes |
+| `Ordered` | `public interface Ordered { function Compare(this, Self other) -> int }` | the constraint of values that can be put in order (round E2): every number, `char`, `string_view` and `string`, and a struct that lists it with `Compare`; a constraint only, never the type of a value (OS2122). On numbers and `char`, `x.Compare(y)` is built in (a NaN gives 0) |
 | `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing and `ParseF64` |
 | `PanicSite` | `function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic |
 | `ClassLeakCheck` | `function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
@@ -241,6 +244,7 @@ its bytes and is good only while the `string` exists and is not changed; the com
 | `Slice` | `function Slice(this, unsigned long from, unsigned long to) -> string_view` | bytes `from..to` as a `string_view` | panic if outside the text |
 | `Clear` | `function Clear(ref this)` | empties it; keeps the room | |
 | `Equals` | `function Equals(this, string other) -> bool` | same bytes | |
+| `Compare` | `function Compare(this, string other) -> int` | order by bytes (`StrCompare`); `string` is core.Ordered, so `<` `<=` `>` `>=` work on it and `List<string>.Sort()` sorts it (round E2) | |
 | `Hash` | `function Hash(this) -> unsigned long` | `HashStr` of the bytes (so `Map<string, V>` works) | |
 | `ParseI64` | `function ParseI64(string_view s, ref long out) -> bool` | an optional `+`/`-` and digits 0-9 into `out`; `false` (out unchanged) if not a number or it does not fit | |
 | `ParseF64` | `function ParseF64(string_view s, ref double out) -> bool` | a decimal number (optional sign, digits, optional `.` and digits, optional `e`/`E` exponent) into `out`, correctly rounded (ties to even); `false` if not a number | |
@@ -298,9 +302,14 @@ File: `okayscript/okay/math.okay`; `import okay.math`. Floating-point functions 
 and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
 C defines them). All three targets.
 
-**Names.** `double` functions have the plain name; `float` functions end in `F32` (there is no function overloading;
-the `F32` suffix is a name kept from before 2026-12-04, see [names kept for now](#names-kept-for-now)). The
-intrinsics `Sqrt` and `Floor` take either width ([above](#built-in-functions-compiler-intrinsics)).
+**Names** (round E2, 2026-12-05). Each function has one name for every type it means something for: it is a generic
+function ([Language Reference: constraints](Language-Reference#built-in-constraints)), made for the type of its
+arguments, so `math.Sin(x)` is the `float` version when `x` is a `float` and the `double` version when it is a
+`double`. Each version is the same code as the separate function it replaced (the `float` ones compute in `double` and
+round once; the old names are listed [below](#names-kept-for-now)). The constraint in the signature says which types:
+`Floating` (`float`, `double`), `Number` (every integer type too) or `Ordered` (numbers, `char`, `string_view`,
+`string`'s values as `string_view`, structs with `Compare`). The intrinsics `Sqrt` and `Floor` take either width
+([above](#built-in-functions-compiler-intrinsics)), and so do `Bits` and `FromBits`. Status: **Implemented**.
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
 table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `Fmod`, `Abs`, `Min`, `Max`,
@@ -308,29 +317,33 @@ table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`
 rounded in nearly every case. Results can differ from the C library's in the last bit; they are the same on every
 target.
 
-| Name | Signature (`double`; the F32 form takes and gives `float`) | What it does |
+| Name | Signature | What it does |
 |---|---|---|
-| `PI`, `TAU`, `E` | `const double` | π, 2π, e (`PI_F32`, `TAU_F32`, `E_F32` for `float`) |
-| `INF`, `NAN` | `const double` | positive infinity, a quiet NaN (`INF_F32`, `NAN_F32`) |
-| `Bits`, `FromBits` | `function Bits(double v) -> unsigned long`, `function FromBits(unsigned long v) -> double` | the IEEE 754 bits of a float, and back (`BitsF32` / `FromBitsF32` with `unsigned int`) |
-| `IsNan`, `IsInf`, `IsFinite` / `IsNanF32`, `IsInfF32`, `IsFiniteF32` | `function IsNan(double x) -> bool` | NaN? infinite? neither NaN nor infinite? |
-| `Abs` / `AbsF32` | `function Abs(double x) -> double` | absolute value (also clears the sign of -0 and NaN) |
-| `CopySign` / `CopySignF32` | `function CopySign(double x, double s) -> double` | `x` with the sign of `s` |
-| `Min`, `Max` / `MinF32`, `MaxF32` | `function Min(double a, double b) -> double` | IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0 |
-| `Clamp` / `ClampF32` | `function Clamp(double x, double lo, double hi) -> double` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
-| `Trunc`, `Ceil` / `TruncF32`, `CeilF32` | `function Trunc(double x) -> double` | round toward zero / up |
-| `Round` / `RoundF32` | `function Round(double x) -> double` | nearest whole number, halves away from zero (as C's `round`) |
-| `Fmod` / `FmodF32` | `function Fmod(double x, double y) -> double` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
-| `Hypot` / `HypotF32` | `function Hypot(double x, double y) -> double` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
-| `Sin`, `Cos`, `Tan` / `SinF32`, `CosF32`, `TanF32` | `function Sin(double x) -> double` | radians; exact argument reduction for every size of `x` |
-| `Asin`, `Acos`, `Atan` / `AsinF32`, `AcosF32`, `AtanF32` | `function Asin(double x) -> double` | inverse functions; NaN outside [-1, 1] for Asin and Acos |
-| `Atan2` / `Atan2F32` | `function Atan2(double y, double x) -> double` | the angle of (x, y) in (-π, π] |
-| `Exp`, `Exp2` / `ExpF32`, `Exp2F32` | `function Exp(double x) -> double` | eˣ, 2ˣ |
-| `Log`, `Log2`, `Log10` / `LogF32`, `Log2F32`, `Log10F32` | `function Log(double x) -> double` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
-| `Pow` / `PowF32` | `function Pow(double x, double y) -> double` | xʸ with every special case of ISO C Annex F.10.4.4 |
+| `Number`, `Integer`, `Floating` | `interface Number : Ordered {}`, `interface Integer : Number {}`, `interface Floating : Number {}` | the constraints the built-in number types meet (only they: a struct cannot list them, OS2125) |
+| `PI`, `TAU`, `E` | `const PI = 3.141592653589793` (no type) | π, 2π, e; like a literal, each takes the type where it is used (`float pi = math.PI` is the `float` nearest π), `double` when nothing decides |
+| `INF`, `NAN` | `const INF = 1.0 / 0.0` (no type) | positive infinity, a quiet NaN, in the type where they are used |
+| `Bits`, `FromBits` | `math.Bits(double) -> unsigned long`, `math.Bits(float) -> unsigned int`; `FromBits` the other way | the IEEE 754 bits of a `double` or `float`, and back; the width follows the argument's type (an integer literal given to `FromBits` is an `unsigned long`) |
+| `IsNan`, `IsInf`, `IsFinite` | `function IsNan<T: Floating>(T x) -> bool` | NaN? infinite? neither NaN nor infinite? |
+| `Abs` | `function Abs<T: Number>(T x) -> T` | absolute value: on `float` and `double` it also clears the sign of -0 and NaN; on a whole number `-x` below zero (which panics on the smallest value in a debug build, as `-x` does); an unsigned value as it is |
+| `CopySign` | `function CopySign<T: Floating>(T x, T s) -> T` | `x` with the sign of `s` |
+| `Min`, `Max` | `function Min<T: Ordered>(T a, T b) -> T` | on `float` and `double` IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0; on the other types the smaller (larger) one, the first when neither is |
+| `Clamp` | `function Clamp<T: Ordered>(T x, T lo, T hi) -> T` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
+| `Trunc`, `Ceil` | `function Trunc<T: Floating>(T x) -> T` | round toward zero / up |
+| `Round` | `function Round<T: Floating>(T x) -> T` | nearest whole number, halves away from zero (as C's `round`) |
+| `Fmod` | `function Fmod<T: Floating>(T x, T y) -> T` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
+| `Hypot` | `function Hypot<T: Floating>(T x, T y) -> T` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
+| `Sin`, `Cos`, `Tan` | `function Sin<T: Floating>(T x) -> T` | radians; exact argument reduction for every size of `x` |
+| `Asin`, `Acos`, `Atan` | `function Asin<T: Floating>(T x) -> T` | inverse functions; NaN outside [-1, 1] for Asin and Acos |
+| `Atan2` | `function Atan2<T: Floating>(T y, T x) -> T` | the angle of (x, y) in (-π, π] |
+| `Exp`, `Exp2` | `function Exp<T: Floating>(T x) -> T` | eˣ, 2ˣ |
+| `Log`, `Log2`, `Log10` | `function Log<T: Floating>(T x) -> T` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
+| `Pow` | `function Pow<T: Floating>(T x, T y) -> T` | xʸ with every special case of ISO C Annex F.10.4.4 |
 
-Nothing in okay.math panics or throws. Integer helpers (absolute value, min and max of integers) are not in okay.math:
-write them, or use a generic `Max<T>` ([Structures and Objects](Structures-and-Objects#generics)).
+The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
+`float` version; with only literals (`math.Sin(0.5)`) it is `double`, and `math.Sin<float>(0.5)` writes the type.
+`Min`, `Max` and `Clamp` on `string` values are refused where they are made (OS2057: the result would move one of two
+borrowed strings); call them on `string_view`s (`a.AsStr()`). Nothing in okay.math panics or throws, apart from `Abs`
+on the smallest whole number in a debug build.
 
 ```okayscript run
 module main
@@ -347,8 +360,14 @@ function main() {
     print(math.Min(math.NAN, 1.0))
     print(math.IsNan(0.0 / 0.0))
     print(math.Hypot(3.0, 4.0))
-    print(math.SinF32(1.0 as float))
+    print(math.Sin(1.0 as float))
     print(math.Bits(1.0))
+    float pi = math.PI
+    print(math.Bits(pi))
+    print(math.Abs(-7))
+    print(math.Max(3 as unsigned char, 200))
+    print(math.Clamp('q', 'a', 'f'))
+    print(math.Min("pear", "peach"))
 }
 ```
 
@@ -365,6 +384,11 @@ true
 5.0
 0.84147096
 4607182418800017408
+1078530011
+7
+200
+f
+peach
 ```
 
 ## okay.os
@@ -800,8 +824,13 @@ exactly as described on this page, under these names, until the owner decides:
 | `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | okay.core | `long`, `unsigned long`, `double`, `float`, `string_view` |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | okay.core | `string_view` |
 | `HashU64`, `HashStr` | okay.collections | `unsigned long`, `string_view` |
-| every `...F32` function of okay.math (`SinF32`, `CosF32`, `TanF32`, `AsinF32`, `AcosF32`, `AtanF32`, `ExpF32`, `LogF32`, `PowF32`, `HypotF32`, `FmodF32`, `AbsF32`, `MinF32`, `MaxF32`, `ClampF32`, `CopySignF32`, `CeilF32`, `RoundF32`, `TruncF32`, `IsNanF32`, `IsInfF32`, `IsFiniteF32`, `BitsF32`, `FromBitsF32`) | okay.math | `float` |
-| `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F32` | okay.math constants | `float` |
+
+**Renamed in round E2** (owner default, 2026-12-05: one generic name for every number type; the old names are refused
+with OS2120, which names the new one, and `scripts/okayscript_migrate_types.py` rewrites them): every `...F32`
+function of okay.math (`SinF32`, `CosF32`, `TanF32`, `AsinF32`, `AcosF32`, `AtanF32`, `Atan2F32`, `ExpF32`, `Exp2F32`,
+`LogF32`, `Log2F32`, `Log10F32`, `PowF32`, `HypotF32`, `FmodF32`, `AbsF32`, `MinF32`, `MaxF32`, `ClampF32`,
+`CopySignF32`, `CeilF32`, `RoundF32`, `TruncF32`, `IsNanF32`, `IsInfF32`, `IsFiniteF32`, `BitsF32`, `FromBitsF32`) is
+now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F32` are `PI`, `TAU`, `E`, `INF`, `NAN`.
 
 ## Sources
 

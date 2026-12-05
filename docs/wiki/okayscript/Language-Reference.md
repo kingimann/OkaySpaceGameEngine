@@ -19,6 +19,7 @@ Contents
 - [Conversions with as](#conversions-with-as)
 - [Statements](#statements)
 - [Declarations](#declarations)
+- [Generics and constraints](#generics-and-constraints)
 - [Modules and imports](#modules-and-imports)
 - [Visibility](#visibility)
 - [The main function](#the-main-function)
@@ -470,6 +471,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]` | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
 of whole numbers or chars (`'a'..='z'` with its high end, `0..10` without; round E1), or a case of an enum, with
@@ -590,6 +592,114 @@ function main() -> int {
 ```
 
 `const N = 4` without a type acts like a literal: it takes the type it is used as. With a type it has that type.
+
+## Generics and constraints
+
+Status: **Implemented**. A generic function, struct, class, enum or interface takes type parameters (`<T>`, `<K, V>`);
+each distinct list of type arguments makes one copy, checked and compiled like hand-written code, so a generic call
+costs what the type's own function would ([Structures and Objects](Structures-and-Objects#generics)). A constraint
+`T: I` (several: `T: I + J`) says what a type argument must have; a generic with constraints is checked once against
+them, so inside it a `T` has only what they give (OS2124, OS2010), and a type argument that does not meet them is
+OS2062.
+
+### Built-in constraints
+
+Round E2 (2026-12-05). Four interfaces that the built-in types meet without listing them:
+
+| Constraint | Met by | What it gives a `T` inside the generic |
+|---|---|---|
+| `Ordered` (prelude okay.core) | every number type, `char`, `string_view`, `string`, and a struct that lists it with `function Compare(this, Self other) -> int` | `<` `<=` `>` `>=` `==` `!=` and `a.Compare(b)` (an `int` below 0, 0 or above 0) |
+| `math.Number` (okay.math; it extends `Ordered`) | `signed char` ... `unsigned long`, `float`, `double` | also `+` `-` `*` `/`, unary `-`, `+=` and the like, whole-number literals (`T s = 0`), `as` to and from any number type and another `math.Number` parameter |
+| `math.Integer` (extends `Number`) | the eight integer types | also `%` `&` `\|` `^` `<<` `>>` (any integer on the right), `++`, `--`, `+%` `-%` `*%` |
+| `math.Floating` (extends `Number`) | `float`, `double` | also float literals (`x * 0.5`) |
+
+Only the built-in number types are `math.Number`, `math.Integer` or `math.Floating`: a struct cannot list them
+(OS2125). An interface whose methods take or give `Self` (as `Ordered` does) is a constraint only, never the type of
+a value (OS2122). Each instance is checked again with its real type, so a step the type does not have is refused there,
+naming the instance and where it was made (`-x` of an unsigned type, `Min` of two `string`s, OS2057). On `float` and
+`double` a NaN is unordered: `<` is false both ways and `Compare` gives 0. Text is ordered by its bytes, which for UTF-8
+is the order of the characters. The generic okay.math functions use these
+([Standard Library Reference](Standard-Library-Reference#okaymath)).
+
+### Self
+
+In an interface, `Self` is the type that implements it; in the methods of a struct or class (and in a default body an
+interface gives it), `Self` is that struct or class. Anywhere else it is OS2121. A struct's method matches an interface
+method that takes `Self` when it takes the struct's own type there.
+
+### A choice by type
+
+Inside a generic function or a generic struct's methods, `when T == float { ... } else when T == double { ... } else
+{ ... }` keeps the block of the first condition that holds for the type the copy is made for; the others are neither
+checked nor compiled for it, so each block may do what only its own type can. A condition compares a type parameter
+with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; the build constants `os`, `arch`, `release`,
+`debug` may be mixed in. When the generic is checked against its constraints alone the blocks are not checked (each
+copy checks its own). OS2123: `when T == float` where `T` is not a type parameter.
+
+```okayscript run
+module constraints
+import okay.math
+
+function Total<T: math.Number>(T[] xs) -> T {
+    T s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+function Largest<T: Ordered>(T a, T b) -> T {
+    return if (a < b) b else a
+}
+
+function Kind<T: math.Number>(T x) -> string_view {
+    when T == float || T == double {
+        return "floating"
+    } else when T == unsigned char || T == unsigned short || T == unsigned int || T == unsigned long {
+        return "unsigned"
+    } else {
+        return "signed"
+    }
+}
+
+struct Version : Ordered {
+    int major
+    int minor
+    function Compare(this, Self other) -> int {
+        return if (major != other.major) major.Compare(other.major) else minor.Compare(other.minor)
+    }
+}
+
+function main() {
+    int[3] counts = [4, 5, 6]
+    double[2] parts = [0.25, 0.5]
+    print(Total(counts[..]))
+    print(Total(parts[..]))
+    print(Largest("pear", "plum"))
+    print(Largest(Version(1, 9), Version(1, 10)).minor)
+    print(Kind(2.5))
+    print(Kind(3 as unsigned char))
+    print(Kind(-3))
+}
+```
+
+```output
+15
+0.75
+plum
+10
+floating
+unsigned
+signed
+```
+
+```okayscript error=OS2124
+module needs_number
+function Half<T: Ordered>(T x) -> T {
+    return x / 2
+}
+function main() {}
+```
 
 ## Modules and imports
 

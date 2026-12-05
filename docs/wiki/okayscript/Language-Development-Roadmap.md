@@ -43,8 +43,9 @@ only an order.
     `u64`, `f32`, `f64`, `str`, `String`). The sizes stay fixed on every target (`long` is 64-bit everywhere), `char`
     stays one Unicode code point (32-bit, unsigned), and the old names are refused with OS2100, which names the new
     one. Source files were migrated by `scripts/okayscript_migrate_types.py`; generated code did not change. Function
-    names that contain an old type name (`ParseI64`, `AsStr`, `SinF32`, ...) are kept for now: the owner decides
-    ([Standard Library Reference](Standard-Library-Reference#names-kept-for-now)).
+    names that contain an old type name (`ParseI64`, `AsStr`, ...) are kept for now: the owner decides
+    ([Standard Library Reference](Standard-Library-Reference#names-kept-for-now)); okay.math's `...F32` names went in
+    round E2 (one generic name for every number type).
   - **Library modules named `okay.*`: done on 2026-12-05** (**Implemented**, all three targets; owner: "instead of
     std.core can we do okay.core, i dont want to use std"). The library's modules are `okay.core`, `okay.math`,
     `okay.os.cmdline` and so on, in the folder `okayscript/okay/`; `import std.math` (and `std.` in a `module` line, a
@@ -103,7 +104,7 @@ keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
 | Round | What | State | Measured |
 |---|---|---|---|
 | E1 Expressions | `if` and `match` as values, `throw` as a value, range patterns; `T` into `T?`, `None`, `??`, `?.`, `is Has(v)` in conditions; structs made from their fields and `with`; `catch return/continue/break`, `Case(from E e)`; `+% -% *%` (replacing `math.Wrapping*`); ASCII literals as bytes and the widening shift | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | `engine/math/vec3.okay` 124 to 90 lines (974 to 900 tokens, C glue not counted); `scene_bench.okay` 115 to 93 (469 to 433); the self-hosted lexer's Ident, OrEq and Operator 128 to 77 (620 to 445); `okay/math.okay` 1,234 to 1,129 lines; `map_bench`, `string_bench`, `thread_sum` the same lines, 8, 2 and 1 tokens fewer. Benchmarks: all counts the same, scene_bench 0.47% fewer instructions |
-| E2 Generic maths | built-in constraints, generic `okay.math`, text order, `Self` | **Planned** | |
+| E2 Generic maths | the constraints the built-in types meet (`Ordered`, `math.Number`, `math.Integer`, `math.Floating`), a choice by type (`when T == float`), `Self`; one generic okay.math (`math.Abs(x)` for every number type; 28 `...F32` functions and 5 `..._F32` constants refused with OS2120); `<` and `Compare` on text | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | the generic functions compile to the same machine code as the separate ones (x86-64 code and the IR of all 40 okay.math functions of a test program the same on three targets); results bit for bit the same on 55 of 56 functions over run_math's inputs (float Clamp: only a signaling NaN, no longer quieted); `engine/math/vec3.okay` 90 to 89 lines (900 to 884 tokens), `engine/math/noise.okay` 307 to 297 (2,489 to 2,466), c2's `bounds.okay` 173 to 168 (1,426 to 1,410; tool run on a copy); the library `okay/math.okay` grew 1,129 to 1,181 lines; executables that use okay.math smaller (196,272 to 168,232 bytes for the test program). Benchmarks: all counts the same |
 | E3 Reflection | attributes, `okay.meta`, derived interfaces (Equality, Hashing, Ordering, Copying, Text), Fieldwise, enum reflection, compile-time `const` | **Planned** | |
 | E4 Serialization | typed JSON and binary from the fields | **Planned** | |
 | E5 Text | interpolation, `okay.text` tools, `okay.hash`, the view borrow check | **Planned** | |
@@ -113,7 +114,9 @@ keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
 
 Details of E1: [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values),
 [Data Types and Variables](Data-Types-and-Variables#shorter-optionals),
-[Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 63.
+[Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 63. Details of E2:
+[Language Reference](Language-Reference#generics-and-constraints),
+[Standard Library Reference](Standard-Library-Reference#okaymath), design note section 64.
 
 ## The stages
 

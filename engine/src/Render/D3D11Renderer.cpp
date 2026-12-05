@@ -1001,7 +1001,7 @@ static std::uint64_t SkinFullHash(const SkinnedMesh& sm) {
 // Expand indexed triangles into the interleaved non-indexed layout the shader consumes (14 floats per corner; the
 // rules: okay/Render/ExpandedVerts.hpp, shared with the OpenGL and Direct3D 12 renderers).
 void D3D11Renderer::Impl::BuildExpandedVerts(const Mesh& mesh, bool groupBySlot) {
-    expanded::ExpandMesh(mesh, groupBySlot, verts, slotRanges);
+    expanded::ExpandCorners(mesh, groupBySlot, verts, slotRanges);
 }
 
 // Return the up-to-date cached GPU buffer for a mesh, expanding + uploading only
@@ -1023,7 +1023,7 @@ D3D11Renderer::Impl::SkinVB* D3D11Renderer::Impl::EnsureSkinVB(const SkinnedMesh
     }
     if (e.buf) { e.buf->Release(); e.buf = nullptr; }
     std::vector<float> d; d.reserve(m.triangles.size() * 8);
-    expanded::ExpandSkin(m, sm.jointIdx, sm.jointWt, sm.palette.size(), d);
+    expanded::ExpandSkinCorners(m, sm.jointIdx, sm.jointWt, sm.palette.size(), d);
     e.vp = m.vertices.data(); e.vn = m.vertices.size(); e.tn = m.triangles.size(); e.jp = sm.jointIdx.data(); e.nj = sm.palette.size();
     e.sampleHash = SkinSampleHash(sm); e.fullHash = SkinFullHash(sm); e.lastFullHash = frame;
     e.count = (int)(d.size() / 8);

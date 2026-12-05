@@ -326,7 +326,7 @@ static std::uint64_t MeshFullHash(const Mesh& m) { return meshhash::MeshFull(m);
 // Expand indexed triangles into the interleaved non-indexed layout the shader consumes (14 floats per corner; the
 // rules: okay/Render/ExpandedVerts.hpp, shared with the Direct3D renderers).
 void GLRenderer::BuildExpandedVerts(const Mesh& mesh, bool groupBySlot) {
-    expanded::ExpandMesh(mesh, groupBySlot, m_verts, m_slotRanges, &m_cornerSrc);
+    expanded::ExpandCorners(mesh, groupBySlot, m_verts, m_slotRanges, &m_cornerSrc);
 }
 
 // Return the (up-to-date) cached GPU buffer for a mesh, expanding + uploading only
@@ -455,7 +455,7 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
     if (!mv->skinVbo || mv->skinFor != mv->vbo || mv->skinVer != mv->buildSerial) {
         std::vector<float> sv;
         sv.reserve((std::size_t)mv->vertCount * 8);
-        expanded::ExpandSkin(mesh, skin->jointIdx, skin->jointWt, skin->palette.size(), sv);
+        expanded::ExpandSkinCorners(mesh, skin->jointIdx, skin->jointWt, skin->palette.size(), sv);
         if (!mv->skinVbo) g.GenBuffers(1, &mv->skinVbo);
         g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
         CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);

@@ -1085,7 +1085,7 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         // Build the triangle-list vertices (okay/Render/ExpandedVerts.hpp, the same as the OpenGL and Direct3D 11
         // renderers). Material slots: triangles are written grouped by slot so each slot can be drawn with its own picture.
         std::vector<std::array<int, 3>> slotRanges;   // {slot, first vertex, vertex count}
-        expanded::ExpandMesh(mesh, true, p->verts, slotRanges);
+        expanded::ExpandCorners(mesh, true, p->verts, slotRanges);
         const int vcount = (int)(p->verts.size() / 14);
         if (vcount == 0) continue;
         const UINT bytes = (UINT)(p->verts.size() * sizeof(float));

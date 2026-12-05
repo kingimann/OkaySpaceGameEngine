@@ -26,7 +26,7 @@ constexpr int kSkinFloatsPerCorner = 8;   // 4 joint indices (as floats), 4 weig
 /// Fill `verts` with `mesh` as a triangle list (kFloatsPerCorner floats per corner). `slotRanges` is cleared, and filled
 /// only when `groupBySlot` and the mesh has slots. `cornerSrc`, when given, gets the source vertex index of each corner
 /// (the OpenGL renderer de-duplicates static meshes with it).
-inline void ExpandMesh(const Mesh& mesh, bool groupBySlot, std::vector<float>& verts,
+inline void ExpandCorners(const Mesh& mesh, bool groupBySlot, std::vector<float>& verts,
                        std::vector<std::array<int, 3>>& slotRanges, std::vector<int>* cornerSrc = nullptr) {
     const auto& V = mesh.vertices; const auto& T = mesh.triangles;
     const bool hasN = mesh.HasNormals();
@@ -92,10 +92,10 @@ inline void ExpandMesh(const Mesh& mesh, bool groupBySlot, std::vector<float>& v
         slotRanges[r][2] = (r + 1 < slotRanges.size() ? slotRanges[r + 1][1] : total) - slotRanges[r][1];
 }
 
-/// Append the GPU-skinning stream of `mesh` (kSkinFloatsPerCorner floats per corner) in ExpandMesh's corner order with
+/// Append the GPU-skinning stream of `mesh` (kSkinFloatsPerCorner floats per corner) in ExpandCorners's corner order with
 /// no slot grouping (skinned meshes keep their order). A joint index outside 0..paletteSize-1 would read past the bone
 /// array in the shader, so it is clamped and its weight dropped.
-inline void ExpandSkin(const Mesh& mesh, const std::vector<std::array<int, 4>>& jointIdx,
+inline void ExpandSkinCorners(const Mesh& mesh, const std::vector<std::array<int, 4>>& jointIdx,
                        const std::vector<std::array<float, 4>>& jointWt, std::size_t paletteSize, std::vector<float>& out) {
     const auto& T = mesh.triangles;
     const int nv = (int)mesh.vertices.size();

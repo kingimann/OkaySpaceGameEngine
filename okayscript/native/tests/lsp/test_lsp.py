@@ -272,7 +272,7 @@ def main():
     def ehover(needle, nth=0):
         return hover_text(s.request("textDocument/hover", {"textDocument": {"uri": eu}, "position": pos(errs, needle, nth)}))
     h = ehover("Twice(\"7\")")
-    check("hover: a function that throws", "int Twice(string_view s) throws ReadError" in h, h)
+    check("hover: a function that throws", "function Twice(string_view s) -> int throws ReadError" in h, h)
     h = ehover("problem)", 1)
     check("hover: the catch name", "ReadError problem" in h, h)
     loc = s.request("textDocument/definition", {"textDocument": {"uri": eu}, "position": pos(errs, "problem)", 1)})

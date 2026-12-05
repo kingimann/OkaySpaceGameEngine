@@ -423,10 +423,12 @@ namespace okay {
         ComputeSmoothNormals();
     }
 
-    int Mesh::FillHoles() {
-        AttrGuard attrGuard_(*this);
-        if (triangles.size() < 3 || vertices.empty()) return 0;
-        // Representative index per coincident-vertex group.
+namespace {
+    // The closed boundary loops of a triangle list (hole rims), coincident-vertex aware: points that round to the
+    // same 1/4096 grid cell are one vertex (the first one's index). A boundary edge has no reverse partner, and a
+    // rim chains head-to-tail; open chains and loops of fewer than 3 points are skipped. Used by FillHoles and
+    // BridgeLoops.
+    std::vector<std::vector<int>> BoundaryLoops(const std::vector<Vec3>& vertices, const std::vector<int>& triangles) {
         std::map<std::tuple<int, int, int>, int> grid;
         std::vector<int> rep(vertices.size());
         auto key = [](const Vec3& v) {
@@ -451,19 +453,27 @@ namespace okay {
         for (const auto& e : edges)
             if (!edges.count({e.second, e.first}) && !next.count(e.first))
                 next[e.first] = e.second;
-        const bool hadUV = uvs.size() == vertices.size() && !uvs.empty();
-        const bool hadFC = HasFaceColors(), hadSlots = HasSlots();
-        int holes = 0;
+        std::vector<std::vector<int>> loops;
         std::set<int> used;
         for (const auto& start : next) {
             if (used.count(start.first)) continue;
             std::vector<int> loop;                      // walk the rim
             int v = start.first;
-            while (next.count(v) && !used.count(v)) {
-                used.insert(v); loop.push_back(v);
-                v = next[v];
-            }
-            if (loop.size() < 3 || v != start.first) continue;   // open chain — not a loop
+            while (next.count(v) && !used.count(v)) { used.insert(v); loop.push_back(v); v = next[v]; }
+            if (loop.size() >= 3 && v == start.first) loops.push_back(std::move(loop));
+        }
+        return loops;
+    }
+} // namespace
+
+    int Mesh::FillHoles() {
+        AttrGuard attrGuard_(*this);
+        if (triangles.size() < 3 || vertices.empty()) return 0;
+        const std::vector<std::vector<int>> loops = BoundaryLoops(vertices, triangles);
+        const bool hadUV = uvs.size() == vertices.size() && !uvs.empty();
+        const bool hadFC = HasFaceColors(), hadSlots = HasSlots();
+        int holes = 0;
+        for (const std::vector<int>& loop : loops) {
             Vec3 c{0, 0, 0};
             for (int i : loop) c += vertices[i];
             c = c * (1.0f / (float)loop.size());
@@ -507,38 +517,7 @@ namespace okay {
     bool Mesh::BridgeLoops() {
         if (triangles.size() < 3 || vertices.empty()) return false;
         // Boundary loops, coincident-vertex aware (same approach as FillHoles).
-        std::map<std::tuple<int, int, int>, int> grid;
-        std::vector<int> rep(vertices.size());
-        auto key = [](const Vec3& v) {
-            return std::make_tuple((int)std::lround(v.x * 4096.0f),
-                                   (int)std::lround(v.y * 4096.0f),
-                                   (int)std::lround(v.z * 4096.0f));
-        };
-        for (std::size_t i = 0; i < vertices.size(); ++i) {
-            auto k = key(vertices[i]);
-            auto it = grid.find(k);
-            if (it == grid.end()) { grid[k] = (int)i; rep[i] = (int)i; }
-            else rep[i] = it->second;
-        }
-        std::set<std::pair<int, int>> edges;
-        for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
-            int a = rep[triangles[t]], b = rep[triangles[t + 1]], c = rep[triangles[t + 2]];
-            if (a == b || b == c || a == c) continue;
-            edges.insert({a, b}); edges.insert({b, c}); edges.insert({c, a});
-        }
-        std::map<int, int> next;
-        for (const auto& e : edges)
-            if (!edges.count({e.second, e.first}) && !next.count(e.first))
-                next[e.first] = e.second;
-        std::vector<std::vector<int>> loops;
-        std::set<int> used;
-        for (const auto& start : next) {
-            if (used.count(start.first)) continue;
-            std::vector<int> loop;
-            int v = start.first;
-            while (next.count(v) && !used.count(v)) { used.insert(v); loop.push_back(v); v = next[v]; }
-            if (loop.size() >= 3 && v == start.first) loops.push_back(std::move(loop));
-        }
+        std::vector<std::vector<int>> loops = BoundaryLoops(vertices, triangles);
         if (loops.size() != 2) return false;
         std::vector<int>& A = loops[0];
         std::vector<int>  B = loops[1];

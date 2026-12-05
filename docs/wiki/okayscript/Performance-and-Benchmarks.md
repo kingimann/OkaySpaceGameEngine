@@ -218,7 +218,7 @@ IsFinite 17 against 2. Measure with `--release`.
 These follow from how the compiler works today ([Compiler Architecture](Compiler-Architecture#6-the-optimizer)):
 
 - **Build with `--release` for measurements and shipping.** It also wraps integer overflow instead of panicking, so use
-  `math.Wrapping*` or `--release` deliberately where wrapping is the meaning.
+  the wrapping operators `+%`, `-%`, `*%` or `--release` deliberately where wrapping is the meaning.
 - **Index with the loop variable you test.** `for (unsigned long i = 0; i < a.length; i++) { a[i] }` loses its bounds check (the
   loop test already decided it); `a[i * n + j]` keeps it.
 - **Prefer arrays and structs held by value in hot loops.** Fields of a local struct are kept in registers when its

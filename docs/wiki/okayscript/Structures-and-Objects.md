@@ -286,6 +286,43 @@ Ann
 0
 ```
 
+### Made from the fields, and `with`
+
+**Status: Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). Not in the
+script VM.
+
+- A struct or class **without** a constructor is made from its fields in the order they are written: `Vec3(1.0, 2.0,
+  3.0)` is `Vec3 { x = 1.0, y = 2.0, z = 3.0 }` (the same code). Fields with a starting value may be left off the end;
+  more values than fields, or too few for the fields without a starting value, is OS2005. A generic struct takes its
+  type arguments from the values (`Pair(7, "seven")` is a `Pair<int, string_view>`). `T()` keeps its meaning.
+- `v with { y = 0.0 }` is a copy of the struct value `v` with those fields changed. A value that needs cleanup moves
+  into the copy (so `v` cannot be used after it until it is set again, OS2059); the old value of each changed field is
+  cleaned up. `with` on a class (its values refer to one shared object) or on a `weak` field is OS2107.
+
+```okayscript run
+module main
+
+struct Vec3 {
+    float x
+    float y
+    float z = 1.0
+}
+
+function main() {
+    Vec3 a = Vec3(1.0, 2.0)
+    Vec3 b = a with { y = 5.0 }
+    print(a.y)
+    print(b.y)
+    print(b.z)
+}
+```
+
+```output
+2.0
+5.0
+1.0
+```
+
 ```okayscript error=OS2005
 module main
 
@@ -294,13 +331,13 @@ struct P {
 }
 
 function main() {
-    P p = P(5)
+    P p = P(5, 6)
 }
 ```
 
 ```text
-main.okay:8:11: error OS2005: `P()` makes a value that starts as zeros and takes no arguments (P has no constructor)
-        P p = P(5)
+main.okay:8:11: error OS2005: `P(..)` is made from its fields in order (x): it takes at most 1 argument, got 2
+        P p = P(5, 6)
               ^
 ```
 
@@ -526,7 +563,8 @@ value you own and copy what does not need cleanup, or restructure the data so th
 
 ## Optional values
 
-**Status: Implemented** (`T?` and `match`); `??`, `?.` are **Planned**.
+**Status: Implemented** (`T?`, `match`, and since round E1 `??`, `?.`, `x is Has(v)`, `None` alone and a `T` used
+as a `T?`; native compiler only).
 
 `T?` is a value that may be missing. It is the standard library's enum `Optional<T>` with two cases, `None` and
 `Has(T value)`. Make one with `Optional<T>.Has(v)` or `Optional<T>.None`; read it with `match`. Class references that
@@ -563,8 +601,9 @@ function main() {
 missing
 ```
 
-The design's shorter forms, `a ?? b` (a value or a default) and `a?.b` (a field only when present), are not in the
-compiler (stage 4 of the design note lists them); `??` is refused by the parser (OS1002).
+The shorter forms (expressiveness round E1): `return i as int` and `return None` in `Find`, `Find(xs, 7) ?? -1`, `a?.b`
+and `if (r is Has(i))`; they are described with an example on
+[Data Types and Variables](Data-Types-and-Variables#shorter-optionals).
 
 ## Generics
 
@@ -1428,7 +1467,6 @@ are usable everywhere without an import or a module name.
 
 ## Not done yet
 
-- `??` and `?.` on optional values (stage 4 of the design note, section 11); use `match`.
 - `extend` of a generic type, an interface that extends more than one other, a constraint on an interface's own type
   parameter, and methods with type parameters of their own (each OS2011).
 - `const` generic parameters.

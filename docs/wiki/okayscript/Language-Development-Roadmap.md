@@ -10,6 +10,7 @@ only an order.
 
 - [Where things stand (2026-12-04)](#where-things-stand-2026-12-04)
 - [The owner's syntax points: tracker](#the-owners-syntax-points-tracker)
+- [Expressiveness rounds](#expressiveness-rounds)
 - [The stages](#the-stages)
 - [What the language still lacks (design note 23.2)](#what-the-language-still-lacks-design-note-232)
 - [Tools](#tools)
@@ -90,6 +91,30 @@ Fixed on 2026-12-04 while checking these points (no new syntax): the script VM r
 column instead of running wrongly; and on linux-x64 a stack overflow is a panic with a message (exit code 70) instead of
 a bare SIGSEGV ([Memory Management](Memory-Management#what-panics); not yet on linux-arm64 and windows-x64).
 
+## Expressiveness rounds
+
+The owner asked on 2026-12-05 for about half the code of C++, C# or Rust for the same work, with static types, native
+speed, memory safety and explicit control kept. The plan (eight rounds, E1 to E8) has the compiler and the library do
+the repeated work. Each round is marked done here only when it runs on all three targets, is tested, is used in the
+existing code and its counts are measured (lines and tokens of real programs, counted the same way before and after:
+non-blank, non-comment lines; tokens are names, numbers, strings and operators, not brackets or commas). Every round
+keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
+
+| Round | What | State | Measured |
+|---|---|---|---|
+| E1 Expressions | `if` and `match` as values, `throw` as a value, range patterns; `T` into `T?`, `None`, `??`, `?.`, `is Has(v)` in conditions; structs made from their fields and `with`; `catch return/continue/break`, `Case(from E e)`; `+% -% *%` (replacing `math.Wrapping*`); ASCII literals as bytes and the widening shift | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | `engine/math/vec3.okay` 124 to 90 lines (974 to 900 tokens, C glue not counted); `scene_bench.okay` 115 to 93 (469 to 433); the self-hosted lexer's Ident, OrEq and Operator 128 to 77 (620 to 445); `okay/math.okay` 1,234 to 1,129 lines; `map_bench`, `string_bench`, `thread_sum` the same lines, 8, 2 and 1 tokens fewer. Benchmarks: all counts the same, scene_bench 0.47% fewer instructions |
+| E2 Generic maths | built-in constraints, generic `okay.math`, text order, `Self` | **Planned** | |
+| E3 Reflection | attributes, `okay.meta`, derived interfaces (Equality, Hashing, Ordering, Copying, Text), Fieldwise, enum reflection, compile-time `const` | **Planned** | |
+| E4 Serialization | typed JSON and binary from the fields | **Planned** | |
+| E5 Text | interpolation, `okay.text` tools, `okay.hash`, the view borrow check | **Planned** | |
+| E6 Queries | method type parameters, lambda specialization, lazy views, `ref` locals, tuples | **Planned** | |
+| E7 Threads | structured threads (`okay.thread.Gather`, `Scope`) | **Planned** | |
+| E8 Interop and safety | slices in structs and results, `export "C"` lists, `defer` | **Planned** | |
+
+Details of E1: [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values),
+[Data Types and Variables](Data-Types-and-Variables#shorter-optionals),
+[Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 63.
+
 ## The stages
 
 The plan has 16 stages (0 to 15), each with an exit test that must pass before it counts as done (design note 11).
@@ -125,7 +150,7 @@ in priority order. State on 2026-12-04:
 | 1 | C interop (`export "C"`, `extern "C"`, `--emit obj`) | **Done** on all three targets as objects |
 | 2 | Windows x64 and ARM64 targets | **Done** (Experimental on real hardware) |
 | 3 | `okay.math` | **Done**; speed about 2.1x the C library in wall clock (goal 2x) |
-| 4 | Wrapping and checked integer operations per operation | **Partly**: `math.WrappingAdd`, `WrappingSub`, `WrappingMul` exist; checked operations that return an overflow flag do not |
+| 4 | Wrapping and checked integer operations per operation | **Partly**: the wrapping operators `+%`, `-%`, `*%` (round E1; they replaced `math.Wrapping*`); checked operations that return an overflow flag do not |
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |

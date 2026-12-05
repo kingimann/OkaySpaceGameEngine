@@ -145,8 +145,11 @@ function main() {
 
 Some checks stay on in every build: division and remainder by zero, `MIN / -1` (for example the smallest `long`
 divided by `-1`), and a shift count equal to or bigger than the width (`1 << 40` on an `int`). To wrap on purpose in a
-normal build, use `math.WrappingAdd`, `math.WrappingSub` and `math.WrappingMul` from `okay.math` (two values of one
-integer type):
+normal build, use the wrapping operators `a +% b`, `a -% b` and `a *% b` (and `+%=`, `-%=`, `*%=`; **Implemented**,
+native compiler, all three targets, expressiveness round E1). They take whole numbers with the same rules as `+`
+(the narrower side widens; a float is OS2012) and cut the result to the type's width (two's complement). They replace
+`math.WrappingAdd`, `WrappingSub` and `WrappingMul`, which are refused with OS2109; `scripts/okayscript_migrate_types.py`
+rewrites old calls. The script VM does not have them.
 
 ```okayscript run
 module wrapping
@@ -154,8 +157,8 @@ import okay.math
 
 function main() {
     unsigned int h = 4000000000
-    print(math.WrappingAdd(h, 500000000 as unsigned int))
-    print(math.WrappingMul(h, 3 as unsigned int))
+    print(h +% 500000000)
+    print(h *% 3)
 }
 ```
 
@@ -460,6 +463,68 @@ not found
 
 `T?` is also what `x as SomeStruct` gives on an interface value and what reading a `weak` field gives
 ([Structures and Objects](Structures-and-Objects)).
+
+### Shorter optionals
+
+Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
+(2026-12-05). The script VM does not have these forms.
+
+- A `T` where a `T?` is wanted becomes `Has(it)`: `return i`, `T? x = v`, an argument, a field. A value that needs
+  cleanup moves in, as it would into `Optional<T>.Has(v)`.
+- `None` alone where a `T?` is wanted (`return None`, `long? x = None`). With nothing to say which `T?`, it is OS2053.
+- `a ?? b`: the value inside `a`, or `b` when `a` is None. `b` is worked out only then; it may be a `T` (the result is a
+  `T`), a `T?` (the result is a `T?`) or `throw E.Case`. The value inside `a` moves out of it.
+- `a?.field`, `a?.Method(..)`: the field or the method's result as a `U?`, None when `a` is None (the rest of the chain
+  is not run). When the field or result is a `U?` already, it is not wrapped twice. A method that gives nothing runs only
+  when `a` holds a value.
+- `x is Has(v)` and `x is None` test an optional (any enum: `t is Token.Number(n)`). A pattern that names a value (`v`)
+  may stand only as a test of an `if` or `while` condition, alone or joined with `&&`; the name is seen by the tests after
+  it and by the part the condition guards (OS2104 elsewhere). The name points into `x`: once `x` is changed, moved or lent
+  with `ref`, the name cannot be used any more (OS2059).
+
+```okayscript run
+module optional_sugar
+
+function Find(int[4] items, int wanted) -> int? {
+    foreach (i, v in items) {
+        if (v == wanted) {
+            return i as int
+        }
+    }
+    return None
+}
+
+struct Box2 {
+    long w
+    long h
+    function Area() -> long {
+        return w * h
+    }
+}
+
+function main() {
+    int[4] items = [5, 8, 13, 21]
+    print(Find(items, 13) ?? -1)
+    print(Find(items, 4) ?? -1)
+    if (Find(items, 21) is Has(at) && at > 1) {
+        print(at)
+    }
+    Box2? b = Box2 { w = 3, h = 4 }
+    print(b?.Area() ?? 0)
+    Box2? none = None
+    print(none?.w ?? -1)
+    print(none is None)
+}
+```
+
+```output
+2
+-1
+3
+12
+-1
+true
+```
 
 ## Sizes
 

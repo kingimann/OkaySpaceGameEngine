@@ -22,6 +22,7 @@ Contents
 - [break and continue](#break-and-continue)
 - [switch](#switch)
 - [match](#match)
+- [if and match as values](#if-and-match-as-values)
 - [when: choices made while compiling](#when-choices-made-while-compiling)
 - [Typed errors: throws, try, catch](#typed-errors-throws-try-catch)
 - [Panics](#panics)
@@ -786,6 +787,88 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
         ^
 ```
 
+## if and match as values
+
+Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
+(2026-12-05). The script VM does not have them.
+
+`if (condition) a else b` gives a value wherever one is wanted; `else` is required (OS2103) and `else if` chains are
+allowed. `match (value) { pattern => value ... }` gives the value of the arm that fits, with the same coverage (OS2050)
+and reachability (OS2051) checks as the statement; arms end at a new line or a `,`. Both branches (every arm) give one
+type: the type wanted where the value goes, or else the type of the first branch that is not a bare literal (a literal
+takes it); a different type is OS2002. Only the taken branch is worked out. What a branch gives moves into the result,
+so a variable moved by one branch counts as moved after it (OS2059). A branch or an arm may be `throw E.Case`, which
+gives no value. A `string_view` or slice result may not look into a new value made in the branch (it ends with the
+branch: OS2108).
+
+Patterns may be ranges of whole numbers or characters: `'a'..='z'` includes its high end, `0..10` does not. An ASCII
+character literal is a byte where an `unsigned char` is wanted, so `match` on bytes can use `'+'` and `'0'..='9'`.
+
+The generated code is the statement form's: `return if (a > b) a else b` compiles to the same instructions as
+`if (a > b) { return a } return b`, and a `match` value whose arms are literals is dispatched like a `switch` (a jump
+table when the values are close together).
+
+```okayscript run
+module values
+
+enum Shape {
+    Circle(double r),
+    Rect(double w, double h)
+}
+
+enum LexError { Unexpected }
+
+function Area(Shape s) -> double {
+    return match (s) {
+        Circle(r) => r * r * 3.0
+        Rect(w, h) => w * h
+    }
+}
+
+function Kind(unsigned char c) -> string_view {
+    return match (c) {
+        'a'..='z' => "letter"
+        '0'..='9' => "digit"
+        _ => "other"
+    }
+}
+
+function Sign(long v) -> int {
+    return if (v < 0) -1 else if (v == 0) 0 else 1
+}
+
+function Digit(unsigned char c) -> long throws LexError {
+    return if (c >= '0' && c <= '9') (c - '0') as long else throw LexError.Unexpected
+}
+
+function main() {
+    print(Area(Shape.Rect(2.0, 3.0)))
+    print(Kind('q'))
+    print(Kind('7'))
+    print(Sign(-40))
+    print(Digit('7') catch -1)
+    print(Digit('x') catch -1)
+}
+```
+
+```output
+6.0
+letter
+digit
+-1
+7
+-1
+```
+
+```okayscript error=OS2103
+module m
+
+function main() {
+    long x = 3
+    long y = if (x > 2) 10
+}
+```
+
 ## when: choices made while compiling
 
 Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, design note section 48). This is how
@@ -1090,6 +1173,72 @@ function main() {
 -1
 15
 no such slot
+```
+
+### Leaving on an error: catch return, catch continue, catch break
+
+Status: **Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). Not in the
+script VM.
+
+`F(x) catch return v` returns `v` from the function when `F` fails (the error is dropped); `catch continue` and
+`catch break` go on with the next round of the loop, or leave it. Otherwise the call's value is used. They are checked as
+those statements are (`return` needs the function's result type, OS2002 or OS2017; `break` outside a loop is OS2024).
+
+### Errors made from other errors: from cases
+
+Status: **Implemented** in the native compiler (all three targets), expressiveness round E1. Not in the script VM.
+
+A case of an error enum written `Case(from E e)` takes the error `E` of a `try` call: in a function (or a `try` block)
+whose error type is that enum, `try F()` where `F` throws `E` passes the error on as that case. A `from` case carries one
+value, and an enum has one `from` case for each error type (OS2106). `throw` is not converted.
+
+```okayscript run
+module leaving
+
+enum ParseError { Empty, BadDigit }
+enum AppError {
+    Parse(from ParseError e),
+    Other
+}
+
+function Digit(unsigned char c) -> long throws ParseError {
+    return if (c >= '0' && c <= '9') (c - '0') as long else throw ParseError.BadDigit
+}
+
+function Prefix(string_view s) -> long {
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        long d = Digit(s[i]) catch break
+        v = v * 10 + d
+    }
+    return v
+}
+
+function First(string_view s) -> long throws AppError {
+    if (s.length == 0) {
+        throw AppError.Other
+    }
+    return try Digit(s[0])
+}
+
+function main() {
+    print(Prefix("42abc"))
+    print(First("7") catch -1)
+    try {
+        print(try First("x"))
+    } catch (AppError e) {
+        match (e) {
+            Parse(p) => print("parse error")
+            Other => print("other")
+        }
+    }
+}
+```
+
+```output
+42
+7
+parse error
 ```
 
 ### A main that throws

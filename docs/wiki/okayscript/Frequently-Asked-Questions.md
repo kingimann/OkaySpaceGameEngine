@@ -106,7 +106,7 @@ Standard error has `panic: <message>` and a stack trace with file, line and colu
 
 **Does integer overflow wrap?**
 In a normal build, overflow of `+ - *`, unary `-`, `++` and `--` panics. With `okayscript build --release` it wraps
-(two's complement). `math.WrappingAdd`, `WrappingSub` and `WrappingMul` wrap in every build. Division by zero and
+(two's complement). The operators `+%`, `-%` and `*%` wrap in every build. Division by zero and
 shifts past the width always panic.
 
 **Are there exceptions?**

@@ -640,7 +640,7 @@ private:
             if (!Is(Tok::Arrow) && !cFunc && ty->args.size() >= 2) {
                 // `(T, U)`: a tuple type (round E6, X18), okay.core's Tuple2<T, U> (up to four items)
                 if (ty->args.size() > 4)
-                    Fail("OS2160", ty->line, ty->col, "a tuple has at most 4 items: use a struct, whose fields have names");
+                    Fail("OS2162", ty->line, ty->col, "a tuple has at most 4 items: use a struct, whose fields have names");
                 ty->kind = TypeRef::Kind::Named;
                 ty->name = "$tuple";
                 return TypeTail(std::move(ty), dims);
@@ -1385,8 +1385,8 @@ private:
                 else if (k == Tok::Gt) {
                     if (--depth == 0) break;
                 } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
-                             k == Tok::Number)) {
-                    return false;
+                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question)) {
+                    return false;  // (round E6: a tuple type `(int, int)` as a type argument)
                 }
             }
             ++o;

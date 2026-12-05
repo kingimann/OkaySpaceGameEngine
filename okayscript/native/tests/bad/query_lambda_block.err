@@ -1,0 +1,1 @@
+bad/query_lambda_block.okay:3:15: error OS2164: a lambda given to `Keep` is one expression (`(x) => x.hp > 0`): put longer work in a function and call it there (`(x) => Worth(x)`)

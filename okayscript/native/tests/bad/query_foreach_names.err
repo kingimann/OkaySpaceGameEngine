@@ -1,0 +1,1 @@
+bad/query_foreach_names.okay:3:10: error OS2163: this query gives 2 values per turn, and the foreach names 1 (write `foreach (a, b in ..)`)

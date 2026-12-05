@@ -1,0 +1,1 @@
+bad/query_reversed_late.okay:3:29: error OS2165: `Reversed()` walks a List, an array or a slice from its end: write it first, right after the List, array or slice

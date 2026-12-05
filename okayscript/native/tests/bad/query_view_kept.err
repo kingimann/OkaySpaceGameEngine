@@ -1,0 +1,1 @@
+bad/query_view_kept.okay:3:14: error OS2165: a query view is walked where it is written: walk it with `foreach (x in ..)`, or end it with a result such as `.ToList()`, `.Total()` or `.CountOf()`

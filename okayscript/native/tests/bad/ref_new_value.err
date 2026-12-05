@@ -1,0 +1,1 @@
+bad/ref_new_value.okay:2:13: error OS2161: `ref` names a place that already exists (a variable, a field, an item, or a call with a `ref` result such as `items.At(i)`), not a new value: write `var x = ..`

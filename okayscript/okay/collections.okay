@@ -583,3 +583,13 @@ public struct Map<K, V> {
         used = 0
     }
 }
+
+// ---- round E6 (X22): a List's items as a slice, to pass where a T[] is taken (the view rule keeps the slice from
+// outliving the List or being used after the List changes, as for a string's view). Our own code.
+extend List<T> {
+    public function Items(this) -> T[] {
+        unsafe {
+            return items[0..count]
+        }
+    }
+}

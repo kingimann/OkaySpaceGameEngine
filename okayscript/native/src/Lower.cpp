@@ -3774,6 +3774,14 @@ private:
         const Type* bt = b.ty;
         Operand coll = Value(b);
         Operand ptr = coll, len = I(bt->count);
+        if (bt->kind == Type::Kind::Ptr) {  // round E6 (X22): `p[a..b]` in unsafe code, unchecked
+            Operand lo = Value(*e.kids[1]);
+            Operand hi = Value(*e.kids[2]);
+            int tmp = Local(16);
+            Store(R(tmp), R(Bin(Op::Add, coll, Scaled(lo, bt->elem->size))), 8);
+            Store(Plus(R(tmp), 8), R(Bin(Op::Sub, hi, lo)), 8);
+            return R(tmp);
+        }
         if (bt->kind == Type::Kind::Slice || bt->kind == Type::Kind::Str) {
             ptr = R(Load(coll, 8, true));
             len = R(Load(Plus(coll, 8), 8, true));

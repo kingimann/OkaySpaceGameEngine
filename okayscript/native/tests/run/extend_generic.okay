@@ -1,0 +1,57 @@
+// Round E6 (X11): `extend List<T> { .. }` gives every List the methods (those made before and after), checked in this
+// module; an interface may extend several others. Design note 70.
+extend List<T> {
+    function Second(this) -> T {
+        return this[1]
+    }
+    function Doubled<U>(this, (T) => U f) -> List<U> {
+        List<U> out = List<U>()
+        foreach (x in this) {
+            out.Push(f(x))
+            out.Push(f(x))
+        }
+        return out
+    }
+}
+interface Named {
+    function Name(this) -> string_view
+}
+interface Sized {
+    function Size(this) -> long
+}
+interface Item : Named, Sized {
+    function Show(this) -> long {
+        return Size() * 10
+    }
+}
+struct Box : Item {
+    long n
+    function Name(this) -> string_view {
+        return "box"
+    }
+    function Size(this) -> long {
+        return n
+    }
+}
+function Weigh<T: Item>(T x) -> long {
+    return x.Size() + x.Show()
+}
+function TotalSize(Sized s) -> long {
+    return s.Size()
+}
+List<long> xs = List<long>()
+xs.Push(3)
+xs.Push(4)
+print(xs.Second())
+print(xs.Doubled((x) => x * 2))
+List<string_view> ws = List<string_view>()
+ws.Push("a")
+ws.Push("b")
+print(ws.Second())
+Item it = Box { n = 4 }
+print(it.Name())
+print(it.Show())
+Named nm = it
+print(nm.Name())
+print(Weigh(Box { n = 2 }))
+print(TotalSize(Box { n = 7 }))

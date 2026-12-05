@@ -1,0 +1,1 @@
+bad/slice_return_local.okay:4:13: error OS2157: this returns a view of `a`, which ends with this function: return a List (`.ToList()`) instead, or take the items as a parameter

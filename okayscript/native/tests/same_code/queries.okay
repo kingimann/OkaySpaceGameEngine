@@ -23,6 +23,30 @@ function AnyBig(double[] xs) -> bool {
     return xs.Any((x) => x > 100.0)
 }
 
+function Evens(List<long> xs) -> List<long> {
+    return xs.Keep((x) => x % 2 == 0).ToList()
+}
+
+function Walk(int[] a) -> long {
+    long t = 0
+    foreach (i, v in a.Indexed()) {
+        t += (i as long) * (v as long)
+    }
+    return t
+}
+
+function Big(List<long> xs) -> long {
+    long t = 0
+    foreach (y in xs.Keep((x) => x > 3).Convert((x) => x * 2)) {
+        t += y
+    }
+    return t
+}
+
+function ValueTotal(Map<int, long> m) -> long {
+    return m.Total((k, v) => v)
+}
+
 function main() {
     List<long> xs = List<long>()
     for (long i = 0; i < 10; i++) {
@@ -34,4 +58,11 @@ function main() {
     print(SumSquares(10))
     double[2] ds = [1.0, 200.0]
     print(AnyBig(ds[..]))
+    print(Evens(xs).Length())
+    print(Walk([1, 2, 3]))
+    print(Big(xs))
+    Map<int, long> m = Map<int, long>()
+    m.Set(1, 5)
+    m.Set(2, 6)
+    print(ValueTotal(m))
 }

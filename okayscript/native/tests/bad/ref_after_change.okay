@@ -1,0 +1,6 @@
+// Round E6: a `ref` into a List ends when the List changes (its items may move).
+List<long> xs = List<long>()
+xs.Push(1)
+ref var first = xs.At(0)
+xs.Push(2)
+print(first)

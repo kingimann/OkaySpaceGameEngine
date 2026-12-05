@@ -173,6 +173,7 @@ struct VarInfo {
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
 constexpr int kRootCaller = -12;  // what a parameter's views look into: the caller's, unchanged while this function runs
+constexpr int kRootFrame = -13;   // round E6: an array this function made in place (`int[] s = [1, 2]`): its frame holds it
 
 struct FuncInfo {
     std::string name;

@@ -186,6 +186,27 @@ bool ChatDemo();
 float ChatFileCardWidth(const ChatFileInfo& f, float maxW);
 void ChatForward(const std::string& body, const std::string& from);
 void ChatForwardedLabel(const std::string& from);
+// Pieces of a conversation thread that direct messages and group chats share (main.cpp).
+struct ChatBareMedia { std::string url; bool sticker = false; ImVec2 size{0, 0}; };   // a bubble-less sticker / photo
+void ChatPushSendButtonStyle(ImVec4 col);   // the chat colour, brighter (pop 2 colours, 1 style var)
+void ChatSearchGlyph(ImDrawList* hd, ImVec2 c, bool open);
+void ChatMediaAndLinks(const std::string& body, std::vector<std::string>& imgs, std::vector<std::string>& links);
+void ChatSharedMediaLists(const std::vector<std::string>& imgs, const std::vector<std::string>& links, std::string& lightbox, bool marks);
+int ChatComposerLines(const char* input);
+float ChatComposerHeight(const char* input, bool banner, bool mentionRow);
+void ChatNewMessagesDivider(ImDrawList* dl, float baseX);
+std::string ChatClock(long when);
+ChatBareMedia ChatFindBareMedia(const std::string& mb, bool allowed, float maxW);
+void ChatDrawBareMedia(ImDrawList* bdl, const ChatBareMedia& m, std::string& lightbox);
+void ChatDrawBigEmoji(ImDrawList* bdl, const std::string& mb, float bigEm);
+ImDrawList* ChatBeginBubble(const char* id, bool mine, bool bare, ImVec4 myBubble, float width, float padX, float padY);
+void ChatEndBubble(bool mine, bool bare);
+bool ChatQuotedReply(ImDrawList* bdl, const std::string& name, const std::string& text);
+void ChatEditedHover(okay::Messages& dm, bool group, long id, const std::string& body);
+char ChatMessageToolbar(long key, ImVec2 bmin, ImVec2 bmax, bool liked, bool mine);
+void ChatReactionPills(ImDrawList* dl, const std::map<std::string, long>& counts,
+                       const std::function<bool(const std::string&)>& isMine,
+                       const std::function<void(const std::string&, bool)>& toggle);
 bool ChatHeaderIconButton(const char* id, ImVec2 pos, bool active, const char* tip, ImVec2* centre);
 float ChatInviteWidth(float maxW);
 bool ChatIsPinned(bool group, long id);

@@ -248,9 +248,10 @@ inline std::map<std::string, long> SeenWithFloor(const std::map<std::string, lon
     }
     return out;
 }
-/// The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
-/// any "?"), so the message shows the picture; "" when there is none. Moved out of launcher/main.cpp (FirstImageUrl).
-inline std::string FirstImageUrl(const std::string& body) {
+/// The http(s) addresses in a message, in order: its words (split at spaces and line breaks) that start with "http://"
+/// or "https://". FirstImageUrl and the launcher's "Media & links" list read a message this way.
+inline std::vector<std::string> WebAddresses(const std::string& body) {
+    std::vector<std::string> out;
     std::size_t i = 0, n = body.size();
     while (i < n) {
         while (i < n && (body[i] == ' ' || body[i] == '\n')) ++i;
@@ -258,15 +259,21 @@ inline std::string FirstImageUrl(const std::string& body) {
         while (j < n && body[j] != ' ' && body[j] != '\n') ++j;
         std::string tok = body.substr(i, j - i);
         i = j;
-        if (tok.rfind("http://", 0) == 0 || tok.rfind("https://", 0) == 0) {
-            std::string low = tok;
-            for (auto& c : low) c = (char)std::tolower((unsigned char)c);
-            std::size_t q = low.find('?');
-            if (q != std::string::npos) low.erase(q);
-            for (const char* ext : {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}) {
-                const std::size_t e = std::char_traits<char>::length(ext);
-                if (low.size() >= e && low.compare(low.size() - e, e, ext) == 0) return tok;
-            }
+        if (tok.rfind("http://", 0) == 0 || tok.rfind("https://", 0) == 0) out.push_back(std::move(tok));
+    }
+    return out;
+}
+/// The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
+/// any "?"), so the message shows the picture; "" when there is none. Moved out of launcher/main.cpp (FirstImageUrl).
+inline std::string FirstImageUrl(const std::string& body) {
+    for (const std::string& tok : WebAddresses(body)) {
+        std::string low = tok;
+        for (auto& c : low) c = (char)std::tolower((unsigned char)c);
+        std::size_t q = low.find('?');
+        if (q != std::string::npos) low.erase(q);
+        for (const char* ext : {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}) {
+            const std::size_t e = std::char_traits<char>::length(ext);
+            if (low.size() >= e && low.compare(low.size() - e, e, ext) == 0) return tok;
         }
     }
     return "";

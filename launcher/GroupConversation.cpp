@@ -110,14 +110,7 @@ void DrawGroupConversation(
         DrawDotsIcon(hd, c, ImGui::GetColorU32(ImGuiCol_TextDisabled));
         if (ChatHeaderIconButton("##gsrch", ImVec2(hdrPos.x + hdrW - 32, hdrPos.y - 2), showSearch,
                                  showSearch ? "Close search" : "Search in this group", &c)) { showSearch = !showSearch; if (!showSearch) search[0] = '\0'; }
-        const ImU32 ic = ImGui::GetColorU32(showSearch ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-        if (showSearch) {
-            hd->AddLine(ImVec2(c.x - 4, c.y - 4), ImVec2(c.x + 4, c.y + 4), ic, 1.8f);
-            hd->AddLine(ImVec2(c.x + 4, c.y - 4), ImVec2(c.x - 4, c.y + 4), ic, 1.8f);
-        } else {
-            hd->AddCircle(ImVec2(c.x - 2, c.y - 2), 5.0f, ic, 16, 1.8f);
-            hd->AddLine(ImVec2(c.x + 2, c.y + 2), ImVec2(c.x + 6, c.y + 6), ic, 1.9f);
-        }
+        ChatSearchGlyph(hd, c, showSearch);
     }
     static char renameBuf[64] = "";
     if (ImGui::BeginPopup("##gmenu_pop")) {
@@ -260,45 +253,8 @@ void DrawGroupConversation(
     ImGui::SetNextWindowSizeConstraints(ImVec2(360, 0), ImVec2(460, 420));
     if (ImGui::BeginPopup("##gmediapop")) {
         std::vector<std::string> imgs, links;
-        for (auto it = glog.rbegin(); it != glog.rend(); ++it) {
-            const std::string iu = FirstImageUrl(it->body);
-            if (!iu.empty()) imgs.push_back(iu);
-            std::size_t i = 0, n = it->body.size();
-            while (i < n) {
-                while (i < n && (it->body[i] == ' ' || it->body[i] == '\n')) ++i;
-                std::size_t j = i; while (j < n && it->body[j] != ' ' && it->body[j] != '\n') ++j;
-                std::string tok = it->body.substr(i, j - i); i = j;
-                if ((tok.rfind("http://", 0) == 0 || tok.rfind("https://", 0) == 0) && tok != iu) links.push_back(tok);
-            }
-        }
-        ImGui::TextDisabled("Media (%d)", (int)imgs.size());
-        ImGui::Separator();
-        if (imgs.empty()) ImGui::TextDisabled("No photos shared yet.");
-        const float th = 76.0f;
-        int col = 0; const int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + 6) / (th + 6)));
-        for (std::size_t k = 0; k < imgs.size(); ++k) {
-            ImGui::PushID((int)k);
-            if (col > 0) ImGui::SameLine(0, 6);
-            const ImVec2 tp = ImGui::GetCursorScreenPos();
-            if (ImGui::InvisibleButton("##thumb", ImVec2(th, th))) { g_chatLightboxReq = imgs[k]; ImGui::CloseCurrentPopup(); }
-            ImDrawList* md = ImGui::GetWindowDrawList();
-            if (okay::ui2d::Tex tx = AvatarTexture(imgs[k]))
-                md->AddImageRounded((ImTextureID)(intptr_t)tx, tp, ImVec2(tp.x + th, tp.y + th), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f);
-            else md->AddRectFilled(tp, ImVec2(tp.x + th, tp.y + th), okaytheme::U32(okaytheme::kField), 8.0f);
-            ImGui::PopID();
-            if (++col >= perRow) col = 0;
-        }
-        ImGui::Spacing();
-        ImGui::TextDisabled("Links (%d)", (int)links.size());
-        ImGui::Separator();
-        if (links.empty()) ImGui::TextDisabled("No links shared yet.");
-        for (std::size_t k = 0; k < links.size(); ++k) {
-            ImGui::PushID((int)(1000 + k));
-            ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().info);
-            if (ImGui::Selectable(ChatPreview(links[k], 52).c_str())) { OpenChatLink(links[k]); ImGui::CloseCurrentPopup(); }
-            ImGui::PopStyleColor();
-            ImGui::PopID();
-        }
+        for (auto it = glog.rbegin(); it != glog.rend(); ++it) ChatMediaAndLinks(it->body, imgs, links);
+        ChatSharedMediaLists(imgs, links, g_chatLightboxReq, false);
         ImGui::EndPopup();
     }
     ImGui::SetCursorScreenPos(ImVec2(hdrPos.x, hdrPos.y + 34));
@@ -348,13 +304,8 @@ void DrawGroupConversation(
             }
         }
     }
-    int clines = 1; for (const char* c = gInput; *c; ++c) if (*c == '\n') ++clines;
-    if (clines > 4) clines = 4;
-    const ImGuiStyle& cst = ImGui::GetStyle();
-    float composerH = 4.0f + cst.ItemSpacing.y + (ImGui::GetTextLineHeight() * clines + 16.0f)
-                    + cst.ItemSpacing.y * 2.0f + cst.WindowPadding.y + 4.0f
-                    + (gReplyTo || gEditId ? ImGui::GetTextLineHeightWithSpacing() + 4.0f : 0.0f)
-                    + (mentionHits.empty() ? 0.0f : ImGui::GetFrameHeightWithSpacing());
+    const int clines = ChatComposerLines(gInput);
+    float composerH = ChatComposerHeight(gInput, gReplyTo || gEditId, !mentionHits.empty());
     for (const auto& sm : g_scheduled) if (sm.toGroup == gid) { composerH += ImGui::GetTextLineHeightWithSpacing() + 2.0f; break; }
 
     // ---- Thread ---------------------------------------------------------------
@@ -384,16 +335,7 @@ void DrawGroupConversation(
         const long day = DayKey(m.when);
         if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; first = true; }
         if (firstUnread != 0 && m.id == firstUnread && filt.empty()) {   // "New messages" divider
-            ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
-            const ImVec2 up = ImGui::GetCursorScreenPos(); const float uw = ImGui::GetContentRegionAvail().x;
-            const ImU32 uc = ImGui::GetColorU32(kAccent);
-            const char* ul = "New messages"; const float ulw = ImGui::CalcTextSize(ul).x;
-            const float uy = up.y + ImGui::GetTextLineHeight() * 0.5f;
-            dl->AddLine(ImVec2(up.x, uy), ImVec2(up.x + (uw - ulw) * 0.5f - 8, uy), uc, 1.0f);
-            dl->AddLine(ImVec2(up.x + (uw + ulw) * 0.5f + 8, uy), ImVec2(up.x + uw, uy), uc, 1.0f);
-            ImGui::SetCursorPosX(baseX + (uw - ulw) * 0.5f);
-            ImGui::PushStyleColor(ImGuiCol_Text, uc); ImGui::TextUnformatted(ul); ImGui::PopStyleColor();
-            ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
+            ChatNewMessagesDivider(dl, baseX);
             first = true;
         }
         const bool grouped = !first && prevSender == m.sender && (m.when - prevWhen) < 300 && m.when > 0;
@@ -414,31 +356,15 @@ void DrawGroupConversation(
         const std::string repName = rep ? (rep->mine ? std::string("You") : rep->senderName) : std::string();
         const std::string repText = rep ? ChatPreviewSmart(rep->body, 36) : std::string();
         const float repW = rep ? std::min(bubbleMax - padX * 2, std::max(ImGui::CalcTextSize(repText.c_str()).x, ImGui::CalcTextSize(repName.c_str()).x) + 8) : 0.0f;
-        char tbuf[24] = ""; if (m.when > 0) { std::time_t tt = (std::time_t)m.when; std::tm* tm = std::localtime(&tt); if (tm) std::strftime(tbuf, sizeof(tbuf), "%H:%M", tm); }
-        std::string meta = tbuf; if (m.edited) meta += " \xC2\xB7 edited";
+        std::string meta = ChatClock(m.when); if (m.edited) meta += " \xC2\xB7 edited";
         const float metaW = ImGui::CalcTextSize(meta.c_str()).x;
         const long starKey = -m.id;   // group ids are stored negated (DM ids share the map)
         const bool starred = g_starred.count(starKey) != 0;
         const bool bareEmoji = emojiOnly && !rep && !fwd.ok;
-        std::string mediaUrl; bool isSticker = false;
-        if (!rep && !fwd.ok && !gIsFile && !gIsVoice) {
-            if (mb.rfind("[Sticker] ", 0) == 0) { mediaUrl = mb.substr(10); isSticker = true; }
-            else {
-                std::string t = mb;
-                while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
-                while (!t.empty() && t.front() == ' ') t.erase(0, 1);
-                if (!t.empty() && FirstImageUrl(t) == t) mediaUrl = t;
-            }
-        }
-        const bool bareMedia = !mediaUrl.empty();
+        const ChatBareMedia bm = ChatFindBareMedia(mb, !rep && !fwd.ok && !gIsFile && !gIsVoice, bubbleMax - padX * 2);
+        const bool bareMedia = !bm.url.empty();
         const bool bare = bareEmoji || bareMedia;
-        ImVec2 mediaSz(0, 0);
-        if (bareMedia) {
-            int iw = 0, ih = 0; ChatImageTexture(mediaUrl, &iw, &ih);
-            const float mw = isSticker ? 150.0f : std::min(bubbleMax - padX * 2, 260.0f), mh = isSticker ? 150.0f : 220.0f;
-            if (iw > 0 && ih > 0) { float k = std::min(mw / iw, mh / ih); if (!isSticker) k = std::min(k, 2.0f); mediaSz = ImVec2(iw * k, ih * k); }
-            else mediaSz = ImVec2(mw, isSticker ? mw : mh * 0.7f);
-        }
+        const ImVec2 mediaSz = bm.size;
         const std::string imgUrl = (bare || gIsFile || gIsVoice) ? std::string() : FirstImageUrl(mb);
         const float fwdW = fwd.ok ? ImGui::CalcTextSize(("Forwarded from " + fwd.from).c_str()).x + 16.0f : 0.0f;
         float contentW = bareEmoji ? std::max((float)ecount * (bigEm + 3), metaW)
@@ -472,60 +398,15 @@ void DrawGroupConversation(
 
         ImGui::PushID((int)m.id);
         ImGui::SetCursorPosX(baseX + x0);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, bare ? ImVec4(0, 0, 0, 0.0f) : (m.mine ? myBubble : okaytheme::kControl));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
-        ImGui::BeginChild("##gbub", ImVec2(useW, 0),
-                          ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ChatBubbleTextPush(m.mine && !bare);   // my bubble is a filled colour: its text is white in every theme
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
-        ImDrawList* bdl = ImGui::GetWindowDrawList();
+        ImDrawList* bdl = ChatBeginBubble("##gbub", m.mine, bare, myBubble, useW, padX, padY);
         if (rep) {   // quoted message (click to jump)
-            ImGui::BeginGroup();
-            const ImVec2 qp = ImGui::GetCursorScreenPos();
-            bdl->AddRectFilled(ImVec2(qp.x - 4, qp.y), ImVec2(qp.x - 1, qp.y + ImGui::GetTextLineHeight() * 1.7f), ImGui::GetColorU32(kAccent), 1.0f);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(okaytheme::WithAlpha(okaytheme::kText, 0.9f)));
-            ImGui::TextUnformatted(repName.c_str());
-            ImGui::PopStyleColor();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_TextDisabled));
-            ImGui::TextUnformatted(repText.c_str());
-            ImGui::PopStyleColor();
-            ImGui::EndGroup();
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) jumpTo(rep->id);
-            }
+            if (ChatQuotedReply(bdl, repName, repText)) jumpTo(rep->id);
         }
         if (fwd.ok) ChatForwardedLabel(fwd.from);
         if (bareEmoji) {   // big, bubble-less emoji
-            const std::string eb = NormalizeEmoji(mb);
-            std::size_t bi = 0, bn = eb.size(); bool firstTok = true;
-            while (bi < bn) {
-                while (bi < bn && (eb[bi] == ' ' || eb[bi] == '\n')) ++bi;
-                if (bi >= bn) break;
-                std::size_t bj = bi; while (bj < bn && eb[bj] != ' ' && eb[bj] != '\n') ++bj;
-                const std::string etok = eb.substr(bi, bj - bi); bi = bj;
-                if (!firstTok) ImGui::SameLine(0, 3);
-                const ImVec2 ep = ImGui::GetCursorScreenPos();
-                DrawEmojiToken(bdl, ImVec2(ep.x + bigEm * 0.5f, ep.y + bigEm * 0.5f), bigEm, etok);
-                ImGui::Dummy(ImVec2(bigEm, bigEm));
-                firstTok = false;
-            }
+            ChatDrawBigEmoji(bdl, mb, bigEm);
         } else if (bareMedia) {   // sticker / GIF / photo without a bubble
-            const ImVec2 ip = ImGui::GetCursorScreenPos();
-            const bool mclick = ImGui::InvisibleButton("##media", mediaSz);
-            const bool mhov = ImGui::IsItemHovered();
-            if (okay::ui2d::Tex mt = ChatImageTexture(mediaUrl))
-                bdl->AddImageRounded((ImTextureID)(intptr_t)mt, ip, ImVec2(ip.x + mediaSz.x, ip.y + mediaSz.y),
-                                     ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, isSticker ? 0.0f : 12.0f);
-            else {
-                bdl->AddRectFilled(ip, ImVec2(ip.x + mediaSz.x, ip.y + mediaSz.y), okaytheme::Ink(14), 12.0f);
-                const float a0 = (float)ImGui::GetTime() * 6.0f;
-                bdl->PathArcTo(ImVec2(ip.x + mediaSz.x * 0.5f, ip.y + mediaSz.y * 0.5f), 10.0f, a0, a0 + 4.6f, 20);
-                bdl->PathStroke(okaytheme::Ink(120), 0, 2.0f);
-            }
-            if (!isSticker && mhov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); if (mclick) g_chatLightboxReq = mediaUrl; }
+            ChatDrawBareMedia(bdl, bm, g_chatLightboxReq);
         } else if (gIsFile) RenderChatFileCard(gfile, ImGui::GetContentRegionAvail().x);
         else if (gIsVoice) RenderChatVoice(gvoice, ImGui::GetContentRegionAvail().x, m.mine, myBubble);
         else if (gIsInvite) RenderChatInvite(ginv, m.mine, m.when, ImGui::GetContentRegionAvail().x);
@@ -559,16 +440,8 @@ void DrawGroupConversation(
                                 : (m.mine ? okaytheme::WithAlpha(okaytheme::Current().info, 0.6f) : okaytheme::WithAlpha(okaytheme::Current().info, 0.7f))));
         ImGui::TextUnformatted(meta.c_str());
         ImGui::PopStyleColor();
-        if (m.edited && ImGui::IsItemHovered()) {   // "edited" -> earlier versions
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Edited \xE2\x80\x94 click to see earlier versions");
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) OpenEditHistory(dm, true, m.id, m.body);
-        }
-        ImGui::PopStyleVar();
-        ChatBubbleTextPop(m.mine && !bare);
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor();
+        if (m.edited && ImGui::IsItemHovered()) ChatEditedHover(dm, true, m.id, m.body);   // "edited" -> earlier versions
+        ChatEndBubble(m.mine, bare);
         const ImVec2 bmin = ImGui::GetItemRectMin(), bmax = ImGui::GetItemRectMax();
         if (gScrollTo == m.id) { ImGui::SetScrollHereY(0.4f); if (++gHits >= 5) { gScrollTo = 0; gHits = 0; } }
         if (gFlashId == m.id && now < gFlashUntil) {
@@ -628,13 +501,8 @@ void DrawGroupConversation(
         // Hover toolbar, the same as DMs and server channels.
         if (!ImGui::IsPopupOpen("##gmsgctx")) {
             const bool liked = myit != gmyreacts.end() && myit->second.count("heart");
-            ChatTbBtn btns[4]; int nb = 0;
-            btns[nb++] = {'L', liked ? "Unlike" : "Like  (double-click)"};
-            btns[nb++] = {'R', "Reply"};
-            if (m.mine) btns[nb++] = {'E', "Edit"};
-            btns[nb++] = {'M', "More"};
-            const int hit = ChatMsgToolbar(-m.id, bmin, bmax, btns, nb, liked);   // negative: never clashes with a DM id
-            if (hit >= 0) switch (btns[hit].icon) {
+            switch (ChatMessageToolbar(-m.id, bmin, bmax, liked, m.mine)) {   // negative: never clashes with a DM id
+                case 0: break;
                 case 'L': dm.GroupReact(m.id, "heart", !liked); g_chatForceLog = true; break;
                 case 'R': startReply(); break;
                 case 'E': startEdit(); break;
@@ -645,17 +513,9 @@ void DrawGroupConversation(
         auto cit = greacts.find(m.id);
         if (cit != greacts.end() && HasVisibleReactions(cit->second)) {
             ImGui::SetCursorPosX(baseX + x0);
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
-            bool firstPill = true;
-            for (const auto& kv : cit->second) {
-                if (kv.second <= 0 || IsPollReaction(kv.first)) continue;
-                if (!firstPill) ImGui::SameLine();
-                firstPill = false;
-                const bool mineR = myit != gmyreacts.end() && myit->second.count(kv.first);
-                const std::string cnt = std::to_string(kv.second);
-                if (ReactionPill(dl, kv.first, cnt, mineR)) { dm.GroupReact(m.id, kv.first, !mineR); g_chatForceLog = true; }
-            }
-            ImGui::PopStyleVar();
+            ChatReactionPills(dl, cit->second,
+                              [&](const std::string& k) { return myit != gmyreacts.end() && myit->second.count(k) != 0; },
+                              [&](const std::string& k, bool mineR) { dm.GroupReact(m.id, k, !mineR); g_chatForceLog = true; });
         }
         ImGui::PopID();
         ImGui::SetCursorPosX(baseX);
@@ -806,10 +666,7 @@ void DrawGroupConversation(
         DrawVoiceMicButton("##gmic", ImVec2(62, inH), myBubble, std::string(), gid);
         return;
     }
-    auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
-    ImGui::PushStyleColor(ImGuiCol_Button, brighten(myBubble, 1.25f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(myBubble, 1.45f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ChatPushSendButtonStyle(myBubble);
     const bool sendBtn = ImGui::Button(gEditId ? "Save##g" : "Send##g", ImVec2(62, inH));
     if (!gEditId && ImGui::BeginPopupContextItem("##gsendctx")) {   // right-click Send
         if (ImGui::MenuItem("Schedule message\xE2\x80\xA6")) g_schedOpenReq = true;

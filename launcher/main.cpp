@@ -4344,10 +4344,7 @@ void DrawVoiceRecorderBar(float h, ImVec4 sendCol) {
                          li >= 0 ? okaytheme::TextU32(0.863f) : okaytheme::TextU32(0.196f), 1.5f);
     }
     ImGui::SetCursorScreenPos(ImVec2(p.x + w + 8, p.y));
-    auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
-    ImGui::PushStyleColor(ImGuiCol_Button, brighten(sendCol, 1.25f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(sendCol, 1.45f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ChatPushSendButtonStyle(sendCol);
     bool send = ImGui::Button("Send##voice", ImVec2(sendW, h));
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
@@ -4399,10 +4396,7 @@ static long        g_chatDropGroup = 0;
 
 // Round mic button that stands in for Send while the composer is empty.
 void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::string& toUid, long toGroup, long toChannel) {
-    auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
-    ImGui::PushStyleColor(ImGuiCol_Button, brighten(col, 1.25f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(col, 1.45f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+    ChatPushSendButtonStyle(col);
     ImVec2 p = ImGui::GetCursorScreenPos();
     if (size.x <= 0) size.x = ImGui::GetContentRegionAvail().x;
     if (size.y <= 0) size.y = ImGui::GetFrameHeight();
@@ -5961,6 +5955,248 @@ void ChatForwardedLabel(const std::string& from) {
     ImGui::PushStyleColor(ImGuiCol_Text, col);
     ImGui::Text("Forwarded from %s", from.c_str());
     ImGui::PopStyleColor();
+}
+
+// ---- Pieces of a conversation thread that direct messages (DrawChatWindow) and group chats (GroupConversation.cpp)
+// both draw. Each was written twice; one copy now.
+
+// Send / mic buttons in the chat's colour, a touch brighter (pops: 2 colours, 1 style var).
+void ChatPushSendButtonStyle(ImVec4 col) {
+    auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
+    ImGui::PushStyleColor(ImGuiCol_Button, brighten(col, 1.25f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(col, 1.45f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+}
+
+// The header's search button glyph: a magnifier, or a cross while the search box is open.
+void ChatSearchGlyph(ImDrawList* hd, ImVec2 c, bool open) {
+    const ImU32 ic = ImGui::GetColorU32(open ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    if (open) {
+        hd->AddLine(ImVec2(c.x - 4, c.y - 4), ImVec2(c.x + 4, c.y + 4), ic, 1.8f);
+        hd->AddLine(ImVec2(c.x + 4, c.y - 4), ImVec2(c.x - 4, c.y + 4), ic, 1.8f);
+    } else {
+        hd->AddCircle(ImVec2(c.x - 2, c.y - 2), 5.0f, ic, 16, 1.8f);
+        hd->AddLine(ImVec2(c.x + 2, c.y + 2), ImVec2(c.x + 6, c.y + 6), ic, 1.9f);
+    }
+}
+
+// The first image of a message body, and every other http(s) word in it, for the "Media & links" list.
+void ChatMediaAndLinks(const std::string& body, std::vector<std::string>& imgs, std::vector<std::string>& links) {
+    const std::string iu = FirstImageUrl(body);
+    if (!iu.empty()) imgs.push_back(iu);
+    for (std::string& tok : okay::chat::WebAddresses(body))   // every http(s) address that isn't the image
+        if (tok != iu) links.push_back(std::move(tok));
+}
+
+// The "Media & links" popup's body: an image grid (click: `lightbox` = the image, and the popup closes) and a link list
+// (click: open). `marks`: a hovered thumbnail gets an accent ring and a hand cursor, a hovered link its full address.
+void ChatSharedMediaLists(const std::vector<std::string>& imgs, const std::vector<std::string>& links, std::string& lightbox, bool marks) {
+    ImGui::TextDisabled("Media (%d)", (int)imgs.size());
+    ImGui::Separator();
+    if (imgs.empty()) ImGui::TextDisabled("No photos shared yet.");
+    const float th = 76.0f;
+    int col = 0; const int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + 6) / (th + 6)));
+    for (std::size_t k = 0; k < imgs.size(); ++k) {
+        ImGui::PushID((int)k);
+        if (col > 0) ImGui::SameLine(0, 6);
+        const ImVec2 tp = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##thumb", ImVec2(th, th))) { lightbox = imgs[k]; ImGui::CloseCurrentPopup(); }
+        ImDrawList* md = ImGui::GetWindowDrawList();
+        if (okay::ui2d::Tex tx = AvatarTexture(imgs[k]))
+            md->AddImageRounded((ImTextureID)(intptr_t)tx, tp, ImVec2(tp.x + th, tp.y + th), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f);
+        else md->AddRectFilled(tp, ImVec2(tp.x + th, tp.y + th), okaytheme::U32(okaytheme::kField), 8.0f);
+        if (marks && ImGui::IsItemHovered()) {
+            md->AddRect(tp, ImVec2(tp.x + th, tp.y + th), ImGui::GetColorU32(kAccent), 8.0f, 0, 2.0f);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        ImGui::PopID();
+        if (++col >= perRow) col = 0;
+    }
+    ImGui::Spacing();
+    ImGui::TextDisabled("Links (%d)", (int)links.size());
+    ImGui::Separator();
+    if (links.empty()) ImGui::TextDisabled("No links shared yet.");
+    for (std::size_t k = 0; k < links.size(); ++k) {
+        ImGui::PushID((int)(1000 + k));
+        ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().info);
+        if (ImGui::Selectable(ChatPreview(links[k], 52).c_str())) { OpenChatLink(links[k]); ImGui::CloseCurrentPopup(); }
+        ImGui::PopStyleColor();
+        if (marks && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", links[k].c_str());
+        ImGui::PopID();
+    }
+}
+
+// Lines the composer's input pill shows for `input` (1..4).
+int ChatComposerLines(const char* input) {
+    int clines = 1; for (const char* c = input; *c; ++c) if (*c == '\n') ++clines;
+    return clines > 4 ? 4 : clines;
+}
+
+// Height to keep for the composer: the format row, the input pill (1..4 lines of `input`), the reply / edit banner,
+// and the @mention row.
+float ChatComposerHeight(const char* input, bool banner, bool mentionRow) {
+    const int clines = ChatComposerLines(input);
+    // Measured from the style (toolbar row + spacing + input pill + bottom window padding).
+    const ImGuiStyle& cst = ImGui::GetStyle();
+    return 4.0f + cst.ItemSpacing.y                                // gap above the row
+         + (ImGui::GetTextLineHeight() * clines + 16.0f)          // input pill
+         + cst.ItemSpacing.y * 2.0f + cst.WindowPadding.y + 4.0f
+         + (banner ? ImGui::GetTextLineHeightWithSpacing() + 4.0f : 0.0f)
+         + (mentionRow ? ImGui::GetFrameHeightWithSpacing() : 0.0f);
+}
+
+// The "New messages" line before the first unread message (the cursor ends at baseX, under it).
+void ChatNewMessagesDivider(ImDrawList* dl, float baseX) {
+    ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
+    const ImVec2 up = ImGui::GetCursorScreenPos(); const float uw = ImGui::GetContentRegionAvail().x;
+    const ImU32 uc = ImGui::GetColorU32(kAccent);
+    const char* ul = "New messages"; const float ulw = ImGui::CalcTextSize(ul).x;
+    const float uy = up.y + ImGui::GetTextLineHeight() * 0.5f;
+    dl->AddLine(ImVec2(up.x, uy), ImVec2(up.x + (uw - ulw) * 0.5f - 8, uy), uc, 1.0f);
+    dl->AddLine(ImVec2(up.x + (uw + ulw) * 0.5f + 8, uy), ImVec2(up.x + uw, uy), uc, 1.0f);
+    ImGui::SetCursorPosX(baseX + (uw - ulw) * 0.5f);
+    ImGui::PushStyleColor(ImGuiCol_Text, uc); ImGui::TextUnformatted(ul); ImGui::PopStyleColor();
+    ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
+}
+
+// A message's local time as "HH:MM" ("" without a time).
+std::string ChatClock(long when) {
+    char tbuf[24] = ""; if (when > 0) { std::time_t tt = (std::time_t)when; std::tm* tm = std::localtime(&tt); if (tm) std::strftime(tbuf, sizeof(tbuf), "%H:%M", tm); }
+    return tbuf;
+}
+
+// A sticker ("[Sticker] url") or a message that is one image address, drawn without a bubble (Messenger). Only when
+// `allowed` (not a reply, a forward, a file or a voice message). size: the picture fitted in maxW (a sticker 150 px).
+ChatBareMedia ChatFindBareMedia(const std::string& mb, bool allowed, float maxW) {
+    ChatBareMedia r;
+    if (allowed) {
+        if (mb.rfind("[Sticker] ", 0) == 0) { r.url = mb.substr(10); r.sticker = true; }
+        else {
+            std::string t = mb;
+            while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
+            while (!t.empty() && t.front() == ' ') t.erase(0, 1);
+            if (!t.empty() && FirstImageUrl(t) == t) r.url = t;
+        }
+    }
+    if (!r.url.empty()) {
+        int iw = 0, ih = 0; ChatImageTexture(r.url, &iw, &ih);
+        const float mw = r.sticker ? 150.0f : std::min(maxW, 260.0f), mh = r.sticker ? 150.0f : 220.0f;
+        if (iw > 0 && ih > 0) { float k = std::min(mw / iw, mh / ih); if (!r.sticker) k = std::min(k, 2.0f); r.size = ImVec2(iw * k, ih * k); }
+        else r.size = ImVec2(mw, r.sticker ? mw : mh * 0.7f);
+    }
+    return r;
+}
+
+// Draws a ChatFindBareMedia picture (a spinner while it loads); a click on a photo sets `lightbox`.
+void ChatDrawBareMedia(ImDrawList* bdl, const ChatBareMedia& m, std::string& lightbox) {
+    const ImVec2 ip = ImGui::GetCursorScreenPos();
+    const bool mclick = ImGui::InvisibleButton("##media", m.size);
+    const bool mhov = ImGui::IsItemHovered();
+    if (okay::ui2d::Tex mt = ChatImageTexture(m.url))
+        bdl->AddImageRounded((ImTextureID)(intptr_t)mt, ip, ImVec2(ip.x + m.size.x, ip.y + m.size.y),
+                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, m.sticker ? 0.0f : 12.0f);
+    else {   // loading placeholder
+        bdl->AddRectFilled(ip, ImVec2(ip.x + m.size.x, ip.y + m.size.y), okaytheme::Ink(14), 12.0f);
+        const float a0 = (float)ImGui::GetTime() * 6.0f;
+        bdl->PathArcTo(ImVec2(ip.x + m.size.x * 0.5f, ip.y + m.size.y * 0.5f), 10.0f, a0, a0 + 4.6f, 20);
+        bdl->PathStroke(okaytheme::Ink(120), 0, 2.0f);
+    }
+    if (!m.sticker && mhov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); if (mclick) lightbox = m.url; }
+}
+
+// An emoji-only message: each emoji big (bigEm px), in a row, without a bubble.
+void ChatDrawBigEmoji(ImDrawList* bdl, const std::string& mb, float bigEm) {
+    const std::string eb = NormalizeEmoji(mb);
+    std::size_t bi = 0, bn = eb.size(); bool firstTok = true;
+    while (bi < bn) {
+        while (bi < bn && (eb[bi] == ' ' || eb[bi] == '\n')) ++bi;
+        if (bi >= bn) break;
+        std::size_t bj = bi; while (bj < bn && eb[bj] != ' ' && eb[bj] != '\n') ++bj;
+        const std::string etok = eb.substr(bi, bj - bi); bi = bj;
+        if (!firstTok) ImGui::SameLine(0, 3);
+        const ImVec2 ep = ImGui::GetCursorScreenPos();
+        DrawEmojiToken(bdl, ImVec2(ep.x + bigEm * 0.5f, ep.y + bigEm * 0.5f), bigEm, etok);
+        ImGui::Dummy(ImVec2(bigEm, bigEm));
+        firstTok = false;
+    }
+}
+
+// Opens a message bubble: an auto-height child window whose ChildBg sits behind the content (so it always hugs what
+// it draws), clear for a bare message. AlwaysUseWindowPadding: a border-less child ignores WindowPadding by default
+// (ImGui 1.92), which left the text flush against the edge. Returns the bubble's draw list; close with ChatEndBubble.
+ImDrawList* ChatBeginBubble(const char* id, bool mine, bool bare, ImVec4 myBubble, float width, float padX, float padY) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, bare ? ImVec4(0, 0, 0, 0.0f) : (mine ? myBubble : okaytheme::kControl));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
+    ImGui::BeginChild(id, ImVec2(width, 0),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ChatBubbleTextPush(mine && !bare);   // my bubble is a filled colour: its text is white in every theme
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
+    return ImGui::GetWindowDrawList();
+}
+
+// The quoted message at the top of a reply (name, then the text, dim). True when it was clicked (jump to it).
+bool ChatQuotedReply(ImDrawList* bdl, const std::string& name, const std::string& text) {
+    ImGui::BeginGroup();
+    const ImVec2 qp = ImGui::GetCursorScreenPos();
+    bdl->AddRectFilled(ImVec2(qp.x - 4, qp.y), ImVec2(qp.x - 1, qp.y + ImGui::GetTextLineHeight() * 1.7f), ImGui::GetColorU32(kAccent), 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(okaytheme::WithAlpha(okaytheme::kText, 0.9f)));
+    ImGui::TextUnformatted(name.c_str());
+    ImGui::PopStyleColor();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopStyleColor();
+    ImGui::EndGroup();
+    if (!ImGui::IsItemHovered()) return false;
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+// The meta line's "edited" hover: a hand, a tip, and a click opens the earlier versions.
+void ChatEditedHover(okay::Messages& dm, bool group, long id, const std::string& body) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImGui::SetTooltip("Edited \xE2\x80\x94 click to see earlier versions");
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) OpenEditHistory(dm, group, id, body);
+}
+
+// A message's hover toolbar (like, reply, edit for my own, more): the icon of the button hit ('L', 'R', 'E', 'M'),
+// 0 for none. `key`: the toolbar's id (a group message passes its id negated so it never clashes with a DM).
+char ChatMessageToolbar(long key, ImVec2 bmin, ImVec2 bmax, bool liked, bool mine) {
+    ChatTbBtn btns[4]; int nb = 0;
+    btns[nb++] = {'L', liked ? "Unlike" : "Like  (double-click)"};
+    btns[nb++] = {'R', "Reply"};
+    if (mine) btns[nb++] = {'E', "Edit"};
+    btns[nb++] = {'M', "More"};
+    const int hit = ChatMsgToolbar(key, bmin, bmax, btns, nb, liked);
+    return hit >= 0 ? btns[hit].icon : 0;
+}
+
+// The reaction pills under a bubble (tap one to toggle it): `isMine(key)` says whether I reacted with it, and
+// `toggle(key, wasMine)` runs on a tap.
+void ChatReactionPills(ImDrawList* dl, const std::map<std::string, long>& counts,
+                       const std::function<bool(const std::string&)>& isMine,
+                       const std::function<void(const std::string&, bool)>& toggle) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
+    bool firstPill = true;
+    for (const auto& kv : counts) {
+        if (kv.second <= 0 || IsPollReaction(kv.first)) continue;
+        if (!firstPill) ImGui::SameLine();
+        firstPill = false;
+        const bool mineR = isMine(kv.first);
+        const std::string cnt = std::to_string(kv.second);
+        if (ReactionPill(dl, kv.first, cnt, mineR)) toggle(kv.first, mineR);
+    }
+    ImGui::PopStyleVar();
+}
+
+// Closes ChatBeginBubble (the item is then the whole bubble, for GetItemRectMin / Max).
+void ChatEndBubble(bool mine, bool bare) {
+    ImGui::PopStyleVar();                       // ItemSpacing
+    ChatBubbleTextPop(mine && !bare);
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);                      // ChildRounding, WindowPadding
+    ImGui::PopStyleColor();                     // ChildBg
 }
 // Any chat message body the same way everywhere (DMs, groups, server channels):
 // a file card, a voice note, or text (markdown, emoji, GIFs, links).
@@ -7943,14 +8179,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                                          showSearch ? "Close search" : "Search in conversation", &c)) {
                     showSearch = !showSearch; if (!showSearch) msgSearch[0] = '\0';
                 }
-                const ImU32 ic = ImGui::GetColorU32(showSearch ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-                if (showSearch) {
-                    hd->AddLine(ImVec2(c.x - 4, c.y - 4), ImVec2(c.x + 4, c.y + 4), ic, 1.8f);
-                    hd->AddLine(ImVec2(c.x + 4, c.y - 4), ImVec2(c.x - 4, c.y + 4), ic, 1.8f);
-                } else {
-                    hd->AddCircle(ImVec2(c.x - 2, c.y - 2), 5.0f, ic, 16, 1.8f);
-                    hd->AddLine(ImVec2(c.x + 2, c.y + 2), ImVec2(c.x + 6, c.y + 6), ic, 1.9f);
-                }
+                ChatSearchGlyph(hd, c, showSearch);
             }
             if (ImGui::BeginPopup("##convmenu_pop")) {
                 bool pin = g_pinnedChats.count(selUid) != 0;
@@ -8052,51 +8281,9 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 std::vector<std::string> imgs, links;
                 for (auto it = log.rbegin(); it != log.rend(); ++it) {
                     if (selBlocked && !it->mine) continue;
-                    std::string iu = FirstImageUrl(it->body);
-                    if (!iu.empty()) imgs.push_back(iu);
-                    std::size_t i = 0, n = it->body.size();
-                    while (i < n) {   // every http(s) token that isn't the image
-                        while (i < n && (it->body[i] == ' ' || it->body[i] == '\n')) ++i;
-                        std::size_t j = i; while (j < n && it->body[j] != ' ' && it->body[j] != '\n') ++j;
-                        std::string tok = it->body.substr(i, j - i); i = j;
-                        if ((tok.rfind("http://", 0) == 0 || tok.rfind("https://", 0) == 0) && tok != iu) links.push_back(tok);
-                    }
+                    ChatMediaAndLinks(it->body, imgs, links);
                 }
-                ImGui::TextDisabled("Media (%d)", (int)imgs.size());
-                ImGui::Separator();
-                if (imgs.empty()) ImGui::TextDisabled("No photos shared yet.");
-                const float th = 76.0f;
-                int col = 0, perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + 6) / (th + 6)));
-                for (std::size_t k = 0; k < imgs.size(); ++k) {
-                    ImGui::PushID((int)k);
-                    if (col > 0) ImGui::SameLine(0, 6);
-                    ImVec2 tp = ImGui::GetCursorScreenPos();
-                    if (ImGui::InvisibleButton("##thumb", ImVec2(th, th))) { lightboxUrl = imgs[k]; ImGui::CloseCurrentPopup(); }
-                    ImDrawList* md = ImGui::GetWindowDrawList();
-                    if (okay::ui2d::Tex tx = AvatarTexture(imgs[k]))
-                        md->AddImageRounded((ImTextureID)(intptr_t)tx, tp, ImVec2(tp.x + th, tp.y + th),
-                                            ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8.0f);
-                    else
-                        md->AddRectFilled(tp, ImVec2(tp.x + th, tp.y + th), okaytheme::U32(okaytheme::kField), 8.0f);
-                    if (ImGui::IsItemHovered()) {
-                        md->AddRect(tp, ImVec2(tp.x + th, tp.y + th), ImGui::GetColorU32(kAccent), 8.0f, 0, 2.0f);
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    }
-                    ImGui::PopID();
-                    if (++col >= perRow) col = 0;
-                }
-                ImGui::Spacing();
-                ImGui::TextDisabled("Links (%d)", (int)links.size());
-                ImGui::Separator();
-                if (links.empty()) ImGui::TextDisabled("No links shared yet.");
-                for (std::size_t k = 0; k < links.size(); ++k) {
-                    ImGui::PushID((int)(1000 + k));
-                    ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().info);
-                    if (ImGui::Selectable(ChatPreview(links[k], 52).c_str())) { OpenChatLink(links[k]); ImGui::CloseCurrentPopup(); }
-                    ImGui::PopStyleColor();
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", links[k].c_str());
-                    ImGui::PopID();
-                }
+                ChatSharedMediaLists(imgs, links, lightboxUrl, true);
                 ImGui::EndPopup();
             }
             {   // The header's height and the friend's game bar grow with the UI scale (okay::launcherlayout::LayoutChatTop),
@@ -8193,18 +8380,10 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 return 1;
             };
 
-            // Reserve space for the composer: a slim format toolbar row + the input
-            // pill (grows 1..4 lines) + the optional reply/edit banner.
-            int clines = 1; for (const char* c = input; *c; ++c) if (*c == '\n') ++clines;
-            if (clines > 4) clines = 4;
-            // Measured from the style (toolbar row + spacing + input pill + bottom
-            // window padding) — the old fixed estimate was ~20px short and
-            // clipped the bottom of the input box.
-            const ImGuiStyle& cst = ImGui::GetStyle();
-            float composerH = 4.0f + cst.ItemSpacing.y                                // gap above the row
-                              + (ImGui::GetTextLineHeight() * clines + 16.0f)          // input pill
-                              + cst.ItemSpacing.y * 2.0f + cst.WindowPadding.y + 4.0f
-                              + (replyTo || editId ? ImGui::GetTextLineHeightWithSpacing() + 4.0f : 0.0f);
+            // Reserve space for the composer: a slim format toolbar row + the input pill (grows 1..4 lines) + the optional
+            // reply/edit banner.
+            const int clines = ChatComposerLines(input);
+            float composerH = ChatComposerHeight(input, replyTo || editId, false);
             for (const auto& sm : g_scheduled)   // the "N scheduled messages" line above the composer
                 if (sm.toGroup == 0 && sm.toUid == selUid) { composerH += ImGui::GetTextLineHeightWithSpacing() + 2.0f; break; }
             bool scrolledUp = false; ImVec2 logRectMin, logRectMax;
@@ -8274,18 +8453,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 long day = DayKey(m.when);
                 if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; prevMine = false; first = true; }
                 // "Unread messages" divider before the first message I hadn't seen.
-                if (firstUnread != 0 && m.id == firstUnread) {
-                    ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
-                    ImVec2 up = ImGui::GetCursorScreenPos(); float uw = ImGui::GetContentRegionAvail().x;
-                    ImU32 uc = ImGui::GetColorU32(kAccent);
-                    const char* ul = "New messages"; float ulw = ImGui::CalcTextSize(ul).x;
-                    float uy = up.y + ImGui::GetTextLineHeight()*0.5f;
-                    dl->AddLine(ImVec2(up.x, uy), ImVec2(up.x + (uw-ulw)*0.5f - 8, uy), uc, 1.0f);
-                    dl->AddLine(ImVec2(up.x + (uw+ulw)*0.5f + 8, uy), ImVec2(up.x + uw, uy), uc, 1.0f);
-                    ImGui::SetCursorPosX(baseX + (uw-ulw)*0.5f);
-                    ImGui::PushStyleColor(ImGuiCol_Text, uc); ImGui::TextUnformatted(ul); ImGui::PopStyleColor();
-                    ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 2));
-                }
+                if (firstUnread != 0 && m.id == firstUnread) ChatNewMessagesDivider(dl, baseX);
                 bool grouped = !first && prevMine == m.mine && (m.when - prevWhen) < 300 && (m.when > 0);
                 ImGui::Dummy(ImVec2(0, grouped ? 2.0f : 9.0f));
 
@@ -8314,33 +8482,17 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 const okay::DirectMessage* rep = (m.replyTo && byId.count(m.replyTo)) ? byId[m.replyTo] : nullptr;
                 std::string repText = rep ? ChatPreview(rep->body, 36) : "";
                 float repW = rep ? std::min(bubbleMax - padX*2, ImGui::CalcTextSize(repText.c_str()).x + 8) : 0.0f;
-                char tbuf[24] = ""; if (m.when>0){ std::time_t tt=(std::time_t)m.when; std::tm* tm=std::localtime(&tt); if(tm) std::strftime(tbuf,sizeof(tbuf),"%H:%M",tm); }
-                std::string meta = tbuf; if (m.edited) meta += " \xC2\xB7 edited";
+                std::string meta = ChatClock(m.when); if (m.edited) meta += " \xC2\xB7 edited";
                 float metaW = ImGui::CalcTextSize(meta.c_str()).x;
                 if (m.mine) metaW += 18.0f;           // room for the delivery/read ticks
                 const bool starred = g_starred.count(m.id) != 0;
                 if (starred) metaW += 14.0f;          // room for the star marker
                 bool bareEmoji = emojiOnly && !rep && !fwd.ok;   // Telegram-style big, background-less emoji
                 // Stickers and image/GIF-only messages also go bubble-less (Messenger).
-                std::string mediaUrl; bool isSticker = false;
-                if (!rep && !fwd.ok && !isFile && !isVoice) {
-                    if (mb.rfind("[Sticker] ", 0) == 0) { mediaUrl = mb.substr(10); isSticker = true; }
-                    else {
-                        std::string t = mb;
-                        while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
-                        while (!t.empty() && t.front() == ' ') t.erase(0, 1);
-                        if (!t.empty() && FirstImageUrl(t) == t) mediaUrl = t;
-                    }
-                }
-                const bool bareMedia = !mediaUrl.empty();
+                const ChatBareMedia bm = ChatFindBareMedia(mb, !rep && !fwd.ok && !isFile && !isVoice, bubbleMax - padX * 2);
+                const bool bareMedia = !bm.url.empty();
                 const bool bare = bareEmoji || bareMedia;
-                ImVec2 mediaSz(0, 0);
-                if (bareMedia) {
-                    int iw = 0, ih = 0; ChatImageTexture(mediaUrl, &iw, &ih);
-                    const float mw = isSticker ? 150.0f : std::min(bubbleMax - padX * 2, 260.0f), mh = isSticker ? 150.0f : 220.0f;
-                    if (iw > 0 && ih > 0) { float k = std::min(mw / iw, mh / ih); if (!isSticker) k = std::min(k, 2.0f); mediaSz = ImVec2(iw * k, ih * k); }
-                    else mediaSz = ImVec2(mw, isSticker ? mw : mh * 0.7f);
-                }
+                const ImVec2 mediaSz = bm.size;
                 std::string imgUrl = (bare || isFile || isVoice) ? std::string() : FirstImageUrl(mb);
                 // +2px slack on the body so the glyphs never butt against the
                 // content edge (absorbs wrap/measure rounding -> no "text spilling
@@ -8375,71 +8527,18 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
 
                 ImGui::PushID((int)m.id);
-                // The bubble is an auto-height child window: its ChildBg sits behind
-                // the content natively (no draw-list channel tricks), so it always
-                // hugs what it renders and stays correct on resize.
                 ImGui::SetCursorPosX(baseX + x0);
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, bare ? ImVec4(0, 0, 0, 0.0f)
-                                        : (m.mine ? myBubble : okaytheme::kControl));
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
-                // AlwaysUseWindowPadding: a border-less child ignores WindowPadding
-                // by default (ImGui 1.92), which left the text flush against the
-                // bubble edge — the rounded corner then clipped the first letter.
-                ImGui::BeginChild("##bubble", ImVec2(useW, 0),
-                                  ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                ChatBubbleTextPush(m.mine && !bare);   // my bubble is a filled colour: its text is white in every theme
-                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
-                ImDrawList* bdl = ImGui::GetWindowDrawList();
+                ImDrawList* bdl = ChatBeginBubble("##bubble", m.mine, bare, myBubble, useW, padX, padY);
                 if (rep) {                                  // quoted message (click to jump)
-                    ImGui::BeginGroup();
-                    ImVec2 qp = ImGui::GetCursorScreenPos();
-                    bdl->AddRectFilled(ImVec2(qp.x-4, qp.y), ImVec2(qp.x-1, qp.y + ImGui::GetTextLineHeight()*1.7f), ImGui::GetColorU32(kAccent), 1.0f);
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(okaytheme::WithAlpha(okaytheme::kText, 0.9f)));
-                    ImGui::TextUnformatted((rep->mine ? "You" : selName).c_str());
-                    ImGui::PopStyleColor();
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_TextDisabled));
-                    ImGui::TextUnformatted(repText.c_str());
-                    ImGui::PopStyleColor();
-                    ImGui::EndGroup();
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                            scrollToId = rep->id; flashId = rep->id; flashUntil = now + 1400;
-                        }
+                    if (ChatQuotedReply(bdl, rep->mine ? "You" : selName, repText)) {
+                        scrollToId = rep->id; flashId = rep->id; flashUntil = now + 1400;
                     }
                 }
                 if (fwd.ok) ChatForwardedLabel(fwd.from);
                 if (bareEmoji) {                            // big, bubble-less emoji
-                    const std::string eb = NormalizeEmoji(mb);
-                    std::size_t bi = 0, bn = eb.size();
-                    bool firstTok = true;
-                    while (bi < bn) {
-                        while (bi < bn && (eb[bi]==' '||eb[bi]=='\n')) ++bi;
-                        if (bi >= bn) break;
-                        std::size_t bj = bi; while (bj < bn && eb[bj]!=' ' && eb[bj]!='\n') ++bj;
-                        std::string etok = eb.substr(bi, bj-bi); bi = bj;
-                        if (!firstTok) ImGui::SameLine(0, 3);
-                        ImVec2 ep = ImGui::GetCursorScreenPos();
-                        DrawEmojiToken(bdl, ImVec2(ep.x + bigEm*0.5f, ep.y + bigEm*0.5f), bigEm, etok);
-                        ImGui::Dummy(ImVec2(bigEm, bigEm));
-                        firstTok = false;
-                    }
+                    ChatDrawBigEmoji(bdl, mb, bigEm);
                 } else if (bareMedia) {                     // sticker / GIF / photo without a bubble
-                    ImVec2 ip = ImGui::GetCursorScreenPos();
-                    bool mclick = ImGui::InvisibleButton("##media", mediaSz);
-                    bool mhov = ImGui::IsItemHovered();
-                    if (okay::ui2d::Tex mt = ChatImageTexture(mediaUrl))
-                        bdl->AddImageRounded((ImTextureID)(intptr_t)mt, ip, ImVec2(ip.x + mediaSz.x, ip.y + mediaSz.y),
-                                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, isSticker ? 0.0f : 12.0f);
-                    else {   // loading placeholder
-                        bdl->AddRectFilled(ip, ImVec2(ip.x + mediaSz.x, ip.y + mediaSz.y), okaytheme::Ink(14), 12.0f);
-                        float a0 = (float)ImGui::GetTime() * 6.0f;
-                        bdl->PathArcTo(ImVec2(ip.x + mediaSz.x * 0.5f, ip.y + mediaSz.y * 0.5f), 10.0f, a0, a0 + 4.6f, 20);
-                        bdl->PathStroke(okaytheme::Ink(120), 0, 2.0f);
-                    }
-                    if (!isSticker && mhov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); if (mclick) lightboxUrl = mediaUrl; }
+                    ChatDrawBareMedia(bdl, bm, lightboxUrl);
                 } else {
                     if (isFile) RenderChatFileCard(fileInfo, ImGui::GetContentRegionAvail().x);
                     else if (isVoice) RenderChatVoice(voice, ImGui::GetContentRegionAvail().x, m.mine, myBubble);
@@ -8491,11 +8590,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                                         : (m.mine ? mineMeta : okaytheme::WithAlpha(okaytheme::Current().info, 0.7f))));
                 ImGui::TextUnformatted(meta.c_str());
                 ImGui::PopStyleColor();
-                if (m.edited && ImGui::IsItemHovered()) {   // "edited" -> earlier versions
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::SetTooltip("Edited \xE2\x80\x94 click to see earlier versions");
-                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) OpenEditHistory(dm, false, m.id, m.body);
-                }
+                if (m.edited && ImGui::IsItemHovered()) ChatEditedHover(dm, false, m.id, m.body);   // "edited" -> earlier versions
                 // WhatsApp-style ticks after my timestamp: one grey check = sent,
                 // two grey = delivered (they've been online since), two blue = read.
                 if (m.mine && !bare) {
@@ -8513,11 +8608,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     if (ImGui::IsMouseHoveringRect(ImVec2(tmin.x, tmin.y), ImVec2(bx + 12.0f, tmax.y)))
                         ImGui::SetTooltip("%s", ds == 3 ? "Read" : ds == 2 ? "Delivered" : "Sent");
                 }
-                ImGui::PopStyleVar();                       // ItemSpacing
-                ChatBubbleTextPop(m.mine && !bare);
-                ImGui::EndChild();
-                ImGui::PopStyleVar(2);                      // ChildRounding, WindowPadding
-                ImGui::PopStyleColor();                     // ChildBg
+                ChatEndBubble(m.mine, bare);
                 ImVec2 bmin = ImGui::GetItemRectMin(), bmax = ImGui::GetItemRectMax();
                 // (No bubble "tails": with fully rounded bubbles they float detached
                 // off the corner — Messenger-style plain rounded bubbles read cleaner.)
@@ -8577,13 +8668,8 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 // "more" (the right-click menu: other reactions, copy, forward, pin...).
                 if (!ImGui::IsPopupOpen("##msgctx")) {
                     const bool liked = myset.count("heart") != 0;
-                    ChatTbBtn btns[4]; int nb = 0;
-                    btns[nb++] = {'L', liked ? "Unlike" : "Like  (double-click)"};
-                    btns[nb++] = {'R', "Reply"};
-                    if (m.mine) btns[nb++] = {'E', "Edit"};
-                    btns[nb++] = {'M', "More"};
-                    const int hit = ChatMsgToolbar(m.id, bmin, bmax, btns, nb, liked);
-                    if (hit >= 0) switch (btns[hit].icon) {
+                    switch (ChatMessageToolbar(m.id, bmin, bmax, liked, m.mine)) {
+                        case 0: break;
                         case 'L': dm.React(m.id, "heart", !liked); g_chatForceLog = true; break;
                         case 'R': replyTo = m.id; replyName = m.mine ? "yourself" : selName; replySnippet = ChatPreview(mb, 40);
                                   editId = 0; focusComposer = true; break;
@@ -8596,18 +8682,9 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 auto cit = reacts.find(m.id);
                 if (cit != reacts.end() && HasVisibleReactions(cit->second)) {
                     ImGui::SetCursorPosX(baseX + x0);
-                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
-                    bool firstPill = true;
-                    for (const auto& kv : cit->second) {
-                        if (kv.second <= 0 || IsPollReaction(kv.first)) continue;
-                        if (!firstPill) ImGui::SameLine();
-                        firstPill = false;
-                        bool mineR = myset.count(kv.first) != 0;
-                        std::string cnt = std::to_string(kv.second);
-                        // Same pill as a server channel's like: tap to toggle.
-                        if (ReactionPill(dl, kv.first, cnt, mineR)) { dm.React(m.id, kv.first, !mineR); g_chatForceLog = true; }
-                    }
-                    ImGui::PopStyleVar();
+                    // Same pill as a server channel's like: tap to toggle.
+                    ChatReactionPills(dl, cit->second, [&](const std::string& k) { return myset.count(k) != 0; },
+                                      [&](const std::string& k, bool mineR) { dm.React(m.id, k, !mineR); g_chatForceLog = true; });
                 }
 
                 ImGui::PopID();
@@ -8817,10 +8894,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             ImGui::PopStyleVar(2);
             ImGui::SameLine(0, 8);
             // Send button follows this chat's theme colour (a touch brighter).
-            auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
-            ImGui::PushStyleColor(ImGuiCol_Button, brighten(myBubble, 1.25f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(myBubble, 1.45f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+            ChatPushSendButtonStyle(myBubble);
             const bool micMode = !input[0] && !editId && !g_attBusy;   // empty composer -> mic (WhatsApp)
             if (!micMode && (ImGui::Button(editId ? "Save" : "Send", ImVec2(62, inH)) || send) && input[0]) {
                 if (kChatDemo && !std::getenv("OKAY_CHAT_DEMO_OUTBOX")) {   // demo: echo locally (no network)

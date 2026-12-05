@@ -232,14 +232,15 @@ last value; copy it into a local first if you need each value. Calling any value
 class Animal {
     public var name = "?"              // public: readable from outside
     var secret = 1                     // private to the class
-    public Animal(n) { name = n }      // constructor: the class's name
+    constructor(n) { name = n }        // what `new Animal(..)` runs (one per number of values)
+    destructor() { print("bye " + name) }   // runs once no reference to the object is left
     public function Speak() { return name + " makes a sound" }
     public static var made = 0         // one copy for the class: Animal.made
     public static function Make(n) { made += 1; return new Animal(n) }
     public int Legs { get { return 4 } }   // a property
 }
 class Dog : Animal {
-    public Dog(n) { super(n) }
+    constructor(n) { super(n) }
     public function Speak() { return super.Speak() + ": woof" }
     public function ToString() { return "Dog " + name }   // used by print and $"..."
 }
@@ -248,6 +249,10 @@ print(d.Speak(), d is Animal)
 ```
 
 Members are private unless they say `public`. `this.name` names a field when a parameter has the same name.
+Functions and methods are written `function Name(params) [-> type]` (since 2026-12-05; `void F()`, `int F()`,
+`name(..) { }` and a constructor named like its class are refused with OS2101, saying what to write). A destructor
+runs when the call that let go of the object's last reference returns, or when the top-level code ends; objects still
+referenced when the script stops, or held in a cycle, never run it.
 Operators can be defined: `public static V2 operator +(V2 a, V2 b) { ... }` (+ - * / % == != < > <= >=).
 Objects compare by identity (`==` is true only for the same object).
 

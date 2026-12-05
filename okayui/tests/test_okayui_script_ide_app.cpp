@@ -32,7 +32,7 @@ static const char* kPlayer =
     "var speed = 6\n"
     "var health = 100\n"
     "\n"
-    "void on_update(float dt) {\n"
+    "function on_update(float dt) {\n"
     "    var x = Okay.Input.action_value(\"Move\")\n"
     "    Okay.Transform.move_by(vec3(x * speed * dt, 0, 0))\n"
     "    if (health <= 0) {\n"

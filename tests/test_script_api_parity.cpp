@@ -112,7 +112,7 @@ static Outcome Run(const ScriptApiEntry& e, std::size_t nargs, bool typed) {
         else call = e.typedType + "." + e.typedName + "(" + typedArgs + ")";
         src = "class T : Behaviour {\n";
         if (hasResult) src += std::string("    public ") + TypedTypeName(e.ret) + " r;\n";
-        src += "    function Start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
+        src += "    void Start() { " + (hasResult ? "r = " + call : call) + "; }\n}\n";
     }
     auto* sc = go->AddComponent<ScriptComponent>(typed ? NextScriptVM::kLanguage : "okayscript");
     Outcome o;

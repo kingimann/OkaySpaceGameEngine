@@ -178,8 +178,8 @@ int main() {
         CHECK(!Game::Paused());
 
         Typed t("    public bool held; public bool popped;\n"
-                "    public function Open() { Time.PushPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n"
-                "    public function Close() { popped = Time.PopPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n");
+                "    public void Open() { Time.PushPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n"
+                "    public void Close() { popped = Time.PopPause(\"menu\"); held = Time.IsPausedBy(\"menu\"); }\n");
         CHECK(t.ok);
         Game::PushPause("cutscene");
         t.sc->VM()->CallEvent("Open");
@@ -235,12 +235,12 @@ int main() {
         const std::string src =
             "    public float st; public float sut; public int sfc; public float udt; public float ut; public float fps;\n"
             "    public bool paused; public int hitches; public float tm;\n"
-            "    function Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
+            "    void Update() { st = Time.sessionTime; sut = Time.sessionUnscaledTime; sfc = Time.sessionFrameCount;\n"
             "                    udt = Time.unscaledDeltaTime; ut = Time.unscaledTime; fps = Time.fps; paused = Time.paused;\n"
             "                    hitches = Time.hitchCount; tm = Time.time; }\n"
-            "    public function Hit() { Time.HitStop(0.2, 0.0); }\n"
-            "    public function Slow() { Time.SlowMotion(0.25, 3.0); }\n"
-            "    public function Ramp() { Time.RampTimeScale(0.5, 2.0); }\n";
+            "    public void Hit() { Time.HitStop(0.2, 0.0); }\n"
+            "    public void Slow() { Time.SlowMotion(0.25, 3.0); }\n"
+            "    public void Ramp() { Time.RampTimeScale(0.5, 2.0); }\n";
         NextScriptVM vm;
         const auto diags = vm.ValidateAll("class T : Behaviour {\n" + src + "\n}\n");
         int errors = 0;

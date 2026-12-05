@@ -172,11 +172,12 @@ public:
                                          "` line and its braces.");
                 // A plain `class Name { }` is a real script class. Only `: Base`
                 // is still the old component wrapper, warned about above.
-            } else if (nx.type == Tok::Ident) {
+            } else if (nx.type == Tok::Ident || nx.type == Tok::Function) {   // `override function on_start()`
                 auto m = kMods.find(t.text);
                 if (m != kMods.end()) add(t.line, t.column, t.text, m->second);
             }
-            if (kNeverCalled.count(t.text) && nx.type == Tok::LParen && i > 0 && m_toks[i - 1].type == Tok::Ident)
+            if (kNeverCalled.count(t.text) && nx.type == Tok::LParen && i > 0 &&
+                (m_toks[i - 1].type == Tok::Ident || m_toks[i - 1].type == Tok::Function))
                 add(t.line, t.column, "never", "`" + t.text + "()` is never called by the engine, so this code won't run.");
         }
         return w;

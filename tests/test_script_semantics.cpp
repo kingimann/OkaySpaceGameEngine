@@ -118,9 +118,11 @@ int main() {
         CHECK(g_errs.empty());
         Run bad("function Hit(int dmg) { }\nfunction on_start() { Hit(\"lots\"); }\n");
         CHECK(AnyErrorContains("'dmg' is an int"));
+        // A script function with no `->` returns what it is given (2026-12-05: no `void` in script files any more).
         auto d = Check("function on_start() { return 5; }\nfunction Twice(x) { return x * 2; }\nfunction Ok() { var f = x => x + 1; return; }\n");
-        CHECK_EQ(Count(d, 0, "on_start() is void"), 1);
-        CHECK_EQ(Count(d, 0), 1);                              // lambdas and `return;` are fine
+        CHECK_EQ(Count(d, 0), 0);
+        auto old = Check("void on_start() { }\n");   // okayscript-migrate: keep
+        CHECK_EQ(Count(old, 0, "OS2101"), 1);
     }
 
     // ---- const / readonly ----

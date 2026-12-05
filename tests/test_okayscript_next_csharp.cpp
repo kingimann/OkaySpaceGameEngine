@@ -33,10 +33,12 @@ static bool Clean(const std::string& src) {
 }
 
 // The same source in classic OkayScript: its hooks have the OkayEngine API names (docs/scripting/okay_api.md), so the
-// typed language's Start / Update are renamed for that run (the rest of the source is the same).
+// typed language's Start / Update are renamed for that run, and its methods written `function` (2026-12-05: the script
+// runner takes no other form); the rest of the source is the same.
 static std::string ForLanguage(std::string src, const char* language) {
     if (std::string(language) != "okayscript") return src;
-    for (const auto& r : {std::pair<const char*, const char*>{"void Start(", "void on_start("}, {"void Update(", "void on_update("}}) {
+    for (const auto& r : {std::pair<const char*, const char*>{"void Start(", "function on_start("}, {"void Update(", "function on_update("},
+                          {"string Name(int n)", "function Name(int n) -> string"}}) {
         for (std::size_t at = src.find(r.first); at != std::string::npos; at = src.find(r.first, at + 1))
             src.replace(at, std::string(r.first).size(), r.second);
     }

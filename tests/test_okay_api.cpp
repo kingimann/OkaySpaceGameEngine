@@ -68,7 +68,7 @@ static void SceneEveryArea() {
     std::string typedErr;
     CHECK(typedSc->LoadSource(
         "class Mover : Behaviour {\n"
-        "    function Start() { Okay.Transform.MoveBy(new Vector3(0, 0, 2)); Okay.Store.Set(\"typed\", \"yes\"); }\n"
+        "    void Start() { Okay.Transform.MoveBy(new Vector3(0, 0, 2)); Okay.Store.Set(\"typed\", \"yes\"); }\n"
         "}\n", &typedErr));
     if (!typedErr.empty()) std::printf("  typed: %s\n", typedErr.c_str());
 
@@ -250,9 +250,9 @@ static void RemovedNames() {
     };
     CHECK(first("var x = 1;\n    Debug.Log(x);\n", "okayscript") ==
           "2:5 'Debug.Log' is not part of the OkayEngine API; use 'Okay.log'");
-    CHECK(first("function Update() { }\n", "okayscript") == "1:6 'Update' is not part of the OkayEngine API; use 'on_update'");
+    CHECK(first("function Update() { }\n", "okayscript") == "1:10 'Update' is not part of the OkayEngine API; use 'on_update'");
     CHECK(first("function update(dt) {\n}\n", "okayscript") == "1:10 'update' is not part of the OkayEngine API; use 'on_update'");
-    CHECK(first("function update(dt) {\n}\n", "okayscript") == "1:1 'update' is not part of the OkayEngine API; use 'on_update'");
+    CHECK(first("function update(dt) {\n}\n", "okayscript") == "1:10 'update' is not part of the OkayEngine API; use 'on_update'");
     CHECK(first("[Header(\"Speed\")]\nspeed = 2\n", "okayscript").rfind("1:2 'Header'", 0) == 0);
     CHECK(first("x = Mathf.Sin(1)\n", "okayscript").find("'Mathf'") != std::string::npos);
     CHECK(first("if (Input.GetKey(\"a\")) {}\n", "okayscript").find("use 'Okay.Input.key_held'") != std::string::npos);

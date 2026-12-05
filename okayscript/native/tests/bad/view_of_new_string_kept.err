@@ -1,0 +1,1 @@
+bad/view_of_new_string_kept.okay:5:17: error OS2156: `v` would keep a view of a new string that ends with this statement: keep the string in a variable first, or a copy of the text (string(..))

@@ -1,0 +1,7 @@
+// OS2156 (round E5): a view of a string inside a class object cannot be kept: any holder of the object can change it
+class Box {
+    string text = string("boxed")
+}
+Box b = Box()
+string_view v = b.text.AsStr()
+print(v)

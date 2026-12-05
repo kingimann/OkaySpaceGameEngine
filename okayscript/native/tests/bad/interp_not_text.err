@@ -1,0 +1,1 @@
+bad/interp_not_text.okay:7:13: error OS2150: `{p}` is a Point, which has no text form: a hole takes numbers, bool, char, string_view, string, enums, arrays of those and types with Text (list `Text` on a struct to have its text made from its fields)

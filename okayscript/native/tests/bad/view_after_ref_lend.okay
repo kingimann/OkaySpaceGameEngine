@@ -1,0 +1,8 @@
+// OS2155 (round E5): lending the string to be changed (`ref`) ends the views of it
+function Grow(ref string t) {
+    t.Append("more and more text")
+}
+string s = string("hi")
+string_view v = s
+Grow(ref s)
+print(v)

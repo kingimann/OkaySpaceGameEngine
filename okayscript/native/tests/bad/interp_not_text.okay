@@ -1,0 +1,7 @@
+// OS2150 (round E5): a hole takes a value with a text form; a struct gets one by listing Text
+struct Point {
+    long x
+    long y
+}
+Point p = Point(1, 2)
+print($"at {p}")

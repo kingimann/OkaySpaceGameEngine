@@ -1,0 +1,1 @@
+bad/view_in_call_changed.okay:8:6: error OS2155: this view looks into `s`, which the same call may change (its bytes may move): copy the text first (string(..))

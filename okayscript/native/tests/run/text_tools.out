@@ -1,0 +1,32 @@
+[name, hp ,, 42] [name, hp ,, 42  ] [  name, hp ,, 42] [x] []
+<name>
+<hp>
+<>
+<42>
+(a)
+(b)
+()
+empty separator: whole
+1
+line [one]
+line [two]
+line []
+line [four]
+0
+0 14 -1 19 5 2 0
+true true true false
+bye, world, bye
+bb
+abc
+
+ababab
+0
+HELLO, WORLD! 123
+hello, world! 123
+[Owned Text] true 8 [  OWNED TEXT  ]
+2
+123 -9223372036854775808 -1
+-2 -3
+NotANumber
+255 18446744073709551615 7 9
+2500.0 -0.125 -1.0 -2.0

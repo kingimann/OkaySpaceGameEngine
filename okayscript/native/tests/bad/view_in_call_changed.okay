@@ -1,0 +1,8 @@
+// OS2155 (round E5): a call that changes the string cannot also be given a view of it
+function Both(string_view v, ref string s) {
+    s.Append("grow the string so its bytes move")
+    print(v)
+}
+string s = string("x")
+string_view v = s.AsStr()
+Both(v, ref s)

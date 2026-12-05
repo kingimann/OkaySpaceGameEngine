@@ -1,0 +1,3 @@
+// OS2152 (round E5): `+` and `0` are for numbers
+string_view name = "ok"
+print($"{name:+}")

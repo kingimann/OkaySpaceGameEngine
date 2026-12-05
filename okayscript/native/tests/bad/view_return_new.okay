@@ -1,0 +1,5 @@
+// OS2157 (round E5): a function cannot return a view of a new string of its return statement
+function Name(long n) -> string_view {
+    return $"n={n}".AsStr()
+}
+print(Name(1))

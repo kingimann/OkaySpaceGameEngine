@@ -552,16 +552,19 @@ public struct Reader {
             i++
         }
         string_view key = ""
-        if (i < src.length && src[i] == 34) {
+        bool plain = i < src.length && src[i] == 34
+        if (plain) {
             key = src[start..i]
             at = i + 1
         } else {
             string text = string("")
             try TextInto(ref text)
             scratch = text
-            key = scratch.AsStr()
         }
         try Colon()
+        if (!plain) {  // after Colon, which changes this reader (the view rule: a view of scratch is taken last)
+            key = scratch.AsStr()
+        }
         return key
     }
     // The same key as a string of its own (a Map's key, a dynamic map's key).

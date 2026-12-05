@@ -1,0 +1,3 @@
+// OS2152 (round E5): `x` writes a whole number in hex, not a double
+double d = 1.5
+print($"{d:x}")

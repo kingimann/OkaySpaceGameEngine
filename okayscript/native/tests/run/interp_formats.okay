@@ -1,0 +1,19 @@
+// Format marks of interpolation holes (round E5, X7, owner default 10): our own short set, in this order:
+// x or X (hex), + (a sign on positive numbers too), 0 (fill a width with zeros), a width, .N (digits after the point).
+// The `.N` digits are rounded from the double's exact binary value, ties to the even digit, as C's printf("%.*f")
+// rounds (checked against g++'s snprintf for these values when the test was written).
+long n = 42
+long neg = -42
+unsigned long big = 18446744073709551615
+int small = -1
+unsigned char byte = 171
+print($"[{n:x}] [{n:X}] [{n:x8}] [{big:X}] [{small:x}] [{byte:x}] [{0:x}] [{neg:x4}]")
+print($"[{n:5}] [{n:05}] [{neg:05}] [{n:+}] [{neg:+}] [{0:+}] [{n:+06}] [{big:+}]")
+print($"[{"ab":5}] [{true:6}] [{'z':3}] [{"日本":4}] [{"too long":3}]")
+double d = 2.675
+print($"[{d:.2}] [{d:.0}] [{d:.5}] [{0.125:.2}] [{0.375:.2}] [{1.5:.0}] [{2.5:.0}] [{-0.5:.0}] [{-0.001:.2}]")
+print($"[{1e21:.1}] [{123456789.987654321:.3}] [{5e-324:.3}] [{0.1:.20}] [{1.0 / 3.0:.17}]")
+double inf = 1.0 / 0.0 * 1e308 * 1e308
+print($"[{inf:.2}] [{-inf:.1}] [{(inf - inf):.3}] [{d:+.1}] [{-d:08.2}] [{d:+010.3}] [{d:9}]")
+float f = 0.1 as float
+print($"[{f}] [{f:.9}] [{f:+}] [{f:8}]")

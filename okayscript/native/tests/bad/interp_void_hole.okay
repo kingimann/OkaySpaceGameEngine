@@ -1,0 +1,4 @@
+// OS2150 (round E5): a hole holds a value
+function Nothing() {
+}
+print($"a {Nothing()} b")

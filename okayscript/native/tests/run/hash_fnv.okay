@@ -1,0 +1,18 @@
+// okay.hash (round E5): the one 64-bit FNV-1a, against the algorithm's published test values (FNV-1a 64 of "" is the
+// offset basis 14695981039346656037, of "a" 0xaf63dc4c8601ec8c = 12638187200555641996, of "foobar"
+// 0x85944171f73967e8 = 9625390261332436968), and SplitMix64's finalizer (Mix of 0 is 0xe220a8397b1dcdaf =
+// 16294208416658607535, the first output of SplitMix64 seeded with 0).
+import okay.hash
+
+print(hash.Fnv1a(""))
+print(hash.Fnv1a("a"))
+print(hash.Fnv1a("foobar"))
+string s = string("foo")
+unsigned long h = hash.Fnv1a(s)
+unsafe {
+    string_view rest = "bar"
+    print(hash.Fnv1aBytes(rest.Data(), rest.length, h))  // going on from "foo": the hash of "foobar"
+}
+print(hash.Mix(0))
+print($"{hash.FNV_OFFSET:x} {hash.FNV_PRIME:x}")
+print(hash.HashStr("okay") == "okay".Hash())

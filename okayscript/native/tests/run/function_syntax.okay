@@ -25,8 +25,8 @@ struct Counter : Shape {
 }
 
 class Node {
-    string_view name
-    constructor(string_view n) { name = n }
+    string name  // its own copy: a class object cannot keep a view of its caller's text (round E5, the view rule)
+    constructor(string_view n) { name = string(n) }
     destructor() { print(name) }
 }
 

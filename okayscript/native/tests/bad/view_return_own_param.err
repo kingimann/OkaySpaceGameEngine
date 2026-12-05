@@ -1,0 +1,1 @@
+bad/view_return_own_param.okay:3:12: error OS2157: this returns a view of `s`, which ends with this function: return a string (string(..)) instead, or take the text as a parameter

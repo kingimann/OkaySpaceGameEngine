@@ -1,0 +1,10 @@
+module m
+// OS2156 (round E5): a module variable outlives every local string
+var last = ""
+function Remember(ref string s) {
+    last = s.AsStr()
+}
+function main() {
+    string s = string("abc")
+    Remember(ref s)
+}

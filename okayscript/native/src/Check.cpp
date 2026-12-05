@@ -2161,7 +2161,11 @@ private:
         const Type* ft = Check(callee, nullptr);
         if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
             Fail("OS2002", callee.line, callee.col, "`" + callee.text + "` is a variable, not a function");
-        return CallValue(e, ft);
+        const Type* r = CallValue(e, ft);
+        if (fn && callee.kind == ExprKind::Name && callee.var >= 0)  // round E5: a borrowing lambda kept here may have
+            for (int c : fn->vars[static_cast<std::size_t>(callee.var)].closureCaps)  // changed what it captures
+                StaleViews(c, e.line, e.col);
+        return r;
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -3123,6 +3127,7 @@ private:
         v.type = t;
         v.line = line;
         v.readOnly = readOnly;
+        v.depth = static_cast<int>(scopes.size());
         int idx = static_cast<int>(fn->vars.size());
         fn->vars.push_back(v);
         scopes.back()[name] = idx;
@@ -3177,6 +3182,7 @@ private:
         for (std::size_t i = 0; i < outer && i < end.moved.size(); ++i) {
             if (!end.moved[i].first) continue;
             if (i < before.moved.size() && before.moved[i].first) continue;
+            if (!fn->vars[i].viewRoots.empty()) continue;  // a view: ViewLoopEnd decides (only one read in the loop matters)
             Fail("OS2059", end.moved[i].first, end.moved[i].second,
                  "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
                  "again before the round ends, or `break` after the move)");
@@ -3227,6 +3233,14 @@ private:
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
+            if (keepsBorrow)  // round E5: calling it may change what it captures
+                for (const auto& k : s.expr->kids)
+                    if (k->var >= 0) fn->vars[static_cast<std::size_t>(s.var)].closureCaps.push_back(k->var);
+            if (s.expr && SeesText(t)) {  // round E5, the view rule: what the new variable looks into
+                std::vector<int> roots;
+                ViewRoots(*s.expr, roots);
+                KeepView(roots, s.var, false, *s.expr, "`" + s.name + "`");
+            }
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
             else if (static_cast<std::size_t>(s.var) < flow.set.size()) flow.set[static_cast<std::size_t>(s.var)] = 0;
@@ -3274,6 +3288,13 @@ private:
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
+                if (SeesText(t)) {  // round E5, the view rule: the place now looks into what the value looks into
+                    std::vector<int> roots;
+                    ViewRoots(*s.expr, roots);
+                    bool shared = false;
+                    int root = TargetRoot(target, shared);
+                    KeepView(roots, root, shared, *s.expr, "`" + PlaceText(target) + "`");
+                }
             } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
@@ -3333,6 +3354,7 @@ private:
         }
         case StmtKind::While: {
             // `while (x is Has(v))`: v is in the body only (round E1, X13)
+            ViewLoop viewLoop(*this);
             bool binds = TestsWithIs(*s.expr);
             std::size_t outer = fn->vars.size();  // the names the condition gives are set again by each test
             if (binds) {
@@ -3349,6 +3371,7 @@ private:
             loops.pop_back();
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             flow = before;
             // `while (true)` is only left by `break` or `return`.
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
@@ -3357,6 +3380,7 @@ private:
         }
         case StmtKind::DoWhile: {
             // The body runs at least once, so what it sets is set after the loop; `continue` goes to the condition.
+            ViewLoop viewLoop(*this);
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
@@ -3366,6 +3390,7 @@ private:
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             Condition(*s.expr);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
@@ -3373,6 +3398,7 @@ private:
         case StmtKind::For: {
             scopes.emplace_back();
             if (s.init) Statement(*s.init);
+            ViewLoop viewLoop(*this);
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
             Flow before = flow;
@@ -3385,6 +3411,7 @@ private:
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             if (s.step) Statement(*s.step);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             flow = before;
             if (forever) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
@@ -3429,6 +3456,17 @@ private:
                     fn->vars[static_cast<std::size_t>(frozen)].frozenAt = s.line;
                 }
             }
+            ViewLoop viewLoop(*this);
+            if (ct == strT || ct->kind == Type::Kind::Slice) {  // round E5: the loop walks a view; what it looks into
+                std::vector<int> roots;                          // cannot change inside the loop
+                ViewRoots(*s.expr, roots);
+                if (!roots.empty()) {
+                    int each = NewVar("$each" + std::to_string(++interpCount_), strT, s.line, true, s.col);
+                    MarkSet(each);
+                    KeepView(roots, each, false, *s.expr, "`foreach`");
+                    viewLoops_.back().insert(each);
+                }
+            }
             std::size_t outer = fn->vars.size();
             scopes.emplace_back();
             if (!s.idxName.empty()) {
@@ -3450,6 +3488,7 @@ private:
             loops.pop_back();
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, fn->vars.size(), s);
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
@@ -3586,6 +3625,7 @@ private:
                     if (fn->decl && fn->decl->generated && rt != fn->result && !(s.expr->isConst && rt->IsInt()))
                         FailAt("OS2014", *s.expr, "a top-level `return` gives the exit code: an int, found " + rt->name);
                     Require(*s.expr, rt, fn->result);
+                    if (SeesText(fn->result)) ReturnView(*s.expr);  // round E5, the view rule
                     returning_ = true;  // a class reference in a local moves out instead of being counted (design note 38)
                     Consume(*s.expr, true);
                     returning_ = false;
@@ -4001,6 +4041,19 @@ private:
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
             e.toSlice = true;
+            return;
+        }
+        if (to == strT && IsTextString(from)) {
+            // round E5 (X28, owner default 9): a string where a string_view is wanted is read as its view, `s.AsStr()`;
+            // the view rule (ViewRoots) keeps that view from outliving the string or seeing it change
+            auto recv = std::make_unique<Expr>(std::move(e));
+            recv->prechecked = true;
+            recv->ty = from;
+            Expr view = MakeNode(ExprKind::Call, recv->line, recv->col);
+            view.parens = recv->parens;
+            ToMethodCall(view, std::move(recv), "AsStr", {});
+            e = std::move(view);
+            Check(e, strT);
             return;
         }
         if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
@@ -4735,8 +4788,15 @@ private:
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+            if (!fn->vars[static_cast<std::size_t>(v)].viewRoots.empty())
+                for (auto& reads : viewLoops_) reads.insert(v);  // read in a loop (the view rule's loop check)
             if (MovedAt(v).first) {
                 const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+                if (!vi.viewRoots.empty())  // round E5: a view whose string changed since
+                    Fail("OS2155", e.line, e.col, "`" + e.text + "` looks into " + RootNames(vi.viewRoots) + ", which was changed, "
+                                                      "moved or lent to be changed on line " + std::to_string(MovedAt(v).first) +
+                                                      ": a view cannot be used after its string changes (its bytes may have "
+                                                      "moved); take the view again, or keep a copy with string(" + e.text + ")");
                 if (vi.lentFrom >= 0)  // round E1: a pattern's name into a variable changed since
                     Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
                                                       "`, which was changed, moved or lent on line " + std::to_string(MovedAt(v).first) +
@@ -5275,6 +5335,12 @@ private:
                 else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
+                else if (IsTextString(t)) {  // round E5: a string's bytes, through its view (no second string)
+                    e.kids[1]->ty = t;
+                    e.kids[1]->prechecked = true;
+                    Require(*e.kids[1], t, strT);
+                    e.callee = printFn["PrintStr"];
+                }
                 else if (IsDynamic(t)) {  // its JSON text (design note 62)
                     e.kids[1]->ty = t;
                     e.kids[1]->prechecked = true;
@@ -5458,6 +5524,7 @@ private:
             Args(e, g, 1, callee);
             Consume(base, mode == ParamMode::Own);
             ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
+            ViewCallCheck(e, g, 1);
             e.callee = m->second;
             return g.result;
         }
@@ -6120,6 +6187,7 @@ private:
                     Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
                 Args(e, g, 1, callee, &pre);
                 ExclusiveCheck(e, nullptr);
+                ViewCallCheck(e, g, 1);
                 e.callee = init->second;
                 return t;
             }
@@ -6880,6 +6948,7 @@ private:
         FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
+        ViewCallCheck(e, g, 0);
         e.callee = idx;
         return g.result;
     }
@@ -8046,6 +8115,399 @@ private:
         e = std::move(call);
         return Call(e);
     }
+    // ---- the view rule (round E5, design note 69; owner default 9 of the expressiveness plan): a string_view taken
+    // from a string cannot outlive the string or be used after it changes. Each variable that can hold a view keeps
+    // the roots it may look into (VarInfo::viewRoots); changing, moving or lending a root with `ref` makes those
+    // variables unusable until they are set again (StaleViews, the same flow as moves); a view is kept only where its
+    // roots live at least as long (KeepView); a function returns only views of what its caller gave it (ReturnView).
+    // Conservative: a call that returns a view is taken to look into every string and view it was given.
+    std::map<const Type*, char> seesText_, ownsText_;
+    // Whether a value of type t can hold a string_view (a view, or a struct, enum, array, List.. holding one; a
+    // function value, which may have captured one; an interface value, which may box one).
+    bool SeesText(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        auto f = seesText_.find(t);
+        if (f != seesText_.end()) return f->second != 0;
+        bool r = false;
+        switch (t->kind) {
+        case Type::Kind::Str:
+        case Type::Kind::Func:
+        case Type::Kind::Iface: r = true; break;
+        case Type::Kind::Slice:
+        case Type::Kind::Array:
+        case Type::Kind::Ptr: r = SeesText(t->elem, depth + 1); break;
+        case Type::Kind::Struct:
+            if (!t->isClass)
+                for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                    if (SeesText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Enum:
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (SeesText(fi.type, depth + 1)) r = true;
+            break;
+        default: break;
+        }
+        if (depth == 0) seesText_[t] = r;
+        return r;
+    }
+    // Whether a value of type t owns text bytes a view could be taken of (a string, or a struct, array, List.. of them).
+    bool OwnsText(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        if (IsTextString(t)) return true;
+        auto f = ownsText_.find(t);
+        if (f != ownsText_.end()) return f->second != 0;
+        bool r = false;
+        switch (t->kind) {
+        case Type::Kind::Array:
+        case Type::Kind::Ptr: r = OwnsText(t->elem, depth + 1); break;
+        case Type::Kind::Struct:
+            if (t->isClass) {
+                r = true;  // an object may hold strings: a view into it is a view of shared memory
+                break;
+            }
+            for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (OwnsText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Enum:
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (OwnsText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Iface: r = true; break;
+        default: break;
+        }
+        if (depth == 0) ownsText_[t] = r;
+        return r;
+    }
+    static void AddRoot(std::vector<int>& out, int r) {
+        if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+    }
+    // A variable whose value comes from outside this function: a parameter (the caller's), or a lambda's capture.
+    bool Outside(int v) const {
+        if (v < 0) return false;
+        const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+        if (vi.ownCopy) return true;
+        if (std::find(fn->capVars.begin(), fn->capVars.end(), v) != fn->capVars.end()) return true;
+        return vi.isParam;
+    }
+    // Whether returning a view rooted at v is allowed: a parameter not given with `own` (an own string ends here), or
+    // a view parameter, or a capture.
+    bool OutsideForReturn(int v) const {
+        if (!Outside(v)) return false;
+        const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+        return !(vi.isParam && vi.mode == ParamMode::Own && !const_cast<Checker*>(this)->SeesText(vi.type));
+    }
+    // The owners of the bytes a view of the string (or string-holding value) `e` would look into.
+    void PlaceRoots(const Expr& e, std::vector<int>& out) {
+        switch (e.kind) {
+        case ExprKind::Name:
+            if (e.var >= 0 && e.global < 0) {
+                AddRoot(out, e.var);
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(e.var)];
+                if (vi.isRef && vi.lentFrom >= 0) AddRoot(out, vi.lentFrom);  // a `match` name inside that variable
+                for (int r : vi.viewRoots) AddRoot(out, r);  // a `ref` view-holder's own roots
+            }
+            return;
+        case ExprKind::Field:
+            if (e.kids.empty() || !e.kids[0]) return;
+            if (e.kids[0]->ty && e.kids[0]->ty->isClass) {  // inside a class object: shared memory
+                AddRoot(out, kRootShared);
+                PlaceRoots(*e.kids[0], out);
+                return;
+            }
+            PlaceRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Index:
+            if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Array) PlaceRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Cast: PlaceRoots(*e.kids[0], out); return;
+        case ExprKind::Unary: return;  // `*p`: unsafe code's own memory
+        case ExprKind::Call:
+            if (e.refPlace) {  // a `ref` result: a place inside what the call was given
+                CallArgRoots(e, out, true);
+                return;
+            }
+            AddRoot(out, kRootTemp);
+            return;
+        default:
+            if (IsTemporary(e) || e.kind == ExprKind::Interp) AddRoot(out, kRootTemp);
+            return;
+        }
+    }
+    // What a call's result may look into: every string it was lent (not given with `own`), the roots of every view it
+    // was given, and shared memory when it was given a class object.
+    void CallArgRoots(const Expr& e, std::vector<int>& out, bool placesOnly = false) {
+        std::vector<const Expr*> args;
+        if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
+            args.push_back(e.kids[0]->kids[0].get());
+        for (std::size_t i = 1; i < e.kids.size(); ++i) args.push_back(e.kids[i].get());
+        const FuncInfo* g = e.callee >= 0 && e.builtin == kNoBuiltin ? &P.funcs[static_cast<std::size_t>(e.callee)] : nullptr;
+        // a constructor call `T(args)`: its args are the Init method's parameters after `this`
+        const std::size_t shift = g && g->methodOf >= 0 && e.kids[0]->kind != ExprKind::Field ? 1 : 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const Expr& a = *args[i];
+            if (!a.ty) continue;
+            // the parameter's mode (`this` is parameter 0 of a method, as it is args[0] here); an enum case's values
+            // are given to it
+            const std::size_t p = i + shift;
+            const bool own = a.ownArg || e.builtin == kEnumMake || (g && p < g->modes.size() && g->modes[p] == ParamMode::Own);
+            const bool object = a.ty->isClass || a.ty->kind == Type::Kind::Iface;
+            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func))
+                continue;  // an object in, an object out (`Shape t = Bigger(c)`): a reference, not a view of its text
+            if (!placesOnly && SeesText(a.ty)) ViewRoots(a, out);
+            if (!own && OwnsText(a.ty)) {
+                if (object) AddRoot(out, kRootShared);
+                PlaceRoots(a, out);
+            }
+        }
+    }
+    // What the value `e` (of a type that can hold a view) may look into.
+    void ViewRoots(const Expr& e, std::vector<int>& out) {
+        if (!e.ty) return;
+        switch (e.kind) {
+        case ExprKind::Name:
+            if (e.var >= 0 && e.global < 0 && SeesText(e.ty)) {
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(e.var)];
+                if (Outside(e.var)) AddRoot(out, kRootCaller);
+                for (int r : vi.viewRoots) AddRoot(out, r);
+                if (vi.isRef && vi.lentFrom >= 0) {  // a `match` name inside a variable: that variable's views
+                    for (int r : fn->vars[static_cast<std::size_t>(vi.lentFrom)].viewRoots) AddRoot(out, r);
+                    if (Outside(vi.lentFrom)) AddRoot(out, kRootCaller);
+                }
+            }
+            return;
+        case ExprKind::Field:
+        case ExprKind::Index:
+            if (!SeesText(e.ty) || e.kids.empty() || !e.kids[0]) return;
+            if (e.kids[0]->ty && e.kids[0]->ty->isClass) return;  // a class object holds only views of static text
+            ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Slice:
+            if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Str) ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Cast:
+            ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::IfExpr:
+        case ExprKind::MatchExpr:
+        case ExprKind::Coalesce:
+        case ExprKind::With:
+        case ExprKind::StructLit:
+        case ExprKind::ArrayLit:
+        case ExprKind::Lambda:
+            for (const auto& k : e.kids)
+                if (k) ViewRoots(*k, out);
+            if (e.orElse) ViewRoots(*e.orElse, out);
+            return;
+        case ExprKind::Call:
+            if (!SeesText(e.ty) && !e.refPlace) return;
+            CallArgRoots(e, out);
+            if (e.orElse) ViewRoots(*e.orElse, out);
+            return;
+        default:
+            return;
+        }
+    }
+    std::string RootNames(const std::vector<int>& roots) const {
+        std::string names;
+        for (int r : roots) {
+            std::string n = r == kRootTemp     ? "a new string"
+                            : r == kRootShared ? "a string inside a class object"
+                            : r == kRootCaller ? "the caller's text"
+                                               : "`" + fn->vars[static_cast<std::size_t>(r)].name + "`";
+            if (r >= 0 && fn->vars[static_cast<std::size_t>(r)].name.compare(0, 1, "$") == 0) continue;  // a hidden one
+            names += (names.empty() ? "" : ", ") + n;
+        }
+        return names.empty() ? "a string" : names;
+    }
+    static std::string PlaceText(const Expr& e) {
+        if (e.kind == ExprKind::Name) return e.text;
+        if (e.kind == ExprKind::Field && !e.kids.empty() && e.kids[0]) return PlaceText(*e.kids[0]) + "." + e.text;
+        if (e.kind == ExprKind::Index && !e.kids.empty() && e.kids[0]) return PlaceText(*e.kids[0]) + "[..]";
+        return "..";
+    }
+    // The local variable a place is inside (-1: a module variable; -2: memory unsafe code reaches through a pointer,
+    // which the rule leaves to that code, as a List's items); `shared`: it is reached through a class object.
+    int TargetRoot(const Expr& target, bool& shared) {
+        const Expr* t = &target;
+        shared = false;
+        while (t) {
+            if (t->kind == ExprKind::Name) return t->global >= 0 ? -1 : t->var;
+            if (t->kind == ExprKind::Unary) return -2;  // `*p = v`: unsafe code's own memory
+            if (t->kind == ExprKind::Field || t->kind == ExprKind::Index) {
+                if (t->kids.empty() || !t->kids[0]) return -1;
+                if (t->kids[0]->ty && t->kids[0]->ty->isClass) shared = true;
+                if (t->kids[0]->ty && t->kids[0]->ty->kind == Type::Kind::Ptr) return -2;  // `p[i] = v`, `p.f = v` (unsafe)
+                t = t->kids[0].get();
+                continue;
+            }
+            if (t->kind == ExprKind::Call && t->refPlace) {  // `list.At(i) = v`: inside the receiver
+                if (t->kids[0]->kind == ExprKind::Field && !t->kids[0]->kids.empty()) {
+                    t = t->kids[0]->kids[0].get();
+                    continue;
+                }
+                return -1;
+            }
+            return -1;
+        }
+        return -1;
+    }
+    // A value that looks into `roots` is kept in the place rooted at `target` (a local variable or parameter; -1 a
+    // module variable or other memory; `shared`: inside a class object).
+    void KeepView(const std::vector<int>& roots, int target, bool shared, const Expr& at, const std::string& what) {
+        if (roots.empty() || !fn || target == -2) return;
+        for (int r : roots)
+            if (r == kRootTemp)
+                FailAt("OS2156", at, what + " would keep a view of a new string that ends with this statement: keep the "
+                                       "string in a variable first, or a copy of the text (string(..))");
+        for (int r : roots)
+            if (r == kRootShared)
+                FailAt("OS2156", at, what + " would keep a view of a string inside a class object, which any holder of the "
+                                       "object can change: keep a copy of the text (string(..)) instead");
+        if (target < 0 || shared)
+            FailAt("OS2156", at, what + " would keep a view of " + RootNames(roots) + " in " +
+                                     (shared ? "a class object" : "a module variable") +
+                                     ", which can outlive it: keep a copy of the text (string(..)) instead");
+        VarInfo& tv = fn->vars[static_cast<std::size_t>(target)];
+        for (int r : roots) {
+            if (r >= 0 && r != target && Outside(target)) {
+                const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
+                if (rv.isParam && rv.mode == ParamMode::Ref && !SeesText(rv.type))  // a call lends it to be filled
+                    FailAt("OS2156", at, what + " would keep a view of `" + rv.name + "`, a `ref` parameter its caller "
+                                           "goes on changing: keep a copy of the text (string(..)) instead");
+            }
+            if (r == target || r == kRootCaller || OutsideForReturn(r)) continue;
+            const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
+            if (Outside(target))
+                FailAt("OS2156", at, what + " belongs to this function's caller and would keep a view of `" + rv.name +
+                                       "`, which ends with this function: keep a copy of the text (string(..)) instead");
+            if (rv.depth > tv.depth)
+                FailAt("OS2156", at, what + " lives longer than `" + rv.name + "` (declared in a block inside), so it would "
+                                       "keep a view of it after it ends: keep a copy of the text (string(..)) instead");
+        }
+        for (int r : roots)
+            if (r != target) AddRoot(tv.viewRoots, r);
+    }
+    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures).
+    void ReturnView(const Expr& e) {
+        std::vector<int> roots;
+        ViewRoots(e, roots);
+        for (int r : roots) {
+            if (r == kRootShared || r == kRootCaller) continue;  // the caller's (an object it gave is shared there)
+            if (r == kRootTemp)
+                FailAt("OS2157", e, "this returns a view of a new string that ends with this statement: return a string "
+                                    "(string(..)) instead");
+            if (!OutsideForReturn(r))
+                FailAt("OS2157", e, "this returns a view of `" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
+                                    "with this function: return a string (string(..)) instead, or take the text as a parameter");
+        }
+    }
+    // v changed, moved or was lent with `ref`: the variables that look into it cannot be read until they are set again.
+    void StaleViews(int v, int line, int col) {
+        if (v < 0 || !fn) return;
+        for (std::size_t i = 0; i < fn->vars.size(); ++i) {
+            const auto& r = fn->vars[i].viewRoots;
+            if (static_cast<int>(i) != v && std::find(r.begin(), r.end(), v) != r.end()) MarkMoved(static_cast<int>(i), line, col);
+        }
+    }
+    // The variables holding views that a loop reads (in its condition or body): one that is unusable at the end of a
+    // round would be read unusable in the next.
+    std::vector<std::set<int>> viewLoops_;
+    struct ViewLoop {
+        Checker& c;
+        explicit ViewLoop(Checker& ch) : c(ch) { c.viewLoops_.emplace_back(); }
+        ~ViewLoop() { c.viewLoops_.pop_back(); }
+    };
+    void ViewLoopEnd(const Flow& before, const Flow& end, std::size_t outer, const Stmt& s) {
+        if (end.dead || viewLoops_.empty()) return;
+        for (int v : viewLoops_.back()) {
+            std::size_t i = static_cast<std::size_t>(v);
+            if (i >= outer || i >= end.moved.size() || !end.moved[i].first) continue;
+            if (i < before.moved.size() && before.moved[i].first) continue;
+            const VarInfo& vi = fn->vars[i];
+            const bool walk = vi.name.compare(0, 5, "$each") == 0 || vi.name.compare(0, 5, "$walk") == 0;
+            Fail("OS2155", end.moved[i].first, end.moved[i].second,
+                 walk ? "this changes " + RootNames(vi.viewRoots) + " while the `foreach` on line " + std::to_string(s.line) +
+                            " walks a view of it (its bytes may move): change a copy, or collect the changes and make them "
+                            "after the loop"
+                      : "this changes " + RootNames(vi.viewRoots) + " inside the loop, and `" + vi.name + "` looks into it and "
+                            "is read in the loop: the next round would read it after the change (take the view again "
+                            "inside the loop)");
+        }
+    }
+    // A call (round E5, the view rule): what it is lent to change cannot be looked into by its other arguments; a place
+    // it is lent with `ref` may keep the views the others give it; what borrowing lambdas it is given capture may
+    // change; a function value given away with `own` cannot take views with it.
+    void ViewCallCheck(Expr& call, const FuncInfo& g, std::size_t first) {
+        if (!fn) return;
+        auto mode = [&](std::size_t k) {  // the mode of parameter k (0: the first argument after the receiver)
+            std::size_t p = first + k;
+            return p < g.modes.size() ? g.modes[p] : ParamMode::Read;
+        };
+        struct Arg {
+            Expr* e;
+            bool ref;
+            bool own;
+        };
+        std::vector<Arg> args;
+        if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 && !call.kids[0]->kids.empty())
+            args.push_back({call.kids[0]->kids[0].get(), call.thisMode == static_cast<int>(ParamMode::Ref),
+                            call.thisMode == static_cast<int>(ParamMode::Own)});
+        for (std::size_t i = 1; i < call.kids.size(); ++i)
+            args.push_back({call.kids[i].get(), call.kids[i]->refArg || mode(i - 1) == ParamMode::Ref,
+                            call.kids[i]->ownArg || mode(i - 1) == ParamMode::Own});
+        std::vector<std::vector<int>> roots(args.size());
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            Expr& a = *args[i].e;
+            if (!a.ty) continue;
+            if (SeesText(a.ty)) ViewRoots(a, roots[i]);
+            if (args[i].own && a.ty->kind == Type::Kind::Func && !roots[i].empty())
+                FailAt("OS2158", a, "this function value looks into " + RootNames(roots[i]) + " and is given away (`own`): "
+                                    "it could run after that changed; capture a copy of the text (string(..)) instead");
+        }
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            Expr& a = *args[i].e;
+            std::vector<int> changed;  // what this argument lets the call change
+            if (args[i].ref) {
+                bool shared = false;
+                int r = TargetRoot(a, shared);
+                if (r >= 0) changed.push_back(r);
+            }
+            if (a.kind == ExprKind::Lambda && a.borrowing)
+                for (const auto& k : a.kids)
+                    if (k && k->var >= 0) changed.push_back(k->var);
+            if (a.kind == ExprKind::Name && a.var >= 0)
+                for (int c : fn->vars[static_cast<std::size_t>(a.var)].closureCaps) changed.push_back(c);
+            for (int c : changed)
+                for (std::size_t j = 0; j < args.size(); ++j)
+                    if (j != i && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end())
+                        FailAt("OS2155", *args[j].e, "this view looks into `" + fn->vars[static_cast<std::size_t>(c)].name +
+                                                         "`, which the same call may change (its bytes may move): copy the "
+                                                         "text first (string(..))");
+            if (args[i].ref && a.ty && SeesText(a.ty)) {  // a place lent with `ref` may keep what the others look into
+                std::vector<int> given;
+                for (std::size_t j = 0; j < args.size(); ++j) {
+                    if (j == i || !args[j].e->ty) continue;
+                    for (int r : roots[j]) AddRoot(given, r);
+                    if (!args[j].own && !args[j].ref && OwnsText(args[j].e->ty)) {  // lent to read: may be kept
+                        if (args[j].e->ty->isClass || args[j].e->ty->kind == Type::Kind::Iface) AddRoot(given, kRootShared);
+                        PlaceRoots(*args[j].e, given);
+                    }
+                }
+                given.erase(std::remove(given.begin(), given.end(), kRootShared), given.end());  // only read in the call
+                bool shared = false;
+                int r = TargetRoot(a, shared);
+                std::vector<int> keep;
+                for (int g : given)
+                    if (g != r) keep.push_back(g);
+                if (!keep.empty() && r >= 0 && !shared) KeepView(keep, r, shared, *args[i].e, "`" + PlaceText(a) + "`");
+            }
+            for (int c : changed)
+                if (!args[i].ref) StaleViews(c, call.line, call.col);  // a borrowing lambda may have changed it
+        }
+    }
+
     // `v.Trim()`, `s.Split(",")` (round E5, X8): a public function of okay.text whose first parameter is a string_view,
     // called with the receiver (a string's view) first. Null when okay.text has no such function.
     const Type* TextMethod(Expr& e, const std::string& member, const Type* bt, Expr& callee) {
@@ -8709,6 +9171,7 @@ private:
         if (v < 0) return;
         for (std::size_t i = 0; i < fn->vars.size(); ++i)
             if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
+        StaleViews(v, line, col);
     }
 
     // Whether the pattern names a value.

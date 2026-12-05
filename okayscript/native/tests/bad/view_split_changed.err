@@ -1,0 +1,1 @@
+bad/view_split_changed.okay:4:5: error OS2155: this changes `s` while the `foreach` on line 3 walks a view of it (its bytes may move): change a copy, or collect the changes and make them after the loop

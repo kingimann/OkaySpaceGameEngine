@@ -156,7 +156,16 @@ struct VarInfo {
     // A name a `match` or `is` pattern gives that points into the local variable lentFrom (round E1): it cannot be
     // used after that variable is changed, moved or lent with `ref` (what it pointed at may be gone).
     int lentFrom = -1;
+    // The view rule (round E5, design note 69): the variables whose bytes this value may look into (a string_view, or a
+    // value that holds one), kRootShared for a string inside a class object, kRootTemp for a new string of a statement;
+    // when one of them changes, moves or is lent with `ref`, this variable cannot be read again until it is set again.
+    std::vector<int> viewRoots;
+    int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
+    std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
 };
+constexpr int kRootTemp = -10;    // a new string that ends with its statement
+constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
+constexpr int kRootCaller = -12;  // what a parameter's views look into: the caller's, unchanged while this function runs
 
 struct FuncInfo {
     std::string name;

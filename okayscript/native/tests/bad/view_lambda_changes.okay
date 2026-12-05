@@ -1,0 +1,6 @@
+// OS2155 (round E5): calling a lambda that changes the string it captures ends the views of that string
+string s = string("abc")
+var grow = () => s.Append("def")
+string_view v = s.AsStr()
+grow()
+print(v)

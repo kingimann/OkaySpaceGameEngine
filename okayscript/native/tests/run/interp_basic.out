@@ -1,0 +1,17 @@
+ship hp=-7 id=18446744073709551615 speed=0.1 scale=0.1
+alive=true first=s kind=Rock shot=Hit(3) at=Point { x = 1, y = -2 }
+counts=[1, 2, 3] list=[4, 5]
+{braces} and } alone, a tab	here, a quote " and ☺
+down 5 4
+lines: -7
+and ship
+1: go x3
+2: stop x4
+
+123 then 123
+twice 4 is 8
+failed
+0
+row 0: 0
+row 1: 1
+row 2: 4

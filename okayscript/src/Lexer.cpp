@@ -191,8 +191,12 @@ std::vector<InterpPiece> SplitInterpolation(const std::string& tpl, bool rawEsca
         for (++i; i < tpl.size(); ++i) {
             const char h = tpl[i];
             if (quote) {
-                if (h == '\\' && i + 1 < tpl.size()) hole.text += tpl[i++];
-                else if (h == quote) quote = 0;
+                if (h == '\\' && i + 1 < tpl.size()) {  // an escape: both bytes stay, the second one is not the quote
+                    hole.text += h;
+                    hole.text += tpl[++i];
+                    continue;
+                }
+                if (h == quote) quote = 0;
             } else if (h == '"' || h == '\'') {
                 quote = h;
             } else if (h == '{') {

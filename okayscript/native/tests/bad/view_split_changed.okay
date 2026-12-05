@@ -1,0 +1,6 @@
+// OS2155 (round E5): text.Split walks views of the string, so it cannot change inside that loop
+string s = string("a,b,c")
+foreach (part in s.Split(",")) {
+    s.Clear()
+    print(part)
+}

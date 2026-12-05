@@ -1,0 +1,6 @@
+// OS2157 (round E5): a function cannot return a view of its own string (it ends when the function does)
+function Name() -> string_view {
+    string s = string("local")
+    return s.AsStr()
+}
+print(Name())

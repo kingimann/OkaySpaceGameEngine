@@ -1,0 +1,7 @@
+// OS2158 (round E5): a function value that looks into a local string cannot be given away with `own`
+function Later(own () => unsigned long f) -> unsigned long {
+    return f()
+}
+string s = string("abc")
+string_view v = s.AsStr()
+print(Later(own () => v.length))

@@ -1,0 +1,5 @@
+// OS2157 (round E5): a string given with `own` ends with the function, so no view of it can be returned
+function First(own string s) -> string_view {
+    return s.AsStr()
+}
+print(First(string("x")))

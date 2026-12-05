@@ -1436,7 +1436,7 @@ void Parse(const std::vector<Token>& toks, Program& out) {
     p.File();
 }
 
-// ---- Tokens: the shared OkayScript lexer ----------------------------------------------------------------------------
+// ---- Tokens: from the shared OkayScript lexer
 // Since 2026-12-05 this front end has no lexer of its own (engine/src/Script/Lexer.cpp was deleted): it reads with
 // okayscript::Lexer in its engine dialect (okayscript/include/okayscript/Lexer.hpp, LexOptions::engine) and only turns
 // the shared token kinds into this parser's T, with this language's keywords.

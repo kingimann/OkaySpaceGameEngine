@@ -222,7 +222,8 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
 - **Prefer arrays and structs held by value in hot loops.** Fields of a local struct are kept in registers when its
   address is only used for fixed offsets.
 - **Keep hot functions small** (under about 80 IR instructions for a leaf called in a loop): they are inlined in
-  `--release`.
+  `--release`. `return if (c) a else b` and an `if` with a `return` on each side compile to the same code (the
+  compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better.
 - **`switch` on close-together values** becomes a jump table (one compare and one jump).
 - **Avoid function values in the hottest loop** when a direct call would do: calls through a function value are not
   inlined yet (`List.SortBy` with a lambda pays a call per comparison).

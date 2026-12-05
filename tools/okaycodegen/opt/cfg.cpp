@@ -267,35 +267,67 @@ void branchOnNot(Function& f) {
     }
 }
 
-// A jump (or a fall) into a block that is nothing but a branch takes a copy of that branch: on the way from a block
-// that has just set the branch's register to a constant the branch is decided there (the constant propagation folds
-// it), and a register copied from a compare becomes a compare and branch. This is what `a && b` and `a || b` used as
-// a condition need (their 0 or 1 is set on each path and tested once after the join).
-void copyBranchIntoJumps(Function& f) {
-    std::map<std::string, const Inst*> lone;
+// A jump (or a fall) into a block that is nothing but one terminator `lone` accepts takes a copy of that terminator.
+template <class Lone>
+void copyLoneIntoJumps(Function& f, Lone lone) {
+    std::map<std::string, const Inst*> only;
     for (const Block& b : f.blocks)
-        if (b.code.size() == 1 && b.code[0].op == Inst::Op::Br && b.code[0].label != b.name && b.code[0].label2 != b.name)
-            lone[b.name] = &b.code[0];
-    if (lone.empty()) return;
-    std::vector<std::pair<std::size_t, Inst>> add;  // (block, the branch to put at its end)
+        if (b.code.size() == 1 && lone(b)) only[b.name] = &b.code[0];
+    if (only.empty()) return;
+    std::vector<std::pair<std::size_t, Inst>> add;  // (block, the copy to put at its end)
     for (std::size_t i = 0; i < f.blocks.size(); ++i) {
         Block& b = f.blocks[i];
-        if (lone.count(b.name)) continue;
+        if (only.count(b.name)) continue;
         if (!b.code.empty() && b.code.back().op == Inst::Op::Jmp) {
-            auto it = lone.find(b.code.back().label);
-            if (it == lone.end()) continue;
+            auto it = only.find(b.code.back().label);
+            if (it == only.end()) continue;
             Inst copy = *it->second;
             copy.pos = b.code.back().pos;
             b.code.back() = copy;
         } else if (firstTerminator(b) < 0 && i + 1 < f.blocks.size()) {
-            auto it = lone.find(f.blocks[i + 1].name);
-            if (it == lone.end()) continue;
+            auto it = only.find(f.blocks[i + 1].name);
+            if (it == only.end()) continue;
             Inst copy = *it->second;
             if (!b.code.empty()) copy.pos = b.code.back().pos;
             add.emplace_back(i, copy);
         }
     }
     for (auto& p : add) f.blocks[p.first].code.push_back(p.second);
+}
+
+// A jump (or a fall) into a block that is nothing but a branch takes a copy of that branch: on the way from a block
+// that has just set the branch's register to a constant the branch is decided there (the constant propagation folds
+// it), and a register copied from a compare becomes a compare and branch. This is what `a && b` and `a || b` used as
+// a condition need (their 0 or 1 is set on each path and tested once after the join).
+void copyBranchIntoJumps(Function& f) {
+    copyLoneIntoJumps(f, [](const Block& b) {
+        return b.code[0].op == Inst::Op::Br && b.code[0].label != b.name && b.code[0].label2 != b.name;
+    });
+}
+
+// A jump (or a fall) into a block that is nothing but a return takes a copy of that return. An `if` value
+// (`return if (c) a else b`) and every other join that only returns its result write the result into one register on
+// each side and meet at a lone `ret`: with the return copied up, each side returns its own value (returnCopiedValue
+// and copy propagation then drop the copy), the join block is no longer reached, and the function is the same as the
+// one written with a return on each side (the inliner's size limits see the same count). A return copied is one
+// instruction for one jump, so no path gets longer.
+void copyReturnIntoJumps(Function& f) {
+    copyLoneIntoJumps(f, [](const Block& b) { return b.code[0].op == Inst::Op::Ret; });
+}
+
+// `mov v, X` (all 8 bytes) then `ret v` is `ret X`, as a `return X` is lowered (see copyReturnIntoJumps): the constant
+// propagation leaves float constants alone, so `return if (c) -INF else NAN` would otherwise keep copies the statement
+// form does not have. A plain copy moves the bits, so a float return may take it (the inliner copies float results
+// the same way).
+void returnCopiedValue(Function& f) {
+    for (Block& b : f.blocks) {
+        if (b.code.size() < 2 || b.code.back().op != Inst::Op::Ret || b.code.back().a.kind != Operand::Kind::Reg) continue;
+        Inst& r = b.code.back();
+        const Inst& mv = b.code[b.code.size() - 2];
+        if (mv.op == Inst::Op::Mov && mv.dst == r.a.reg && mv.extra >= 8 && (!mv.fp || r.fp) &&
+            mv.a.kind != Operand::Kind::None)
+            r.a = mv.a;  // the copy itself is left to eliminateDead (another block may still read its register)
+    }
 }
 
 void removeUnreachable(Function& f) {
@@ -455,6 +487,8 @@ void simplifyCfg(Function& f) {
         branchOnNot(f);
         threadJumps(f);
         copyBranchIntoJumps(f);
+        copyReturnIntoJumps(f);
+        returnCopiedValue(f);
         removeUnreachable(f);
         foldBranches(f);
         mergeBlocks(f);

@@ -208,7 +208,7 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 | Pass (file) | What it does | Level |
 |---|---|---|
 | `promote.cpp` | scalar replacement: a stack slot used only through fixed field offsets gets one register per field | 1 |
-| `cfg.cpp` | the control-flow graph and dominators; removes empty blocks and jumps to jumps; folds a `switch` on a known value; jump threading; **loop rotation** (the loop test copied to the bottom); **cold blocks** (panic paths) moved after the hot code | 1 |
+| `cfg.cpp` | the control-flow graph and dominators; removes empty blocks and jumps to jumps; folds a `switch` on a known value; jump threading; a jump to a block that only returns becomes that return (so `return if (c) a else b` is the same code as a `return` on each side, and is inlined the same way); **loop rotation** (the loop test copied to the bottom); **cold blocks** (panic paths) moved after the hot code | 1 |
 | `scalar.cpp` | constant folding, constant and copy propagation that follows only the branches that can be taken (Wegman and Zadeck's idea), algebra, copy coalescing | 1 |
 | `cse.cpp` | redundancy elimination over the dominator tree: repeated computations and loads, a compare a branch already decided (a bounds check after a loop test of the same index disappears), store-to-load forwarding, value ranges (drops `table[k & 63]`'s bounds check) | 1 |
 | `dce.cpp` | dead code removal from liveness | 1 |

@@ -1067,14 +1067,22 @@ uint32_t u32_at(const uint8_t* p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-std::vector<std::string> image_section_names(const std::vector<uint8_t>& image) {
-    std::vector<std::string> names;
-    if (image.size() < 0x40) return names;
+// Where an image's section table starts (file offset) and how many 40-byte headers it has (PE Format: "COFF File
+// Header", "Section Table"). The one reader of these fields for the tests below.
+struct SectionTable { size_t first; uint16_t count; };
+SectionTable image_section_table(const std::vector<uint8_t>& image) {
     const uint32_t pe = u32_at(image.data() + 0x3C);
     const uint16_t count = static_cast<uint16_t>(image[pe + 6] | (image[pe + 7] << 8));
     const uint16_t opt_size = static_cast<uint16_t>(image[pe + 20] | (image[pe + 21] << 8));
-    for (uint16_t i = 0; i < count; ++i) {
-        const size_t at = pe + 24u + opt_size + i * 40u;
+    return {pe + 24u + opt_size, count};
+}
+
+std::vector<std::string> image_section_names(const std::vector<uint8_t>& image) {
+    std::vector<std::string> names;
+    if (image.size() < 0x40) return names;
+    const SectionTable table = image_section_table(image);
+    for (uint16_t i = 0; i < table.count; ++i) {
+        const size_t at = table.first + i * 40u;
         if (at + 40 > image.size()) break;
         std::string name(reinterpret_cast<const char*>(image.data() + at), 8);
         names.push_back(name.substr(0, name.find('\0')));
@@ -1216,11 +1224,9 @@ uint64_t u64_at(const uint8_t* p) { return static_cast<uint64_t>(u32_at(p)) | (s
 
 // The file offset of an RVA, or 0 when no section's raw data holds it.
 size_t image_rva_offset(const std::vector<uint8_t>& image, uint32_t rva) {
-    const uint32_t pe = u32_at(image.data() + 0x3C);
-    const uint16_t count = static_cast<uint16_t>(image[pe + 6] | (image[pe + 7] << 8));
-    const uint16_t opt_size = static_cast<uint16_t>(image[pe + 20] | (image[pe + 21] << 8));
-    for (uint16_t i = 0; i < count; ++i) {
-        const uint8_t* h = image.data() + pe + 24u + opt_size + i * 40u;
+    const SectionTable table = image_section_table(image);
+    for (uint16_t i = 0; i < table.count; ++i) {
+        const uint8_t* h = image.data() + table.first + i * 40u;
         const uint32_t va = u32_at(h + 12), raw_size = u32_at(h + 16), raw_at = u32_at(h + 20);
         if (rva >= va && rva < va + raw_size) return raw_at + (rva - va);
     }

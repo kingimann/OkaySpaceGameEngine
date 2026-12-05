@@ -1,0 +1,43 @@
+// An `if` value returned (round E1) must compile to the same code as the same function written with a return on each
+// side (same_code/if_value.ref.okay): the same IR after optimisation, so the inliner takes it into its callers the
+// same way. Before the fix (opt/cfg.cpp copyReturnIntoJumps) the value form kept a join block, a copy and a jump, and
+// Up, which calls math.Trunc, stayed a call in Use's loop (okay.math's Ceil made raster_bench 0.93% slower).
+module if_value
+import okay.math
+
+function Up(double x) -> double {
+    double t = math.Trunc(x)
+    return if (x > t) t + 1.0 else t
+}
+
+// float constants: the constant propagation leaves them alone, so the copy into the result must go another way
+function Edge(double x) -> double {
+    if (x != x) {
+        return x
+    }
+    return if (x == 0.0) -math.INF else math.NAN
+}
+
+function Pick(int a, int lo, int hi) -> int {
+    if (a < lo) {
+        return lo
+    }
+    return if (a > hi) hi else a
+}
+
+function Order(long a, long b) -> int {
+    return if (a < b) -1 else if (a > b) 1 else 0
+}
+
+function Use(double x, int k) -> double {
+    double s = 0.0
+    for (int i = 0; i < k; i += 1) {
+        s = s + Up(x + (i as double)) + (Pick(i, 2, 7) as double) + (Order(i as long, 3) as double)
+    }
+    return s + Edge(x)
+}
+
+function main() {
+    print(Use(0.25, 10))
+    print(Up(2.5))
+}

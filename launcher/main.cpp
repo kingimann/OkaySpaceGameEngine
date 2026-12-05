@@ -129,7 +129,8 @@
 #include "CommandLineUI.hpp"   // Create > Command line: run okay inside the launcher, and "Open command line"
 #include "ChatPlacement.hpp"    // chat inside the launcher or popped out: the decisions (tested by launcher_tray)
 #include "FriendsList.hpp"      // the chat window's Friends list and your own status: the decisions (tested by launcher_friends)
-#include "TrayWin32.hpp"       // the system tray: TrayLogic.hpp decisions + the Win32 shell (Settings > Behavior)
+#include "TrayLogic.hpp"       // the system tray's decisions (Settings > Behavior)
+#include "TrayWin32.hpp"       // ...and the Win32 shell (shared/TrayWin32.cpp, shared with OkayInput.exe)
 #include "DesktopNotify.hpp"   // desktop notifications: the decisions and the queue (Settings > Chat & Notifications)
 #include "MemberModeration.hpp"   // kick / ban / unban / admin role for servers and group chats
 #ifdef OKAY_ENABLE_TEST_HOOKS
@@ -9054,7 +9055,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
 }
 
 // ---- The system tray (Settings > Behavior "Minimize to tray" / "Close to tray") ------------------------------
-// The decisions are in launcher/TrayLogic.hpp (tested by launcher_tray); the Win32 calls in launcher/TrayWin32.cpp.
+// The decisions are in launcher/TrayLogic.hpp (tested by launcher_tray); the Win32 calls in shared/TrayWin32.cpp.
 // The X button (and minimize, when the person turned "Minimize to tray" on) hides the launcher to the tray (it keeps
 // running: updates, downloads, friends, chat); a click on the icon brings it back; its right-click menu is
 // okaytray::BuildMenu. Every way back goes through RestoreLauncher (below). Off Windows the controller has no shell,
@@ -9119,7 +9120,7 @@ static bool TrayShiftHeld() {
 // itself (single-instance). Registered in main() before the hook can fire.
 static UINT          g_showMsg = 0;
 
-// The tray's own window (launcher/TrayWin32.cpp) and the backend's message hook both hand messages here, on the main
+// The tray's own window (shared/TrayWin32.cpp) and the backend's message hook both hand messages here, on the main
 // thread (the pump runs there). It only flags work for the main loop (the tray menu blocks, so it must not run inside a
 // window procedure). The icon's clicks only ever come through the tray window: SDL's hook never sees sent messages.
 static void TrayOnMessage(unsigned msg, uint64_t wParam, int64_t lParam) {   // okaytray::MessageSink

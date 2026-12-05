@@ -2,7 +2,7 @@
 // The launcher's system-tray behaviour (Settings > Behavior "Minimize to tray" / "Close to tray"), with no window system
 // in it: what the X button, minimize and the tray icon do, the tray menu and what each item does, re-adding the icon
 // after Explorer restarts, the watchdog that brings the window back when the icon is lost, and how slowly the loop runs
-// while the launcher is hidden. The Win32 calls sit behind TrayShell (launcher/TrayWin32.cpp on Windows; a fake in
+// while the launcher is hidden. The Win32 calls sit behind TrayShell (shared/TrayIcon.hpp; shared/TrayWin32.cpp on Windows; a fake in
 // tests/test_launcher_tray.cpp), so all of this is tested on Linux. Written from the owner's requests (2026-11-25) and
 // Microsoft's Shell_NotifyIcon / NOTIFYICONDATA documentation for the message values and the NOTIFYICON_VERSION_4
 // message layout; no outside code.
@@ -14,6 +14,7 @@
 //    button is a normal task-bar minimize unless the person turns the option on;
 //  - while hidden, the watchdog checks the icon; when it is gone and cannot be added again, the window comes back.
 #include "FriendsList.hpp"   // your own status (Online / Away / Invisible / Do not disturb)
+#include "TrayIcon.hpp"      // shared/: MenuItem, the icon messages, TrayShell (shared with OkayInput.exe)
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -66,16 +67,6 @@ constexpr int kMaxRecent = 5;
 constexpr int kStatusCount = okayfriends::kMyStatusCount;
 inline const char* StatusLabel(int s) { return okayfriends::MyStatusLabel(s); }
 
-struct MenuItem {
-    int id = kIdNone;             // 0 for a submenu's title
-    std::string label;
-    bool separatorBefore = false;
-    bool isDefault = false;       // drawn bold: what a click on the icon does
-    bool enabled = true;
-    bool checked = false;
-    std::vector<MenuItem> sub;    // non-empty: this item opens a submenu
-    bool radio = false;           // one of a group of choices (drawn with a round bullet when checked)
-};
 /// What the menu shows, read from the launcher when the menu opens.
 struct MenuState {
     bool chatPoppedOut = false;
@@ -90,9 +81,6 @@ struct MenuState {
     int friendsOnline = 0;                   // friends online now
     int unreadChats = 0;                     // conversations with unread messages
 };
-inline MenuItem Item(int id, const std::string& label, bool sepBefore = false, bool enabled = true) {
-    MenuItem m; m.id = id; m.label = label; m.separatorBefore = sepBefore; m.enabled = enabled; return m;
-}
 // ---- The Friends item (owner, 2026-11-25: "i dont see it in right click icon tray") ------------------------------
 /// "Friends (2 unread)" / "Friends (3 online)": opens the friends window where it was last used, popped out or inside
 /// the launcher (a popped-out window is shown and raised without bringing the launcher back). Greyed out signed out.
@@ -136,16 +124,6 @@ inline std::vector<MenuItem> BuildMenu(const MenuState& st) {
     m.push_back(Item(kIdSettings, "Settings", true));
     m.push_back(Item(kIdExit, "Exit OkaySpace"));
     return m;
-}
-/// Whether `id` is an enabled command somewhere in `items` (only those ids are acted on).
-inline bool HasEnabledId(const std::vector<MenuItem>& items, int id) {
-    if (id == kIdNone) return false;
-    for (const MenuItem& it : items) {
-        if (!it.enabled) continue;
-        if (it.id == id && it.sub.empty()) return true;
-        if (HasEnabledId(it.sub, id)) return true;
-    }
-    return false;
 }
 
 /// What a menu command asks the launcher to do (the main loop carries it out with the launcher's existing actions).
@@ -200,75 +178,6 @@ inline std::vector<ProjectEntry> MostRecentProjects(std::vector<ProjectEntry> al
     return all;
 }
 
-// ---- Tray icon messages ---------------------------------------------------------------------------------------------
-/// Messages the tray icon sends, from Microsoft's documentation: WM_CONTEXTMENU 0x007B, WM_MOUSEMOVE 0x0200,
-/// WM_LBUTTONDOWN 0x0201, WM_LBUTTONUP 0x0202, WM_LBUTTONDBLCLK 0x0203, WM_RBUTTONDOWN 0x0204, WM_RBUTTONUP 0x0205,
-/// NIN_SELECT = WM_USER 0x0400, NIN_KEYSELECT = WM_USER + 1.
-constexpr unsigned kWmContextMenu = 0x007B, kWmMouseMove = 0x0200, kWmLButtonDown = 0x0201, kWmLButtonUp = 0x0202,
-                   kWmLButtonDblClk = 0x0203, kWmRButtonDown = 0x0204, kWmRButtonUp = 0x0205;
-constexpr unsigned kNinSelect = 0x0400, kNinKeySelect = 0x0401;
-/// NIM_SETVERSION values: 0 = the old layout, 3 = NOTIFYICON_VERSION, 4 = NOTIFYICON_VERSION_4.
-constexpr unsigned kIconVersionOld = 0, kIconVersion3 = 3, kIconVersion4 = 4;
-
-/// The callback message's two parameters, decoded.
-struct IconMsg {
-    unsigned event = 0;    // the mouse / NIN_ message
-    unsigned iconId = 0;   // our uID
-    int x = 0, y = 0;      // the anchor point (version 4 only; else 0)
-    bool hasPoint = false;
-};
-/// Version 4: LOWORD(lParam) is the event, HIWORD(lParam) the icon id, and wParam holds the anchor point (signed x in
-/// the low word, signed y in the high word). Older versions: lParam is the event and wParam the icon id.
-inline IconMsg DecodeIconMessage(unsigned version, uint64_t wParam, int64_t lParam) {
-    IconMsg m;
-    const uint32_t lp = (uint32_t)(uint64_t)lParam;
-    if (version >= kIconVersion4) {
-        m.event = lp & 0xFFFFu;
-        m.iconId = (lp >> 16) & 0xFFFFu;
-        m.x = (int)(int16_t)(uint16_t)(wParam & 0xFFFFu);
-        m.y = (int)(int16_t)(uint16_t)((wParam >> 16) & 0xFFFFu);
-        m.hasPoint = true;
-    } else {
-        m.event = lp & 0xFFFFu;   // the whole lParam is the message; it always fits a word
-        m.iconId = (unsigned)(wParam & 0xFFFFFFFFu);
-    }
-    return m;
-}
-enum class IconEvent { None, Restore, ShowMenu };
-/// Any left click (single or double) or Enter / Space on the icon restores; right-click (or the menu key) shows the
-/// menu. Version 4 sends NIN_SELECT for a left click and WM_CONTEXTMENU for a right click, each after the raw button
-/// messages, so only those count there (one action per click); older versions send the raw button messages.
-inline IconEvent ClassifyIconMessage(unsigned ev, unsigned version) {
-    if (version >= kIconVersion4) {
-        switch (ev) {
-            case kNinSelect: case kNinKeySelect: case kWmLButtonDblClk: return IconEvent::Restore;
-            case kWmContextMenu:                                       return IconEvent::ShowMenu;
-            default:                                                   return IconEvent::None;
-        }
-    }
-    switch (ev) {
-        case kWmLButtonUp: case kWmLButtonDblClk: case kNinSelect: case kNinKeySelect: return IconEvent::Restore;
-        case kWmRButtonUp: case kWmContextMenu:                                       return IconEvent::ShowMenu;
-        default:                                                                      return IconEvent::None;
-    }
-}
-
-/// The notify-icon balloon's own messages (the launcher's desktop notifications, launcher/DesktopNotify.hpp), from
-/// Microsoft's documentation: NIN_BALLOONSHOW = WM_USER + 2, NIN_BALLOONHIDE + 3, NIN_BALLOONTIMEOUT + 4,
-/// NIN_BALLOONUSERCLICK + 5. Version 4 sends them in LOWORD(lParam) like the clicks (DecodeIconMessage).
-constexpr unsigned kNinBalloonShow = 0x0402, kNinBalloonHide = 0x0403, kNinBalloonTimeout = 0x0404,
-                   kNinBalloonUserClick = 0x0405;
-enum class BalloonEvent { None, Shown, Closed, Clicked };
-inline BalloonEvent ClassifyBalloonMessage(unsigned ev) {
-    switch (ev) {
-        case kNinBalloonShow:      return BalloonEvent::Shown;
-        case kNinBalloonHide:
-        case kNinBalloonTimeout:   return BalloonEvent::Closed;
-        case kNinBalloonUserClick: return BalloonEvent::Clicked;
-        default:                   return BalloonEvent::None;
-    }
-}
-
 /// A launcher dialog has just started waiting ("Close the editor first" after Exit OkaySpace in the tray menu, or an
 /// update that waits for the editor). A launcher hidden in the tray or minimized draws nothing, so the dialog waited
 /// where nobody could see it and the launcher stayed running with the editor still open (owner bug 2026-11-25: "if i
@@ -290,23 +199,6 @@ inline int IdleFramesPerSecond(int delayMs) { return delayMs > 0 ? 1000 / delayM
 /// How often (ms) the watchdog checks that the icon is still there while the launcher is hidden.
 constexpr int kWatchdogMs = 1000;
 
-/// The Win32 side (launcher/TrayWin32.cpp), or a fake.
-class TrayShell {
-public:
-    virtual ~TrayShell() = default;
-    virtual bool AddIcon(const std::string& tip) = 0;   // Shell_NotifyIconW(NIM_ADD); false = refused
-    virtual void RemoveIcon() = 0;                      // Shell_NotifyIconW(NIM_DELETE)
-    virtual bool IconAlive() = 0;                       // the icon is still in the tray (NIM_MODIFY succeeds)
-    virtual void HideWindow() = 0;                      // ShowWindow(SW_HIDE): off the task bar and Alt+Tab
-    virtual void ShowWindow() = 0;                      // SW_SHOW, SW_RESTORE if minimized, SetForegroundWindow
-    virtual int RunMenu(const std::vector<MenuItem>& items) = 0;   // TrackPopupMenu; the chosen id, kIdNone if dismissed
-    virtual void Balloon(const std::string& title, const std::string& text) = 0;   // NIF_INFO notification
-    /// A desktop notification (launcher/DesktopNotify.hpp): NIF_INFO with the app's own icon, NIIF_NOSOUND when
-    /// `sound` is off. False = not shown (the caller falls back to the in-app toast).
-    virtual bool Notify(const std::string& title, const std::string& text, bool sound) {
-        (void)sound; Balloon(title, text); return true;
-    }
-};
 
 /// The tray state machine. One per launcher; every call is made on the main thread.
 class TrayController {

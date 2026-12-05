@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 88 headers, 1161 names.
+Back to the [code index](../code_index.md). 90 headers, 1178 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -214,20 +214,20 @@ Back to the [code index](../code_index.md). 88 headers, 1161 names.
 ## `shared/ControllersPageUI.hpp`
 
 - `PageState` struct, line 29
-- `Col` function, line 45
-- `DrawPromptGlyph` function, line 49: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
-- `DrawKeyCap` function, line 79: A keyboard key as a prompt: a rounded key cap with its name.
-- `DrawPromptRow` function, line 89: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
-- `DrawPadTestView` function, line 118: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
-- `PressedGameKey` function, line 172: The keyboard key pressed this frame as an Input key code (0: none), for "press a key".
-- `RemapKeyChoices` function, line 196: The keys offered in the list (for a controller or a mouse: no typing needed).
-- `RemapButtonOrder` function, line 199: How the buttons are listed: face buttons, shoulders and triggers, the middle ones, the sticks' clicks, the d-pad.
-- `DrawCurveGraph` function, line 209: A stick's response: input push (0..1, across) against what the game gets (up), with a dot where the stick is now.
-- `RemapSlider` function, line 233: One slider with its value as text after it (the OkayUI slider shows no number by itself).
-- `DrawRemapEditor` function, line 246: The editor for the controller in 'r' (its live state in 'm'). Returns true when the file was saved.
-- `DrawControllersPage` function, line 482: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
-- `HeldFromPads` function, line 529: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
-- `NextToast` function, line 551: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
+- `Col` function, line 46
+- `DrawPromptGlyph` function, line 50: One prompt glyph centred on 'c', 'size' across: a round badge with the letter (Xbox, Nintendo, generic, keys) or one of
+- `DrawKeyCap` function, line 80: A keyboard key as a prompt: a rounded key cap with its name.
+- `DrawPromptRow` function, line 90: A row of prompts for the device used last: "[A] Select  [B] Back  [LB][RB] Switch" with a pad, "[Enter] Select
+- `DrawPadTestView` function, line 119: The live picture of a pad: shoulders and triggers on top, d-pad left, face buttons right, both sticks below, the
+- `PressedGameKey` function, line 173: The keyboard key pressed this frame as an Input key code (0: none), for "press a key".
+- `RemapKeyChoices` function, line 197: The keys offered in the list (for a controller or a mouse: no typing needed).
+- `RemapButtonOrder` function, line 200: How the buttons are listed: face buttons, shoulders and triggers, the middle ones, the sticks' clicks, the d-pad.
+- `DrawCurveGraph` function, line 210: A stick's response: input push (0..1, across) against what the game gets (up), with a dot where the stick is now.
+- `RemapSlider` function, line 234: One slider with its value as text after it (the OkayUI slider shows no number by itself).
+- `DrawRemapEditor` function, line 247: The editor for the controller in 'r' (its live state in 'm'). Returns true when the file was saved.
+- `DrawControllersPage` function, line 483: The whole page. 'gamepadNav' (may be null): the "navigate menus with a controller" switch; 'navNote' is shown under it.
+- `HeldFromPads` function, line 530: Which navigation inputs any connected controller holds now (the device model's live snapshots): D-pad or left stick
+- `NextToast` function, line 552: The connect / disconnect toast text of the next device event (and true), skipping active-device changes.
 
 ## `shared/CoverArt.hpp`
 
@@ -904,10 +904,10 @@ Back to the [code index](../code_index.md). 88 headers, 1161 names.
 ## `shared/OkayUIFrameLoop.hpp`
 
 - `FrameLoop` class, line 46
-- `ProgramHooks` struct, line 108: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
-- `ProgramDesc` struct, line 116
-- `AppHooks` function, line 124: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
-- `RunProgram` function, line 131: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
+- `ProgramHooks` struct, line 113: A program that is one OkayUI app drawn over its whole window (the browser program, the Script Editor program): the backend,
+- `ProgramDesc` struct, line 122
+- `AppHooks` function, line 130: The usual hooks for an app object with Frame(x, y, w, h), WantsQuit() and WindowTitle() (BrowserApp, ScriptIdeApp) that 'start'
+- `RunProgram` function, line 137: Run the program; the exit code for main (0, or 1 when the backend or the window could not be made or 'start' said no).
 
 ## `shared/OkayUIHost.hpp`
 
@@ -1371,6 +1371,29 @@ Back to the [code index](../code_index.md). 88 headers, 1161 names.
 ## `shared/TextFit.hpp`
 
 - `FitText` function, line 10: 's' as is when it fits 'maxW', else cut at a whole UTF-8 character and ended with "…" ("" when nothing fits).
+
+## `shared/TrayIcon.hpp`
+
+- `MenuItem` struct, line 19
+- `Item` function, line 30
+- `HasEnabledId` function, line 34: Whether 'id' is an enabled command somewhere in 'items' (only those ids are acted on).
+- `IconMsg` struct, line 55: The callback message's two parameters, decoded.
+- `DecodeIconMessage` function, line 63: Version 4: LOWORD(lParam) is the event, HIWORD(lParam) the icon id, and wParam holds the anchor point (signed x in
+- `IconEvent` enum, line 78
+- `ClassifyIconMessage` function, line 82: Any left click (single or double) or Enter / Space on the icon restores; right-click (or the menu key) shows the
+- `BalloonEvent` enum, line 102
+- `ClassifyBalloonMessage` function, line 103
+- `TrayShell` class, line 114: The Win32 side (shared/TrayWin32.cpp), or a fake.
+
+## `shared/TrayWin32.hpp`
+
+- `ShellOptions` struct, line 17: What differs between the programs that use the shell. The defaults are the launcher's.
+- `MakeWin32Shell` function, line 29: A shell for the program's main window (its HWND). The icon belongs to a hidden window of our own with its own
+- `CallbackMessage` function, line 31: The message the icon sends to the tray window (WM_USER + 0x51).
+- `IconVersion` function, line 33: The NIM_SETVERSION the shell accepted for the icon (4, or 0 when it refused: the old message layout).
+- `TaskbarCreatedMessage` function, line 35: RegisterWindowMessageW(L"TaskbarCreated"): sent to every top-level window when Explorer (re)starts.
+- `ShiftHeld` function, line 37: True while either Shift key is down (Shift + X really quits).
+- `InstallCrashCleanup` function, line 40: Take the icon away if the program crashes (an unhandled exception or std::terminate), then let the earlier
 
 ## `shared/UpdateGuard.hpp`
 

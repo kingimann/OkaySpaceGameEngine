@@ -112,6 +112,8 @@ bgfx::Attrib::Enum ToBgfx(Attrib a) {
         case Attrib::Color0:    return bgfx::Attrib::Color0;
         case Attrib::TexCoord0: return bgfx::Attrib::TexCoord0;
         case Attrib::TexCoord1: return bgfx::Attrib::TexCoord1;
+        case Attrib::Indices:   return bgfx::Attrib::Indices;
+        case Attrib::Weight:    return bgfx::Attrib::Weight;
         default:                return bgfx::Attrib::Count;
     }
 }
@@ -137,13 +139,18 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
     if (s.clamp) f |= BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    else if (s.mirror) f |= BGFX_SAMPLER_U_MIRROR | BGFX_SAMPLER_V_MIRROR;
     if (!s.linear) f |= BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT;
+    else {
+        if (s.mipNearest) f |= BGFX_SAMPLER_MIP_POINT;
+        if (s.anisotropic) f |= BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
+    }
     if (s.compareLessEqual) f |= BGFX_SAMPLER_COMPARE_LEQUAL;
     return f;
 }
 
 std::uint64_t StateBits(const RenderState& s) {
-    std::uint64_t st = 0;
+    std::uint64_t st = BGFX_STATE_MSAA;   // multisampled rasterization (it only matters on a multisampled target)
     if (s.colorWrite) st |= BGFX_STATE_WRITE_RGB;
     if (s.alphaWrite) st |= BGFX_STATE_WRITE_A;
     if (s.depthWrite) st |= BGFX_STATE_WRITE_Z;
@@ -152,10 +159,46 @@ std::uint64_t StateBits(const RenderState& s) {
     // Front faces are counter-clockwise: culling back faces culls the clockwise ones.
     if (s.cull == RenderState::Cull::Back) st |= BGFX_STATE_CULL_CW;
     else if (s.cull == RenderState::Cull::Front) st |= BGFX_STATE_CULL_CCW;
-    if (s.alphaBlend) st |= BGFX_STATE_BLEND_ALPHA;
+    RenderState::Blend b = s.alphaBlend ? RenderState::Blend::Alpha : s.blend;
+    switch (b) {
+        case RenderState::Blend::None: break;
+        case RenderState::Blend::Alpha: st |= BGFX_STATE_BLEND_ALPHA; break;
+        case RenderState::Blend::Over:
+            st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+                                                 BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+            break;
+        case RenderState::Blend::Add:
+            st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_ONE,
+                                                 BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE);
+            break;
+        case RenderState::Blend::Sum:
+            st |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE);
+            break;
+        case RenderState::Blend::Multiply:
+            st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
+                                                 BGFX_STATE_BLEND_DST_ALPHA, BGFX_STATE_BLEND_ZERO);
+            break;
+    }
     return st;
 }
 
+
+// bgfx's multisampled render-target flag for a sample count (rounded down to a power of two, at most 16).
+std::uint64_t MsaaFlag(int samples) {
+    if (samples >= 16) return BGFX_TEXTURE_RT_MSAA_X16;
+    if (samples >= 8) return BGFX_TEXTURE_RT_MSAA_X8;
+    if (samples >= 4) return BGFX_TEXTURE_RT_MSAA_X4;
+    if (samples >= 2) return BGFX_TEXTURE_RT_MSAA_X2;
+    return BGFX_TEXTURE_RT;
+}
+
+// Our matrices are OpenGL's clip space (z from -w to w). A device whose depth runs 0..w takes z' = (z + w) / 2: in a
+// column-major matrix that is row 2 replaced by (row 2 + row 3) / 2.
+void ToDeviceDepth(const float* in, float* out, bool homogeneousDepth) {
+    std::memcpy(out, in, sizeof(float) * 16);
+    if (homogeneousDepth) return;
+    for (int c = 0; c < 4; ++c) out[c * 4 + 2] = 0.5f * (in[c * 4 + 2] + in[c * 4 + 3]);
+}
 
 // ---- OpenGL: bgfx's own context must not leak into the host's ------------------------------------------------------
 // bgfx makes its context current when it starts and keeps believing it is current (it remembers, and does not ask again).
@@ -243,7 +286,7 @@ public:
         init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
         init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
         init.swapChain.height = 0;
-        init.reset = BGFX_RESET_NONE;
+        init.reset = BGFX_RESET_MAXANISOTROPY;   // anisotropic samplers use the device's maximum
         init.callback = &m_cb;
         init.debug = false;
         init.profile = false;
@@ -274,6 +317,9 @@ public:
         m_caps.maxTextureSize = c->limits.maxTextureSize;
         m_caps.maxViews = c->limits.maxViews;
         m_caps.maxTextureSamplers = c->limits.maxTextureSamplers;
+        m_caps.maxSamples = (c->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MSAA) ? 16 : 1;   // bgfx lowers it to the API's limit
+        m_caps.maxTransforms = 32;   // u_model[32]: the size our shader compiler declares (OkayShader.cpp); bgfx uploads at most that
+        m_caps.instancing = c->limits.maxInstanceData >= 4;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
         switch (m_caps.backend) {
             case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
             case Backend::Noop:       m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
@@ -309,6 +355,7 @@ public:
         const bgfx::VertexLayout bl = ToBgfx(layout);
         const bgfx::VertexBufferHandle h = bgfx::createVertexBuffer(bgfx::copy(data, vertexCount * layout.Stride()), bl);
         if (!bgfx::isValid(h)) { m_error = "out of vertex buffer handles"; return {}; }
+        Upload((std::uint64_t)vertexCount * layout.Stride());
         return VertexBufferHandle{h.idx};
     }
 
@@ -327,6 +374,7 @@ public:
             h = bgfx::createIndexBuffer(bgfx::copy(narrow.data(), count * 2u));
         }
         if (!bgfx::isValid(h)) { m_error = "out of index buffer handles"; return {}; }
+        Upload((std::uint64_t)count * (m_caps.index32 ? 4u : 2u));
         m_index32[h.idx] = m_caps.index32;
         return IndexBufferHandle{h.idx};
     }
@@ -338,10 +386,30 @@ public:
             m_error = "texture size out of range"; return {};
         }
         const bgfx::Memory* mem = nullptr;
-        if (rgba && d.format == TextureFormat::RGBA8) mem = bgfx::copy(rgba, (std::uint32_t)d.width * (std::uint32_t)d.height * 4u);
-        const bgfx::TextureHandle h = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1,
+        // A complete mip chain (each level half the last, down to 1 x 1) goes up in one block, level after level.
+        bool mips = false;
+        if (rgba && d.format == TextureFormat::RGBA8 && d.mipLevels && d.mipCount > 1) {
+            int w = d.width, h = d.height, n = 1;
+            std::uint32_t bytes = (std::uint32_t)w * (std::uint32_t)h * 4u;
+            while (w > 1 || h > 1) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; bytes += (std::uint32_t)w * (std::uint32_t)h * 4u; ++n; }
+            if (n == d.mipCount) {
+                mem = bgfx::alloc(bytes);
+                std::uint8_t* out = mem->data;
+                w = d.width; h = d.height;
+                for (int l = 0; l < n; ++l) {
+                    const std::size_t sz = (std::size_t)w * (std::size_t)h * 4u;
+                    std::memcpy(out, l == 0 ? rgba : d.mipLevels[l], sz);
+                    out += sz;
+                    w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+                }
+                mips = true;
+            }
+        }
+        if (!mem && rgba && d.format == TextureFormat::RGBA8) mem = bgfx::copy(rgba, (std::uint32_t)d.width * (std::uint32_t)d.height * 4u);
+        const bgfx::TextureHandle h = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, mips, 1,
                                                             ToBgfx(d.format), SamplerFlags(d.sampler), mem);
         if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
+        if (mem) Upload(mem->size);
         return TextureHandle{h.idx};
     }
 
@@ -352,19 +420,22 @@ public:
         t.width = d.width; t.height = d.height;
         bgfx::TextureHandle att[2];
         std::uint8_t n = 0;
+        const int samples = d.samples > m_caps.maxSamples ? m_caps.maxSamples : (d.samples < 1 ? 1 : d.samples);
+        t.samples = samples;
         if (d.color) {
             t.color = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.colorFormat),
-                                            BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+                                            MsaaFlag(samples) | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
             att[n++] = t.color;
         }
         if (d.depth) {
-            const std::uint64_t df = d.depthSampled
+            const std::uint64_t df = d.depthSampled && samples <= 1
                 ? (BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL)
-                : BGFX_TEXTURE_RT_WRITE_ONLY;
+                : (BGFX_TEXTURE_RT_WRITE_ONLY | (samples > 1 ? MsaaFlag(samples) : 0));
             t.depth = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.depthFormat), df);
             att[n++] = t.depth;
         }
         t.fb = bgfx::createFrameBuffer(n, att, false);
+        Upload((std::uint64_t)d.width * (std::uint64_t)d.height * (d.color ? 8u : 4u));
         if (!bgfx::isValid(t.fb)) { FreeTarget(t); m_error = "the frame buffer could not be made"; return {}; }
         if (d.readBack && d.color) {
             t.readback = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1, ToBgfx(d.colorFormat),
@@ -461,7 +532,14 @@ public:
         const std::uint32_t rgba = (to8(d.clear[0]) << 24) | (to8(d.clear[1]) << 16) | (to8(d.clear[2]) << 8) | to8(d.clear[3]);
         bgfx::setViewClear(v, flags, rgba, d.clearDepthValue, 0);
         bgfx::setViewMode(v, d.sequential ? bgfx::ViewMode::Sequential : bgfx::ViewMode::Default);
-        bgfx::touch(v);   // a view with only a clear still clears
+        float proj[16];
+        static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        ToDeviceDepth(d.camera ? d.proj : kIdentity, proj, m_caps.homogeneousDepth);
+        bgfx::setViewTransform(v, d.camera ? d.view : kIdentity, proj);
+        // A view with only a clear must still clear: it gets an empty draw (bgfx::touch) just before the frame runs. Not
+        // here: bgfx's touch is a submit, and the uniforms set since the last submit would go to that empty draw and be lost
+        // for the draw they were set for.
+        m_touch.push_back(v);
         if (view + 1u > m_viewsUsed) m_viewsUsed = view + 1u;
     }
 
@@ -472,7 +550,9 @@ public:
         if (sampler.Valid() && tex.Valid())
             bgfx::setTexture(stage, bgfx::UniformHandle{sampler.id}, bgfx::TextureHandle{tex.id}, (std::uint32_t)SamplerFlags(s));
     }
-    void SetVertexBuffer(VertexBufferHandle vb) override { if (vb.Valid()) bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{vb.id}); }
+    void SetVertexBuffer(VertexBufferHandle vb, std::uint32_t first, std::uint32_t count) override {
+        if (vb.Valid()) bgfx::setVertexBuffer(0, bgfx::VertexBufferHandle{vb.id}, first, count == 0xffffffffu ? UINT32_MAX : count);
+    }
     bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) override {
         const bgfx::VertexLayout bl = ToBgfx(layout);
         if (!data || vertexCount == 0 || bgfx::getAvailTransientVertexBuffer(vertexCount, bl) < vertexCount) return false;
@@ -480,7 +560,21 @@ public:
         bgfx::allocTransientVertexBuffer(&tvb, vertexCount, bl);
         std::memcpy(tvb.data, data, (std::size_t)vertexCount * layout.Stride());
         bgfx::setVertexBuffer(0, &tvb);
+        Upload((std::uint64_t)vertexCount * layout.Stride());
         return true;
+    }
+    bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) override {
+        if (!m_caps.instancing || !data || count == 0 || stride == 0 || (stride % 16) != 0 || stride > 64) return false;
+        if (bgfx::getAvailInstanceDataBuffer(count, stride) < count) return false;
+        bgfx::InstanceDataBuffer idb;
+        bgfx::allocInstanceDataBuffer(&idb, count, stride);
+        std::memcpy(idb.data, data, (std::size_t)count * stride);
+        bgfx::setInstanceDataBuffer(&idb);
+        Upload((std::uint64_t)count * stride);
+        return true;
+    }
+    void SetTransform(const float* model, std::uint16_t count) override {
+        if (model && count > 0) bgfx::setTransform(model, count > m_caps.maxTransforms ? m_caps.maxTransforms : count);
     }
     void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first, std::uint32_t count) override {
         if (ib.Valid()) bgfx::setIndexBuffer(bgfx::IndexBufferHandle{ib.id}, first, count == 0xffffffffu ? UINT32_MAX : count);
@@ -493,12 +587,7 @@ public:
     }
 
     void Frame() override {
-        RunFrame();
-        m_last.draws = m_draws;
-        m_last.views = m_viewsUsed;
-        ++m_last.frame;
-        m_draws = 0;
-        m_viewsUsed = 0;
+        Account(RunFrame());
     }
 
     bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgba) override {
@@ -517,8 +606,9 @@ public:
         bgfx::TextureRegion rd;
         rd.init(t->readback);
         const std::uint32_t ready = bgfx::read(rd, m_readScratch.data());
+        ++m_readbacks;
         std::uint32_t now = 0;
-        for (int i = 0; i < 4 && now < ready; ++i) { now = RunFrame(); Account(); }
+        for (int i = 0; i < 4 && now < ready; ++i) { now = RunFrame(); Account(now); }
         if (m_cb.failed) { m_error = m_cb.fatalText; return false; }
         if (now < ready) { m_error = "the read-back did not arrive"; return false; }
         // Rows: bottom first where the API's pictures start at the bottom (OpenGL); our callers want them top-down.
@@ -531,9 +621,16 @@ public:
     }
 
     FrameStats LastFrame() const override { return m_last; }
+    bool GpuTime(std::uint64_t apiFrame, double& ms) const override {
+        for (const GpuResult& r : m_gpuRing)
+            if (r.frame == apiFrame && r.frame != 0) { ms = r.ms; return true; }
+        return false;
+    }
 
 private:
     std::uint32_t RunFrame() {
+        for (const bgfx::ViewId v : m_touch) bgfx::touch(v);
+        m_touch.clear();
         if (m_gl) m_guard.Enter();
         const std::uint32_t n = bgfx::frame();
         if (m_gl) m_guard.Leave();
@@ -545,7 +642,7 @@ private:
     }
     struct Target {
         bool used = false;
-        int width = 0, height = 0;
+        int width = 0, height = 0, samples = 1;
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle color = BGFX_INVALID_HANDLE, depth = BGFX_INVALID_HANDLE, readback = BGFX_INVALID_HANDLE;
@@ -571,9 +668,31 @@ private:
         p.uniforms.clear();
         p.program = BGFX_INVALID_HANDLE;
     }
-    // The frames ReadRenderTarget runs count like Frame()'s.
-    void Account() {
-        if (m_draws || m_viewsUsed) { m_last.draws = m_draws; m_last.views = m_viewsUsed; }
+    void Upload(std::uint64_t bytes) { ++m_uploads; m_uploadBytes += bytes; }
+    // After each bgfx frame: the counts of a frame that drew something (the read-back's extra frames draw nothing and
+    // keep the drawing frame's numbers), the API's own statistics, and the GPU timer's newest answer.
+    void Account(std::uint32_t apiFrame) {
+        const bgfx::Stats* st = bgfx::getStats();
+        if (m_draws || m_viewsUsed) {
+            m_last.draws = m_draws; m_last.views = m_viewsUsed;
+            m_last.apiFrame = apiFrame;
+            m_last.uploads = m_uploads; m_last.uploadBytes = m_uploadBytes; m_last.readbacks = m_readbacks;
+            if (st) {
+                m_last.triangles = st->numPrims[bgfx::Topology::TriList] + st->numPrims[bgfx::Topology::TriStrip];
+                m_last.blits = st->numBlit;
+                m_last.cpuMs = st->cpuTimerFreq > 0 ? (double)(st->cpuTimeEnd - st->cpuTimeBegin) * 1000.0 / (double)st->cpuTimerFreq : 0.0;
+                const std::int64_t tex = st->textureMemoryUsed, rt = st->rtMemoryUsed;
+                m_last.textureBytes = tex >= 0 && rt >= 0 ? tex + rt : -1;
+            }
+            m_uploads = 0; m_uploadBytes = 0; m_readbacks = 0;
+        }
+        if (st && st->gpuTimerFreq > 0 && st->gpuTimeEnd > st->gpuTimeBegin) {
+            m_last.gpuMs = (double)(st->gpuTimeEnd - st->gpuTimeBegin) * 1000.0 / (double)st->gpuTimerFreq;
+            m_last.gpuFrame = st->gpuFrameNum;
+            m_caps.gpuTiming = true;
+            m_gpuRing[m_gpuNext % kGpuRing] = {st->gpuFrameNum, m_last.gpuMs};
+            ++m_gpuNext;
+        }
         ++m_last.frame;
         m_draws = 0; m_viewsUsed = 0;
     }
@@ -588,7 +707,13 @@ private:
     std::vector<Program> m_programs;
     std::unordered_map<std::uint16_t, bool> m_index32;
     std::vector<std::uint8_t> m_readScratch;
-    std::uint32_t m_draws = 0, m_viewsUsed = 0;
+    std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0;
+    std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
+    std::uint64_t m_uploadBytes = 0;
+    struct GpuResult { std::uint64_t frame = 0; double ms = 0.0; };
+    static constexpr std::size_t kGpuRing = 16;
+    GpuResult m_gpuRing[kGpuRing];
+    std::size_t m_gpuNext = 0;
     FrameStats m_last;
 };
 

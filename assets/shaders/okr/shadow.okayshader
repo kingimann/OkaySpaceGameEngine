@@ -1,14 +1,25 @@
 // OkayRenderer: the shadow-map pass. Draws a caster from the light's point of view (the renderer sets the view and
 // projection to the light's cascade); only depth is written, the depth target IS the shadow map the lit program
 // samples. No colour output.
+// Defines: SKINNED (1: the caster is skinned on the GPU: its world position is the blend of four of bgfx's u_model
+// matrices, each the object's model matrix times a joint's skin matrix, and u_shadowMvp is then the light's view-projection
+// alone).
 shader "Okay/ShadowDepth";
 program;
+define SKINNED = 0;
 
 attribute vec3 a_position;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
 uniform mat4 u_shadowMvp;   // the cascade's view-projection times the object's model matrix, in the device's clip space
 
 vertex {
-    clip = u_shadowMvp * vec4(a_position, 1.0);
+    vec4 p = vec4(a_position, 1.0);
+    if (SKINNED > 0.5) {
+        p = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+          + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+    }
+    clip = u_shadowMvp * p;
 }
 fragment {
 }

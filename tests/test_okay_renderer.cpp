@@ -74,7 +74,7 @@ int main() {
         CHECK(CheckCaps(c).empty());
         Caps small = c; small.maxTextureSize = 1024;
         CHECK(!CheckCaps(small).empty());
-        Caps views = c; views.maxViews = 4;
+        Caps views = c; views.maxViews = 32;   // the stage-2 frame uses up to 64 views
         CHECK(!CheckCaps(views).empty());
         Caps vk = c; vk.backend = Backend::Vulkan; vk.shaderLanguage = ShaderLanguage::SpirV;
         CHECK(CheckCaps(vk).empty());   // the scene programs compile to SPIR-V (assets/shaders/okr; never run here: no driver)
@@ -103,7 +103,7 @@ int main() {
         const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
         int samplers = 0;
         for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
-        CHECK(samplers == 6);   // albedo, normal, metal-roughness, emissive, AO, the shadow atlas
+        CHECK(samplers == 9);   // albedo, normal, metal-roughness, emissive, AO, the sun and local shadow atlases, gloss, light masks
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);
@@ -166,8 +166,25 @@ int main() {
             CHECK(bad->GetChoice().Summary().find("glide3d") != std::string::npos);
             std::printf("  %s\n", bad->GetChoice().Summary().c_str());
         }
+        SetEnv("OKAY_RENDERER", "legacy");   // the old renderers, whatever the default
+        CHECK(!RendererWanted() && FromEnvironment() == nullptr);
+        SetEnv("OKAY_RENDERER", "OFF");
+        CHECK(!RendererWanted());
+        SetEnv("OKAY_RENDERER", "gl");
+        CHECK(RendererWanted());
         SetEnv("OKAY_RENDERER", nullptr);
-        CHECK(FromEnvironment() == nullptr);   // not set: the editor and player keep their old renderers
+        CHECK(RendererWanted() == OnByDefault());   // not set: the default decides
+        ShutdownShared();
+        // Without the CPU fallback (how the editor and player use it when it is on by default) and no device: no frame, so
+        // the host's own renderers draw.
+        {
+            Config nf; nf.backend = Backend::Metal; nf.readEnvironment = false; nf.allowSoftwareFallback = false;
+            auto none = OkayRenderer::Create(nf);
+            CHECK(!none->GetDevice() && !none->Draws());
+            Scene empty{"empty"};
+            const float c0[4] = {0, 0, 0, 0};
+            CHECK(none->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) == nullptr);
+        }
     }
 
     const bool haveBgfx = BackendCompiled(Backend::Noop);

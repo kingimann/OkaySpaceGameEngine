@@ -5894,15 +5894,7 @@ private:
             int mid = m->second;
             std::vector<const Type*> pre;
             if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
-                const FuncInfo& tp = P.funcs[static_cast<std::size_t>(mid)];
-                if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
-                    Fail("OS2005", callee.line, callee.col,
-                         "`" + tp.display + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
-                std::vector<const TypeRef*> params;
-                for (const Param& p : tp.decl->params) params.push_back(p.type.get());
-                std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module),
-                                                            tp.display, pre, &tp.tbind);
-                mid = InstFunc(mid, targs, Where(callee));
+                mid = GenericCall(e, mid, callee, P.funcs[static_cast<std::size_t>(mid)].display, pre, true);
             } else if (!callee.typeArgs.empty()) {
                 Fail("OS2056", callee.line, callee.col, "`" + P.funcs[static_cast<std::size_t>(mid)].display +
                                                             "` takes no type arguments");
@@ -7391,19 +7383,25 @@ private:
     }
     const std::vector<const Type*>* lambdaHint_ = nullptr;  // round E6: the parameter types an untyped lambda gets
 
+    // The instance of the generic function (or, round E6, generic method: `method`, whose struct's type parameters are
+    // bound already) that a call uses: the arguments counted, the type arguments written or worked out from them (the
+    // arguments checked on the way are left in `pre`).
+    int GenericCall(Expr& e, int idx, const Expr& callee, const std::string& shown, std::vector<const Type*>& pre, bool method) {
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
+        const std::size_t nargs = e.kids.size() - 1;
+        if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
+            Fail("OS2005", callee.line, callee.col, "`" + shown + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
+        std::vector<const TypeRef*> params;
+        for (const Param& p : tp.decl->params) params.push_back(p.type.get());
+        std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module),
+                                                    method ? tp.display : tp.name, pre, method ? &tp.tbind : nullptr);
+        return InstFunc(idx, targs, Where(callee));
+    }
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
-            const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
-            if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
-                Fail("OS2005", callee.line, callee.col,
-                     "`" + name + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
-            std::vector<const TypeRef*> params;
-            for (const Param& p : tp.decl->params) params.push_back(p.type.get());
-            std::vector<const Type*> targs =
-                TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
-            idx = InstFunc(idx, targs, Where(callee));
+            idx = GenericCall(e, idx, callee, name, pre, false);
         } else if (!callee.typeArgs.empty()) {
             Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
         }

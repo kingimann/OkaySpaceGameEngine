@@ -1123,8 +1123,18 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             }
             break;
         }
+        // round E6: a signed n / d by a constant d: the quotient in rdx (n stays in rcx); then n % d = n - q * d
+        auto signedResult = [&]() {
+            if (in.op == Inst::Op::Div) {
+                storeReg(im, in.dst, Rdx);
+                return;
+            }
+            imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
+            aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
+            storeReg(im, in.dst, Rcx);
+        };
         if (!in.uns && in.b.kind == Operand::Kind::Imm && signedMagic(in.b.imm, mg)) {
-            // round E6: n / d for a signed n by a multiply (rcx = n, rdx = the high half of n * m), then n % d = n - q * d
+            // by a multiply: rdx = the high half of n * m
             loadRcx(im, in.a);
             movImm(im, Rax, static_cast<std::int64_t>(mg.m));
             unaryF7(im, Rcx, 5);  // IMUL /5: rdx:rax = rax * rcx, signed
@@ -1133,18 +1143,12 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             movReg(im, Rax, Rdx);
             shiftImm(im, Rax, 5, 63);  // shr rax, 63: 1 when the quotient so far is negative
             aluReg(im, 0x01, Rdx, Rax);  // add rdx, rax
-            if (in.op == Inst::Op::Div) {
-                storeReg(im, in.dst, Rdx);
-            } else {
-                imulImm(im, Rdx, Rdx, static_cast<std::int32_t>(in.b.imm));
-                aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
-                storeReg(im, in.dst, Rcx);
-            }
+            signedResult();
             break;
         }
         if (!in.uns && in.b.kind == Operand::Kind::Imm && in.b.imm >= 2 && in.b.imm < (1ll << 31) &&
             (in.b.imm & (in.b.imm - 1)) == 0) {
-            // round E6: n / 2^k for a signed n: add 2^k - 1 to a negative n (rounding toward 0), then shift
+            // by 2^k: add 2^k - 1 to a negative n (rounding toward 0), then shift (q * d is the same as q << k)
             int k = 0;
             while ((1ll << k) < in.b.imm) ++k;
             loadRcx(im, in.a);
@@ -1153,13 +1157,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             shiftImm(im, Rdx, 5, 64 - k);  // shr rdx, 64 - k: 2^k - 1 when n < 0
             aluReg(im, 0x01, Rdx, Rcx);    // add rdx, rcx
             shiftImm(im, Rdx, 7, k);       // sar rdx, k: the quotient
-            if (in.op == Inst::Op::Div) {
-                storeReg(im, in.dst, Rdx);
-            } else {
-                shiftImm(im, Rdx, 4, k);     // shl rdx, k
-                aluReg(im, 0x29, Rcx, Rdx);  // sub rcx, rdx
-                storeReg(im, in.dst, Rcx);
-            }
+            signedResult();
             break;
         }
         loadRax(im, in.a);

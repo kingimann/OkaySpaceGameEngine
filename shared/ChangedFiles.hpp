@@ -29,7 +29,7 @@ struct Published {
 };
 
 /// What the caller found for one installed file.
-enum class FileState {
+enum class InstalledFile {
     Same,        ///< there, same size and SHA-256 as published
     Changed,     ///< there, but another size or SHA-256
     Missing,     ///< not installed
@@ -53,7 +53,7 @@ struct Decision {
 };
 
 /// 64 hex digits (either case).
-inline bool IsSha256Text(const std::string& s) {
+inline bool UsableChecksum(const std::string& s) {
     if (s.size() != 64) return false;
     for (char c : s)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
@@ -62,17 +62,17 @@ inline bool IsSha256Text(const std::string& s) {
 
 /// Decide from the published `list` (`listLoaded` false: the list could not be read at all) and the caller's look at each installed
 /// file. `look` is called once per file, in list order, and only when the list itself is usable.
-inline Decision Decide(const std::vector<Published>& list, bool listLoaded, const std::function<FileState(const Published&)>& look) {
+inline Decision Decide(const std::vector<Published>& list, bool listLoaded, const std::function<InstalledFile(const Published&)>& look) {
     Decision d;
     if (!listLoaded) { d.why = "the checksum list could not be read"; return d; }
     if (list.empty()) { d.why = "the checksum list names no program files"; return d; }
     for (const Published& p : list) {
         if (p.name.empty()) { d.why = "the checksum list has a file without a name"; return d; }
-        if (!IsSha256Text(p.sha256)) { d.why = "the checksum list has no usable SHA-256 for " + p.name; return d; }
+        if (!UsableChecksum(p.sha256)) { d.why = "the checksum list has no usable SHA-256 for " + p.name; return d; }
     }
     if (!look) { d.why = "the installed files could not be looked at"; return d; }
     for (const Published& p : list)
-        if (look(p) != FileState::Same) d.changed.push_back(p.name);
+        if (look(p) != InstalledFile::Same) d.changed.push_back(p.name);
     d.verdict = d.changed.empty() ? Verdict::NothingChanged : Verdict::SomeChanged;
     return d;
 }
@@ -81,7 +81,7 @@ inline Decision Decide(const std::vector<Published>& list, bool listLoaded, cons
 ///   "update check: v2.910.0 has no changed program files; nothing to download"
 ///   "update check: v2.910.0 changes 2 program files: OkayEngine.exe, OkaySpace.exe"
 ///   "update check: v2.910.0 could not be compared (the checksum list could not be read); asking as before"
-inline std::string LogLine(const std::string& version, const Decision& d) {
+inline std::string DecisionLogLine(const std::string& version, const Decision& d) {
     const std::string v = version.empty() || version[0] == 'v' ? version : "v" + version;
     switch (d.verdict) {
         case Verdict::NothingChanged: return "update check: " + v + " has no changed program files; nothing to download";

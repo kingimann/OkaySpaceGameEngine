@@ -191,11 +191,11 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
             const FileEntry& f = *byPath[p.name];
             auto o = oldFiles.find(FoldNameCase(f.path));
             const bool sameAsRecorded = o != oldFiles.end() && o->second->sha256 == f.sha256;
-            return SameSizeAndHash(targets[f.path], f, !sameAsRecorded) ? okaychanged::FileState::Same : okaychanged::FileState::Changed;
+            return SameSizeAndHash(targets[f.path], f, !sameAsRecorded) ? okaychanged::InstalledFile::Same : okaychanged::InstalledFile::Changed;
         });
         for (const FileEntry* f : wanted)   // (Unknown cannot happen for a validated manifest; it would put every file, as before)
             if (d.verdict != okaychanged::Verdict::NothingChanged && (d.verdict == okaychanged::Verdict::Unknown || d.Changed(f->path))) puts.push_back(f);
-        if (ch.kind == TxnKind::Update) LogLine(ctx, LogLevel::Info, okaychanged::LogLine(ch.next->version, d));
+        if (ch.kind == TxnKind::Update) LogLine(ctx, LogLevel::Info, okaychanged::DecisionLogLine(ch.next->version, d));
     }
     for (const auto& kv : oldFiles)
         if (!newFiles.count(kv.first)) removes.push_back(kv.second->path);

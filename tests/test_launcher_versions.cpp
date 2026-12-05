@@ -2113,7 +2113,7 @@ int main() {
             const Index idx = makeIndex(bytes);
             const okaychanged::Decision d = okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate);
             CHECK(d.verdict == Verdict::NothingChanged && d.changed.empty());
-            CHECK(okaychanged::LogLine("2.910.0", d) == "update check: v2.910.0 has no changed program files; nothing to download");
+            CHECK(okaychanged::DecisionLogLine("2.910.0", d) == "update check: v2.910.0 has no changed program files; nothing to download");
         }
         // One file changed: only that one is downloaded.
         {
@@ -2123,7 +2123,7 @@ int main() {
             const okaychanged::Decision d = okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate);
             CHECK(d.verdict == Verdict::SomeChanged && d.changed == std::vector<std::string>{"OkaySpacePlayer.exe"});
             CHECK(d.Changed("OkaySpacePlayer.exe") && !d.Changed("OkayEngine.exe"));
-            CHECK(Has(okaychanged::LogLine("2.910.0", d), "changes 1 program file: OkaySpacePlayer.exe"));
+            CHECK(Has(okaychanged::DecisionLogLine("2.910.0", d), "changes 1 program file: OkaySpacePlayer.exe"));
         }
         // A program that is not installed counts as changed; a tool the list has without a checksum is left out (not an error).
         {
@@ -2138,7 +2138,7 @@ int main() {
         {
             const okaychanged::Decision none = okayupdater::ChangedPrograms(Index{}, nullptr, locate);
             CHECK(none.verdict == Verdict::Unknown && !none.why.empty());
-            CHECK(Has(okaychanged::LogLine("2.910.0", none), "could not be compared"));
+            CHECK(Has(okaychanged::DecisionLogLine("2.910.0", none), "could not be compared"));
             Index fb = makeIndex(bytes);
             fb.fallback = true;   // VERSION.txt only: no checksums
             CHECK(okayupdater::ChangedPrograms(fb, fb.Find("2.910.0"), locate).verdict == Verdict::Unknown);
@@ -2163,7 +2163,7 @@ int main() {
         {
             const std::vector<okaychanged::Published> list = {{"a.exe", 3, std::string(64, 'a')}, {"b.exe", 3, std::string(64, 'B')}};
             const okaychanged::Decision d = okaychanged::Decide(list, true, [](const okaychanged::Published& p) {
-                return p.name == "a.exe" ? okaychanged::FileState::Same : okaychanged::FileState::Unreadable;
+                return p.name == "a.exe" ? okaychanged::InstalledFile::Same : okaychanged::InstalledFile::Unreadable;
             });
             CHECK(d.verdict == Verdict::SomeChanged && d.changed == std::vector<std::string>{"b.exe"});
             CHECK(okaychanged::Decide(list, false, nullptr).verdict == Verdict::Unknown);

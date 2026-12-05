@@ -48,7 +48,7 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
 8. **Only what changed is downloaded (owner, 2026-12-05).** A newer version number alone is not a reason to download. Before anything is
    fetched, the published SHA-256 of each program (the editor, the player, the launcher and the tool programs the list has) is compared with
    the installed file. One shared rule does this for the launcher, the editor and OkayInstaller: `okaychanged::Decide` in
-   `shared/ChangedFiles.hpp` (the launcher and the editor reach it through `okayupdater::ChangedPrograms` / `InstalledState` in
+   `shared/ChangedFiles.hpp` (the launcher and the editor reach it through `okayupdater::ChangedPrograms` / `ProgramFileState` in
    `launcher/UpdaterCore.hpp`; OkayInstaller's `Update` in `installer/core/src/Operations.cpp`).
    * **Nothing changed:** no notification, no prompt and no download. The installed version label (`VERSION.txt`, and a test build's
      marker) moves forward quietly, so "Skip this version" and "your test build is newer" keep comparing against the right version. The

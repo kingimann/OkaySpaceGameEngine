@@ -845,8 +845,8 @@ static void DropPublishedSame(std::vector<std::pair<std::string, std::string>>& 
     for (const auto& p : progs) {
         const auto it = e->files.find(p.first);
         const std::string found = FindExe({p.first.c_str()});
-        const bool same = it != e->files.end() && !found.empty() && okaychanged::IsSha256Text(it->second.sha256) &&
-                          okayupdater::InstalledState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::FileState::Same;
+        const bool same = it != e->files.end() && !found.empty() && okaychanged::UsableChecksum(it->second.sha256) &&
+                          okayupdater::ProgramFileState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::InstalledFile::Same;
         if (!same) keep.push_back(p);
     }
     progs.swap(keep);
@@ -1068,7 +1068,7 @@ int RunUpdateCheck(void*) {
     okaychanged::Decision changes;
     if (newer && !target.goBack) {
         changes = ProgramsChangedBy(vindex, latest);
-        okay::restart::AppendLog(dir / "okay_update.log", okaychanged::LogLine(latest, changes));
+        okay::restart::AppendLog(dir / "okay_update.log", okaychanged::DecisionLogLine(latest, changes));
         if (changes.verdict == okaychanged::Verdict::NothingChanged) {
             MoveLabelForward(latest, target, vindex);
             SetUpVers(latest, latest);
@@ -1410,7 +1410,7 @@ static int UpdatePollWorker(void*) {
         if (!target.test && !target.index.ok) target.index = okayversions::LoadIndex(VersionSources(), FetchTextFile);
         const okayversions::Index& idx = target.test ? target.devIndex : target.index;
         const okaychanged::Decision d = ProgramsChangedBy(idx, target.version);
-        okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::LogLine(target.version, d));
+        okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::DecisionLogLine(target.version, d));
         if (d.verdict == okaychanged::Verdict::NothingChanged) {
             MoveLabelForward(target.version, target, idx);
             okayupdater::Offer none;   // (Nothing: the main thread compares with the moved label and shows nothing)

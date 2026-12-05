@@ -427,10 +427,10 @@ inline std::vector<okaychanged::Published> PublishedPrograms(const okayversions:
 }
 
 /// The installed file at `path` against a published one, by okayversions::VerifyFile (size, then SHA-256). "" path = not installed.
-inline okaychanged::FileState InstalledState(const fs::path& path, const okaychanged::Published& p) {
+inline okaychanged::InstalledFile ProgramFileState(const fs::path& path, const okaychanged::Published& p) {
     std::error_code ec;
-    if (path.empty() || !fs::is_regular_file(okaylongpath::SysPath(path), ec)) return okaychanged::FileState::Missing;
-    return okayversions::VerifyFile(path, p.size, p.sha256).empty() ? okaychanged::FileState::Same : okaychanged::FileState::Changed;
+    if (path.empty() || !fs::is_regular_file(okaylongpath::SysPath(path), ec)) return okaychanged::InstalledFile::Missing;
+    return okayversions::VerifyFile(path, p.size, p.sha256).empty() ? okaychanged::InstalledFile::Same : okaychanged::InstalledFile::Changed;
 }
 
 /// Whether `version` (its `entry` in `index`) changes any installed program. `locate` gives the installed path of a published name ("" = not
@@ -439,7 +439,7 @@ inline okaychanged::Decision ChangedPrograms(const okayversions::Index& index, c
                                              const std::function<fs::path(const std::string& name)>& locate) {
     const bool usable = index.ok && !index.fallback && !index.signatureRefused && entry;
     return okaychanged::Decide(PublishedPrograms(usable ? entry : nullptr), usable, [&](const okaychanged::Published& p) {
-        return InstalledState(locate ? locate(p.name) : fs::path(), p);
+        return ProgramFileState(locate ? locate(p.name) : fs::path(), p);
     });
 }
 

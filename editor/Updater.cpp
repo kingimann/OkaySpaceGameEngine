@@ -132,7 +132,7 @@ static okaychanged::Decision EditorChangedBy(const okayversions::Index& index, c
     }
     fs::path self = okay::restart::CurrentExecutable();
     if (self.empty()) { const std::string narrow = SelfPath(); if (!narrow.empty()) self = fs::path(narrow); }
-    return okaychanged::Decide(list, e != nullptr, [&](const okaychanged::Published& p) { return okayupdater::InstalledState(self, p); });
+    return okaychanged::Decide(list, e != nullptr, [&](const okaychanged::Published& p) { return okayupdater::ProgramFileState(self, p); });
 }
 
 // Compare dotted versions ("1.4.0"); returns -1 / 0 / 1 for a<b / a==b / a>b (shared/ProjectVersion.hpp, which the launcher uses too).
@@ -167,7 +167,7 @@ UpdateInfo CheckLatest() {
         std::string bucket;
         const okaychanged::Decision d = EditorChangedBy(LoadReleaseIndex(bucket), info.latest);
         const fs::path self = okay::restart::CurrentExecutable();
-        if (!self.empty()) okay::restart::AppendLog(self.parent_path() / "okay_update.log", okaychanged::LogLine(info.latest, d));
+        if (!self.empty()) okay::restart::AppendLog(self.parent_path() / "okay_update.log", okaychanged::DecisionLogLine(info.latest, d));
         if (d.verdict == okaychanged::Verdict::NothingChanged) {
             info.available = false;
             info.note = "Nothing to download: v" + info.latest + " has the same editor program you already have.";

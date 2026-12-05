@@ -1,0 +1,1 @@
+bad/simd_mixed_types.okay:4:26: error OS2012: `+` needs two f32x4 values, found f32x4 and i32x4

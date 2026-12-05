@@ -1,0 +1,1 @@
+bad/simd_sqrt_int.okay:4:24: error OS2010: `Sqrt` is for float vectors, not i32x4

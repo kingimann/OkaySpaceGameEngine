@@ -1,0 +1,6 @@
+module dynamic_from_char
+
+void main() {
+    dynamic ok = "a"
+    dynamic d = 'a'
+}

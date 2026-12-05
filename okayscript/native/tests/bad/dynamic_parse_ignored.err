@@ -1,0 +1,1 @@
+bad/dynamic_parse_ignored.okay:4:17: error OS2090: `ParseJson` can fail with JsonError, and the error cannot be ignored: write `try ParseJson(..)` to pass it on, or `ParseJson(..) catch value` to use a value instead

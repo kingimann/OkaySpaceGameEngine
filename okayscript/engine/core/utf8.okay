@@ -1,0 +1,282 @@
+module engine.core.utf8
+
+// The engine's UTF-8 helpers (engine/include/okay/Core/Utf8.hpp, namespace okay::utf8) in OkayScript, a comparative
+// port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58): walking code points forwards and backwards,
+// counting them, cutting text on a code point boundary, checking and repairing it, the width of a character on a grid
+// of cells, and converting to and from UTF-16 and UTF-32. It has no decoder or encoder of its own: it uses std.core's
+// Utf8Decode and Utf8Encode, the one copy in OkayScript (they were changed to read broken bytes the way the engine
+// does, as their "maximal subpart", and to write U+FFFD for a value that is not a Unicode scalar), so the language's
+// `foreach` over a str, std.text and this module read text the same way. Text is `n` bytes at `p`; positions are byte
+// offsets. Malformed bytes read as U+FFFD and always move on by at least one byte, so a loop over any text ends.
+// okayscript/native/tests/interop/utf8_compare.cpp checks every function against the C++ on random text (valid,
+// broken and cut short). Written from RFC 3629 (UTF-8), RFC 2781 (UTF-16) and the Unicode standard's section 3.9
+// (U+FFFD substitution of maximal subparts); CellWidth's ranges are the engine's (UAX #11, East Asian Width), the same
+// numbers. Our own code. The C++ header stays the engine's code until the owner decides to switch.
+
+public const unsigned int REPLACEMENT = 65533  // U+FFFD
+
+// The code point at byte `i`, moving `i` past it. At or past the end: 0, and `i` is put at the end.
+public unsafe unsigned int Next(ptr<unsigned char> p, unsigned long n, ref unsigned long i) {
+    if (i >= n) {
+        i = n
+        return 0
+    }
+    unsigned int cp = 0
+    i += Utf8Decode(p + i, n - i, &cp)
+    return cp
+}
+
+// How many code points.
+public unsafe unsigned long Length(ptr<unsigned char> p, unsigned long n) {
+    unsigned long count = 0
+    unsigned long i = 0
+    while (i < n) {
+        Next(p, n, ref i)
+        count += 1
+    }
+    return count
+}
+
+// The byte where code point `k` starts (n when the text is shorter).
+public unsafe unsigned long Offset(ptr<unsigned char> p, unsigned long n, unsigned long k) {
+    unsigned long i = 0
+    unsigned long c = 0
+    while (c < k && i < n) {
+        Next(p, n, ref i)
+        c += 1
+    }
+    return i
+}
+
+// `cp` as UTF-8 into `out` (room for 4 bytes); returns how many bytes. Not a scalar value: U+FFFD.
+public unsafe unsigned long Append(ptr<unsigned char> out, unsigned int cp) { return Utf8Encode(cp, out) }
+
+public unsafe bool IsAscii(ptr<unsigned char> p, unsigned long n) {
+    for (unsigned long i = 0; i < n; i++) {
+        if (p[i] >= 128) { return false }
+    }
+    return true
+}
+
+// ---- checking and repairing
+
+// The code point at `i` like Next, and whether its bytes were well formed: a real U+FFFD (EF BF BD) is, a broken
+// sequence (which Next also reads as U+FFFD) is not.
+public unsafe unsigned int NextChecked(ptr<unsigned char> p, unsigned long n, ref unsigned long i, ref bool valid) {
+    unsigned long start = i
+    unsigned int cp = Next(p, n, ref i)
+    valid = i > start && !(cp == REPLACEMENT && !(i - start == 3 && p[start] == 239 && p[start + 1] == 191 &&
+                                                  p[start + 2] == 189))
+    return cp
+}
+
+// True when every byte belongs to a well-formed sequence. Empty text is valid.
+public unsafe bool IsValid(ptr<unsigned char> p, unsigned long n) {
+    unsigned long i = 0
+    while (i < n) {
+        if (p[i] < 128) {  // the common case, without decoding
+            i += 1
+            continue
+        }
+        bool ok = true
+        NextChecked(p, n, ref i, ref ok)
+        if (!ok) { return false }
+    }
+    return true
+}
+
+// The text with every malformed sequence replaced by one U+FFFD, into `out` (room for 3 * n bytes: each broken
+// byte can become three); returns the length. Well-formed text is copied unchanged.
+public unsafe unsigned long Sanitize(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out) {
+    unsigned long w = 0
+    unsigned long i = 0
+    if (IsValid(p, n)) {
+        for (unsigned long k = 0; k < n; k++) { out[k] = p[k] }
+        return n
+    }
+    while (i < n) {
+        w += Utf8Encode(Next(p, n, ref i), out + w)
+    }
+    return w
+}
+
+// ---- walking backwards, cutting
+
+// Step back over one code point and return it (a text field's cursor left, its backspace). `i` past the end is the
+// end; at 0 it gives 0 and stays. It reads the same pieces as walking forward with Next, broken bytes included, in
+// reverse order.
+public unsafe unsigned int Prev(ptr<unsigned char> p, unsigned long n, ref unsigned long i) {
+    if (i > n) { i = n }
+    if (i == 0) { return 0 }
+    unsigned long j = i - 1
+    int steps = 0
+    while (j > 0 && steps < 3 && (p[j] & 192) == 128) {  // back over up to three continuation bytes
+        j -= 1
+        steps += 1
+    }
+    unsigned long k = j
+    unsigned int cp = Next(p, n, ref k)
+    if (k == i) {
+        i = j
+        return cp
+    }
+    i -= 1  // the bytes before `i` are not one sequence that ends there: a lone broken byte
+    return REPLACEMENT
+}
+
+// The bytes of `count` code points after skipping `start` of them (both clamped to the text): where they begin
+// (`from`) and how many bytes (the result).
+public unsafe unsigned long Substr(ptr<unsigned char> p, unsigned long n, unsigned long start, unsigned long count, ref unsigned long from) {
+    from = Offset(p, n, start)
+    unsigned long i = from
+    unsigned long k = 0
+    while (k < count && i < n) {
+        Next(p, n, ref i)
+        k += 1
+    }
+    return i - from
+}
+
+// How many bytes the first `maxCodePoints` code points take.
+public unsafe unsigned long Truncate(ptr<unsigned char> p, unsigned long n, unsigned long maxCodePoints) {
+    unsigned long from = 0
+    return Substr(p, n, 0, maxCodePoints, ref from)
+}
+
+// The length of the longest beginning of the text that is at most `maxBytes` long and does not cut a character in
+// half (a name that must fit a 32-byte network field).
+public unsafe unsigned long TruncateBytes(ptr<unsigned char> p, unsigned long n, unsigned long maxBytes) {
+    if (n <= maxBytes) { return n }
+    unsigned long i = 0
+    unsigned long good = 0
+    while (i < n) {
+        Next(p, n, ref i)
+        if (i > maxBytes) { break }
+        good = i
+    }
+    return good
+}
+
+// ---- how wide a character is on a grid of cells
+
+// 0 for a combining mark or an invisible format character (it sits on the character before it), 2 for the wide East
+// Asian characters (CJK, Hangul, full-width forms) and emoji, 1 for the rest. The same ranges as the engine's table.
+public int CellWidth(unsigned int cp) {
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0591 && cp <= 0x05C7) || (cp >= 0x064B && cp <= 0x065F) ||
+        (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0x200B && cp <= 0x200F) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) ||
+        cp == 0xFEFF) {
+        return 0
+    }
+    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x3FFFD)) {
+        return 2
+    }
+    return 1
+}
+
+// ---- UTF-16 and UTF-32
+
+// The text as UTF-16 code units into `out` (room for n units); returns how many. A malformed sequence becomes U+FFFD.
+public unsafe unsigned long ToUtf16(ptr<unsigned char> p, unsigned long n, ptr<unsigned short> out) {
+    unsigned long w = 0
+    unsigned long i = 0
+    while (i < n) {
+        unsigned int cp = Next(p, n, ref i)
+        if (cp >= 65536) {
+            unsigned int v = cp - 65536
+            out[w] = (55296 + (v >> 10)) as unsigned short      // high surrogate
+            out[w + 1] = (56320 + (v & 1023)) as unsigned short  // low surrogate
+            w += 2
+        } else {
+            out[w] = cp as unsigned short
+            w += 1
+        }
+    }
+    return w
+}
+
+// `n` UTF-16 units as UTF-8 into `out` (room for 3 * n bytes); returns the length. A surrogate with no partner
+// becomes U+FFFD.
+public unsafe unsigned long FromUtf16(ptr<unsigned short> u, unsigned long n, ptr<unsigned char> out) {
+    unsigned long w = 0
+    unsigned long i = 0
+    while (i < n) {
+        unsigned int c = u[i] as unsigned int
+        if (c >= 55296 && c <= 56319 && i + 1 < n && (u[i + 1] as unsigned int) >= 56320 && (u[i + 1] as unsigned int) <= 57343) {
+            w += Utf8Encode(65536 + ((c - 55296) << 10) + ((u[i + 1] as unsigned int) - 56320), out + w)
+            i += 2
+        } else {
+            w += Utf8Encode(c, out + w)  // a lone surrogate is not a scalar: U+FFFD
+            i += 1
+        }
+    }
+    return w
+}
+
+// The text as code points into `out` (room for n); returns how many. A malformed sequence becomes U+FFFD.
+public unsafe unsigned long ToUtf32(ptr<unsigned char> p, unsigned long n, ptr<unsigned int> out) {
+    unsigned long w = 0
+    unsigned long i = 0
+    while (i < n) {
+        out[w] = Next(p, n, ref i)
+        w += 1
+    }
+    return w
+}
+
+// `n` code points as UTF-8 into `out` (room for 4 * n bytes); returns the length. A value that is not a Unicode
+// scalar becomes U+FFFD.
+public unsafe unsigned long FromUtf32(ptr<unsigned int> c, unsigned long n, ptr<unsigned char> out) {
+    unsigned long w = 0
+    for (unsigned long i = 0; i < n; i++) {
+        w += Utf8Encode(c[i], out + w)
+    }
+    return w
+}
+
+// ---- the C interface (section 21)
+export "C" unsigned int okay_utf8_next(ptr<unsigned char> p, unsigned long n, ptr<unsigned long> i) {
+    unsafe { return Next(p, n, ref i[0]) }
+}
+export "C" unsigned long okay_utf8_length(ptr<unsigned char> p, unsigned long n) {
+    unsafe { return Length(p, n) }
+}
+export "C" unsigned long okay_utf8_offset(ptr<unsigned char> p, unsigned long n, unsigned long k) {
+    unsafe { return Offset(p, n, k) }
+}
+export "C" unsigned long okay_utf8_append(ptr<unsigned char> out, unsigned int cp) {
+    unsafe { return Append(out, cp) }
+}
+export "C" bool okay_utf8_is_ascii(ptr<unsigned char> p, unsigned long n) {
+    unsafe { return IsAscii(p, n) }
+}
+export "C" bool okay_utf8_is_valid(ptr<unsigned char> p, unsigned long n) {
+    unsafe { return IsValid(p, n) }
+}
+export "C" unsigned long okay_utf8_sanitize(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out) {
+    unsafe { return Sanitize(p, n, out) }
+}
+export "C" unsigned int okay_utf8_prev(ptr<unsigned char> p, unsigned long n, ptr<unsigned long> i) {
+    unsafe { return Prev(p, n, ref i[0]) }
+}
+export "C" unsigned long okay_utf8_substr(ptr<unsigned char> p, unsigned long n, unsigned long start, unsigned long count, ptr<unsigned long> from) {
+    unsafe { return Substr(p, n, start, count, ref from[0]) }
+}
+export "C" unsigned long okay_utf8_truncate_bytes(ptr<unsigned char> p, unsigned long n, unsigned long maxBytes) {
+    unsafe { return TruncateBytes(p, n, maxBytes) }
+}
+export "C" int okay_utf8_cell_width(unsigned int cp) { return CellWidth(cp) }
+export "C" unsigned long okay_utf8_to_utf16(ptr<unsigned char> p, unsigned long n, ptr<unsigned short> out) {
+    unsafe { return ToUtf16(p, n, out) }
+}
+export "C" unsigned long okay_utf8_from_utf16(ptr<unsigned short> u, unsigned long n, ptr<unsigned char> out) {
+    unsafe { return FromUtf16(u, n, out) }
+}
+export "C" unsigned long okay_utf8_to_utf32(ptr<unsigned char> p, unsigned long n, ptr<unsigned int> out) {
+    unsafe { return ToUtf32(p, n, out) }
+}
+export "C" unsigned long okay_utf8_from_utf32(ptr<unsigned int> c, unsigned long n, ptr<unsigned char> out) {
+    unsafe { return FromUtf32(c, n, out) }
+}

@@ -5,7 +5,7 @@
 # MinGW DLL), then checked with `check_pe --linked` (PE32+ for AMD64, kernel32 imports, a sorted exception directory).
 # Nothing runs here: .github/workflows/okaycodegen-run.yml's Windows job runs them and compares.
 #   interop_windows.sh <okayscript> <check_pe> <out dir>
-# Writes <out dir>/NAME.exe, NAME.out, NAME.err and expect.txt, one "NAME exit-code text" line per program ("text": the
+# Writes <out dir>/NAME.exe (and NAME_lib.dll for a program with an interop/NAME.library), NAME.out, NAME.err and expect.txt, one "NAME exit-code text" line per program ("text": the
 # C++ side writes through the C runtime, which ends lines with \r\n on Windows; the runner compares with \r\n made \n).
 # A program whose interop/NAME.only does not name windows-x64 is left out. MINGW_CXX names the compiler
 # (default x86_64-w64-mingw32-g++).
@@ -32,6 +32,10 @@ for cpp in interop/*.cpp; do
     objs+=("$obj")
   done
   "$CXX" -std=c++17 -O2 -Wall -static -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
+  # interop/NAME.library: a DLL the program loads while it runs (std.dylib, design note 60), beside it as NAME_lib.dll
+  if [[ -f "$base.library" ]]; then
+    "$CXX" -std=c++17 -O2 -Wall -shared -static -Wl,--fatal-warnings -o "$OUT/${name}_lib.dll" -x c++ "$base.library"
+  fi
   for obj in "${objs[@]}"; do
     "$CHECK" --linked "$OUT/$name.exe" "$obj.map" || { echo "FAIL $name.exe: check_pe --linked ($obj.map)"; exit 1; }
     rm -f "$obj" "$obj.map"

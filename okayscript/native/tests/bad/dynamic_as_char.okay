@@ -1,0 +1,6 @@
+module dynamic_as_char
+
+void main() {
+    dynamic d = "a"
+    char c = d as char
+}

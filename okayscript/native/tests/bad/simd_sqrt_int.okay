@@ -1,0 +1,5 @@
+module simd_sqrt_int
+
+void main() {
+    i32x4 a = i32x4(4).Sqrt()
+}

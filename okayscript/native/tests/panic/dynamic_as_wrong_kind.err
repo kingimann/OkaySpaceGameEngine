@@ -1,0 +1,4 @@
+panic: the dynamic value is a string, not the kind this needs
+  at std.dynamic.NotKind (std/dynamic.okay:656:19)
+  at std.dynamic.dynamic.AsLong (std/dynamic.okay:194:9)
+  at main (panic/dynamic_as_wrong_kind.okay:9:13)

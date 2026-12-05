@@ -1,0 +1,14 @@
+module ct_global
+
+// A call run while compiling may not read other module variables. OS2020.
+int base = 3
+
+int Twice() {
+    return base * 2
+}
+
+int value = Twice()
+
+void main() {
+    print(value)
+}

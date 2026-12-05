@@ -3,12 +3,14 @@
 # Rewritten only with --update-baseline, in a change that says why.
 crc_bench 170613340 -
 dispatch_bench 121315458 -
+json_bench 605497282 -
 lexer_bench 68436555 -
 list_bench 64847333 -
 map_bench 159271885 -
 matmul_bench 497499556 -
 noise_bench 190901968 -
 particles_bench 208428772 -
+raster_bench 41882342 -
 scene_bench 40086839 -
 string_bench 91905404 -
 thread_sum 292182275 -

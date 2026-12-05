@@ -1,0 +1,288 @@
+#include "test_framework.hpp"
+#include "brotli_writer.hpp"
+#include "okay/Core/Brotli.hpp"
+#include "okay/Core/ImageWrite.hpp"
+#include "okay/Core/Inflate.hpp"
+#include "okay/Core/Random.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+// Engine systems compiled from OkayScript (cmake/OkayScriptSystems.cmake, docs/status/okayscript_migration.md),
+// checked inside the engine build against their C++ versions, which stay as the fallback: the same results on random
+// inputs, and the time of each. In a build without OkayScript systems both paths are the C++ one and the test still
+// checks that. Our own code.
+namespace {
+okay::Random g_random(0x5EEDu);  // a fixed seed: the same inputs every run
+std::uint64_t Next() { return g_random.NextUInt64(); }
+double Seconds(std::chrono::steady_clock::time_point a) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+}
+
+using Checksum = std::uint32_t (*)(const std::uint8_t*, std::size_t, std::uint32_t);
+
+// The engine's path (OkayScript when built with it) against the C++ version on 20,000 random buffers (every length up
+// to 63, then up to 12 KiB, past Adler-32's 5552-byte run), whole and continued over two pieces, from random running
+// values (`fresh` every third: the checksum's own starting value).
+void CompareRandom(const char* name, Checksum engine, Checksum cpp, std::uint32_t fresh) {
+    int same = 0, cases = 0;
+    std::vector<std::uint8_t> buf;
+    for (int c = 0; c < 20000; ++c) {
+        const std::size_t n = c < 64 ? static_cast<std::size_t>(c) : static_cast<std::size_t>(Next() % 12288);
+        buf.resize(n);
+        const bool ones = c % 10 == 0;  // all 0xFF: the largest sums
+        for (auto& b : buf) b = ones ? 0xFFu : static_cast<std::uint8_t>(Next());
+        const std::uint32_t start = (c % 3 == 0) ? fresh : static_cast<std::uint32_t>(Next());
+        const std::uint32_t a = engine(buf.data(), n, start);
+        const std::uint32_t b = cpp(buf.data(), n, start);
+        const std::size_t cut = n ? static_cast<std::size_t>(Next() % (n + 1)) : 0;
+        const std::uint32_t p = engine(buf.data() + cut, n - cut, engine(buf.data(), cut, start));
+        ++cases;
+        if (a == b && p == b) ++same;
+    }
+    std::printf("  %d of %d buffers give the same %s (whole and in two pieces)\n", same, cases, name);
+    CHECK(same == cases);
+}
+
+// Both paths over the same 16 MiB, best of 5.
+void Time(Checksum engine, Checksum cpp, std::uint32_t fresh) {
+    std::vector<std::uint8_t> big(16u << 20);
+    for (auto& b : big) b = static_cast<std::uint8_t>(Next());
+    double best[2] = {1e9, 1e9};
+    std::uint32_t r[2] = {0, 0};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            r[k] = (k == 0 ? engine : cpp)(big.data(), big.size(), fresh);
+            best[k] = std::min(best[k], Seconds(t));
+        }
+    std::printf("  engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", best[0] * 1e9 / big.size(),
+                best[1] * 1e9 / big.size(), best[0] / best[1]);
+    CHECK(r[0] == r[1]);
+}
+
+std::uint32_t Crc(const std::uint8_t* p, std::size_t n, std::uint32_t c) { return okay::ImageWrite::Crc32(p, n, c); }
+std::uint32_t CrcCpp(const std::uint8_t* p, std::size_t n, std::uint32_t c) { return okay::ImageWrite::Crc32Cpp(p, n, c); }
+std::uint32_t Adler(const std::uint8_t* p, std::size_t n, std::uint32_t a) { return okay::ImageWrite::Adler32(p, n, a); }
+std::uint32_t AdlerCpp(const std::uint8_t* p, std::size_t n, std::uint32_t a) {
+    return okay::ImageWrite::Adler32Cpp(p, n, a);
+}
+
+// DEFLATE: the engine's okay::inflate::Zlib and Raw (OkayScript when built with it) against ZlibCpp and RawCpp on 600
+// streams from the engine's encoder, each also damaged once (a flipped bit or a cut), with strict and lenient options:
+// the same success, message, bytes and input count.
+struct Decoded { bool ok; std::string why; std::vector<std::uint8_t> out; std::size_t used; };
+Decoded Decode(bool engine, bool zlib, const std::vector<std::uint8_t>& in, const okay::inflate::Options& o) {
+    namespace inf = okay::inflate;
+    Decoded d{false, {}, {}, 0};
+    if (zlib) d.ok = engine ? inf::Zlib(in.data(), in.size(), d.out, o, d.why) : inf::ZlibCpp(in.data(), in.size(), d.out, o, d.why);
+    else d.ok = engine ? inf::Raw(in.data(), in.size(), d.out, o, d.used, d.why) : inf::RawCpp(in.data(), in.size(), d.out, o, d.used, d.why);
+    if (d.ok) d.why.clear();
+    else d.used = 0;
+    return d;
+}
+void CompareInflate() {
+    int same = 0, cases = 0, decoded = 0;
+    for (int c = 0; c < 600; ++c) {
+        std::vector<std::uint8_t> data(c % 20 == 0 ? 50000 + Next() % 100000 : Next() % 4000);
+        const unsigned period = 1 + static_cast<unsigned>(Next() % 64);
+        for (std::size_t i = 0; i < data.size(); ++i)   // half repetitive (matches), half random (literals, stored)
+            data[i] = c % 2 ? static_cast<std::uint8_t>((i % period) * 7) : static_cast<std::uint8_t>(Next());
+        const bool zlib = c % 3 != 0;
+        std::vector<std::uint8_t> s = zlib ? okay::ImageWrite::ZlibCompress(data.data(), data.size())
+                                           : okay::ImageWrite::Deflate(data.data(), data.size());
+        okay::inflate::Options o = c % 4 == 1 ? okay::inflate::Options::Lenient(data.size() / 2 + 1) : okay::inflate::Options{};
+        if (c % 4 == 1) o.stopAtMax = c % 8 == 1;
+        for (int damaged = 0; damaged < 2; ++damaged) {
+            if (damaged && !s.empty()) {
+                if (Next() % 2) s[Next() % s.size()] ^= static_cast<std::uint8_t>(1u << (Next() % 8));
+                else s.resize(Next() % s.size());
+            }
+            const Decoded a = Decode(true, zlib, s, o), b = Decode(false, zlib, s, o);
+            ++cases;
+            if (a.ok) ++decoded;
+            if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.used == b.used) ++same;
+            if (!damaged && c % 4 != 1) CHECK(b.ok && b.out == data);
+        }
+    }
+    std::printf("  %d of %d streams decode the same (%d decoded, the rest refused with the same message)\n", same, cases, decoded);
+    CHECK(same == cases);
+}
+void TimeInflate() {
+    std::vector<std::uint8_t> big(16u << 20);
+    for (std::size_t i = 0; i < big.size(); ++i) big[i] = i % 3 ? static_cast<std::uint8_t>(Next() % 16) : static_cast<std::uint8_t>(i >> 9);
+    const std::vector<std::uint8_t> z = okay::ImageWrite::ZlibCompress(big.data(), big.size());
+    double best[2] = {1e9, 1e9};
+    bool ok[2] = {false, false};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            const Decoded d = Decode(k == 0, true, z, okay::inflate::Options{});
+            best[k] = std::min(best[k], Seconds(t));
+            ok[k] = d.ok && d.out == big;
+        }
+    std::printf("  zlib %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", z.size(),
+                big.size(), best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
+    CHECK(ok[0] && ok[1]);
+}
+
+// DEFLATE encoding: okay::ImageWrite::Deflate (OkayScript when built with it) against DeflateCpp: the same bytes on 400
+// inputs (every length to 64, then up to 300 KiB: random, repeating and few-valued), each decoded back.
+void CompareDeflate() {
+    int same = 0, back = 0;
+    for (int c = 0; c < 400; ++c) {
+        std::vector<std::uint8_t> data(c < 64 ? static_cast<std::size_t>(c) : (c % 25 == 0 ? 70000 + Next() % 230000 : Next() % 9000));
+        const unsigned kind = static_cast<unsigned>(c % 3);
+        for (std::size_t i = 0; i < data.size(); ++i)
+            data[i] = kind == 0 ? static_cast<std::uint8_t>(Next()) : kind == 1 ? static_cast<std::uint8_t>(i % 97) : static_cast<std::uint8_t>(Next() % 4);
+        const std::vector<std::uint8_t> a = okay::ImageWrite::Deflate(data.data(), data.size());
+        if (a == okay::ImageWrite::DeflateCpp(data.data(), data.size())) ++same;
+        std::vector<std::uint8_t> out;
+        std::size_t used = 0;
+        std::string why;
+        if (okay::inflate::RawCpp(a.data(), a.size(), out, okay::inflate::Options{}, used, why) && out == data) ++back;
+    }
+    std::printf("  %d of 400 inputs encode to the same bytes, %d decode back\n", same, back);
+    CHECK(same == 400 && back == 400);
+}
+void TimeDeflate() {
+    std::vector<std::uint8_t> big(8u << 20);
+    for (std::size_t i = 0; i < big.size(); ++i) big[i] = i % 5 ? static_cast<std::uint8_t>(Next() % 8) : static_cast<std::uint8_t>(i >> 10);
+    double best[2] = {1e9, 1e9};
+    std::size_t sizes[2] = {0, 0};
+    for (int round = 0; round < 3; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            sizes[k] = (k == 0 ? okay::ImageWrite::Deflate(big.data(), big.size()) : okay::ImageWrite::DeflateCpp(big.data(), big.size())).size();
+            best[k] = std::min(best[k], Seconds(t));
+        }
+    std::printf("  %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 3)\n", big.size(), sizes[0],
+                best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
+    CHECK(sizes[0] == sizes[1]);
+}
+// Brotli: okay::brotli::Decode (OkayScript when built with it) against DecodeCpp on 600 random streams that use every
+// part of the format (tests/brotli_writer.hpp RandomStream), each also damaged twice (bits flipped, cut short, a byte
+// added), with and without an output cap and trailing bytes allowed: the same success, message, bytes and input count;
+// every whole stream decodes to what the writer worked out.
+int WordForWriter(int length, std::uint64_t wordId, std::uint8_t* dst) {
+    return okay::brotli::detail::DictionaryWord(length, wordId, dst);
+}
+const brw::DecoderTables kBrotliTables{&okay::brotli::detail::WordBits, &WordForWriter, &okay::brotli::detail::ContextLut};
+Decoded DecodeBrotli(bool engine, const std::vector<std::uint8_t>& in, const okay::brotli::Options& o) {
+    Decoded d{false, {}, {}, 0};
+    d.ok = engine ? okay::brotli::Decode(in.data(), in.size(), d.out, o, d.used, d.why)
+                  : okay::brotli::DecodeCpp(in.data(), in.size(), d.out, o, d.used, d.why);
+    if (d.ok) d.why.clear();
+    return d;
+}
+void CompareBrotli() {
+    brw::StreamRandom rnd{Next() | 1};
+    int same = 0, cases = 0, decoded = 0, right = 0;
+    for (int c = 0; c < 600; ++c) {
+        brw::StreamShape shape;
+        shape.bytes = c % 40 == 0 ? 100000 + Next() % 300000 : 1 + Next() % 4000;
+        shape.metaBlocks = 1 + static_cast<int>(Next() % 4);
+        shape.literalPercent = static_cast<int>(Next() % 101);
+        shape.blockSwitches = c % 4 != 0;
+        std::vector<std::uint8_t> want;
+        std::vector<std::uint8_t> s = brw::RandomStream(rnd, shape, kBrotliTables, &want);
+        okay::brotli::Options o;
+        if (c % 4 == 1) o.maxOutput = want.size() / 2;
+        if (c % 4 == 2) o.allowTrailing = true;
+        for (int damaged = 0; damaged < 3; ++damaged) {
+            if (damaged && !s.empty()) {
+                const auto how = Next() % 3;
+                if (how == 0) s[Next() % s.size()] ^= static_cast<std::uint8_t>(1u << (Next() % 8));
+                else if (how == 1) s.resize(Next() % s.size());
+                else s.push_back(static_cast<std::uint8_t>(Next()));
+            }
+            const Decoded a = DecodeBrotli(true, s, o), b = DecodeBrotli(false, s, o);
+            ++cases;
+            if (a.ok) ++decoded;
+            if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.used == b.used) ++same;
+            if (!damaged && c % 4 != 1 && b.ok && b.out == want) ++right;
+        }
+    }
+    std::printf("  %d of %d streams decode the same (%d decoded, the rest refused with the same message); %d of 450 whole "
+                "streams give what was written\n", same, cases, decoded, right);
+    CHECK(same == cases);
+    CHECK(right == 450);
+}
+void TimeBrotli() {
+    brw::StreamRandom rnd{0xB0B0u};
+    brw::StreamShape shape;
+    shape.bytes = 16u << 20;
+    shape.metaBlocks = 16;
+    shape.literalPercent = 60;
+    shape.onlyCompressed = true;
+    std::vector<std::uint8_t> want;
+    const std::vector<std::uint8_t> s = brw::RandomStream(rnd, shape, kBrotliTables, &want);
+    double best[2] = {1e9, 1e9};
+    bool ok[2] = {false, false};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            const Decoded d = DecodeBrotli(k == 0, s, okay::brotli::Options{});
+            best[k] = std::min(best[k], Seconds(t));
+            ok[k] = d.ok && d.out == want;
+        }
+    std::printf("  brotli %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", s.size(),
+                want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
+    CHECK(ok[0] && ok[1]);
+}
+}  // namespace
+
+int main() {
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
+    std::printf("CHECKSUMS: OkayScript (okayscript/engine/core/checksum.okay)\n");
+#else
+    std::printf("CHECKSUMS: C++ fallback (this build has no OkayScript systems)\n");
+#endif
+    const auto* nine = reinterpret_cast<const std::uint8_t*>("123456789");
+    RUN_SUITE("CRC-32: OkayScript against C++");
+    CompareRandom("CRC-32", Crc, CrcCpp, 0u);
+    // "123456789" is 0xCBF43926: the check value of the CRC-32 used by PNG, gzip and ZIP.
+    CHECK(okay::ImageWrite::Crc32(nine, 9) == 0xCBF43926u);
+    CHECK(okay::ImageWrite::Crc32(nullptr, 0) == 0u);
+    RUN_SUITE("CRC-32: time over 16 MiB");
+    Time(Crc, CrcCpp, 0u);
+    RUN_SUITE("Adler-32: OkayScript against C++");
+    CompareRandom("Adler-32", Adler, AdlerCpp, 1u);
+    // "Wikipedia" is 0x11E60398 (RFC 1950's two sums worked by hand: 920 and 4582); nothing is 1.
+    CHECK(okay::ImageWrite::Adler32(reinterpret_cast<const std::uint8_t*>("Wikipedia"), 9) == 0x11E60398u);
+    CHECK(okay::ImageWrite::Adler32(nullptr, 0) == 1u);
+    CHECK(okay::ImageWrite::Adler32(nine, 9) == 0x091E01DEu);
+    RUN_SUITE("Adler-32: time over 16 MiB");
+    Time(Adler, AdlerCpp, 1u);
+#if defined(OKAY_OKAYSCRIPT_INFLATE)
+    std::printf("INFLATE: OkayScript (okayscript/engine/core/inflate.okay)\n");
+#else
+    std::printf("INFLATE: C++ fallback\n");
+#endif
+    RUN_SUITE("Inflate: OkayScript against C++");
+    CompareInflate();
+    RUN_SUITE("Inflate: time over 16 MiB");
+    TimeInflate();
+#if defined(OKAY_OKAYSCRIPT_DEFLATE)
+    std::printf("DEFLATE: OkayScript (okayscript/engine/core/deflate.okay)\n");
+#else
+    std::printf("DEFLATE: C++ fallback\n");
+#endif
+    RUN_SUITE("Deflate: OkayScript against C++");
+    CompareDeflate();
+    RUN_SUITE("Deflate: time over 8 MiB");
+    TimeDeflate();
+#if defined(OKAY_OKAYSCRIPT_BROTLI)
+    std::printf("BROTLI: OkayScript (okayscript/engine/core/brotli.okay)\n");
+#else
+    std::printf("BROTLI: C++ fallback\n");
+#endif
+    RUN_SUITE("Brotli: OkayScript against C++");
+    CompareBrotli();
+    RUN_SUITE("Brotli: time over 16 MiB");
+    TimeBrotli();
+    TEST_MAIN_RESULT();
+}

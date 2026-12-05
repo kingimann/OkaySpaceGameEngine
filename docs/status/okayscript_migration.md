@@ -1,0 +1,114 @@
+# C++ to OkayScript migration tracker
+
+The one record of moving OkayEngine's own code from C++ to OkayScript (owner, 2026-12-04). Every system has a row; a
+row never disappears. `python3 scripts/okayscript_migration.py check` checks this page (statuses, plans, line counts,
+every engine folder covered); `update` rewrites the Lines column; `count` prints the baseline.
+
+## Rules for a row
+
+- **Statuses**, in order: Not started; Blocked by missing language capability; Missing capability under development;
+  Implementation in progress; Integrated into the engine; Under testing; Verified replacement; Original C++
+  implementation retired.
+- **Integrated into the engine** means the engine's own build compiles the OkayScript code and the engine runs it
+  (`cmake/OkayScriptSystems.cmake`, `-DOKAY_OKAYSCRIPT_<NAME>=OFF` goes back to C++). Compiled or tested on its own does
+  not count.
+- **Verified replacement** needs: the same results as the C++ on the comparison tests and the engine's own tests,
+  speed and memory measured against the C++ (no measured path slower without a fix), error handling and thread use
+  checked, and runs on real hardware of every shipped target (Windows x64 first, rule 14). Until then the C++ stays.
+- **Retired** means the C++ copy is deleted in the same change that makes OkayScript the only path (rules 17, 19c).
+- A wrapper of OkayScript around C++, or C++ around OkayScript, is not a migration. Temporary C++ interop is listed
+  under "Temporary interop" below and does not count.
+- **Tested on** says "simulated" for our ARM64 simulator and the kernel32 stand-ins, "real" only for runs on real
+  machines (named).
+- A blocked row names the missing capability and the plan that builds it; the capability is built (owner: "when
+  OkayScript cannot do something, teach OkayScript how to do it"), not the system dropped.
+
+## Baseline (2026-12-04, counted at d5101d35c: main 17751e006 plus OkayScript compiler work)
+
+Lines are every line of tracked C/C++ files (`wc -l`, comments and blank lines in). 1,383,246 lines in 4,731 files:
+
+| Group | Lines |
+|---|---|
+| Engine (`engine/`) | 489,962 |
+| Editor (`editor/`) | 126,095 |
+| Launcher (`launcher/`) | 42,162 |
+| OkayUI, OkayInput and shared editor/launcher code | 79,655 |
+| Player, console, installer and other programs | 39,443 |
+| Platform ports (Android, iOS, Xbox, web) | 18,383 |
+| Our compilers and build tools (okay-cc, okay-ms, OkayCodegen, okay-build, the OkayScript compiler) | 213,412 |
+| Tests (move with the code they test) | 374,134 |
+
+**Why earlier numbers were 660,000 and 829,000:** the 660,000 counted only `engine/`, `editor/` and `launcher/`
+(658,219 today). The 829,000 was the sum of the engine audit of 2026-12-02 (design note 23.1), which added our
+compiler tools, OkayUI, the script hosts and the OkayScript compiler, left out the tests, and gave rounded figures
+from three separate reviews (its rows sum to 839,000; the 829,000 was a sub-total of three classes). This page's
+groups replace both; each file is counted once.
+
+## Systems
+
+Rows may overlap where a small port is part of a larger system; the small row is the part being moved first.
+
+| System | C++ code | Lines | Status | OkayScript code | Blocker and plan | Tested on |
+|---|---|---|---|---|---|---|
+| Checksums (CRC-32, Adler-32) | `engine/include/okay/Core/ImageWrite.hpp`, `engine/src/Core/ImageWrite.cpp` | 432 | Integrated into the engine | `okayscript/engine/core/checksum.okay` (both in the engine: `OKAY_OKAYSCRIPT_CHECKSUMS`; the C++ kept as `Crc32Cpp` and `Adler32Cpp`) | CRC-32: the same results as the C++ on 20,000 buffers in the engine test, 0.99-1.00x its time. Adler-32: the same on 20,000 buffers, 0.97x (was 1.24x until OkayCodegen did 32-bit sums in one instruction, design note 59.6); the engine's two C++ copies are one. Next: a real Windows run, then "Under testing" | linux-x64 real (engine test; Adler-32's engine test so far built by hand, not yet in the CMake build); Windows not yet |
+| Inflate (DEFLATE, zlib, gzip decoding) | `engine/include/okay/Core/Inflate.hpp` | 718 | Integrated into the engine | `okayscript/engine/core/inflate.okay` (in the engine: `OKAY_OKAYSCRIPT_INFLATE`, needs the checksums; the C++ kept as `RawIntoCpp`, `ZlibIntoCpp`, `GzipCpp`) | The same success, error message, bytes and input count as the C++ on 28,500 streams in the compiler's interop test (engine-encoded, fixed-Huffman, gzip-wrapped, each damaged, and random bytes; six option sets) and on 1,200 in the engine test; 0.8-1.1x the C++ time on 16 MiB (zlib; measured while a build ran). The decoded bytes go straight into the caller's vector through a C callback (not OkayScript's heap, whose lock covers only OkayScript's own threads). Next: a real Windows run, then "Under testing" | linux-x64 real (interop test and engine test); windows-x64 code through the Linux stand-ins (interop); Windows not yet |
+| Deflate (DEFLATE and zlib encoding: PNG saving) | `engine/src/Core/ImageWrite.cpp` | 250 | Integrated into the engine | `okayscript/engine/core/deflate.okay` (in the engine: `OKAY_OKAYSCRIPT_DEFLATE`; the C++ kept as `DeflateCpp`; `ZlibCompress` wraps it) | The same bytes as the C++ on 1,300 inputs in the interop test and 400 in the engine test, all decoded back; 0.83-1.02x the C++ time (the port looks codes up by table and compares matches 8 bytes at a time where the C++ searches and compares bytes; same output). To make the bytes reproducible, the C++ Huffman construction was first changed from the standard library's heap (whose tie order is the library's own) to a fully specified two-queue method; sizes unchanged (9,375,580 against 9,375,645 bytes on 400 inputs). Next: a real Windows run, then "Under testing" | linux-x64 real (interop and engine test, the engine test built by hand); windows-x64 code through the Linux stand-ins; Windows not yet |
+| Brotli (RFC 7932 decoding: WOFF2 web fonts) | `engine/src/Core/Brotli.cpp` | 720 | Integrated into the engine | `okayscript/engine/core/brotli.okay` (in `okay_brotli`: `OKAY_OKAYSCRIPT_BROTLI`; the C++ kept as `DecodeCpp`; every dictionary word comes from the C++ `detail::DictionaryWord` through a C callback, so the RFC data has one home) | The same success, error message, bytes and input count as the C++ on 34,000 inputs in the interop test (2,000 random streams that use every part of the format, 12,000 damaged copies, 20,000 random byte strings; six option sets: caps below, at and above the size, trailing bytes allowed) and on 1,800 in the engine test; every reachable error message of the C++ is hit; 0.84-1.00x the C++ time on 16 MiB (three stream shapes, `--release`, a loaded machine). The panic hook moved into its own small library (`okay_okayscript_host`), because `okay_brotli` is linked by the launcher and the browser without the engine. Next: a real Windows run, then "Under testing" | linux-x64 real (interop, `test_brotli` and `test_browser_webfont` through the CMake build, the engine test built by hand); windows-x64 code through the Linux stand-ins (interop); linux-arm64 objects built, not run; Windows not yet |
+| PNG row filtering (saving and reading) | `engine/include/okay/Core/PngFilter.hpp` | 120 | Implementation in progress | `okayscript/engine/core/png_filter.okay` (not in the engine build yet; `okay::png::FilterRows` and `UnfilterRow` dispatch under `OKAY_OKAYSCRIPT_PNG_FILTER`) | The same filtered rows, PNG files and unfiltered rows as the C++ on 1,500 images, and the image back after both; but slower: the filter choice 2.1x, unfiltering 1.4x (Average) to 7.5x (Sub; g++ vectorizes these loops). Blocked on language gaps for SIMD: vector `Load`/`Store` through a `ptr`, widening 8-bit lanes to 16-bit, and branch-free selects in the Paeth predictor. Switched in once at parity (rule 2b) | linux-x64 (interop); windows-x64 code through the stand-ins |
+| Base64 | `engine/include/okay/Core/Base64.hpp` | 157 | Implementation in progress | `okayscript/engine/core/base64.okay` (encode, and the three decoders; 0 differences on 50,000 inputs each) | Not switched yet: the lenient decoder is 1.6x slower than the C++ (encode is 2x faster). Plan: speed up the loop code in OkayCodegen (rule 2b), then switch | linux-x64 real (comparison); arm64 and Windows simulated |
+| UTF-8 | `engine/include/okay/Core/Utf8.hpp` | 264 | Implementation in progress | `okayscript/engine/core/utf8.okay`, using std.core's one `Utf8Decode`/`Utf8Encode` (now the engine's rule for broken bytes); 0 differences on 50,000 texts per function | Header-only functions called on small strings: they switch with their callers. `ToWide`/`FromWide` not ported (no `wchar_t`): plan: a 16-bit text type for Windows paths in std.os | linux-x64 real (comparison); others simulated |
+| Random numbers (PCG32) | `engine/include/okay/Core/Rng.hpp` | 183 | Implementation in progress | `okayscript/engine/core/rng.okay` (0 differences on 100,000 draws; Gaussian within 1 ulp) | NextUInt32 is 1.9x slower when called one number at a time across the C boundary: it switches with its callers (or the compiler gets inlining across objects). `Choose` and generic `Shuffle` need generics over the caller's types: they come with the callers | linux-x64 real (comparison); others simulated |
+| Math (vectors, matrices, bounds, noise, IK maths) | `engine/include/okay/Math/**` | 3,342 | Implementation in progress | `okayscript/engine/math/noise.okay`, `vec3.okay`, `bounds.okay` (comparative, 0 differences; not in the engine) | Small inline functions (Vec3 add, AABB test; Raycast is 1.36x) called across the C boundary are slower than inlined C++; they move with their callers (physics, animation). Imports between engine modules need a package root (`engine.math.vec3` from `engine.math.bounds` is not found): plan: the compiler resolves `engine.*` from `okayscript/` like `std.*` | linux-x64 real; others simulated |
+| Core (loop, time, assets, saves, files, utilities) | `engine/src/Core/**`, `engine/include/okay/Core/**` | 44,881 | Not started | - | - | - |
+| Scenes, objects and components | `engine/src/Scene/**`, `engine/include/okay/Scene/**`, `engine/src/Components/**`, `engine/include/okay/Components/**` | 120,135 | Not started | - | - | - |
+| Engine modules (particles, weather, vehicles...) | `engine/src/Modules/**`, `engine/include/okay/Modules/**`, `engine/modules/**` | 915 | Not started | - | - | - |
+| Rendering and graphics | `engine/src/Render/**`, `engine/include/okay/Render/**`, `engine/src/Graphics/**`, `engine/include/okay/Graphics/**`, `engine/src/Texture/**`, `engine/include/okay/Texture/**`, `engine/include/okay/Environment/**` | 78,040 | Not started | - | Dynamic library loading and calls through function tables (GL, D3D COM) are done (design note 60). SIMD vector types are done too (design note 61). First step: the software rasterizer's triangle loop (`TriangleSpan.hpp`); `raster_bench` already draws the engine's shadow depth raster in `f32x4` with the same checksums at 1.35-1.47x the C++ time, so the compiler gets faster on it before anything switches (rule 2b) | - |
+| Platform layer and windowing | `engine/src/Platform/**`, `engine/include/okay/Platform/**` | 27,059 | Not started | - | Dynamic library loading (design note 60) and C callbacks (design note 41) are done, so nothing blocks it | - |
+| Audio | `engine/src/Audio/**`, `engine/include/okay/Audio/**` | 6,642 | Not started | - | WASAPI COM calls and ALSA through dlopen are possible now (design note 60) | - |
+| Input | `engine/src/Input/**`, `engine/include/okay/Input/**` | 727 | Not started | - | - | - |
+| Physics | `engine/src/Physics/**`, `engine/include/okay/Physics/**` | 14,484 | Not started | - | - | - |
+| Animation | `engine/src/Animation/**`, `engine/include/okay/Animation/**` | 8,032 | Not started | - | - | - |
+| AI and navigation | `engine/src/AI/**`, `engine/include/okay/AI/**` | 6,623 | Not started | - | - | - |
+| Gameplay (inventory, combat) | `engine/src/Inventory/**`, `engine/include/okay/Inventory/**`, `engine/src/Combat/**`, `engine/include/okay/Combat/**` | 3,510 | Not started | - | - | - |
+| Modeling and file readers | `engine/src/Modeling/**`, `engine/include/okay/Modeling/**` | 13,361 | Not started | - | - | - |
+| Streaming and optimization | `engine/src/Stream/**`, `engine/include/okay/Stream/**`, `engine/src/Optimize/**`, `engine/include/okay/Optimize/**` | 5,223 | Not started | - | - | - |
+| Game UI | `engine/src/UI/**`, `engine/include/okay/UI/**` | 7,771 | Not started | - | - | - |
+| Networking, backend and web browser | `engine/src/Net/**`, `engine/include/okay/Net/**`, `engine/include/okay/Backend/**`, `engine/src/Browser/**`, `engine/include/okay/Browser/**` | 39,208 | Blocked by missing language capability | - | Sockets, TLS through the OS and asynchronous code: plan: `std.net` sockets over the one OS-call table (Linux system calls, Winsock through `std.os.layer`), then async tasks on the existing threads and channels (design 23.2, stage 14) | - |
+| Script hosts (OkayScript VM, JavaScript, Lua) | `engine/src/Script/**`, `engine/include/okay/Script/**`, `engine/src/Scripting/**`, `engine/include/okay/Scripting/**`, `engine/src/JavaScript/**`, `engine/include/okay/JavaScript/**`, `engine/src/Lua/**`, `engine/include/okay/Lua/**` | 62,110 | Blocked by missing language capability | - | Script values of any type at run time: `dynamic` values in compiled OkayScript are there (design note 62); next the interpreters move | - |
+| Visual Scripting | `engine/src/VisualScript/**`, `engine/include/okay/VisualScript/**` | 18,727 | Blocked by missing language capability | - | As the script hosts: `dynamic` values are there (design note 62); next the move itself | - |
+| OkayGuard (anti-cheat) | `engine/src/AntiCheat/**`, `engine/include/okay/AntiCheat/**` | 9,014 | Not started | - | OS module and process APIs through dynamic library loading are possible now (design note 60) | - |
+| Cryptography | `engine/src/Crypto/**`, `engine/include/okay/Crypto/**` | 2,326 | Not started | - | Rule 18: cryptography is not replaced without an outside review; libsodium stays the default. Kept in C++ until the owner decides | - |
+| Debug, testing and automation | `engine/src/Debug/**`, `engine/include/okay/Debug/**`, `engine/src/Testing/**`, `engine/include/okay/Testing/**`, `engine/src/Automation/**`, `engine/include/okay/Automation/**` | 13,275 | Not started | - | - | - |
+| C API (the engine's C boundary) | `engine/src/CApi/**`, `engine/include/okay/CApi/**`, `engine/include/Okay.hpp` | 10,442 | Not started | - | Moves last: it is the boundary other languages call | - |
+| Editor | `editor/**` | 126,085 | Not started | - | - | - |
+| Launcher | `launcher/**` | 42,162 | Not started | - | - | - |
+| OkayUI | `okayui/**` | 62,057 | Not started | - | - | - |
+| OkayInput | `okayinput/**` | 13,172 | Not started | - | - | - |
+| Shared editor and launcher code | `shared/**` | 35,315 | Not started | - | - | - |
+| Player, console and installer | `player/**`, `console/**`, `installer/**` | 29,236 | Not started | - | - | - |
+| Platform ports | `platform/**` | 18,450 | Not started | - | Platform interfaces (Android NDK, Apple SDK, UWP) stay as the platform needs; our own code in them moves | - |
+| The OkayScript compiler (self-hosting) | `okayscript/native/src/**`, `okayscript/src/**`, `okayscript/include/**`, `okayscript/cli/**` | 28,043 | Implementation in progress | `okayscript/native/selfhost/lexer.okay` (the lexer: same tokens as the C++ on every repository file) | - | linux-x64 real |
+| Our C/C++ compilers and build tool | `tools/okaycc/**`, `tools/okayms/**`, `tools/okaycodegen/**`, `tools/okaybuild/**`, `tools/okaywinrun/**` | 186,349 | Not started | - | - | - |
+
+## Language capabilities the migration needs
+
+Built in the compiler, runtime or standard library, with tests (design note 23.2 has the full list).
+
+| Capability | State | Design note |
+|---|---|---|
+| Tables computed while compiling | done: a module variable's starting value may be a call | 57 |
+| Arrays over 1 MiB | done: module variables up to 1 GiB | 56 |
+| Dynamic library loading, calls through function tables and COM | done: `std.dylib` in Windows programs and objects and Linux objects (not in static Linux programs); real Windows and ARM64 runs not yet | 60 |
+| SIMD vector types | done: ten 16-byte types, SSE2 on x86-64 and NEON on ARM64; real Windows and ARM64 runs not yet | 61 |
+| `dynamic` values (run-time types) | done 2026-12-04: std.dynamic with JSON (design note 62) | 23.2 row 24 |
+| Async code and networking (`std.net`) | planned | 23.2, stage 14 |
+| A panic hook for a host program | done: the engine logs a panic in OkayScript code and flushes its log before the process ends (`engine/src/Core/OkayScriptHost.cpp`); recovering from it is not done | 58 |
+| Module variables over 1 MiB in objects linked into the engine | planned | 56 |
+| Imports between engine modules (`engine.math.vec3` from another engine file) | planned: a package root for `engine.*` | 59 |
+| `~` (bitwise not) | planned (written as `^ 0xFFFFFFFF` today) | 59 |
+| Inlining across the C boundary, or moving callers too (small functions such as Vec3 and PCG32 are slower one call at a time) | planned | 59 |
+
+## Temporary interop (does not count as migrated)
+
+- Every integrated system is called from the engine's C++ through `export "C"` functions while its callers are C++.
+  This is the boundary, not a wrapper: the system's whole logic is OkayScript. It goes away as callers move.

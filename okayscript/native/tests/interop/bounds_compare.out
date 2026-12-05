@@ -1,0 +1,16 @@
+is_empty: 100000 compared, 0 differ
+size: 100000 compared, 0 differ
+from_center_size: 100000 compared, 0 differ
+from_min_max: 100000 compared, 0 differ
+contains: 100000 compared, 0 differ
+intersects: 100000 compared, 0 differ
+encapsulate_point: 100000 compared, 0 differ
+encapsulate: 100000 compared, 0 differ
+expand: 100000 compared, 0 differ
+expand_by: 100000 compared, 0 differ
+closest_point: 100000 compared, 0 differ
+sqr_distance: 100000 compared, 0 differ
+raycast: 100000 compared, 0 differ
+  (raycast: hits and misses both seen)
+transform: 100000 compared, 0 differ
+identical

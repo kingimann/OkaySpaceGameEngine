@@ -1,0 +1,6 @@
+crc32: 20000 compared, 0 differ
+crc32 continued: 20000 compared, 0 differ
+adler32: 20000 compared, 0 differ
+adler32 continued: 20000 compared, 0 differ
+check values: crc32 cbf43926, adler32 091e01de
+identical

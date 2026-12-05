@@ -44,6 +44,12 @@ void movImm(Image& im, int dst, std::int64_t v);
 void aluReg(Image& im, int opcode, int dst, int src);
 void aluImm(Image& im, int dst, std::int32_t imm, int ext);
 void imulReg(Image& im, int dst, int src);
+// The same operations on the low 32 bits (no REX.W: Intel SDM vol. 1, 3.4.1.1, a 32-bit result is zero-extended into the
+// whole 64-bit register): dst = (dst op src) mod 2^32, the upper half zero.
+void aluReg32(Image& im, int opcode, int dst, int src);
+void aluImm32(Image& im, int dst, std::int32_t imm, int ext);
+void imulReg32(Image& im, int dst, int src);
+void imulImm32(Image& im, int dst, int src, std::int32_t imm);
 void shiftCl(Image& im, int dst, int ext);
 void unaryF7(Image& im, int dst, int ext);
 void setcc(Image& im, int cc);
@@ -96,6 +102,9 @@ void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (th
 void sse(Image& im, const char* name, int prefix, int opcode, int reg, int rm, bool gpReg = false, bool gpRm = false,
          bool w = false);
 void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int disp);
+// sseMem: reg and the memory operand [base + disp] for any base register (the vector loads and stores of design note 61:
+// movups, movdqu).
+void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp);
 // sseRip: reg and the memory operand [rip + label] (ModRM mod 00, r/m 101: RIP + disp32, Intel SDM vol. 2, 2.2.1.6), the
 // disp32 a Rel32 fix to `label` inside the image (the constant pool after a function, x64/select.cpp).
 void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label);

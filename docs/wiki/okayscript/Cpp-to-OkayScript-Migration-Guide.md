@@ -966,7 +966,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
 | Networking (`std.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Planned** (23.2 row 21) | fill a table at start-up |
-| SIMD types and intrinsics | **Planned** (23.2 row 22) | scalar code |
+| SIMD types and intrinsics | **Experimental**: `f32x4`, `i32x4` and eight more vector types with operators and methods, no intrinsic names ([Data Types and Variables](Data-Types-and-Variables#vectors-simd)) | scalar code where a conversion is missing |
 | `printf`-style formatting, `$"..."` interpolation | not done | `string.Append`, `AppendI64`, `AppendF64` |
 | `dynamic_cast` with inheritance chains | `is`/`as` on interface values only | |
 | Variadic templates, template specialization, non-type template parameters | not done | |

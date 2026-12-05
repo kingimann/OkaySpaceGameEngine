@@ -868,6 +868,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
+| OKAY_RENDERER does nothing | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | OkayConsole crashes at every sign-in | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
@@ -1056,6 +1057,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | textures use too much memory | [2.13](02-rendering-world.md#213-texture-library-mipmaps-atlases-compression-streaming) Texture library (mipmaps, atlases, compression, streaming) |
 | the 2.5D character runs on the spot against a wall | [4.3](04-characters-cameras.md#43-2d-and-25d-controllers) 2D and 2.5D controllers |
 | the 2D game looks blurry or jitters | [4.10](04-characters-cameras.md#410-camera-component-shake-and-zoom) Camera component, shake and zoom |
+| the 3D view draws with a different API than expected | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the 3D view is black or very slow | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the About popup lists the stack | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
 | the Animation tab loses a key | [15.5](15-editor.md#155-animator-animation-tab-timeline) Animator, Animation tab, Timeline |
@@ -1213,6 +1215,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the okayui test targets are missing from a build | [40.6](40-okayui-library.md#406-headless-software-backend-and-test-harness) Headless software backend and test harness |
 | the online installer says the manifest does not match the one it was built for | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
+| the overlay says "OkayRenderer: software | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |

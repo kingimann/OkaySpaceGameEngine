@@ -1,0 +1,242 @@
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer: choosing the backend, falling back to the CPU software renderer, and drawing a scene
+// (okay/Render/OkayRenderer/OkayRenderer.hpp, docs/rendering/okay_renderer.md). No graphics API here: the device comes
+// from CreateBgfxDevice (engine/src/Render/OkayRenderer/bgfx/), the software path is RenderMeshesSS.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"
+#include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+
+#include "okay/Core/Log.hpp"
+#include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Scene/Scene.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#if defined(__APPLE__)
+#   include <TargetConditionals.h>
+#endif
+
+namespace okay {
+namespace okr {
+
+const char* BackendName(Backend b) {
+    switch (b) {
+        case Backend::Auto:       return "auto";
+        case Backend::Direct3D11: return "Direct3D 11";
+        case Backend::Direct3D12: return "Direct3D 12";
+        case Backend::Vulkan:     return "Vulkan";
+        case Backend::OpenGL:     return "OpenGL";
+        case Backend::Metal:      return "Metal";
+        case Backend::Software:   return "software";
+        case Backend::Noop:       return "noop";
+        default:                  return "?";
+    }
+}
+
+const char* ShaderLanguageName(ShaderLanguage l) {
+    switch (l) {
+        case ShaderLanguage::Glsl430: return "GLSL 4.30";
+        case ShaderLanguage::Hlsl5:   return "HLSL 5";
+        case ShaderLanguage::SpirV:   return "SPIR-V";
+        case ShaderLanguage::Msl:     return "MSL";
+        default:                      return "no shader language";
+    }
+}
+
+bool ParseBackend(const char* text, Backend& out) {
+    if (!text) return false;
+    std::string s;
+    for (const char* p = text; *p; ++p) if (!std::isspace((unsigned char)*p)) s += (char)std::tolower((unsigned char)*p);
+    struct Name { const char* n; Backend b; };
+    static const Name kNames[] = {
+        {"auto", Backend::Auto},       {"d3d11", Backend::Direct3D11}, {"direct3d11", Backend::Direct3D11},
+        {"d3d12", Backend::Direct3D12}, {"direct3d12", Backend::Direct3D12}, {"vulkan", Backend::Vulkan}, {"vk", Backend::Vulkan},
+        {"gl", Backend::OpenGL},       {"opengl", Backend::OpenGL},    {"gles", Backend::OpenGL},
+        {"metal", Backend::Metal},     {"software", Backend::Software}, {"cpu", Backend::Software},
+        {"noop", Backend::Noop},       {"none", Backend::Noop},
+    };
+    for (const Name& n : kNames) if (s == n.n) { out = n.b; return true; }
+    return false;
+}
+
+Os CurrentOs() {
+#if defined(__EMSCRIPTEN__)
+    return Os::Web;
+#elif defined(__ANDROID__)
+    return Os::Android;
+#elif defined(_WIN32)
+    return Os::Windows;
+#elif defined(__APPLE__)
+#   if TARGET_OS_IPHONE
+    return Os::IOS;
+#   else
+    return Os::MacOS;
+#   endif
+#elif defined(__linux__)
+    return Os::Linux;
+#else
+    return Os::Other;
+#endif
+}
+
+std::vector<Backend> AutoOrder(Os os) {
+    switch (os) {
+        // Direct3D 11 first: the most widely working API on Windows; 12 and Vulkan next; OpenGL last (drivers vary most).
+        case Os::Windows: return {Backend::Direct3D11, Backend::Direct3D12, Backend::Vulkan, Backend::OpenGL};
+        // OpenGL first on Linux: the scene program has GLSL today; Vulkan's (SPIR-V) is not written yet.
+        case Os::Linux:   return {Backend::OpenGL, Backend::Vulkan};
+        case Os::MacOS:
+        case Os::IOS:     return {Backend::Metal};
+        case Os::Android: return {Backend::OpenGL, Backend::Vulkan};
+        case Os::Web:     return {Backend::OpenGL};
+        default:          return {Backend::OpenGL};
+    }
+}
+
+std::vector<Backend> CandidateOrder(Backend requested, Os os) {
+    std::vector<Backend> out;
+    if (requested == Backend::Noop) return {Backend::Noop};
+    if (requested == Backend::Software) return {Backend::Software};
+    if (requested == Backend::Auto) out = AutoOrder(os);
+    else out.push_back(requested);
+    out.push_back(Backend::Software);
+    return out;
+}
+
+std::string CheckCaps(const Caps& caps) {
+    if (caps.backend == Backend::Noop) return {};   // draws nothing: nothing to check
+    if (caps.maxTextureSize < 2048) return "textures up to " + std::to_string(caps.maxTextureSize) + " pixels (2048 needed)";
+    if (caps.maxViews < 8) return "only " + std::to_string(caps.maxViews) + " views (8 needed)";
+    if (caps.maxTextureSamplers < 2) return "fewer than 2 texture samplers";
+    if (caps.shaderLanguage == ShaderLanguage::SpirV || caps.shaderLanguage == ShaderLanguage::Msl || caps.shaderLanguage == ShaderLanguage::None)
+        return std::string("the scene program has no ") + ShaderLanguageName(caps.shaderLanguage) + " version yet";
+    return {};
+}
+
+#if !defined(OKAY_RENDERER_HAS_BGFX)
+// A build without bgfx (OKAY_RENDERER_BGFX=OFF): only the software renderer exists.
+std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
+    if (why) *why = std::string(BackendName(b)) + ": this build has no bgfx (OKAY_RENDERER_BGFX=OFF)";
+    return nullptr;
+}
+bool BackendCompiled(Backend b) { return b == Backend::Software; }
+#endif
+
+std::string Choice::Summary() const {
+    std::string s = std::string("OkayRenderer: ") + BackendName(active) + " (asked: " + BackendName(requested) + " from " + requestedFrom;
+    if (!badRequest.empty()) s += "; OKAY_RENDERER=\"" + badRequest + "\" is not a backend, so auto";
+    for (const Attempt& a : attempts) s += std::string("; ") + BackendName(a.backend) + ": " + a.result;
+    return s + ")";
+}
+
+struct OkayRenderer::SoftState {
+    Raster raster;
+    std::vector<std::uint32_t> down;
+};
+
+std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
+    std::unique_ptr<OkayRenderer> r(new OkayRenderer());
+    Choice& ch = r->m_choice;
+    ch.requested = cfg.backend;
+    ch.requestedFrom = cfg.backend == Backend::Auto ? "default" : "config";
+    if (cfg.readEnvironment) {
+        if (const char* e = std::getenv("OKAY_RENDERER")) {
+            if (*e) {
+                Backend b;
+                if (ParseBackend(e, b)) { ch.requested = b; ch.requestedFrom = "OKAY_RENDERER"; }
+                else { ch.requested = Backend::Auto; ch.requestedFrom = "OKAY_RENDERER"; ch.badRequest = e; }
+            }
+        }
+    }
+    std::vector<Backend> order = CandidateOrder(ch.requested, CurrentOs());
+    if (!cfg.allowSoftwareFallback && order.size() > 1 && order.back() == Backend::Software) order.pop_back();
+    for (Backend b : order) {
+        if (b == Backend::Software) { ch.active = Backend::Software; ch.attempts.push_back({b, "ok"}); break; }
+        std::string why;
+        std::unique_ptr<Device> dev = CreateBgfxDevice(b, &why);
+        if (!dev) { ch.attempts.push_back({b, why}); continue; }
+        const std::string capsWhy = CheckCaps(dev->GetCaps());
+        if (!capsWhy.empty()) { ch.attempts.push_back({b, "started, but " + capsWhy}); continue; }
+        auto scene = std::make_unique<SceneRenderer>(*dev);
+        if (!scene->Init()) { ch.attempts.push_back({b, "started, but the scene program failed: " + scene->Error()}); continue; }
+        const Caps& c = dev->GetCaps();
+        ch.attempts.push_back({b, std::string("ok (") + c.rendererName + ", " + c.adapter + (c.softwareRasterizer ? ", a CPU rasterizer" : "") + ")"});
+        ch.active = b;
+        r->m_scene = std::move(scene);
+        r->m_device = std::move(dev);
+        break;
+    }
+    if (!r->m_device && ch.active != Backend::Software) ch.active = Backend::Software;   // allowSoftwareFallback off and nothing worked
+    Log::Info("[OkayRenderer] ", ch.Summary());
+    return r;
+}
+
+OkayRenderer::~OkayRenderer() {
+    m_scene.reset();    // its resources go before the device
+    m_device.reset();
+}
+
+void OkayRenderer::DropToSoftware(const std::string& why) {
+    m_fallbackWhy = why;
+    Log::Warning("[OkayRenderer] ", BackendName(m_choice.active), " failed (", why, "); using the software renderer from now on");
+    m_choice.attempts.push_back({m_choice.active, "failed while drawing: " + why});
+    m_scene.reset();
+    m_device.reset();
+    m_choice.active = Backend::Software;
+}
+
+const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
+                                               const float clear[4], const GameObject* ignore) {
+    if (w <= 0 || h <= 0) return nullptr;
+    const float zero[4] = {0, 0, 0, 0};
+    if (!clear) clear = zero;
+    m_pixels.assign((std::size_t)w * (std::size_t)h, 0u);
+    if (m_scene && m_device) {
+        if (m_scene->Render(scene, vp, eye, w, h, clear, ignore, reinterpret_cast<std::uint8_t*>(m_pixels.data()))) {
+            ++m_gpuFrames;
+            return m_pixels.data();
+        }
+        DropToSoftware(m_scene->Error().empty() ? std::string("the frame failed") : m_scene->Error());
+    }
+    if (!m_soft) m_soft = std::make_unique<SoftState>();
+    const std::uint32_t* px = RenderMeshesSS(m_soft->raster, m_soft->down, scene, vp, eye, w, h, 1, ignore);
+    ++m_softFrames;
+    if (!px) return m_pixels.data();
+    std::memcpy(m_pixels.data(), px, m_pixels.size() * 4u);
+    if (clear[3] > 0.0f) {   // the software pass leaves untouched pixels transparent; put the background under them
+        std::uint8_t* p = reinterpret_cast<std::uint8_t*>(m_pixels.data());
+        for (std::size_t i = 0; i < m_pixels.size(); ++i, p += 4) {
+            const float a = p[3] / 255.0f;
+            for (int k = 0; k < 3; ++k) p[k] = (std::uint8_t)std::min(255.0f, p[k] + clear[k] * 255.0f * (1.0f - a) + 0.5f);
+            p[3] = (std::uint8_t)std::min(255.0f, p[3] + clear[3] * 255.0f * (1.0f - a) + 0.5f);
+        }
+    }
+    return m_pixels.data();
+}
+
+std::string OkayRenderer::FrameLabel() const {
+    if (m_device) {
+        const Caps& c = m_device->GetCaps();
+        return std::string("OkayRenderer: ") + c.rendererName + (c.softwareRasterizer ? " (CPU rasterizer)" : " (GPU)");
+    }
+    return FellBack() ? "OkayRenderer: software (CPU; the GPU backend failed)" : "OkayRenderer: software (CPU)";
+}
+
+namespace {
+std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r; return r; }
+}
+
+OkayRenderer* FromEnvironment() {
+    const char* e = std::getenv("OKAY_RENDERER");
+    if (!e || !*e) return nullptr;
+    std::unique_ptr<OkayRenderer>& r = Shared();
+    if (!r) r = OkayRenderer::Create(Config{});
+    return r.get();
+}
+
+void ShutdownShared() { Shared().reset(); }
+
+} // namespace okr
+} // namespace okay

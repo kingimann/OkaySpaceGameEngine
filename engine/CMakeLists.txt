@@ -167,6 +167,12 @@ add_library(okay_engine
     src/Render/RHI/PixelBlit.cpp
     src/Render/RHI/SpirvStage.cpp
     src/Render/RHI/VulkanDevice.cpp
+    # OkayRenderer: the one rendering system, on bgfx (docs/rendering/okay_renderer.md). Engine side, C++17, no bgfx
+    # header; the bgfx backend is the okay_renderer_bgfx object library below.
+    src/Render/OkayRenderer/OkayRenderer.cpp
+    src/Render/OkayRenderer/SceneRenderer.cpp
+    src/Render/OkayRenderer/SceneShaders.cpp
+    src/Render/OkayRenderer/OkayRendererC.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D11Draw2D.cpp
     src/Render/D3D12Renderer.cpp
@@ -685,6 +691,32 @@ endif()
 # outside cryptographer: it must not become the default, and libsodium must not be
 # removed, before that review (docs/status/own_code_roadmap.md, docs/platform/crypto.md).
 target_link_libraries(okay_engine PUBLIC okay_crypto okay_physcore okay_browser okay_okayscript_host)   # (also brings bcrypt on Windows and OKAY_OWN_CRYPTO)
+
+# ---- OkayRenderer's bgfx backend (docs/rendering/okay_renderer.md) ----------------------------------------------------
+# The only engine code that includes bgfx / bx / bimg headers (scripts/branch_lint.py bgfx checks it). An OBJECT library:
+# compiled with C++20 (bx needs it) but its objects go into okay_engine, so the two call each other without a library
+# cycle. OKAY_RENDERER_BGFX=OFF leaves OkayRenderer with the software renderer only.
+if(OKAY_RENDERER_BGFX)
+    add_library(okay_renderer_bgfx OBJECT
+        src/Render/OkayRenderer/bgfx/BgfxDevice.cpp
+        src/Render/OkayRenderer/bgfx/ShaderBlob.cpp)
+    target_include_directories(okay_renderer_bgfx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(okay_renderer_bgfx PRIVATE okay_bgfx)
+    target_compile_features(okay_renderer_bgfx PRIVATE cxx_std_20)
+    set_target_properties(okay_renderer_bgfx PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+    target_compile_definitions(okay_renderer_bgfx PRIVATE OKAY_RENDERER_HAS_BGFX=1)
+    target_sources(okay_engine PRIVATE $<TARGET_OBJECTS:okay_renderer_bgfx>)
+    # The library files only (not the targets): none of bgfx's C++20 setting, -msse4.2 or include paths reach the engine.
+    target_link_libraries(okay_engine PRIVATE $<TARGET_FILE:okay_bgfx> $<TARGET_FILE:okay_bimg> $<TARGET_FILE:okay_bx>)
+    if(WIN32)
+        target_link_libraries(okay_engine PRIVATE gdi32 psapi user32)
+    elseif(NOT APPLE)
+        target_link_libraries(okay_engine PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    add_dependencies(okay_engine okay_bgfx okay_bimg okay_bx)
+    target_compile_definitions(okay_engine PRIVATE OKAY_RENDERER_HAS_BGFX=1)
+    add_dependencies(okay_engine okay_renderer_bgfx)
+endif()
 target_link_libraries(okay_engine PRIVATE okayscript_lang)   # the OkayScript lexer (okayscript/, engine-independent)
 set(OKAY_SODIUM_IN_BUILD OFF CACHE INTERNAL "libsodium was found and linked into okay_engine")   # reset on every configure; set ON below
 if(OKAY_REQUIRE_SODIUM)

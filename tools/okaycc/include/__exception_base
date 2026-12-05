@@ -1,0 +1,22 @@
+// std::exception, bad_exception and bad_alloc ([exception], [bad.exception], [bad.alloc]) for okay-cc: our own
+// header, shared by <exception> and <new>. It holds no try or throw, so including <new> does not turn on
+// okay-cc's exception tables for a file (they are on when a file uses try or throw).
+#pragma once
+namespace std {
+class exception {
+public:
+    exception() {}
+    exception(const exception &) {}
+    exception &operator=(const exception &) { return *this; }
+    virtual ~exception() {}
+    virtual const char *what() const { return "std::exception"; }
+};
+class bad_exception : public exception {
+public:
+    const char *what() const { return "std::bad_exception"; }
+};
+class bad_alloc : public exception {
+public:
+    const char *what() const { return "std::bad_alloc"; }
+};
+}  // namespace std

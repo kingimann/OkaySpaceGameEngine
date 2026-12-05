@@ -2,9 +2,9 @@
 // (new (p) T(args)) is built into the compiler; new (std::nothrow) T is read as new T (the compiler
 // drops the "(std::nothrow)": its allocation gives a null pointer rather than throwing).
 #pragma once
-#include <exception>
+#include <__exception_base>
 namespace std {
-// bad_alloc is in <exception> here; <new> is where the standard puts it ([new.badalloc]).
+// bad_alloc is in <__exception_base> here (also behind <exception>); <new> is where the standard puts it.
 class bad_array_new_length : public bad_alloc {
 public:
     const char *what() const { return "std::bad_array_new_length"; }

@@ -3172,6 +3172,19 @@ private:
                 }
             return -1;
         }
+        if (param.kind == Type::Kind::Struct && arg.type->kind != Type::Kind::Struct && arg.type->kind != Type::Kind::Union &&
+            arg.type->kind != Type::Kind::Void) {
+            // A class parameter by value given a number, pointer or string literal: a user-defined
+            // conversion by a converting constructor ([over.best.ics] p4, [over.ics.user]), scored as
+            // for const C& (std::string from "x"); none, and the candidate is not viable. It counted as
+            // not viable at all, so of two constructors (std::string, int *) and (std::string, F) the
+            // first was taken for ("x", F()).
+            auto cr = std::make_unique<Type>();
+            cr->kind = Type::Kind::Reference;
+            cr->inner = cloneType(param);
+            cr->inner->cnst = true;
+            return classConversion(*cr, arg);
+        }
         if (arg.type->kind == Type::Kind::Struct && param.kind != Type::Kind::Struct && param.kind != Type::Kind::Pointer &&
             param.kind != Type::Kind::Function && param.kind != Type::Kind::Array && param.kind != Type::Kind::Union &&
             param.kind != Type::Kind::Void) {

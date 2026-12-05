@@ -4,6 +4,7 @@
 // shared block of lib/eh.c that owns the thrown object. nested_exception and uncaught_exceptions
 // are not done.
 #pragma once
+#include <__exception_base>
 extern "C" {
 void abort(void);
 long *__okay_eh_capture(void);
@@ -12,22 +13,6 @@ void __okay_eh_release(long *b);
 void __okay_eh_rethrow_ptr(long *b);
 }
 namespace std {
-class exception {
-public:
-    exception() {}
-    exception(const exception &) {}
-    exception &operator=(const exception &) { return *this; }
-    virtual ~exception() {}
-    virtual const char *what() const { return "std::exception"; }
-};
-class bad_exception : public exception {
-public:
-    const char *what() const { return "std::bad_exception"; }
-};
-class bad_alloc : public exception {
-public:
-    const char *what() const { return "std::bad_alloc"; }
-};
 class bad_cast : public exception {
 public:
     const char *what() const { return "std::bad_cast"; }

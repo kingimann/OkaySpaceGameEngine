@@ -1,0 +1,60 @@
+module thread_race_allowed
+import okay.thread
+import okay.sync
+
+// What the race check of structured threads lets through (design note 71), each read by several threads at once: a
+// slice of the caller's array, a string_view, a `ref` parameter read only, a shareable class object, a module
+// Atomic changed through its methods, a Mutex, and a Channel the Scope's own lambda reads from while tasks send.
+shareable class Settings {
+    long scale
+    constructor(long s) {
+        scale = s
+    }
+}
+
+sync.Atomic<long> calls  // starts as 0
+
+function Weight(unsigned long i) -> long {
+    calls.Add(1, sync.Order.Relaxed)
+    return i as long
+}
+
+function Scaled(ref List<long> xs, Settings set) -> List<long> {
+    return thread.Gather(xs.Length(), (i) => xs[i] * set.scale + Weight(i))
+}
+
+function main() {
+    long[6] data = [5, 1, 4, 1, 5, 9]
+    long[] view = data[1..5]
+    string_view word = "threads"
+    List<long> lens = thread.Gather(4, (i) => view[i] + word.length as long)
+    print(lens)                                  // [8, 11, 8, 12]
+    List<long> xs = List<long>()
+    xs.Push(1)
+    xs.Push(2)
+    print(Scaled(ref xs, Settings(10)))          // [10, 21]
+    print(calls.Load(sync.Order.SeqCst))         // 2
+    sync.Mutex<long> best = sync.Mutex<long>(0)
+    thread.Each(6, 3, (first, end) => {
+        for i in first..end {
+            var g = best.Lock()
+            if (data[i] > g.Get()) {
+                g.At() = data[i]
+            }
+        }
+    })
+    print(best.Lock().Get())                     // 9
+    sync.Channel<long> ch = sync.Channel<long>(4)
+    long got = 0
+    thread.Scope((s) => {
+        for k in 0..3 {
+            s.Start(() => { ch.Send(data[0]) })
+        }
+        long n = 0
+        long v = 0
+        while (n < 3 && ch.Receive(ref v)) {
+            n++
+        }
+        print(n * v)                             // 15
+    })
+}

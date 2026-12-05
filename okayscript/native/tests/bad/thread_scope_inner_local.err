@@ -1,0 +1,1 @@
+bad/thread_scope_inner_local.okay:6:35: error OS2173: a task started with Start uses `n`, a variable of the Scope's own lambda, which ends before the Scope waits for its tasks: declare `n` before thread.Scope (or give the value to the task with Gather)

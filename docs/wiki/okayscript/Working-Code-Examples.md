@@ -942,9 +942,9 @@ stopped: no such file or folder
 
 ## 13. Counting primes on several threads
 
-`thread.ParallelFor` splits 0..200,000 into 8 ranges, each on its own thread; each range counts its primes by trial
-division and adds the count to an `Atomic`. Then the same with explicit `spawn` and `Join`, and a check that both agree
-with one thread. See [Multithreading and Async](Multithreading-and-Async).
+`thread.Each` splits 0..200,000 into 8 ranges, each on its own thread; each range counts its primes by trial
+division and adds the count to an `Atomic` it reads in place. Then `thread.Gather` gives four counts back as a List,
+and a check that both agree with one thread. See [Multithreading and Async](Multithreading-and-Async).
 
 ```okayscript run
 import okay.thread
@@ -975,29 +975,16 @@ function CountRange(unsigned long first, unsigned long end) -> unsigned long {
     return c
 }
 
-struct PrimeJob {
-    sync.Atomic<unsigned long> found
-
-    function Run(this, unsigned long first, unsigned long end) {
-        found.Add(CountRange(first, end), sync.Order.Relaxed)
-    }
-}
-
 unsigned long limit = 200000
-var job = sync.Shared<PrimeJob>(PrimeJob { found = sync.Atomic<unsigned long>(0) })
-thread.ParallelFor(job.Clone(), limit, 8 as unsigned long)
-unsigned long parallel = job.Get().found.Load(sync.Order.SeqCst)
-print(parallel)
+sync.Atomic<unsigned long> found = sync.Atomic<unsigned long>(0)
+thread.Each(limit, 8, (first, end) => {
+    found.Add(CountRange(first, end), sync.Order.Relaxed)
+})
+print(found.Load(sync.Order.SeqCst))
 
-List<thread.Handle<unsigned long>> handles = List<thread.Handle<unsigned long>>()
 unsigned long step = limit / 4
-for (unsigned long i = 0; i < 4; i++) {
-    handles.Push(spawn CountRange(i * step, (i + 1) * step))
-}
-unsigned long total = 0
-while (handles.Length() > 0) {
-    total += handles.Pop().Join()
-}
+List<unsigned long> counts = thread.Gather(4, (i) => CountRange(i * step, (i + 1) * step))
+unsigned long total = counts.Total()
 print(total)
 print(total == CountRange(0, limit))
 ```

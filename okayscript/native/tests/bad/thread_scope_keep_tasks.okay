@@ -1,0 +1,6 @@
+// Design note 71: the Scope's Tasks cannot leave its lambda (it is only lent to it), so no task can be started after
+// the Scope has waited.
+import okay.thread
+thread.Scope((s) => {
+    thread.Tasks kept = s
+})

@@ -1,0 +1,7 @@
+section: Fixes and new things
+roadmap: Test builds start only when something that ships changed
+---
+- Launcher: a new test build is offered only when a change can alter the
+  programs or the installed files. Changes to docs, tests or our CI checks
+  alone no longer make a new test build, so the launcher stops offering an
+  "update" that has nothing new in the engine.

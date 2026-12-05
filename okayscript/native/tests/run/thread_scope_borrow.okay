@@ -1,0 +1,57 @@
+module thread_scope_borrow
+import okay.thread
+import okay.sync
+
+// thread.Scope (design note 71): s.Start starts a task on a thread of its own; every task has ended when Scope returns,
+// so the tasks borrow the caller's locals in place (read only while they run) and give results through okay.sync.
+struct Grid {
+    long[8] cells
+}
+
+function Total(Grid g, unsigned long first, unsigned long end) -> long {
+    long t = 0
+    for i in first..end {
+        t += g.cells[i]
+    }
+    return t
+}
+
+function main() {
+    Grid g = Grid()
+    for i in 0..8 {
+        g.cells[i] = (i as long) + 1
+    }
+    List<string_view> names = List<string_view>()
+    names.Push("ada")
+    names.Push("brook")
+    sync.Atomic<long> sum = sync.Atomic<long>(0)
+    sync.Mutex<List<long>> lens = sync.Mutex<List<long>>(List<long>())
+    thread.Scope((s) => {
+        s.Start(() => { sum.Add(Total(g, 0, 4), sync.Order.Relaxed) })    // 1+2+3+4
+        s.Start(() => { sum.Add(Total(g, 4, 8), sync.Order.Relaxed) })    // 5+6+7+8
+        foreach (n in names) {                                            // the Scope's lambda reads them too
+            s.Start(() => { lens.Lock().At().Push(names.Length() as long) })
+        }
+        sum.Add(100, sync.Order.Relaxed)                                  // the Scope's own lambda runs beside them
+    })
+    print(sum.Load(sync.Order.SeqCst))    // 136
+    print(lens.Lock().At().Length())      // 2
+    // a Scope inside a task of another Scope, and a task of the outer Scope started from the inner one's lambda
+    sync.Atomic<long> count = sync.Atomic<long>(0)
+    thread.Scope((outer) => {
+        outer.Start(() => {
+            thread.Scope((inner) => {
+                for k in 0..3 {
+                    inner.Start(() => { count.Add(g.cells[0], sync.Order.Relaxed) })
+                }
+            })
+        })
+        thread.Scope((inner) => {
+            outer.Start(() => { count.Add(10, sync.Order.Relaxed) })
+            inner.Start(() => { count.Add(100, sync.Order.Relaxed) })
+        })
+    })
+    print(count.Load(sync.Order.SeqCst))  // 113
+    thread.Scope((s) => {})               // no task
+    print(g.cells[7])                     // 8: still the caller's, unchanged
+}

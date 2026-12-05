@@ -50,6 +50,8 @@ namespace fs = std::filesystem;
 
 namespace renderbench {
 
+int& Samples() { static int n = 1; return n; }
+
 std::int64_t ProcessResidentBytes() {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS pmc{};
@@ -314,7 +316,7 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
 
 int Usage() {
     std::printf("usage: okay-render-bench [--renderer NAME] [--scenes a,b,...] [--frames N] [--warmup N] [--size WxH]\n"
-                "                         [--out DIR] [--examples DIR] [--no-images] [--list]\n");
+                "                         [--samples N] [--out DIR] [--examples DIR] [--no-images] [--list]\n");
     return 2;
 }
 
@@ -333,6 +335,7 @@ int main(int argc, char** argv) {
         else if (a == "--scenes" && next(v)) o.scenes = okay::str::SplitTrimmed(v, ',');
         else if (a == "--frames" && next(v)) o.frames = std::max(1, std::atoi(v.c_str()));
         else if (a == "--warmup" && next(v)) o.warmup = std::max(0, std::atoi(v.c_str()));
+        else if (a == "--samples" && next(v)) renderbench::Samples() = std::max(1, std::min(16, std::atoi(v.c_str())));
         else if (a == "--out" && next(v)) o.outDir = v;
         else if (a == "--examples" && next(v)) o.examplesDir = v;
         else if (a == "--size" && next(v)) {
@@ -387,6 +390,7 @@ int main(int argc, char** argv) {
       << ", \"os\": \"linux\""
 #endif
       << ",\n  \"width\": " << o.width << ", \"height\": " << o.height << ", \"frames\": " << o.frames << ", \"warmup\": " << o.warmup
+      << ", \"samples\": " << renderbench::Samples()
       << ",\n  \"background_rgb\": [26, 26, 31],\n  \"scenes\": [\n";
     for (std::size_t i = 0; i < sceneJson.size(); ++i) j << "    " << sceneJson[i] << (i + 1 < sceneJson.size() ? ",\n" : "\n");
     j << "  ]\n}\n";

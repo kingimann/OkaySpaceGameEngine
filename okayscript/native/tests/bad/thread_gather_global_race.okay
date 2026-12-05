@@ -1,0 +1,11 @@
+// Design note 71: a module variable changed by a task of thread.Gather (the race check of `spawn`).
+module thread_gather_global_race
+import okay.thread
+long calls = 0
+function Count(unsigned long i) -> long {
+    calls += 1
+    return 0
+}
+function main() {
+    List<long> r = thread.Gather(2, (i) => Count(i))
+}

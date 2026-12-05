@@ -1,0 +1,35 @@
+module thread_spawn_lambda
+import okay.thread
+import okay.sync
+
+// `spawn () => body` (design note 71): the lambda runs on a new thread with its own copies of what it uses (a List
+// moves in; numbers are copied), so the thread may outlive the code that started it; the value is its Handle.
+function Start(long k) -> thread.Handle<long> {
+    List<long> xs = List<long>()
+    xs.Push(4)
+    xs.Push(5)
+    return spawn () => {
+        long t = 0
+        foreach (x in xs) {
+            t += x
+        }
+        return t * k
+    }
+}
+
+function main() {
+    var h = Start(10)
+    print(h.Join())                              // 90
+    long k = 3
+    var h2 = spawn () => k + 1
+    print(h2.Join())                             // 4
+    sync.Shared<sync.Atomic<long>> hits = sync.Shared<sync.Atomic<long>>(sync.Atomic<long>(0))
+    var mine = hits.Clone()
+    var h3 = spawn () => {
+        mine.Get().Add(k, sync.Order.Relaxed)   // nothing comes back: a Handle<NoResult>
+    }
+    h3.Join()
+    print(hits.Get().Load(sync.Order.SeqCst))   // 3
+    spawn () => print(k)                         // a statement: its Handle waits at the statement's end
+    print(k + 1)                                 // 4, after the 3
+}

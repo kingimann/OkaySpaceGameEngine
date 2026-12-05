@@ -1,0 +1,8 @@
+// Design note 71: a task of the outer Scope, started from an inner Scope's lambda, cannot borrow that lambda's local.
+import okay.thread
+thread.Scope((outer) => {
+    thread.Scope((inner) => {
+        long n = 4
+        outer.Start(() => { print(n) })
+    })
+})

@@ -1,0 +1,15 @@
+module thread_gather_panic
+import okay.thread
+
+// A panic in a task of thread.Gather (design note 71): the task's thread prints its message and trace, saying which
+// thread it was (Gather starts tasks 2, 1, 0 on threads 1, 2, 3 and runs task 3 itself), and the whole process ends
+// with exit code 70, as for any panic on any thread; Gather never returns.
+function Divide(long a, long b) -> long {
+    return a / b
+}
+
+function main() {
+    print(1)
+    List<long> r = thread.Gather(4, (i) => Divide(10, i as long))
+    print(r)
+}

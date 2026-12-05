@@ -173,6 +173,12 @@ program. Codes not in this list are not used.
 | OS2163 | `foreach` names that do not fit what it walks: a Map with one name, a range with an index, a query that gives two values per turn | `` a Map gives a key and a value: write `foreach (key, value in m)` `` |
 | OS2164 | a lambda in a query that is not one expression, takes the wrong number of values, or is not a function | `` a lambda given to `Keep` is one expression (`(x) => x.hp > 0`): put longer work in a function ... `` |
 | OS2165 | a query used wrongly: a view kept in a variable, `Reversed()` after another step, `Iterate` with nothing that ends it, a query at module level | `` a query view is walked where it is written: walk it with `foreach (x in ..)`, or end it with a result ... `` |
+| OS2170 | `thread.Gather`, `Each`, `Scope` or `Start` given a function value kept in a variable, or an `own` lambda | `` `thread.Gather` takes a lambda written here or a function's name: it runs on other threads ... `` |
+| OS2171 | a lambda that runs beside other threads (a structured task, or a Scope's own lambda) changes a variable it borrows | `` `count` may be read by other threads at the same time ...: it can be read, not changed, while they run ... `` |
+| OS2172 | a structured task uses a value several threads cannot read at once (a raw pointer, a class object whose count is not atomic) | `` the lambda given to thread.Gather uses `c`, which threads would read at the same time, and a C cannot be shared ... `` |
+| OS2173 | a task started with `Start` uses a variable of the Scope's own lambda, or the Scope's `s` | `` a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits ... `` |
+| OS2174 | a task that can fail is started inside a `try` block or outside the Scope's own lambda, or a Scope's tasks fail with two error types | `` a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block ... `` |
+| OS2175 | a `thread.Gather` result type that cannot come back from a thread (a `string_view`) | `` each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot ... `` |
 
 ## Common mistakes and fixes
 
@@ -1858,6 +1864,33 @@ print(xs.Keep((x) => {
 ```
 
 Fix for OS2164: `xs.Keep((x) => x * 2 > 3).Total()`.
+
+### OS2170 to OS2175: structured threads (round E7)
+
+`thread.Gather`, `thread.Each` and `thread.Scope` let their lambdas read the caller's variables in place, because every
+thread has ended before the call returns. What makes that safe is checked where the lambda is written:
+
+- **OS2170**: give the call a lambda written there, or a function's name, not a variable holding a function value or
+  an `own` lambda.
+- **OS2171**: a task (or the Scope's own lambda) changes a borrowed variable: `count += 1`, `xs.Push(..)`, `ref x`,
+  `foreach (ref ..)`. Give each task's result back through `Gather`, or keep the variable in an `okay.sync` `Atomic`,
+  `Mutex` or `Channel`, which change through their methods.
+- **OS2172**: a raw pointer or a plain class object used by a task: make the class `shareable class`, or pass numbers.
+- **OS2173**: declare the variable before `thread.Scope`; a task cannot start other tasks with `s` (use a Scope inside
+  the task).
+- **OS2174**: start a task that can fail directly in the Scope's lambda, outside `try`; a Scope throws one error type.
+- **OS2175**: return a `string` (or another owning value) from a Gather task, not a `string_view`.
+
+```okayscript error=OS2173
+import okay.thread
+
+thread.Scope((s) => {
+    long mine = 3
+    s.Start(() => { print(mine) })
+})
+```
+
+Fix for OS2173: write `long mine = 3` before `thread.Scope((s) => { .. })`.
 
 ## Runtime panics
 

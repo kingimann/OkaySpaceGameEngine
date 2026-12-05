@@ -427,7 +427,8 @@ public:
             InFile(f.file, [&] {
                 args = ParamTypes(f.decl->typeParams, ScopeOf(f.module));
             });
-            InstFunc(static_cast<int>(i), args, "");
+            const int inst = InstFunc(static_cast<int>(i), args, "");
+            if (!P.funcs[static_cast<std::size_t>(inst)].used) P.funcs[static_cast<std::size_t>(inst)].templateCheck = true;
         }
         // The prelude's print helpers and the panic function.
         ModScope& core = mods[1];
@@ -1718,7 +1719,10 @@ private:
     int InstFunc(int templ, const std::vector<const Type*>& args, const std::string& at) {
         auto key = std::make_pair(templ, args);
         auto it = funcInst.find(key);
-        if (it != funcInst.end()) return it->second;
+        if (it != funcInst.end()) {
+            if (!at.empty()) P.funcs[static_cast<std::size_t>(it->second)].templateCheck = false;  // a real call uses it too
+            return it->second;
+        }
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
         NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at, &tp.tbind);
         auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
@@ -1783,6 +1787,7 @@ private:
             if (actual->kind != Type::Kind::Func || actual->fparams.size() != pat.args.size()) return;
             for (std::size_t i = 0; i < pat.args.size(); ++i) Unify(*pat.args[i], actual->fparams[i], tps, ms, out);
             if (pat.elem) Unify(*pat.elem, actual->fresult, tps, ms, out);
+            if (pat.error && actual->ferror) Unify(*pat.error, actual->ferror, tps, ms, out);  // `throws E` (design note 71)
             return;
         case TypeRef::Kind::Named: break;
         }
@@ -2097,6 +2102,7 @@ private:
         FuncInfo* lam = nullptr;
         std::vector<std::string> names;  // what it captures, in order (capVars holds the matching variables)
         bool owning = false;
+        int task = 0;  // design note 71: a ThreadUse (a lambda okay.thread runs on other threads, or a Scope's lambda)
     };
     // The function whose body is being checked, outside any lambda in it.
     FuncInfo* Outermost() const { return frames.empty() ? fn : frames.front().outside.fn; }
@@ -2117,6 +2123,11 @@ private:
     }
     // ---- lambdas and the names they capture (section 29)
     // `name` is not a local of the lambda being checked: a local of the code around it becomes a capture, or -1.
+    int CaptureNamed(const Expr& x) {  // (where the name is written: design note 71's OS2173 points there)
+        capLine_ = x.line;
+        capCol_ = x.col;
+        return Capture(x.text);
+    }
     int Capture(const std::string& name) {
         if (frames.empty() || !fn || fn != frames.back().lam) return -1;  // (a default value is checked outside)
         return CaptureAt(frames.size() - 1, name);
@@ -2131,12 +2142,14 @@ private:
             if (f != it->end()) ov = f->second;
         }
         if (ov <= -2 || !fr.outside.fn) return -1;  // a local constant: not captured (it is not a variable)
+        const bool found = ov >= 0;  // a variable of the code the lambda is written in (not one captured through it)
         if (ov == -1) {
             if (k == 0) return -1;
             ov = CaptureAt(k - 1, name);  // the lambda around this one captures it first
             if (ov < 0) return -1;
         }
         VarInfo& outer = fr.outside.fn->vars[static_cast<std::size_t>(ov)];
+        if (fr.task == kUseStart && k > 0 && found) ScopeLocalCheck(k, ov, name);
         if (!fr.owning) outer.addrTaken = true;  // borrowed: it must live in memory
         VarInfo v;
         v.name = name;
@@ -2144,7 +2157,8 @@ private:
         v.line = outer.line;
         v.isParam = outer.isParam;
         v.mode = outer.mode;
-        v.readOnly = outer.readOnly || fr.owning;  // an owning lambda's copies are read only
+        v.readOnly = outer.readOnly || fr.owning || fr.task != 0;  // an owning lambda's copies are read only
+        v.threadShared = outer.threadShared || fr.task != 0;  // design note 71: other threads read it at the same time
         v.ownCopy = fr.owning;
         v.borrowed = true;
         int idx = static_cast<int>(fr.lam->vars.size());
@@ -2214,7 +2228,13 @@ private:
         L.result = wf ? wf->fresult : nullptr;  // null: from its `return`s
         L.error = wf ? wf->ferror : nullptr;    // a lambda throws only where a throwing function type is wanted (note 50)
         e.owning = e.owning || e.ownArg;  // `own (..) => ..` as an argument: an owning lambda given away
-        frames.push_back(LambdaFrame{SaveContext(), &L, {}, e.owning});
+        int task = 0;
+        if (taskArg_ == &e) {  // design note 71: the lambda okay.thread runs on other threads (or a Scope's lambda)
+            task = taskUse_;
+            taskArg_ = nullptr;
+            L.inferError = !wf && !e.owning;  // its error type is what its `throw`s say (the ..Throwing twin takes it)
+        }
+        frames.push_back(LambdaFrame{SaveContext(), &L, {}, e.owning, task});
         try {
             fn = &L;
             scopes.assign(1, {});
@@ -3177,6 +3197,7 @@ private:
     // register as its bytes plus one (0 means no error; plus one cannot overflow to 0, as checked here); a larger one, or
     // one that owns something, is written to a slot the caller gives (design notes 52 and 54).
     void ErrorType(const Type* t, int line, int col) {
+        if (t->kind == Type::Kind::Param) return;  // design note 71: `throws E` of a generic: checked in each instance
         if (t->kind != Type::Kind::Enum)
             Fail("OS2093", line, col, "an error type is an enum whose cases say what went wrong, found " + t->name);
         // Over 8 bytes (design note 52) or owning something (design note 54): written to a slot the caller gives, not
@@ -3489,7 +3510,10 @@ private:
         }
     }
     bool IsSet(int v) const {
-        return flow.dead || (static_cast<std::size_t>(v) < flow.set.size() && flow.set[static_cast<std::size_t>(v)]);
+        if (flow.dead || (static_cast<std::size_t>(v) < flow.set.size() && flow.set[static_cast<std::size_t>(v)])) return true;
+        // a lambda's capture is set (the code around it was checked to have set it); one first captured by a lambda inside
+        // a loop of this one is not in the flow from before that loop (design note 71 found it: Start in a `for`)
+        return fn && fn->isLambda && std::find(fn->capVars.begin(), fn->capVars.end(), v) != fn->capVars.end();
     }
 
     void Statement(Stmt& s) {
@@ -4256,7 +4280,7 @@ private:
         }
         if (e.kind == ExprKind::Name) {
             int raw = Lookup(e.text);
-            if (raw == -1) raw = Capture(e.text);
+            if (raw == -1) raw = CaptureNamed(e);
             if (raw <= -2 || (raw == -1 && mod->consts.count(e.text)))
                 FailAt("OS2022", e, "`" + e.text + "` is a constant: it cannot be changed");
             if (raw >= 0) {
@@ -4348,6 +4372,11 @@ private:
         return o && o->methodOf == t->structId && (o->name == "Init" || o->name == "$init");
     }
     void ReadOnlyCheck(const VarInfo& vi, int line, int col) {
+        if (vi.threadShared)
+            Fail("OS2171", line, col,
+                 "`" + vi.name + "` may be read by other threads at the same time (a lambda given to thread.Gather, "
+                 "thread.Each, thread.Scope or Start uses it): it can be read, not changed, while they run (give each "
+                 "task's result back through thread.Gather, or keep it in an okay.sync Atomic or Mutex)");
         if (vi.isParam && vi.name == "this" && vi.type->isClass)
             Fail("OS2006", line, col, "`this` refers to the object the method was called on: it cannot be changed (its "
                                       "fields can)");
@@ -5018,6 +5047,8 @@ private:
         const FuncInfo* called = CalledFunc(e);
         const Type* err = called ? called->error : nullptr;
         std::string display = called ? called->display : std::string(), name = called ? called->name : std::string();
+        if (called && called->module == "okay.thread" && name.size() > 8 && name.compare(name.size() - 8, 8, "Throwing") == 0)
+            name.erase(name.size() - 8);  // design note 71: the ..Throwing twin goes by the name the program wrote
         if (!called && e.builtin == kCallValue && e.kids[0]->ty) {  // through a function value (design note 50)
             err = e.kids[0]->ty->ferror;
             name = e.kids[0]->kind == ExprKind::Name || e.kids[0]->kind == ExprKind::Field ? e.kids[0]->text : std::string("f");
@@ -5064,6 +5095,7 @@ private:
     bool TakesTopLevelError() const { return fn && fn->decl && fn->decl->generated && tries.empty() && !fn->error; }
     void PassError(const Type* err, int line, int col, const std::string& what, Expr* call = nullptr) {
         if (TakesTopLevelError()) fn->error = err;
+        if (fn && fn->inferError && !fn->error && tries.empty()) fn->error = err;  // design note 71: a task's error
         const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
         if (want && want != err && call) {
             // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call
@@ -5115,7 +5147,7 @@ private:
         case ExprKind::Name: {
             if (!e.qual.empty()) return QualifiedName(e);
             int v = Lookup(e.text);
-            if (v == -1) v = Capture(e.text);
+            if (v == -1) v = CaptureNamed(e);
             if (v == -1 && ToThisField(e)) return CheckInner(e, want);
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
@@ -5704,7 +5736,7 @@ private:
         if (callee.kind == ExprKind::Name) {
             const std::string& name = callee.text;
             int cv = Lookup(name);
-            if (cv == -1) cv = Capture(name);
+            if (cv == -1) cv = CaptureNamed(callee);
             if (cv >= 0) return CallVariable(e);
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
             if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
@@ -6642,16 +6674,24 @@ private:
         case Type::Kind::Int: case Type::Kind::Bool: case Type::Kind::Float: case Type::Kind::Char: return true;
         case Type::Kind::Void: return true;
         case Type::Kind::Str:
+            if (scopedViews_) return true;  // design note 71: TaskShareable
             why = "a string_view may point into a string that ends while the thread runs (send a string, or a literal \"...\")";
             return false;
         case Type::Kind::Ptr:
             why = "a raw pointer (" + t->name + ") is not checked across threads";
             return false;
         case Type::Kind::Slice:
+            if (scopedViews_) return ThreadSafe(t->elem, why, shared);
             why = "a slice (" + t->name + ") borrows an array";
             return false;
         case Type::Kind::Array: return ThreadSafe(t->elem, why, shared);
         case Type::Kind::Weak: return ThreadSafe(t->elem, why, shared);
+        case Type::Kind::Func:  // design note 71: a lambda goes to threads only where the checker sees what it uses
+            why = "a function value may use names of the function that made it, which another thread cannot see safely "
+                  "(give the lambda to thread.Gather, thread.Each or Tasks.Start, or write `spawn () => ..`)";
+            return false;
+        case Type::Kind::CFunc: return true;  // a C function pointer: code only
+        case Type::Kind::Param: return true;  // a generic body checked against its constraints: decided per instance
         default: break;
         }
         if (t->isClass) {  // design note 38: only a shareable class counts its references with atomic operations
@@ -6682,6 +6722,10 @@ private:
         // The standard library's promises (its raw pointers are owned, or the type synchronizes itself).
         if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex" || tn == "okay.sync.Channel" || tn == "okay.sync.Shared")
             return true;  // what they hold was checked when the type was made (InstStruct)
+        if (tn == "okay.thread.Tasks") {
+            why = "a Scope's Tasks start threads from the Scope's own lambda only";
+            return false;
+        }
         if (tn == "okay.thread.Handle") {
             if (shared) {
                 why = "a thread's Handle is joined by its one owner";
@@ -6844,11 +6888,26 @@ private:
                 FailAt("OS2081", arg, "`spawn` cannot lend `" + pname + "` to another thread (`ref` parameter of " +
                                           g.display + "): give the thread its own value with `own`, or share it through "
                                           "okay.sync");
+            // design note 71: okay.thread's structured calls lend their lambda to the threads they join (the checker
+            // checked the lambda where it was written: ThreadLambda)
+            if (g.modes[i] == ParamMode::Read && pt->kind == Type::Kind::Func && unsafeDepth > 0 && mod && mod->name == "okay.thread")
+                continue;
             if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
                 FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows " + A(pt->name) +
                                           ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
                                           pname + "`");
             if (pt == strT && arg.kind == ExprKind::Str) continue;  // a literal lives as long as the program
+            if (pt->kind == Type::Kind::Func && arg.kind == ExprKind::Lambda && arg.owning && arg.callee >= 0) {
+                // `spawn () => ..` (design note 71): the lambda keeps its own copies of what it uses, which go with it
+                for (const auto& c : arg.kids) {
+                    std::string why;
+                    if (c && c->ty && !Transferable(c->ty, why))
+                        FailAt("OS2082", *c, "the lambda `spawn` runs uses `" + c->text + "`, and " + A(c->ty->name) +
+                                                 " cannot go to another thread: " + why);
+                }
+                spawnAt_.push_back({arg.callee, fn ? fn->file : mod->file, e.line, "`spawn () => ..`"});
+                continue;
+            }
             std::string why;
             if (!Transferable(pt, why))
                 FailAt("OS2082", arg, "" + A(pt->name) + " cannot go to another thread (`" + pname + "` of " + g.display +
@@ -6874,7 +6933,7 @@ private:
         instCol_ = e.col;
         const Type* h = InstStruct(ts->structs.at("Handle"), {res});
         if (std::find(P.spawns.begin(), P.spawns.end(), e.callee) == P.spawns.end()) P.spawns.push_back(e.callee);
-        spawnAt_.push_back({e.callee, fn ? fn->file : mod->file, e.line});
+        spawnAt_.push_back({e.callee, fn ? fn->file : mod->file, e.line, ""});
         P.usesThreads = true;
         e.builtin = kSpawn;
         e.made = res;
@@ -6882,6 +6941,7 @@ private:
     }
     struct SpawnAt {
         int callee, file, line;
+        std::string what;  // design note 71: "thread.Gather" (..) for a lambda okay.thread runs; "" for `spawn F(..)`
     };
     std::vector<SpawnAt> spawnAt_;
 
@@ -6931,7 +6991,9 @@ private:
         const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
         if (g.decl->isThreadLocal) return;
         const std::string spawnFn = P.funcs[static_cast<std::size_t>(s.callee)].display;
-        const std::string where = "`" + f.display + "` runs on the thread `spawn " + spawnFn + "` starts (" +
+        const std::string starter = s.what.empty() ? "the thread `spawn " + spawnFn + "` starts"
+                                    : s.what[0] == '`' ? "the thread " + s.what + " starts" : "the threads " + s.what + " starts";
+        const std::string where = "`" + f.display + "` runs on " + starter + " (" +
                                   P.files[static_cast<std::size_t>(s.file)]->path + ":" + std::to_string(s.line) + ")";
         if (SyncGlobal(g.type)) {
             if (!written) return;
@@ -7055,6 +7117,19 @@ private:
             if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.hash has no HashU64/HashStr");
             e.builtin = kHash;
             e.callee = f;
+            return u64;
+        }
+        if (name == "LambdaEnvSize" && mod && mod->name == "okay.thread") {
+            // design note 71: the bytes of the captures block of the lambda whose own type F is (0 for none, a named
+            // function, or a plain function type): okay.thread copies it for a task that outlives the frame it was made in
+            if (callee.typeArgs.size() != 1 || nargs != 0)
+                Fail("OS2056", callee.line, callee.col, "`LambdaEnvSize` takes one type argument and no arguments");
+            const Type* t = Resolve(*callee.typeArgs[0], *mod);
+            e.made = t;
+            e.isConst = true;
+            e.builtin = kSizeOf;
+            e.value = t->kind == Type::Kind::Func && t->lambdaFn >= 0 && t->fnEnv
+                          ? P.funcs[static_cast<std::size_t>(t->lambdaFn)].envSize : 0;
             return u64;
         }
         if (name == "SizeOf" || name == "NeedsCleanup") {
@@ -7308,7 +7383,9 @@ private:
                 const TypeRef& pr = *params[first + i];
                 const TypeRef* fc = FuncConstraint(pr, tps);
                 if (UntypedLambda(arg) && (pr.kind == TypeRef::Kind::Func || fc)) continue;  // after the others (below)
-                if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name))) continue;
+                if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name) &&
+                                   IsTypeParamName(pr.name, tps)))
+                    continue;  // a literal for a parameter of a named type (`unsigned long n`) is checked against it later
                 pre[i] = Check(arg, nullptr);
                 if (fc) {  // `F: (T) => R` given a lambda or a function: F is its own type (a copy per lambda, X12)
                     Unify(*fc, pre[i], tps, gms, got);
@@ -7364,6 +7441,11 @@ private:
         return targs;
     }
 
+    static bool IsTypeParamName(const std::string& name, const std::vector<TypeParam>& tps) {
+        for (const TypeParam& tp : tps)
+            if (tp.name == name) return true;
+        return false;
+    }
     // A lambda with a parameter whose type is left out (round E6: worked out from the parameter it is given to).
     static bool UntypedLambda(const Expr& e) {
         if (e.kind != ExprKind::Lambda || !e.lambda) return false;
@@ -7393,9 +7475,138 @@ private:
             Fail("OS2005", callee.line, callee.col, "`" + shown + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
         std::vector<const TypeRef*> params;
         for (const Param& p : tp.decl->params) params.push_back(p.type.get());
-        std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module),
-                                                    method ? tp.display : tp.name, pre, method ? &tp.tbind : nullptr);
-        return InstFunc(idx, targs, Where(callee));
+        const int use = ThreadUseOf(tp);
+        if (tp.module == "okay.thread" && mod && mod->name != "okay.thread" && tp.name.size() > 8 &&
+            tp.name.compare(tp.name.size() - 8, 8, "Throwing") == 0)
+            Fail("OS2170", callee.line, callee.col,
+                 "`" + tp.name + "` is what a call of `" + tp.name.substr(0, tp.name.size() - 8) + "` becomes when its "
+                 "lambda can fail: call `" + tp.name.substr(0, tp.name.size() - 8) + "` (its lambda is checked there)");
+        if (use && nargs > 0) {
+            taskArg_ = e.kids.back().get();
+            taskUse_ = use;
+        }
+        std::vector<const Type*> targs;
+        try {
+            targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), method ? tp.display : tp.name,
+                               pre, method ? &tp.tbind : nullptr);
+        } catch (...) {
+            taskArg_ = nullptr;
+            throw;
+        }
+        taskArg_ = nullptr;
+        if (use && nargs > 0) idx = ThreadLambda(e, idx, use, targs);
+        if (tp.module == "okay.thread" && tp.name == "RunOwned" && targs.size() == 2 && targs[0] == voidT) {
+            const ModScope* ts = FindScope("okay.thread");  // `spawn () => ..` of a lambda that gives nothing
+            auto f = ts ? ts->funcs.find("RunOwnedNothing") : decltype(ts->funcs.end()){};
+            if (!ts || f == ts->funcs.end()) Fail("OS2001", e.line, e.col, "okay.thread has no RunOwnedNothing");
+            idx = f->second;
+            targs.erase(targs.begin());
+        }
+        const int inst = InstFunc(idx, targs, Where(callee));
+        if (use) {  // a ..Throwing twin is shown in messages and traces by the name the program wrote (Gather, Each, ..)
+            std::string& d = P.funcs[static_cast<std::size_t>(inst)].display;
+            const std::size_t at = d.find("Throwing");
+            if (at != std::string::npos) d.erase(at, 8);
+        }
+        return inst;
+    }
+
+    // ---- structured threads (design note 71): okay.thread's Gather, Each, Scope and Tasks.Start run a lambda on
+    // threads that end before the call (or the Scope) does, so the lambda may read the caller's variables in place. The
+    // checker makes that safe where the lambda is written: what it uses from outside is read only while it runs
+    // (OS2171), Shareable (OS2172), and for Tasks.Start not a name of the Scope's own lambda, which returns before the
+    // Scope waits (OS2173). Every function it can reach is searched for module variables (the race check of `spawn`).
+    // A lambda that throws makes the call one of the ..Throwing twins, which throw the first error once all have ended.
+    enum ThreadUse { kUseNone = 0, kUseGather, kUseEach, kUseStart, kUseScope };
+    const Expr* taskArg_ = nullptr;
+    int taskUse_ = 0;
+    static int ThreadUseOf(const FuncInfo& tp) {
+        if (tp.module != "okay.thread") return kUseNone;
+        if (tp.name == "Gather") return kUseGather;
+        if (tp.name == "Each") return kUseEach;
+        if (tp.name == "Scope") return kUseScope;
+        if (tp.name == "Start" && tp.methodOf >= 0) return kUseStart;
+        return kUseNone;
+    }
+    static const char* ThreadUseName(int use) {
+        return use == kUseGather ? "thread.Gather" : use == kUseEach ? "thread.Each" : use == kUseScope ? "thread.Scope"
+                                                                                                       : "Tasks.Start";
+    }
+    // A variable a task may read while other threads read it too: Shareable, where a view (a string_view, a slice) is
+    // fine because what it looks into belongs to the caller, which waits (or only reads, in a Scope's lambda).
+    bool scopedViews_ = false;
+    bool TaskShareable(const Type* t, std::string& why) {
+        scopedViews_ = true;
+        const bool ok = Shareable(t, why);
+        scopedViews_ = false;
+        return ok;
+    }
+    // `name` (variable ov of the lambda that frame k is written in) used by a lambda given to Tasks.Start: refused when
+    // that lambda is a Scope's own lambda or inside one, whose variables are gone before the Scope waits for the task.
+    void ScopeLocalCheck(std::size_t k, int ov, const std::string& name) {
+        const FuncInfo* outer = frames[k].outside.fn;
+        if (std::find(outer->capVars.begin(), outer->capVars.end(), ov) != outer->capVars.end()) return;  // from outside
+        for (std::size_t j = 0; j < k; ++j)
+            if (frames[j].task == kUseScope) {
+                Fail("OS2173", capLine_, capCol_,
+                     "a task started with Start uses `" + name + "`, a variable of the Scope's own lambda, which ends "
+                     "before the Scope waits for its tasks: declare `" + name + "` before thread.Scope (or give the value "
+                     "to the task with Gather)");
+            }
+    }
+    int capLine_ = 0, capCol_ = 0;
+    // After the arguments of a call of Gather, Each, Scope or Start are checked (targs worked out): the lambda's checks,
+    // and the ..Throwing twin (an error type E before the lambda's type F) for a lambda that throws.
+    int ThreadLambda(Expr& e, int idx, int use, std::vector<const Type*>& targs) {
+        Expr& arg = *e.kids.back();
+        const std::string what = ThreadUseName(use);
+        const Type* lt = arg.ty;
+        if (!lt || lt->kind != Type::Kind::Func || lt->lambdaFn < 0)
+            FailAt("OS2170", arg, "`" + what + "` takes a lambda written here or a function's name: it runs on other "
+                                  "threads, and only there can the checker see what it uses (a function value in a "
+                                  "variable, or an `own` lambda that every thread would share, cannot be checked)");
+        const int lf = lt->lambdaFn;
+        const FuncInfo& lfi = P.funcs[static_cast<std::size_t>(lf)];
+        std::string rwhy;
+        if (use == kUseGather && lfi.result && lfi.result != voidT && !Transferable(lfi.result, rwhy))
+            FailAt("OS2175", arg, "each task's result comes back from its thread to the caller of thread.Gather, and " +
+                                      A(lfi.result->name) + " cannot: " + rwhy);
+        if (arg.kind == ExprKind::Lambda && use != kUseScope)  // (the Scope's own lambda runs on this thread)
+            for (const auto& c : arg.kids) {
+                std::string why;
+                if (c && c->ty && !TaskShareable(c->ty, why))
+                    FailAt("OS2172", *c, "the lambda given to " + what + " uses `" + c->text + "`, which threads would read "
+                                         "at the same time, and " + A(c->ty->name) + " cannot be shared: " + why);
+            }
+        if (use != kUseScope) {  // the Scope's own lambda runs on this thread; what it starts is checked at its Start
+            spawnAt_.push_back({lf, fn ? fn->file : mod->file, arg.line, what});
+            P.usesThreads = true;
+        }
+        const Type* err = P.funcs[static_cast<std::size_t>(lf)].error;
+        if (!err) return idx;
+        if (use == kUseStart) {  // the error comes out of the Scope: its lambda throws it, from here, outside any `try`
+            const bool inScope = !frames.empty() && frames.back().task == kUseScope && fn == frames.back().lam;
+            if (!inScope || !tries.empty())
+                FailAt("OS2174", arg, "a task that can fail (" + err->name + ") is started only in the Scope's own lambda, "
+                                      "outside any `try` block: its error comes out of thread.Scope once every task has ended");
+            if (fn->error && fn->error != err)
+                FailAt("OS2174", arg, "this task fails with " + err->name + ", and the Scope's lambda already fails with " +
+                                      fn->error->name + ": a Scope throws one error type");
+            fn->error = err;
+        }
+        const std::string twin = std::string(P.funcs[static_cast<std::size_t>(idx)].name) + "Throwing";
+        int t = -1;
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
+        if (tp.methodOf >= 0) {
+            const auto& ms = P.structs[static_cast<std::size_t>(tp.methodOf)].methods;
+            if (ms.count(twin)) t = ms.at(twin);
+        } else if (const ModScope* ts = FindScope("okay.thread")) {
+            auto f = ts->funcs.find(twin);
+            if (f != ts->funcs.end()) t = f->second;
+        }
+        if (t < 0) FailAt("OS2001", arg, "okay.thread has no " + twin);
+        targs.insert(targs.end() - 1, err);
+        return t;
     }
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;

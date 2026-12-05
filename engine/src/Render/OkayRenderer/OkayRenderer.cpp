@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 
 #include "okay/Core/Log.hpp"
@@ -109,8 +110,9 @@ std::vector<Backend> CandidateOrder(Backend requested, Os os) {
 std::string CheckCaps(const Caps& caps) {
     if (caps.backend == Backend::Noop) return {};   // draws nothing: nothing to check
     if (caps.maxTextureSize < 2048) return "textures up to " + std::to_string(caps.maxTextureSize) + " pixels (2048 needed)";
-    if (caps.maxViews < 8) return "only " + std::to_string(caps.maxViews) + " views (8 needed)";
-    if (caps.maxTextureSamplers < 2) return "fewer than 2 texture samplers";
+    // Shadow views 0..19, the colour pass, the linear depth, up to 22 post passes and the read-back copy (SceneRenderer.hpp).
+    if (caps.maxViews < 64) return "only " + std::to_string(caps.maxViews) + " views (64 needed)";
+    if (caps.maxTextureSamplers < 4) return "fewer than 4 texture samplers";
     // The scene programs (assets/shaders/okr) are compiled for the backend when the renderer starts: GLSL, SPIR-V and MSL by
     // our own compiler everywhere, Direct3D bytecode only where D3DCompile exists (ShaderCompile.hpp).
     std::string why;
@@ -135,6 +137,50 @@ std::string Choice::Summary() const {
     return s + ")";
 }
 
+// The GPU timer of a device (Debug/GpuTimer.hpp): one whole-frame time per RenderScene, from the API's timer queries
+// (bgfx's frame timer), handed out once the device has it. Scopes are not timed one by one (bgfx times whole frames
+// unless its profiler is on); each frame reports its total only.
+class OkayRenderer::FrameTimer final : public GpuTimer {
+public:
+    explicit FrameTimer(Device& d) : m_dev(d) {}
+    const char* Name() const override { return "okayrenderer"; }
+    bool IsHardware() const override { return true; }
+    void SetEnabled(bool on) override { m_on = on; if (!on) m_pending.clear(); }
+    bool Enabled() const override { return m_on; }
+    void BeginFrame() override { if (m_on) ++m_frame; }
+    void BeginScope(const char*) override {}
+    void EndScope() override {}
+    void EndFrame() override {
+        if (!m_on) return;
+        m_pending.push_back({m_frame, m_dev.LastFrame().apiFrame});
+        if (m_pending.size() > 16) m_pending.erase(m_pending.begin());   // never answered (no timer): forget it
+    }
+    bool Poll(GpuFrameTiming& out) override {
+        for (std::size_t i = 0; i < m_pending.size(); ++i) {
+            double ms = 0.0;
+            if (!m_dev.GpuTime(m_pending[i].second, ms)) continue;
+            out = GpuFrameTiming{};
+            out.frame = m_pending[i].first;
+            out.totalMs = ms;
+            out.fromHardware = true;
+            m_pending.erase(m_pending.begin(), m_pending.begin() + (std::ptrdiff_t)i + 1);   // older ones will not come
+            return true;
+        }
+        return false;
+    }
+private:
+    Device& m_dev;
+    bool m_on = true;
+    std::uint64_t m_frame = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> m_pending;   // (timer frame, API frame)
+};
+
+GpuTimer* OkayRenderer::HardwareTimer() {
+    if (!m_device || m_device->GetCaps().backend == Backend::Noop) return nullptr;
+    if (!m_timer) m_timer = std::make_unique<FrameTimer>(*m_device);
+    return m_timer.get();
+}
+
 struct OkayRenderer::SoftState {
     Raster raster;
     std::vector<std::uint32_t> down;
@@ -156,6 +202,7 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
     }
     std::vector<Backend> order = CandidateOrder(ch.requested, CurrentOs());
     if (!cfg.allowSoftwareFallback && order.size() > 1 && order.back() == Backend::Software) order.pop_back();
+    r->m_allowSoftware = cfg.allowSoftwareFallback;
     for (Backend b : order) {
         if (b == Backend::Software) { ch.active = Backend::Software; ch.attempts.push_back({b, "ok"}); break; }
         std::string why;
@@ -178,6 +225,8 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
 }
 
 OkayRenderer::~OkayRenderer() {
+    if (m_timer && ActiveGpuTimer() == m_timer.get()) SetActiveGpuTimer(nullptr);
+    m_timer.reset();
     m_scene.reset();    // its resources go before the device
     m_device.reset();
 }
@@ -186,24 +235,40 @@ void OkayRenderer::DropToSoftware(const std::string& why) {
     m_fallbackWhy = why;
     Log::Warning("[OkayRenderer] ", BackendName(m_choice.active), " failed (", why, "); using the software renderer from now on");
     m_choice.attempts.push_back({m_choice.active, "failed while drawing: " + why});
+    if (m_timer && ActiveGpuTimer() == m_timer.get()) SetActiveGpuTimer(nullptr);
+    m_timer.reset();
     m_scene.reset();
     m_device.reset();
     m_choice.active = Backend::Software;
 }
 
+bool OkayRenderer::SupportsGpuSkinning() const { return m_scene && m_device && m_scene->SupportsGpuSkinning(); }
+int OkayRenderer::GpuSkinJoints() const { return m_scene ? m_scene->GpuSkinJoints() : 0; }
+
+void OkayRenderer::SetDrawParticles(bool on) {
+    m_drawParticles = on;
+    if (m_scene) m_scene->SetDrawParticles(on);
+}
+
 const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
-                                               const float clear[4], const GameObject* ignore) {
+                                               const float clear[4], const GameObject* ignore, int samples) {
     if (w <= 0 || h <= 0) return nullptr;
     const float zero[4] = {0, 0, 0, 0};
     if (!clear) clear = zero;
     m_pixels.assign((std::size_t)w * (std::size_t)h, 0u);
     if (m_scene && m_device) {
-        if (m_scene->Render(scene, vp, eye, w, h, clear, ignore, reinterpret_cast<std::uint8_t*>(m_pixels.data()))) {
+        m_scene->SetDrawParticles(m_drawParticles);
+        GpuTimer* timer = ActiveGpuTimer();
+        if (timer) timer->BeginFrame();
+        const bool ok = m_scene->Render(scene, vp, eye, w, h, clear, ignore, reinterpret_cast<std::uint8_t*>(m_pixels.data()), samples);
+        if (timer) timer->EndFrame();
+        if (ok) {
             ++m_gpuFrames;
             return m_pixels.data();
         }
         DropToSoftware(m_scene->Error().empty() ? std::string("the frame failed") : m_scene->Error());
     }
+    if (!m_allowSoftware) return nullptr;   // no device and no CPU fallback wanted: the caller draws another way
     if (!m_soft) m_soft = std::make_unique<SoftState>();
     const std::uint32_t* px = RenderMeshesSS(m_soft->raster, m_soft->down, scene, vp, eye, w, h, 1, ignore);
     ++m_softFrames;
@@ -232,11 +297,38 @@ namespace {
 std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r; return r; }
 }
 
-OkayRenderer* FromEnvironment() {
+// Stage 2 (docs/rendering/okay_renderer.md, "On by default"): whether the editor and the player draw through OkayRenderer
+// when OKAY_RENDERER is not set. OKAY_RENDERER=legacy brings the old renderers back either way.
+constexpr bool kOnByDefault = true;
+
+bool OnByDefault() { return kOnByDefault; }
+
+namespace {
+bool AsksForLegacy(const char* e) {
+    std::string v(e);
+    for (char& c : v) c = (char)std::tolower((unsigned char)c);
+    return v == "legacy" || v == "old" || v == "off" || v == "0";
+}
+}
+
+bool RendererWanted() {
     const char* e = std::getenv("OKAY_RENDERER");
-    if (!e || !*e) return nullptr;
+    if (!e || !*e) return kOnByDefault;
+    return !AsksForLegacy(e);
+}
+
+OkayRenderer* FromEnvironment() {
+    if (!RendererWanted()) return nullptr;
     std::unique_ptr<OkayRenderer>& r = Shared();
-    if (!r) r = OkayRenderer::Create(Config{});
+    if (!r) {
+        // Asked for by name (OKAY_RENDERER): OkayRenderer draws every frame, on the CPU if no device starts. On by default
+        // (not set): only while its GPU device works; otherwise RenderScene returns nothing and the host's old renderers
+        // draw as before (never a silent drop to the CPU where the old Direct3D 11 / OpenGL renderer would have worked).
+        Config cfg;
+        const char* e = std::getenv("OKAY_RENDERER");
+        cfg.allowSoftwareFallback = e && *e;
+        r = OkayRenderer::Create(cfg);
+    }
     return r.get();
 }
 

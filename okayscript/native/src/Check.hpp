@@ -241,6 +241,7 @@ struct FuncInfo {
     std::shared_ptr<FuncDecl> pristine;
     std::vector<std::pair<int, const Type*>> paramOverride;
     int specialOf = -1;  // a copy made for lambdas: the function it was made from
+    bool probe = false;  // a lambda checked only to learn its result type (a query's step): never compiled
 };
 
 // An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the

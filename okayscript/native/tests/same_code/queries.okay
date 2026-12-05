@@ -1,0 +1,37 @@
+// Queries (round E6, X9) must compile to the same code as the loops written by hand (same_code/queries.ref.okay):
+// the same IR after optimisation. Design note 70.
+module queries
+
+struct Unit {
+    int hp
+    int team
+}
+
+function KeepTotal(List<long> xs, long limit) -> long {
+    return xs.Keep((x) => x > limit).Total()
+}
+
+function CountAlive(Unit[] units, int team) -> unsigned long {
+    return units.CountOf((u) => u.hp > 0 && u.team == team)
+}
+
+function SumSquares(long n) -> long {
+    return (0..n).Convert((i) => i * i).Total()
+}
+
+function AnyBig(double[] xs) -> bool {
+    return xs.Any((x) => x > 100.0)
+}
+
+function main() {
+    List<long> xs = List<long>()
+    for (long i = 0; i < 10; i++) {
+        xs.Push(i)
+    }
+    print(KeepTotal(xs, 4))
+    Unit[3] us = [Unit { hp = 3, team = 1 }, Unit { hp = 0, team = 1 }, Unit { hp = 9, team = 2 }]
+    print(CountAlive(us[..], 1))
+    print(SumSquares(10))
+    double[2] ds = [1.0, 200.0]
+    print(AnyBig(ds[..]))
+}

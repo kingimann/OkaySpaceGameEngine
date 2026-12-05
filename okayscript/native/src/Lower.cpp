@@ -2693,7 +2693,7 @@ private:
                 varMem_[v] = 1;
                 ExprKind k = s.expr ? s.expr->kind : ExprKind::Name;
                 bool fresh = s.expr && (s.expr->toSlice || k == ExprKind::StructLit || (k == ExprKind::Call && !s.expr->refPlace) ||
-                                        k == ExprKind::Interp ||
+                                        k == ExprKind::Interp || k == ExprKind::Query ||
                                         k == ExprKind::Str || k == ExprKind::ArrayLit || k == ExprKind::Slice);
                 if (fresh) {
                     varReg_[v] = Value(*s.expr).reg;  // a new value: it becomes the variable
@@ -3503,6 +3503,7 @@ private:
         case ExprKind::Coalesce: return CoalesceValue(e);
         case ExprKind::With: return WithValue(e);
         case ExprKind::Interp: return InterpValue(e);
+        case ExprKind::Query: return QueryValue(e);
         case ExprKind::Leave: return LeaveValue(e);
         default: return I(0);
         }
@@ -3740,6 +3741,19 @@ private:
         Statement(*e.stmt);
         inflight_.resize(flying);
         return R(varReg_[v]);
+    }
+
+    // A query's value (round E6, X9): its hidden variable starts as zeros (0, false, None, an empty List, Map or string),
+    // the query's loop sets it, and it is the result (a new value, like a call's).
+    Operand QueryValue(const Expr& e) {
+        const std::size_t v = static_cast<std::size_t>(e.var);
+        const Type* t = F.vars[v].type;
+        AllocVar(v);
+        if (t->IsAggregate()) ZeroFill(R(varReg_[v]), t);
+        else SetVar(v, I(0));
+        Statement(*e.stmt);
+        if (t->IsAggregate() || !varMem_[v]) return R(varReg_[v]);
+        return R(Load(R(varReg_[v]), Width(t), Unsigned(t)));
     }
 
     // `throw E.Case`, or `return v` / `break` / `continue` after `catch` (X6, X14): the statement, then a block no
@@ -4579,6 +4593,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isGeneric) continue;  // a template: its instances are lowered
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
+        if (fi.probe) continue;      // round E6: a query's lambda, checked only for its type
         if (CheckOnly(fi)) continue;
         // okay.core's MainError (design note 51) only for a `main` that throws.
         if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "okay.core" && fi.name == "MainError")) {

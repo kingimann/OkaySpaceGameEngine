@@ -182,17 +182,6 @@ bool foldTables(Function& f, const Tables& t) {
     return changed;
 }
 
-bool returnsFloat(const Function& f, bool& any) {
-    any = false;
-    for (const Block& b : f.blocks)
-        for (const Inst& in : b.code)
-            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) {
-                any = true;
-                return in.fp;
-            }
-    return false;
-}
-
 // Whether a direct call of g can replace the call `c` (the same registers carry the same arguments and the result).
 bool fits(const Inst& c, const Function& g) {
     if (g.varIntNamed >= 0 || c.variadic) return false;
@@ -200,12 +189,7 @@ bool fits(const Inst& c, const Function& g) {
     for (std::size_t i = 0; i < g.fpParamWidths.size() && i < c.fpWidths.size(); ++i)
         if (g.fpParamWidths[i] != c.fpWidths[i]) return false;
     if (!c.memArgs.empty() || c.b.kind != Operand::Kind::None || c.fpB) return false;
-    if (c.dst >= 0) {
-        bool any = false;
-        const bool fl = returnsFloat(g, any);
-        if (any && fl != c.fp) return false;
-    }
-    return true;
+    return c.dst < 0 || c.fp == returnsFloat(g);
 }
 
 int size(const Function& g) {

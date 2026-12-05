@@ -134,13 +134,6 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     return size <= kMaxCalleeInsts;
 }
 
-// A float result: the callee's returns carry it in xmm0 (Ret with fp), and the call reads it so (Call with fp).
-bool returnsFloat(const Function& f) {
-    for (const Block& b : f.blocks)
-        for (const Inst& in : b.code)
-            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) return in.fp;
-    return false;
-}
 
 bool callable(const Inst& c, const Function& callee, const Function& caller) {
     if (!(c.op == Inst::Op::Call && !c.func.empty() && c.func == callee.name && callee.name != caller.name &&
@@ -389,6 +382,13 @@ void inlineOnce(Module& m) {
 }
 
 }  // namespace
+
+bool returnsFloat(const Function& f) {
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) return in.fp;
+    return false;
+}
 
 void inlineCalls(Module& m) {
     // Calls whose arguments are constants are worked out now when that is pure (opt/ctfe.cpp). Calls through a known or guessed function address become direct calls first (opt/devirt.cpp), so they can be

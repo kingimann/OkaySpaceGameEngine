@@ -67,6 +67,9 @@ void forDefs(const Inst& in, Fn fn) {
     if (in.dst >= 0) fn(in.dst);
     if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) fn(in.b.reg);
 }
+// A float result: the function's returns carry it in a float register (Ret with fp), and a call reads it so (Call with
+// fp). False for a function that returns no value (opt/inline.cpp).
+bool returnsFloat(const Function& f);
 // One more than the highest register number the function mentions.
 int registerCount(const Function& f);
 // Registers whose address is taken (Lea): they live in memory and any store can change them, so no pass treats them

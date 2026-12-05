@@ -54,6 +54,14 @@
 //                                                   (it is part of the panic hotkey Ctrl+Alt+Pause); at most 64 lines
 //   keyboard-block <key>                            stage 6: the real key is swallowed while virtual output is on
 //                                                   (decision 14: only keys a profile names, only while on)
+//   app exe <file name> [title <pattern>]           stage 8, OkayInput.exe only (docs/engine/input_plan.md section 10):
+//   app path <path pattern> [title <pattern>]       the apps this profile is for. When one of them comes to the front,
+//   app title <pattern>                             OkayInput switches to this profile (most specific rule wins; see
+//   app default                                     okayinputapp/AppProfiles.hpp). "app default": the profile used when no
+//                                                   rule matches. Belongs to the whole profile; at most 32 lines. A value
+//                                                   with spaces goes in double quotes ("My Game.exe"). In a pattern '*' is
+//                                                   any run of characters and '?' one; letters in any case; '/' and '\'
+//                                                   are the same in a path. Games and the engine ignore these lines
 // Unknown statements are skipped with a warning (a newer file still loads); a known statement with a bad value is an
 // error with its line number.
 //
@@ -165,10 +173,29 @@ struct KeyboardRule {
     bool operator==(const KeyboardRule& o) const { return from == o.from && to == o.to; }
 };
 
+/// An "app" line (stage 8): an app this profile is for. Only OkayInput.exe reads them (okayinputapp/AppProfiles.hpp).
+struct AppRule {
+    enum class Kind : unsigned char { Exe, Path, Title, Default };
+    Kind kind = Kind::Exe;
+    std::string value;   ///< Exe: a file name (pattern); Path: a full path (pattern); Title: a window title pattern
+    std::string title;   ///< Exe and Path: an optional window title pattern the app must also have ("" = any title)
+    bool operator==(const AppRule& o) const { return kind == o.kind && value == o.value && title == o.title; }
+};
+namespace padremap {
+constexpr std::size_t kMaxAppRules = 32;
+constexpr std::size_t kMaxExeName = 260, kMaxPath = 1024, kMaxTitle = 256;
+}
+/// The line for a rule, as the file has it ("app exe notepad.exe", "app exe \"My Game.exe\" title \"Main*\"").
+std::string AppRuleLine(const AppRule& r);
+/// False (and `error`) when the rule's values are not allowed: empty, too long, a control character or a double quote, a
+/// character a file name cannot hold (exe: \ / : < > |; path: < > |), a path without a folder, or a pattern of wildcards only.
+bool ValidAppRule(const AppRule& r, std::string* error = nullptr);
+
 struct PadRemapProfile {
     std::string name, game;
     std::vector<PadRemapEntry> entries;
     std::vector<KeyboardRule> keyboard;   ///< keyboard-map / keyboard-block lines, in file order (one per real key)
+    std::vector<AppRule> apps;            ///< app lines, in file order (stage 8)
     /// The most exact matching block (the first one on a tie), or null.
     const PadRemapEntry* Find(const DeviceIdentity& d) const;
 };

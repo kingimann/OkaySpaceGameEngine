@@ -359,7 +359,7 @@ Docs updated in the same PR (this page, input.md, feature map section 8, `docs/s
 | 5 | Remapping engine (**engine side built: profiles section 13.2, pad to keys and mouse, layers and the editor section 13.3**) | Device-to-output rules in the core: button to key, stick to mouse or keys, trigger to actions, combinations, layers (hold a button to switch), curves; output to a sink | `remap_engine` (fake input, fake sink) | In the engine: playground station "Remap" moves the camera with a pad stick mapped to mouse |
 | 6 | Keyboard and mouse virtual output (**built, section 13.5**) | `SendInput` sink, tagging, low-level hooks, loop guard, held-count release, panic hotkey, off switch | `virtual_output_pure` (tags, counts, release on stop) | Stage 7's app; until then a test tool `okay-input-cli --map` |
 | 7 | App shell, tray and live view (**built, section 13.6**) | `OkayInput.exe` on OkayUI; device list, live view, tray (shared with the launcher), opt-in autostart, Virtual output toggle | `okayinput_app_model`, tray logic tests | Tools folder: run `OkayInput.exe`, plug in a pad, watch buttons light; tray icon menu |
-| 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
+| 8 | Per-app profiles | Foreground tracking, profile files, import and export, switch without restart, compatibility list | `app_profiles` (matching, switch releases keys) (**unfinished, section 13.7**) | Make a profile for Notepad mapping A to Space; focus Notepad: A types a space; focus another app: it stops |
 | 9 | Editor Input Settings, calibration, manual setup | One editor section (Project Settings > Input) with press-to-assign; vehicle store folded in; calibration and tester (shared with the app); Controller Setup in editor and a game menu template | `input_settings_model`, `calibration`, `controller_mapping` | Bind Jump by pressing a pad button; calibrate a stick |
 | 10 | DualShock 4 and DualSense | Protocol drivers (buttons, sticks, triggers, touchpad, gyro, battery; rumble, lightbar, LEDs), USB and Bluetooth | driver tests on built reports and owner captures | Plug a PS pad: PlayStation names, rumble, lightbar, gyro and touchpad lines move |
 | 11 | Switch Pro and Joy-Con | Start-up commands, full reports, IMU, lights, basic rumble | as stage 10 | Same with a Switch pad |
@@ -541,6 +541,18 @@ not `okayinput/`, so the core's include rule (`branch_lint.py okayinput`) stays 
 controller picture, test and calibration and rumble buttons are stage 9; per-app profiles, import and export and the
 compatibility list are stage 8. Not enforced: one copy of the app per machine. "End process tree" in Task Manager ends
 the watchdog too, and then nothing releases the keys (killing only `OkayInput.exe` is covered).
+
+### 13.7 Stage 8 status: per-app profiles (2026-12-05, branch `claude2/okayinput-8`): **UNFINISHED, paused**
+
+**Unfinished.** Work stopped when the owner moved priorities to OkayScript and OkayRenderer. Nothing here is used by the app yet.
+
+| Part | Where | State |
+|---|---|---|
+| `app` lines in `.okayremap` (`app exe <name> [title <p>]`, `app path <pattern> [title <p>]`, `app title <p>`, `app default`; quotes for spaces; strict checks; at most 32) | `PadRemap.hpp` (`AppRule`, `AppRuleLine`, `ValidAppRule`), `PadRemap.cpp` (read and write) | Written; compiles (`-Wall -Wextra`, no warnings); **no tests yet**. An older build skips the lines with a warning |
+| Matching (exact path > exact exe > path pattern > exe pattern > title only; a title narrows; more literal characters win; a tie goes to the earlier profile), the default profile, the compatibility list (higher rights or unreadable process, a small built-in list of file names, the person's own names), strict import checks, `ForegroundApp`, `ForegroundSource`, `FakeForeground` | `okayinputapp/AppProfiles.hpp`, `AppProfiles.cpp` | Written; compiles alone; **not in CMake, not tested** |
+| Not started | | the Windows foreground source (`SetWinEventHook` `EVENT_SYSTEM_FOREGROUND`), the model's switching (release first, pause for listed apps), the Profiles tab section, import and export buttons, the tray's profile line, the `app_profiles` test, the model test additions, the Windows probe |
+
+What was run: only a compile check (`g++ -fsyntax-only -Wall -Wextra`) of `PadRemap.cpp` and `AppProfiles.cpp`. No test was built or run. Nothing ran on Windows.
 
 ### Stage 1 status (2026-11-29, branch `claude2/okayinput-1`)
 

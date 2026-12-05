@@ -5,6 +5,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -189,6 +190,92 @@ int InvertIndex(const std::string& w) {
 
 } // namespace
 
+// ---- App lines (stage 8) ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Splits an app line into words; a word in double quotes may hold spaces (and has no quote inside).
+bool AppWords(const std::string& t, std::vector<std::string>& out, std::string& why) {
+    out.clear();
+    std::size_t i = 0;
+    while (i < t.size()) {
+        while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) ++i;
+        if (i >= t.size()) break;
+        std::string w;
+        if (t[i] == '"') {
+            const std::size_t end = t.find('"', i + 1);
+            if (end == std::string::npos) { why = "app: a quote is not closed"; return false; }
+            w = t.substr(i + 1, end - i - 1);
+            i = end + 1;
+            if (i < t.size() && t[i] != ' ' && t[i] != '\t') { why = "app: put a space after the closing quote"; return false; }
+        } else {
+            while (i < t.size() && t[i] != ' ' && t[i] != '\t') {
+                if (t[i] == '"') { why = "app: a quote inside a word (quote the whole value)"; return false; }
+                w += t[i++];
+            }
+        }
+        out.push_back(w);
+    }
+    return true;
+}
+
+std::string QuoteIfNeeded(const std::string& v) {
+    if (!v.empty() && v.find(' ') == std::string::npos && v.find('\t') == std::string::npos) return v;
+    return "\"" + v + "\"";
+}
+
+bool HasLiteral(const std::string& pattern) {
+    for (char c : pattern) if (c != '*' && c != '?') return true;
+    return false;
+}
+
+} // namespace
+
+std::string AppRuleLine(const AppRule& r) {
+    switch (r.kind) {
+        case AppRule::Kind::Default: return "app default";
+        case AppRule::Kind::Title: return "app title " + QuoteIfNeeded(r.value);
+        default: break;
+    }
+    std::string line = std::string(r.kind == AppRule::Kind::Exe ? "app exe " : "app path ") + QuoteIfNeeded(r.value);
+    if (!r.title.empty()) line += " title " + QuoteIfNeeded(r.title);
+    return line;
+}
+
+bool ValidAppRule(const AppRule& r, std::string* error) {
+    auto no = [&](const std::string& why) { if (error) *error = "app: " + why; return false; };
+    auto text = [&](const std::string& v, const char* what, std::size_t max, const char* banned) {
+        if (v.empty()) return no(std::string(what) + " is empty");
+        if (v.size() > max) return no(std::string(what) + " is too long (at most " + std::to_string(max) + " bytes)");
+        for (char c : v) {
+            if ((unsigned char)c < 0x20 || c == 0x7f) return no(std::string(what) + " has a control character");
+            if (c == '"') return no(std::string(what) + " has a double quote");
+            if (std::strchr(banned, c)) return no(std::string(what) + " cannot hold '" + std::string(1, c) + "'");
+        }
+        if (!HasLiteral(v)) return no(std::string(what) + " is only wildcards (use \"app default\" for every app)");
+        if (v.front() == ' ' || v.back() == ' ') return no(std::string(what) + " starts or ends with a space");
+        return true;
+    };
+    switch (r.kind) {
+        case AppRule::Kind::Default:
+            if (!r.value.empty() || !r.title.empty()) return no("default takes nothing");
+            return true;
+        case AppRule::Kind::Title:
+            if (!r.title.empty()) return no("a title rule has one pattern");
+            return text(r.value, "the title", padremap::kMaxTitle, "");
+        case AppRule::Kind::Exe:
+            if (!text(r.value, "the file name", padremap::kMaxExeName, "\\/:<>|")) return false;
+            break;
+        case AppRule::Kind::Path:
+            if (!text(r.value, "the path", padremap::kMaxPath, "<>|")) return false;
+            if (r.value.find('\\') == std::string::npos && r.value.find('/') == std::string::npos)
+                return no("a path needs its folder (use \"app exe\" for a file name alone)");
+            break;
+    }
+    if (!r.title.empty() && !text(r.title, "the title", padremap::kMaxTitle, "")) return false;
+    return true;
+}
+
 bool ParsePadRemap(const std::string& text, PadRemapProfile& out, std::string* error, std::vector<std::string>* warnings) {
     PadRemapProfile p;
     std::istringstream in(text);
@@ -234,6 +321,29 @@ bool ParsePadRemap(const std::string& text, PadRemapProfile& out, std::string* e
                 if (o.from == r.from) return fail("the key \"" + w[1] + "\" already has a keyboard line");
             if (p.keyboard.size() >= padremap::kMaxKeyboardRules) return fail("too many keyboard lines (at most 64)");
             p.keyboard.push_back(r);
+            continue;
+        }
+        if (kw == "app") {   // stage 8: the apps this profile is for (OkayInput.exe)
+            std::vector<std::string> a;
+            std::string why;
+            if (!AppWords(t, a, why)) return fail(why);
+            AppRule r;
+            const std::string how = a.size() >= 2 ? str::LowerAscii(a[1]) : std::string();
+            if (how == "default" && a.size() == 2) r.kind = AppRule::Kind::Default;
+            else if ((how == "exe" || how == "path") && (a.size() == 3 || (a.size() == 5 && str::LowerAscii(a[3]) == "title"))) {
+                r.kind = how == "exe" ? AppRule::Kind::Exe : AppRule::Kind::Path;
+                r.value = a[2];
+                if (a.size() == 5) r.title = a[4];
+                if (a.size() == 5 && r.title.empty()) return fail("app: an empty title matches nothing (leave \"title\" out)");
+            } else if (how == "title" && a.size() == 3) {
+                r.kind = AppRule::Kind::Title;
+                r.value = a[2];
+            } else return fail("app needs: default, exe <file name> [title <pattern>], path <pattern> [title <pattern>] or title <pattern>");
+            if (!ValidAppRule(r, &why)) return fail(why);
+            for (const AppRule& o : p.apps)
+                if (o == r) return fail("the same app line is there twice");
+            if (p.apps.size() >= padremap::kMaxAppRules) return fail("too many app lines (at most 32)");
+            p.apps.push_back(r);
             continue;
         }
         if (kw == "name") { p.name = rest(); continue; }
@@ -404,6 +514,8 @@ std::string WritePadRemap(const PadRemapProfile& p) {
         if (r.to) o += "keyboard-map " + KeyToken(r.from) + " " + KeyToken(r.to) + "\n";
         else o += "keyboard-block " + KeyToken(r.from) + "\n";
     }
+    for (const AppRule& r : p.apps)
+        if (ValidAppRule(r)) o += AppRuleLine(r) + "\n";
     static const char* kAxis[2] = {"left", "right"};
     static const char* kTrig[2] = {"lt", "rt"};
     static const char* kInv[4] = {"lx", "ly", "rx", "ry"};

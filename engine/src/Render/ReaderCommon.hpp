@@ -317,6 +317,28 @@ inline void ReadQuakeFrameVerts(bin::Br& b, const float scale[3], const float tr
     }
 }
 
+// An "aarrggbb" hex colour (Irrlicht's .irrmesh and .irr files), spaces around it allowed; false when it is not 1 to 8
+// hex digits.
+inline bool HexColor(const std::string& s, std::uint32_t& v) {
+    std::size_t a = 0, b = s.size();
+    while (a < b && Ws(s[a])) ++a;
+    while (b > a && Ws(s[b - 1])) --b;
+    if (a >= b || b - a > 8) return false;
+    std::uint32_t r = 0;
+    for (std::size_t i = a; i < b; ++i) {
+        const char c = s[i];
+        const int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+        if (d < 0) return false;
+        r = (r << 4) | (std::uint32_t)d;
+    }
+    v = r;
+    return true;
+}
+// That colour as a Color (alpha in the top byte).
+inline Color ArgbToColor(std::uint32_t v) {
+    return Color{(float)((v >> 16) & 255) / 255.0f, (float)((v >> 8) & 255) / 255.0f, (float)(v & 255) / 255.0f, (float)(v >> 24) / 255.0f};
+}
+
 // Corner k (0, 1, 2) of the triangle that starts at index t of `me.triangles`.
 inline const Vec3& TriCorner(const Mesh& me, std::size_t t, int k) { return me.vertices[(std::size_t)me.triangles[t + (std::size_t)k]]; }
 

@@ -50,22 +50,8 @@ bool Vec(const std::string* s, double* v, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) v[i] = l[i];
     return true;
 }
-bool HexColor(const std::string& s, std::uint32_t& v) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && detail::rc::Ws(s[a])) ++a;
-    while (b > a && detail::rc::Ws(s[b - 1])) --b;
-    if (a >= b || b - a > 8) return false;
-    std::uint32_t r = 0;
-    for (std::size_t i = a; i < b; ++i) {
-        const char c = s[i];
-        const int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
-        if (d < 0) return false;
-        r = (r << 4) | (std::uint32_t)d;
-    }
-    v = r;
-    return true;
-}
-Color ArgbToColor(std::uint32_t v) { return Color{(float)((v >> 16) & 255) / 255.0f, (float)((v >> 8) & 255) / 255.0f, (float)(v & 255) / 255.0f, (float)(v >> 24) / 255.0f}; }
+using detail::rc::HexColor;      // "aarrggbb" (ReaderCommon.hpp)
+using detail::rc::ArgbToColor;
 
 std::string FixPath(std::string t, const std::string& baseDir) {
     for (char& c : t) if (c == '\\') c = '/';

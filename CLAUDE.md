@@ -315,7 +315,10 @@ then this file gets updated. Keep this file short and true.
     as a fork we maintain (`third_party/bgfx/README.okay.md`: the pinned commits, our changes, how to update), with their
     licences kept and shipped. Only OkayRenderer's backend folder may include their headers (`scripts/branch_lint.py
     bgfx`). This exception covers these three libraries and the 3rdparty folders listed in that README only; every other
-    part of 19a stays, and our OkayRenderer code is our own.
+    part of 19a stays, and our OkayRenderer code is our own. OkayRenderer is the one renderer (owner, 2026-12-05: 'i just
+    want our main renderer no fall back'): no fallback to the old renderers; `OKAY_RENDERER=legacy` and the old backends
+    exist only until OkayRenderer is finished (finish line in `docs/rendering/okay_renderer.md`), then they are deleted;
+    OkayRenderer's own software backend stays.
 
 ## Machine and agents
 

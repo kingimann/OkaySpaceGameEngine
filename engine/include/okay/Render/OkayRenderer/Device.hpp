@@ -177,6 +177,13 @@ struct RenderState {
     Cull cull = Cull::Back;
 };
 
+/// The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+struct ViewTiming {
+    std::uint16_t view = 0;
+    double cpuMs = 0.0;
+    double gpuMs = -1.0;      ///< negative: no GPU time for this view (no timer, or not answered yet)
+};
+
 /// Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
 struct FrameStats {
     std::uint32_t draws = 0;
@@ -194,6 +201,23 @@ struct FrameStats {
     std::uint32_t uploads = 0;          ///< buffers and textures created or updated during the frame
     std::uint64_t uploadBytes = 0;
     std::uint32_t readbacks = 0;        ///< ReadRenderTarget calls
+    std::uint32_t presents = 0;         ///< window and host targets drawn (frames shown without a read-back)
+    /// Per view, in the order the API ran them (only while SetProfiling(true)): the newest GPU times the timer queries have
+    /// answered for, which may be a frame or two old (as gpuMs).
+    std::vector<ViewTiming> viewTimes;
+};
+
+/// How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+struct DeviceOptions {
+    /// The host's own API device, so the device draws into the host's textures with no read-back (CreateHostTarget):
+    /// ID3D11Device* for Direct3D 11; for OpenGL on Windows the host's HGLRC, current on this thread when the device starts.
+    /// Null: the device makes its own.
+    void* sharedDevice = nullptr;
+    /// The backend `sharedDevice` belongs to (Direct3D 11 for a painter's ID3D11Device*). Any other backend the device tries
+    /// starts on its own API device, as without one: a host's device is never handed to the wrong API.
+    Backend sharedFor = Backend::Direct3D11;
+    /// The native display for window targets on Linux (X11 Display*); null: the default display.
+    void* nativeDisplay = nullptr;
 };
 
 /// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
@@ -216,6 +240,14 @@ public:
     /// The colour or depth texture of a target, to sample in a later view.
     virtual TextureHandle      RenderTargetColor(RenderTargetHandle rt) = 0;
     virtual TextureHandle      RenderTargetDepth(RenderTargetHandle rt) = 0;
+    /// A target that is a window (a swap chain): HWND on Windows, the X11 Window id on Linux, ANativeWindow* on Android,
+    /// CAMetalLayer* on Apple. Colour only, w*h; Frame() shows what its view drew. Invalid (LastError) where the API
+    /// cannot draw to a second window.
+    virtual RenderTargetHandle CreateWindowTarget(void* nativeWindow, int width, int height) = 0;
+    /// A target that is a texture the host made on the device it shared (DeviceOptions::sharedDevice): ID3D11Texture2D*
+    /// (made with render-target binding) or an OpenGL texture name. Colour only, w*h RGBA8. Drawing into it needs no
+    /// read-back: the host shows its texture. Invalid (LastError) when the device was not started on the host's device.
+    virtual RenderTargetHandle CreateHostTarget(std::uint64_t nativeTexture, int width, int height) = 0;
     /// Invalid (with LastError) when the device has no source in its language or the driver refuses it.
     virtual ProgramHandle      CreateProgram(const ProgramDesc& desc) = 0;
     /// A uniform of `program` by name (as declared in its ProgramDesc).
@@ -253,6 +285,8 @@ public:
     /// false when the target is not readable or the device failed.
     virtual bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
     virtual FrameStats LastFrame() const = 0;
+    /// Time every view (FrameStats::viewTimes): bgfx's profiler, with a GPU timer query per view where the API has them.
+    virtual void SetProfiling(bool on) = 0;
     /// The GPU time of API frame `apiFrame` (FrameStats::apiFrame) once the timer queries have answered for it (a frame
     /// or two later). False while unknown or when the device has no timer.
     virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;

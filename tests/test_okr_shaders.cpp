@@ -18,6 +18,8 @@
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/RHI/PostChain.hpp"
 #include "okay/Render/RHI/RHI.hpp"
 
@@ -504,6 +506,58 @@ int main() {
         okr::ShaderLibrary missing(okr::ShaderTarget::Spirv);
         const int mid = missing.Load({(tmp / "nope.okayshader").string(), "", {}});
         CHECK(!missing.Get(mid)->binaries.ok && missing.Get(mid)->generation == 0);
+    }
+    {   // The editor's .okayshader watch (oshader::ShaderFileWatch): a saved file is compiled again at once.
+        const fs::path w = tmp / "watch";
+        fs::create_directories(w / "sub");
+        fs::create_directories(w / ".hidden");
+        WriteFile((w / "a.okayshader").string(), "surface { albedo = vec3(1.0); }");
+        WriteFile((w / ".hidden" / "x.okayshader").string(), "surface { albedo = vec3(1.0); }");   // hidden folders are skipped
+        oshader::ShaderFileWatch watch;
+        watch.SetRoot(w.string());
+        CHECK(watch.Poll(0).empty() && watch.Watched() == 1);   // the first look only records what is there
+        CHECK(watch.Poll(0).empty());
+        WriteFile((w / "sub" / "b.okayshader").string(), "surface { albedo = vec3(0.5); }");   // a new file
+        std::vector<oshader::ShaderFileWatch::Change> c = watch.Poll(0);
+        CHECK(c.size() == 1 && c[0].ok && !c[0].removed && Has(c[0].path, "b.okayshader"));
+        WriteFile((w / "a.okayshader").string(), "surface { albedo = vec3(1.0; }");   // a broken edit
+        c = watch.Poll(0);
+        CHECK(c.size() == 1 && !c[0].ok && !c[0].error.empty() && Has(c[0].path, "a.okayshader"));
+        CHECK(!oshader::LoadShaderFile((w / "a.okayshader").string(), 100000).compiled->ok);   // compiled again already
+        WriteFile((w / "a.okayshader").string(), "surface { albedo = vec3(0.25); }");   // fixed
+        CHECK(watch.Poll(100000).empty());   // looked at only after the interval
+        c = watch.Poll(0);
+        CHECK(c.size() == 1 && c[0].ok);
+        CHECK(oshader::LoadShaderFile((w / "a.okayshader").string(), 100000).compiled->ok);
+        fs::remove(w / "sub" / "b.okayshader");
+        c = watch.Poll(0);
+        CHECK(c.size() == 1 && c[0].removed);
+        watch.SetRoot("");
+        CHECK(watch.Poll(0).empty() && watch.Watched() == 0);
+        oshader::ClearShaderFileCache();
+    }
+    {   // The exporter's step (PrecompileScenePrograms) and the player's read-only runtime cache (SetRuntimeShaderCache).
+        const fs::path dir = tmp / "ShaderCache";
+        const fs::path custom = tmp / "custom.okayshader";
+        WriteFile(custom.string(), "surface { albedo = vec3(0.2, 0.4, 0.6); }");
+        okr::ShaderCache pc(dir.string());
+        std::vector<std::string> errors, skipped;
+        const int n = okr::PrecompileScenePrograms(pc, {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv}, {custom.string()}, &errors, &skipped);
+        for (const std::string& e : errors) std::cerr << "  precompile: " << e << "\n";
+        CHECK(errors.empty() && skipped.empty());
+        CHECK(n >= 2 * 14 && pc.Hits() + pc.Misses() == n);   // lit/shadow x3, sky, particles, depth/contact x2, posts, present, custom x2
+        okr::ShaderCache again(dir.string(), true);   // a second export finds every program already there
+        CHECK(okr::PrecompileScenePrograms(again, {okr::ShaderTarget::Glsl}, {custom.string()}, &errors) == n / 2);
+        CHECK(again.Hits() == n / 2 && again.Misses() == 0);
+        okr::SetRuntimeShaderCache(dir.string(), true);
+        std::string lit;
+        CHECK(okr::EngineShaderSource("lit", lit));
+        ProgramOptions o;
+        o.defines = {{"INSTANCED", 1.0f}};
+        const okr::ProgramBinaries b = okr::BuildProgram(lit, o, okr::ShaderTarget::Glsl, "lit");
+        CHECK(b.ok && b.fromCache && okr::RuntimeShaderCache()->Hits() == 1);   // the player compiles nothing
+        okr::SetRuntimeShaderCache("", true);
+        CHECK(okr::RuntimeShaderCache() == nullptr);
     }
     fs::remove_all(tmp);
 

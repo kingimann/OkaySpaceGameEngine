@@ -127,6 +127,8 @@ if(OKAY_PYTHON)
     endif()
     # The systems list (docs/SYSTEMS.md) made by scripts/gen_feature_map.py: temp folders only.
     add_test(NAME gen_feature_map_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/tests/test_gen_feature_map.py)
+    # Which changes start a test build (.github/workflows/test-build-on-push.yml): docs, tests and CI alone start none.
+    add_test(NAME engine_changed_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/engine_changed.py --self-test)
     # The collaboration scripts (docs/process/collaboration.md): throw-away git repos only, no GitHub, no feature map.
     find_program(OKAY_GIT NAMES git)
     if(OKAY_GIT)

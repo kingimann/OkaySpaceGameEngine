@@ -86,7 +86,7 @@ bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& 
 std::uint16_t AttributeId(const std::string& name);
 /// One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
 bool IsPredefinedUniform(const std::string& name);
-/// The hash both stages agree on: FNV-1a 32 of the varyings ("vec2 v_uv;" ...), never 0.
+/// The hash both stages agree on: the engine string hash of the varyings, folded to 32 bits ("vec2 v_uv;" ...), never 0.
 std::uint32_t VaryingHash(const oshader::CompiledProgram& p);
 
 /// One stage of a compiled program as a container for `target`. `code` is the stage's code: for Glsl, Msl and Spirv

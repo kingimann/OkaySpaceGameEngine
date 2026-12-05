@@ -1304,7 +1304,7 @@ public:
             o += "void main() {\n";
         } else if (H) {
             if (L.blockSize > 0) {
-                o += "cbuffer OkayUniforms : register(b0) {\n";
+                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
                 for (const ProgramUniform& u : L.uniforms)
                     if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
                 o += "};\n";

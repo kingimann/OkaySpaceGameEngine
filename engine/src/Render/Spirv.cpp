@@ -836,6 +836,14 @@ private:
         return true;
     }
 
+    // Both sampling instructions: a vec4 result, a sampled image, a float coordinate.
+    bool SampleOperands(std::size_t i) {
+        const Ins& in = ins_[i];
+        if (!(T(in.type).op == OpTypeVector && T(in.type).count == 4)) return Fail(i, "result must be a 4-component vector");
+        if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
+        if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+        return true;
+    }
     bool Operands(std::size_t i) {
         const Ins& in = ins_[i];
         const std::uint32_t rt = in.type;
@@ -911,9 +919,7 @@ private:
                 break;
             }
             case OpImageSampleExplicitLod: {
-                if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
-                if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
-                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                if (!SampleOperands(i)) return false;
                 // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
                 if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
                 if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Lod operand is not one float");
@@ -1001,12 +1007,9 @@ private:
                 for (std::uint32_t c : in.lits) if (c != 0xFFFFFFFFu && c >= T(a).count + T(b).count) return Fail(i, "a component index is out of range");
                 break;
             }
-            case OpImageSampleImplicitLod: {
-                if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
-                if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
-                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+            case OpImageSampleImplicitLod:
+                if (!SampleOperands(i)) return false;
                 break;
-            }
             case OpExtInst: {
                 const Ins* set = DefIns(in.ids[0]);
                 if (!set || set->op != OpExtInstImport) return Fail(i, "the set is not an OpExtInstImport");

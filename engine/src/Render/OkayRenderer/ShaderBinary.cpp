@@ -1,6 +1,7 @@
 // bgfx's shader container: writer, reader and the stage builder. See okay/Render/OkayRenderer/ShaderBinary.hpp for the
 // layout and where it was read from. Written by us.
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <cstring>
 
@@ -43,10 +44,10 @@ struct Reader {
     }
 };
 
+// The engine's string hash (StringId::HashOf, FNV-1a 64) folded to 32 bits.
 std::uint32_t Fnv32(const std::string& s) {
-    std::uint32_t h = 2166136261u;
-    for (unsigned char c : s) { h ^= c; h *= 16777619u; }
-    return h;
+    const std::uint64_t h = StringId::HashOf(s);
+    return (std::uint32_t)(h ^ (h >> 32));
 }
 
 } // namespace

@@ -6,10 +6,11 @@
 //                u16 texture count { str name, str default path }, u8 flags (1 writesColor, 2 hasSurface, 4 surfaceUnlit,
 //                8 surfaceWritesAlpha),
 //   u32 size + the vertex container, u32 size + the fragment container,
-//   u64 FNV-1a 64 of every byte before it.
+//   u64 StringId::HashOf of every byte before it.
 // str = u16 length + bytes.
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string_view>
 
 namespace okay {
 namespace okr {
@@ -27,12 +29,8 @@ namespace {
 constexpr std::uint32_t kEntryFormat = 1;
 constexpr std::size_t kMaxEntry = 64u << 20;   // a cache file bigger than this is not ours
 
-std::uint64_t Fnv64(const void* data, std::size_t n, std::uint64_t h = 14695981039346656037ull) {
-    const unsigned char* p = (const unsigned char*)data;
-    for (std::size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
-    return h;
-}
-std::uint64_t Fnv64(const std::string& s, std::uint64_t h) { return Fnv64(s.data(), s.size(), h); }
+// The engine's string hash (StringId::HashOf: FNV-1a 64).
+std::uint64_t Fnv64(const void* data, std::size_t n) { return StringId::HashOf(std::string_view((const char*)data, n)); }
 
 struct Out {
     std::vector<std::uint8_t> b;
@@ -93,12 +91,10 @@ std::uint64_t ShaderCache::Key(const std::string& source, const oshader::Program
         std::snprintf(v, sizeof v, "%.9g", (double)d.second);
         head += d.first + "=" + v + "\n";
     }
-    std::uint64_t h = Fnv64(head, 14695981039346656037ull);
-    h = Fnv64("program " + std::to_string(source.size()) + "\n", h);
-    h = Fnv64(source, h);
-    h = Fnv64("surface " + std::to_string(options.surface.size()) + "\n", h);
-    h = Fnv64(options.surface, h);
-    return h;
+    // Each text is preceded by its length, so no two different (program, surface) pairs make the same string.
+    const std::string all = head + "program " + std::to_string(source.size()) + "\n" + source + "surface " +
+                            std::to_string(options.surface.size()) + "\n" + options.surface;
+    return Fnv64(all.data(), all.size());
 }
 
 std::string ShaderCache::PathFor(std::uint64_t key, ShaderTarget target) const {
@@ -268,7 +264,8 @@ bool ShaderLibrary::Rebuild(int id, bool force) {
         p.error = err;
         return false;
     }
-    const std::uint64_t stamp = Fnv64(opt.surface, Fnv64(src, 14695981039346656037ull));
+    const std::string both = std::to_string(src.size()) + "\n" + src + opt.surface;
+    const std::uint64_t stamp = Fnv64(both.data(), both.size());
     if (!force && stamp == p.stamp) return false;   // touched but not changed
     p.stamp = stamp;
     ProgramBinaries b = m_cache ? m_cache->Build(src, opt, m_target, p.request.path) : BuildProgram(src, opt, m_target, p.request.path);

@@ -15,7 +15,8 @@
 //                                    sampler), u16 regCount (16-byte registers), u8 texComponent, u8 texDimension
 //                                    (2 = 2D), u16 texFormat
 //   u32 codeSize, code, u8 0
-//   (Direct3D only) u8 attribute count, u16 bgfx attribute id each, u16 constant buffer size in bytes
+//   u8 attribute count, u16 bgfx attribute id each, u16 constant buffer size in bytes (read by Direct3D only)
+// Written and read by okay/Render/OkayRenderer/ShaderBinary.hpp (the shader pipeline's one writer and reader).
 // This file includes no bgfx header: the ids it needs are the stable numbers of the format, listed below.
 // ---------------------------------------------------------------------------------------------------------------------
 #include <cstdint>
@@ -51,7 +52,7 @@ struct Desc {
     std::uint32_t hashIn = 0, hashOut = 0;
     std::vector<Uniform> uniforms;
     std::vector<std::uint8_t> code;
-    bool d3dTail = false;                     ///< write the Direct3D attribute list and constant buffer size
+    bool d3dTail = false;                     ///< kept for callers; the attribute list and block size are always written now (ShaderBinary.hpp)
     std::vector<std::uint16_t> attribs;       ///< vertex stage, Direct3D
     std::uint16_t constantBufferSize = 0;     ///< Direct3D
 };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrites OkayScript source to the current syntax, in two steps (each leaves already rewritten source as it is).
+"""Rewrites OkayScript source to the current syntax, in three steps (each leaves already rewritten source as it is).
 
 Step 1, the C++-style type names (owner, 2026-12-04):
 
@@ -40,9 +40,24 @@ Step 2, declarations (owner, 2026-12-05: "function Name(...) -> type", "construc
   language, and a class's constructor in a literal of its own is not seen as one). A file that contains the words "okayscript-migrate: keep" (in --cpp: a line that does) is left as it is: the tests
   of the refused old forms (in --markdown: the ```okayscript error=OS2100 and error=OS2101 blocks). --scene: the `script "okayscript" "..."` sources of .okayscene files.
 
-  okayscript_migrate_types.py [--check] [--types-only|--declarations-only] [--messages|--markdown|--cpp|--scene] FILE_OR_DIR...
+Step 3, module names (owner, 2026-12-05: "instead of std.core can we do okay.core, i dont want to use std"):
+
+    import std.math            -> import okay.math        (every library module: std.core, std.os.layer, std.arch.* ..)
+    okayscript/std/math.okay   -> okayscript/okay/math.okay   (the library's folder, in paths)
+    std/os/linux.okay          -> okay/os/linux.okay      (a library file as the compiler names it in messages)
+    Tools/std                  -> Tools/okay              (the test build's copy of the library)
+
+  Everywhere in the text (code, comments, strings, messages, prose), as whole names: `GLSL.std.450`, `std::` and the
+  like are not touched. Unlike steps 1 and 2 it also rewrites the files marked "okayscript-migrate: keep" (their old
+  forms are type names and declarations, not modules). What it leaves as written are the tests of the refused `std.`
+  names: a code or messages file that names OS2102, a line that does (--cpp, --text, and prose in --markdown) and the
+  ```okayscript error=OS2102 blocks. --text: step 3 only, on any text file (scripts, workflows, C++ compiler sources).
+
+  okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only]
+                              [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
-                                                         --declarations-only: step 2, for the tests of refused type names)
+                                                         --declarations-only: step 2, for the tests of refused type
+                                                         names; --modules-only: step 3; with none, all three)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -603,10 +618,48 @@ def scene(text, steps=2):
     return "".join(out)
 
 
+# ---- step 3 (2026-12-05): the library's modules are okay.*, not std.*
+
+# The library's modules, and the ones the design notes plan (std.io, std.net ..; std.x is "any module x" in prose).
+LIB_MODULES = ("core", "math", "mem", "text", "thread", "sync", "collections", "fs", "os", "arch",
+               "io", "net", "async", "json", "time", "crypto", "ffi", "x")
+MODULE_NAME = re.compile(r"(?<![\w.:])std\.(" + "|".join(LIB_MODULES) + r")\b(?!::)")
+LIB_FOLDER = re.compile(r"\b(okayscript|Tools)/std\b(?![:.\w-])")   # okayscript/std, Tools/std (the folder)
+LIB_FILE = re.compile(r"(?<![\w./-])std/(?=(?:[a-z_]+/)*(?:[a-z_]+\.okay|\*|[`'\s)\]]|$))")  # std/core.okay, std/os/
+REFUSED = "OS2102"  # the error for an import of a std. name: its tests keep the old names
+
+
+def module_line(line):
+    if REFUSED in line:
+        return line
+    line = MODULE_NAME.sub(r"okay.\1", line)
+    line = LIB_FOLDER.sub(r"\1/okay", line)
+    return LIB_FILE.sub("okay/", line)
+
+
+def modules(text, kind="code"):
+    """Step 3 on a whole file of the given kind."""
+    if kind in ("code", "messages", "scene") and REFUSED in text:
+        return text
+    if kind != "markdown":
+        return "\n".join(module_line(l) for l in text.split("\n"))
+    out, keep = [], False
+    for line in text.split("\n"):
+        if FENCE.match(line):
+            keep = REFUSED in line
+        elif line.startswith("```"):
+            keep = False
+        out.append(line if keep else module_line(line))
+    return "\n".join(out)
+
+
 KEEP = "okayscript-migrate: keep"
 
 
 def convert(text, kind, steps=2):
+    if steps == 4 or kind == "text":
+        return modules(text, kind)
+    text = modules(text, kind)
     if KEEP in text and kind != "cpp":
         return text  # a test of a refused old form: kept as it is written
     if kind == "messages":
@@ -704,13 +757,40 @@ def self_test():
               "Old: `void Run()` is OS2101.\nNew: `function Get(this) -> long`."):
         bad += 1
         print(f"FAIL markdown declarations: {md!r}")
+    # step 3: module names
+    mod_cases = [
+        ("module m\nimport std.math\nimport std.os.layer as layer\n", "module m\nimport okay.math\nimport okay.os.layer as layer\n", "code"),
+        ("module std.core\n// std.core's PanicSite; std::vector and GLSL.std.450 stay\n",
+         "module okay.core\n// okay.core's PanicSite; std::vector and GLSL.std.450 stay\n", "code"),
+        ("import std.arch.linux_x64 as sys\nvar s = \"std.math\"\n", "import okay.arch.linux_x64 as sys\nvar s = \"okay.math\"\n", "code"),
+        ("module m\n// OS2102: the old name\nimport std.math\n", "module m\n// OS2102: the old name\nimport std.math\n", "code"),
+        ("module m // okayscript-migrate: keep\nimport std.text\nvoid main() { }\n",
+         "module m // okayscript-migrate: keep\nimport okay.text\nvoid main() { }\n", "code"),
+        ("okay/core.okay:12:5: panic in std.core\nstd/os/linux.okay:3:1\n", "okay/core.okay:12:5: panic in okay.core\nokay/os/linux.okay:3:1\n", "messages"),
+        ("a.okay:1:8: error OS2102: `std.math` is now `okay.math`: write `import okay.math`\n",
+         "a.okay:1:8: error OS2102: `std.math` is now `okay.math`: write `import okay.math`\n", "messages"),
+        ("`okayscript/std/math.okay`, `okayscript/std/`, Tools/std/ and `std/` beside it; mystd/x.okay\n"
+         "```okayscript error=OS2102\nimport std.fs\n```\n```okayscript run\nimport std.fs\n```\nOS2102 refuses `import std.fs`.\n",
+         "`okayscript/okay/math.okay`, `okayscript/okay/`, Tools/okay/ and `okay/` beside it; mystd/x.okay\n"
+         "```okayscript error=OS2102\nimport std.fs\n```\n```okayscript run\nimport okay.fs\n```\nOS2102 refuses `import std.fs`.\n",
+         "markdown"),
+        ('if (m.compare(0, 4, "std.") == 0) Fail("std.core has no Optional");  // std::string stays\n',
+         'if (m.compare(0, 4, "std.") == 0) Fail("okay.core has no Optional");  // std::string stays\n', "text"),
+        ("for f in $(cd okayscript/std && find .); cp -r okayscript/std/. Tools/std/\n",
+         "for f in $(cd okayscript/okay && find .); cp -r okayscript/okay/. Tools/okay/\n", "text"),
+    ]
+    for src, want, kind in mod_cases:
+        got = convert(src, kind, 4)
+        if got != want or convert(got, kind, 4) != got:
+            bad += 1
+            print(f"FAIL modules ({kind}): {src!r}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
 
 def files(paths, kind):
     exts = {"code": (".okay",), "messages": (".err", ".out"), "markdown": (".md",), "cpp": (".cpp", ".hpp"),
-            "scene": (".okayscene", ".okayprefab")}[kind]
+            "scene": (".okayscene", ".okayprefab"), "text": ("",)}[kind]
     for p in paths:
         if os.path.isdir(p):
             for root, _, names in os.walk(p):
@@ -726,8 +806,9 @@ def main(argv):
         return self_test()
     check = "--check" in argv
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
-            else "scene" if "--scene" in argv else "code")
-    steps = 1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 2
+            else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
+    steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
+             else 2)
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
         print(__doc__)

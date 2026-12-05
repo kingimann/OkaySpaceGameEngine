@@ -659,7 +659,7 @@ bool DecodeCpp(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>&
 
 // ---- the entry point the engine calls: the OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_BROTLI,
 // okayscript/engine/core/brotli.okay), otherwise DecodeCpp. Both give the same result, message, bytes and input count for
-// every input (okayscript/native/tests/interop/brotli_compare.cpp, tests/test_okayscript_systems.cpp). The OkayScript
+// every input (tests/okayscript_compare/interop/brotli_compare.cpp, tests/test_okayscript_systems.cpp). The OkayScript
 // version takes the static dictionary and its transforms from here (DictionaryWord through a C function): that RFC data
 // stays in one place, BrotliDictionary.inc.
 #if defined(OKAY_OKAYSCRIPT_BROTLI)

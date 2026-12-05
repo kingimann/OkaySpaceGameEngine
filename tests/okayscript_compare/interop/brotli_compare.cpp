@@ -13,8 +13,8 @@
 #define OKAY_OKAYSCRIPT_BROTLI 1
 #include "c_abi.hpp"
 #define OKAY_OKAYSCRIPT_CALL OKAY_C
-#include "../../../../engine/src/Core/Brotli.cpp"   // the decoder (standard library only)
-#include "../../../../tests/brotli_writer.hpp"       // the test writer and its random streams
+#include "../../../engine/src/Core/Brotli.cpp"   // the decoder (standard library only)
+#include "../../brotli_writer.hpp"       // the test writer and its random streams
 
 #include "compare_util.hpp"
 

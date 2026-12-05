@@ -9,7 +9,7 @@
 #define OKAY_OKAYSCRIPT_PNG_FILTER 1
 #include "c_abi.hpp"
 #define OKAY_OKAYSCRIPT_CALL OKAY_C
-#include "../../../../engine/src/Core/ImageWrite.cpp"   // the PNG writer (no other engine code)
+#include "../../../engine/src/Core/ImageWrite.cpp"   // the PNG writer (no other engine code)
 
 #include "compare_util.hpp"
 

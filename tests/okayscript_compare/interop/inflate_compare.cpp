@@ -12,8 +12,8 @@
 #include "c_abi.hpp"
 #define OKAY_OKAYSCRIPT_CALL OKAY_C
 #include "okay/Core/Inflate.hpp"
-#include "../../../../engine/src/Core/ImageWrite.cpp"   // the encoder (header-free part of the engine, no other deps)
-#include "../../../../tests/inflate_streams.hpp"         // stored and fixed-Huffman streams, zlib and gzip wrapping
+#include "../../../engine/src/Core/ImageWrite.cpp"   // the encoder (header-free part of the engine, no other deps)
+#include "../../inflate_streams.hpp"         // stored and fixed-Huffman streams, zlib and gzip wrapping
 
 #include "compare_util.hpp"
 

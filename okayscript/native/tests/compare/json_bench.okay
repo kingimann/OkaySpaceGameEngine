@@ -1,7 +1,8 @@
 module json_bench
 import std.math
 
-// Comparative test (design note sections 32 and 62): the same work as json_bench.cpp, which uses the engine's own C++
+// Comparative test (design note sections 32 and 62): the same work as
+// tests/okayscript_compare/bench/json_bench.cpp (outside okayscript/: it includes an engine header), which uses the engine's own C++
 // JSON reader and writer (engine/include/okay/Core/Json.hpp); both print the same checksums. A document of 4,000
 // records (about 300 KB) is read 30 times with ParseJson, walked (record["id"], ["ok"], ["name"]) and written back
 // with ToJson; the checksums are the sums of what was read, the length of the text written and a hash of it. Our own

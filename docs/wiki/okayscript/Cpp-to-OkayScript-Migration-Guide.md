@@ -987,7 +987,7 @@ The intended path (design note 23) is gradual, one function or class at a time, 
    with `extern "C"`. Types that cross: integers, floats, `bool`, pointers, structs of those (laid out as C does),
    C function pointers. Not `string_view`, `string`, `List` or class references (OS2041).
 3. Run both on the same inputs and compare results bit for bit. The engine's Noise was ported this way and gives
-   bit-identical results on 100,000 inputs per function (`okayscript/native/tests/interop/noise_compare.cpp`).
+   bit-identical results on 100,000 inputs per function (`tests/okayscript_compare/interop/noise_compare.cpp`).
 4. OkayScript can call the rest of the C++ code through `extern "C" { ... }` declarations (calls are `unsafe`).
 
 Details: [Native Library Interoperability](Native-Library-Interoperability).

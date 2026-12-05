@@ -608,7 +608,10 @@ result, an `extern "C"` function in a script run by the VM.
 `NAME_*.okay`) as an object, links it with `interop/NAME.cpp` (`g++ -std=c++17 -O2`, linker warnings fatal) and
 compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP_TARGET` picks the run:
 `linux-x64` (default), `linux-x64-shared`, `windows-stand-ins`, `linux-arm64-okaycc` (our simulator), `linux-arm64`
-(a real ARM64 machine). `NAME.only` limits a program to some runs. On 2026-12-04 the linux-x64 run passed 11 of 11.
+(a real ARM64 machine). `NAME.only` limits a program to some runs. The same runner also runs the ports compared
+with the engine's own C++ (`tests/okayscript_compare/interop/`, the `*_compare` programs): they include engine
+headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 the linux-x64 run passed 23 of 23
+(12 in `interop/`, 11 in `tests/okayscript_compare/interop/`).
 
 | Test | What it shows |
 |---|---|
@@ -616,7 +619,7 @@ compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
-| `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original |
+| `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original (`tests/okayscript_compare/interop/`, like every `*_compare`) |
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `two_modules` | two OkayScript objects in one program, each with its own state |

@@ -4,7 +4,7 @@ module engine.core.png_filter
 // okay::png (engine/include/okay/Core/PngFilter.hpp), both directions: the writer's filter choice (okay_png_filter: each
 // row gets whichever of the five filters of the PNG specification, section 9: None, Sub, Up, Average, Paeth, gives the
 // smallest sum of its bytes read as signed numbers and made positive, the first one on a tie) and the reader's
-// unfiltering (okay_png_unfilter). The same bytes as the C++; okayscript/native/tests/interop/png_filter_compare.cpp
+// unfiltering (okay_png_unfilter). The same bytes as the C++; tests/okayscript_compare/interop/png_filter_compare.cpp
 // checks that. Written from the PNG specification (ISO/IEC 15948,
 // W3C PNG second edition, section 9) and our own C++. Our own code.
 //

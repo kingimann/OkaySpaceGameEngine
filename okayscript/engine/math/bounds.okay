@@ -5,7 +5,7 @@ import std.math
 // test in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). A box is
 // a center and extents (half the size); a negative extent means EMPTY (contains nothing, hits nothing, and the first
 // Encapsulate makes it exactly that point). Every function does the same IEEE 754 single-precision operations in the
-// same order as the C++, so the results are bit for bit the same; okayscript/native/tests/interop/bounds_compare.cpp
+// same order as the C++, so the results are bit for bit the same; tests/okayscript_compare/interop/bounds_compare.cpp
 // checks it on random boxes, points, rays and matrices. The ray test is the slab method (a ray enters and leaves the
 // box between the two planes of each axis; the box is hit when the latest entry is before the earliest exit).
 // Ported from our own C++ (same structure and constants); no outside source. Our own code. The C++ header stays the

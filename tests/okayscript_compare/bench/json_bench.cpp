@@ -1,4 +1,5 @@
-// Comparative test (docs/scripting/okayscript_systems_design.md sections 32 and 62): the same work as json_bench.okay
+// Comparative test (docs/scripting/okayscript_systems_design.md sections 32 and 62): the same work as
+// okayscript/native/tests/compare/json_bench.okay
 // with the engine's own JSON reader and writer (okay::json, engine/include/okay/Core/Json.hpp, our own C++ written from
 // RFC 8259); it must print the same checksums. Built with g++ -O2 (run_compare.sh adds -I for engine/include). Our own
 // code.

@@ -1646,7 +1646,7 @@ error) is not done: it needs weak undefined symbols in our object writer.
   a parameter), Worley2/3 (returns the 12-byte `WorleyResult` in xmm0:xmm1), Sample2/3 and the layered functions
   (fBm, ridged, turbulence; `FractalParams` by value: rdi plus xmm0). The seed is the first argument (no methods yet).
   Same operations in the same order, so the same bits; the comparison found no difference to explain.
-- **Comparison test:** `tests/interop/noise_compare.cpp` links the C++ header and the OkayScript object into one
+- **Comparison test:** `tests/okayscript_compare/interop/noise_compare.cpp` links the C++ header and the OkayScript object into one
   program and calls both on 100,000 pseudo-random cases per function (seeds, coordinates with fractions, whole numbers,
   -0.0, values beside lattice lines, values up to ±500,000; octaves from -2 to 17, so both clamps run). Results:
   `hash` integers equal and `value2 value3 perlin2 perlin3 simplex2 simplex3 worley2 worley3 layer2 layer3` 0 of
@@ -2229,7 +2229,7 @@ lane) and are not changed.
 
 ### 26.2 Results (linux-x64, as run, a shared machine with load 2 to 7 from other agents)
 
-Noise (`okayscript/native/tests/interop/noise_compare.cpp`, ns per call, best of the internal 5 runs, twice; old =
+Noise (`tests/okayscript_compare/interop/noise_compare.cpp`, ns per call, best of the internal 5 runs, twice; old =
 before this change, `claude/okaycodegen-opt` merged with the interop and std.math work). Output still equals
 `noise_compare.out`: 0 differences on 100,000 inputs per function.
 
@@ -2605,7 +2605,7 @@ this design note; no other compiler's or language's code or names were used.
 ### 29.2 The Vec3 port and comparison
 
 `okayscript/engine/math/vec3.okay` ports `okay::Vec3` with the operators and a default argument (`SmoothDamp`'s
-`maxSpeed`). `tests/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
+`maxSpeed`). `tests/okayscript_compare/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
 inputs each (zero vectors, values near `Mathf::Epsilon`, large values, negative zero): **0 differ** on every
 function, bit for bit. Not ported: Angle, SignedAngle and Slerp (they use the C library's acos, sin and cos, which
 std.math does not match bit for bit).
@@ -4651,7 +4651,7 @@ of room). Decisions:
 - **Errors are codes** with their text in `Message`; `okay_inflate_message` copies the text, so the engine's `why`
   strings are the same as before.
 
-Checked: `okayscript/native/tests/interop/inflate_compare.cpp` (through the engine header itself, with
+Checked: `tests/okayscript_compare/interop/inflate_compare.cpp` (through the engine header itself, with
 `OKAY_OKAYSCRIPT_INFLATE` defined) on 4,500 whole streams (the engine's encoder, fixed-Huffman streams written by the
 test, gzip members with the optional header fields), 18,000 damaged copies (bits flipped, cut short, a byte added) and
 6,000 random inputs, each with one of six option sets: 0 differences in success, message, bytes and input used, on
@@ -4686,7 +4686,7 @@ and `ZlibCompress` stays the C++ wrapper (header, `Deflate`, `Adler32`, both of 
   no bit-count functions (trailing zeros, leading zeros, population count) in std.math; the 8-byte compare counts
   bytes instead.
 
-Checked: `okayscript/native/tests/interop/deflate_compare.cpp` (through the engine's own dispatch, with
+Checked: `tests/okayscript_compare/interop/deflate_compare.cpp` (through the engine's own dispatch, with
 `OKAY_OKAYSCRIPT_DEFLATE` defined): 1,300 inputs, every length 0-300 and up to 400 KiB (several 65,536-token blocks),
 random, repeating, few-valued and text-like: 0 differences, all decoded back, on linux-x64, linux-x64-shared and the
 windows-x64 stand-ins. `tests/test_okayscript_systems.cpp`: 400 more, 0.83x the C++ over 8 MiB (that test built by
@@ -4703,7 +4703,7 @@ choice (`FilterRowsCpp`, moved out of `EncodePNG`) and the reader's unfiltering 
 decoder), with one Paeth predictor where each file had its own. `FilterRows` and `UnfilterRow` dispatch to
 `okayscript/engine/core/png_filter.okay` under `OKAY_OKAYSCRIPT_PNG_FILTER`. The port sums the five candidate filters
 in one pass and writes the winner in a second (no memory of its own), and undoes Up 8 bytes at a time in a 64-bit
-word (each byte's own sum, no carry between them). `interop/png_filter_compare.cpp`: the same rows and PNG files on
+word (each byte's own sum, no carry between them). `tests/okayscript_compare/interop/png_filter_compare.cpp`: the same rows and PNG files on
 1,500 images, the same unfiltered rows for every filter number 0-5 on random rows, and the image back after both, on
 linux-x64 and the windows stand-ins. Not in the engine build (rule 2b): with `--release` the filter choice is 2.1x the
 C++ and unfiltering 1.4x (Average) to 7.5x (Sub), because g++ -O2 vectorizes these byte loops. What it needs from the
@@ -4747,7 +4747,7 @@ engine calls it under `OKAY_OKAYSCRIPT_BROTLI` on the `okay_brotli` library; the
   Brotli's compile-time tables use no shift (division, multiplication, a `Pow2` loop). Other compile-time tables that
   shift by an `int` may be exposed to it.
 
-Checked: `okayscript/native/tests/interop/brotli_compare.cpp` (through the engine's own dispatch, `OKAY_OKAYSCRIPT_BROTLI`
+Checked: `tests/okayscript_compare/interop/brotli_compare.cpp` (through the engine's own dispatch, `OKAY_OKAYSCRIPT_BROTLI`
 defined): 2,000 random streams from `tests/brotli_writer.hpp`'s new `RandomStream` (which plans each meta-block in the
 order a decoder reads it and works out the output, so the C++ is also checked to decode each to what was written), the
 RFC's trivial-compressor streams, 12,000 damaged copies and 20,000 random byte strings, with six option sets: 0

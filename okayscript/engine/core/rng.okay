@@ -7,7 +7,7 @@ import std.math
 // 64-bit linear congruential step, and its output permuted by an xorshift and a rotation by the top bits): the same
 // sequence on every platform. Streams are forked from the seed and stream (not the position) with the SplitMix64 mixing
 // function, names are hashed with FNV-1a (64-bit), and the state is saved as the same text as the C++
-// ("pcg32:<state>:<inc>:<seed>:<stream>", 16 hex digits each). okayscript/native/tests/interop/rng_compare.cpp checks
+// ("pcg32:<state>:<inc>:<seed>:<stream>", 16 hex digits each). tests/okayscript_compare/interop/rng_compare.cpp checks
 // that every function gives the same numbers as the C++ (bit for bit; Gaussian, which goes through log, cos and sqrt,
 // within 1 ulp, because std.math's Log and Cos are not the C library's). Our own code. The C++ header stays the
 // engine's code until the owner decides to switch.

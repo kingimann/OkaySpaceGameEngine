@@ -8,7 +8,7 @@ module engine.core.utf8
 // does, as their "maximal subpart", and to write U+FFFD for a value that is not a Unicode scalar), so the language's
 // `foreach` over a str, std.text and this module read text the same way. Text is `n` bytes at `p`; positions are byte
 // offsets. Malformed bytes read as U+FFFD and always move on by at least one byte, so a loop over any text ends.
-// okayscript/native/tests/interop/utf8_compare.cpp checks every function against the C++ on random text (valid,
+// tests/okayscript_compare/interop/utf8_compare.cpp checks every function against the C++ on random text (valid,
 // broken and cut short). Written from RFC 3629 (UTF-8), RFC 2781 (UTF-16) and the Unicode standard's section 3.9
 // (U+FFFD substitution of maximal subparts); CellWidth's ranges are the engine's (UAX #11, East Asian Width), the same
 // numbers. Our own code. The C++ header stays the engine's code until the owner decides to switch.

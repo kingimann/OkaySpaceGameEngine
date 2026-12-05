@@ -9,7 +9,7 @@
 #include "c_abi.hpp"
 #define OKAY_OKAYSCRIPT_CALL OKAY_C
 #include "okay/Core/Inflate.hpp"
-#include "../../../../engine/src/Core/ImageWrite.cpp"   // the encoder and its dispatch (no other engine code)
+#include "../../../engine/src/Core/ImageWrite.cpp"   // the encoder and its dispatch (no other engine code)
 
 #include "compare_util.hpp"
 

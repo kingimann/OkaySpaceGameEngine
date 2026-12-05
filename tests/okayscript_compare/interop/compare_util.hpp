@@ -1,5 +1,6 @@
 #pragma once
-// Shared by the comparative-port tests here (noise_compare.cpp, vec3_compare.cpp, and the ports of design note 59:
+// Shared by the comparative-port tests here (tests/okayscript_compare/interop, run by
+// okayscript/native/tests/run_interop.sh) (noise_compare.cpp, vec3_compare.cpp, and the ports of design note 59:
 // checksum_compare, base64_compare, bounds_compare, utf8_compare, rng_compare): a float's bits, the bit-for-bit check
 // that prints the first 10 differences, a fixed pseudo-random sequence for inputs, the per-port count line and the
 // timing of both sides. Our own code.

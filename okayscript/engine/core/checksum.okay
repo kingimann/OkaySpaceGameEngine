@@ -4,7 +4,7 @@ import std.math
 // The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
 // 23.3 and 59): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
 // Adler-32 (okay::inflate::detail::Adler32 in engine/include/okay/Core/Inflate.hpp). Both give the same 32-bit values
-// as the C++ for every input and every running value; okayscript/native/tests/interop/checksum_compare.cpp checks it.
+// as the C++ for every input and every running value; tests/okayscript_compare/interop/checksum_compare.cpp checks it.
 // Written from the definitions: CRC-32 is ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, start and end
 // with all bits flipped, as PNG, gzip and ZIP use it); Adler-32 is RFC 1950 section 8.2 (two sums modulo 65521). Our
 // own code. The engine runs this code when built with OKAY_OKAYSCRIPT_CHECKSUMS (cmake/OkayScriptSystems.cmake); the C++ stays

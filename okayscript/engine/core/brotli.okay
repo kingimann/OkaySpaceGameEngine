@@ -4,7 +4,7 @@ import std.mem
 // The engine's Brotli decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 59)
 // of okay::brotli::DecodeCpp in engine/src/Core/Brotli.cpp (RFC 7932, used by WOFF2 web fonts): the same result, error
 // message, decoded bytes and input count for every input, with the same options (output cap, trailing bytes allowed).
-// okayscript/native/tests/interop/brotli_compare.cpp checks that on random streams that use every part of the format,
+// tests/okayscript_compare/interop/brotli_compare.cpp checks that on random streams that use every part of the format,
 // damaged copies of them and random bytes.
 // Written from the text of RFC 7932 and our own C++. The static dictionary (Appendix A) and its 121 transforms (Appendix
 // B) are RFC data and are NOT in this file: every dictionary word comes from the C++ (detail::DictionaryWord, through the

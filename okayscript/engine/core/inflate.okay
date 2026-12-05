@@ -5,7 +5,7 @@ import std.mem
 // 59) of okay::inflate in engine/include/okay/Core/Inflate.hpp: raw DEFLATE (RFC 1951), zlib (RFC 1950) and one gzip
 // member (RFC 1952), with the same options (output cap, first-allocation hint, stop at the cap, strict codes, trailer
 // check) and the same error messages, so a caller cannot tell the two apart.
-// okayscript/native/tests/interop/inflate_compare.cpp checks that on random streams and damaged ones.
+// tests/okayscript_compare/interop/inflate_compare.cpp checks that on random streams and damaged ones.
 // Written from the three RFCs and our own C++ (canonical Huffman codes decoded through a direct table of the first
 // 10 bits, a slower search by code length for longer codes). Our own code.
 

@@ -4,7 +4,7 @@ module engine.core.deflate
 // 59) of okay::ImageWrite::Deflate in engine/src/Core/ImageWrite.cpp (PNG saving, zlib bodies): LZ77 with hash
 // chains (32 KiB window, chains of at most 48, the longest match, 65,536 tokens a block), then a dynamic-Huffman block,
 // or stored blocks when those are smaller. It writes the same bytes as the C++ for every input;
-// okayscript/native/tests/interop/deflate_compare.cpp checks that. Written from RFC 1951 and our own C++. Our own code.
+// tests/okayscript_compare/interop/deflate_compare.cpp checks that. Written from RFC 1951 and our own C++. Our own code.
 //
 // Memory: the output goes into the caller's buffer through grow(ctx, want), and the match finder's tables (the hash
 // heads, the chain links and the block's tokens) are in a scratch block the caller gives (okay_deflate_scratch bytes):

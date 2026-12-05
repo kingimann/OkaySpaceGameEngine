@@ -646,7 +646,7 @@ inline bool GzipCpp(const uint8_t* p, size_t n, std::vector<uint8_t>& out, const
 
 // ---- the entry points the engine calls: the OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_INFLATE),
 // otherwise the C++ one above (kept as the fallback until the migration tracker marks the port verified). Both give the
-// same result, error message and input count for every input (okayscript/native/tests/interop/inflate_compare.cpp,
+// same result, error message and input count for every input (tests/okayscript_compare/interop/inflate_compare.cpp,
 // tests/test_okayscript_systems.cpp).
 #if defined(OKAY_OKAYSCRIPT_INFLATE)
 namespace detail {

@@ -1,7 +1,7 @@
 #pragma once
 // DEFLATE test streams built from RFC 1951 3.2.3, 3.2.4 and 3.2.6 (stored and fixed-Huffman blocks with literals and
 // matches) and wrapped as zlib (RFC 1950) and gzip (RFC 1952): shared by tests/test_inflate_differential.cpp and the
-// OkayScript port's comparison (okayscript/native/tests/interop/inflate_compare.cpp). Header-only, needs only
+// OkayScript port's comparison (tests/okayscript_compare/interop/inflate_compare.cpp). Header-only, needs only
 // okay/Core/Inflate.hpp. Our own code.
 #include "okay/Core/Inflate.hpp"
 

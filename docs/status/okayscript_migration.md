@@ -12,7 +12,8 @@ every engine folder covered); `update` rewrites the Lines column; `count` prints
 - **Integrated into the engine** means the engine's own build compiles the OkayScript code and the engine runs it
   (`cmake/OkayScriptSystems.cmake`, `-DOKAY_OKAYSCRIPT_<NAME>=OFF` goes back to C++). Compiled or tested on its own does
   not count.
-- **Verified replacement** needs: the same results as the C++ on the comparison tests and the engine's own tests,
+- **Verified replacement** needs: the same results as the C++ on the comparison tests (`tests/okayscript_compare/`:
+  they include engine headers, so they live outside `okayscript/`) and the engine's own tests,
   speed and memory measured against the C++ (no measured path slower without a fix), error handling and thread use
   checked, and runs on real hardware of every shipped target (Windows x64 first, rule 14). Until then the C++ stays.
 - **Retired** means the C++ copy is deleted in the same change that makes OkayScript the only path (rules 17, 19c).

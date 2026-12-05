@@ -1,10 +1,11 @@
 // Comparative test (section 22, 32; design note 61): the software renderer's shadow depth raster, the engine's own
 // RasterDepthTriangle (engine/include/okay/Render/TriangleSpan.hpp, included unchanged: its SSE2 loop does four texels at
-// a time), against raster_bench.okay, which does the same work with OkayScript's f32x4 and i32x4. 20,000 triangles a
+// a time), against
+// okayscript/native/tests/compare/raster_bench.okay, which does the same work with OkayScript's f32x4 and i32x4. 20,000 triangles a
 // round (one in eight large, the others small), 60 rounds, into a 256 x 256 depth buffer reset to 1.0 each round. The
 // checksum is the wrapping sum of the depth bits after every round; the same bits are the proof that every lane does
 // the scalar loop's float operations in the same order. Our own code.
-#include "../../../../engine/include/okay/Render/TriangleSpan.hpp"
+#include "okay/Render/TriangleSpan.hpp"
 
 #include <cstdint>
 #include <cstdio>

@@ -1,7 +1,8 @@
 module raster_bench
 import std.math
 
-// Comparative test (section 22, 32; design note 61): the same work as raster_bench.cpp, same checksums. The engine's
+// Comparative test (section 22, 32; design note 61): the same work as
+// tests/okayscript_compare/bench/raster_bench.cpp (outside okayscript/: it includes an engine header), same checksums. The engine's
 // shadow depth raster (engine/include/okay/Render/TriangleSpan.hpp: TriangleRows and RasterDepthTriangle) written in
 // OkayScript: the row spans in double, then four texels at a time with f32x4 and i32x4, then the scalar tail. Every lane
 // does the scalar loop's float operations in the same order, so the depth bits equal the C++ ones. Our own code.

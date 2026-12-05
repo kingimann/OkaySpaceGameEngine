@@ -5,7 +5,7 @@ module engine.core.base64
 // alphabet, '=' padding), section 5 (the URL and file name safe alphabet: '-' and '_' for 62 and 63) and section 3.2
 // (text without padding). It keeps the C++ header's three decoders and their rules: DecodeLenient skips every
 // character outside the alphabet, DecodePadded is strict with padding, DecodeUnpadded is strict without it (and wants
-// the unused low bits of the last character to be zero). okayscript/native/tests/interop/base64_compare.cpp checks
+// the unused low bits of the last character to be zero). tests/okayscript_compare/interop/base64_compare.cpp checks
 // that every function gives the same bytes and the same answer as the C++ on random inputs. Our own code. The C++
 // header stays the engine's code until the owner decides to switch.
 

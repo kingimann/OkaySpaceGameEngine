@@ -9,6 +9,7 @@
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 
 #include "okay/Core/Log.hpp"
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -34,8 +35,11 @@ bool PassProgram::Build(Device& dev, const char* builtin, const std::string& sur
     Destroy();
     m_dev = &dev;
     m_error.clear();
-    const char* text = BuiltinProgram(builtin);
-    if (!text || !*text) { m_error = std::string("no built-in program '") + (builtin ? builtin : "") + "'"; return false; }
+    std::string text, path;
+    if (!builtin || !EngineShaderSource(builtin, text, &path)) {
+        m_error = std::string("no engine program '") + (builtin ? builtin : "") + "'";
+        return false;
+    }
     ShaderTarget target;
     if (!ShaderTargetFor(dev.GetCaps().backend, target)) {
         m_error = std::string(BackendName(dev.GetCaps().backend)) + " takes no bgfx shader files";
@@ -45,10 +49,10 @@ bool PassProgram::Build(Device& dev, const char* builtin, const std::string& sur
     opt.surface = surface;
     opt.defines = defines;
     opt.spirv = target == ShaderTarget::Spirv;
-    const ProgramBinaries b = BuildProgram(text, opt, target, std::string("assets/shaders/okr/") + builtin + ".okayshader");
+    const ProgramBinaries b = BuildProgram(text, opt, target, path.empty() ? std::string("assets/shaders/okr/") + builtin + ".okayshader" : path);
     if (!b.ok) { m_error = b.error; return false; }
     m_info = b.info;
-    m_prog = dev.CreateProgramFromBinaries(ToProgramBinaryDesc(b));
+    m_prog = dev.CreateProgram(ToProgramDesc(b));
     if (!m_prog.Valid()) { m_error = std::string(builtin) + ": " + dev.LastError(); return false; }
     return true;
 }
@@ -257,6 +261,8 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
             break;
         }
         const TextureHandle pic = b.picture ? I.pictures[b.picture.id - 1] : TextureHandle{};
+        const Mat4 clipVp = DeviceClip(vp, m_dev->GetCaps());
+        m_prog.Uniform("u_viewProjection", clipVp.m);
         m_prog.Uniform4("u_eye", pv.eye.x, pv.eye.y, pv.eye.z, 0.0f);
         m_prog.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
         m_prog.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);

@@ -48,6 +48,8 @@ varying vec3 v_tangent;
 varying vec2 v_uv;
 varying vec4 v_color;
 
+uniform mat4 u_object;            // the object's model matrix (bgfx's own u_model is kept for SKINNED's joints)
+uniform mat4 u_viewProjection;    // the camera's view-projection, already in the device's clip space
 uniform vec4 u_eye;
 uniform vec4 u_time;
 uniform vec4 u_lightCount;
@@ -89,6 +91,8 @@ property float useNormalMap = 0;
 property float useMrMap = 0;
 property float useEmissiveMap = 0;
 property float useAoMap = 0;
+property color rimGlowColor = (1, 1, 1);
+property float rimGlowStrength = 0;
 
 texture albedoMap;
 texture normalMap;
@@ -101,9 +105,9 @@ vertex {
     vec4 p = vec4(a_position, 1.0);
     vec4 n = vec4(a_normal, 0.0);
     vec4 t = vec4(a_tangent, 0.0);
-    vec4 world = u_model[0] * p;
-    vec3 wn = (u_model[0] * n).xyz;
-    vec3 wt = (u_model[0] * t).xyz;
+    vec4 world = u_object * p;
+    vec3 wn = (u_object * n).xyz;
+    vec3 wt = (u_object * t).xyz;
     if (SKINNED > 0.5) {
         // bgfx puts the joint matrices in u_model; each vertex blends four of them.
         world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
@@ -118,7 +122,7 @@ vertex {
     v_tangent = wt;
     v_uv = a_texcoord0 * tiling + texOffset;
     v_color = a_color0;
-    clip = u_viewProj * world;
+    clip = u_viewProjection * world;
 }
 
 fragment {
@@ -296,6 +300,8 @@ fragment {
             lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
         }
         col = base * lit * diffK + spec * f0 + emis;
+        float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
+        if (rimGlowStrength > 0.0) col += rimGlowColor * (fz * fz * fz * rimGlowStrength);
         float reflK = max(reflectivity, metal);
         if (reflK > 0.0 && u_frame.z > 0.5) {   // the sky gradient as an environment, Schlick's (1 - n.v)^5
             float ndv = max(dot(N, V), 0.0);

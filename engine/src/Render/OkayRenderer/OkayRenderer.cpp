@@ -6,6 +6,7 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 
 #include "okay/Core/Log.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -112,8 +113,11 @@ std::string CheckCaps(const Caps& caps) {
     // Shadow views 0..19, the colour pass, the linear depth, up to 22 post passes and the read-back copy (SceneRenderer.hpp).
     if (caps.maxViews < 64) return "only " + std::to_string(caps.maxViews) + " views (64 needed)";
     if (caps.maxTextureSamplers < 4) return "fewer than 4 texture samplers";
-    if (caps.shaderLanguage == ShaderLanguage::SpirV || caps.shaderLanguage == ShaderLanguage::Msl || caps.shaderLanguage == ShaderLanguage::None)
-        return std::string("the scene program has no ") + ShaderLanguageName(caps.shaderLanguage) + " version yet";
+    // The scene programs (assets/shaders/okr) are compiled for the backend when the renderer starts: GLSL, SPIR-V and MSL by
+    // our own compiler everywhere, Direct3D bytecode only where D3DCompile exists (ShaderCompile.hpp).
+    std::string why;
+    if (caps.shaderLanguage == ShaderLanguage::None) return "the device takes no shader language";
+    if (!BackendShadersAvailable(caps.backend, false, &why)) return "no scene programs for " + std::string(BackendName(caps.backend)) + ": " + why;
     return {};
 }
 

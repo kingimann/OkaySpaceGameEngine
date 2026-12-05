@@ -118,25 +118,9 @@ struct UniformDecl {
     std::uint16_t count = 1;     ///< array length
 };
 
-/// A program's sources, one entry per shading language it was written in. The device takes the one it runs.
-/// The device writes the declarations itself, from ProgramDesc::uniforms and ::attribs, so the stages hold only the rest:
-///   GLSL 4.30: `uniform vec4 name[count]; uniform mat4 name; uniform sampler2D name; uniform sampler2DShadow name;`
-///              vertex inputs a_position, a_normal, a_tangent, a_color0, a_texcoord0, a_texcoord1; the fragment stage
-///              writes `bgfx_FragColor` (declared for it). Varyings are the stages' own `out` / `in` lines.
-///   HLSL 5:    one `cbuffer` at b0 holding every Vec4 / Mat4 in declaration order (column-major), sampler i as
-///              `Texture2D <name>Tex : register(ti)` with `SamplerState` (or `SamplerComparisonState`) `<name>Smp :
-///              register(si)`; entry point `main` in both stages (ShaderCompile.hpp CompileHlsl); vertex inputs use the semantics POSITION, NORMAL, TANGENT,
-///              COLOR0, TEXCOORD0, TEXCOORD1.
-///   Both get OKR_SAMPLE(name, uv) and OKR_SHADOW(name, uvz) to read a picture or a shadow map.
-///   bgfx's own uniform names (u_model, u_view, u_proj, u_viewProj, u_modelViewProj ...) are refused.
-struct ProgramSource {
-    ShaderLanguage language = ShaderLanguage::None;
-    std::string vertex, fragment;
-};
-
-/// Both stages already built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-/// .okayshader program (ShaderCompile.hpp BuildProgram, ShaderBinary.hpp), the way SPIR-V (Vulkan) and MSL (Metal)
-/// programs reach a device. The uniform list in ProgramDesc must name the uniforms the containers read.
+/// Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+/// .okayshader program (ShaderCompile.hpp BuildProgram / ToProgramDesc). Every program reaches a device this way; there
+/// are no hand-written shader sources.
 struct ProgramBinary {
     ShaderLanguage language = ShaderLanguage::None;
     std::vector<std::uint8_t> vertex, fragment;
@@ -144,19 +128,8 @@ struct ProgramBinary {
 
 struct ProgramDesc {
     std::string name;
-    std::vector<ProgramSource> sources;
-    std::vector<ProgramBinary> binaries;   ///< used before `sources` when one matches the device's language
-    std::vector<UniformDecl> uniforms;   ///< every uniform and sampler either stage reads (GLSL names = HLSL names)
-    std::vector<Attrib> attribs;         ///< the vertex inputs, in the vertex stage's order
-};
-
-/// A program the OkayRenderer shader pipeline built (ShaderCompile.hpp: okr::BuildProgram, the shader cache or the hot-reload
-/// library) for this device's target (ShaderTargetFor(caps.backend)): the two bgfx shader files as they are, and the
-/// uniforms and samplers either stage reads (okr::UniformsOf), so FindUniform knows them by name.
-struct ProgramBinaryDesc {
-    std::string name;
-    std::vector<std::uint8_t> vertex, fragment;
-    std::vector<UniformDecl> uniforms;
+    std::vector<ProgramBinary> binaries;   ///< the device takes the one for its language
+    std::vector<UniformDecl> uniforms;     ///< every uniform and sampler either stage reads (okr::UniformsOf); not bgfx's own names
 };
 
 /// A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
@@ -236,10 +209,7 @@ public:
     virtual TextureHandle      RenderTargetDepth(RenderTargetHandle rt) = 0;
     /// Invalid (with LastError) when the device has no source in its language or the driver refuses it.
     virtual ProgramHandle      CreateProgram(const ProgramDesc& desc) = 0;
-    /// A program from bgfx shader files the shader pipeline made (ProgramBinaryDesc). Invalid (with LastError) when bgfx
-    /// refuses a file, the two stages do not pair or the driver refuses the code.
-    virtual ProgramHandle      CreateProgramFromBinaries(const ProgramBinaryDesc& desc) = 0;
-    /// A uniform of `program` by name (as declared in its ProgramDesc or ProgramBinaryDesc).
+    /// A uniform of `program` by name (as declared in its ProgramDesc).
     virtual UniformHandle      FindUniform(ProgramHandle program, const std::string& name) = 0;
 
     virtual void Destroy(VertexBufferHandle h) = 0;

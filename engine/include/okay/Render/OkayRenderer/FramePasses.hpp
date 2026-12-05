@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // OkayRenderer's frame passes besides the lit material (docs/rendering/okay_renderer.md, "Stage 2"): the sky, the opaque
 // meshes' linear depth for the post chain, and the particles inside the frame. Each is an .okayshader program of
-// assets/shaders/okr/ (embedded in the engine: BuiltinProgram), built for the running device's target by the shader
+// assets/shaders/okr/ (EngineShaders.hpp: embedded, or OKAY_SHADER_DIR's copy), built for the running device's target by the shader
 // pipeline (ShaderCompile.hpp BuildProgram) and drawn through okr::Device only: no graphics API here.
 // The post chain is PostPasses.hpp.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -24,9 +24,6 @@ class GameObject;
 
 namespace okr {
 
-/// The text of assets/shaders/okr/<name>.okayshader as it was when the engine was built ("" for an unknown name).
-const char* BuiltinProgram(const char* name);
-
 /// `m` (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
 /// where it runs 0..w (Direct3D, Vulkan, Metal). For programs that write `clip` from a matrix the renderer gives them.
 Mat4 DeviceClip(const Mat4& m, const Caps& caps);
@@ -41,7 +38,7 @@ public:
     PassProgram(const PassProgram&) = delete;
     PassProgram& operator=(const PassProgram&) = delete;
 
-    /// Build `builtin` (BuiltinProgram name) with `surface` (surface text, may be empty) and `defines`. False with Error().
+    /// Build the engine program `builtin` (EngineShaderSource name: "sky", "post", ...) with `surface` (surface text, may be empty) and `defines`. False with Error().
     bool Build(Device& dev, const char* builtin, const std::string& surface = std::string(),
                const std::vector<std::pair<std::string, float>>& defines = {});
     void Destroy();

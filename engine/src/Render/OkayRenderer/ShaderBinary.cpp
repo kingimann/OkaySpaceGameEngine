@@ -44,7 +44,7 @@ struct Reader {
     }
 };
 
-// The engine's string hash (StringId::HashOf, FNV-1a 64) folded to 32 bits.
+// The engine's string hash (StringId, FNV-1a 64) folded to 32 bits.
 std::uint32_t Fnv32(const std::string& s) {
     const std::uint64_t h = StringId::HashOf(s);
     return (std::uint32_t)(h ^ (h >> 32));

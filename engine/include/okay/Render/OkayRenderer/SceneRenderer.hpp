@@ -14,15 +14,20 @@
 // The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,
 // hemisphere ambient, up to 16 directional / point / spot lights with the same attenuation and cone, Blinn-Phong highlights
 // tinted by metalness, sky reflection, emission, fog, the filmic (ACES) path and unlit materials.
-// Shaders: SceneShaders.cpp (GLSL 4.30 and HLSL 5, the same maths).
+// Shaders: the engine programs assets/shaders/okr/lit.okayshader and shadow.okayshader, written once in our own language and
+// compiled for the device's backend (GLSL for OpenGL, SPIR-V for Vulkan, MSL for Metal, Direct3D bytecode on Windows;
+// docs/rendering/okay_renderer_shaders.md). With OKAY_SHADER_DIR set to a folder holding copies, an edited copy is built
+// again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -35,22 +40,24 @@ class Mesh;
 
 namespace okr {
 
-/// The scene program's sources (SceneShaders.cpp), for the device and for tests that check them.
-ProgramDesc SceneProgramDesc();
-ProgramDesc ShadowProgramDesc();
-/// The vertex layout the scene program reads: position 3, normal 3, uv 2, colour 4 floats.
+class ShaderLibrary;
+
+/// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
+ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);
+/// The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
 VertexLayout SceneVertexLayout();
+constexpr int kSceneFloatsPerVertex = 15;
 
 /// One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-/// box-projected uv where it has no uv, face colour times vertex colour). 12 floats per vertex.
+/// box-projected uv where it has no uv, a face tangent from the uv, face colour times vertex colour). 15 floats per vertex.
 void ExpandMesh(const Mesh& mesh, std::vector<float>& out);
 
 class SceneRenderer {
 public:
     explicit SceneRenderer(Device& dev);
     ~SceneRenderer();
-    /// Build the programs. False (with Error()) when the device cannot run them: its language has no source yet,
-    /// or the driver refused them.
+    /// Build the programs. False (with Error()) when the device cannot run them: no shader target for its backend
+    /// (Direct3D off Windows), or the driver refused them.
     bool Init();
     const std::string& Error() const { return m_error; }
 
@@ -79,6 +86,7 @@ public:
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
         std::uint32_t particleBatches = 0;
+        std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
     };
     const Stats& LastStats() const { return m_stats; }
 
@@ -103,17 +111,23 @@ private:
     void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
+    bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
+    void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
-    std::unordered_map<std::string, UniformHandle> m_u;
+    std::unordered_map<std::string, UniformHandle> m_u;         // the lit program's uniforms and samplers
+    std::unordered_map<std::string, std::uint8_t> m_stage;      // the lit program's texture stages by sampler name
     UniformHandle m_uShadowDepthMvp;
+    ShaderTarget m_target = ShaderTarget::Glsl;
+    std::unique_ptr<ShaderLibrary> m_library;                   // OKAY_SHADER_DIR's copies (hot reload); null: embedded
+    int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshEntry> m_meshes;
     std::unordered_map<std::string, TextureHandle> m_textures;
     std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
-    RenderTargetHandle m_target, m_shadow, m_noShadow;
+    RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
     bool m_tHdr = false, m_tOut = false;
     int m_tSamples = 1;

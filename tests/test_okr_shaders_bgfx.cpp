@@ -1,6 +1,6 @@
 // OkayRenderer's shader pipeline through bgfx itself (docs/rendering/okay_renderer_shaders.md, "Tests"):
 //   1. bgfx's Noop renderer: every engine program, for every target we make (glsl, spirv, msl), handed to
-//      Device::CreateProgramFromBinaries. bgfx's own createShader reads each file (its magic, version, uniform table,
+//      Device::CreateProgram (ProgramDesc::binaries). bgfx's own createShader reads each file (its magic, version, uniform table,
 //      code, attributes) and createProgram pairs the stages by their hashes, so a program that comes back valid passed
 //      bgfx's own reader. A vertex and a fragment stage that do not belong together are refused (bgfx checks the hashes).
 //   2. bgfx's OpenGL renderer on Mesa under Xvfb (skipped without a display): the clear program and the lit program with
@@ -40,7 +40,11 @@ ProgramBinaries Build(const std::string& name, ShaderTarget t, const std::string
 
 ProgramHandle Make(Device& dev, const ProgramBinaries& b) {
     if (!b.ok) { std::printf("  build: %s\n", b.error.c_str()); return {}; }
-    const ProgramHandle h = dev.CreateProgramFromBinaries(ToProgramBinaryDesc(b));
+    ProgramDesc d = ToProgramDesc(b);
+    // bgfx's Noop renderer reads every container (createShader) and pairs the stages (createProgram) whatever the code
+    // is for: label SPIR-V and MSL containers as the Noop device's language so they reach bgfx's reader too.
+    if (dev.GetCaps().backend == Backend::Noop) for (ProgramBinary& pb : d.binaries) pb.language = dev.GetCaps().shaderLanguage;
+    const ProgramHandle h = dev.CreateProgram(d);
     if (!h.Valid()) std::printf("  %s: %s\n", b.info.name.c_str(), dev.LastError().c_str());
     return h;
 }
@@ -84,11 +88,11 @@ int main() {
         std::printf("  %d programs accepted by bgfx (Noop)\n", made);
         // The UI vertex stage with the clear fragment stage: other varyings, other hash: bgfx refuses the pair.
         const ProgramBinaries ui = Build("ui", ShaderTarget::Glsl), clear = Build("clear", ShaderTarget::Glsl);
-        ProgramBinaryDesc mixed = ToProgramBinaryDesc(ui);
-        mixed.fragment = clear.fragment;
-        CHECK(!dev.CreateProgramFromBinaries(mixed).Valid());
-        ProgramBinaryDesc empty;
-        CHECK(!dev.CreateProgramFromBinaries(empty).Valid());
+        ProgramDesc mixed = ToProgramDesc(ui);
+        mixed.binaries[0].fragment = clear.fragment;
+        CHECK(!dev.CreateProgram(mixed).Valid());
+        ProgramDesc empty;
+        CHECK(!dev.CreateProgram(empty).Valid());
         // Capability: a backend is offered only when its shaders can be had.
         std::string why;
         CHECK(BackendShadersAvailable(Backend::OpenGL, false) && BackendShadersAvailable(Backend::Vulkan, false) && BackendShadersAvailable(Backend::Metal, false));
@@ -143,7 +147,7 @@ int main() {
                 dev.Destroy(prog);
             }
         }
-        {   // lit: one white sun straight on, then 60 degrees off (bgfx's u_model and u_viewProj are identity here)
+        {   // lit: one white sun straight on, then 60 degrees off (u_object and u_viewProjection identity)
             const ProgramHandle prog = Make(dev, Build("lit", t));
             CHECK(prog.Valid());
             if (prog.Valid()) {
@@ -159,6 +163,9 @@ int main() {
                 };
                 auto draw = [&](float dy, float dz) {
                     dev.SetView(0, vd);
+                    const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+                    dev.SetUniform(dev.FindUniform(prog, "u_object"), id);
+                    dev.SetUniform(dev.FindUniform(prog, "u_viewProjection"), id);
                     set("okp_baseColor", 0.5f, 0.25f, 1.0f, 0);
                     set("okp_tiling", 1, 1, 0, 0);
                     set("okp_opacity", 1, 0, 0, 0);

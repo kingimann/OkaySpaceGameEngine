@@ -295,7 +295,7 @@ struct HlslLayout {
 
 HlslLayout BuildHlslLayout(const ProgramDesc& d) {
     HlslLayout L;
-    std::string cb = "cbuffer OkrParams : register(b0) {\n";
+    std::string cb = "cbuffer OkrParams : register(b0) {\n";   // dup-allow: declarations written from a program's uniform list, not a shader
     std::string tex;
     std::uint16_t offset = 0, stage = 0;
     for (const UniformDecl& u : d.uniforms) {
@@ -455,7 +455,8 @@ public:
 
     TextureHandle CreateTexture(const TextureDesc& d, const void* rgba) override {
         m_error.clear();
-        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > m_caps.maxTextureSize || (std::uint32_t)d.height > m_caps.maxTextureSize) {
+        const std::uint32_t maxSize = m_caps.maxTextureSize ? m_caps.maxTextureSize : 16384u;   // Noop reports none
+        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > maxSize || (std::uint32_t)d.height > maxSize) {
             m_error = "texture size out of range"; return {};
         }
         const bgfx::Memory* mem = nullptr;

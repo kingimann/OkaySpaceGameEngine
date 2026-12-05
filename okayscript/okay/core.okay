@@ -1420,7 +1420,7 @@ public function SliceEquals<T>(T[] a, T[] b) -> bool {
     if (a.length != b.length) {
         return false
     }
-    for (unsigned long i = 0; i < a.length; i++) {
+    for i in 0..a.length {
         if (a[i] != b[i]) {
             return false
         }
@@ -1429,7 +1429,7 @@ public function SliceEquals<T>(T[] a, T[] b) -> bool {
 }
 public function SliceHash<T>(T[] a) -> unsigned long {
     unsigned long h = a.length
-    for (unsigned long i = 0; i < a.length; i++) {
+    for i in 0..a.length {
         h = h *% 31 +% a[i].Hash()
     }
     return h
@@ -1439,7 +1439,7 @@ public function SliceCompare<T>(T[] a, T[] b) -> int {
     if (b.length < n) {
         n = b.length
     }
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         int c = a[i].Compare(b[i])
         if (c != 0) {
             return c
@@ -1449,7 +1449,7 @@ public function SliceCompare<T>(T[] a, T[] b) -> int {
 }
 public function SliceText<T>(T[] a, ref string out) {
     out.Append("[")
-    for (unsigned long i = 0; i < a.length; i++) {
+    for i in 0..a.length {
         if (i > 0) {
             out.Append(", ")
         }

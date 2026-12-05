@@ -136,7 +136,10 @@ Step 8, opt-in with --loops (alone; round E6, design note 70: `foreach` over a L
   collection only there, and nothing is assigned through `xs[i]` or calls a method on it (a foreach's item is read
   only, and the collection cannot change while it is walked). The item takes the collection's name without its last
   `s` (`units` -> `unit`) when that word is not used in the file, else `item`. A loop over a constant count becomes
-  `for i in 0..N` when its index is an `int` (the type a range of literals has) that the body does not change. Both
+  `for i in 0..N` when its index is an `int` (the type a range of literals has) that the body does not change, and
+  `for (T i = 0; i < n; i++)` becomes `for i in 0..n` when n is a local or a parameter of type T declared in the file
+  that the body does not change (or `xs.length` of an array or slice, or `xs.Length()` of a List the body only reads
+  or changes items of, with T `unsigned long`). Both
   compile to the loop they replace, without the per-item bounds checks of `xs[i]` (tests/same_code/queries.okay).
   In code files; a file with "okayscript-migrate: keep", the benchmarks (tests/compare, whose text bench_check.py
   scales) and the tests whose expected output names columns (bad/, panic/) are left as they are.
@@ -1303,6 +1306,8 @@ def text_tools(src):
 LOOP_HEAD = re.compile(r"^(\s*)for \((?:unsigned long|long|int|unsigned int) (\w+) = 0; \2 < "
                        r"((?:this\.)?\w+(?:\.\w+)*)\.(Length\(\)|length); \2\+\+\) \{\s*$")
 COUNT_HEAD = re.compile(r"^(\s*)for \(int (\w+) = 0; \2 < (\d+); \2\+\+\) \{\s*$")
+BOUND_HEAD = re.compile(r"^(\s*)for \(((?:unsigned )?(?:long|int)) (\w+) = 0; \3 < "
+                        r"(\w+|(?:this\.)?\w+(?:\.\w+)*\.(?:Length\(\)|length)); \3\+\+\) \{\s*$")
 LOOP_STATS = {"foreach": 0, "range": 0, "seen": 0}
 ASSIGN_AFTER = re.compile(r"^(?:\.\w+|\[[^\]]*\])*\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--|\+%=|-%=|\*%=)")
 CALL_AFTER = re.compile(r"^(?:\.\w+)*\.\w+\s*\(")
@@ -1318,6 +1323,48 @@ def _loop_body(lines, i, indent):
     return -1
 
 
+def _changes(name, body):
+    return re.search(r"(?<![\w.])" + re.escape(name) + r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|\+%=|-%=|\*%=|\+\+|--)|"
+                     r"(?:\+\+|--)\s*" + re.escape(name) + r"\b|ref\s+" + re.escape(name) + r"\b", body)
+
+
+def _bound_range(lines, i, b, src):
+    """`for (T i = 0; i < n; i++)` -> `for i in 0..n` when n is a local or a parameter of type T in this file that the
+    body does not change, or a length (`xs.length`, `xs.Length()` with T unsigned long) the body cannot change; the
+    index itself unchanged. Rewrites line i and says whether it did."""
+    indent, ty, idx, bound = b.group(1), b.group(2), b.group(3), b.group(4)
+    end = _loop_body(lines, i, indent)
+    if end < 0:
+        return False
+    body = "\n".join(lines[i + 1:end])
+    if _changes(idx, body):
+        return False
+    if "." not in bound:
+        # a local with a value (`T n = ..`) or a parameter (`(T n`, `, T n`), of the index's own type; not a field
+        decl = re.search(r"(?:^|[(,]\s*|\n\s*)" + re.escape(ty) + r"\s+" + re.escape(bound) + r"\s*(?:=(?!=)|[,)])", src)
+        if not decl or _changes(bound, body) or re.search(r"=>[^\n]*\b" + re.escape(bound) + r"\b", src):
+            return False
+    else:
+        if ty != "unsigned long":
+            return False
+        coll = bound.rsplit(".", 1)[0]
+        list_bound = bound.endswith("Length()")
+        if list_bound:
+            if not re.search(r"List<[^\n=]*>\s+" + re.escape(coll.split(".")[-1]) + r"\b", src):
+                return False  # a string's or a view's length: left alone
+            # the List is only read, or its items changed, in the body: its length stays
+            for u in re.finditer(r"(?<![\w.])" + re.escape(coll) + r"\b(.?)(\w*)", body):
+                nxt, word = u.group(1), u.group(2)
+                if not (nxt == "[" or (nxt == "." and word in ("Get", "At", "Length"))):
+                    return False
+            if re.search(r"(?<![\w.])" + re.escape(coll) + r"\s*(?:=(?!=))", body):
+                return False
+        elif not re.search(r"\w+\[\w*\]\s+" + re.escape(coll.split(".")[-1]) + r"\b", src):
+            return False  # `.length` of an array or slice declared here (their length cannot change)
+    lines[i] = f"{indent}for {idx} in 0..{bound} {{"
+    return True
+
+
 def loops(src):
     """Step 8 on one code file."""
     if KEEP in src:
@@ -1329,6 +1376,12 @@ def loops(src):
         m = LOOP_HEAD.match(lines[i])
         c = None if m else COUNT_HEAD.match(lines[i])
         if not m and not c:
+            b = BOUND_HEAD.match(lines[i])
+            if b and _bound_range(lines, i, b, src):
+                LOOP_STATS["seen"] += 1
+                LOOP_STATS["range"] += 1
+            elif b:
+                LOOP_STATS["seen"] += 1
             i += 1
             continue
         LOOP_STATS["seen"] += 1
@@ -1371,6 +1424,9 @@ def loops(src):
         if '"' in body and re.search(r'\$"[^"]*\{[^}]*' + re.escape(coll), body):
             ok = False  # inside an interpolated string's hole: left to a person
         if not ok:
+            b = BOUND_HEAD.match(lines[i])
+            if b and _bound_range(lines, i, b, src):
+                LOOP_STATS["range"] += 1  # not a foreach, but a range over the length
             i += 1
             continue
         single = root[:-1] if root.endswith("s") and len(root) > 3 else ""
@@ -1657,16 +1713,27 @@ def self_test():
          'List<Unit> units = List<Unit>()\nforeach (unit in units) {\n    total += unit.hp\n}\n'),
         ('long[4] a\nfor (unsigned long i = 0; i < a.length; i++) {\n    print(a[i])\n}\n',
          'long[4] a\nforeach (item in a) {\n    print(item)\n}\n'),
-        # changed through the item, a method called on it, the index used otherwise, the List changed: left alone
-        ('List<P> ps = List<P>()\nfor (unsigned long i = 0; i < ps.Length(); i++) {\n    ps[i].hp = 0\n}\n', None),
-        ('List<string> ws = List<string>()\nfor (unsigned long i = 0; i < ws.Length(); i++) {\n    ws[i].Append("!")\n}\n', None),
-        ('long[4] a\nfor (unsigned long i = 0; i < a.length; i++) {\n    print(a[i] * i)\n}\n', None),
+        # changed through the item, a method called on it, the index used otherwise: not a foreach, a range
+        ('List<P> ps = List<P>()\nfor (unsigned long i = 0; i < ps.Length(); i++) {\n    ps[i].hp = 0\n}\n',
+         'List<P> ps = List<P>()\nfor i in 0..ps.Length() {\n    ps[i].hp = 0\n}\n'),
+        ('List<string> ws = List<string>()\nfor (unsigned long i = 0; i < ws.Length(); i++) {\n    ws[i].Append("!")\n}\n',
+         'List<string> ws = List<string>()\nfor i in 0..ws.Length() {\n    ws[i].Append("!")\n}\n'),
+        ('long[4] a\nfor (unsigned long i = 0; i < a.length; i++) {\n    print(a[i] * i)\n}\n',
+         'long[4] a\nfor i in 0..a.length {\n    print(a[i] * i)\n}\n'),
         ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs.Push(xs[i])\n}\n', None),
         # a string_view is walked by character: an index loop over its bytes stays
         ('string_view s = "ab"\nfor (unsigned long i = 0; i < s.length; i++) {\n    print(s[i])\n}\n', None),
         ('for (int i = 0; i < 8; i++) {\n    print(i)\n}\n', 'for i in 0..8 {\n    print(i)\n}\n'),
         ('for (int i = 0; i < 8; i++) {\n    i += 1\n}\n', None),
         ('for (long i = 0; i < 8; i++) {\n    print(i)\n}\n', None),
+        ('long n = 5\nfor (long i = 0; i < n; i++) {\n    print(i)\n}\n', 'long n = 5\nfor i in 0..n {\n    print(i)\n}\n'),
+        ('long n = 5\nfor (long i = 0; i < n; i++) {\n    n--\n}\n', None),
+        ('int n = 5\nfor (long i = 0; i < n; i++) {\n    print(i)\n}\n', None),
+        ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs[i] = xs[i] * i\n}\n',
+         'List<long> xs = List<long>()\nfor i in 0..xs.Length() {\n    xs[i] = xs[i] * i\n}\n'),
+        ('List<long> xs = List<long>()\nfor (unsigned long i = 0; i < xs.Length(); i++) {\n    xs.Push(i)\n}\n', None),
+        ('struct S {\n    long count\n    function F(this) {\n        for (long i = 0; i < count; i++) {\n'
+         '            print(i)\n        }\n    }\n}\n', None),
     ]
     for src, want in loop_cases:
         got = loops(src)

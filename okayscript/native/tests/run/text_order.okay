@@ -44,7 +44,7 @@ function main() {
     words.Push("figs")
     words.Push("apple")
     words.Sort()
-    for (unsigned long i = 0; i < words.Length(); i++) {
-        print(words[i])
+    foreach (word in words) {
+        print(word)
     }
 }

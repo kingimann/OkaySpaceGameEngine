@@ -16,7 +16,7 @@ function MakeCrcTable() -> unsigned int[256] {
     unsigned int[256] t
     for (unsigned int n = 0; n < 256; n++) {
         unsigned int c = n
-        for (int k = 0; k < 8; k++) {
+        for k in 0..8 {
             if ((c & 1) != 0) {
                 c = 0xEDB88320 ^ (c >> 1)
             } else {
@@ -33,7 +33,7 @@ unsigned int[256] crcTable = MakeCrcTable()
 // CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
 public unsafe function Crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc = 0) -> unsigned int {
     unsigned int c = crc ^ 0xFFFFFFFF
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         c = crcTable[((c ^ (p[i] as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
     }
     return c ^ 0xFFFFFFFF

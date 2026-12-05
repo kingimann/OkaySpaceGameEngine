@@ -22,7 +22,7 @@ function MakeShifted() -> unsigned long[8] {
 unsigned long[8] shifted = MakeShifted()
 
 function main() -> int {
-    for (int i = 0; i < 8; i++) {
+    for i in 0..8 {
         print(shifted[i])
     }
     return 0

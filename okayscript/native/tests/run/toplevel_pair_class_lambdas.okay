@@ -18,8 +18,8 @@ function First<T>(List<T> l) -> T {
 }
 
 function Each(List<long> l, (long) => void f) {
-    for (unsigned long i = 0; i < l.Length(); i++) {
-        f(l.Get(i))
+    foreach (item in l) {
+        f(item)
     }
 }
 

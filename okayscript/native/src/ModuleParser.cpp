@@ -2718,8 +2718,27 @@ std::vector<Token> SplitRanges(std::vector<Token> in) {
             if (c < '0' || c > '9') return false;
         return true;
     };
-    for (const Token& tk : in) {
+    for (std::size_t ti = 0; ti < in.size(); ++ti) {
+        const Token& tk = in[ti];
         std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
+        if (two != std::string::npos && two + 2 == tk.text.size() && tk.suffix && tk.suffixChar &&
+            digits(tk.text.substr(0, two))) {
+            // round E6: `0..dims` (or `0..d`, `0..f`): the lexer took the name's first letter as a number suffix
+            std::string left = tk.text.substr(0, two);
+            int col = tk.column;
+            if (!left.empty()) out.push_back(number(left, tk, col));
+            out.push_back(dot(tk, col + static_cast<int>(left.size())));
+            out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
+            Token name{Tok::Ident, std::string(1, tk.suffixChar), 0.0, tk.line};
+            name.column = col + static_cast<int>(left.size()) + 2;
+            if (ti + 1 < in.size() && in[ti + 1].type == Tok::Ident && in[ti + 1].line == tk.line &&
+                in[ti + 1].column == name.column + 1) {
+                name.text += in[ti + 1].text;
+                ++ti;
+            }
+            out.push_back(name);
+            continue;
+        }
         if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
             digits(tk.text.substr(two + 2))) {
             std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);

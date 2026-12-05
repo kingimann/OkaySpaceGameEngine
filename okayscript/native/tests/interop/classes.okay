@@ -11,7 +11,7 @@ class Node {
     }
     function Sum() -> long {
         long s = value
-        for (unsigned long i = 0; i < children.Length(); i++) {
+        for i in 0..children.Length() {
             s += children.Get(i).Sum()
         }
         return s

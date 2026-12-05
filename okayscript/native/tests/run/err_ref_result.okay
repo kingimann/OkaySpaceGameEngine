@@ -13,7 +13,7 @@ struct Unit {
 }
 
 function Find(ref List<Unit> units, long id) -> ref Unit throws Lookup {
-    for (unsigned long i = 0; i < units.Length(); i++) {
+    for i in 0..units.Length() {
         if (units.Get(i).id == id) {
             return units.At(i)
         }

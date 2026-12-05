@@ -9,7 +9,7 @@ import okay.os.cmdline as cmdline
 function Show(string_view line) {
     List<string> args = cmdline.Split(line)
     string out = string("")
-    for (unsigned long i = 0; i < args.Length(); i++) {
+    for i in 0..args.Length() {
         out.Append($"[{args.Get(i).AsStr()}]")
     }
     print(out.AsStr())
@@ -56,7 +56,7 @@ function main() {
     List<unsigned short> w = List<unsigned short>()
     print(AppendUtf16(ref w, "h\u{e9}\u{20ac}\u{1d11e}!"))
     string hex = string("")
-    for (unsigned long i = 0; i < w.Length(); i++) {
+    for i in 0..w.Length() {
         hex.Append($"{w.Get(i) as unsigned long} ")
     }
     print(hex.AsStr())

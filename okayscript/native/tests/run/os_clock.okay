@@ -27,7 +27,7 @@ function main() {
     print(os.Env("OKAY_SURELY_NOT_SET_42", ref nothing))
     List<string> env = os.EnvList()
     bool found = false
-    for (unsigned long i = 0; i < env.Length(); i++) {
+    for i in 0..env.Length() {
         string_view e = env.Get(i).AsStr()
         if (e.length > 5 && (e[0..5] == "PATH=" || e[0..5] == "Path=")) {
             found = true

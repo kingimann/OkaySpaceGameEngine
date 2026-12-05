@@ -5662,16 +5662,23 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   (licm) and merge (cse). arm64 keeps `sdiv` (one instruction; the benchmark check counts instructions). The benchmark
   check after the round: dispatch_bench -36.5%, lexer_bench -0.10%, the others +0.00%; **query_bench** added (filters,
   converts, totals, Any, a generic function given a lambda, Grouped, over 10,000,000 numbers). Wall clock (CPU seconds,
-  best of 7, this machine): query_bench (queries) and the same program with the loops written by hand within 1-3% of
-  each other (noise; their IR is the same), and 1.2x to 1.3x the C++ twin. **Measured and left:** with random numbers
+  best of 7, this machine): query_bench (queries) and the same program with the loops written by hand within 1-5% of
+  each other, run to run (noise; their IR is the same), and 1.2x to 1.3x the C++ twin; `run_compare.sh` over all 18
+  benchmarks: geometric mean 1.07, every one within 2x (query_bench 1.32, dispatch_bench 0.91 where it was 1.22). **Measured and left:** with random numbers
   every filter's branch is a coin toss; g++ turns `if (x > limit) t += x` into a conditional move and OkayCodegen does
   not (no if-conversion yet), so a branchy loop, written by hand or as a query, is about 3x the C++ on random data. The
   benchmark uses a sawtooth (`i * 7919 mod 1,000,000`) so it measures the queries; if-conversion is listed below.
 - **Migration (one tool, rule 19d).** `scripts/okayscript_migrate_types.py --loops` (step 8, self-tested): an index
   loop over a List, array or slice declared in the file whose body uses the index only as `xs[i]` (read, no method
   called on it) becomes `foreach (x in xs)`, and `for (int i = 0; i < N; i++)` with a constant N and an index the body
-  does not change becomes `for i in 0..N`. Counts are in the round's report and STATUS.md. thread_sum (ranges and a
-  foreach over `r.Items()[1..]`) and map_bench (ranges) were rewritten by hand: tokens 271 to 255 and 254 to 219,
+  does not change becomes `for i in 0..N`, as does `for (T i = 0; i < n; i++)` when n is a local or parameter of type T
+  the body does not change (or the length of an array, a slice, or a List the body does not resize). Run over the
+  library, the engine's OkayScript systems, the self-hosted lexer and the run and interop tests (350 files; the
+  benchmarks, `bad/`, `panic/`, `same_code/` and `zero_cost/` left as they are): 313 index loops of those shapes, 13
+  became foreach and 192 ranges, in 83 files; 241 C-style loops are left (their index is changed in the body, the bound
+  is a field or an expression, or the item is changed through a method). The lexer now gives back a name's first
+  letter that it had taken as a number suffix after `..` (`0..dims`), found by this migration. thread_sum (ranges and
+  a foreach over `r.Items()[1..]`) and map_bench (ranges) were rewritten by hand: tokens 271 to 255 and 254 to 219,
   checksums the same.
 - **Not done:** keeping a view in a variable or passing it to a function (the library structs and the optimizer work
   above); a block lambda in a query; `.0` on tuples (owner default 12: not planned); if-conversion (conditional moves)

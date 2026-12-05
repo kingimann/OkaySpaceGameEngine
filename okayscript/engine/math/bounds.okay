@@ -165,7 +165,7 @@ public struct Bounds {
     public function Transform(this, ref Mat4 m) -> Bounds {
         Bounds r = Empty()
         if (IsEmpty()) { return r }
-        for (int i = 0; i < 8; i++) {
+        for i in 0..8 {
             float ex = -extents.x
             float ey = -extents.y
             float ez = -extents.z
@@ -241,8 +241,8 @@ export "C" function okay_bounds_transform(Bounds b, ptr<Mat4> m) -> Bounds {
 // distances (the C++ test runs the same loop).
 export "C" function okay_bounds_ray_bench(ptr<Bounds> boxes, ptr<Ray> rays, int count, int rounds) -> float {
     float sum = 0.0
-    for (int r = 0; r < rounds; r++) {
-        for (int i = 0; i < count; i++) {
+    for r in 0..rounds {
+        for i in 0..count {
             float d = 0.0
             unsafe {
                 if (boxes[i as unsigned long].Raycast(rays[i as unsigned long], ref d)) { sum += d + 1.0 }

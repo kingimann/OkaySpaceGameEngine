@@ -106,7 +106,7 @@ function Run() {
     long fails = 0
     for (unsigned long n = 0; n < bytes.Length(); n++) {
         string part = string()
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             part.PushByte(bytes.AsStr()[i])
         }
         try {

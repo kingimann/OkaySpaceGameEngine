@@ -63,7 +63,7 @@ public function Args() -> List<string> {
     unsafe {
         unsigned long count = 0
         ptr<unsigned long> argv = Argv(ref count)
-        for (unsigned long i = 0; i < count; i++) {
+        for i in 0..count {
             string one = string("")
             AppendCString(ref one, argv[i] as ptr<unsigned char>)
             out.Push(one)
@@ -390,7 +390,7 @@ public function Run(string_view program, List<string> args, bool capture, ref st
     string p0 = string(program)
     p0.PushByte(0)
     texts.Push(p0)
-    for (unsigned long i = 0; i < args.Length(); i++) {
+    for i in 0..args.Length() {
         string a = string(args.Get(i).AsStr())
         a.PushByte(0)
         texts.Push(a)
@@ -400,7 +400,7 @@ public function Run(string_view program, List<string> args, bool capture, ref st
     unsafe {
         block = Alloc(words * 8) as unsigned long
         ptr<unsigned long> argv = block as ptr<unsigned long>
-        for (unsigned long i = 0; i < texts.Length(); i++) {
+        for i in 0..texts.Length() {
             argv[i] = texts.Get(i).AsStr().Data() as unsigned long
         }
         argv[texts.Length()] = 0

@@ -360,12 +360,12 @@ static bool ReadPmxImpl(const std::string& bytes, const std::string& baseDir, Im
     int badTris = 0, degenerate = 0, badNormalParts = 0, unassigned = 0, badBoneIdx = 0, emptyParts = 0;
     bool needRootBone = false;
     std::vector<ImportedPart> parts;
-    for (std::size_t mi = 0; mi < mats.size(); ++mi) {
-        const std::size_t end = cursor + mats[mi].surfaceIdx;
-        ImportedPart part;
+    // One part's faces [from, end): each corner welded once per part (z mirrored to right-handed, its normal checked:
+    // badNormal is set when one had to be replaced), the winding reversed. `skinned`: the corners keep their bone weights;
+    // otherwise, when there are bones, the part follows the root bone. False when a budget is passed (err says which).
+    auto addFaces = [&](ImportedPart& part, std::size_t from, std::size_t end, bool skinned, bool& badNormal) -> bool {
         std::unordered_map<std::uint32_t, int> weld;   // a new map per part: clearing one that grew large would cost its bucket count again for every material
-        bool badNormal = false;
-        for (std::size_t f = cursor; f + 2 < end; f += 3) {
+        for (std::size_t f = from; f + 2 < end; f += 3) {
             const std::uint32_t t[3] = {faces[f], faces[f + 1], faces[f + 2]};
             if (t[0] >= nv || t[1] >= nv || t[2] >= nv) { ++badTris; continue; }
             if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) { ++degenerate; continue; }
@@ -383,7 +383,11 @@ static bool ReadPmxImpl(const std::string& bytes, const std::string& baseDir, Im
                 if (!(nm > 1e-6f) || !std::isfinite(nm) || nm > 1e15f) { badNormal = true; n = Vec3{0, 1, 0}; } else n = n * (1.0f / nm);
                 part.mesh.normals.push_back(n);
                 part.mesh.uvs.push_back(v.uv);
-                if (nb > 0) {
+                if (nb > 0 && !skinned) {   // no material means no useful skin either: the part follows the root
+                    part.jointIdx.push_back(std::array<int, 4>{(int)nb, 0, 0, 0});
+                    part.jointWt.push_back(std::array<float, 4>{1, 0, 0, 0});
+                    needRootBone = true;
+                } else if (nb > 0) {
                     std::array<int, 4> ji{0, 0, 0, 0};
                     std::array<float, 4> jw{0, 0, 0, 0};
                     int cnt = 0;
@@ -410,6 +414,13 @@ static bool ReadPmxImpl(const std::string& bytes, const std::string& baseDir, Im
             part.mesh.triangles.push_back(idx[1]);
             if (++outTris > kMaxOutTris) return Fail(err, "more than " + std::to_string(kMaxOutTris) + " output triangles (budget)");
         }
+        return true;
+    };
+    for (std::size_t mi = 0; mi < mats.size(); ++mi) {
+        const std::size_t end = cursor + mats[mi].surfaceIdx;
+        ImportedPart part;
+        bool badNormal = false;
+        if (!addFaces(part, cursor, end, true, badNormal)) return false;
         cursor = end;
         if (part.mesh.triangles.empty()) { ++emptyParts; continue; }
         part.mesh.name = mats[mi].name;
@@ -422,37 +433,8 @@ static bool ReadPmxImpl(const std::string& bytes, const std::string& baseDir, Im
     // faces no material covers are drawn without one
     if (cursor < ni) {
         ImportedPart part;
-        std::unordered_map<std::uint32_t, int> weld;
         bool badNormal = false;
-        for (std::size_t f = cursor; f + 2 < ni; f += 3) {
-            const std::uint32_t t[3] = {faces[f], faces[f + 1], faces[f + 2]};
-            if (t[0] >= nv || t[1] >= nv || t[2] >= nv) { ++badTris; continue; }
-            if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) { ++degenerate; continue; }
-            int idx[3];
-            for (int k = 0; k < 3; ++k) {
-                auto it = weld.find(t[k]);
-                if (it != weld.end()) { idx[k] = it->second; continue; }
-                if (++outVerts > kMaxOutVerts) return Fail(err, "more than " + std::to_string(kMaxOutVerts) + " output vertices (budget)");
-                const Vtx& v = verts[t[k]];
-                idx[k] = (int)part.mesh.vertices.size();
-                weld.emplace(t[k], idx[k]);
-                part.mesh.vertices.push_back(Vec3{v.p.x, v.p.y, -v.p.z});
-                Vec3 n{v.n.x, v.n.y, -v.n.z};
-                const float nm = n.Magnitude();
-                if (!(nm > 1e-6f) || !std::isfinite(nm) || nm > 1e15f) { badNormal = true; n = Vec3{0, 1, 0}; } else n = n * (1.0f / nm);
-                part.mesh.normals.push_back(n);
-                part.mesh.uvs.push_back(v.uv);
-                if (nb > 0) {   // no material means no useful skin either: the part follows the root
-                    part.jointIdx.push_back(std::array<int, 4>{(int)nb, 0, 0, 0});
-                    part.jointWt.push_back(std::array<float, 4>{1, 0, 0, 0});
-                    needRootBone = true;
-                }
-            }
-            part.mesh.triangles.push_back(idx[0]);
-            part.mesh.triangles.push_back(idx[2]);
-            part.mesh.triangles.push_back(idx[1]);
-            if (++outTris > kMaxOutTris) return Fail(err, "more than " + std::to_string(kMaxOutTris) + " output triangles (budget)");
-        }
+        if (!addFaces(part, cursor, ni, false, badNormal)) return false;
         if (!part.mesh.triangles.empty()) {
             part.mesh.name = "unassigned";
             if (badNormal) { part.mesh.ComputeSmoothNormals(); ++badNormalParts; }

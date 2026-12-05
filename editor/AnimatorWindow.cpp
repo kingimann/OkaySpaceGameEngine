@@ -599,11 +599,15 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
 
     // ---- view: wheel zoom about the mouse, frame, find ----
     graphcanvas::WheelZoom(canvasHovered, org, u.pan, u.zoom);
-    auto frameAll = [&]() {
-        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    auto bounds = [&](float& x0, float& y0, float& x1, float& y1) {   // the states and the Any State box, in graph units
+        x0 = 1e9f; y0 = 1e9f; x1 = -1e9f; y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
         const ImVec2 ap = AnyPos(sm);
         x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
+    };
+    auto frameAll = [&]() {
+        float x0, y0, x1, y1;
+        bounds(x0, y0, x1, y1);
         if (x1 < x0) return;
         graphcanvas::FrameBox(x0, y0, x1, y1, csz, u.pan, u.zoom);
     };
@@ -961,10 +965,9 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
     if (u.minimap && csz.x > 360.0f && csz.y > 220.0f && (n > 0)) {
-        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-        for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
+        float x0, y0, x1, y1;
+        bounds(x0, y0, x1, y1);
         const ImVec2 ap = AnyPos(sm);
-        x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
         const graphcanvas::Minimap mm = graphcanvas::BeginMinimap(dl, "##agminimap", org, csz, x0, y0, x1, y1, toGraph(org), toGraph(org + csz));
         itemHovered |= mm.hovered;
         if (mm.dragging) centreOn(mm.dragTo);

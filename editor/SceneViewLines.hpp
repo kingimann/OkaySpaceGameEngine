@@ -12,7 +12,7 @@ namespace oked {
 
 // The 12 edges of a box whose 8 corners are numbered by bits (bit 0: +x, bit 1: +y, bit 2: +z), as index pairs:
 // the -z face, the +z face, then the four edges between them.
-// dup-allow on the next line: editor/main.cpp keeps its own copy until the renderer branches stop changing that file.
+// editor/main.cpp keeps its own copy of this table until the renderer branches stop changing that file.
 inline constexpr int kBoxEdges[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7}, {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};   // dup-allow: main.cpp's copy is off limits this round
 
 struct SceneViewLines {

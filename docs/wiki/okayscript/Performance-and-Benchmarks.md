@@ -117,12 +117,13 @@ is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with r
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
 
-Round F1 (2026-12-05, [Faster Than C++](Faster-Than-Cpp)): before it, the same run over 18 benchmarks gave a geometric
-mean of **1.02** against `g++ -O2` and **1.05** against `g++ -O3` (best of 5; `CXXOPT=-O3 bash run_compare.sh`). F1
-added conditional moves, bounds-check-free loop copies, wide constants out of loops and two x86-64 peepholes. The
-benchmark check's AArch64 instruction counts fell on 16 of 18 benchmarks and rose on none (matmul -26.3%, thread_sum
--19.2%, crc -9.2%, lexer -1.9%, query -1.6%; noise and vec3 unchanged), and the stored baseline was lowered to match.
-A full timing run after F1 was not made (the machine ran short of disk); matmul alone went from 1.47x to about 1.27x.
+Round F1 (2026-12-05, [Faster Than C++](Faster-Than-Cpp)): conditional moves, bounds-check-free loop copies, wide
+constants out of loops and two x86-64 peepholes. Over 19 benchmarks (thread_scope_bench came from main that day), best
+of 5, on a very loaded machine: geometric mean **0.97 and 1.00** in two runs against `g++ -O2` (1.02 before), **1.06**
+against `-O3` (1.05 before), 1.08 against `-O3 -march=native` (15 programs; the float ones print other checksums
+there) and 1.04 against `clang++ -O3`. The benchmark check's AArch64 instruction counts fell on 17 of 19 benchmarks
+and rose on none (matmul -26.3%, thread_scope -13.0%, thread_sum -9.7%, crc -9.2%, lexer -1.9%; noise and vec3
+unchanged), and the stored baseline was lowered to match. The full table is on the Faster Than C++ page.
 
 ## The benchmark check: instruction counts
 

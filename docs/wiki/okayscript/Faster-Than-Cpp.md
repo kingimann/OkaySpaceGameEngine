@@ -21,9 +21,12 @@ risk. It also says what is done, with measurements. The measurements themselves,
 
 - Compiled OkayScript (`okayscript build --release`) against the same program in C++ built with `g++ -std=c++17 -O2`,
   over the benchmark set of [Performance and Benchmarks](Performance-and-Benchmarks#the-benchmark-set) (18 programs):
-  the **geometric mean of the time ratios below 1.0**.
+  the **geometric mean of the time ratios below 1.0**. The owner then raised it (2026-12-05): **0.90** against fully
+  optimized C++ first, then **0.75** wherever it can be reached, with no benchmark-specific tricks and no loss of
+  memory safety, type safety, correctness or platform support.
 - No benchmark slower than its ratio before the work started.
-- The same comparison against `g++ -O3` is reported too, honestly, even where it is worse.
+- The same comparison against `g++ -O3`, `g++ -O3 -march=native` and `clang++ -O3` is reported too, honestly, even
+  where it is worse.
 - No cheating: each C++ twin stays as a C++ programmer would write it, built at `-O2`, and both print the same bytes.
 
 Timings come from one shared 4-core machine with other work on it (load average 8 to 11 during this round), so a
@@ -32,42 +35,47 @@ time ratios are reported as measured, best of 5 runs.
 
 ## Where we stand
 
-Time ratios (OkayScript time divided by C++ time; below 1.0 means OkayScript is faster) measured on 2026-12-05 before
-round F1 with `run_compare.sh`, best of 5 CPU seconds per program, `CXXOPT=-O3` for the second column. Instruction
-counts are the benchmark check's AArch64 counts (`bench_check.py`, our simulator) before and after round F1; they are
-exact and repeatable.
+Time ratios are OkayScript's CPU time divided by the C++ twin's (below 1.0: OkayScript is faster), `run_compare.sh`,
+best of 5 runs per program; the C++ is built with `g++ -std=c++17` at the level named (GCC 13.3) or `clang++ -O3`.
+"Before" is 2026-12-05 before round F1, on main; "after" is the head of round F1 the same day, two runs against `-O2`.
+The machine was very loaded (load average 14 to 23 on 4 cores during the after runs), so a single ratio moves by 10 to
+20% between runs (scene_bench went 0.79 then 1.05 in the two `-O2` runs). The instruction counts are the benchmark
+check's AArch64 counts in our simulator, exact and repeatable; they are the gate. thread_scope_bench came from main
+during the round and has no "before" timing. With `-march=native` g++ fuses multiplies and adds in the float programs,
+so noise, particles, raster and vec3 print different checksums and are left out of that column (15 programs).
 
-| Benchmark | Before F1, vs -O2 | Before F1, vs -O3 | AArch64 instructions before | after F1 | change |
-|---|---:|---:|---:|---:|---:|
-| crc_bench | 0.97 | 0.98 | 170,613,340 | 154,874,991 | -9.22% |
-| derive_bench | 0.83 | 0.75 | 186,620,147 | 186,143,237 | -0.26% |
-| dispatch_bench | 0.89 | 0.74 | 77,065,457 | 77,065,254 | -0.00% |
-| json_bench | 1.22 | 1.21 | 585,377,162 | 582,167,981 | -0.55% |
-| json_typed_bench | 1.07 | 1.31 | 507,250,214 | 504,716,621 | -0.50% |
-| lexer_bench | 1.05 | 1.09 | 63,314,357 | 62,104,071 | -1.91% |
-| list_bench | 1.20 | 1.26 | 64,847,333 | 64,047,079 | -1.23% |
-| map_bench | 0.36 | 0.37 | 159,271,885 | 158,537,405 | -0.46% |
-| matmul_bench | 1.47 | 2.18 | 497,499,556 | 366,528,758 | -26.33% |
-| noise_bench | 1.01 | 0.99 | 190,901,968 | 190,901,968 | +0.00% |
-| particles_bench | 1.21 | 1.21 | 208,428,772 | 208,428,516 | -0.00% |
-| query_bench | 1.05 | 1.20 | 727,968,196 | 716,640,978 | -1.56% |
-| raster_bench | 1.31 | 1.36 | 41,882,342 | 41,752,835 | -0.31% |
-| scene_bench | 0.82 | 0.79 | 39,872,019 | 39,650,102 | -0.56% |
-| string_bench | 0.85 | 0.86 | 89,775,997 | 89,232,622 | -0.61% |
-| text_bench | 1.76 | 1.60 | 43,791,473 | 43,536,856 | -0.58% |
-| thread_sum | 1.34 | 1.35 | 292,172,121 | 236,171,683 | -19.17% |
-| vec3_bench | 0.84 | 0.83 | 27,684,856 | 27,684,856 | +0.00% |
-| **geometric mean** | **1.02** | **1.05** | | | |
+| Benchmark | Before, -O2 | After, -O2 (2 runs) | Before, -O3 | After, -O3 | After, -O3 -march=native | After, clang -O3 | AArch64 instructions before | after | change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| crc_bench | 0.97 | 0.97 / 0.97 | 0.98 | 1.02 | 1.00 | 0.99 | 170,613,340 | 154,874,991 | -9.22% |
+| derive_bench | 0.83 | 0.64 / 0.67 | 0.75 | 0.75 | 0.89 | 0.87 | 186,620,147 | 186,143,237 | -0.26% |
+| dispatch_bench | 0.89 | 0.87 / 0.89 | 0.74 | 0.74 | 0.63 | 0.87 | 77,065,457 | 77,065,254 | -0.00% |
+| json_bench | 1.22 | 1.23 / 1.20 | 1.21 | 1.29 | 1.31 | 1.15 | 585,377,162 | 582,364,005 | -0.51% |
+| json_typed_bench | 1.07 | 1.34 / 1.41 | 1.31 | 1.45 | 1.53 | 1.37 | 507,250,214 | 504,832,629 | -0.48% |
+| lexer_bench | 1.05 | 1.09 / 1.08 | 1.09 | 1.16 | 1.10 | 1.05 | 63,314,357 | 62,104,071 | -1.91% |
+| list_bench | 1.20 | 1.19 / 1.19 | 1.26 | 1.24 | 1.22 | 1.16 | 64,847,333 | 64,047,079 | -1.23% |
+| map_bench | 0.36 | 0.33 / 0.30 | 0.37 | 0.42 | 0.33 | 0.36 | 159,271,885 | 158,537,405 | -0.46% |
+| matmul_bench | 1.47 | 1.27 / 1.28 | 2.18 | 1.91 | 2.57 | 2.08 | 497,499,556 | 366,528,758 | -26.33% |
+| noise_bench | 1.01 | 1.06 / 1.03 | 0.99 | 1.04 | differs | 1.18 | 190,901,968 | 190,901,968 | +0.00% |
+| particles_bench | 1.21 | 1.18 / 1.19 | 1.21 | 1.15 | differs | 1.25 | 208,428,772 | 208,428,516 | -0.00% |
+| query_bench | 1.05 | 1.08 / 1.16 | 1.20 | 1.21 | 1.34 | 1.25 | 727,968,196 | 722,212,412 | -0.79% |
+| raster_bench | 1.31 | 1.29 / 1.27 | 1.36 | 1.26 | differs | 1.32 | 41,882,342 | 41,794,260 | -0.21% |
+| scene_bench | 0.82 | 0.79 / 1.05 | 0.79 | 1.20 | 0.78 | 0.91 | 39,872,019 | 39,650,102 | -0.56% |
+| string_bench | 0.85 | 0.89 / 0.85 | 0.86 | 0.84 | 0.78 | 0.82 | 89,775,997 | 89,232,622 | -0.61% |
+| text_bench | 1.76 | 1.60 / 1.70 | 1.60 | 1.62 | 1.63 | 1.63 | 43,791,473 | 43,552,056 | -0.55% |
+| thread_sum | 1.34 | 0.73 / 0.79 | 1.35 | 0.76 | 0.95 | 0.97 | 248,361,760 | 224,361,806 | -9.66% |
+| vec3_bench | 0.84 | 0.85 / 0.84 | 0.83 | 0.82 | differs | 0.85 | 27,684,856 | 27,684,856 | +0.00% |
+| thread_scope_bench | new | 1.04 / 1.22 | new | 1.27 | 1.89 | 0.88 | 387,129,362 | 336,734,212 | -13.02% |
+| **geometric mean** | **1.02** (18) | **0.97 / 1.00** | **1.05** (18) | **1.06** | 1.08 (15) | **1.04** | | | |
 
-**Time ratios after F1 were not measured for the whole set.** The machine's free disk fell below the 6 GB limit of the
-project's rules while the work was being finished, so the timing run was stopped. What was timed after the change:
-matmul_bench, best of 7 runs, 0.0688 s before and 0.0591 s after (C++ `-O2` 0.0466 s, `-O3` 0.0322 s), so about 1.27x
-of `-O2` (was about 1.47x) and 1.84x of `-O3` (was 2.18x). One full run after select alone (before versioning and the
-x86-64 peepholes) gave a geometric mean of 1.04 with query_bench at 1.43 on a loaded machine: valgrind's branch
-simulator counts 9.86 million mispredicted branches before and 0.38 million after, but 10% more instructions on
-query's sawtooth data, where the branches were well predicted. So the goal (geometric mean below 1.0 against `-O2`) is
-**not reached yet**, and query_bench may be slower on predictable data; both need a quiet-machine run of
-`run_compare.sh`.
+**What this says.** Against `g++ -O2` the geometric mean went from 1.02 to 0.97 and 1.00 in two runs: about even with
+C++, not yet below it in a way the noise cannot explain, and far from the owner's 0.90 target. The clear gains are
+matmul (1.47 to 1.27, no bounds checks in its inner loop), thread_sum (1.34 to about 0.75, its bucket index check and
+wide constants gone) and crc (instruction count -9%). Against `-O3` (1.06) and `-O3 -march=native` (1.08) C++ is
+still ahead, mostly from vectorizing matmul (1.91 and 2.57). Slowest still: text 1.60, json_typed 1.34 to 1.41, json
+1.20, raster 1.27, matmul, list 1.19, particles 1.18; the plan below says what moves each one. query_bench, which the
+first version of the selects made slower on its well-predicted data (1.43 in one run), is back to about the old
+compiler's time in a side-by-side run (0.56 to 0.60 s against 0.57 to 0.61 s, 3 runs of best of 5), after the changes
+F1.1 describes.
 
 ## Done in round F1
 

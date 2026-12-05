@@ -68,13 +68,13 @@ class Lib(unittest.TestCase):
     def test_lanes(self):
         lanes = L.load_lanes(ROOT)
         self.assertEqual(L.owner_of("engine/src/Scene/SceneSerializer.cpp", lanes), "shared")
-        self.assertEqual(L.owner_of("engine/include/okay/Components/VehicleSeat.hpp", lanes), "coordinator")   # unfinished features (owner 2026-11-15)
-        # third-party replacement: Claude 2 from 2026-11-15, handed over to the coordinator on 2026-11-22
-        self.assertEqual(L.owner_of("engine/src/Crypto/Sha512.cpp", lanes), "coordinator")
-        self.assertEqual(L.owner_of("engine/src/Render/ObjReader.cpp", lanes), "coordinator")
-        self.assertEqual(L.owner_of("okayui/src/OkayUI.cpp", lanes), "coordinator")
-        self.assertEqual(L.owner_of("editor/main.cpp", lanes), "coordinator")
-        self.assertEqual(L.owner_of("scripts/work_board.py", lanes), "coordinator")
+        self.assertEqual(L.owner_of("engine/include/okay/Components/VehicleSeat.hpp", lanes), "claude2")   # unfinished features (owner 2026-11-15)
+        # the coordinator lane closed on 2026-12-05 (owner: "Please take over and fix everything"): its paths are Claude 2's
+        self.assertEqual(L.owner_of("engine/src/Crypto/Sha512.cpp", lanes), "claude2")
+        self.assertEqual(L.owner_of("engine/src/Render/ObjReader.cpp", lanes), "claude2")
+        self.assertEqual(L.owner_of("okayui/src/OkayUI.cpp", lanes), "claude2")
+        self.assertEqual(L.owner_of("editor/main.cpp", lanes), "claude2")
+        self.assertEqual(L.owner_of("scripts/work_board.py", lanes), "claude2")
         self.assertEqual(L.owner_of("engine/include/okay/Core/Time.hpp", lanes), "open")
         self.assertEqual(L.lane_of_branch("claude2/x"), "claude2"); self.assertEqual(L.lane_of_branch("claude/x"), "coordinator")
         self.assertIsNone(L.lane_of_branch("main"))
@@ -102,16 +102,16 @@ class Lib(unittest.TestCase):
 
     def test_claim_rules(self):
         lanes = L.load_lanes(ROOT)
-        c = {"branch": "claude2/x", "has_fields": True, "existing": "e", "gap": "g", "files": ["scripts/foo.py"], "test_first": "t", "try_it": "s", "agreed": False}
+        c = {"branch": "claude/x", "has_fields": True, "existing": "e", "gap": "g", "files": ["scripts/foo.py"], "test_first": "t", "try_it": "s", "agreed": False}
         probs = L.check_claim_rules(c, lanes, [])
-        self.assertTrue(any("coordinator lane" in p for p in probs))
+        self.assertTrue(any("claude2 lane" in p for p in probs))
         c["agreed"] = True
         self.assertEqual(L.check_claim_rules(c, lanes, []), [])
         # a bug-fix claim with a Test-first line may touch the other lane's files (owner 2026-11-15)
         bug = dict(c, agreed=False, kind="bug", files=["scripts/foo.py"])
         self.assertEqual(L.check_claim_rules(bug, lanes, []), [])
-        self.assertTrue(any("coordinator lane" in p for p in L.check_claim_rules(dict(bug, kind="feature"), lanes, [])))
-        self.assertTrue(any("coordinator lane" in p or "Test-first" in p for p in L.check_claim_rules(dict(bug, test_first=""), lanes, [])))
+        self.assertTrue(any("claude2 lane" in p for p in L.check_claim_rules(dict(bug, kind="feature"), lanes, [])))
+        self.assertTrue(any("claude2 lane" in p or "Test-first" in p for p in L.check_claim_rules(dict(bug, test_first=""), lanes, [])))
         other = {"branch": "claude2/y", "files": ["engine/src/Components/**"]}
         c2 = dict(c, files=["engine/src/Components/Foo.cpp"], agreed=False)
         self.assertTrue(any("overlaps claude2/y" in p for p in L.check_claim_rules(c2, lanes, [other])))
@@ -193,13 +193,13 @@ class Collisions(unittest.TestCase):
 
     def test_out_of_lane_unclaimed_stacked(self):
         r = self.r
-        r.branch("claude2/a", {"scripts/x.py": "print(1)\n"})
+        r.branch("claude/a", {"scripts/x.py": "print(1)\n"})
         rep = self.rep()
-        self.assertEqual(rep["out_of_lane"][0]["branch"], "claude2/a")
-        self.assertEqual([u["branch"] for u in rep["unclaimed"]], ["claude2/a"])
+        self.assertEqual(rep["out_of_lane"][0]["branch"], "claude/a")
+        self.assertEqual([u["branch"] for u in rep["unclaimed"]], ["claude/a"])
         # stacked: b is built on a, so no overlap
-        sh(r.d, "checkout", "-q", "-b", "tmp-stack", "origin/claude2/a")
-        r.write("scripts/x.py", "print(2)\n"); r.commit("more"); sh(r.d, "update-ref", "refs/remotes/origin/claude2/b", "HEAD"); sh(r.d, "checkout", "-q", "main")
+        sh(r.d, "checkout", "-q", "-b", "tmp-stack", "origin/claude/a")
+        r.write("scripts/x.py", "print(2)\n"); r.commit("more"); sh(r.d, "update-ref", "refs/remotes/origin/claude/b", "HEAD"); sh(r.d, "checkout", "-q", "main")
         self.assertEqual(self.rep()["overlaps"], [])
 
     def test_archived_branch_is_not_live(self):

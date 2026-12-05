@@ -1,0 +1,7 @@
+// Design note 72: await takes a task.
+import okay.async
+async function Go() -> long {
+    long x = 5
+    long y = await x
+    return y
+}

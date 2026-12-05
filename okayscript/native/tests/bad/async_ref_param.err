@@ -1,0 +1,1 @@
+bad/async_ref_param.okay:3:29: error OS2205: `total` is a `ref` parameter, and an async function's task outlives the call that lends it: take the value with `own`

@@ -1,0 +1,4 @@
+// Design note 72: an event's handlers get its values lent, so its parameters are plain.
+struct Door {
+    event Opened(ref int count)
+}

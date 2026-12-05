@@ -1,0 +1,50 @@
+// Design note 72: a handler added during an emit is not called by it; one removed during it is not called if it has
+// not run yet, and goes when the outermost emit ends. Nested emits, Cancel, and -= removing the most recent.
+class Bus {
+    event Changed(int v)
+    long calls = 0
+}
+
+function First(int v) {
+    print($"first {v}")
+}
+function Second(int v) {
+    print($"second {v}")
+}
+
+Bus bus = Bus()
+// A handler that removes the one after it (not called) and adds a new one (not called by this emit).
+Bus same = bus
+bus.Changed += own (v) => {
+    print($"remover {v}")
+    same.Changed -= Second
+    same.Changed += First
+}
+bus.Changed += Second
+emit bus.Changed(1)
+print(bus.Changed.Count())
+emit bus.Changed(2)
+// nested emit: the inner one runs every handler, the removal waits for the outer one to end
+Bus other = Bus()
+Bus again = other
+other.Changed += own (v) => {
+    print($"outer handler {v}")
+    if (v < 3) {
+        emit again.Changed(v + 1)
+    }
+}
+emit other.Changed(1)
+// the most recent equal handler goes; Cancel by number
+Bus third = Bus()
+third.Changed += First
+unsigned long id = third.Changed.Subscribe(Second)
+third.Changed += First
+third.Changed -= First
+emit third.Changed(7)
+print(third.Changed.Cancel(id))
+print(third.Changed.Cancel(id))
+emit third.Changed(8)
+print(third.Changed.Unsubscribe(Second))
+bus.Changed.Clear()
+other.Changed.Clear()
+print(bus.Changed.Count())

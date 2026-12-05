@@ -1,0 +1,73 @@
+// Design note 72: async and await.
+import okay.async
+import okay.sync
+
+class Counter {
+    long n
+}
+
+shareable class Hits {
+    sync.Atomic<long> count
+    constructor() {
+        count = sync.Atomic<long>(0)
+    }
+}
+
+async function Half(double x) -> double {
+    await async.Delay(0)
+    return x / 2.0
+}
+
+async function Mixed(long n, own Hits hits) -> double {
+    double acc = 0.5
+    float small = 1.25
+    Counter c = Counter { n = 0 }
+    string log = string("")
+    for (long i = 0; i < n; i++) {
+        if (i == 2) {
+            continue
+        }
+        if (i == 7) {
+            break
+        }
+        double h = await Half(i as double)
+        acc += h
+        small = small * 2.0
+        c.n += 1
+        hits.count.Add(1, sync.Order.Relaxed)
+        match (i % 3) {
+            0 => log.Append("a")
+            1 => log.Append("b")
+            _ => log.Append("c")
+        }
+    }
+    print(log.AsStr())
+    print(c.n)
+    print(small)
+    return acc
+}
+
+async function Inner() -> long {
+    await async.Delay(3)
+    return 11
+}
+
+async function UsesWait() -> long {
+    // Wait() inside a task: this worker sleeps, another worker is started if none is free
+    long a = Inner().Wait()
+    var dropped = Inner()   // a task that ends unawaited is waited for where it ends
+    return a + 1
+}
+
+Hits hits = Hits()
+var t = Mixed(20, hits)
+print(t.Wait())
+print(hits.count.Load(sync.Order.SeqCst))
+var u = UsesWait()
+print(u.Wait())
+var d = async.Delay(200)
+print(d.Done())
+d.Wait()
+var e = Inner()
+e.Wait()
+print("done")

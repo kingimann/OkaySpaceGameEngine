@@ -213,7 +213,7 @@ private:
         o.I32(c.iterators);
         o.U32((std::uint32_t)c.caches.size());
         o.U32((std::uint32_t)c.calls.size());
-        o.U8(c.generator ? 1 : 0);
+        o.U8((c.generator ? 1 : 0) | (c.async ? 2 : 0));   // bit 2: an async body (design note 72)
         o.U32((std::uint32_t)c.slotNames.size());
         for (const std::string& n : c.slotNames) o.U32(S(n));
         o.U32((std::uint32_t)c.paramSlot.size());
@@ -442,7 +442,12 @@ private:
                 in.Bad("a loop or iterator count is out of range");
             const std::uint32_t caches = in.U32(), calls = in.U32();
             if (caches > kMaxCodeLength || calls > kMaxCodeLength) in.Bad("a cache count is out of range");
-            c.generator = in.Flag();
+            {
+                const unsigned kind = in.U8();
+                if (kind > 3) in.Bad("a body kind is " + std::to_string(kind));
+                c.generator = (kind & 1) != 0;
+                c.async = (kind & 2) != 0;
+            }
             c.slotNames = Names(in);
             if (c.slotNames.size() > kMaxLocalSlots) in.Bad("too many local slots");
             const std::size_t np = in.Count(4);

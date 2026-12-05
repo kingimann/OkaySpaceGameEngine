@@ -214,6 +214,7 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_async
 okayscript_bytecode
 old_project
 own_readers

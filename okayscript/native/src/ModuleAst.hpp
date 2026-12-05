@@ -76,6 +76,9 @@ enum class ExprKind {
     Tuple,      // (a, b, ..): a value of an unnamed tuple type (T, U, ..); kids are the items
     Query,      // a query (`xs.Keep(..).Total()`) compiled into the loop written by hand: `stmt` is that code, which sets
                 // the hidden variable `var` (the value); kids[0] is the source, for the view rule
+    // async and await (design note 72):
+    Await,      // await kids[0]: the task's result once it has ended (`try await t`, `await t catch v` as for a call);
+                // only in an `async function`, as a whole statement, a variable's value, an assignment or a `return`
 };
 
 // A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:
@@ -324,6 +327,9 @@ struct FuncDecl {
     // statements in written order; its position is the first statement's.
     bool generated = false;
     Attributes attrs;  // round E3
+    // `async function F(..) -> R` (design note 72): a call gives a Task<R> at once and F runs on okay.async's worker
+    // threads, compiled into a state machine that stops at each `await` whose task has not ended.
+    bool isAsync = false;
 };
 
 struct FieldDecl {

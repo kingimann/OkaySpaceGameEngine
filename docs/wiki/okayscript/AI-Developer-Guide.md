@@ -465,7 +465,8 @@ More idioms, each shown working on another page:
 - Errors with data, from interface methods, lambdas and `main`:
   [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - Lists, maps, sorting with `SortBy`: [Arrays and Collections](Arrays-and-Collections).
-- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`: [Multithreading and Async](Multithreading-and-Async).
+- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`, and tasks with `async`/`await`: [Multithreading and Async](Multithreading-and-Async).
+- Events (`event`, `emit`, `+=`, `-=`): [Structures and Objects](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe).
 - Calling C and being called from C: [Native Library Interoperability](Native-Library-Interoperability).
 - C++ equivalents side by side: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide).
 
@@ -477,7 +478,7 @@ Writing these gives an error; the compiler names a later stage for some of them.
   view kept in a variable (OS2165), a lambda with statements inside a query (OS2164).
 - `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
   is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
-- `async`, `await` (OS2011, "not in the language yet"); an interface method with its own type parameters and
+- `await` inside a larger expression (OS2203: give it its own statement), an async method (OS2201); an interface method with its own type parameters and
   `extend List<long>` for one instance (OS2160). (`do`-`while`, `when`, `extend`, interface default bodies and generic
   interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
   parameters since round E6.)

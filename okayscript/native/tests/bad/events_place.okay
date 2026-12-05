@@ -1,0 +1,8 @@
+// Design note 72: emit names the event through a name or a field, not a call.
+struct Door {
+    event Opened(int n)
+}
+function Make() -> Door {
+    return Door()
+}
+emit Make().Opened(1)

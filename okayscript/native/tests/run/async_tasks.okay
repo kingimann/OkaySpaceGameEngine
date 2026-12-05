@@ -1,0 +1,29 @@
+// Design note 72: async and await.
+import okay.async
+
+async function Fib(long n) -> long {
+    if (n < 2) {
+        return n
+    }
+    var a = Fib(n - 1)
+    var b = Fib(n - 2)
+    long x = await a
+    long y = await b
+    return x + y
+}
+
+async function Fan(long n) -> long {
+    List<async.Task<long>> tasks = List<async.Task<long>>()
+    for (long i = 0; i < n; i++) {
+        tasks.Push(Fib(i % 12))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        long v = await tasks.Pop()
+        total += v
+    }
+    return total
+}
+
+print(Fib(20).Wait())
+print(Fan(500).Wait())

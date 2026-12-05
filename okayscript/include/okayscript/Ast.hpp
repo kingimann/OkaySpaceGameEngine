@@ -102,6 +102,9 @@ struct FunctionDecl {
     StmtList body;
     unsigned char returnKind = 0;            ///< `int Score()` converts what it returns
     int line = 0;
+    /// `async function F()` (design note 72): a call makes a task that runs on the script's own scheduler; `await`
+    /// inside it waits for another task without holding up the others.
+    bool isAsync = false;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.

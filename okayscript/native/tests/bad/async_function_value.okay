@@ -1,0 +1,6 @@
+// Design note 72: an async function is called, not kept as a value.
+import okay.async
+async function Work() -> long {
+    return 1
+}
+() => long f = Work

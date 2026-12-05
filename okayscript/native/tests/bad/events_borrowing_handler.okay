@@ -1,0 +1,4 @@
+// Design note 72: a handler is kept by the event, so a lambda that borrows names cannot be one.
+event Tick(int n)
+int total = 0
+Tick += (n) => { total += n }

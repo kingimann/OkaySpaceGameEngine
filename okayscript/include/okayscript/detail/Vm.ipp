@@ -450,6 +450,47 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         break;
                     }
                     case Op::Import: bp[sp] = Import(strs[in.k], in.a); ++sp; break;
+                    case Op::Await: {   // design note 72
+                        TaskEntry* t = TaskOf(bp[sp - 1]);
+                        if (!t)
+                            throw RuntimeError(std::string("`await` needs a task (a call of an async function, or "
+                                                           "delay(ms)), got ") + detail::ValueKindName(bp[sp - 1]), Ln(in.a));
+                        if (!t->done) {
+                            if (gen && gen == RunningTaskRun()) {
+                                // the async body itself: stop here (the task stays on the stack) and run this op
+                                // again once the task has ended and woken this one
+                                t->waiters.push_back(runningTask);
+                                gen->value = V{};
+                                gen->started = true;
+                                gen->pc = pc - 1;
+                                gen->sp = sp;
+                                gen->stack.resize((std::size_t)sp);
+                                for (int k = 0; k < sp; ++k) gen->stack[(std::size_t)k] = std::move(bp[k]);
+                                gen->handlers = std::move(handlers);
+                                handlers.clear();
+                                openTries -= (int)gen->handlers.size();
+                                gen->pending = std::move(pending);
+                                gen->iters.resize((std::size_t)c.iterators);
+                                for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
+                                gen->counters.assign(counters, counters + c.loops);
+                                return Flow::Yield;
+                            }
+                            RunTasksUntil(bp[sp - 1], Ln(in.a));   // the top level: run the tasks until it ends
+                            t = TaskOf(bp[sp - 1]);
+                        }
+                        t->seen = true;
+                        if (t->failed) std::rethrow_exception(t->error);
+                        bp[sp - 1] = t->result;
+                        break;
+                    }
+                    case Op::Emit: {   // design note 72
+                        std::vector<V> args((std::size_t)in.a);
+                        for (int k = in.a - 1; k >= 0; --k) args[(std::size_t)k] = std::move(bp[--sp]);
+                        const V ev = std::move(bp[--sp]);
+                        EmitEvent(ev, args, Ln(in.b));
+                        bp[sp++] = V{};
+                        break;
+                    }
                     case Op::Yield: {
                         V v = std::move(bp[--sp]);
                         if (!hooks || !hooks->YieldValue(*this, v))

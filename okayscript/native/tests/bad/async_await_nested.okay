@@ -1,0 +1,8 @@
+// Design note 72: await stands on its own (a statement, a value of var, =, return).
+import okay.async
+async function Work() -> long {
+    return 1
+}
+async function Two() -> long {
+    return 1 + await Work()
+}

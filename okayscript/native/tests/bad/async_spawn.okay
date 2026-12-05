@@ -1,0 +1,7 @@
+// Design note 72: an async function already runs on the workers; spawn is for plain functions.
+import okay.async
+import okay.thread
+async function Work() -> long {
+    return 1
+}
+var h = spawn Work()

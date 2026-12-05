@@ -1,0 +1,40 @@
+// async and await in a compiled OkayScript program (design note 72).
+// Try it: okayscript run async_tasks.okay
+// Each Load runs as a task on okay.async's worker threads; await waits without holding a thread.
+import okay.async
+
+enum LoadError {
+    Missing(long id),
+}
+
+async function Load(long id) -> long throws LoadError {
+    if (id < 0) {
+        throw LoadError.Missing(id)
+    }
+    await async.Delay(1)
+    return id * 10
+}
+
+async function Total(long count) -> long throws LoadError {
+    List<async.TaskThrows<long, LoadError>> tasks = List<async.TaskThrows<long, LoadError>>()
+    for (long i = 1; i <= count; i++) {
+        tasks.Push(Load(i))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.Pop()
+        long v = try await t
+        total += v
+    }
+    return total
+}
+
+async function Safe(long id) -> long {
+    long v = await Load(id) catch -1
+    return v
+}
+
+var all = Total(1000)
+print(all.Wait() catch -2)
+var bad = Safe(-5)
+print(bad.Wait())

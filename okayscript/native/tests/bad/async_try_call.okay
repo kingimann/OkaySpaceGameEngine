@@ -1,0 +1,10 @@
+// Design note 72: the call gives the task at once; the error comes at try await.
+import okay.async
+enum Bad { No }
+async function Work() -> long throws Bad {
+    throw Bad.No
+}
+async function Go() -> long throws Bad {
+    var t = try Work()
+    return try await t
+}

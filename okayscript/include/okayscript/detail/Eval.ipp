@@ -7,7 +7,10 @@
 #include "okayscript/detail/Vm.ipp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/BytecodeFile.hpp"
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -190,6 +193,7 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;
+    if (TaskMethod(v, name, vals, out)) return out;
     if (name == "Invoke" && detail::IsCallableValue(v)) return CallValue(v, vals);   // f(1)(2), fs[0](x)
     if (auto m = v.AsMap()) {   // a lambda kept in a map, a module's function: (mod).add(1, 2)
         auto it = m->find(name);
@@ -309,15 +313,7 @@ template <class V> V BasicRuntime<V>::MakeLambda(const std::shared_ptr<const Lam
 template <class V>
 V BasicRuntime<V>::MakeGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n, const V& env,
                                  const std::vector<std::string>* boxed) {
-    auto g = std::make_unique<Generator<V>>();
-    g->code = std::move(code);
-    g->slots.assign(slots, slots + n);
-    g->state.assign(state, state + n);
-    g->env = env;
-    g->boxed = boxed;
-    g->self = self;
-    g->selfClass = selfClass;
-    g->methodClass = methodClass;
+    auto g = NewGenerator(std::move(code), slots, state, n, env, boxed);
     if (generators.size() >= genSweepAt) {   // drop the state of generators no value refers to any more
         for (auto it = generators.begin(); it != generators.end();) it = it->second.owner.expired() ? generators.erase(it) : std::next(it);
         genSweepAt = generators.size() * 2 > 64 ? generators.size() * 2 : 64;
@@ -327,6 +323,20 @@ V BasicRuntime<V>::MakeGenerator(ChunkPtr code, V* slots, unsigned char* state, 
     (*v.AsMap())["__gen"] = V{(float)id};
     generators[id] = GenEntry{std::weak_ptr<const void>(std::shared_ptr<const void>(v.AsMap())), std::move(g)};
     return v;
+}
+template <class V>
+std::unique_ptr<Generator<V>> BasicRuntime<V>::NewGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n,
+                                                            const V& env, const std::vector<std::string>* boxed) {
+    auto g = std::make_unique<Generator<V>>();
+    g->code = std::move(code);
+    g->slots.assign(slots, slots + n);
+    g->state.assign(state, state + n);
+    g->env = env;
+    g->boxed = boxed;
+    g->self = self;
+    g->selfClass = selfClass;
+    g->methodClass = methodClass;
+    return g;
 }
 template <class V> Generator<V>* BasicRuntime<V>::GeneratorOf(const V& v) {
     if (generators.empty()) return nullptr;
@@ -366,6 +376,7 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
     curLine = callerLine; curCol = callerCol;
     if (f == Flow::Yield) { out = std::move(g.run.value); return true; }
     g.done = true;   // it returned: its frame is no longer needed
+    g.result = f == Flow::Return ? std::move(retVal) : V{};   // (an async body's task keeps it)
     g.slots.clear();
     g.state.clear();
     g.run = GenRun<V>{};
@@ -407,6 +418,202 @@ template <class V> bool BasicRuntime<V>::GeneratorMethod(const V& v, const std::
         return true;
     }
     return false;
+}
+
+// ---- Tasks (design note 72) -----------------------------------------------------------------------------------------
+// Our own design: a stackless resume of the async body (the generator machinery: its frame and operand stack are
+// kept between runs), a first-in first-out queue of ready tasks, and a list of delays. A task stopped at `await t`
+// is in t's waiter list and is queued again when t ends; Op::Await then runs again and finds t ended.
+namespace detail {
+inline long long SteadyMs() {
+    return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace detail
+template <class V> V BasicRuntime<V>::StartTask(std::unique_ptr<Generator<V>> g, long long deadline) {
+    if (tasks.size() >= taskSweepAt) {   // drop ended tasks no value refers to (a failed one stays until it is seen)
+        for (auto it = tasks.begin(); it != tasks.end();) {
+            const TaskEntry& t = *it->second;
+            const bool gone = t.done && t.owner.expired() && t.waiters.empty() && (!t.failed || t.seen);
+            it = gone ? tasks.erase(it) : std::next(it);
+        }
+        taskSweepAt = tasks.size() * 2 > 64 ? tasks.size() * 2 : 64;
+    }
+    const long long id = nextTask++;
+    V v = V::MakeMap();
+    (*v.AsMap())["__task"] = V{(float)id};
+    auto t = std::make_unique<TaskEntry>();
+    t->owner = std::weak_ptr<const void>(std::shared_ptr<const void>(v.AsMap()));
+    t->gen = std::move(g);
+    t->deadline = deadline;
+    tasks[id] = std::move(t);
+    if (deadline > 0) timerTasks.push_back(id);
+    else readyTasks.push_back(id);   // it starts when the scheduler next runs (an await, wait(), or the end of Run)
+    return v;
+}
+template <class V> typename BasicRuntime<V>::TaskEntry* BasicRuntime<V>::TaskOf(const V& v) {
+    if (tasks.empty()) return nullptr;
+    auto m = v.AsMap();
+    if (!m) return nullptr;
+    auto it = m->find("__task");
+    if (it == m->end()) return nullptr;
+    auto t = tasks.find((long long)it->second.AsFloat());
+    return t == tasks.end() ? nullptr : t->second.get();
+}
+template <class V> GenRun<V>* BasicRuntime<V>::RunningTaskRun() {
+    if (runningTask == 0) return nullptr;
+    auto t = tasks.find(runningTask);
+    return t == tasks.end() || !t->second->gen ? nullptr : &t->second->gen->run;
+}
+template <class V> void BasicRuntime<V>::FinishTask(TaskEntry& t) {
+    t.done = true;
+    t.gen.reset();   // its frame is no longer needed
+    for (long long w : t.waiters) readyTasks.push_back(w);
+    t.waiters.clear();
+}
+template <class V> void BasicRuntime<V>::StepTask(long long id) {
+    auto it = tasks.find(id);
+    if (it == tasks.end() || it->second->done || !it->second->gen) return;
+    TaskEntry* t = it->second.get();   // stays put: entries are unique_ptrs, and none is erased while one runs
+    const long long outer = runningTask;
+    runningTask = id;
+    struct Back { long long& r; long long v; ~Back() { r = v; } } back{runningTask, outer};
+    V out;
+    bool parked = false;
+    try {
+        parked = Resume(*t->gen, out);
+    } catch (const LimitError&) {
+        throw;   // a limit stops the whole script, not one task
+    } catch (...) {
+        t->failed = true;
+        t->error = std::current_exception();
+        FinishTask(*t);
+        return;
+    }
+    if (parked) return;   // stopped at an await: in the waiter list of the task it waits for
+    t->result = std::move(t->gen->result);
+    FinishTask(*t);
+}
+template <class V> bool BasicRuntime<V>::FireTimers(bool wait) {
+    if (timerTasks.empty()) return false;
+    // the earliest deadline first; the first made first among equal ones
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < timerTasks.size(); ++i) {
+        const TaskEntry& a = *tasks.at(timerTasks[i]);
+        const TaskEntry& b = *tasks.at(timerTasks[best]);
+        if (a.deadline < b.deadline || (a.deadline == b.deadline && timerTasks[i] < timerTasks[best])) best = i;
+    }
+    TaskEntry& t = *tasks.at(timerTasks[best]);
+    const long long now = detail::SteadyMs();
+    if (t.deadline > now) {
+        if (!wait) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(t.deadline - now));
+    }
+    timerTasks.erase(timerTasks.begin() + (std::ptrdiff_t)best);
+    FinishTask(t);
+    return true;
+}
+template <class V> void BasicRuntime<V>::RunTasksUntil(const V& task, int line) {
+    if (runningTask != 0)
+        throw RuntimeError("a task cannot wait for another with wait(): write `await` in its async function", line);
+    TaskEntry* t = TaskOf(task);
+    while (t && !t->done) {
+        if (!readyTasks.empty()) {
+            const long long id = readyTasks.front();
+            readyTasks.pop_front();
+            StepTask(id);
+        } else if (!FireTimers(true)) {
+            throw RuntimeError("this task can never end: every task left is waiting for another", line);
+        }
+        t = TaskOf(task);
+    }
+}
+template <class V> void BasicRuntime<V>::RunTasks(bool waitTimers) {
+    if (runningTask != 0) return;
+    for (;;) {
+        if (!readyTasks.empty()) {
+            const long long id = readyTasks.front();
+            readyTasks.pop_front();
+            StepTask(id);
+            continue;
+        }
+        if (!FireTimers(waitTimers)) break;
+    }
+    // an error nobody awaited: thrown now, the first task's first
+    long long first = 0;
+    for (auto& kv : tasks)
+        if (kv.second->failed && !kv.second->seen && kv.second->owner.expired() && (first == 0 || kv.first < first)) first = kv.first;
+    if (first == 0 && waitTimers)
+        for (auto& kv : tasks)
+            if (kv.second->failed && !kv.second->seen && (first == 0 || kv.first < first)) first = kv.first;
+    if (first != 0) {
+        TaskEntry& t = *tasks.at(first);
+        t.seen = true;
+        std::rethrow_exception(t.error);
+    }
+}
+template <class V> V BasicRuntime<V>::Delay(std::vector<V>& args, int line) {
+    if (args.size() != 1 || !args[0].IsNumber()) throw RuntimeError("delay(ms) takes a number of milliseconds", line);
+    const double ms = args[0].AsFloat();
+    const long long wait = ms > 0 ? (long long)std::ceil(ms) : 0;
+    const long long at = detail::SteadyMs() + wait;
+    return StartTask(nullptr, at > 0 ? at : 1);
+}
+template <class V> bool BasicRuntime<V>::TaskMethod(const V& v, const std::string& name, std::vector<V>&, V& out) {
+    TaskEntry* t = TaskOf(v);
+    if (!t) return false;
+    if (name == "done" || name == "Done") {
+        out = V{t->done};
+        return true;
+    }
+    if (name == "wait" || name == "Wait") {   // the top level's await, as a method
+        RunTasksUntil(v, curLine);
+        t = TaskOf(v);
+        t->seen = true;
+        if (t->failed) std::rethrow_exception(t->error);
+        out = t->result;
+        return true;
+    }
+    return false;
+}
+
+// ---- Events (design note 72) ----------------------------------------------------------------------------------------
+// An object's event keeps its handlers in "__subs"; "__emitting" counts the emits running over it. While one runs, -=
+// writes null over the handler (BinarySlow) instead of erasing it, so the indexes stay; the outermost emit erases them.
+template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& args, int line) {
+    auto m = ev.AsMap();
+    auto tag = m ? m->find("__event") : decltype(m->end()){};
+    if (!m || tag == m->end())
+        throw RuntimeError(std::string("`emit` needs an event (declared with `event Name`), got ") + detail::ValueKindName(ev), line);
+    auto own = m->find("__subs");
+    if (own == m->end() || !own->second.AsArray()) {   // a global event: the runtime's list
+        FireSubs(tag->second.AsString(), args);
+        return;
+    }
+    auto list = own->second.AsArray();
+    struct Depth {
+        decltype(m) map;
+        decltype(list) subs;
+        Depth(decltype(m) mm, decltype(list) l) : map(mm), subs(l) { Bump(1); }
+        float Bump(float d) {
+            V& c = (*map)["__emitting"];
+            const float n = (c.IsNumber() ? c.AsFloat() : 0.0f) + d;
+            c = V{n};
+            return n;
+        }
+        ~Depth() {
+            if (Bump(-1) > 0) return;
+            map->erase("__emitting");
+            subs->erase(std::remove_if(subs->begin(), subs->end(), [](const V& f) { return !detail::IsCallableValue(f); }), subs->end());
+        }
+    } depth(m, list);
+    const std::size_t n = list->size();   // one added during this emit is not called by it
+    for (std::size_t i = 0; i < n && i < list->size(); ++i) {
+        const V fnv = (*list)[i];
+        if (!detail::IsCallableValue(fnv)) continue;   // removed during this emit
+        std::vector<V> a = args;
+        CallValue(fnv, a);
+    }
 }
 
 // ---- Modules -------------------------------------------------------------------------------------------------------

@@ -259,6 +259,7 @@ public:
             return;
         }
         if (FunctionAhead()) {                          // `[modifiers] function Name(params) [-> type] { }`
+            m_asyncNext = AsyncModifierAhead();         // `async function` (design note 72)
             SkipModifiers();
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
@@ -433,6 +434,7 @@ private:
     // is a run of >= 2 identifiers (modifiers + return type + name) ending in a
     // name immediately followed by '('. (A plain call `foo()` is a single ident.)
     bool IsTypedFunctionAhead() const {
+        if (AwaitAhead() || EmitAhead()) return false;   // `await Load()`, `emit Died(5)` (design note 72)
         int idents = 0;
         std::size_t i = ScanIdentRun(m_pos, idents);
         return idents >= 2 && m_toks[i].type == Tok::LParen;
@@ -555,8 +557,71 @@ private:
                                   "`-> type` (it returns what its `return` gives)", arrow.line, arrow.column);
             decl.returnKind = ParseResultType(arrow);
         }
-        decl.body = ParseBlock();
+        {   // the body: `await` is for an async function's body (or the top level), not a plain function's
+            const int savedKind = m_fnKind;
+            m_fnKind = m_asyncNext ? 2 : 1;
+            decl.isAsync = m_asyncNext;
+            m_asyncNext = false;
+            struct Restore { int& k; int v; ~Restore() { k = v; } } restore{m_fnKind, savedKind};
+            decl.body = ParseBlock();
+        }
         return decl;
+    }
+    // ---- async, await and emit (design note 72) ----
+    // A run of modifier words at m_pos that has `async` in it.
+    bool AsyncModifierAhead() const {
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text); ++i)
+            if (m_toks[i].text == "async") return true;
+        return false;
+    }
+    // `await task`: the call __await(task), which the compiler turns into Op::Await.
+    bool AwaitAhead() const {
+        if (!Check(Tok::Ident) || Peek().text != "await") return false;
+        const Token& n = m_toks[m_pos + 1];
+        return n.line == Peek().line && (n.type == Tok::Ident || n.type == Tok::LParen);
+    }
+    ExprPtr ParseAwait() {
+        const Token& w = m_toks[m_pos++];
+        if (m_fnKind == 1)
+            throw ScriptError("`await` only works in an `async function` (or at the top level of the script, where it "
+                              "runs the tasks until this one ends)", w.line, w.column);
+        auto call = std::make_unique<CallExpr>("__await");
+        call->line = w.line;
+        call->args.push_back(ParseUnary());
+        call->argNames.push_back("");
+        return call;
+    }
+    // `emit Died(args)` / `emit enemy.Died(args)`: the call __emit(event, args...), which checks that the value is an
+    // event before it calls the handlers (Op::Emit).
+    bool EmitAhead() const {
+        if (!Check(Tok::Ident) || Peek().text != "emit") return false;
+        const Token& n = m_toks[m_pos + 1];
+        return n.line == Peek().line && n.type == Tok::Ident;
+    }
+    StmtPtr ParseEmit() {
+        const Token& w = m_toks[m_pos++];
+        const int line = w.line, col = w.column;
+        ExprPtr e = ParseExpression();
+        auto out = std::make_unique<CallExpr>("__emit");
+        out->line = line;
+        if (auto* c = dynamic_cast<CallExpr*>(e.get())) {
+            for (const std::string& n : c->argNames)
+                if (!n.empty()) throw ScriptError("`emit` passes its arguments in order, without names", line, col);
+            out->args.push_back(std::make_unique<VarExpr>(c->name));
+            for (auto& a : c->args) out->args.push_back(std::move(a));
+        } else if (auto* m = dynamic_cast<MethodCallExpr*>(e.get())) {
+            out->args.push_back(std::make_unique<MemberExpr>(std::move(m->obj), m->name, m->safe));
+            for (auto& a : m->args) out->args.push_back(std::move(a));
+        } else {
+            throw ScriptError("`emit` raises an event with its arguments in parentheses: `emit Died(5)`, "
+                              "`emit enemy.Hit(damage)`", line, col);
+        }
+        out->argNames.assign(out->args.size(), "");
+        Match(Tok::Semicolon);
+        auto st = std::make_unique<ExprStmt>(std::move(out));
+        st->line = line;
+        st->column = col;
+        return st;
     }
 
     std::vector<StmtPtr> ParseBlock() {
@@ -704,6 +769,7 @@ private:
                 continue;
             }
             const bool isPublic = HasPublicModifier();
+            const bool isAsync = AsyncModifierAhead();   // `async function` (design note 72)
             unsigned char flags = DeclKindAhead();
             // `public var hp = 3`, `static function Make()`: modifiers before `var` or `function` (a run of words
             // that does not end in a name). Read them here and step over them.
@@ -797,6 +863,7 @@ private:
                                                  : "a " + nm + " is written without `function`: `" + nm + "(...) { ... }`",
                                       nameTok.line, nameTok.column);
                 std::string mname;
+                m_asyncNext = isAsync;
                 FunctionDecl decl = ParseFunction(mname);
                 MethodDef md;
                 md.decl = std::move(decl);
@@ -900,12 +967,16 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        if (EmitAhead()) return ParseEmit();   // design note 72
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
             m_toks[m_pos + 1].type != Tok::Assign && m_toks[m_pos + 1].type != Tok::LParen) {
             ++m_pos;
             if (Match(Tok::Break)) { Match(Tok::Semicolon); return std::make_unique<ReturnStmt>(nullptr); }
             if (!Check(Tok::Return)) {   // `yield value;`: a generator step
+                if (m_fnKind == 2)
+                    throw ScriptError("an async function cannot `yield` values: return its result, and `await` it",
+                                      m_toks[m_pos - 1].line, m_toks[m_pos - 1].column);
                 auto st = std::make_unique<YieldStmt>();
                 st->generator = true;
                 if (!Check(Tok::Semicolon) && !Check(Tok::RBrace)) st->e = ParseExpression();
@@ -1335,6 +1406,8 @@ private:
     }
     ExprPtr ParseLambda() {
         StmtNestGuard guard(m_stmtNesting, *this);
+        struct Plain { int& k; int v; ~Plain() { k = v; } } plain{m_fnKind, m_fnKind};
+        m_fnKind = 1;   // a lambda is a plain function: no `await` in it (design note 72)
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
         if (Check(Tok::Ident)) lam->params.push_back(m_toks[m_pos++].text);
@@ -1549,6 +1622,7 @@ private:
         struct NestGuard { int& n; explicit NestGuard(int& d) : n(d) { ++n; } ~NestGuard() { --n; } } guard(m_nesting);
         if (Match(Tok::Plus)) return ParseUnary();   // +x is x
         if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
+        if (AwaitAhead()) return ParseAwait();   // design note 72
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
             Tok bin = Peek().type == Tok::Inc ? Tok::Plus : Tok::Minus; ++m_pos;
@@ -1857,6 +1931,8 @@ private:
     std::vector<Token> m_toks;
     std::size_t m_pos = 0;
     int m_nesting = 0;                                      // ParseUnary recursion depth
+    int m_fnKind = 0;          // the body being read: 0 the top level, 1 a function or lambda, 2 an async function
+    bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_operators = 0;                                    // binary operators in this expression

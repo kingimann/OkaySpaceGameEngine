@@ -1,0 +1,5 @@
+// Design note 72: a string read parameter would be a borrow the task outlives: take it with own.
+import okay.async
+async function Show(string text) {
+    print(text.AsStr())
+}

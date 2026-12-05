@@ -1,0 +1,9 @@
+// Design note 72: += on an event goes through a name or a field.
+struct Door {
+    event Opened(int n)
+}
+function Show(int v) {
+    print(v)
+}
+Door[2] doors = [Door(), Door()]
+doors[0].Opened += Show

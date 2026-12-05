@@ -1,0 +1,7 @@
+// await is for an async function (or the top level).
+async function Load() {
+    return 1
+}
+function Plain() {
+    return await Load()
+}

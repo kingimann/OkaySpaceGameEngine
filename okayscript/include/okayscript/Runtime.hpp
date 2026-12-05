@@ -12,6 +12,7 @@
 #include "okayscript/Error.hpp"
 #include "okayscript/Native.hpp"
 #include <atomic>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <iosfwd>
@@ -208,6 +209,7 @@ template <class V> struct Generator {
     const UserClass* methodClass = nullptr;
     GenRun<V> run;
     bool done = false, running = false;
+    V result;                          ///< what its `return` gave (an async function's task keeps it)
 };
 
 /// The modules a program imported (import "file.okay"), shared by the program and every module it loads: each
@@ -476,6 +478,50 @@ public:
     bool Resume(Generator<V>& g, V& out);
     /// g.next(), g.done(), g.to_list() on a generator; iterator objects in foreach. True when answered.
     bool GeneratorMethod(const V& v, const std::string& name, std::vector<V>& args, V& out);
+    /// The generator state for a body whose frame is ready (MakeGenerator and async calls share it).
+    std::unique_ptr<Generator<V>> NewGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n,
+                                               const V& env, const std::vector<std::string>* boxed);
+
+    // ---- Tasks (design note 72): a call of an `async function` returns {"__task": id} ----
+    // Our own cooperative scheduler, one per runtime: a queue of tasks ready to run, each run (Resume) until it ends
+    // or stops at an `await` of a task that has not ended; it is queued again when that task ends. delay(ms) is a task
+    // with a deadline. Everything runs on the thread that runs the script, in a fixed order (first queued, first run).
+    struct TaskEntry {
+        std::weak_ptr<const void> owner;     ///< the task value's map (the entry may go once it is gone and seen)
+        std::unique_ptr<Generator<V>> gen;   ///< the async body; null for a delay
+        bool done = false, failed = false, seen = false;
+        V result;
+        std::exception_ptr error;            ///< failed: what it stopped with, thrown again by await and wait()
+        std::vector<long long> waiters;      ///< tasks stopped at an `await` of this one
+        long long deadline = 0;              ///< a delay: when it ends (steady clock, milliseconds)
+    };
+    std::unordered_map<long long, std::unique_ptr<TaskEntry>> tasks;
+    std::deque<long long> readyTasks;
+    std::vector<long long> timerTasks;
+    long long nextTask = 1;
+    long long runningTask = 0;               ///< the task whose body is running (0: none)
+    std::size_t taskSweepAt = 64;
+    V StartTask(std::unique_ptr<Generator<V>> g, long long deadline = 0);
+    TaskEntry* TaskOf(const V& v);
+    /// The GenRun of the running task's body: an `await` there stops the body instead of running the scheduler.
+    GenRun<V>* RunningTaskRun();
+    void StepTask(long long id);
+    void FinishTask(TaskEntry& t);
+    bool FireTimers(bool wait);
+    /// `await t` outside an async body (the top level) and t.wait(): run tasks until t has ended.
+    void RunTasksUntil(const V& task, int line);
+    /// Run the ready tasks until none is ready; with waitTimers also wait for every delay. A task that failed with
+    /// nobody awaiting it has its error thrown here (an error is never lost).
+    void RunTasks(bool waitTimers);
+    V Delay(std::vector<V>& args, int line);
+    /// t.done(), t.wait() on a task. True when answered.
+    bool TaskMethod(const V& v, const std::string& name, std::vector<V>& args, V& out);
+
+    // ---- Events: emit, and removal while an emit runs (design note 72) ----
+    /// `emit ev(args)` and `ev(args)`: the handlers in the order they were added. One removed during the emit is not
+    /// called if it has not run yet; one added during it is not called by it.
+    void EmitEvent(const V& ev, std::vector<V>& args, int line);
+    int fireDepth = 0;   ///< FireSubs runs going on: RemoveSub marks instead of erasing until the outermost ends
 
     // ---- Modules (import "file.okay") ----
     std::shared_ptr<ModuleSystem<V>> modules;

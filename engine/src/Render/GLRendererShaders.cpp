@@ -1,4 +1,5 @@
 #include "okay/Render/GLRenderer.hpp"
+#include "okay/Debug/RenderStats.hpp"   // ShaderBuildScope: shader build count and time (tools/render_bench)
 #include "okay/Render/Lighting.hpp"
 #include "okay/Render/Culling.hpp"
 #include "okay/Render/MeshHash.hpp"
@@ -409,7 +410,7 @@ GLuint compile(GLenum type, const char* src) {
     }
     GLuint s = g.CreateShader(type);
     g.ShaderSource(s, 1, &src, nullptr);
-    g.CompileShader(s);
+    { ShaderBuildScope build; g.CompileShader(s); }
     GLint ok = 0; g.GetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) { char log[512]; g.GetShaderInfoLog(s, 512, nullptr, log); Log::Error("[gl] shader: ", log); g.DeleteShader(s); return 0; }
     return s;
@@ -512,7 +513,7 @@ GLuint buildQuadProgram(const char* fragSrc) {
     GLuint prog = g.CreateProgram();
     g.AttachShader(prog, vs); g.AttachShader(prog, fs);
     g.BindAttribLocation(prog, 0, "aPos");
-    g.LinkProgram(prog);
+    { ShaderBuildScope build; g.LinkProgram(prog); }
     GLint ok = 0; g.GetProgramiv(prog, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) { char log[512]; g.GetProgramInfoLog(prog, 512, nullptr, log); Log::Error("[gl] post link: ", log); g.DeleteProgram(prog); return 0; }

@@ -147,4 +147,31 @@ private:
     GpuTimer* m_timer;
 };
 
+/// Shader builds this process has done (compile and link calls of the renderers: GL compile and link, D3DCompile,
+/// OkayShader's compiler), with the wall time spent inside those calls. For benchmarks (tools/render_bench): read it
+/// before and after a run. A driver may defer part of its work to the first draw; a benchmark's first-frame time
+/// catches that. Thread-safe.
+struct ShaderBuildTotals {
+    std::uint64_t builds = 0;
+    double ms = 0.0;
+};
+ShaderBuildTotals ShaderBuildsSoFar();
+/// Times one shader build while alive and adds it to ShaderBuildsSoFar().
+class ShaderBuildScope {
+public:
+    ShaderBuildScope();
+    ~ShaderBuildScope();
+    ShaderBuildScope(const ShaderBuildScope&) = delete;
+    ShaderBuildScope& operator=(const ShaderBuildScope&) = delete;
+private:
+    std::int64_t m_startNs;
+};
+/// Run one shader build call inside a ShaderBuildScope and return its result: FAILED(TimedShaderBuild([&] { return
+/// D3DCompile(...); })).
+template <class F>
+auto TimedShaderBuild(F&& call) -> decltype(call()) {
+    ShaderBuildScope scope;
+    return call();
+}
+
 } // namespace okay

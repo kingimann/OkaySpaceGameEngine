@@ -121,15 +121,18 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
             const Vec3& p = V[corner[k]];
             if (uvs) { tu[k] = mesh.uvs[corner[k]].x; tv[k] = mesh.uvs[corner[k]].y; }
             else if (ax >= ay && ax >= az) { tu[k] = p.z + 0.5f; tv[k] = p.y + 0.5f; }
-            else if (ay >= az) { tu[k] = p.x + 0.5f; tv[k] = p.z + 0.5f; }
+            else if (ay >= ax && ay >= az) { tu[k] = p.x + 0.5f; tv[k] = p.z + 0.5f; }
             else { tu[k] = p.x + 0.5f; tv[k] = p.y + 0.5f; }
         }
         const Vec3 e1 = V[corner[1]] - a, e2 = V[corner[2]] - a;
         const float du1 = tu[1] - tu[0], dv1 = tv[1] - tv[0], du2 = tu[2] - tu[0], dv2 = tv[2] - tv[0];
         const float det = du1 * dv2 - du2 * dv1;
-        Vec3 tan = std::fabs(det) > 1e-12f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
+        // The old renderers' limits (GLRenderer, D3D11Renderer, the software renderer): uv deltas whose determinant is at
+        // most 1e-8 (a face whose projected uvs nearly collapse) take the first edge as the tangent; a tangent of length at
+        // most 1e-6 becomes +x.
+        Vec3 tan = std::fabs(det) > 1e-8f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
         const float tl = tan.Magnitude();
-        tan = tl > 1e-8f ? tan * (1.0f / tl) : Vec3{1, 0, 0};
+        tan = tl > 1e-6f ? tan * (1.0f / tl) : Vec3{1, 0, 0};
         for (int k = 0; k < 3; ++k) {
             const int vi = corner[k];
             const Vec3& p = V[vi];

@@ -231,6 +231,30 @@ int main() {
         CHECK(verts.size() == 6 && idx.size() == 2 && idx[0] != idx[1]);
     }
 
+    {
+        TEST_STEP("ExpandMesh: projected uvs and the face tangent follow the old renderers' rules");
+        // A thin sliver without uvs: its projected uv deltas have a determinant of 1e-9 (above the 1e-12 this copy used, at
+        // most the old renderers' 1e-8), so the tangent is the first edge, (1e-4, 0, 2e-5) made unit length, not the +x the
+        // uv formula would give.
+        Mesh m;
+        m.vertices = {Vec3{0, 0, 0}, Vec3{1e-4f, 0, 2e-5f}, Vec3{0, 0, 1e-5f}};
+        m.triangles = {0, 1, 2};   // face normal along y: uvs = (x + 0.5, z + 0.5)
+        std::vector<float> out;
+        ExpandMesh(m, out);
+        CHECK(out.size() == 3 * 15);
+        if (out.size() == 3 * 15) {
+            CHECK(std::fabs(out[9] - 0.5f) < 1e-6f && std::fabs(out[10] - 0.5f) < 1e-6f);   // corner 0's projected uv
+            const float ex = 1e-4f / std::sqrt(1e-8f + 4e-10f), ez = 2e-5f / std::sqrt(1e-8f + 4e-10f);
+            CHECK(std::fabs(out[6] - ex) < 1e-3f && std::fabs(out[7]) < 1e-4f && std::fabs(out[8] - ez) < 1e-3f);   // tangent = edge 1
+        }
+        // The axis rule on a tie of the y and z components: y wins (x + 0.5, z + 0.5), as GLRenderer.
+        Mesh tie;
+        tie.vertices = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, -1}};
+        tie.triangles = {0, 1, 2};
+        ExpandMesh(tie, out);
+        CHECK(out.size() == 3 * 15 && std::fabs(out[2 * 15 + 9] - 0.5f) < 1e-6f && std::fabs(out[2 * 15 + 10] - (-0.5f)) < 1e-6f);
+    }
+
     const bool haveBgfx = BackendCompiled(Backend::Noop);
     std::printf("  bgfx in this build: %s\n", haveBgfx ? "yes" : "no (OKAY_RENDERER_BGFX=OFF)");
     if (haveBgfx) {

@@ -5773,3 +5773,82 @@ them). Error codes OS2170 to OS2175.
   and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
   twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
   found.
+
+## P. Profile-guided builds, whole-program removal and code alignment (2026-12-05)
+
+Owner goal (2026-12-05): compiled OkayScript faster than fully optimized C++ with the same algorithms, without giving
+up memory safety, type safety, correctness or any of the three targets. This section is the profile, whole-program and
+layout part of that work (branch `claude2/okayscript-pgo-lto`). Our own design and code, written from K. Pettis and
+R. C. Hansen, "Profile Guided Code Positioning" (PLDI 1990), T. Ball and J. R. Larus, "Optimally Profiling and Tracing
+Programs" (1994), and the general instrument, train, rebuild scheme; nothing taken from another compiler or another
+profile format.
+
+### P.1 The profile
+
+- **Commands.** `okayscript build --profile-generate[=<file>]` adds one counter to the start of every block of every
+  function, in the IR the front end made, before any optimization. The program writes the counters when `main`
+  returns, from a fini function (`__okay_fini_.profile`) in OkayCodegen IR: `openat`, `write`, `close` system calls on
+  Linux (x64 and arm64 numbers), `CreateFileW`, `WriteFile`, `CloseHandle` on Windows. `--profile-use <file>` reads it.
+  The default file is the program's name with `.profile` added. `--profile-generate` with `--emit obj` is refused (an
+  object has no `main` to write at the end).
+- **File format** (ours): a text head `okayprof 1 <offset> <counters> <functions>`, one line per function
+  `f <IR hash> <blocks> <name>`, then the counters as little-endian 64-bit numbers at an 8-aligned offset. The file is
+  the bytes of one global, so the writer is a single `write`.
+- **Matching.** A function gets its counts only when its name, its block count and a hash of its IR (the optimizer's
+  own fingerprint, plus its parameters) all match. A function whose code changed is reported by name ("changed since
+  the training run") and built as without a profile; a cut, damaged or missing file is reported and ignored. The same
+  source gives the same IR on every target, so a profile made on linux-x64 is used by a linux-arm64 or windows-x64
+  build.
+- **Counts through the optimizer.** A new `Block::count` (-1: unknown) and `Function::profiled`. The inliner gives each
+  copied block the callee's count scaled by the call's share of the callee's runs; after the passes, blocks they made
+  get counts from their neighbours (one predecessor or one successor with a known count). Counters are plain loads and
+  stores, not atomic: with threads a few counts can be lost, which only makes the profile less exact.
+
+### P.2 What the counts change
+
+- **Inlining** (`opt/inline.cpp`, through `ProfileWeights` only): a call in a block that never ran is not inlined
+  unless it is tiny; a call in one of the hottest blocks (the ones that make 99% of all counted block runs) is treated
+  as a loop call (the larger loop-leaf limit).
+- **Register allocation** (`ir/ir.cpp` `assignRegs`): a use counts `1 + 8 * count / entry count` (capped at 2^30)
+  instead of `8^loop depth`. A cap of 2^20 was tried first; it made every hot value tie and spilled matmul's inner
+  temporary, so the cap is 2^30.
+- **Block positioning** (Pettis and Hansen): chains joined along the heaviest edges, so the common successor of a
+  branch falls through. Our two measured choices: the edge to the block that already follows counts four times its
+  weight (the order the passes left keeps each loop together and changes only where the profile clearly favours the
+  other side), and the chains keep the order of their first blocks. Pettis and Hansen's greedy chain order and
+  moving never-run chains to the end were both measured (best of 7, interleaved, all 19 benchmarks): they moved hot
+  loops apart and made map, particles and raster 4 to 9% slower, with no benchmark faster beyond noise. A jump back to
+  an earlier block (a loop's back edge) is never made a fall-through.
+- **Function order** (Pettis and Hansen's procedure positioning, executables only): call-graph edges, heaviest first,
+  join groups so the caller and callee sit close; groups hottest first; functions that never ran last.
+
+### P.3 Whole-program removal
+
+The front end lowers every module and the `okay.*` library into one Module, so the compiler already sees the whole
+program: inlining across modules has always happened. New: `opt::removeUnused` (`--release` only) keeps what is
+reachable from the roots (`main`, every `__okay_init_*`, `__okay_fini_*`, `__okay_standin_*` function and every
+`__okay_*` global the back end looks for; in an object, every function or global that is not local) through calls,
+address-of, global loads and stores and global relocations, and drops the rest. A debug build keeps everything (a
+stack trace and the debugger can name every function). Tests: a function nothing calls is gone from a `--release`
+program and present in a debug build; an `export "C"` function stays in an object; an unexported unused one does not.
+
+### P.4 Code alignment (x86-64)
+
+Each function starts at a multiple of 16 bytes (the padding follows the previous function's last jump or return, so it
+never runs); in `--release`, the top of each loop (a block a later block jumps back to) does too, with multi-byte NOPs
+(with a profile, only loops whose top runs at least 4 times per call). Not on arm64: there every instruction is 4
+bytes, and padding would be NOP instructions for nothing measured. Without this, a benchmark's time could move by 5 to
+10% from one unrelated change (particles' hot loop at 0x722 against 0x260 was measured).
+
+### P.5 Not done, and why
+
+- **Struct field reordering** (fewer padding bytes, hot fields together): not done. The structs of the benchmarks have
+  almost no padding to win (TriangleRows starts with a bool, Record ends with one), and the checker (`Check.cpp`, not
+  this branch's file) does not mark the structs that must keep their layout: interop and system-call structs (for
+  example `statx`) are passed by pointer without a mark. Doing it safely needs that mark first.
+- **Hot and cold splitting** into a separate section: blocks that never ran go no further than the order of P.2; a real
+  split moves them out of the function, which the selector and the unwind tables (`.eh_frame`) do not support yet.
+- **An internal calling convention** for functions nothing outside calls (more argument registers, fewer saved
+  registers): it needs the instruction selector (`x64/select.cpp`), another agent's file in this round.
+- **Prefetching**: not tried.
+- **Struct of arrays** stays a design item.

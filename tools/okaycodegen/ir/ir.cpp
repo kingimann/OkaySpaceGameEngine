@@ -525,9 +525,16 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             for (int s : succs[static_cast<std::size_t>(bi)])
                 if (s <= bi)
                     for (int k = s; k <= bi; ++k) depth[static_cast<std::size_t>(k)] += 1;
+        // With a profile (opt/profile.hpp) the block's count says how often it runs per call: 8 per run of the entry,
+        // so a block run once per call weighs about what a block outside any loop did, and a loop's blocks by their
+        // real trip counts (at most 2^30, so the sums cannot overflow).
+        const long long entry = f.profiled && !f.blocks.empty() ? std::max<long long>(f.blocks[0].count, 1) : 1;
         for (int bi = 0; bi < nb; ++bi) {
             long long w = 1;
             for (int d = 0; d < depth[static_cast<std::size_t>(bi)] && d < 4; ++d) w *= 8;
+            const long long count = f.blocks[static_cast<std::size_t>(bi)].count;
+            if (f.profiled && count >= 0)
+                w = 1 + static_cast<long long>(std::min<long double>(8.0L * count / entry, 1 << 30));
             auto add = [&](int r) {
                 if (r >= 0 && r < nregs) weight[static_cast<std::size_t>(r)] += w;
             };

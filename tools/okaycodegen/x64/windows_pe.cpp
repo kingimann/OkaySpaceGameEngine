@@ -371,7 +371,10 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
         error = "a System V program for Windows needs ExitProcess among its imports";
         return false;
     }
-    for (const Function& f : m.funcs) selectFunction(im, f, Target::SysVOnWindows);
+    for (const Function& f : m.funcs) {
+        padCode(im, 16);  // each function at a multiple of 16 bytes, as in a Linux program (design note P.4)
+        selectFunction(im, f, Target::SysVOnWindows);
+    }
     if (im.bad) {
         error = im.why;
         return false;

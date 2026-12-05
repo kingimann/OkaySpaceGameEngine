@@ -15,6 +15,7 @@
 // copied unchanged, so the results are the same bits.
 // The callee itself is never removed: other files may still call it.
 #include "opt/opt.hpp"
+#include "opt/profile.hpp"
 
 #include <algorithm>
 #include <set>
@@ -182,9 +183,11 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
     }
 
     std::vector<Block> copies;
+    const std::int64_t site = caller.blocks[bi].count;  // a profile's counts (opt/profile.hpp), scaled to this call
     for (const Block& cb : callee.blocks) {
         Block nb;
         nb.name = rename[cb.name];
+        if (caller.profiled && callee.profiled) nb.count = scaledCount(cb.count, callee.blocks[0].count, site);
         for (const Inst& src : cb.code) {
             Inst in = src;
             if (in.dst >= 0) in.dst += base;
@@ -219,6 +222,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
     Block after;
     after.name = cont;
     after.code = std::move(tail);
+    after.count = site;
     caller.blocks.insert(caller.blocks.begin() + static_cast<std::ptrdiff_t>(bi) + 1, std::make_move_iterator(copies.begin()),
                          std::make_move_iterator(copies.end()));
     caller.blocks.insert(caller.blocks.begin() + static_cast<std::ptrdiff_t>(bi + 1 + callee.blocks.size()), std::move(after));
@@ -234,6 +238,7 @@ void inlineCalls(Module& m) {
     for (const Function& f : m.funcs)
         if (candidate(f, localData)) body.emplace(f.name, f);
     if (body.empty()) return;
+    const ProfileWeights weights(m);  // with a profile (opt/profile.hpp): how hot each call site is
     for (Function& caller : m.funcs) {
         if (!understood(caller)) continue;
         // registers that hold the address of one of the caller's stack slots, or a fixed distance into one
@@ -276,9 +281,11 @@ void inlineCalls(Module& m) {
                     constArg = constArg || o.kind == Operand::Kind::Imm;
                     slotArg = slotArg || isSlot(o);
                 }
-                const bool hot = loops.count(caller.blocks[bi].name) > 0;
+                const Heat heat = weights.callSite(caller, caller.blocks[bi]);
+                if (heat == Heat::Cold && size > kAlwaysInline) continue;  // never ran in the training run
+                const bool hot = loops.count(caller.blocks[bi].name) > 0 || heat == Heat::Hot;
                 if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf) &&
-                    !(slotArg && size <= kInlineSlotArg) && !(hot && leaf && size <= kInlineLoopLeaf))
+                    !(slotArg && size <= kInlineSlotArg) && !(hot && (leaf || heat == Heat::Hot) && size <= kInlineLoopLeaf))
                     continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;

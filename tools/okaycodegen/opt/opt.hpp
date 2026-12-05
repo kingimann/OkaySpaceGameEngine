@@ -104,6 +104,11 @@ void placeColdBlocks(Function& f);
 // loop-invariant code motion (level 2) and at the end.
 void rotateLoops(Function& f);
 
+// Whole-program removal (opt/unused.cpp): the functions and globals nothing reaches from the program's roots (main, the
+// init and fini functions, names starting with "__okay_", and in an object file whatever is not localSym) are dropped.
+// Returns how many functions went. Run it on a whole program after optimizeModule (inlining leaves callees unused).
+int removeUnused(Module& m, bool objectFile);
+
 // Liveness of registers at block boundaries (in[b][r] is 1 when r may be read before it is written, starting at the
 // top of block b). Returns false, and fills nothing, when the function is too big to afford the tables.
 struct Liveness {

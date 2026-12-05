@@ -11,6 +11,11 @@
 #   ONLY="vec3_bench noise_bench" run_compare.sh   some of them
 #   KEEP=<dir> run_compare.sh            keep the programs (NAME.okay.bin, NAME.cpp.bin) in <dir>
 #   OKFLAGS="--release" (default)        the okayscript build flags
+#   QUICK=1 run_compare.sh               only the two first columns (OkayScript --release, g++ -O2)
+# Without QUICK the table has more columns, each checked for the same output (design note P):
+#   g++ -O3, g++ -O2 -flto, g++ PGO (-O2 -fprofile-generate, one training run, -O2 -fprofile-use) and OkayScript PGO
+#   (--profile-generate, one training run, --profile-use): both PGO builds train on the same run they are timed on.
+# Each time is the best of RUNS runs; "spread" is (slowest - best) / best of the OkayScript --release runs.
 set -u
 cd "$(dirname "$0")"
 OK="${1:-../../build/okayscript}"
@@ -28,14 +33,15 @@ fail=0
 best() {  # best CPU seconds (user + system) of RUNS runs of $1: less disturbed by other load than the wall clock
   python3 -c '
 import os, subprocess, sys
-best = None
+best = worst = None
 for _ in range(int(sys.argv[2])):
     p = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
     _, status, use = os.wait4(p.pid, 0)
     if status != 0: sys.exit("the program failed")
     d = use.ru_utime + use.ru_stime
     best = d if best is None or d < best else best
-print("%.4f" % best)' "$1" "$RUNS"
+    worst = d if worst is None or d > worst else worst
+print("%.4f %.4f" % (best, worst))' "$1" "$RUNS"
 }
 names=()
 if [[ -n "${ONLY:-}" ]]; then
@@ -44,6 +50,13 @@ else
   for okay in *.okay; do names+=("${okay%.okay}"); done
 fi
 rows=()
+# same_output LABEL BIN: run the program once; its output must be the C++ one's (else 1)
+same_output() {
+  "$2" > "$OUT/$1.out" || { echo "FAIL $name: $1 did not run"; return 1; }
+  if ! cmp -s "$OUT/$1.out" "$OUT/$name.cpp.out"; then
+    echo "FAIL $name: $1 output differs from C++"; diff "$OUT/$1.out" "$OUT/$name.cpp.out" | head -5; return 1
+  fi
+}
 for name in "${names[@]}"; do
   # shellcheck disable=SC2086
   if ! "$OK" build "$name.okay" -o "$OUT/$name.okay.bin" $OKFLAGS; then
@@ -51,7 +64,8 @@ for name in "${names[@]}"; do
   fi
   cpp="$name.cpp"
   [[ -f "$cpp" ]] || cpp="../../../../tests/okayscript_compare/bench/$name.cpp"
-  if ! "$CXX" -std=c++17 -O2 -I ../../../../engine/include -o "$OUT/$name.cpp.bin" "$cpp"; then
+  CXXI=("$CXX" -std=c++17 -I ../../../../engine/include)
+  if ! "${CXXI[@]}" -O2 -o "$OUT/$name.cpp.bin" "$cpp"; then
     echo "FAIL $name: g++"; fail=$((fail + 1)); continue
   fi
   "$OUT/$name.okay.bin" > "$OUT/$name.okay.out"
@@ -60,19 +74,57 @@ for name in "${names[@]}"; do
     echo "FAIL $name: the checksums differ"; diff "$OUT/$name.okay.out" "$OUT/$name.cpp.out"; fail=$((fail + 1)); continue
   fi
   echo "same $name: $(tr '\n' ' ' < "$OUT/$name.okay.out")"
-  rows+=("$name $(best "$OUT/$name.okay.bin") $(best "$OUT/$name.cpp.bin")")
+  row="$name $(best "$OUT/$name.okay.bin") $(best "$OUT/$name.cpp.bin")"
+  if [[ -z "${QUICK:-}" ]]; then
+    ok=1
+    "${CXXI[@]}" -O3 -o "$OUT/$name.o3.bin" "$cpp" && same_output o3 "$OUT/$name.o3.bin" || ok=0
+    "${CXXI[@]}" -O2 -flto -o "$OUT/$name.lto.bin" "$cpp" && same_output lto "$OUT/$name.lto.bin" || ok=0
+    rm -rf "$OUT/$name.gcda"
+    "${CXXI[@]}" -O2 -fprofile-generate="$OUT/$name.gcda" -o "$OUT/$name.gpg.bin" "$cpp" &&
+      "$OUT/$name.gpg.bin" > /dev/null &&
+      "${CXXI[@]}" -O2 -fprofile-use="$OUT/$name.gcda" -fprofile-correction -Wno-missing-profile -o "$OUT/$name.gpgo.bin" "$cpp" &&
+      same_output gpgo "$OUT/$name.gpgo.bin" || ok=0
+    # shellcheck disable=SC2086
+    "$OK" build "$name.okay" -o "$OUT/$name.opg.bin" $OKFLAGS --profile-generate="$OUT/$name.okprof" &&
+      same_output opg "$OUT/$name.opg.bin" &&
+      "$OK" build "$name.okay" -o "$OUT/$name.opgo.bin" $OKFLAGS --profile-use "$OUT/$name.okprof" &&
+      same_output opgo "$OUT/$name.opgo.bin" || ok=0
+    if [[ "$ok" == 0 ]]; then fail=$((fail + 1)); continue; fi
+    row="$row $(best "$OUT/$name.o3.bin") $(best "$OUT/$name.lto.bin") $(best "$OUT/$name.gpgo.bin") $(best "$OUT/$name.opgo.bin")"
+  fi
+  rows+=("$row")
 done
 printf '%s\n' "${rows[@]}" | python3 -c '
 import math, sys
 rows = [l.split() for l in sys.stdin if l.strip()]
 if not rows: sys.exit(0)
-print("| benchmark | OkayScript s | C++ -O2 s | ratio |")
-print("|---|---|---|---|")
-logs = []
-for name, o, c in rows:
-    r = float(o) / max(float(c), 1e-9)
-    logs.append(math.log(r))
-    print("| %s | %s | %s | %.2f |" % (name, o, c, r))
-print("| geometric mean | | | %.2f |" % math.exp(sum(logs) / len(logs)))
+full = len(rows[0]) > 5
+def gm(xs): return math.exp(sum(math.log(x) for x in xs) / len(xs))
+if not full:
+    print("| benchmark | OkayScript s | C++ -O2 s | ratio | spread |")
+    print("|---|---|---|---|---|")
+else:
+    print("| benchmark | OkayScript s | C++ -O2 s | ratio | spread | g++ -O3 s | g++ -O2 -flto s | g++ PGO s | OkayScript PGO s | PGO ratio | OkayScript PGO / g++ PGO |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+cols = {"r": [], "pr": [], "pp": [], "o3": [], "lto": [], "gp": []}
+for row in rows:
+    name = row[0]
+    v = [float(x) for x in row[1:]]
+    ok, okw, c = v[0], v[1], max(v[2], 1e-9)
+    r = ok / c
+    cols["r"].append(r)
+    spread = "%.0f%%" % (100 * (okw - ok) / max(ok, 1e-9))
+    if not full:
+        print("| %s | %.4f | %.4f | %.2f | %s |" % (name, ok, c, r, spread))
+        continue
+    o3, lto, gp, op = v[4], v[6], max(v[8], 1e-9), v[10]
+    cols["pr"].append(op / c); cols["pp"].append(op / gp)
+    cols["o3"].append(o3 / c); cols["lto"].append(lto / c); cols["gp"].append(gp / c)
+    print("| %s | %.4f | %.4f | %.2f | %s | %.4f | %.4f | %.4f | %.4f | %.2f | %.2f |" % (name, ok, c, r, spread, o3, lto, gp, op, op / c, op / gp))
+if not full:
+    print("| geometric mean | | | %.2f | |" % gm(cols["r"]))
+else:
+    print("| geometric mean (ratio to g++ -O2) | | | %.2f | | %.2f | %.2f | %.2f | | %.2f | %.2f |" % (
+        gm(cols["r"]), gm(cols["o3"]), gm(cols["lto"]), gm(cols["gp"]), gm(cols["pr"]), gm(cols["pp"])))
 print("(best of %s runs each, CPU seconds)" % sys.argv[1])' "$RUNS"
 exit $(( fail > 0 ))

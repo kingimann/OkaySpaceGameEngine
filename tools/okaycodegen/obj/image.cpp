@@ -3,6 +3,8 @@
 // The trace table (moved here from x64/linux_elf.cpp so every target's executable writer fills it the same way).
 #include "obj/image.hpp"
 
+#include <set>
+
 namespace okaycodegen {
 
 void fillJumpTables(Image& im, std::vector<JumpTable>& tables) {
@@ -101,6 +103,34 @@ void layoutData(Image& im, const Module& m) {
     }
 }
 
+void padCode(Image& im, std::size_t align) {
+    if (align < 2) return;
+    if (im.arch == Arch::Arm64) {
+        while (im.bytes.size() % align) {
+            for (unsigned char c : {0x1F, 0x20, 0x03, 0xD5}) u8(im, c);
+        }
+        return;
+    }
+    // the NOP of each length 1 to 9: 90; 66 90; 0F 1F 00; 0F 1F 40 00; 0F 1F 44 00 00; 66 0F 1F 44 00 00;
+    // 0F 1F 80 00000000; 0F 1F 84 00 00000000; 66 0F 1F 84 00 00000000
+    static const std::vector<std::vector<unsigned char>> nops = {
+        {0x90},
+        {0x66, 0x90},
+        {0x0F, 0x1F, 0x00},
+        {0x0F, 0x1F, 0x40, 0x00},
+        {0x0F, 0x1F, 0x44, 0x00, 0x00},
+        {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00},
+        {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00},
+        {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
+    std::size_t gap = (align - im.bytes.size() % align) % align;
+    while (gap > 0) {
+        const std::size_t n = gap < nops.size() ? gap : nops.size();
+        for (unsigned char c : nops[n - 1]) u8(im, c);
+        gap -= n;
+    }
+}
+
 bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
                 std::vector<std::string>& finis) {
     if (!im.labels.count("main")) {
@@ -109,7 +139,12 @@ bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<s
     }
     entry = im.bytes.size();
     im.labels["_start"] = entry;
+    // functions only: a block's label starts with its function's name (blockLabel), and a block is not called
+    std::set<std::string> funcs;
+    for (const Image::Pub& p : im.pubs)
+        if (p.func) funcs.insert(p.name);
     for (const auto& kv : im.labels) {
+        if (!funcs.count(kv.first)) continue;
         if (kv.first.compare(0, 12, "__okay_init_") == 0) inits.push_back(kv.first);
         if (kv.first.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), kv.first);
     }

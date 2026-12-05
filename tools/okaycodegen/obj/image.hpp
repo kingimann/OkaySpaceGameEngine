@@ -152,6 +152,11 @@ inline bool isMemoryOp(Inst::Op op) {
            op == Inst::Op::Store || op == Inst::Op::GLoad || op == Inst::Op::GStore;
 }
 
+// No-operation instructions up to the next multiple of `align` bytes (a power of two): on x86-64 the multi-byte NOP
+// forms of the Intel and AMD manuals (NOP r/m, 0F 1F /0, with an operand size prefix), longest first, so a gap takes
+// at most two instructions; on AArch64 NOP (D503201F) words.
+void padCode(Image& im, std::size_t align);
+
 // The walk every target's instruction selection makes over a function's code: each block's label is set at its first
 // byte, then each instruction goes to `mem(in, localOffset)` if it is a memory instruction (a Local gets the next of
 // `localOff`, in order) or else to `other(in, spill, reload)` with its register homes' spill and reload lists. Ends by
@@ -164,6 +169,7 @@ void selectBlocks(Image& im, const Function& f, std::size_t start, const std::ve
     std::size_t localIndex = 0;
     for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
         const Block& b = f.blocks[bi];
+        if (b.align > 1) padCode(im, static_cast<std::size_t>(b.align));
         im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
         for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
             const Inst& in = b.code[ii];

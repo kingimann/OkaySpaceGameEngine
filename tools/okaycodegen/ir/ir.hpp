@@ -188,6 +188,14 @@ void forEachSuccessor(I& in, F&& f) {
 struct Block {
     std::string name;
     std::vector<Inst> code;
+    // How many times the block ran in the training run of a profile (okayscript build --profile-use, opt/profile.hpp),
+    // or -1 when that is not known: no profile, or a block a pass made. A pass that moves or joins blocks keeps it, the
+    // inliner scales a callee's counts to the call (opt/inline.cpp). Only the profile passes read it; without a profile
+    // every count is -1 and the code is the same as before.
+    std::int64_t count = -1;
+    // Start the block at a multiple of this many bytes (the top of a hot loop, opt/profile.hpp alignLoops); 0 or 1:
+    // anywhere. The selectors pad with no-operation instructions in front of it (obj/image.hpp selectBlocks).
+    int align = 0;
 };
 
 struct Function {
@@ -200,6 +208,8 @@ struct Function {
     // The front end's promise that memory is plain: no load is volatile, and no other thread writes what this function
     // reads except across a call. opt/cse.cpp may then merge loads, and opt/licm.cpp move them out of loops.
     bool plainLoads = false;
+    // The block counts (Block::count) come from a profile that matched this function's IR (opt/profile.hpp).
+    bool profiled = false;
     std::vector<int> fpParams;       // vreg that receives float parameter register 0, 1, ...
     std::vector<int> fpParamWidths;  // 4 or 8 for each of those
     std::vector<Block> blocks;

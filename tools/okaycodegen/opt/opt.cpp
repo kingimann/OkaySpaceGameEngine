@@ -1,4 +1,5 @@
 #include "opt/opt.hpp"
+#include "opt/profile.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -79,6 +80,8 @@ void scalarRounds(Function& f) {
 }
 
 }  // namespace
+
+std::uint64_t irHash(const Function& f) { return mix(mix(fingerprint(f), f.params), f.fpParams.size()); }  // opt/profile.hpp
 
 static void optimizeMore(Module& m);  // level 2: inlining and loop-invariant code motion
 

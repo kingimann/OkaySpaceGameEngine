@@ -52,7 +52,7 @@ Module mixedArguments() {
     Inst ret;
     ret.op = Inst::Op::Ret;
     ret.a = Operand::vreg(3);
-    f.blocks.push_back(Block{"entry", {toInt, add, ret}});
+    f.blocks.push_back(Block{"entry", {toInt, add, ret}, -1, 0});
     Function m;
     m.name = "main";
     Inst toDouble;
@@ -72,7 +72,7 @@ Module mixedArguments() {
     Inst mret;
     mret.op = Inst::Op::Ret;
     mret.a = Operand::vreg(1);
-    m.blocks.push_back(Block{"entry", {toDouble, call, mret}});
+    m.blocks.push_back(Block{"entry", {toDouble, call, mret}, -1, 0});
     Module mod;
     mod.funcs = {f, m};
     return mod;

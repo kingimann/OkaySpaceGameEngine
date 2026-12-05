@@ -100,7 +100,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 
 ```text
 okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
-                             [--emit exe|obj]
+                             [--emit exe|obj] [--profile-generate[=<file>]] [--profile-use <file>]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -116,6 +116,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |
 | `--map <file>` | write a link map: every function and data symbol and the module it came from | none |
 | `--emit exe` / `--emit obj` | an executable, or a relocatable object for a C or C++ program | `exe` |
+| `--profile-generate[=<file>]` | a program that counts what runs and writes the counts to `<file>` when `main` returns ([below](#profile-guided-builds---profile-generate---profile-use)) | off; the file is `<output>.profile` |
+| `--profile-use <file>` | optimize with the counts of a training run | off |
 | `--windows-stand-ins` | test only, with `--target windows-x64` (below) | off |
 
 Options can come before or after the file name. The output name rules, exactly as `Driver.cpp` writes them:
@@ -128,7 +130,7 @@ Options can come before or after the file name. The output name rules, exactly a
 | `game.txt` (no `.okay`) | linux | `game.txt.out` |
 
 A Linux program is a static ELF file with no C library and no interpreter (about 189 KB for hello world, because the
-whole standard library is linked; there is no dead-function removal yet). A Windows program is a PE32+ console
+whole standard library is linked in a debug build; `--release` leaves out what the program never reaches, [below](#whole-program-removal---release)). A Windows program is a PE32+ console
 program that imports only `kernel32.dll`. Example, as run:
 
 ```text
@@ -287,6 +289,48 @@ print(Grow(big))
 A panic prints `panic: <message>` and one `at function (file:line:col)` line per frame on standard error, and the
 process ends with exit code 70. For wrapping on purpose in a debug build, write the wrapping operators `+%`, `-%`, `*%`
 (see [Data Types and Variables](Data-Types-and-Variables)).
+
+## Profile-guided builds: --profile-generate, --profile-use
+
+**Status: Implemented** on all three targets (linux-x64 tested natively, windows-x64 through the kernel32 stand-ins,
+linux-arm64 in the simulator, which has no files: there the instrumented program runs but cannot write its profile).
+Design note section P (`docs/scripting/okayscript_systems_design.md`).
+
+A profile-guided build happens in three steps:
+
+```text
+okayscript build --release --profile-generate game.okay -o game     # 1. a program that counts what runs
+./game                                                              # 2. a training run: writes game.profile
+okayscript build --release --profile-use game.profile game.okay -o game   # 3. the build that uses the counts
+```
+
+- `--profile-generate` adds a counter to every block of every function. When `main` returns, the program writes the
+  counts to `<output>.profile` (`--profile-generate=<file>` names another file; a relative name is taken from the
+  folder the program runs in). A program that ends in a panic, or ends itself before `main` returns, writes nothing. With threads, a few
+  counts can be lost (the counters are plain additions); that only makes the profile a little less exact. Each run
+  writes the file afresh.
+- `--profile-use <file>` gives the counts to the optimizer: hot call sites are inlined more readily and calls that
+  never ran are not inlined; the hot successor of each branch is placed right after it, so the hot path runs straight
+  through where the counts clearly favour it; functions that call each other often are placed next to each other and
+  functions that never ran go to the end of the program; the register allocator keeps the values of the hottest blocks
+  in registers first.
+- Build both times with the same options (`--release` with `--release`). Each function's line in the profile carries
+  a hash of its code, so a function whose source changed since the training run is built as if there were no profile,
+  with a warning; a damaged or missing profile file is reported and the build goes on without it. A profile never
+  changes what a program does, only how fast: the tests check the output with and without one.
+- Not with `--emit obj` (an object has no end of the program to write the profile at).
+
+## Whole-program removal (--release)
+
+**Status: Implemented.** The compiler always sees the whole program: every module and the parts of `okayscript/okay`
+it imports are compiled together, so calls between modules are inlined like calls inside one. With `--release` the
+functions and data nothing reaches from `main` (and from the global objects' set-up and clean-up) are left out of the
+program. An object (`--emit obj`) keeps its `export "C"` functions and everything they reach. A debug build keeps
+everything.
+
+On x86-64, every function starts at a multiple of 16 bytes, and with `--release` so does the top of every loop (the
+padding is NOP instructions that never run or run once per loop entry). This keeps a program's speed from moving by
+several percent with unrelated changes elsewhere in it. Not on linux-arm64.
 
 ## Looking inside: --ir, --asm, --map
 

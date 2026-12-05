@@ -37,7 +37,12 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
-    for (const Function& f : m.funcs) selectFunction(im, f);
+    // each function starts at a multiple of 16 bytes (the padding sits after the previous function's last jump or
+    // return, so it never runs): a function's first fetch block holds its first instructions (design note P.4)
+    for (const Function& f : m.funcs) {
+        padCode(im, 16);
+        selectFunction(im, f);
+    }
     std::size_t entry = 0;
     std::vector<std::string> inits, finis;
     if (!beginStart(im, error, entry, inits, finis)) return {};

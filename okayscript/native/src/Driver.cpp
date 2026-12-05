@@ -22,12 +22,15 @@
 #include "Frontend.hpp"
 #include "Lower.hpp"
 #include "Lsp.hpp"
+#include "Profile.hpp"
 #include "StdFiles.hpp"
 #include "Target.hpp"
 #include "WindowsOs.hpp"
 
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
+#include "opt/opt.hpp"
+#include "opt/profile.hpp"
 #include "x64/linux_elf.hpp"
 #include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
@@ -71,6 +74,7 @@ struct Options {
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    ProfileOptions profile;  // --profile-generate, --profile-use (Profile.hpp)
     std::vector<std::string> runArgs;
 };
 
@@ -78,7 +82,7 @@ int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [--release]\n"
-                 "                        [--emit exe|obj]\n"
+                 "                        [--emit exe|obj] [--profile-generate[=<file>]] [--profile-use <file>]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -92,7 +96,8 @@ int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
-         "                       [--map <file>] [--no-opt] [--emit exe|obj])\n"
+         "                       [--map <file>] [--no-opt] [--emit exe|obj]\n"
+         "                       [--profile-generate[=<file>]] [--profile-use <file>])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
@@ -216,9 +221,16 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     lower.objectFile = o.emitObj;
     lower.target = o.target;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
+    rc = ProfileBeforeOptimize(m, o.profile, o.target);
+    if (rc != 0) return rc;
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
+    // --release: what the whole program never reaches is left out (design note P; an object keeps its exports)
+    if (o.optimize && o.release) okaycodegen::opt::removeUnused(m, o.emitObj);
+    ProfileAfterOptimize(m, o.profile, !o.emitObj);
+    // --release on x86-64: each loop's top starts at a multiple of 16 bytes (design note P.4)
+    if (o.optimize && o.release && o.target != Target::LinuxArm64) okaycodegen::opt::alignLoops(m, 16, 4);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     if (o.printAsm && o.target == Target::LinuxX64) std::cout << okaycodegen::x64::listing(m);
     std::string error;
@@ -249,6 +261,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         okaycodegen::x64::PeOptions po;
         po.systemVInside = true;
         po.imports = Kernel32Imports(*p, po.importArgs);
+        if (o.profile.generate) AddProfileImports(po.imports, po.importArgs);
         po.stackReserve = 8u << 20;
         kernel32 = po.imports;
         if (o.standIns && po.imports.size() > WindowsImports(p->usesThreads).size()) {
@@ -397,6 +410,13 @@ int NativeMain(int argc, char** argv) {
             if (i + 1 >= argc) return Usage("--target needs a target (" + TargetNames() + ")");
             if (!ParseTarget(argv[++i], o.target))
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
+        } else if (a.compare(0, 18, "--profile-generate") == 0 && o.command == "build" &&
+                   (a.size() == 18 || a[18] == '=')) {
+            o.profile.generate = true;
+            if (a.size() > 19) o.profile.generatePath = a.substr(19);
+        } else if (a == "--profile-use" && o.command == "build") {
+            if (i + 1 >= argc) return Usage("--profile-use needs a profile file");
+            o.profile.usePath = argv[++i];
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
@@ -409,6 +429,9 @@ int NativeMain(int argc, char** argv) {
     }
     if (o.input.empty()) return Usage("no source file");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
+    if (o.profile.generate && o.emitObj) return Usage("--profile-generate makes a program (an object has no end to write the profile at)");
+    if (o.profile.generate && o.profile.generatePath.empty())
+        o.profile.generatePath = (o.output.empty() ? DefaultOutput(o.input, o.target) : o.output) + ".profile";
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
     if (o.command == "run" && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +

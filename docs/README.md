@@ -120,6 +120,7 @@ How the code is built, how the work is shared, and the replacement work.
 
 **Our own replacements for outside code**
 - [own_code_roadmap.md](status/own_code_roadmap.md): the plan and state for each library.
+- [okayscript_migration.md](status/okayscript_migration.md): the C++ to OkayScript migration tracker.
 - [THIRD_PARTY.md](status/THIRD_PARTY.md): what is ours and what is still outside code or assets.
 - [own_flip_proposal.md](status/own_flip_proposal.md) and [own_stack_rollout.md](status/own_stack_rollout.md): which own parts became the default, and in what order (history now: every flip in them is done except crypto).
 - UI: [OkayUI toolkit](ui/own_ui_toolkit.md), [OkayUI designs](ui/okayui_design.md), [OkayUI code editor](ui/own_ui_code_editor.md), [imgui_port_report.md](imgui_port_report.md).

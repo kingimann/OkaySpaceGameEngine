@@ -1,0 +1,9 @@
+module dynamic_foreach_assign
+
+void main() {
+    dynamic d = DynamicMap()
+    d["a"] = 1
+    foreach (v in d) {
+        d["b"] = 2
+    }
+}

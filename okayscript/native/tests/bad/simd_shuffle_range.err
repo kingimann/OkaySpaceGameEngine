@@ -1,0 +1,1 @@
+bad/simd_shuffle_range.okay:5:34: error OS2023: the lane number 4 is out of range (0 to 3)

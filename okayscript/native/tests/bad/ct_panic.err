@@ -1,0 +1,1 @@
+bad/ct_panic.okay:7:10: error OS2020: while running this at compile time: index out of bounds (index 4, length 4)

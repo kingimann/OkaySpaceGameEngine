@@ -39,7 +39,7 @@ API_JS_OUT = os.path.join(ROOT, "web", "okayjs", "src", "okay_api_data.js")
 # Lifecycle and engine-internal callbacks: the engine calls these, a script must not.
 SKIP_METHODS = {
     "Awake", "Start", "Update", "LateUpdate", "FixedUpdate", "OnRender", "OnDestroy", "ReleaseUnstarted",
-    "OnEnable", "OnDisable", "OnPoolReuse", "OnObjectsDestroyed", "OnGUI", "OnDrawGizmos", "OnValidate",
+    "OnEnable", "OnDisable", "OnPoolReuse", "OnObjectsDestroyed", "OnObjectLayerChanged", "OnGUI", "OnDrawGizmos", "OnValidate",
     "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D", "OnTriggerEnter2D", "OnTriggerStay2D",
     "OnTriggerExit2D", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter",
     "OnTriggerStay", "OnTriggerExit", "Render", "RenderUI", "Serialize", "Deserialize", "Clone",

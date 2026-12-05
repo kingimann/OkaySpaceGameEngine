@@ -1,0 +1,1 @@
+bad/simd_lane_count.okay:4:15: error OS2005: `f32x4(..)` takes no arguments (zeros), 1 (every lane) or 4 (the lanes), got 2

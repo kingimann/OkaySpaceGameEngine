@@ -79,11 +79,6 @@ void Report(const char* name, int bad) {
     differ += bad;
 }
 bool SameF(float a, float b, const char* name, int i) { return SameBits(a, b, name, i); }
-bool SameV(const Vec3& a, const Vec3& b, const char* name, int i) {
-    bool ok = SameF(a.x, b.x, name, i);
-    ok = SameF(a.y, b.y, name, i) && ok;
-    return SameF(a.z, b.z, name, i) && ok;
-}
 
 struct Case {
     Vec3 a, b, c;
@@ -131,45 +126,45 @@ int main() {
         c.s = Num();
         c.t = float(int64_t(Next() >> 40) % 3001 - 1000) * 0.001f;  // [-1, 2): inside and outside [0, 1]
     }
-    Check("add", [](const Case& c, int i) { return SameV(c.a + c.b, okay_vec3_add(c.a, c.b), "add", i); });
-    Check("sub", [](const Case& c, int i) { return SameV(c.a - c.b, okay_vec3_sub(c.a, c.b), "sub", i); });
-    Check("mul", [](const Case& c, int i) { return SameV(c.a * c.s, okay_vec3_mul(c.a, c.s), "mul", i); });
-    Check("div", [](const Case& c, int i) { return SameV(c.a / c.s, okay_vec3_div(c.a, c.s), "div", i); });
-    Check("neg", [](const Case& c, int i) { return SameV(-c.a, okay_vec3_neg(c.a), "neg", i); });
+    Check("add", [](const Case& c, int i) { return SameVec3(c.a + c.b, okay_vec3_add(c.a, c.b), "add", i); });
+    Check("sub", [](const Case& c, int i) { return SameVec3(c.a - c.b, okay_vec3_sub(c.a, c.b), "sub", i); });
+    Check("mul", [](const Case& c, int i) { return SameVec3(c.a * c.s, okay_vec3_mul(c.a, c.s), "mul", i); });
+    Check("div", [](const Case& c, int i) { return SameVec3(c.a / c.s, okay_vec3_div(c.a, c.s), "div", i); });
+    Check("neg", [](const Case& c, int i) { return SameVec3(-c.a, okay_vec3_neg(c.a), "neg", i); });
     Check("equals", [](const Case& c, int) {
         Vec3 near = c.a + Vec3{c.t * 1e-7f, 0.0f, 0.0f};
         return (c.a == c.b) == okay_vec3_equals(c.a, c.b) && (c.a == near) == okay_vec3_equals(c.a, near);
     });
     Check("dot", [](const Case& c, int i) { return SameF(Vec3::Dot(c.a, c.b), okay_vec3_dot(c.a, c.b), "dot", i); });
-    Check("cross", [](const Case& c, int i) { return SameV(Vec3::Cross(c.a, c.b), okay_vec3_cross(c.a, c.b), "cross", i); });
+    Check("cross", [](const Case& c, int i) { return SameVec3(Vec3::Cross(c.a, c.b), okay_vec3_cross(c.a, c.b), "cross", i); });
     Check("magnitude", [](const Case& c, int i) { return SameF(c.a.Magnitude(), okay_vec3_magnitude(c.a), "magnitude", i); });
-    Check("normalized", [](const Case& c, int i) { return SameV(c.a.Normalized(), okay_vec3_normalized(c.a), "normalized", i); });
+    Check("normalized", [](const Case& c, int i) { return SameVec3(c.a.Normalized(), okay_vec3_normalized(c.a), "normalized", i); });
     Check("distance", [](const Case& c, int i) {
         return SameF(Vec3::Distance(c.a, c.b), okay_vec3_distance(c.a, c.b), "distance", i);
     });
-    Check("lerp", [](const Case& c, int i) { return SameV(Vec3::Lerp(c.a, c.b, c.t), okay_vec3_lerp(c.a, c.b, c.t), "lerp", i); });
+    Check("lerp", [](const Case& c, int i) { return SameVec3(Vec3::Lerp(c.a, c.b, c.t), okay_vec3_lerp(c.a, c.b, c.t), "lerp", i); });
     Check("lerp_unclamped", [](const Case& c, int i) {
-        return SameV(Vec3::LerpUnclamped(c.a, c.b, c.t), okay_vec3_lerp_unclamped(c.a, c.b, c.t), "lerp_unclamped", i);
+        return SameVec3(Vec3::LerpUnclamped(c.a, c.b, c.t), okay_vec3_lerp_unclamped(c.a, c.b, c.t), "lerp_unclamped", i);
     });
     Check("move_towards", [](const Case& c, int i) {
-        return SameV(Vec3::MoveTowards(c.a, c.b, c.s), okay_vec3_move_towards(c.a, c.b, c.s), "move_towards", i);
+        return SameVec3(Vec3::MoveTowards(c.a, c.b, c.s), okay_vec3_move_towards(c.a, c.b, c.s), "move_towards", i);
     });
     Check("reflect", [](const Case& c, int i) {
-        return SameV(Vec3::Reflect(c.a, c.b), okay_vec3_reflect(c.a, c.b), "reflect", i);
+        return SameVec3(Vec3::Reflect(c.a, c.b), okay_vec3_reflect(c.a, c.b), "reflect", i);
     });
     Check("project", [](const Case& c, int i) {
-        return SameV(Vec3::Project(c.a, c.b), okay_vec3_project(c.a, c.b), "project", i);
+        return SameVec3(Vec3::Project(c.a, c.b), okay_vec3_project(c.a, c.b), "project", i);
     });
     Check("project_on_plane", [](const Case& c, int i) {
-        return SameV(Vec3::ProjectOnPlane(c.a, c.b), okay_vec3_project_on_plane(c.a, c.b), "project_on_plane", i);
+        return SameVec3(Vec3::ProjectOnPlane(c.a, c.b), okay_vec3_project_on_plane(c.a, c.b), "project_on_plane", i);
     });
     Check("clamp_magnitude", [](const Case& c, int i) {
-        return SameV(Vec3::ClampMagnitude(c.a, c.s), okay_vec3_clamp_magnitude(c.a, c.s), "clamp_magnitude", i);
+        return SameVec3(Vec3::ClampMagnitude(c.a, c.s), okay_vec3_clamp_magnitude(c.a, c.s), "clamp_magnitude", i);
     });
-    Check("scale", [](const Case& c, int i) { return SameV(Vec3::Scale(c.a, c.b), okay_vec3_scale(c.a, c.b), "scale", i); });
-    Check("min", [](const Case& c, int i) { return SameV(Vec3::Min(c.a, c.b), okay_vec3_min(c.a, c.b), "min", i); });
-    Check("max", [](const Case& c, int i) { return SameV(Vec3::Max(c.a, c.b), okay_vec3_max(c.a, c.b), "max", i); });
-    Check("abs", [](const Case& c, int i) { return SameV(Vec3::Abs(c.a), okay_vec3_abs(c.a), "abs", i); });
+    Check("scale", [](const Case& c, int i) { return SameVec3(Vec3::Scale(c.a, c.b), okay_vec3_scale(c.a, c.b), "scale", i); });
+    Check("min", [](const Case& c, int i) { return SameVec3(Vec3::Min(c.a, c.b), okay_vec3_min(c.a, c.b), "min", i); });
+    Check("max", [](const Case& c, int i) { return SameVec3(Vec3::Max(c.a, c.b), okay_vec3_max(c.a, c.b), "max", i); });
+    Check("abs", [](const Case& c, int i) { return SameVec3(Vec3::Abs(c.a), okay_vec3_abs(c.a), "abs", i); });
     Check("smooth_damp", [](const Case& c, int i) {
         Vec3 v1 = c.c, v2 = c.c;
         float smooth = c.t < 0.0f ? -c.t : c.t;
@@ -177,8 +172,8 @@ int main() {
         float maxSpeed = (i % 3 == 0) ? okay::Mathf::Infinity : 50.0f;
         Vec3 r1 = Vec3::SmoothDamp(c.a, c.b, v1, smooth, dt, maxSpeed);
         Vec3 r2 = okay_vec3_smooth_damp(c.a, c.b, &v2, smooth, dt, maxSpeed);
-        bool ok = SameV(r1, r2, "smooth_damp", i);
-        return SameV(v1, v2, "smooth_damp velocity", i) && ok;
+        bool ok = SameVec3(r1, r2, "smooth_damp", i);
+        return SameVec3(v1, v2, "smooth_damp velocity", i) && ok;
     });
     const int steps = 1000000;
     float cpp = Bench(steps), ok = okay_vec3_bench(steps);

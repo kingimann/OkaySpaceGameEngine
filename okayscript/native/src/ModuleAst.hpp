@@ -106,6 +106,10 @@ struct Expr {
     // one to the object's count); `weakField` a Field that reads a `weak` field (its value is `T?`).
     bool retain = false;
     bool weakField = false;
+    // SIMD vectors (design note 61), filled by the checker: the operation of a kVecOp (a VecOpCode, Check.hpp) and the
+    // lane numbers of a Shuffle.
+    int vecOp = 0;
+    std::vector<int> vecPick;
 };
 
 enum class StmtKind {
@@ -165,6 +169,8 @@ struct Stmt {
 
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
+    // ForEach over a dynamic list or map (design note 62), filled by the checker: std.dynamic's LoopItems and Count
+    int dynItems = -1, dynCount = -1;
     std::vector<MatchArm> arms;  // Match
 };
 
@@ -326,6 +332,7 @@ struct ModuleFile {
     std::vector<ExtendDecl> extends;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
+    bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs std.dynamic (design note 62)
 };
 
 inline TypeRef::TypeRef() = default;

@@ -1,0 +1,1 @@
+bad/simd_float_bits.okay:4:26: error OS2012: `&` is for integer vectors: f32x4 has float lanes (`T.FromBits` gives an integer vector of the same bits)

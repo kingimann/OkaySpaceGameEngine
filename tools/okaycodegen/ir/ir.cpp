@@ -47,8 +47,57 @@ const char* opName(Inst::Op op) {
     case Inst::Op::Cvt: return "cvt";
     case Inst::Op::Sqrt: return "sqrt";
     case Inst::Op::Switch: return "switch";
+    case Inst::Op::Vec: return "vec";
     }
     return "?";
+}
+
+const char* vecOpName(Inst::VecOp op) {
+    switch (op) {
+    case Inst::VecOp::Load: return "load";
+    case Inst::VecOp::Store: return "store";
+    case Inst::VecOp::Mov: return "mov";
+    case Inst::VecOp::Zero: return "zero";
+    case Inst::VecOp::Splat: return "splat";
+    case Inst::VecOp::Lanes: return "lanes";
+    case Inst::VecOp::Extract: return "extract";
+    case Inst::VecOp::Insert: return "insert";
+    case Inst::VecOp::Add: return "add";
+    case Inst::VecOp::Sub: return "sub";
+    case Inst::VecOp::Mul: return "mul";
+    case Inst::VecOp::Div: return "div";
+    case Inst::VecOp::Min: return "min";
+    case Inst::VecOp::Max: return "max";
+    case Inst::VecOp::And: return "and";
+    case Inst::VecOp::Or: return "or";
+    case Inst::VecOp::Xor: return "xor";
+    case Inst::VecOp::AndNot: return "andnot";
+    case Inst::VecOp::Not: return "not";
+    case Inst::VecOp::Neg: return "neg";
+    case Inst::VecOp::Abs: return "abs";
+    case Inst::VecOp::Sqrt: return "sqrt";
+    case Inst::VecOp::Eq: return "eq";
+    case Inst::VecOp::Ne: return "ne";
+    case Inst::VecOp::Lt: return "lt";
+    case Inst::VecOp::Le: return "le";
+    case Inst::VecOp::Gt: return "gt";
+    case Inst::VecOp::Ge: return "ge";
+    case Inst::VecOp::Shl: return "shl";
+    case Inst::VecOp::Shr: return "shr";
+    case Inst::VecOp::Shuffle: return "shuffle";
+    case Inst::VecOp::Sum: return "sum";
+    case Inst::VecOp::Any: return "any";
+    case Inst::VecOp::All: return "all";
+    case Inst::VecOp::ToFloat: return "tofloat";
+    case Inst::VecOp::ToInt: return "toint";
+    }
+    return "?";
+}
+
+// "f32x4", "u8x16": the lane shape of a vector instruction.
+std::string vecShape(const Inst& in) {
+    const int w = in.extra == 1 || in.extra == 2 || in.extra == 4 || in.extra == 8 ? in.extra : 8;
+    return std::string(in.fp ? "f" : in.uns ? "u" : "i") + std::to_string(8 * w) + "x" + std::to_string(16 / w);
 }
 
 std::string opnd(const Operand& o) {
@@ -70,7 +119,29 @@ std::string printModule(const Module& m, bool positions) {
             s += ":\n";
             for (const Inst& in : b.code) {
                 s += "  ";
-                if (in.op == Inst::Op::Jmp) {
+                if (in.op == Inst::Op::Vec) {
+                    s += "vec.";
+                    s += vecOpName(in.vop);
+                    s += ".";
+                    s += vecShape(in);
+                    s += " ";
+                    s += in.dst >= 0 ? "v" + std::to_string(in.dst) : "_";
+                    s += ", ";
+                    s += opnd(in.a);
+                    s += ", ";
+                    s += opnd(in.b);
+                    if (in.vop == Inst::VecOp::Extract || in.vop == Inst::VecOp::Insert) s += ", lane " + std::to_string(in.lane);
+                    if (!in.pick.empty()) {
+                        s += ", [";
+                        for (std::size_t i = 0; i < in.pick.size(); ++i) s += (i ? ", " : "") + std::to_string(in.pick[i]);
+                        s += "]";
+                    }
+                    if (!in.args.empty()) {
+                        s += ", (";
+                        for (std::size_t i = 0; i < in.args.size(); ++i) s += (i ? ", " : "") + opnd(in.args[i]);
+                        s += ")";
+                    }
+                } else if (in.op == Inst::Op::Jmp) {
                     s += "jmp ";
                     s += in.label;
                 } else if (in.op == Inst::Op::Br) {
@@ -216,6 +287,18 @@ void floatUses(const Inst& in, Fn fn) {
     };
     for (const Operand& x : in.fpArgs) reg(x);
     if (in.fpB) reg(in.b);
+    if (in.op == Inst::Op::Vec) {  // design note 61: vectors live in float registers, as do float lane values
+        forVecOperands(in, reg);
+        if (vecResult(in) && in.dst >= 0) fn(in.dst);
+        if (in.fp) {
+            if (in.vop == Inst::VecOp::Splat) reg(in.a);
+            if (in.vop == Inst::VecOp::Insert) reg(in.b);
+            if (in.vop == Inst::VecOp::Lanes)
+                for (const Operand& x : in.args) reg(x);
+            if ((in.vop == Inst::VecOp::Extract || in.vop == Inst::VecOp::Sum) && in.dst >= 0) fn(in.dst);
+        }
+        return;
+    }
     if (!in.fp) return;
     switch (in.op) {
     case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div: case Inst::Op::Xor:
@@ -248,6 +331,24 @@ void floatUses(const Inst& in, Fn fn) {
 }
 
 }  // namespace
+
+std::vector<char> vectorRegs(const Function& f) {
+    std::vector<char> v;
+    auto mark = [&](int r) {
+        if (r < 0) return;
+        if (r >= static_cast<int>(v.size())) v.resize(static_cast<std::size_t>(r + 1), 0);
+        v[static_cast<std::size_t>(r)] = 1;
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.op != Inst::Op::Vec) continue;
+            if (vecResult(in)) mark(in.dst);
+            forVecOperands(in, [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg) mark(o.reg);
+            });
+        }
+    return v;
+}
 
 void setAllocateRegisters(bool on) { gAllocate = on; }
 
@@ -302,6 +403,8 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
         isFloat[static_cast<std::size_t>(r)] = 1;
     }
     isFloat.resize(static_cast<std::size_t>(nregs), 0);
+    std::vector<char> isVec = vectorRegs(f);  // design note 61: 16-byte values in float registers
+    isVec.resize(static_cast<std::size_t>(nregs), 0);
     if (setjmp) pool = FloatPool();
     const int nb = static_cast<int>(f.blocks.size());
     std::map<std::string, int> id;
@@ -444,6 +547,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
     RegHomes h;
     sizeHomes(h, f, nregs);
     h.fhome.assign(static_cast<std::size_t>(nregs), -1);
+    h.vec = isVec;
     h.pool = pool;
     if (!gAllocate) return h;
 
@@ -457,7 +561,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
         if (floats)
             return (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Sub || in.op == Inst::Op::Mul ||
                               in.op == Inst::Op::Div)) ||
-                   (in.op == Inst::Op::Mov && in.extra == 8);
+                   (in.op == Inst::Op::Mov && in.extra == 8) || vecResult(in);
         if (in.fp) return false;
         switch (in.op) {
         case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::And: case Inst::Op::Or:
@@ -522,6 +626,9 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
             active.swap(keep);
             int reg = -1;
             bool call = crosses(iv);
+            // a vector across a call where the callee-saved float registers keep only 8 bytes (AAPCS64): a
+            // caller-saved home, spilled whole around the call, or none
+            const bool noCallee = floats && call && isVec[static_cast<std::size_t>(iv.v)] && !pool.calleeKeepsVectors;
             // A value made by a copy or an operation whose operand is read for the last time there takes that
             // operand's register (a register hint, Poletto and Sarkar's linear scan with the coalescing of a move's
             // ends): the copy then disappears and "x = a + b" is "a += b". x64/select.cpp computes these forms in the
@@ -541,6 +648,7 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
                             const Act& a = active[i];
                             if (a.v != o->reg || a.e != iv.b) continue;
                             if (call && a.reg >= calleeCount) continue;  // a value across a call wants a kept register
+                            if (noCallee && a.reg < calleeCount) continue;
                             reg = a.reg;
                             active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
                             break;
@@ -548,6 +656,10 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
                         if (reg >= 0) break;
                     }
                 }
+            }
+            if (noCallee) {
+                if (reg < 0) reg = take(freeCaller);
+                if (reg < 0) continue;  // its stack slot
             }
             if (reg < 0 && call) reg = take(freeCallee);
             if (reg < 0 && !call) reg = take(freeCaller);

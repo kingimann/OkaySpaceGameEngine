@@ -1,0 +1,1 @@
+bad/dynamic_as_char.okay:5:16: error OS2016: cannot convert dynamic to char with `as`: a dynamic converts to a whole number type, float, double, bool or string_view (Kind() says what it holds)

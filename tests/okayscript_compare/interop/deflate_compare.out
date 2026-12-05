@@ -1,0 +1,4 @@
+deflate: 1300 compared, 0 differ
+deflate round trip: 1300 compared, 0 differ
+zlib round trip: 1 compared, 0 differ
+deflate port: same bytes

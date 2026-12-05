@@ -1,5 +1,7 @@
 // The C++ side of the std.fs and std.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
-// removes; <fstream> reads and copies; the hash is the engine's okay::StringId::HashOf. Our own code.
+// removes; <fstream> reads and copies; the hash is 64-bit FNV-1a (the public Fowler-Noll-Vo algorithm), with the same
+// rule as fs_walk.okay: 0 for no bytes, never 0 otherwise. Written here, not taken from the engine: the OkayScript
+// language and its tests do not include engine headers (okayscript/tests/check_no_engine.cmake). Our own code.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -9,9 +11,15 @@
 #include <string>
 #include <vector>
 
-#include "okay/Core/StringId.hpp"  // the engine's FNV-1a (HashOf), the hash both sides print
-
 namespace fsys = std::filesystem;
+
+// The hash both sides print: 64-bit FNV-1a, 0 for no bytes and 1 in place of a 0 result.
+static std::uint64_t WalkHash(const std::string& s) {
+    if (s.empty()) return 0;
+    std::uint64_t h = 14695981039346656037ULL;  // dup-allow: the C++ twin of fs_walk.okay's hash; okayscript/ may not include the engine's
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ULL;
+    return h == 0 ? 1 : h;
+}
 
 struct Totals {
     std::uint64_t files = 0, folders = 0, bytes = 0, lines = 0, words = 0, largest = 0;
@@ -47,7 +55,7 @@ static void Walk(const std::string& dir, const std::string& shown, Totals& t, st
                 ++words;
             }
         }
-        const std::uint64_t hash = okay::StringId::HashOf(d);
+        const std::uint64_t hash = WalkHash(d);
         std::printf("%s %ju %ju %ju %016jx\n", rel.c_str(), static_cast<std::uintmax_t>(size), static_cast<std::uintmax_t>(lines),
                     static_cast<std::uintmax_t>(words), static_cast<std::uintmax_t>(hash));
         ++t.files;

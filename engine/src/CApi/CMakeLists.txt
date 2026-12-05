@@ -138,4 +138,11 @@ function(_okay_c_link_closure root out_var)
 endfunction()
 _okay_c_link_closure(okay_c _okay_c_link)
 string(REPLACE ";" "\n" _okay_c_link_text "${_okay_c_link}")
-file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_c_link.txt" CONTENT "${_okay_c_link_text}\n")
+# A multi-config generator (Visual Studio, Ninja Multi-Config) gives every configuration its own library paths, so one
+# file per configuration there (okay_c_link_Debug.txt...); one file for the same content twice is a CMake error.
+get_property(_okay_c_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_okay_c_multi)
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_c_link_$<CONFIG>.txt" CONTENT "${_okay_c_link_text}\n")
+else()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_c_link.txt" CONTENT "${_okay_c_link_text}\n")
+endif()

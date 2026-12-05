@@ -1,0 +1,56 @@
+module compile_time_table
+
+// Module variables whose starting value is a call (design note 57): the compiler runs the call while compiling and
+// puts the result in the program's data, so nothing runs when the program starts.
+
+unsigned int[256] MakeCrcTable() {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
+            if ((c & 1) != 0) {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+
+struct Limits {
+    int low
+    int high
+    long squares
+}
+
+Limits MakeLimits(int count) {
+    long total = 0
+    for (int i = 0; i < count; i++) {
+        total += (i * i) as long
+    }
+    return Limits { low = -count, high = count, squares = total }
+}
+
+unsigned int[256] crcTable = MakeCrcTable()
+Limits limits = MakeLimits(10)
+
+unsigned int Crc32(ref unsigned char[5] bytes) {
+    unsigned int c = 0xFFFFFFFF
+    for (long i = 0; i < 5; i++) {
+        c = crcTable[((c ^ bytes[i] as unsigned int) & 0xFF) as long] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+void main() {
+    print(crcTable[1])            // 1996959894
+    print(crcTable[128])          // 3988292384
+    print(crcTable[255])          // 755167117
+    unsigned char[5] hello = [104, 101, 108, 108, 111]
+    print(Crc32(ref hello))       // 907060870
+    print(limits.low)             // -10
+    print(limits.high)            // 10
+    print(limits.squares)         // 285
+}

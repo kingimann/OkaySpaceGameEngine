@@ -1,0 +1,136 @@
+module dynamic_json
+
+// JSON text both ways (design note 62, RFC 8259): ParseJson and ToJson/print. Every case was worked out by hand from
+// RFC 8259: white space (section 2), the literals, numbers (section 6: a whole number that fits a long stays a long,
+// anything with a fraction or an exponent is the nearest double, -0 is the double -0.0), strings (section 7: the two
+// character escapes, \u escapes and UTF-16 surrogate pairs, control characters, UTF-8 checked as section 8.1 asks),
+// and mistakes, each with its line and column (columns count characters). Doubles print as the shortest text that reads
+// back to the same double, so a number read and written reads back the same. Nothing leaks (LiveBlocks() is 0).
+
+void Show(string_view text) {
+    try {
+        dynamic v = try ParseJson(text)
+        print(v)
+    } catch (JsonError e) {
+        string m = DescribeJsonError(e)
+        print(m.AsStr())
+    }
+}
+
+// The JSON text made of these bytes (to write bytes that are not UTF-8).
+void ShowBytes(unsigned char[4] bytes, unsigned long n) {
+    string s = string("")
+    s.PushByte(34)
+    for (unsigned long i = 0; i < n; i++) {
+        s.PushByte(bytes[i])
+    }
+    s.PushByte(34)
+    Show(s.AsStr())
+}
+
+void Run() {
+    print("-- values")
+    Show("  {\"a\": [1, 2.5, -3e2, true, false, null, \"x\"],\n\t\"b\": {}, \"c\": []}\r\n ")
+    Show("42")
+    Show(" \"top\" ")
+    Show("null")
+    print("-- numbers")
+    Show("[0, -0, 9223372036854775807, -9223372036854775808, 9223372036854775808]")
+    Show("[0.1, 1E2, 1e-7, 1.5e308, 5e-324, 2.5E+3, 123456789012345678901234567890]")
+    Show("[1e-400, -1e-400]")
+    print("-- strings")
+    Show("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"")
+    Show("\"\\u0041\\u00e9\\u20AC\\ud83d\\ude00\"")
+    Show("\"\\u0000 \\u001f \\u007f\"")
+    Show("\"héllo € 😀\"")
+    try {
+        dynamic s = try ParseJson("\"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"")
+        print(s as string_view)
+        print((s as string_view).length)
+    } catch (JsonError e) {
+        print("unexpected")
+    }
+    print("-- mistakes")
+    Show("")
+    Show("   ")
+    Show("[1, 2")
+    Show("[1 2]")
+    Show("[1,]")
+    Show("{\"a\" 1}")
+    Show("{a: 1}")
+    Show("{\"a\": 1,}")
+    Show("[01]")
+    Show("[1.]")
+    Show("-")
+    Show("1e+")
+    Show("+1")
+    Show(".5")
+    Show("\"abc")
+    Show("\"a\\qb\"")
+    Show("\"\\ud800\"")
+    Show("\"\\udc00\"")
+    Show("\"\\ud800\\u0041\"")
+    Show("\"\\u12g4\"")
+    Show("\"a\tb\"")
+    Show("[1] x")
+    Show("{\"a\":1,\"a\":2}")
+    Show("tru")
+    Show("nul")
+    Show("1e400")
+    Show("-1e400")
+    Show("{\n  \"a\": 1,\n  \"b\" 2\n}")
+    Show("\"é\" x")
+    print("-- not UTF-8")
+    unsigned char[4] b
+    b[0] = 128
+    ShowBytes(b, 1)
+    b[0] = 192
+    b[1] = 128
+    ShowBytes(b, 2)
+    b[0] = 226
+    b[1] = 130
+    ShowBytes(b, 2)
+    b[0] = 237
+    b[1] = 160
+    b[2] = 128
+    ShowBytes(b, 3)
+    b[0] = 244
+    b[1] = 144
+    b[2] = 128
+    b[3] = 128
+    ShowBytes(b, 4)
+    b[0] = 240
+    b[1] = 159
+    b[2] = 152
+    b[3] = 128
+    ShowBytes(b, 4)
+    print("-- round trip")
+    try {
+        dynamic doc = try ParseJson("{\"pi\": 3.141592653589793, \"third\": 0.3333333333333333, \"tiny\": 4.9e-324, \"neg\": -1.25e-10, \"list\": [{\"k\": \"v\\n\"}, [], {}]}")
+        string once = doc.ToJson()
+        print(once.AsStr())
+        dynamic again = try ParseJson(once.AsStr())
+        string twice = again.ToJson()
+        print(once.AsStr() == twice.AsStr())
+        print(doc == again)
+        foreach (v in doc["list"]) {
+            print(v.KindName())
+        }
+        foreach (i, v in try ParseJson("[10, 20, 30]")) {
+            print(i)
+            print(v as long)
+        }
+    } catch (JsonError e) {
+        print("unexpected")
+    }
+    dynamic odd = DynamicList()
+    odd.Push(1.0 / 0.0)
+    odd.Push(0.0 / 0.0)
+    odd.Push("tab\there")
+    print(odd)
+}
+
+void main() {
+    Run()
+    print(LiveBlocks())
+}

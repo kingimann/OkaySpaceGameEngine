@@ -1,0 +1,90 @@
+module dynamic_json_big
+
+// Large and deep JSON (design note 62): arrays and objects nested exactly 512 deep are read (and printed, copied,
+// compared and cleaned up), 513 deep is refused with the place of the 513th bracket; a document of 20,000 records
+// (about 1.6 MB of text) is read, walked, printed back byte for byte the same, and everything is given back
+// (LiveBlocks() is 0).
+
+void Deep(long levels, bool objects) {
+    string text = string("")
+    for (long i = 0; i < levels; i++) {
+        if (objects) {
+            text.Append("{\"k\":")
+        } else {
+            text.PushByte(91)
+        }
+    }
+    text.Append("7")
+    for (long i = 0; i < levels; i++) {
+        if (objects) {
+            text.PushByte(125)
+        } else {
+            text.PushByte(93)
+        }
+    }
+    try {
+        dynamic v = try ParseJson(text.AsStr())
+        string back = v.ToJson()
+        print(back.AsStr() == text.AsStr())
+        dynamic copy = v.Copy()
+        print(copy == v)
+    } catch (JsonError e) {
+        string m = DescribeJsonError(e)
+        print(m.AsStr())
+    }
+}
+
+void Big() {
+    string text = string("[")
+    for (long i = 0; i < 20000; i++) {
+        if (i > 0) {
+            text.PushByte(44)
+        }
+        text.Append("{\"id\":")
+        text.AppendI64(i)
+        text.Append(",\"name\":\"item ")
+        text.AppendI64(i)
+        text.Append("\",\"score\":")
+        text.AppendF64((i as double) * 0.37)
+        text.Append(",\"tags\":[\"a\",\"b\\n\"],\"ok\":")
+        if (i % 3 == 0) {
+            text.Append("true")
+        } else {
+            text.Append("false")
+        }
+        text.PushByte(125)
+    }
+    text.PushByte(93)
+    print(text.Length())
+    try {
+        dynamic doc = try ParseJson(text.AsStr())
+        print(doc.Count())
+        long ids = 0
+        long oks = 0
+        double scores = 0.0
+        foreach (record in doc) {
+            ids += record["id"] as long
+            if (record["ok"] as bool) {
+                oks++
+            }
+            scores += record["score"] as double
+        }
+        print(ids)
+        print(oks)
+        print(scores > 73996299.0 && scores < 73996301.0)  // 0.37 times (0 + 1 + ... + 19999), give or take rounding
+        print(doc[19999]["name"] as string_view)
+        string back = doc.ToJson()
+        print(back.AsStr() == text.AsStr())
+    } catch (JsonError e) {
+        print("unexpected")
+    }
+}
+
+void main() {
+    Deep(512, false)
+    Deep(513, false)
+    Deep(512, true)
+    Deep(513, true)
+    Big()
+    print(LiveBlocks())
+}

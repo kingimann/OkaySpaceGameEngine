@@ -50,7 +50,11 @@ struct Inst {
         Sqrt,  // fp: dst = the square root of a, rounded as IEEE 754 requires (SQRTSD / SQRTSS)
         // A jump through a table (ends a block): to labels[a] when a, read as an unsigned 64-bit number, is below
         // labels.size(), else to label (the default). The front end moves the index to start at 0 first.
-        Switch
+        Switch,
+        // A SIMD vector operation (design note 61): `vop` says which (VecOp below). A vector is 16 bytes in one register
+        // of the float class; `extra` is the lane width in bytes (1, 2, 4 or 8), `fp` says the lanes are floats and `uns`
+        // that integer lanes are unsigned.
+        Vec
     } op = Op::Mov;
     int dst = -1;
     int extra = 8;  // byte width for a load, store, or narrowing move
@@ -82,13 +86,83 @@ struct Inst {
     // OkayScript's borrows end with the call). opt/promote.cpp may then keep the slot's parts in registers between
     // such calls. Without it, only a slot whose address never reaches a call is.
     bool noEscape = false;
+    // An integer Add, Sub, And, Or, Xor or Mul whose result is kept as its low 32 bits, zero-extended (x64 selection
+    // folds "op t, a, b; mov.u32 d, t" into one 32-bit instruction when nothing else reads t).
+    bool low32 = false;
     // Set only inside x64 instruction selection (x64/select.cpp foldAddresses, on its own copy of the function): a Load
     // or Store whose address is a + disp, plus args[0] * scale when scale is above 0 (an x86-64 base + index * scale +
     // displacement operand). The optimizer and the other targets never see them.
     int scale = 0;
     int disp = 0;
     SrcPos pos;
+    // Op::Vec (design note 61): the operation, a lane number (Extract, Insert) and the lanes a Shuffle picks.
+    enum class VecOp {
+        Load,      // dst = the 16 bytes at address a (any alignment)
+        Store,     // the 16 bytes at address a = vector b
+        Mov,       // dst = a
+        Zero,      // dst = every bit 0
+        Splat,     // dst = every lane the scalar a (a float value when fp, else an integer or a constant)
+        Lanes,     // dst = lane i the scalar args[i]
+        Extract,   // dst = lane `lane` of a: a scalar (an integer sign- or zero-extended to 64 bits as `uns` says)
+        Insert,    // dst = a with lane `lane` set to the scalar b
+        Add, Sub, Mul, Div,  // lane by lane; integer lanes wrap (two's complement); Div only for float lanes
+        Min, Max,  // lane by lane: Min is (a < b ? a : b), Max is (a > b ? a : b), also for float lanes (NaN: b)
+        And, Or, Xor,
+        AndNot,    // dst = a & ~b
+        Not, Neg, Abs, Sqrt,  // of a; Sqrt only for float lanes; Abs of the most negative integer is itself
+        Eq, Ne, Lt, Le, Gt, Ge,  // dst = per lane all bits 1 where `a op b` holds, else 0 (an integer mask)
+        Shl, Shr,  // dst = a's lanes shifted by the scalar b (0 to the lane's bits - 1); Shr is arithmetic unless uns
+        Shuffle,   // dst lane i = pick[i] < n ? a[pick[i]] : b[pick[i] - n], n the lane count
+        Sum,       // dst = the scalar sum of a's lanes: floats as (l0 + l1) + (l2 + l3), integers wrapping
+        Any, All,  // dst = 1 when some lane of a (every lane) is not 0, else 0
+        ToFloat,   // dst = a's integer lanes (signed, or unsigned with uns) as floats of the same width, rounded
+        ToInt      // dst = a's float lanes truncated to signed integers of the same width; saturating, NaN gives 0
+    };
+    VecOp vop = VecOp::Mov;
+    int lane = 0;
+    std::vector<int> pick;
 };
+
+// Op::Vec helpers (design note 61). vecResult: the instruction's dst is a vector (not a scalar). forVecOperands: calls
+// fn(Operand&) with each operand that is read as a vector (a scalar operand, such as an address, a lane value or a shift
+// count, is not one). vectorRegs: the registers of f that hold vectors (1), from every instruction that writes or reads
+// one as a vector; the allocator gives them float-class homes that keep all 16 bytes, and the selectors spill them
+// whole.
+inline bool vecResult(const Inst& in) {
+    if (in.op != Inst::Op::Vec) return false;
+    switch (in.vop) {
+    case Inst::VecOp::Store: case Inst::VecOp::Extract: case Inst::VecOp::Sum: case Inst::VecOp::Any:
+    case Inst::VecOp::All:
+        return false;
+    default:
+        return true;
+    }
+}
+template <class I, class F>
+void forVecOperands(I& in, F&& fn) {
+    if (in.op != Inst::Op::Vec) return;
+    switch (in.vop) {
+    case Inst::VecOp::Load: case Inst::VecOp::Zero: case Inst::VecOp::Splat: case Inst::VecOp::Lanes:
+        return;
+    case Inst::VecOp::Store:
+        fn(in.b);
+        return;
+    case Inst::VecOp::Mov: case Inst::VecOp::Extract: case Inst::VecOp::Insert: case Inst::VecOp::Not:
+    case Inst::VecOp::Neg: case Inst::VecOp::Abs: case Inst::VecOp::Sqrt: case Inst::VecOp::Shl: case Inst::VecOp::Shr:
+    case Inst::VecOp::Sum: case Inst::VecOp::Any: case Inst::VecOp::All: case Inst::VecOp::ToFloat:
+    case Inst::VecOp::ToInt:
+        fn(in.a);
+        return;
+    case Inst::VecOp::Shuffle:
+        fn(in.a);
+        if (in.b.kind == Operand::Kind::Reg) fn(in.b);
+        return;
+    default:  // the two-operand lane operations and compares
+        fn(in.a);
+        fn(in.b);
+        return;
+    }
+}
 
 // The instructions that end a block: a jump, a branch, a switch or a return.
 inline bool terminatesBlock(Inst::Op op) {
@@ -142,6 +216,9 @@ struct Global {
     std::vector<std::pair<int, std::string>> relocs;  // (byte offset, symbol) 8-byte addresses inside bytes
 };
 
+// The values that hold a vector (a Vec instruction's vector result or operand): 1 each, else 0. Indexed by value.
+std::vector<char> vectorRegs(const Function& f);
+
 struct Module {
     std::vector<Function> funcs;
     std::vector<Global> globals;
@@ -186,6 +263,9 @@ void optimizeModule(Module& m, int level);
 struct FloatPool {
     int callee = 0;  // float homes that survive a call
     int caller = 0;  // float homes that a call destroys
+    // Whether a callee-saved float home keeps all 16 bytes across a call (Microsoft x64: xmm6-xmm15), so a vector value
+    // (design note 61) may live there across calls; AAPCS64 keeps only the low 64 bits of v8-v15.
+    bool calleeKeepsVectors = true;
 };
 struct RegHomes {
     std::vector<int> home;
@@ -194,6 +274,7 @@ struct RegHomes {
     std::vector<std::vector<std::vector<int>>> reload;
     std::vector<int> fhome;   // -1, or an index into the target's float registers
     std::vector<int> fsaved;  // callee-saved float indexes the prologue must preserve
+    std::vector<char> vec;    // 1 for a register that holds a 16-byte vector (vectorRegs): spilled and kept whole
     FloatPool pool;
     bool calleeSavedFloat(int index) const { return index >= 0 && index < pool.callee; }
 };

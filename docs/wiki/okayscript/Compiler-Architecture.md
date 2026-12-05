@@ -109,8 +109,9 @@ inside it). It reads the module grammar (summary in [Language Reference](Languag
   a struct literal and `Name<` as the start of a type. `List`, `Map`, `Box`, `string`, `Optional` are known names.
 - Statements end at a newline or `;`. An expression continues over a line break inside brackets, or when the next line
   starts with a binary operator (other than `*`).
-- Words of later stages are refused with OS2011 and the stage that brings them (`async`, `await`; `dynamic` and
-  `ptr<void>` are refused the same way).
+- Words of later stages are refused with OS2011 and the stage that brings them (`async`, `await`; `ptr<void>` is refused the
+  same way). `dynamic` is a type name; when a module uses it, the front end adds `std.dynamic` to the prelude, and the
+  checker turns its conversions, `as`, indexing, operators and `foreach` into calls of that module (design note 62).
 - **`when` blocks are decided here** (design note 48). The front end gives the parser the build constants (`os` and
   `arch` from `--target`, `release` from `--release`); every branch is parsed, only the kept branch's items or
   statements go into the tree, so the checker and the lowering never see a `when`. An unknown constant or value is

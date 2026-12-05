@@ -1,0 +1,1 @@
+bad/dynamic_move_out.okay:6:17: error OS2058: a dynamic cannot move out of a field, an element or a place a call lends: it stays with its owner (put another value in its place, or call a method that takes it out; `.Copy()` makes a new dynamic with the same contents)

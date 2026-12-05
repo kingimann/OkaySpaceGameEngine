@@ -18,4 +18,5 @@
 - [Provenance audit: code that may have been copied or ported](provenance_audit.md): Date: 2026-11-14. Branch `claude/provenance-audit`, cut from main at `ff89d98a`.
 - [Engine-wide unfinished audit (new findings)](unfinished_engine.md): Base: origin/main 13a892ec. Scope: engine/, editor/, player/, shared/ (launcher excluded).
 - [Launcher: what is unfinished (plain-English to-do list)](unfinished_launcher.md): Read from origin/main 13a892ec (clean read-only tree).
+- [C++ to OkayScript migration tracker](okayscript_migration.md): every system's state in the move from C++ to OkayScript, the line-count baseline, the language capabilities it needs, and temporary interop (checked by `scripts/okayscript_migration.py`).
 - [Work board](work_board.md): a hand-written snapshot (2026-11-29) of who works on what, the open PRs, the releases and what waits on the owner.

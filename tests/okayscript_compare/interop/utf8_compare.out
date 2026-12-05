@@ -1,0 +1,17 @@
+next: 50000 compared, 0 differ
+length: 50000 compared, 0 differ
+offset: 50000 compared, 0 differ
+is_ascii: 50000 compared, 0 differ
+is_valid: 50000 compared, 0 differ
+  (is_valid: valid and broken text both seen)
+sanitize: 50000 compared, 0 differ
+prev: 50000 compared, 0 differ
+substr: 50000 compared, 0 differ
+truncate_bytes: 50000 compared, 0 differ
+append: 50000 compared, 0 differ
+cell_width: 50000 compared, 0 differ
+to_utf16: 50000 compared, 0 differ
+from_utf16: 50000 compared, 0 differ
+to_utf32: 50000 compared, 0 differ
+from_utf32: 50000 compared, 0 differ
+identical

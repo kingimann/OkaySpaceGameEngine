@@ -1,0 +1,3 @@
+panic: index out of bounds (index 7, length 4)
+  at interop/panic_hook.okay:7:18
+host saw: index out of bounds at interop/panic_hook.okay:7:18

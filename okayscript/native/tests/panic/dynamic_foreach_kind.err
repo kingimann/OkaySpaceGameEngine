@@ -1,0 +1,3 @@
+panic: foreach needs a dynamic list or map
+  at std.dynamic.dynamic.LoopItems (std/dynamic.okay:351:9)
+  at main (panic/dynamic_foreach_kind.okay:7:19)

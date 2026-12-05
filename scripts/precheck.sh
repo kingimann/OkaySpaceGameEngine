@@ -25,6 +25,7 @@
 #   3. branch_lint all: Windows thread includes (rule 21a), secrets, built programs or big binaries, duplicate code
 #   3a. a privileged secret in a folder that ships (scripts/check_shipped_secrets.py --source)
 #   4a. STATUS.md has no "Last updated" line, is over 200 lines or links to a missing file (scripts/check_status_page.py)
+#   4b. the OkayScript migration tracker is invalid (scripts/okayscript_migration.py check)
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
 #      What/Code/Status/Words lines, a bad System line, a part outside its sub-area; checks the working tree, so run it
 #      on the checked-out branch you push, which is what the hook does)
@@ -137,6 +138,12 @@ if [ -f scripts/check_status_page.py ]; then
   else fail "STATUS.md (python3 scripts/check_status_page.py):"; head -10 /tmp/precheck_status.$$ | sed 's/^/        /'; fi
   rm -f /tmp/precheck_status.$$
 fi
+# 4b. the C++ to OkayScript migration tracker: known statuses, a plan for every blocked row, every engine folder covered
+if [ -f scripts/okayscript_migration.py ]; then
+  if python3 scripts/okayscript_migration.py check >/tmp/precheck_mig.$$ 2>&1; then ok "OkayScript migration tracker valid"
+  else fail "OkayScript migration tracker (python3 scripts/okayscript_migration.py check):"; grep -v ': ok' /tmp/precheck_mig.$$ | head -10 | sed 's/^/        /'; fi
+  rm -f /tmp/precheck_mig.$$
+fi
 if [ -f scripts/gen_try_it.py ] && ! python3 scripts/gen_try_it.py --check-entries >/dev/null 2>&1; then
   warn "a docs/try_it/ entry is not valid: python3 scripts/gen_try_it.py --check-entries"
 fi
@@ -239,6 +246,9 @@ if [ "$tests" = 1 ]; then
         # run it the way ctest does (from the tests folder), with ctest's own command when it knows the test
         if ctest --test-dir "$build" -R "^${name}\$" -N 2>/dev/null | grep -q "Test *#"; then
           ctest --test-dir "$build" -R "^${name}\$" --timeout 300 >/tmp/precheck_t.$$ 2>&1 || bad="$bad $name"
+        elif ctest --test-dir "$build" -R "^${name}_" -N 2>/dev/null | grep -q "Test *#"; then
+          # registered only under suffixed names (platform_window_own: the program needs an argument and a display)
+          ctest --test-dir "$build" -R "^${name}_" --timeout 300 >/tmp/precheck_t.$$ 2>&1 || bad="$bad $name"
         else
           (cd "$build/tests" && timeout 300 "$t" >/tmp/precheck_t.$$ 2>&1) || bad="$bad $name"
         fi

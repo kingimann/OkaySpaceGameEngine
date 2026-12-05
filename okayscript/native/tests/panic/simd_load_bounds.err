@@ -1,0 +1,2 @@
+panic: vector lanes out of bounds (index 3, length 6)
+  at main (panic/simd_load_bounds.okay:9:21)

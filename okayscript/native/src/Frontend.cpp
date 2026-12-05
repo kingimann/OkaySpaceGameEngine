@@ -122,12 +122,13 @@ void SetError(FrontendResult& r, int file, const CompileError& e) {
 }  // namespace
 
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read, bool release) {
+                           const ReadSource& read, bool release, bool panicHook) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.os = target == Target::WindowsX64 ? "windows" : "linux";
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
+    build.panicHook = panicHook;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -154,6 +155,19 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
         std::vector<std::string> chain;
         LoadImports(files, 0, DirectoryOf(path), target, read, chain, build);
         chain.clear();
+        // A program that writes the word `dynamic` gets std.dynamic in the prelude, as std.core's own imports are
+        // (design note 62); other programs never read it.
+        bool dynamic = false;
+        for (const SourceFile& f : files)
+            if (f.tree && f.tree->usesDynamic) dynamic = true;
+        if (dynamic) {
+            ImportDecl im;
+            im.path = "std.dynamic";
+            im.alias = "dynamic";
+            im.line = 1;
+            im.col = 1;
+            files[1].tree->imports.push_back(im);
+        }
         LoadImports(files, 1, DirectoryOf(path), target, read, chain, build);
     } catch (const LoadFailure& f) {
         SetError(r, f.index, f.error);

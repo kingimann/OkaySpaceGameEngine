@@ -4,7 +4,7 @@
 // arm64/linux_elf.hpp and runs it, so the programs the back end emits can be executed without
 // ARM64 hardware. It decodes only the instructions the back end emits (the A64 families of the
 // Arm Architecture Reference Manual: data processing immediate and register, loads and stores,
-// branches, scalar floating point, SVC) and answers the Linux arm64 system calls exit (93),
+// branches, scalar floating point, the Advanced SIMD vector forms of design note 61, SVC) and answers the Linux arm64 system calls exit (93),
 // exit_group (94), write (64) and writev (66, an array of { base, length }), getpid (172) with Machine::pid and gettid
 // (178) with the thread's own number (the first thread's is the pid); a caller may answer more (Machine::hook; arm64_host.hpp passes files, sockets and processes on to the
 // host). Signals the program sends itself are modelled here as Linux delivers them (signal(7), sigaction(2)): kill
@@ -330,6 +330,7 @@ private:
     void loadStore(std::uint32_t w);
     void loadStorePair(std::uint32_t w);
     void floatOp(std::uint32_t w);
+    bool simdOp(std::uint32_t w);  // the Advanced SIMD (NEON) instructions of design note 61; false: not one of them
 };
 
 inline void Machine::syscall() {
@@ -766,6 +767,253 @@ inline void Machine::floatOp(std::uint32_t w) {
     fail("unsupported floating-point instruction");
 }
 
+// Advanced SIMD, the 128-bit forms (Q = 1) the vector selection emits (arm64/vector.cpp), from the manual's encoding
+// tables and instruction descriptions: three same (integer and float arithmetic, compares, min/max, shifts by register,
+// logic and BSL, pairwise adds), two-register miscellaneous (NOT, ABS, NEG, FABS, FNEG, FSQRT, SCVTF, UCVTF, FCVTZS),
+// across lanes (ADDV, UMAXV, UMINV), copy (DUP, INS, SMOV, UMOV), shift by immediate (SHL, SSHR, USHR) and TBL. Each
+// lane is computed on its own; float lanes with the host's IEEE arithmetic in their own width.
+inline bool Machine::simdOp(std::uint32_t w) {
+    unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
+    unsigned q = (w >> 30) & 1, uBit = (w >> 29) & 1, size = (w >> 22) & 3;
+    unsigned char a[16], b[16], d[16], r[16] = {};
+    std::memcpy(a, f_[rn], 16);
+    std::memcpy(b, f_[rm], 16);
+    std::memcpy(d, f_[rd], 16);
+    auto lane = [](const unsigned char* v, int es, int i) {
+        std::uint64_t x = 0;
+        std::memcpy(&x, v + i * es, static_cast<std::size_t>(es));
+        return x;
+    };
+    auto setLane = [](unsigned char* v, int es, int i, std::uint64_t x) { std::memcpy(v + i * es, &x, static_cast<std::size_t>(es)); };
+    auto signedOf = [](std::uint64_t x, int es) { return sext(x, 8 * es); };
+    auto ones = [](int es) { return es == 8 ? ~0ULL : ((1ULL << (8 * es)) - 1); };
+    auto writeBack = [&]() {
+        std::memcpy(f_[rd], r, 16);
+        if (!q) f_[rd][1] = 0;
+    };
+    auto fl = [](std::uint64_t x) { return asFloat(x); };
+    auto db = [](std::uint64_t x) { return asDouble(x); };
+    if ((w & 0x9F200400u) == 0x0E200400u) {  // three same
+        unsigned opcode = (w >> 11) & 31;
+        if (!q) fail("64-bit SIMD form not supported");
+        if (opcode >= 0x18) {  // floating point: size = a:sz
+            bool dblLane = size & 1, aBit = (size >> 1) & 1;
+            int es = dblLane ? 8 : 4, n = 16 / es;
+            for (int i = 0; i < n; ++i) {
+                std::uint64_t x = lane(a, es, i), y = lane(b, es, i), out = 0;
+                auto arith = [&](int k) {
+                    if (dblLane) {
+                        double p = db(x), s2 = db(y), o = k == 0 ? p + s2 : k == 1 ? p - s2 : k == 2 ? p * s2 : p / s2;
+                        return fromDouble(o);
+                    }
+                    float p = fl(x), s2 = fl(y), o = k == 0 ? p + s2 : k == 1 ? p - s2 : k == 2 ? p * s2 : p / s2;
+                    return fromFloat(o);
+                };
+                auto cmp = [&](int k) {  // 0 eq, 1 ge, 2 gt: false for an unordered pair
+                    double p = dblLane ? db(x) : static_cast<double>(fl(x)), s2 = dblLane ? db(y) : static_cast<double>(fl(y));
+                    bool t = k == 0 ? p == s2 : k == 1 ? p >= s2 : p > s2;
+                    return t ? ones(es) : 0;
+                };
+                if (opcode == 0x1A && !uBit) out = arith(aBit ? 1 : 0);  // FADD, FSUB
+                else if (opcode == 0x1A && uBit && !aBit) {               // FADDP: pairs of a, then pairs of b
+                    const unsigned char* src = i < n / 2 ? a : b;
+                    int j = (i % (n / 2)) * 2;
+                    x = lane(src, es, j);
+                    y = lane(src, es, j + 1);
+                    out = arith(0);
+                } else if (opcode == 0x1B && uBit && !aBit) out = arith(2);  // FMUL
+                else if (opcode == 0x1F && uBit && !aBit) out = arith(3);    // FDIV
+                else if (opcode == 0x1C && !uBit && !aBit) out = cmp(0);     // FCMEQ
+                else if (opcode == 0x1C && uBit) out = cmp(aBit ? 2 : 1);    // FCMGT, FCMGE
+                else fail("unsupported SIMD float operation");
+                setLane(r, es, i, out);
+            }
+            writeBack();
+            return true;
+        }
+        int es = 1 << size, n = 16 / es, nbits = 8 * es;
+        if (opcode == 0x03) {  // logic on all 128 bits
+            for (int i = 0; i < 16; ++i) {
+                unsigned x = a[i], y = b[i], z = d[i], o = 0;
+                if (!uBit && size == 0) o = x & y;           // AND
+                else if (!uBit && size == 1) o = x & ~y;     // BIC
+                else if (!uBit && size == 2) o = x | y;      // ORR
+                else if (uBit && size == 0) o = x ^ y;       // EOR
+                else if (uBit && size == 1) o = (z & x) | (~z & y);  // BSL
+                else fail("unsupported SIMD logical operation");
+                r[i] = static_cast<unsigned char>(o);
+            }
+            writeBack();
+            return true;
+        }
+        for (int i = 0; i < n; ++i) {
+            std::uint64_t x = lane(a, es, i), y = lane(b, es, i), out = 0;
+            std::int64_t sx = signedOf(x, es), sy = signedOf(y, es);
+            switch (opcode) {
+            case 0x10: out = uBit ? x - y : x + y; break;  // SUB, ADD
+            case 0x13:
+                if (uBit || size == 3) fail("unsupported SIMD multiply");
+                out = x * y;  // MUL
+                break;
+            case 0x06: out = (uBit ? x > y : sx > sy) ? ones(es) : 0; break;    // CMHI, CMGT
+            case 0x07: out = (uBit ? x >= y : sx >= sy) ? ones(es) : 0; break;  // CMHS, CMGE
+            case 0x11: out = (uBit ? x == y : (x & y) != 0) ? ones(es) : 0; break;  // CMEQ, CMTST
+            case 0x0C: case 0x0D: {  // SMAX, SMIN, UMAX, UMIN
+                if (size == 3) fail("unsupported 64-bit SIMD min/max");
+                bool greater = uBit ? x > y : sx > sy;
+                out = (opcode == 0x0C) == greater ? x : y;
+                break;
+            }
+            case 0x08: {  // SSHL, USHL: by the signed low byte of y's lane; negative shifts right
+                int sh = static_cast<int>(static_cast<std::int8_t>(y & 0xFF));
+                if (sh >= 0) out = sh >= nbits ? 0 : x << sh;
+                else if (uBit) out = -sh >= nbits ? 0 : x >> -sh;
+                else out = static_cast<std::uint64_t>(sx >> (-sh >= nbits ? nbits - 1 : -sh));
+                break;
+            }
+            case 0x17: {  // ADDP: pairs of a, then pairs of b
+                if (uBit) fail("unsupported SIMD pairwise operation");
+                const unsigned char* src = i < n / 2 ? a : b;
+                int j = (i % (n / 2)) * 2;
+                out = lane(src, es, j) + lane(src, es, j + 1);
+                break;
+            }
+            default: fail("unsupported SIMD integer operation");
+            }
+            setLane(r, es, i, out & ones(es));
+        }
+        writeBack();
+        return true;
+    }
+    if ((w & 0x9F3E0C00u) == 0x0E200800u) {  // two-register miscellaneous
+        unsigned opcode = (w >> 12) & 31;
+        if (!q) fail("64-bit SIMD form not supported");
+        if (opcode == 0x05 && uBit && size == 0) {  // NOT
+            for (int i = 0; i < 16; ++i) r[i] = static_cast<unsigned char>(~a[i]);
+            writeBack();
+            return true;
+        }
+        if (opcode == 0x0B) {  // ABS, NEG
+            int es = 1 << size;
+            for (int i = 0; i < 16 / es; ++i) {
+                std::uint64_t x = lane(a, es, i);
+                std::int64_t sx = signedOf(x, es);
+                std::uint64_t out = uBit ? 0 - x : (sx < 0 ? 0 - x : x);
+                setLane(r, es, i, out & ones(es));
+            }
+            writeBack();
+            return true;
+        }
+        bool dblLane = size & 1;
+        int es = dblLane ? 8 : 4;
+        for (int i = 0; i < 16 / es; ++i) {
+            std::uint64_t x = lane(a, es, i), out = 0;
+            std::uint64_t sign = dblLane ? (1ULL << 63) : (1ULL << 31);
+            if (opcode == 0x0F && size >= 2) out = uBit ? x ^ sign : x & ~sign;  // FNEG, FABS
+            else if (opcode == 0x1F && size >= 2 && uBit)                        // FSQRT
+                out = dblLane ? fromDouble(std::sqrt(db(x))) : fromFloat(std::sqrt(fl(x)));
+            else if (opcode == 0x1D && size < 2) {  // SCVTF, UCVTF
+                if (dblLane) out = fromDouble(uBit ? static_cast<double>(x) : static_cast<double>(static_cast<std::int64_t>(x)));
+                else out = fromFloat(uBit ? static_cast<float>(static_cast<std::uint32_t>(x))
+                                          : static_cast<float>(static_cast<std::int32_t>(static_cast<std::uint32_t>(x))));
+            } else if (opcode == 0x1B && size >= 2 && !uBit) {  // FCVTZS: toward zero, saturating, NaN is 0
+                double v = dblLane ? db(x) : static_cast<double>(fl(x));
+                double hi = dblLane ? 9223372036854775808.0 : 2147483648.0;
+                std::int64_t o;
+                if (v != v) o = 0;
+                else if (v >= hi) o = dblLane ? INT64_MAX : INT32_MAX;
+                else if (v <= -hi) o = dblLane ? INT64_MIN : INT32_MIN;
+                else o = static_cast<std::int64_t>(v);
+                out = static_cast<std::uint64_t>(o) & ones(es);
+            } else {
+                fail("unsupported SIMD two-register operation");
+            }
+            setLane(r, es, i, out);
+        }
+        writeBack();
+        return true;
+    }
+    if ((w & 0x9F3E0C00u) == 0x0E300800u) {  // across lanes: the result in lane 0, the rest of the register 0
+        unsigned opcode = (w >> 12) & 31;
+        int es = 1 << size;
+        if (!q || size == 3) fail("unsupported across-lanes form");
+        std::uint64_t acc = lane(a, es, 0);
+        for (int i = 1; i < 16 / es; ++i) {
+            std::uint64_t x = lane(a, es, i);
+            if (opcode == 0x1B && !uBit) acc += x;                 // ADDV
+            else if (opcode == 0x0A && uBit) acc = x > acc ? x : acc;  // UMAXV
+            else if (opcode == 0x1A && uBit) acc = x < acc ? x : acc;  // UMINV
+            else fail("unsupported across-lanes operation");
+        }
+        f_[rd][0] = acc & ones(es);
+        f_[rd][1] = 0;
+        return true;
+    }
+    if ((w & 0x9FE08400u) == 0x0E000400u) {  // copy
+        unsigned op = uBit, imm5 = (w >> 16) & 31, imm4 = (w >> 11) & 15;
+        int sh = 0;
+        while (sh < 4 && !((imm5 >> sh) & 1)) ++sh;
+        if (sh == 4) fail("bad SIMD copy size");
+        int es = 1 << sh, index = static_cast<int>(imm5 >> (sh + 1));
+        if (op == 1) {  // INS (element)
+            if (!q) fail("bad INS");
+            std::memcpy(r, d, 16);
+            setLane(r, es, index, lane(a, es, static_cast<int>(imm4 >> sh)));
+            writeBack();
+            return true;
+        }
+        if (imm4 == 0 || imm4 == 1) {  // DUP (element), DUP (general)
+            std::uint64_t x = imm4 == 0 ? lane(a, es, index) : (getX(rn, true) & ones(es));
+            for (int i = 0; i < 16 / es; ++i) setLane(r, es, i, x);
+            writeBack();
+            return true;
+        }
+        if (imm4 == 3 && q) {  // INS (general)
+            std::memcpy(r, d, 16);
+            setLane(r, es, index, getX(rn, true) & ones(es));
+            writeBack();
+            return true;
+        }
+        if (imm4 == 5) {  // SMOV
+            setX(rd, static_cast<std::uint64_t>(signedOf(lane(a, es, index), es)) & maskOf(q), q);
+            return true;
+        }
+        if (imm4 == 7) {  // UMOV
+            setX(rd, lane(a, es, index), q);
+            return true;
+        }
+        fail("unsupported SIMD copy");
+    }
+    if ((w & 0x9F800400u) == 0x0F000400u && ((w >> 19) & 15)) {  // shift by immediate
+        unsigned immh = (w >> 19) & 15, immhb = (w >> 16) & 127, opcode = (w >> 11) & 31;
+        if (!q) fail("64-bit SIMD form not supported");
+        int es = immh >= 8 ? 8 : immh >= 4 ? 4 : immh >= 2 ? 2 : 1, nbits = 8 * es;
+        for (int i = 0; i < 16 / es; ++i) {
+            std::uint64_t x = lane(a, es, i), out = 0;
+            if (opcode == 0x0A && !uBit) out = x << (static_cast<int>(immhb) - nbits);  // SHL
+            else if (opcode == 0x00) {                                                 // SSHR, USHR
+                int sh = 2 * nbits - static_cast<int>(immhb);
+                if (uBit) out = sh >= 64 ? 0 : x >> sh;
+                else out = static_cast<std::uint64_t>(signedOf(x, es) >> (sh >= nbits ? nbits - 1 : sh));
+            } else {
+                fail("unsupported SIMD shift");
+            }
+            setLane(r, es, i, out & ones(es));
+        }
+        writeBack();
+        return true;
+    }
+    if ((w & 0xBFE08C00u) == 0x0E000000u) {  // TBL
+        unsigned len = (w >> 13) & 3;
+        unsigned char table[64];
+        for (unsigned k = 0; k <= len; ++k) std::memcpy(table + 16 * k, f_[(rn + k) % 32], 16);
+        for (int i = 0; i < 16; ++i) r[i] = b[i] < 16 * (len + 1) ? table[b[i]] : 0;
+        writeBack();
+        return true;
+    }
+    return false;
+}
+
 inline void Machine::step() {
     std::uint32_t w = static_cast<std::uint32_t>(read(pc_, 4));
     std::uint64_t next = pc_ + 4;
@@ -778,6 +1026,7 @@ inline void Machine::step() {
         setX(rd, tpidr_, true);
     } else if ((w & 0xFFFFFFE0u) == 0xD51BD040u) {  // MSR TPIDR_EL0, Xt
         tpidr_ = getX(rd, true);
+    } else if (simdOp(w)) {  // Advanced SIMD (design note 61)
     } else if (((w >> 23) & 0x3F) == 0x22) {  // add/subtract immediate
         unsigned op = (w >> 30) & 1, s = (w >> 29) & 1, sh = (w >> 22) & 1;
         std::uint64_t imm = static_cast<std::uint64_t>((w >> 10) & 0xFFF) << (sh ? 12 : 0);

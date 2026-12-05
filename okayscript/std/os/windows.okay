@@ -82,7 +82,8 @@ long Errno() {
 }
 
 // `text` as UTF-16 with a 0 unit at the end; false when it is not UTF-8 or holds a 0 (it would be cut short there).
-bool Wide(string_view text, ref List<unsigned short> out) {
+// Public for std.dylib's Windows part (design note 60); Windows only, like Units and LastErrorCode.
+public bool Wide(string_view text, ref List<unsigned short> out) {
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 0) {
             return false
@@ -95,7 +96,7 @@ bool Wide(string_view text, ref List<unsigned short> out) {
     return true
 }
 
-unsafe ptr<unsigned short> Units(ref List<unsigned short> w) {
+public unsafe ptr<unsigned short> Units(ref List<unsigned short> w) {
     return w.items
 }
 
@@ -539,4 +540,12 @@ public long Run(string_view program, List<string> args, bool capture, ref string
         return code as long
     }
     return 0
+}
+
+// kernel32's last error code as it is ("System Error Codes"), for std.dylib (design note 60), whose errors are not
+// Linux error numbers.
+public unsigned int LastErrorCode() {
+    unsafe {
+        return GetLastError()
+    }
 }

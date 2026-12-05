@@ -439,7 +439,7 @@ public:
     // Tiny JSON helpers (public so the tests can reach them). Profile text is
     // free-form (a multi-line bio, quotes, braces), so strings are read and
     // written with their escapes.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) {
         std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k); if (p == std::string::npos) return "";

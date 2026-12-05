@@ -255,7 +255,7 @@ private:
         return b;
     }
     static long ParseIso(const std::string& ls) { return (long)okay::account::detail::ParseIsoUtc(ls); }
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
     static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };

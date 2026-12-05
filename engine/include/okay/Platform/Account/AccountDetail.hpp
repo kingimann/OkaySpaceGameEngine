@@ -362,7 +362,7 @@ inline std::string PercentEncode(const std::string& in) {
 ///
 /// The top-level JSON objects of a PostgREST answer ("[{...},{...}]"), each as its own text. A brace inside a string
 /// ("a { in a post") does not count, and a stray "}" at the top level is skipped.
-inline std::vector<std::string> SplitTopObjects(const std::string& json) {
+inline std::vector<std::string> TopLevelObjects(const std::string& json) {
     std::vector<std::string> out; int depth = 0; std::size_t start = std::string::npos;
     bool inStr = false;
     for (std::size_t i = 0; i < json.size(); ++i) {

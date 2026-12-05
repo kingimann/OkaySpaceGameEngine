@@ -229,7 +229,7 @@ struct PlayerMoveSteps {
         ++self.m_dbg.hardLandings;
         if (self.onHardLand) self.onHardLand(impact);
         if (self.gameObject && self.gameObject->scene())
-            for (ActionList* al : self.gameObject->scene()->template FindObjectsOfType<ActionList>()) al->ReceiveMessage("player_hard_land");
+            for (ActionList* al : self.gameObject->scene()->template FindObjectsOfType<ActionList>()) al->ReceiveMessage("player_hard_land");   // dup-allow: moved here from the two person controllers (one copy now); the shared broadcast helper is still planned
     }
 
     template <class C>

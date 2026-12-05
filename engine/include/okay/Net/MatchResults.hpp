@@ -184,7 +184,7 @@ public:
     }
 
     // (JSON helpers, public for tests.)
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k);

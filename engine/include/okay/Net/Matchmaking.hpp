@@ -177,7 +177,7 @@ public:
 
 private:
     static constexpr const char* kBasicColumns = "id,name,room,host_addr,port,players,max_players,region";
-static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     // A field's value from one flat object: strings unescaped, others as written ("" for null).
     static std::string Raw(const std::string& obj, const std::string& key) {
         const std::string k = "\"" + key + "\"";

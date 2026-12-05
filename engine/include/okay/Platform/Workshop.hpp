@@ -392,7 +392,7 @@ static long ParseIso(const std::string& ls) { return (long)okay::account::detail
 public:
     // Tiny JSON helpers (public so the tests can reach them).
     // Top-level JSON objects. Braces inside strings ("a { in a description") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     /// One top-level field of a JSON object, read with okay::json by its exact key (#888 F9: the hand-written reader took the
     /// first "key" text anywhere, so a title "storage_path" made the description the download link). Strings come back
     /// decoded, numbers as their whole-number text when they have no fraction, true/false as words, null and anything

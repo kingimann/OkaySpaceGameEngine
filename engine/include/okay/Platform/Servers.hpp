@@ -218,7 +218,7 @@ static long ParseIso(const std::string& ls) { return (long)okay::account::detail
 public:
     // Tiny JSON helpers (public so the tests can reach them).
     // Top-level JSON objects. Braces inside strings ("a { in a message") don't count.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::string Field(const std::string& obj, const std::string& key) { return okay::account::detail::RowField(obj, key); }
     static std::string JStr(const std::string& s) { return okay::account::detail::QuotedRowText(s); }
 };

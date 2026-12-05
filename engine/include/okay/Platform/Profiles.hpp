@@ -414,7 +414,7 @@ private:
         return s.substr(a, e - a);
     }
     // Top-level JSON objects, skipping braces inside strings.
-    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::SplitTopObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return okay::account::detail::TopLevelObjects(json); }
     static std::size_t ValueAt(const std::string& obj, const std::string& key) {
         std::string k = "\"" + key + "\"";
         std::size_t p = obj.find(k); if (p == std::string::npos) return p;

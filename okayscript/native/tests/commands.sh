@@ -54,6 +54,19 @@ expect "script refuses a module file" 2 "mod.okay:1:1: this is a module file (\`
 help="$("$OK" --help)"
 if [[ "$help" == *"  script <file.okay>"* && "$help" == *"needs no \`main\` and no \`module\`"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands --help: $help"; fail=$((fail + 1)); fi
+# migrate (okayscript/src/Migrate.cpp): an old module file is upgraded, checked by this compiler, and then runs; a
+# second run changes nothing; a module whose upgrade the compiler would refuse is left as it is.
+mkdir -p "$W/mig" "$W/migbad"
+printf 'module m\nimport std.math\ni64 Twice(i64 x) { return x * 2 }\nvoid main() {\n    print(Twice(math.WrappingAdd(1, 2)))\n}\n' > "$W/mig/m.okay"
+out="$(cd "$W" && "$OK" migrate mig --apply 2>&1)"
+rc=$?
+if [[ "$rc" == 0 && "$out" == *"the native compiler checks the result"* && "$(cd "$W/mig" && "$OK" run m.okay 2>&1)" == "6" &&
+      "$(cd "$W" && "$OK" migrate mig --check 2>&1)" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate: exit $rc: $out"; fail=$((fail + 1)); fi
+printf 'module m\ni64 F() { return undefined_name }\n' > "$W/migbad/m.okay"
+out="$(cd "$W" && "$OK" migrate migbad 2>&1)"
+if [[ "$out" == *"does not accept it before or after"* ]]; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate (a module the compiler refuses before and after): $out"; fail=$((fail + 1)); fi
 "$OK" > /dev/null 2>&1
 rc=$?
 if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no arguments gave exit $rc (want 64)"; fail=$((fail + 1)); fi

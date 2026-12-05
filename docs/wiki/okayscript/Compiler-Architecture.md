@@ -401,9 +401,9 @@ The parameters and the result may have types or not (the VM is typed while it ru
 `constructor(params) { ... }` (one per number of values, run by `new P(..)`) and may have one `destructor() { ... }`,
 which runs once the object's last reference has gone: when the function call that dropped it returns, or when the
 top-level code ends. A class it extends runs its own destructor after it. An object still referenced when the script
-stops, or held in a reference cycle, never runs it. The C#-style forms (`int F()`, `void Update()`, `public P(int h)`
+stops, or held in a reference cycle, never runs it. The C#-style forms (OS2101: `int F()`, `void Update()`, `public P(int h)`
 for a constructor) and `name(params) { }` with no word before it are refused at their first word with the same
-message as the native compiler's OS2101 (here with the code in the text, `error OS2101: ...`):
+message as the native compiler (here with the code in the text, `error OS2101: ...`):
 
 ```okayscript vm
 class Lamp {

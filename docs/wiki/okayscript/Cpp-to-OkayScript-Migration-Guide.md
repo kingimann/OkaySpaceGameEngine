@@ -44,7 +44,7 @@ first if you have never built an OkayScript program.
 | struct / class by value | `struct` | copied on assignment; methods inside |
 | `std::shared_ptr<T>`, `weak_ptr` | `class`, `weak` field | counted references; no cycle collector |
 | `std::unique_ptr<T>` | `Box<T>` | one owner, freed at its end |
-| `R F(A a)` | `function F(A a) -> R` | the result type after `->`; nothing after the parameters for `void` |
+| `R F(A a)` | `function F(A a) -> R` | the result type after `->`; nothing after the parameters for `void` (`R F(..)` in OkayScript is OS2101) |
 | destructor `~T()` | `destructor() { .. }` | runs at scope end, newest first |
 | constructor `T(..)` | `constructor(..) { .. }`, called as `T(args)` | or a literal `T { a = 1, b = 2 }`; one per type |
 | templates | generics `function Max<T>(T a, T b) -> T`, constraints `<T: Shape>` | one compiled copy per type |

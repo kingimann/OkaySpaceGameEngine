@@ -355,7 +355,7 @@ not have** (OS2100): the names used before 2026-12-04 (`i32` is now `int`, `u8` 
 and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `string`), and C++ spellings outside the
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
 **23. The result type before the name** (OS2101): `long Add(long a)` is `function Add(long a) -> long` since
-2026-12-05, `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
+2026-12-05 (OS2101), `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
 `destructor()`.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
@@ -466,8 +466,8 @@ Writing these gives an error; the compiler names a later stage for some of them.
 - Arrays over 1 MiB (OS2021).
 - `long long`, `short int`, `long double`, `signed`/`unsigned` alone, and the old names `i32`, `u8`, `f64`, `str`,
   `String`, `usize`, `byte`, `uint` (OS2100). `long` is 64-bit everywhere, also where C++ makes it 32-bit (Windows).
-- The result type before the name (`long F()`, `void F()`), and methods named `Init` or `Cleanup` for the constructor
-  and the destructor (OS2101, since 2026-12-05): write `function F() -> long`, `function F()`, `constructor(..)`,
+- The result type before the name (`long F()`, `void F()`: OS2101), and methods named `Init` or `Cleanup` for the
+  constructor and the destructor (OS2101 too, since 2026-12-05): write `function F() -> long`, `function F()`, `constructor(..)`,
   `destructor()`.
 
 ## How to verify OkayScript you wrote

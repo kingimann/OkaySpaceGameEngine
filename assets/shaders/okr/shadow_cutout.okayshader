@@ -1,0 +1,20 @@
+// OkayRenderer: the shadow-map pass for alpha-tested casters (leaves, fences): texels under the cutoff cast no shadow.
+shader "Okay/ShadowDepthCutout";
+program;
+
+attribute vec3 a_position;
+attribute vec2 a_texcoord0;
+uniform mat4 u_shadowMvp;
+varying vec2 v_uv;
+property float cutoff = 0.5 range(0, 1);
+property vec2 tiling = (1, 1);
+property vec2 texOffset = (0, 0);
+texture albedoMap;
+
+vertex {
+    v_uv = a_texcoord0 * tiling + texOffset;
+    clip = u_shadowMvp * vec4(a_position, 1.0);
+}
+fragment {
+    if (sample(albedoMap, v_uv).a < cutoff) discard;
+}

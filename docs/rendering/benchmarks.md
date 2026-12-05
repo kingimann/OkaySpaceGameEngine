@@ -5,7 +5,7 @@
 >
 > **Status:** first version, 2026-12-05. The harness runs the software and OpenGL renderers here (Linux, OpenGL is Mesa's
 > llvmpipe under Xvfb, a CPU implementation of OpenGL). Direct3D 11 and 12 are in the program on Windows but were not run
-> here (no Windows). OkayRenderer is not in it yet: its adapter is one file (see "Adding a renderer").
+> here (no Windows). OkayRenderer takes part as `--renderer okayrenderer` (or `okay`; `tools/render_bench/RenderBenchOkayRenderer.cpp`).
 > The inventory of what each renderer draws is [renderer_inventory.md](renderer_inventory.md).
 >
 > **Last checked:** 2026-12-05.

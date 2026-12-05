@@ -1,0 +1,512 @@
+// OkayRenderer's shader pipeline (docs/rendering/okay_renderer_shaders.md): .okayshader programs to bgfx shader
+// binaries, without a GPU and without any other project's tool.
+//   1. every engine program (assets/shaders/okr) compiles for every target, alone and with every surface it hosts
+//      (the example surfaces, terrain, water, every post-chain pass), with and without SKINNED
+//   2. every SPIR-V module passes our own checker, with bgfx's Vulkan bindings (set 0; vertex block 0, fragment block 1;
+//      texture stage t: image 2 + t, sampler 18 + t) and locations (attribute i, varying i, colour 0)
+//   3. every bgfx container is read back: the magic, the hashes that pair the stages, each uniform's type / count /
+//      offset / register count, the samplers' stages, the attribute ids and the block size; damaged containers are
+//      refused at every cut length
+//   4. the MSL text passes the RHI's MSL checker; the HLSL text declares exactly the offsets the container lists
+//   5. the language's program rules (one error each), defines and dead branches, surface splicing
+//   6. the shader cache: miss, hit, a changed define / text is a new entry, a damaged entry is a miss, read-only,
+//      Precompile over the engine programs
+//   7. hot reload: an edit swaps the program, a broken edit keeps the last good one, a surface edit rebuilds the host
+#include "test_framework.hpp"
+#include "okay/Render/OkayShader.hpp"
+#include "okay/Render/Spirv.hpp"
+#include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/ShaderCache.hpp"
+#include "okay/Render/RHI/PostChain.hpp"
+#include "okay/Render/RHI/RHI.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace okay;
+using oshader::CompiledProgram;
+using oshader::ProgramOptions;
+using oshader::ProgramUniform;
+using oshader::Stage;
+
+namespace {
+
+std::string ReadFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return std::string();
+    std::stringstream ss; ss << f.rdbuf();
+    return ss.str();
+}
+void WriteFile(const std::string& path, const std::string& text) {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f << text;
+}
+const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles"};
+
+int g_modules = 0, g_containers = 0, g_programs = 0;
+
+bool Has(const std::string& text, const std::string& what) { return text.find(what) != std::string::npos; }
+
+// Everything a compiled program must satisfy, for one compile. `what` names it in failures.
+void CheckProgram(const CompiledProgram& p, const std::string& what) {
+    if (!p.ok) { std::cerr << "  " << what << ": " << p.FirstError() << "\n"; CHECK(p.ok); return; }
+    ++g_programs;
+    for (int s = 0; s < 2; ++s) {
+        const Stage st = s == 0 ? Stage::Vertex : Stage::Fragment;
+        const oshader::ProgramStage& L = p.StageOf(st);
+        // SPIR-V: our checker, then bgfx's binding model.
+        spirv::ModuleInfo info;
+        const std::string bad = spirv::Validate(L.spirv, &info);
+        if (!bad.empty()) std::cerr << "  " << what << (s ? " fs" : " vs") << ": " << bad << "\n";
+        CHECK(bad.empty());
+        ++g_modules;
+        CHECK(info.stage == (s == 0 ? spirv::ExecModel::Vertex : spirv::ExecModel::Fragment));
+        if (s == 0) {
+            CHECK(info.writesPosition);
+            CHECK(info.inputLocations.size() == p.attributes.size());
+            CHECK(info.outputLocations.size() == p.varyings.size());
+        } else {
+            CHECK(info.inputLocations.size() == p.varyings.size());
+            CHECK(info.outputLocations.size() == (p.writesColor ? 1u : 0u));
+        }
+        std::set<std::uint32_t> want;
+        if (L.blockSize > 0) want.insert(s == 0 ? 0u : 1u);
+        for (const ProgramUniform& u : L.uniforms)
+            if (u.kind == ProgramUniform::Kind::Sampler) { want.insert(2u + (std::uint32_t)u.offset); want.insert(18u + (std::uint32_t)u.offset); }
+        const std::set<std::uint32_t> got(info.bindings.begin(), info.bindings.end());   // set 0: (0 << 16) | binding
+        CHECK(got == want);
+        // The block: in order, 16 per vec4 and 64 per mat4, no gaps; the size is the end of the last member.
+        int at = 0;
+        for (const ProgramUniform& u : L.uniforms) {
+            if (u.kind == ProgramUniform::Kind::Sampler) continue;
+            CHECK(u.offset == at);
+            at += u.count * (u.kind == ProgramUniform::Kind::Mat4 ? 64 : 16);
+        }
+        CHECK(at == L.blockSize);
+        // MSL: the RHI's own structural checker; the entry point and bgfx's uniform buffer name.
+        const std::string msl = rhi::CheckMslText(L.msl);
+        if (!msl.empty()) std::cerr << "  " << what << (s ? " fs" : " vs") << " MSL: " << msl << "\n";
+        CHECK(msl.empty());
+        CHECK(Has(L.msl, std::string(s == 0 ? "vertex " : "fragment ")));
+        CHECK(Has(L.msl, " xlatMtlMain("));
+        if (L.blockSize > 0) { CHECK(Has(L.msl, "constant _Global& _mtl_u [[buffer(0)]]")); }
+        // HLSL: the packoffset of every block member is the container's offset; each sampler at its stage.
+        for (const ProgramUniform& u : L.uniforms) {
+            if (u.kind == ProgramUniform::Kind::Sampler) {
+                CHECK(Has(L.hlsl, u.name + "Texture : register(t" + std::to_string(u.offset) + ")"));
+                CHECK(Has(L.glsl, "uniform sampler2D " + u.name + ";"));
+            } else {
+                CHECK(Has(L.hlsl, " " + u.name) && Has(L.hlsl, "packoffset(c" + std::to_string(u.offset / 16) + ")"));
+                CHECK(Has(L.msl, " " + u.name));
+            }
+        }
+        // GLSL: no #version (bgfx writes it), the fragment output bgfx binds.
+        CHECK(!Has(L.glsl, "#version"));
+        if (s == 1 && p.writesColor) { CHECK(Has(L.glsl, "out vec4 bgfx_FragColor;")); }
+        // The bgfx containers for every target this machine makes, read back.
+        for (okr::ShaderTarget t : {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv, okr::ShaderTarget::Msl}) {
+            const std::vector<std::uint8_t> bytes = okr::WriteShaderBinary(okr::MakeStageBinary(p, st, t));
+            okr::ShaderBinary b;
+            std::string err;
+            CHECK(okr::ReadShaderBinary(bytes.data(), bytes.size(), b, &err));
+            ++g_containers;
+            CHECK(b.kind == (s == 0 ? 'V' : 'F'));
+            CHECK(b.version == okr::kBgfxShaderVersion);
+            CHECK(b.uniforms.size() == L.uniforms.size());
+            for (std::size_t i = 0; i < b.uniforms.size() && i < L.uniforms.size(); ++i) {
+                const okr::BinaryUniform& bu = b.uniforms[i];
+                const ProgramUniform& u = L.uniforms[i];
+                CHECK(bu.name == u.name);
+                CHECK(((bu.type & okr::kUniformFragmentBit) != 0) == (s == 1));
+                CHECK(bu.num == u.count);
+                if (u.kind == ProgramUniform::Kind::Sampler) {
+                    CHECK((bu.type & 0x0F) == okr::kUniformSampler && (bu.type & okr::kUniformSamplerBit));
+                    CHECK(bu.regIndex == u.offset + (t == okr::ShaderTarget::Spirv ? 2 : 0));
+                    CHECK(bu.texDimension == 2);
+                } else {
+                    const bool mat = u.kind == ProgramUniform::Kind::Mat4;
+                    CHECK((bu.type & 0x0F) == (mat ? okr::kUniformMat4 : okr::kUniformVec4));
+                    CHECK(bu.regIndex == u.offset);
+                    CHECK(bu.regCount == u.count * (mat ? 4 : 1));
+                }
+            }
+            CHECK(b.blockSize == L.blockSize);
+            if (s == 0) {
+                CHECK(b.attributes.size() == p.attributes.size());
+                for (std::uint16_t id : b.attributes) CHECK(id != 0);
+                CHECK(b.hashOut == okr::VaryingHash(p));
+            } else {
+                CHECK(b.hashIn == okr::VaryingHash(p));
+                CHECK(b.hashOut == (okr::kFragDataValid | (p.writesColor ? 1u : 0u)));
+                CHECK(b.attributes.empty());
+            }
+            if (t == okr::ShaderTarget::Glsl) { CHECK(std::string(b.code.begin(), b.code.end()) == L.glsl); }
+            if (t == okr::ShaderTarget::Msl) { CHECK(std::string(b.code.begin(), b.code.end()) == L.msl); }
+            if (t == okr::ShaderTarget::Spirv) {
+                CHECK(b.code.size() == L.spirv.size() * 4);
+                CHECK(b.code.size() >= 4 && b.code[0] == 0x03 && b.code[1] == 0x02 && b.code[2] == 0x23 && b.code[3] == 0x07);
+            }
+        }
+    }
+}
+
+CompiledProgram CompileFile(const std::string& name, const std::string& surface = std::string(),
+                            std::vector<std::pair<std::string, float>> defines = {}) {
+    ProgramOptions o;
+    o.surface = surface;
+    o.defines = std::move(defines);
+    return oshader::CompileProgram(ReadFile(kDir + name + ".okayshader"), o);
+}
+
+const char* kTiny =
+    "shader \"tiny\";\nprogram;\n"
+    "attribute vec3 a_position;\nattribute vec2 a_texcoord0;\nvarying vec2 v_uv;\n"
+    "uniform vec4 u_tint;\nuniform vec4 u_list[4];\nproperty float gain = 2;\ntexture tex;\n"
+    "vertex { v_uv = a_texcoord0; clip = u_modelViewProj * vec4(a_position, 1.0); }\n"
+    "fragment { vec4 c = sample(tex, v_uv) * u_tint * gain; for i in 0..4 { c += u_list[i]; } color = c; }\n";
+
+// The first error of a program source ("" when it compiles).
+std::string ErrorOf(const std::string& src, const ProgramOptions& o = ProgramOptions()) {
+    const CompiledProgram p = oshader::CompileProgram(src, o);
+    return p.ok ? std::string() : p.errors[0].message;
+}
+std::string Prog(const std::string& decls, const std::string& vert, const std::string& frag) {
+    return "program;\nattribute vec3 a_position;\n" + decls + "\nvertex { " + vert + " }\nfragment { " + frag + " }\n";
+}
+const std::string kClip = "clip = vec4(a_position, 1.0);";
+
+} // namespace
+
+int main() {
+    RUN_SUITE("okr_shaders");
+
+    TEST_STEP("engine programs alone");
+    for (const std::string& n : kPrograms) {
+        const CompiledProgram p = CompileFile(n);
+        CheckProgram(p, n);
+        CHECK(p.name.compare(0, 5, "Okay/") == 0);
+    }
+
+    TEST_STEP("lit with every surface, and skinned");
+    std::vector<std::string> surfaces;
+    for (const char* e : {"lava", "rim_glow", "dissolve"}) surfaces.push_back(ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/shaders/" + e + ".okayshader"));
+    surfaces.push_back(ReadFile(kDir + "terrain.okayshader"));
+    surfaces.push_back(ReadFile(kDir + "water.okayshader"));
+    for (const std::string& s : surfaces) {
+        CHECK(!s.empty());
+        CHECK(oshader::Compile(s).ok);   // each is a valid surface on its own too (the OpenGL / software renderers)
+        const CompiledProgram p = CompileFile("lit", s);
+        CheckProgram(p, "lit + surface");
+        CHECK(p.hasSurface);
+        const CompiledProgram sk = CompileFile("lit", s, {{"SKINNED", 1.0f}});
+        CheckProgram(sk, "lit skinned + surface");
+    }
+    {
+        const CompiledProgram plain = CompileFile("lit");
+        const CompiledProgram skinned = CompileFile("lit", "", {{"SKINNED", 1.0f}});
+        CheckProgram(skinned, "lit skinned");
+        auto hasAttr = [](const CompiledProgram& p, const char* n) {
+            for (const auto& a : p.attributes) if (a.name == n) return true;
+            return false;
+        };
+        // The dead branch is gone: no skinning attributes without SKINNED, both with it.
+        CHECK(!hasAttr(plain, "a_indices") && !hasAttr(plain, "a_weight"));
+        CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
+        CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
+        CHECK(!plain.hasSurface);
+        // Lit's samplers: its six textures at stages 0..5; the shadow map is sampled with an explicit level.
+        CHECK(plain.textures.size() == 6);
+        CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap"));
+        CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleLevel(s_shadowMapSampler"));
+        CHECK(Has(plain.fragment.msl, "s_shadowMap.sample(s_shadowMapSampler"));
+        // A surface's textures come first: terrain's three, then lit's six.
+        const CompiledProgram terr = CompileFile("lit", surfaces[3]);
+        CHECK(terr.textures.size() == 9 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+    }
+
+    TEST_STEP("post with every post-chain pass");
+    for (const rhi::PostSource& ps : rhi::PostSources()) {
+        const CompiledProgram p = CompileFile("post", ps.text);
+        CheckProgram(p, std::string("post + ") + ps.name);
+    }
+
+    TEST_STEP("the uniform table of a small program, by hand");
+    {
+        const CompiledProgram p = oshader::CompileProgram(kTiny);
+        CheckProgram(p, "tiny");
+        // Vertex: bgfx's u_modelViewProj only (mat4 at 0). Fragment: u_tint 0, u_list[4] 16..80, okp_gain 80, s_tex stage 0.
+        CHECK(p.vertex.uniforms.size() == 1 && p.vertex.uniforms[0].name == "u_modelViewProj" && p.vertex.uniforms[0].predefined);
+        CHECK(p.vertex.blockSize == 64);
+        const auto& F = p.fragment.uniforms;
+        CHECK(F.size() == 4);
+        if (F.size() == 4) {
+            CHECK(F[0].name == "u_tint" && F[0].offset == 0 && F[0].count == 1);
+            CHECK(F[1].name == "u_list" && F[1].offset == 16 && F[1].count == 4);
+            CHECK(F[2].name == "okp_gain" && F[2].offset == 80 && F[2].index == 0);
+            CHECK(F[3].name == "s_tex" && F[3].kind == ProgramUniform::Kind::Sampler && F[3].offset == 0);
+        }
+        CHECK(p.fragment.blockSize == 96);
+        CHECK(p.attributes.size() == 2 && okr::AttributeId(p.attributes[0].name) == 0x0001 && okr::AttributeId(p.attributes[1].name) == 0x0010);
+        // The container bytes, field by field, for the GLSL fragment stage.
+        const std::vector<std::uint8_t> b = okr::WriteShaderBinary(okr::MakeStageBinary(p, Stage::Fragment, okr::ShaderTarget::Glsl));
+        CHECK(b.size() > 20 && b[0] == 'F' && b[1] == 'S' && b[2] == 'H' && b[3] == 14);
+        CHECK(b[16] == 0 && b[17] == 0 && b[18] == 0 && b[19] == 0 && b[20] == 4 && b[21] == 0);   // raw masks 0, 4 uniforms
+        CHECK(b[22] == 6 && std::string(b.begin() + 23, b.begin() + 29) == "u_tint" && b[29] == (okr::kUniformVec4 | okr::kUniformFragmentBit));
+        CHECK(b[30] == 1 && b[31] == 0 && b[32] == 0 && b[33] == 0 && b[34] == 1 && b[35] == 0);   // num 1, regIndex 0, regCount 1
+        CHECK(b[b.size() - 2] == 96 && b[b.size() - 1] == 0 && b[b.size() - 3] == 0);              // block 96, no attributes
+        // Every cut-short container is refused (and never read past its end), as is any trailing byte.
+        const std::vector<std::uint8_t> v = okr::WriteShaderBinary(okr::MakeStageBinary(p, Stage::Vertex, okr::ShaderTarget::Spirv));
+        okr::ShaderBinary out;
+        int refused = 0;
+        for (std::size_t n = 0; n < v.size(); ++n) refused += okr::ReadShaderBinary(v.data(), n, out) ? 0 : 1;
+        CHECK(refused == (int)v.size());
+        std::vector<std::uint8_t> extra = v; extra.push_back(0);
+        CHECK(!okr::ReadShaderBinary(extra.data(), extra.size(), out));
+        std::vector<std::uint8_t> magic = v; magic[1] = 'X';
+        CHECK(!okr::ReadShaderBinary(magic.data(), magic.size(), out));
+        std::vector<std::uint8_t> old = v; old[3] = 11;
+        CHECK(!okr::ReadShaderBinary(old.data(), old.size(), out));
+        CHECK(okr::ReadShaderBinary(v.data(), v.size(), out) && out.attributes.size() == 2);
+        // Write(Read(x)) == x.
+        CHECK(okr::WriteShaderBinary(out) == v);
+        // Per-instance data ids.
+        CHECK(okr::AttributeId("i_data0") == 0x0100 && okr::AttributeId("i_data15") == 0x010f && okr::AttributeId("i_data16") == 0);
+        CHECK(okr::AttributeId("a_color2") == 0x0018 && okr::AttributeId("a_nope") == 0);
+    }
+
+    TEST_STEP("program rules");
+    {
+        CHECK(ErrorOf(Prog("", kClip, "")) == "");
+        CHECK(Has(ErrorOf("attribute vec3 a_position; vertex { clip = vec4(a_position, 1.0); } fragment { }"), "program;"));
+        CHECK(Has(ErrorOf(Prog("", "", "")), "never writes clip"));
+        CHECK(Has(ErrorOf(Prog("varying vec3 v;", kClip, "color = vec4(a_position, 1.0);")), "vertex stage"));
+        CHECK(Has(ErrorOf(Prog("varying vec3 v;", kClip, "v = vec3(1.0);")), "only read here"));
+        CHECK(Has(ErrorOf(Prog("", kClip + std::string(" color = vec4(1.0);"), "")), "fragment stage"));
+        CHECK(Has(ErrorOf(Prog("", kClip, "clip = vec4(1.0);")), "vertex stage"));
+        CHECK(Has(ErrorOf(Prog("attribute vec3 a_bogus;", kClip, "")), "not an attribute name"));
+        CHECK(Has(ErrorOf(Prog("attribute vec3 i_data0;", kClip, "")), "vec4"));
+        CHECK(Has(ErrorOf(Prog("uniform vec3 u_x;", kClip, "")), "vec4 or a mat4"));
+        CHECK(Has(ErrorOf(Prog("uniform vec4 u_a[4];", kClip, "color = u_a[4];")), "outside"));
+        CHECK(Has(ErrorOf(Prog("uniform vec4 u_a[4];", kClip, "for i in 0..5 { color = u_a[i]; }")), "outside"));
+        CHECK(ErrorOf(Prog("uniform vec4 u_a[4];", kClip, "for i in 0..4 { color = u_a[i]; }")) == "");
+        CHECK(ErrorOf(Prog("uniform vec4 u_a[4];", kClip, "color = u_a[fragcoord.x * 0.01];")) == "");   // any float: clamped
+        CHECK(Has(ErrorOf(Prog("uniform vec4 u_a[4];", kClip, "color = u_a;")), "write u_a[i]"));
+        CHECK(Has(ErrorOf(Prog("uniform vec4 u_a;", kClip, "color = u_a[0];")), "not an array"));
+        CHECK(Has(ErrorOf(Prog("", "mat4 m = mat4(1.0); " + kClip, "")), "come from uniforms"));
+        CHECK(Has(ErrorOf(Prog("", "mat4 m; " + kClip, "")), "needs a value"));
+        CHECK(ErrorOf(Prog("", "mat4 m = u_viewProj * u_model[0]; clip = m * vec4(a_position, 1.0);", "")) == "");
+        CHECK(Has(ErrorOf(Prog("", "vec3 x = u_view * a_position; " + kClip, "")), "mat4 multiplies"));
+        CHECK(Has(ErrorOf(Prog("texture t;", "vec4 c = sample(t, vec2(0.0)); " + kClip, "")), "fragment stage"));
+        CHECK(ErrorOf(Prog("texture t;", "vec4 c = sampleLevel(t, vec2(0.0), 0.0); " + kClip, "")) == "");
+        CHECK(Has(ErrorOf(Prog("", kClip + std::string(" discard;"), "")), "fragment stage"));
+        CHECK(Has(ErrorOf(Prog("", kClip, "surface; surface;")), "once"));
+        CHECK(Has(ErrorOf(Prog("", kClip, "") + "surface { }"), "belongs in a surface"));
+        // A program is not a surface, and sampleLevel is not in surfaces.
+        CHECK(Has(oshader::Compile(Prog("", kClip, "")).FirstError(), "CompileProgram"));
+        CHECK(Has(oshader::Compile("texture t; surface { albedo = sampleLevel(t, uv, 0.0).rgb; }").FirstError(), "only in programs"));
+        // Defines: from the options, with a file default, overriding it; the compiler's own names are refused.
+        ProgramOptions o; o.defines = {{"FANCY", 1.0f}};
+        CHECK(Has(ErrorOf(Prog("", kClip, "color = vec4(FANCY);")), "unknown name"));
+        CHECK(ErrorOf(Prog("", kClip, "color = vec4(FANCY);"), o) == "");
+        CHECK(ErrorOf(Prog("define FANCY = 0;", kClip, "color = vec4(FANCY);"), o) == "");
+        CHECK(Has(ErrorOf(Prog("define FANCY = 0; define FANCY = 1;", kClip, "")), "twice"));
+        CHECK(Has(ErrorOf(Prog("define HAS_SURFACE = 1;", kClip, "")), "set by the compiler"));
+        ProgramOptions bad; bad.defines = {{"if", 1.0f}};
+        CHECK(Has(ErrorOf(Prog("", kClip, ""), bad), "not a free name"));
+        const CompiledProgram d0 = oshader::CompileProgram(Prog("define FANCY = 0; uniform vec4 u_only;", kClip, "if (FANCY > 0.5) color = u_only; else color = vec4(1.0);"));
+        CHECK(d0.ok && d0.fragment.uniforms.empty() && !Has(d0.fragment.glsl, "u_only"));
+        const CompiledProgram d1 = oshader::CompileProgram(Prog("define FANCY = 0; uniform vec4 u_only;", kClip, "if (FANCY > 0.5) color = u_only; else color = vec4(1.0);"), o);
+        CHECK(d1.ok && d1.fragment.uniforms.size() == 1 && Has(d1.fragment.glsl, "u_only"));
+        // A dead branch is still checked.
+        CHECK(Has(ErrorOf(Prog("define FANCY = 0;", kClip, "if (FANCY > 0.5) color = vec3(1.0);")), "cannot assign"));
+        // Hostile input: deep nesting, a huge array, a NUL byte: errors, not crashes.
+        CHECK(!ErrorOf(Prog("", kClip, std::string(3000, '(') + "1.0" + std::string(3000, ')') + ";")).empty());
+        CHECK(Has(ErrorOf(Prog("uniform vec4 u_a[100000];", kClip, "")), "1 to 1024"));
+        CHECK(!ErrorOf(Prog("", kClip, std::string("color = vec4(1.0);\0", 19))).empty());
+    }
+
+    TEST_STEP("surface splicing");
+    {
+        const std::string host = Prog("uniform vec4 u_secret; varying vec2 v_uv;", "v_uv = a_position.xy; " + kClip,
+                                      "vec2 uv = v_uv; vec3 albedo = vec3(0.0); float alpha = 1.0; surface; color = vec4(albedo, alpha);");
+        ProgramOptions o;
+        o.surface = "property color tint = (1, 0, 0); surface { albedo = tint * uv.x; alpha = 0.5; }";
+        const CompiledProgram p = oshader::CompileProgram(host, o);
+        CheckProgram(p, "splice");
+        CHECK(p.hasSurface && p.surfaceWritesAlpha && p.props.size() == 1 && p.props[0].name == "tint");
+        // The surface sees what a surface sees: not the program's uniforms; its inputs stay read-only.
+        o.surface = "surface { albedo = u_secret.rgb; }";
+        CHECK(Has(ErrorOf(host, o), "unknown name 'u_secret'"));
+        CHECK(oshader::CompileProgram(host, o).errors[0].where == "surface");
+        o.surface = "surface { uv = vec2(0.0); }";
+        CHECK(Has(ErrorOf(host, o), "read-only"));
+        o.surface = "mode unlit; surface { albedo = vec3(1.0); }";
+        const CompiledProgram u = oshader::CompileProgram(Prog("", kClip, "vec3 albedo = vec3(0.0); surface; color = vec4(albedo * SURFACE_UNLIT, HAS_SURFACE);"), o);
+        CHECK(u.ok && u.surfaceUnlit);
+        // Each side keeps its own names: a program local may reuse a surface property's name, a surface local may reuse
+        // a program local's or property's name, and neither sees the other's (only the surface inputs and outputs).
+        const std::string host2 = Prog("property float secret = 1.0;", kClip,
+                                       "vec3 base = vec3(0.5); vec3 albedo = base; surface; float edge = 2.0; color = vec4(albedo * edge, 1.0);");
+        o.surface = "property float edge = 0.3; surface { float base = edge; float secret = 2.0; albedo = vec3(base * secret); }";
+        const CompiledProgram iso = oshader::CompileProgram(host2, o);
+        CHECK(iso.ok);
+        if (iso.ok) { CHECK(Has(iso.fragment.glsl, "l_edge") && Has(iso.fragment.glsl, "okp_edge")); }
+        o.surface = "surface { albedo = vec3(secret); }";
+        CHECK(Has(ErrorOf(host2, o), "unknown name 'secret'"));
+        o.surface = "surface { albedo = base; }";
+        CHECK(Has(ErrorOf(host2, o), "unknown name 'base'"));
+        o.surface = "texture secret; surface { }";   // a program property or texture may not reuse a surface's
+        CHECK(Has(ErrorOf(host2, o), "already declared"));
+        o.surface = "surface { albedo = vec3(1.0); ";
+        CHECK(Has(ErrorOf(host, o), "never closed"));
+        CHECK(Has(oshader::CompileProgram(host, o).FirstError("host.okayshader"), "host.okayshader (surface):"));
+    }
+
+    TEST_STEP("targets");
+    {
+        std::string why;
+        CHECK(okr::CanCompileTarget(okr::ShaderTarget::Glsl) && okr::CanCompileTarget(okr::ShaderTarget::Spirv) && okr::CanCompileTarget(okr::ShaderTarget::Msl));
+#ifndef _WIN32
+        CHECK(!okr::CanCompileTarget(okr::ShaderTarget::Dxbc, &why) && Has(why, "Windows"));
+        const okr::ProgramBinaries dx = okr::BuildProgram(kTiny, ProgramOptions(), okr::ShaderTarget::Dxbc);
+        CHECK(!dx.ok && Has(dx.error, "Windows"));
+#endif
+        const okr::ProgramBinaries gl = okr::BuildProgram(kTiny, ProgramOptions(), okr::ShaderTarget::Glsl);
+        CHECK(gl.ok && gl.info.props.size() == 1 && gl.info.textures.size() == 1);
+        const okr::ProgramBinaries broken = okr::BuildProgram("program;", ProgramOptions(), okr::ShaderTarget::Spirv, "x.okayshader");
+        CHECK(!broken.ok && Has(broken.error, "x.okayshader:"));
+        okr::ShaderTarget t;
+        CHECK(okr::ShaderTargetFromName("spirv", t) && t == okr::ShaderTarget::Spirv && !okr::ShaderTargetFromName("vulkan", t));
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / ("okr_shaders_test_" + std::to_string((long long)std::hash<std::string>()(OKAY_SOURCE_DIR)));
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
+    TEST_STEP("shader cache");
+    {
+        okr::ShaderCache cache((tmp / "cache").string());
+        ProgramOptions o;
+        const okr::ProgramBinaries a = cache.Build(kTiny, o, okr::ShaderTarget::Spirv);
+        CHECK(a.ok && !a.fromCache && cache.Misses() == 1 && cache.Hits() == 0);
+        const okr::ProgramBinaries b = cache.Build(kTiny, o, okr::ShaderTarget::Spirv);
+        CHECK(b.ok && b.fromCache && cache.Hits() == 1);
+        CHECK(b.vertex == a.vertex && b.fragment == a.fragment);
+        CHECK(b.info.props.size() == 1 && b.info.props[0].name == "gain" && b.info.props[0].def[0] == 2.0f && b.info.textures[0].name == "tex");
+        // Another target, define, surface or text: a new entry.
+        cache.Build(kTiny, o, okr::ShaderTarget::Glsl);
+        ProgramOptions od; od.defines = {{"X", 1.0f}};
+        cache.Build(kTiny, od, okr::ShaderTarget::Spirv);
+        cache.Build(std::string(kTiny) + "\n// edited\n", o, okr::ShaderTarget::Spirv);
+        CHECK(cache.Misses() == 4 && cache.Hits() == 1);
+        // Defines are sorted into the key: the same set in another order is the same entry.
+        ProgramOptions d2a, d2b;
+        d2a.defines = {{"A", 1.0f}, {"B", 2.0f}};
+        d2b.defines = {{"B", 2.0f}, {"A", 1.0f}};
+        CHECK(okr::ShaderCache::Key(kTiny, d2a, okr::ShaderTarget::Glsl) == okr::ShaderCache::Key(kTiny, d2b, okr::ShaderTarget::Glsl));
+        CHECK(okr::ShaderCache::Key(kTiny, d2a, okr::ShaderTarget::Glsl) != okr::ShaderCache::Key(kTiny, d2a, okr::ShaderTarget::Msl));
+        // A broken source is never stored.
+        const okr::ProgramBinaries bad = cache.Build("program; nonsense", o, okr::ShaderTarget::Spirv);
+        CHECK(!bad.ok && !fs::exists(cache.PathFor(okr::ShaderCache::Key("program; nonsense", o, okr::ShaderTarget::Spirv), okr::ShaderTarget::Spirv)));
+        // Damage an entry at many places: always a miss (rebuilt and stored again), never a crash.
+        const std::string path = cache.PathFor(okr::ShaderCache::Key(kTiny, o, okr::ShaderTarget::Spirv), okr::ShaderTarget::Spirv);
+        const std::string good = ReadFile(path);
+        CHECK(!good.empty());
+        int misses = 0;
+        for (std::size_t at = 0; at < good.size(); at += 97) {
+            std::string damaged = good;
+            damaged[at] = (char)(damaged[at] ^ 0x5A);
+            WriteFile(path, damaged);
+            okr::ProgramBinaries r;
+            misses += cache.Load(okr::ShaderCache::Key(kTiny, o, okr::ShaderTarget::Spirv), okr::ShaderTarget::Spirv, r) ? 0 : 1;
+        }
+        CHECK(misses == (int)((good.size() + 96) / 97));
+        WriteFile(path, good.substr(0, good.size() / 2));
+        okr::ProgramBinaries r;
+        CHECK(!cache.Load(okr::ShaderCache::Key(kTiny, o, okr::ShaderTarget::Spirv), okr::ShaderTarget::Spirv, r));
+        CHECK(cache.Build(kTiny, o, okr::ShaderTarget::Spirv).ok && ReadFile(path) == good);   // rebuilt byte for byte
+        // Read-only (an exported game): hits work, nothing is written.
+        okr::ShaderCache ro((tmp / "cache").string(), true);
+        CHECK(ro.Build(kTiny, o, okr::ShaderTarget::Spirv).fromCache);
+        CHECK(ro.Build(std::string(kTiny) + "// new", o, okr::ShaderTarget::Spirv).ok && ro.Misses() == 1);
+        CHECK(!fs::exists(ro.PathFor(okr::ShaderCache::Key(std::string(kTiny) + "// new", o, okr::ShaderTarget::Spirv), okr::ShaderTarget::Spirv)));
+        // Precompile the engine programs (plus lit with each built-in surface) as an export would.
+        okr::ShaderCache exportCache((tmp / "export").string());
+        std::vector<okr::ProgramRequest> reqs;
+        for (const std::string& n : kPrograms) reqs.push_back({kDir + n + ".okayshader", "", {}});
+        reqs.push_back({kDir + "lit.okayshader", kDir + "terrain.okayshader", {}});
+        reqs.push_back({kDir + "lit.okayshader", kDir + "water.okayshader", {}});
+        reqs.push_back({kDir + "lit.okayshader", "", {{"SKINNED", 1.0f}}});
+        std::vector<std::string> errors, skipped;
+        const int stored = okr::Precompile(exportCache, reqs,
+                                           {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv, okr::ShaderTarget::Msl, okr::ShaderTarget::Dxbc},
+                                           &errors, &skipped);
+        for (const std::string& e : errors) std::cerr << "  precompile: " << e << "\n";
+        CHECK(errors.empty());
+#ifndef _WIN32
+        CHECK(stored == (int)reqs.size() * 3 && skipped.size() == 1 && Has(skipped[0], "dxbc"));
+#endif
+        // A second export of the same files compiles nothing.
+        okr::ShaderCache again((tmp / "export").string(), true);
+        CHECK(okr::Precompile(again, reqs, {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv, okr::ShaderTarget::Msl}) == (int)reqs.size() * 3);
+        CHECK(again.Hits() == (int)reqs.size() * 3 && again.Misses() == 0);
+        std::cout << "  precompiled " << stored << " entries\n";
+    }
+
+    TEST_STEP("hot reload");
+    {
+        const std::string prog = (tmp / "hot.okayshader").string();
+        const std::string surf = (tmp / "hot_surface.okayshader").string();
+        const std::string host = Prog("", kClip, "vec3 albedo = vec3(0.0); surface; color = vec4(albedo, 1.0);");
+        WriteFile(prog, host);
+        WriteFile(surf, "surface { albedo = vec3(1.0, 0.0, 0.0); }");
+        okr::ShaderCache cache((tmp / "hotcache").string());
+        okr::ShaderLibrary lib(okr::ShaderTarget::Glsl, &cache);
+        int swaps = 0;
+        std::string lastFrag;
+        lib.OnSwap([&](int, const okr::ShaderLibrary::Program& p) {
+            ++swaps;
+            okr::ShaderBinary b;
+            if (okr::ReadShaderBinary(p.binaries.fragment.data(), p.binaries.fragment.size(), b)) lastFrag.assign(b.code.begin(), b.code.end());
+        });
+        const int id = lib.Load({prog, surf, {}});
+        CHECK(lib.Load({prog, surf, {}}) == id && lib.Count() == 1);
+        const okr::ShaderLibrary::Program* p = lib.Get(id);
+        CHECK(p && p->binaries.ok && p->generation == 1 && swaps == 1 && Has(lastFrag, "vec3(1.0, 0.0, 0.0)"));
+        CHECK(lib.Poll(0) == 0 && swaps == 1);                        // nothing changed
+        WriteFile(surf, "surface { albedo = vec3(0.0, 1.0, 0.0); }");   // the surface edited
+        CHECK(lib.Poll(0) == 1 && swaps == 2 && lib.Get(id)->generation == 2 && Has(lastFrag, "vec3(0.0, 1.0, 0.0)"));
+        WriteFile(surf, "surface { albedo = vec3(0.0, 1.0; }");        // a broken edit: the last good one stays
+        CHECK(lib.Poll(0) == 0 && swaps == 2 && lib.Get(id)->generation == 2 && !lib.Get(id)->error.empty());
+        CHECK(lib.Get(id)->binaries.ok && Has(lastFrag, "vec3(0.0, 1.0, 0.0)"));
+        CHECK(lib.Poll(0) == 0 && swaps == 2);                        // the same broken text: not built again
+        WriteFile(surf, "surface { albedo = vec3(0.0, 0.0, 1.0); }");   // fixed
+        CHECK(lib.Poll(0) == 1 && swaps == 3 && lib.Get(id)->error.empty() && Has(lastFrag, "vec3(0.0, 0.0, 1.0)"));
+        WriteFile(prog, host + "\n// a comment changes the text\n");  // the program file itself
+        CHECK(lib.Poll(0) == 1 && swaps == 4 && lib.Get(id)->generation == 4);
+        WriteFile(prog, host);                                         // both files back to the first texts: a cache hit
+        WriteFile(surf, "surface { albedo = vec3(1.0, 0.0, 0.0); }");
+        const int hits = cache.Hits();
+        CHECK(lib.Poll(0) == 1 && cache.Hits() == hits + 1 && lib.Get(id)->binaries.fromCache);
+        WriteFile(surf, "surface { albedo = vec3(0.5); }");             // looked at again only after the interval
+        CHECK(lib.Poll(100000) == 0 && lib.Poll(0) == 1);
+        fs::remove(prog);                                              // a deleted file: an error, the last good one stays
+        CHECK(lib.Poll(0) == 0 && Has(lib.Get(id)->error, "cannot read") && lib.Get(id)->binaries.ok);
+        okr::ShaderLibrary missing(okr::ShaderTarget::Spirv);
+        const int mid = missing.Load({(tmp / "nope.okayshader").string(), "", {}});
+        CHECK(!missing.Get(mid)->binaries.ok && missing.Get(mid)->generation == 0);
+    }
+    fs::remove_all(tmp);
+
+    std::cout << "  " << g_programs << " program builds, " << g_modules << " SPIR-V modules checked, " << g_containers << " containers read back\n";
+    TEST_MAIN_RESULT();
+}

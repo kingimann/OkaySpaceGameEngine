@@ -74,6 +74,9 @@ public:
             // bodies may refer to more), the others are dropped ([temp.inst] p4). Functions that wait
             // for a lambda (closureWait) are checked once it is ready, and any left at the end as
             // they are; each may use more members, so both go on until nothing changes.
+            // The dynamic initializers' function (finishDynamicInits), checked here so the members
+            // and instances it uses are checked and kept like any function's.
+            if (next >= tu.decls.size()) finishDynamicInits(tu);
             for (bool any = true; any;) {
                 any = false;
                 for (bool more = true; more;) {
@@ -105,6 +108,7 @@ public:
             }
         }
         finishDynamicInits(tu);
+        placeDynamicInits(tu);
         std::vector<std::unique_ptr<Decl>> kept;
         for (auto& d : tu.decls)
             if (d && (!d->fromInstance || done.count(d.get()))) kept.push_back(std::move(d));
@@ -7687,6 +7691,10 @@ private:
             // function (finishDynamicInits), where the lambda's closure object is a local of that function
             // ([expr.prim.lambda.closure] p2, [basic.start.dynamic]). Checked here, the closure became a
             // hidden local of no function ("not lowered").
+        } else if (d.init && scopes_.size() == 1 && scalar(*d.type) && initMakesTemps(*d.init) && dynamicInit(d)) {
+            // const bool g = (Register("js", [](..) {..}), true); and the like: an initializer that needs
+            // a hidden object (a std::function made from a function, a string) is dynamic initialization
+            // too, checked in the init function where that object can live.
         } else if (d.init) {
             if (d.type->kind != Type::Kind::Struct) {
                 convertTo(*d.init, d.type.get());
@@ -7752,9 +7760,11 @@ private:
                 n->ival = i++;
                 idx->kids.push_back(std::move(n));
                 dynInits_.push_back(eAssignNode(std::move(idx), std::move(k), at));
+                dynInitNs_.push_back(nsOfDecl(d));
             }
         } else if (scalar(*d.type)) {
             dynInits_.push_back(eAssignNode(mkName(d.name, at), std::move(d.init), at));
+            dynInitNs_.push_back(nsOfDecl(d));
         } else {
             return false;
         }
@@ -7762,42 +7772,81 @@ private:
         return true;
     }
     std::vector<std::unique_ptr<Expr>> dynInits_;
+    // Whether checking e at namespace scope would make hidden objects (temporaries): a quiet check of a
+    // copy, whose hidden objects are then dropped.
+    bool initMakesTemps(const Expr& e) {
+        auto probe = cloneExpr(e);
+        const int n0 = tempN_;
+        const std::size_t t0 = temps_.size();
+        ++quiet_;
+        checkExpr(*probe);
+        --quiet_;
+        const bool made = tempN_ != n0;
+        if (temps_.size() > t0) temps_.erase(temps_.begin() + static_cast<std::ptrdiff_t>(t0), temps_.end());
+        return made;
+    }
+    // The namespace a namespace-scope declaration is in (its qualified name's prefix).
+    static std::string nsOfDecl(const Decl& d) {
+        std::size_t cut = d.name.rfind("::");
+        return cut == std::string::npos ? std::string() : d.name.substr(0, cut);
+    }
+    std::vector<std::string> dynInitNs_;  // the namespace of each of dynInits_, where its names are looked up
     void finishDynamicInits(Tu& tu) {
-        if (dynInits_.empty()) return;
-        Expr at;
-        at.line = dynInits_.front()->line;
-        at.col = dynInits_.front()->col;
-        at.file = dynInits_.front()->file;
-        auto fd = std::make_unique<Decl>();
-        fd->name = "__okay_init_0" + tu.unitSfx;
-        fd->function = true;
-        fd->line = at.line;
-        fd->col = at.col;
-        fd->file = at.file;
-        fd->type = prim(Type::Kind::Function);
-        fd->type->inner = prim(Type::Kind::Void);
-        fd->body = std::make_unique<Stmt>();
-        fd->body->kind = Stmt::Kind::Block;
-        fd->body->line = at.line;
-        fd->body->col = at.col;
-        fd->body->file = at.file;
-        for (auto& x : dynInits_) {
-            auto st = std::make_unique<Stmt>();
-            st->kind = Stmt::Kind::Expr;
-            st->line = x->line;
-            st->col = x->col;
-            st->file = x->file;
-            st->expr = std::move(x);
-            fd->body->stmts.push_back(std::move(st));
+        // One function per run of initializers in one namespace: the function is named in that namespace,
+        // so the initializers' names are looked up from there ([basic.lookup.unqual] p3, [basic.start.dynamic]);
+        // its symbol stays __okay_init_0<unit>[_n], which the linker runs before __okay_init_<unit>.
+        std::size_t i = 0;
+        while (i < dynInits_.size()) {
+            const std::string ns = i < dynInitNs_.size() ? dynInitNs_[i] : std::string();
+            Expr at;
+            at.line = dynInits_[i]->line;
+            at.col = dynInits_[i]->col;
+            at.file = dynInits_[i]->file;
+            auto fd = std::make_unique<Decl>();
+            const std::string sym =
+                "__okay_init_0" + tu.unitSfx + (dynInitFns_.empty() ? std::string() : "_" + std::to_string(dynInitFns_.size()));
+            fd->name = ns.empty() ? sym : ns + "::" + sym;
+            fd->asmName = sym;
+            fd->function = true;
+            fd->line = at.line;
+            fd->col = at.col;
+            fd->file = at.file;
+            fd->type = prim(Type::Kind::Function);
+            fd->type->inner = prim(Type::Kind::Void);
+            fd->body = std::make_unique<Stmt>();
+            fd->body->kind = Stmt::Kind::Block;
+            fd->body->line = at.line;
+            fd->body->col = at.col;
+            fd->body->file = at.file;
+            for (; i < dynInits_.size() && (i < dynInitNs_.size() ? dynInitNs_[i] : std::string()) == ns; ++i) {
+                auto& x = dynInits_[i];
+                auto st = std::make_unique<Stmt>();
+                st->kind = Stmt::Kind::Expr;
+                st->line = x->line;
+                st->col = x->col;
+                st->file = x->file;
+                st->expr = std::move(x);
+                fd->body->stmts.push_back(std::move(st));
+            }
+            addFunction(*fd);
+            fd->asmName = sym;
+            checkFunctionNow(*fd);
+            dynInitFns_.push_back(std::move(fd));
         }
         dynInits_.clear();
-        addFunction(*fd);
-        checkFunctionNow(*fd);
-        // before the unit's own __okay_init_ (in the object's symbol order and by name)
-        std::size_t at0 = tu.decls.size();
-        for (std::size_t k = 0; k < tu.decls.size(); ++k)
-            if (tu.decls[k] && tu.decls[k]->name == "__okay_init_" + tu.unitSfx) at0 = k;
-        tu.decls.insert(tu.decls.begin() + static_cast<std::ptrdiff_t>(at0), std::move(fd));
+        dynInitNs_.clear();
+    }
+    // The init functions made above, put into the unit once the members they use have been checked.
+    std::vector<std::unique_ptr<Decl>> dynInitFns_;
+    void placeDynamicInits(Tu& tu) {
+        for (auto& fd : dynInitFns_) {
+            // before the unit's own __okay_init_ (in the object's symbol order and by name)
+            std::size_t at0 = tu.decls.size();
+            for (std::size_t k = 0; k < tu.decls.size(); ++k)
+                if (tu.decls[k] && tu.decls[k]->name == "__okay_init_" + tu.unitSfx) at0 = k;
+            tu.decls.insert(tu.decls.begin() + static_cast<std::ptrdiff_t>(at0), std::move(fd));
+        }
+        dynInitFns_.clear();
     }
 
     void checkFunction(Decl& d) {

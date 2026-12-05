@@ -29,7 +29,7 @@ the Direct3D compile calls and the OkayShader compiler. Written for this reposit
 | `many_objects` | generated | 2000 separate objects in 16 colours, not static: draw calls and culling |
 | `many_lights` | `examples/perf/many_lights.okayscene` | 65 lights, 400 meshes |
 | `shadows` | generated | sun cascades plus two spot and two point lights casting shadows over 60 pillars |
-| `terrain` | generated | a 160 x 160 cell heightmap terrain with hills and 120 rocks |
+| `terrain` | generated | a 160 x 160 cell heightmap terrain (mountains, snow, rock and grass colours) and 120 rocks |
 | `water` | `examples/water/lake.okayscene` | terrain, an animated water surface, floating crates |
 | `particles` | generated | 20 000 live particles in 10 systems |
 | `post` | generated | every post effect (AO, bloom, filmic tonemap, grading, vignette, depth of field, edge smoothing) |
@@ -53,7 +53,7 @@ main camera.
 |---|---|---|
 | `fps` | 1000 / mean CPU frame ms | - |
 | `cpu_frame_ms` | wall time of the renderer's frame call: mean, median, p95, min, max | - |
-| `process_cpu_ms` | CPU time the whole process used during the frame call, all threads (the software renderer uses every core, so this is above wall time) | - |
+| `process_cpu_ms` | CPU time the whole process used during the frame call, all threads (getrusage / GetProcessTimes; counted in scheduler ticks, so coarse for short frames) | - |
 | `gpu_frame_ms` + `gpu_timer` | GPU time from timestamp queries (GL 3.3 / `GL_ARB_timer_query`, Direct3D timestamps) | software (no GPU); a GL context without timer queries. `gpu_timer` says why |
 | `first_frame_ms` | the first frame: shader builds and first uploads land here | - |
 | `shader_builds` | how many shader compile / link calls ran during the scene and their total ms, and how many in the first frame | drivers may defer work to the first draw; `first_frame_ms` catches that |
@@ -148,7 +148,38 @@ pictures, never the times). If a change to the software renderer is meant to cha
 build/bin/okay-render-bench --renderer software --size 320x180 --out tests/render_bench/baseline/software
 ```
 
-BASELINE_TABLE
+Taken 2026-12-05 on this machine (4 CPU threads, shared with other builds, so times are rough: about +-20 percent between runs). 320 x 180, 5 warm-up + 60 measured frames. Software = the CPU rasterizer. OpenGL = `GLRenderer` on Mesa llvmpipe 20.1.2 under Xvfb (OpenGL drawn on the CPU; run with  so shader builds are cold). Times are medians in ms.
+
+| Scene | SW fps | SW ms | SW first frame ms | SW meshes drawn | GL fps | GL cpu ms | GL gpu ms | GL first frame ms | GL shader builds (ms) | GL draws | GL shader / material / texture switches | GL uploads | SW vs GL: pixels > 8/255 apart |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `simple` | 56.9 | 17.3 | 42.3 | 6 | 27.1 | 36.6 | 36.7 | 547.6 | 6 (62.6) | 19 | 2 / 6 / 1 | 0 | 6 % |
+| `many_objects` | 9.5 | 85.7 | 114.4 | 1873 | 3.0 | 315.6 | 313.3 | 303.3 | 0 (0) | 6033 | 2 / 17 / 1 | 0 | 55 % |
+| `many_lights` | 74.8 | 13.2 | 13.4 | 396 | 30.2 | 31.5 | 29.4 | 28.1 | 0 (0) | 396 | 1 / 396 / 1 | 0 | 74 % |
+| `shadows` | 27.7 | 35.8 | 38.4 | 60 | 16.1 | 64.3 | 64.2 | 682.5 | 0 (0) | 298 | 2 / 2 / 1 | 0 | 55 % |
+| `terrain` | 27.7 | 36.0 | 36.6 | 120 | 6.6 | 153.3 | 153.0 | 123.0 | 0 (0) | 232 | 2 / 2 / 1 | 0 | 48 % |
+| `water` | 10.1 | 76.7 | 66.2 | 24 | 11.9 | 83.2 | 84.1 | 628.9 | 0 (0) | 66 | 2 / 7 / 1 | 2 | 60 % |
+| `particles` | 37.3 | 27.8 | 38.4 | 31 | 13.8 | 68.6 | 68.6 | 291.6 | 3 (11.6) | 94 | 3 / 2 / 1 | 1 | 57 % |
+| `post` | 35.3 | 26.5 | 25.9 | 146 | 15.7 | 64.1 | 64.2 | 1199.1 | 44 (64.4) | 541 | 16 / 10 / 1 | 0 | 100 % |
+| `sky_fog` | 24.8 | 41.4 | 27.4 | 24 | 22.1 | 38.5 | 37.9 | 31.8 | 0 (0) | 103 | 9 / 11 / 1 | 0 | 100 % |
+
+Peak process memory over the whole run: software 43.7 MB, OpenGL 300.5 MB (llvmpipe keeps its "GPU" memory in the process). GPU texture memory (the renderer's own count): 0.33 MB on OpenGL once the textured scenes ran; GPU mesh memory is counted by no renderer yet (n/a).
+
+How to read it:
+
+- **GL "gpu ms" equals its CPU ms here** because llvmpipe is a CPU: these are not graphics-card numbers. On the owner's
+  PC the GPU column is the real one.
+- **Software process CPU ms** (in the JSON) is read with `getrusage`, which the kernel counts in scheduler ticks: coarse
+  for frames this short.
+- **First frame:** OpenGL pays its shader builds there (`simple` runs first: about 0.75 s; `post` builds 44 more
+  programs for the post chain: about 1.4 s). The "shader builds (ms)" column is only the time inside the compile and link
+  calls; llvmpipe compiles for real at the first draw, which is why the first frame is much longer.
+- **Draw calls:** `many_objects` is 2000 objects but 6033 draws on OpenGL (main pass plus shadow cascades): no
+  instancing. That is the first thing OkayRenderer can win.
+- **Pictures:** software and OpenGL differ in every scene (different lighting model, see
+  [renderer_inventory.md](renderer_inventory.md)); the comparison is meant for OkayRenderer against OpenGL (and
+  Direct3D 11), and for one renderer against itself before and after a change. The software pictures are bit-identical
+  run to run (the smoke test checks it). Two OpenGL runs gave identical pictures in 8 of the 9 scenes; `sky_fog` differed by at most 5/255 in a few pixels (verdict "close").
+
 
 ## What could not run here, and why
 

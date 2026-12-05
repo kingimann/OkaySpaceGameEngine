@@ -122,7 +122,7 @@ BenchScene Shadows() {
 }
 
 BenchScene TerrainScene() {
-    BenchScene b = Start("terrain", "a 160 x 160 cell heightmap terrain with hills, snow and rock colours, and 120 rocks");
+    BenchScene b = Start("terrain", "a 160 x 160 cell heightmap terrain with mountains, snow and rock colours, and 120 rocks");
     Scene& s = *b.scene;
     Sun(s);
     GameObject* go = s.CreateGameObject("Terrain");
@@ -130,12 +130,13 @@ BenchScene TerrainScene() {
     t->resolution = 160;
     t->size = 200.0f;
     t->Resize(160);
-    t->Hills(14, 22.0f, 9u);
+    t->Generate(0, 30.0f, 4.0f, 5, 9u);   // mountains: sharp peaks over valleys
+    t->snowLevel = 16.0f;   // the peaks white, the slopes rock, the valleys grass
     Rng r(303);
     for (int i = 0; i < 120; ++i)
         Put(s, "Rock", Mesh::Sphere(1.0f, 6, 8), {r.In(-90, 90), r.In(2, 10), r.In(-90, 90)}, Color(0.45f, 0.43f, 0.4f),
             {r.In(1, 3), r.In(0.6f, 1.6f), r.In(1, 3)});
-    b.camera.eye = {0, 45, 110};
+    b.camera.eye = {0, 55, 150};
     b.camera.target = {0, 5, 0};
     b.camera.orbitDegrees = 50.0f;
     b.camera.farClip = 800.0f;
@@ -205,8 +206,9 @@ BenchScene Post() {
 }
 
 // A shipped example scene, viewed from its own main camera: the path turns about a point 15 units in front of it.
+// `view` (when given) replaces that camera: the lake example's camera looks away from the water, at the shore.
 BenchScene Loaded(const char* name, const char* what, const std::string& file, const std::string& examplesDir,
-                  float orbitDegrees, std::string& error) {
+                  float orbitDegrees, std::string& error, const CameraPath* view = nullptr) {
     BenchScene b;
     b.name = name;
     b.what = what;
@@ -225,11 +227,15 @@ BenchScene Loaded(const char* name, const char* what, const std::string& file, c
     }
     if (cam && cam->transform) {
         b.camera.eye = cam->transform->Position();
-        b.camera.target = b.camera.eye + cam->transform->Forward() * 15.0f;
+        // Where it looks, from its own view matrix (view space looks down -Z), so the same convention as the hosts.
+        const Vec4 f = cam->ViewMatrix().Inverse() * Vec4{0, 0, -1, 0};
+        const Vec3 dir = Vec3{f.x, f.y, f.z}.Normalized();
+        b.camera.target = b.camera.eye + dir * 15.0f;
         b.camera.fovDegrees = cam->fieldOfView;
         b.camera.nearClip = cam->nearClip > 0.01f ? cam->nearClip : 0.1f;
         b.camera.farClip = cam->farClip < 1000.0f ? cam->farClip : 1000.0f;
     }
+    if (view) b.camera = *view;
     b.camera.orbitDegrees = orbitDegrees;
     return b;
 }
@@ -246,7 +252,14 @@ BenchScene MakeScene(const std::string& name, const std::string& examplesDir, st
     if (name == "many_lights") return Loaded("many_lights", "the shipped 65-light, 400-mesh performance example", "perf/many_lights.okayscene", examplesDir, 20.0f, error);
     if (name == "shadows") return Shadows();
     if (name == "terrain") return TerrainScene();
-    if (name == "water") return Loaded("water", "the shipped lake example: terrain, an animated water surface, floating crates", "water/lake.okayscene", examplesDir, 20.0f, error);
+    if (name == "water") {
+        CameraPath lake;   // over the shore, looking across the water to the middle of the lake
+        lake.eye = {-38, 14, 38};
+        lake.target = {0, 1, 0};
+        lake.farClip = 600.0f;
+        return Loaded("water", "the shipped lake example: terrain, an animated water surface, floating crates", "water/lake.okayscene",
+                      examplesDir, 30.0f, error, &lake);
+    }
     if (name == "particles") return Particles();
     if (name == "post") return Post();
     if (name == "sky_fog") return Loaded("sky_fog", "the shipped sunset example: procedural sky, height fog and its post look", "lighting/sunset.okayscene", examplesDir, 20.0f, error);

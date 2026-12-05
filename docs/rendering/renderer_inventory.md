@@ -151,7 +151,19 @@ renderer (a separate JavaScript engine), the text-mode renderer, and the softwar
 owner decides (CLAUDE.md rule 17: own backend off by default, criteria, then the owner flips the default, then the old
 code goes one release later).
 
-## 5. What was not checked
+## 5. Differences the benchmark found
+
+- **Terrain colours differ between software and OpenGL.** In the `terrain` bench scene OpenGL tints the snow green and
+  darkens the grass, as if the terrain's vertex colours were multiplied by the Terrain colour (`mr->color`, set by
+  `Terrain::Apply`), while the software renderer shows the auto colours as they are. One of the two is wrong; not
+  investigated yet (pictures: `tests/render_bench/baseline/software/images/terrain.png` and `.../gl/images/terrain.png`).
+- **Particles:** OpenGL draws them inside the frame when asked (`SetDrawParticles`); the software frame has none (the
+  host paints them afterwards). Expected, listed by the harness.
+- **Everything else differs by look, not by content:** the software renderer lights in display space (8-bit, per vertex
+  unless a shadow map is on), the GPU renderers in linear space with a tonemap. OkayRenderer should be compared with
+  OpenGL and Direct3D 11, not with software.
+
+## 6. What was not checked
 
 - Nothing here was run on a real graphics card, on Windows or on a Mac. GL numbers come from Mesa llvmpipe (a CPU
   implementation of OpenGL). D3D11, D3D12, Vulkan and Metal facts are read off the code and the existing docs.

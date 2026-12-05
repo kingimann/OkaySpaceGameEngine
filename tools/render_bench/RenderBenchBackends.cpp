@@ -5,6 +5,7 @@
 #include "RenderBench.hpp"
 
 #include "okay/Debug/GpuTimer.hpp"
+#include "okay/Debug/MemoryTracker.hpp"
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Render/Culling.hpp"
@@ -53,8 +54,11 @@ FrameCounters FromCollector() {
     c.bufferUploads = f.bufferUploads;
     c.uploadBytes = (std::int64_t)f.uploadBytes;
     c.readbacks = f.readbacks;
-    c.gpuTextureBytes = (std::int64_t)f.textureBytes;
-    c.gpuMeshBytes = (std::int64_t)f.meshBytes;
+    // GPU memory: the renderers count uploaded textures in MemoryTracker's "Textures (GPU)" (GL, D3D12) or in the
+    // collector; nobody counts vertex / index buffers yet, so a zero there means "not counted", not "none".
+    const int texCat = MemoryTracker::Global().FindCategory("Textures (GPU)");
+    c.gpuTextureBytes = texCat >= 0 ? MemoryTracker::Global().Bytes(texCat) : (f.textureBytes ? (std::int64_t)f.textureBytes : -1);
+    c.gpuMeshBytes = f.meshBytes ? (std::int64_t)f.meshBytes : -1;
     const CullCounters& cull = LastCullCounters();
     c.meshesDrawn = cull.drawn;
     c.meshesCulled = cull.culled;
@@ -82,8 +86,9 @@ public:
         std::vector<std::string> l;
         if (b.hasParticles) l.push_back("particles: not drawn inside the frame (the player paints them afterwards as a 2D overlay)");
         if (ProceduralSky(b)) l.push_back("procedural sky: no sun disc, halo, clouds or stars (a plain gradient, painted by the host)");
-        if (AnyPost(b)) l.push_back("post effects: its own CPU versions on an 8-bit frame (no HDR, no linear lighting): a different look from the GPU chain");
-        l.push_back("no MSAA");
+        if (AnyPost(b)) l.push_back("post effects: its own CPU versions on an 8-bit frame (no HDR): a different look from the GPU chain");
+        l.push_back("lighting: shaded in display space on an 8-bit frame, per vertex where no shadow map is on; the GPU renderers "
+                    "light per pixel in linear space with a tonemap, so colours differ everywhere");
         return l;
     }
     std::string Device() const override { return "CPU, " + std::to_string(std::thread::hardware_concurrency()) + " hardware threads"; }
@@ -129,7 +134,7 @@ public:
         return t;
     }
     std::vector<std::string> Limits(const BenchScene&) const override { return {}; }
-    std::string Device() const override { return "OpenGL: " + m_caps.deviceName; }
+    std::string Device() const override { return m_caps.deviceName; }   // already says "OpenGL: ..."
     void Shutdown() override {
         if (m_gl) { m_gl->Destroy(); m_gl.reset(); }
         m_window.reset();
@@ -164,7 +169,7 @@ public:
         return t;
     }
     std::vector<std::string> Limits(const BenchScene&) const override { return {}; }
-    std::string Device() const override { return "Direct3D 11: " + m_caps.deviceName; }
+    std::string Device() const override { return m_caps.deviceName; }   // already says "Direct3D 11 ..."
     void Shutdown() override { if (m_r) { m_r->Destroy(); m_r.reset(); } }
 
 private:

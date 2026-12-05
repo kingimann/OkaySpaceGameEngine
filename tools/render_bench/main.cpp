@@ -184,6 +184,11 @@ std::string NowUtc() {
     return b;
 }
 
+// Frames drawn by this process so far. A GPU timer numbers its frames 1, 2, ... from its first BeginFrame and the backends
+// stamp exactly one frame per Render call, so a timing whose frame number is N belongs to the N-th Render call. Results
+// arrive a frame or more late, so this is how a late result is given to the right scene and only measured frames count.
+std::uint64_t g_framesDrawn = 0;
+
 // One scene on one backend: the JSON object for results.json, or an object with "error".
 std::string RunScene(const std::string& name, RenderBenchBackend& be, const Options& o, int& failures) {
     std::string err;
@@ -206,10 +211,9 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
     std::string whyNoTimer;
     GpuTimer* timer = be.Timer(whyNoTimer);
     SetActiveGpuTimer(timer);
-    GpuFrameTiming drain;
-    while (timer && timer->Poll(drain)) {}   // results of an earlier scene
 
     const ShaderBuildTotals shadersBefore = ShaderBuildsSoFar();
+    std::uint64_t firstMeasured = 0;
     std::vector<double> wall, cpu, gpu;
     double firstFrameMs = -1, firstCpuMs = -1;
     ShaderBuildTotals shadersFirst{};
@@ -227,6 +231,7 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
         const double c0 = ProcessCpuMs();
         const auto w0 = std::chrono::steady_clock::now();
         px = be.Render(b, vp, eye, W, H);
+        ++g_framesDrawn;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
         const double cms = ProcessCpuMs() - c0;
         if (!px) {
@@ -240,14 +245,17 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
             firstCpuMs = cms;
             shadersFirst = ShaderBuildsSoFar();
         }
+        if (i == o.warmup) firstMeasured = g_framesDrawn;
         GpuFrameTiming gt;
-        while (timer && timer->Poll(gt)) if (i > o.warmup) gpu.push_back(gt.totalMs);   // results arrive a frame or more late
+        while (timer && timer->Poll(gt))
+            if (firstMeasured && gt.frame >= firstMeasured && gt.frame <= g_framesDrawn) gpu.push_back(gt.totalMs);
         if (i >= o.warmup) { wall.push_back(ms); cpu.push_back(cms); }
         if (i == total - 1) counters = be.Counters();
     }
     SetActiveGpuTimer(nullptr);
     const ShaderBuildTotals shadersAfter = ShaderBuildsSoFar();
     const std::int64_t rssAfter = ProcessResidentBytes();
+    const std::int64_t peak = std::max(ProcessPeakResidentBytes(), rssAfter);   // the two are read differently; never below "after"
 
     // The picture: composited over one fixed background (what the hosts paint behind an empty pixel differs), so
     // every renderer's image is compared on the same terms. Also its hash, mean colour and covered fraction.
@@ -305,7 +313,7 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
       << ", \"first_frame_ms\": " << Num(shadersFirst.ms - shadersBefore.ms) << "}"
       << ",\n     \"memory\": {\"rss_before_mb\": " << Num(rssBefore < 0 ? NAN : rssBefore / 1048576.0)
       << ", \"rss_after_mb\": " << Num(rssAfter < 0 ? NAN : rssAfter / 1048576.0)
-      << ", \"peak_rss_mb\": " << Num(ProcessPeakResidentBytes() < 0 ? NAN : ProcessPeakResidentBytes() / 1048576.0)
+      << ", \"peak_rss_mb\": " << Num(peak < 0 ? NAN : peak / 1048576.0)
       << ", \"gpu_texture_mb_estimate\": " << Num(counters.gpuTextureBytes < 0 ? NAN : counters.gpuTextureBytes / 1048576.0)
       << ", \"gpu_mesh_mb_estimate\": " << Num(counters.gpuMeshBytes < 0 ? NAN : counters.gpuMeshBytes / 1048576.0) << "}"
       << ",\n     \"counters_available\": " << (counters.counted ? "true" : "false")

@@ -318,6 +318,12 @@ int main() {
         fs::remove_all(dir, ec);
     }
 
+    {   // the label match the Problems panel uses
+        CHECK(NormalizeComponentLabel("Mesh Renderer") == "meshrenderer");
+        CHECK(NormalizeComponentLabel("mesh_renderer") == NormalizeComponentLabel("MeshRendererComponent"));
+        CHECK(NormalizeComponentLabel("Component") == "component");   // nothing left would be empty: kept
+    }
+
     Log::sink = oldSink;
     Log::console = oldConsole;
     TEST_MAIN_RESULT();

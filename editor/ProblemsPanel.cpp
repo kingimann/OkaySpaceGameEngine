@@ -154,22 +154,10 @@ void DrawMarker(ImVec2 c, bool error, const std::string& tip) {
         ImGui::SetTooltip("%s", tip.c_str());
 }
 
-std::string NormLabel(std::string s) {
-    std::string o;
-    for (char c : s) {
-        if (c == ' ' || c == '_' || c == '-') continue;
-        o.push_back((char)std::tolower((unsigned char)c));
-    }
-    const std::string tail = "component";
-    if (o.size() > tail.size() && o.compare(o.size() - tail.size(), tail.size(), tail) == 0)
-        o.erase(o.size() - tail.size());
-    return o;
-}
-
 bool ComponentMatches(const Diagnostic& d, const char* label) {
     if (!label || !label[0] || d.source.component.empty()) return false;
-    const std::string a = NormLabel(d.source.component);
-    const std::string b = NormLabel(label);
+    const std::string a = okay::NormalizeComponentLabel(d.source.component);
+    const std::string b = okay::NormalizeComponentLabel(label);
     if (a.empty() || b.empty()) return false;
     return a == b || a.find(b) != std::string::npos || b.find(a) != std::string::npos;
 }

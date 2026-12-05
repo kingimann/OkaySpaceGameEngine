@@ -67,18 +67,7 @@ std::string Demangle(const char* raw) {
     return name;
 }
 
-std::string Norm(std::string s) {
-    std::string o;
-    o.reserve(s.size());
-    for (char c : s) {
-        if (c == ' ' || c == '_' || c == '-') continue;
-        o.push_back((char)std::tolower((unsigned char)c));
-    }
-    const std::string tail = "component";
-    if (o.size() > tail.size() && o.compare(o.size() - tail.size(), tail.size(), tail) == 0)
-        o.erase(o.size() - tail.size());
-    return o;
-}
+std::string Norm(std::string s) { return NormalizeComponentLabel(std::move(s)); }
 
 std::string HintFor(const std::string& code) {
     if (code == "scene.no_camera" || code == "scene.no_main_camera")
@@ -744,6 +733,19 @@ bool ApplyDiagnosticFix(Scene& scene, const Diagnostic& d, std::string* error) {
         }
     }
     return fail("There is no automatic fix for this.");
+}
+
+std::string NormalizeComponentLabel(std::string s) {
+    std::string o;
+    o.reserve(s.size());
+    for (char c : s) {
+        if (c == ' ' || c == '_' || c == '-') continue;
+        o.push_back((char)std::tolower((unsigned char)c));
+    }
+    const std::string tail = "component";
+    if (o.size() > tail.size() && o.compare(o.size() - tail.size(), tail.size(), tail) == 0)
+        o.erase(o.size() - tail.size());
+    return o;
 }
 
 } // namespace okay

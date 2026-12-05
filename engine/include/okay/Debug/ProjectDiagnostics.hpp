@@ -42,6 +42,10 @@ ProjectDiagResult CollectProjectDiagnostics(const Scene& scene, const ProjectDia
 std::vector<Diagnostic> CollectProjectAssetDiagnostics(const ProjectDiagOptions& options);
 /// Add the project-wide results to a scene's, leaving out a missing file the scene's own checks already report.
 void MergeProjectAssetDiagnostics(std::vector<Diagnostic>& items, const std::vector<Diagnostic>& assetItems);
+/// A component or field name made comparable: spaces, '_' and '-' dropped, ASCII lower case, and a trailing
+/// "component" cut off ("Mesh Renderer", "mesh_renderer" and "MeshRendererComponent" all give "meshrenderer").
+/// The Problems panel matches a problem to an Inspector section with it.
+std::string NormalizeComponentLabel(std::string s);
 /// How many text assets the project-wide part has read on the calling thread since the program started (tests).
 std::uint64_t ProjectAssetFilesReadOnThisThread();
 

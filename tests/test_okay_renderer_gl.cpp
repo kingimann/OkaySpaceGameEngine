@@ -199,7 +199,8 @@ int main() {
         const std::size_t side = ((std::size_t)32 * 64 + 12) * 4;   // the textured box, not behind the glass
         std::printf("  textured %d %d %d; through the glass %d %d %d\n", px[side], px[side + 1], px[side + 2], px[centre], px[centre + 1], px[centre + 2]);
         CHECK(px[side] >= 250 && px[side + 1] <= 5 && px[side + 2] <= 5);                 // the picture's red
-        CHECK(std::abs((int)px[centre] - 128) <= 3 && std::abs((int)px[centre + 2] - 128) <= 3);   // half red, half blue
+        // Both faces of the glass box blend (no culling, as the GL renderer): 0.5 blue over 0.5 blue over red.
+        CHECK(std::abs((int)px[centre] - 64) <= 4 && px[centre + 1] <= 4 && std::abs((int)px[centre + 2] - 191) <= 4);
     }
 
     TEST_STEP("shut down");

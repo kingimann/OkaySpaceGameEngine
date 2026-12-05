@@ -52,7 +52,7 @@ update from upstream can carry it over.
 | (none) | | |
 
 The build settings that differ from upstream's GENie build live in `CMakeLists.txt`, not in the sources:
-`BGFX_CONFIG_MULTITHREADED=0` (OkayRenderer calls bgfx from one thread), `BX_CONFIG_DEBUG=0` / `BGFX_CONFIG_DEBUG=0`, the
+`BGFX_CONFIG_MULTITHREADED=0` (OkayRenderer calls bgfx from one thread), `BX_CONFIG_DEBUG=0` (bgfx takes its debug setting from it; `-DOKAY_BGFX_DEBUG=ON` turns both on, and then `OKAY_RENDERER_TRACE=1` prints bgfx's trace), the
 backend switches per platform, `-msse4.2` on x86 (as upstream: bx's SIMD code needs SSE4.1/4.2, so x86 processors from
 2008 on), and `-w` (upstream's warnings are not ours to fix).
 

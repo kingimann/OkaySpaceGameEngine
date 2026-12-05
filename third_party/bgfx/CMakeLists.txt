@@ -38,8 +38,16 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(okay_bx SYSTEM PUBLIC ${OKAY_BGFX_ROOT}/bx/include/compat/linux)
 endif()
+# OKAY_BGFX_DEBUG: bgfx's and bx's own checks and trace lines (bgfx takes BGFX_CONFIG_DEBUG from BX_CONFIG_DEBUG); with it,
+# OKAY_RENDERER_TRACE=1 prints bgfx's trace to stderr. Slower; for finding why a backend does not start.
+option(OKAY_BGFX_DEBUG "Build bgfx and bx with their debug checks and trace lines" OFF)
+if(OKAY_BGFX_DEBUG)
+    set(_okay_bx_debug 1)
+else()
+    set(_okay_bx_debug 0)
+endif()
 target_compile_definitions(okay_bx PUBLIC
-    BX_CONFIG_DEBUG=0
+    BX_CONFIG_DEBUG=${_okay_bx_debug}
     __STDC_LIMIT_MACROS __STDC_FORMAT_MACROS __STDC_CONSTANT_MACROS)
 target_compile_features(okay_bx PUBLIC cxx_std_20)
 set_target_properties(okay_bx PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
@@ -84,8 +92,7 @@ target_include_directories(okay_bgfx SYSTEM PRIVATE
 target_link_libraries(okay_bgfx PUBLIC okay_bimg okay_bx)
 set_target_properties(okay_bgfx PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 target_compile_definitions(okay_bgfx PUBLIC
-    BGFX_CONFIG_MULTITHREADED=0      # OkayRenderer calls bgfx from the engine's render thread only: no render thread of its own
-    BGFX_CONFIG_DEBUG=0)
+    BGFX_CONFIG_MULTITHREADED=0)     # OkayRenderer calls bgfx from the engine's render thread only: no render thread of its own
 
 # Every backend switch is set explicitly (0 or on), so code that reads them (OkayRenderer's BackendCompiled) sees them all.
 set(_r_d3d11 0)

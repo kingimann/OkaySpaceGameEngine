@@ -84,7 +84,7 @@ if (( FULL )); then
   # times after it was read; wall clock of the whole run, best of 3.
   ROUNDS="${ROUNDS:-20}"
     if ! "$OK" build "$ROOT/okayscript/native/selfhost/lexdump.okay" --release -o "$OUT/lexdump_rel" 2> "$OUT/build.err" ||
-     ! g++ -std=c++17 -O2 -I "$ROOT/okayscript/include" -I "$ROOT/okayscript/native/src" -I "$ROOT/engine/include" \
+     ! g++ -std=c++17 -O2 -I "$ROOT/okayscript/include" -I "$ROOT/okayscript/native/src" \
          -o "$OUT/lexdump_o2" \
          lexdump.cpp "$ROOT/okayscript/src/Lexer.cpp" "$ROOT/okayscript/native/src/ModuleParser.cpp" 2> "$OUT/cc.err"; then
     echo "FAIL selfhost: the timing builds failed: $(head -n 1 "$OUT/build.err" "$OUT/cc.err" | tr '\n' '|')"

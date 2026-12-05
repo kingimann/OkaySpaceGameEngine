@@ -15,7 +15,7 @@ RUNS="${RUNS:-3}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 fail=0
-if ! "$CXX" -std=c++17 -O2 -I "$(cd ../../../../.. && pwd)/engine/include" -o "$OUT/walk_cpp" fs_walk.cpp; then echo "FAIL fs_walk: g++"; exit 1; fi
+if ! "$CXX" -std=c++17 -O2 -o "$OUT/walk_cpp" fs_walk.cpp; then echo "FAIL fs_walk: g++"; exit 1; fi
 "$OUT/walk_cpp" "$ROOT" "$OUT" > "$OUT/cpp.out"
 for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
   flags=(--target "$t")

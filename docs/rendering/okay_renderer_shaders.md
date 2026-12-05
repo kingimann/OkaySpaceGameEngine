@@ -7,8 +7,10 @@
 >
 > **Status:** the compiler, the bgfx shader files, the cache and hot reload are written and tested on Linux. GLSL is
 > compiled, linked and drawn on Mesa. SPIR-V passes our own checker. MSL passes our own text checks only (no Mac).
-> Direct3D bytecode can only be made on Windows and has never been made (no Windows here): **unverified**. Nothing
-> draws through bgfx yet: that is the OkayRenderer layer (branch `claude2/okayrenderer-1`), which calls this code.
+> Direct3D bytecode can only be made on Windows and has never been made (no Windows here): **unverified**. The
+> OkayRenderer device takes the programs (`Device::CreateProgramFromBinaries`), and the clear and lit programs are
+> drawn through bgfx's own OpenGL renderer in a test; the scene path (`SceneRenderer`) still uses its hand-written
+> GLSL / HLSL until it switches to these programs (see "Handing over").
 >
 > **Last checked:** 2026-12-05.
 
@@ -17,8 +19,9 @@
 | Piece | File | What it does |
 |---|---|---|
 | Program language | `engine/include/okay/Render/OkayShader.hpp` (`CompileProgram`) | `.okayshader` files that say `program;` hold a whole vertex + fragment program in the surface language |
-| bgfx shader files | `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp` | writes and reads bgfx's shader container (version 14) |
-| Compile per target | `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp` | `BuildProgram(source, options, target)`: both stages as bgfx shader files; `CanCompileTarget` |
+| bgfx shader files | `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp` | writes and reads bgfx's shader container (version 14); the device's own `bgfxblob` goes through it, so the engine has one writer |
+| Compile per target | `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp` | `BuildProgram(source, options, target)`: both stages as bgfx shader files; `CanCompileTarget`, `ShaderTargetFor(backend)`, `ToProgramBinaryDesc`, `BackendShadersAvailable` |
+| Device entry | `engine/include/okay/Render/OkayRenderer/Device.hpp` | `Device::CreateProgramFromBinaries(ProgramBinaryDesc)`: a program from the two files, its uniforms known to `FindUniform` |
 | Cache and hot reload | `engine/include/okay/Render/OkayRenderer/ShaderCache.hpp` | `ShaderCache` (disk, keyed by text + target + defines), `Precompile` (export), `ShaderLibrary` (hot reload) |
 | Engine programs | `assets/shaders/okr/*.okayshader` | clear, UI, shadow (and alpha-cutout shadow), lit (PBR-style), post (hosts every post-chain pass), sky, particles; terrain and water surfaces |
 | SPIR-V | `engine/include/okay/Render/Spirv.hpp` | our own SPIR-V writer and checker, now with separate images and samplers, arrays in blocks, explicit-LOD sampling, matrix products, float-to-int and SClamp |
@@ -125,7 +128,7 @@ bgfx as of 2026-12-04. When the lead's vendored copy (`third_party/bgfx`) is a d
 | Clear | `clear.okayshader` | one colour at the far plane |
 | UI | `ui.okayshader` | textured, vertex-coloured quads; text uses the same program with the font atlas |
 | Shadow depth | `shadow.okayshader`, `shadow_cutout.okayshader` | depth only; the cutout version discards texels under `cutoff` |
-| Lit | `lit.okayshader` | the OpenGL renderer's Standard lighting (Blinn-Phong tinted by metalness, hemisphere ambient, 16 directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth cones, normal, metallic-roughness, emissive and AO maps, sky reflection with Schlick, three fog modes, ACES + sRGB), sun shadows from up to 4 cascades with a 12-tap rotated golden-angle disk, `SKINNED` (4 of bgfx's 32 `u_model` joints), and `surface;` for custom surfaces |
+| Lit | `lit.okayshader` | the OpenGL renderer's Standard lighting (Blinn-Phong tinted by metalness, hemisphere ambient, 16 directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth cones, normal, metallic-roughness, emissive and AO maps, sky reflection with Schlick, three fog modes, ACES + sRGB), sun shadows from up to 4 cascades with a 12-tap rotated golden-angle disk and the outer 18 % of each cascade blended into the next, `SKINNED` (4 of bgfx's 32 `u_model` joints), and `surface;` for custom surfaces |
 | Post | `post.okayshader` | full-screen host; every pass of `rhi::PostSources()` (bloom, blur, AO, AO apply, uber tone/grade/vignette, depth of field, edge smoothing) compiles into it unchanged |
 | Sky | `sky.okayshader` | the Physical sky: gradient, haze toward the sun, sun disc and halo, stars, a five-octave cloud layer (our noise, so a different pattern) |
 | Particles | `particles.okayshader` | the RHI particle pass: instanced camera-facing (or stretched) quads, picture or soft puff |
@@ -133,7 +136,7 @@ bgfx as of 2026-12-04. When the lead's vendored copy (`third_party/bgfx`) is a d
 | Water | `water.okayshader` (a surface for lit) | two drifting ripple layers turn the normal, shallow-to-deep colour, white caps |
 
 **Not ported yet** (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), spot / point
-shadow tiles, cascade blending, the eight Standard shader modes (toon, gradient, fresnel, iridescent, hologram,
+shadow tiles, the shadow filter's ring early-out, the eight Standard shader modes (toon, gradient, fresnel, iridescent, hologram,
 posterize, velvet), the Colour sky mode and the linear-depth pre-pass. Each is more statements in `lit.okayshader` /
 `sky.okayshader`, not new compiler work, except the shadow tiles (need an index by a tile number: allowed now through
 the clamped index).
@@ -145,7 +148,7 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 
 `okr::ShaderCache cache(project + "/" + okr::kProjectShaderCacheFolder);`
 
-- **Key:** FNV-1a 64 of `kShaderCompilerVersion`, the target, the defines (sorted, so their order does not matter), the
+- **Key:** the engine's string hash (`StringId::HashOf`, FNV-1a 64) of `kShaderCompilerVersion`, the target, the defines (sorted, so their order does not matter), the
   program text and the surface text. Any change is a new file (`<key>.<target>.okrs`); bump `kShaderCompilerVersion`
   when the compiler's output changes.
 - **Entry:** both bgfx shader files plus the program's properties and textures (a hit needs no compile), and a hash of
@@ -179,7 +182,22 @@ spliced into. **Not wired yet** into the editor's frame loop: OkayRenderer calls
 - `okr_shaders_gl` (`tests/test_okr_shaders_gl.cpp`, Mesa llvmpipe under Xvfb): every program and every surface variant
   compiled and linked as GLSL 4.30 and as ESSL 3.00; the clear program, an arrays / loop / mat4 / clamped-index program
   and the lit program drawn and their centre pixels checked against hand-worked values.
+- `okr_shaders_bgfx` (`tests/test_okr_shaders_bgfx.cpp`): every program (with every surface and post pass) for glsl, spirv
+  and msl handed to `Device::CreateProgramFromBinaries` on bgfx's Noop renderer, so bgfx's own `createShader` reads every
+  file and `createProgram` pairs the stages (a mismatched pair is refused); then, under Xvfb, the clear and lit programs
+  drawn by bgfx's OpenGL renderer into a read-back target and their pixels checked.
 - Existing `okayshader`, `okayshader_spirv`, `okayshader_msl` still pass (surfaces unchanged; the lexer now knows `[` `]`).
+
+## Handing over to the scene path
+
+`SceneRenderer` (the lead's `claude2/okayrenderer-1`) still makes its programs from `SceneShaders.cpp` (GLSL and HLSL by
+hand). Switching it: build `lit.okayshader` and `shadow.okayshader` with `ShaderTargetFor(caps.backend)` through a
+`ShaderLibrary` (project cache), make them with `CreateProgramFromBinaries`, set the uniforms listed at the top of
+`lit.okayshader` (materials as `okp_<property>`), bind a white picture to every texture a material lacks, sample the
+shadow atlas without hardware compare (the program compares), build `u_cascadeMatrix` straight to shadow-map
+coordinates with the caps, and call `ShaderLibrary::Poll` once a frame (that is the editor's hot reload). Then Vulkan
+and Metal have scene programs too. Note: `SceneShaders.cpp` declares its own `u_model`, which is one of bgfx's
+predefined names (bgfx fills it from `setTransform`, not from `setUniform`).
 
 ## Written from
 

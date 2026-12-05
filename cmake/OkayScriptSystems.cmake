@@ -75,6 +75,10 @@ if(OKAY_OKAYSCRIPT_TARGET)
         COMMENT "Building the OkayScript compiler (host tool)"
         VERBATIM)
     add_custom_target(okayscript_native_compiler DEPENDS "${OKAY_OKAYSCRIPT_COMPILER}")
+    # The compiler's own inputs, for the system objects below: they are made in other folders (engine/), where a
+    # Makefile generator cannot see this folder's rule for the compiler file, so they depend on the target (order) and
+    # on these sources (rebuild when the compiler changes) instead of on the compiler file.
+    set(OKAY_OKAYSCRIPT_COMPILER_INPUTS ${_oks_compiler_inputs} "${CMAKE_SOURCE_DIR}/okayscript/native/build.sh")
     # The engine's OkayScript files import each other and std: any change rebuilds every system object (they are small).
     file(GLOB_RECURSE OKAY_OKAYSCRIPT_ENGINE_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/okayscript/engine/*.okay")
 else()
@@ -105,11 +109,12 @@ function(okay_okayscript_system target)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/okayscript-objects"
         COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --panic-hook --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
                 "${src}" -o "${obj}"
-        DEPENDS "${OKAY_OKAYSCRIPT_COMPILER}" ${OKAY_OKAYSCRIPT_ENGINE_SOURCES}
+        DEPENDS okayscript_native_compiler ${OKAY_OKAYSCRIPT_COMPILER_INPUTS} ${OKAY_OKAYSCRIPT_ENGINE_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "OkayScript: ${OKS_NAME} (${OKS_SOURCE})"
         VERBATIM)
     set_source_files_properties("${obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     target_sources(${target} PRIVATE "${obj}")
+    add_dependencies(${target} okayscript_native_compiler)
     target_compile_definitions(${target} PUBLIC OKAY_OKAYSCRIPT_${OKS_NAME}=1)
 endfunction()

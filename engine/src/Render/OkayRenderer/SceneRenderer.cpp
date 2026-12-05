@@ -796,20 +796,34 @@ bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
 
 const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dynamic) {
     if (dynamic) return nullptr;
-    MeshEntry& e = m_meshes[&mesh];
-    e.lastUse = m_frame;
-    bool same = e.vb.Valid() &&
-        e.vp == mesh.vertices.data() && e.vn == mesh.vertices.size() &&
-        e.tp == mesh.triangles.data() && e.tn == mesh.triangles.size() &&
-        e.np == mesh.normals.data() && e.nn == mesh.normals.size() &&
-        e.up == mesh.uvs.data() && e.un == mesh.uvs.size();
+    MeshLink& l = m_meshLinks[&mesh];
+    l.lastUse = m_frame;
+    bool same = l.key != 0 &&
+        l.vp == mesh.vertices.data() && l.vn == mesh.vertices.size() &&
+        l.tp == mesh.triangles.data() && l.tn == mesh.triangles.size() &&
+        l.np == mesh.normals.data() && l.nn == mesh.normals.size() &&
+        l.up == mesh.uvs.data() && l.un == mesh.uvs.size();
     std::uint64_t sample = 0;
-    if (same) { sample = meshhash::MeshSample(mesh); same = sample == e.sampleHash; }
-    if (same) return e.vertexCount ? &e : nullptr;
-    m_dev.Destroy(e.vb);
-    m_dev.Destroy(e.ib);
-    e.vb = VertexBufferHandle{};
-    e.ib = IndexBufferHandle{};
+    if (same) { sample = meshhash::MeshSample(mesh); same = sample == l.sampleHash; }
+    if (same) {
+        if (l.entry) l.entry->lastUse = m_frame;
+        return l.entry && l.entry->vertexCount ? l.entry : nullptr;
+    }
+    // New or changed: find its content among the uploaded meshes (equal meshes of many objects upload once).
+    const std::uint64_t key = meshhash::MeshFull(mesh) | 1u;   // never 0 (0: no link yet)
+    l.vp = mesh.vertices.data();  l.vn = mesh.vertices.size();
+    l.tp = mesh.triangles.data(); l.tn = mesh.triangles.size();
+    l.np = mesh.normals.data();   l.nn = mesh.normals.size();
+    l.up = mesh.uvs.data();       l.un = mesh.uvs.size();
+    l.sampleHash = sample ? sample : meshhash::MeshSample(mesh);
+    if (l.key == key && l.entry) { l.entry->lastUse = m_frame; return l.entry->vertexCount ? l.entry : nullptr; }
+    if (l.entry) DropLinkEntry(l);
+    l.key = key;
+    MeshEntry& e = m_meshes[key];
+    e.lastUse = m_frame;
+    ++e.refs;
+    l.entry = &e;
+    if (e.vb.Valid()) return e.vertexCount ? &e : nullptr;   // another object's mesh with the same content
     ExpandMesh(mesh, m_scratch, &e.slotRanges);
     // The distinct vertices once, with an index per corner (fewer vertices to transform where corners are shared). A
     // device without 32-bit indices keeps the expansion for a mesh of more than 65535 distinct vertices.
@@ -819,6 +833,7 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
     IndexCorners(m_scratch, kFloatsPerVertex, unique, idx);
     const std::uint32_t distinct = (std::uint32_t)(unique.size() / kFloatsPerVertex);
     e.indexCount = 0;
+    e.vertexCount = 0;
     if (corners && (distinct <= 0xffffu || m_dev.GetCaps().index32) && distinct < corners) {
         e.vb = m_dev.CreateVertexBuffer(SceneVertexLayout(), unique.data(), distinct);
         e.ib = m_dev.CreateIndexBuffer(idx.data(), corners);
@@ -829,13 +844,20 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         e.vertexCount = corners;
         if (e.vertexCount) e.vb = m_dev.CreateVertexBuffer(SceneVertexLayout(), m_scratch.data(), e.vertexCount);
     }
-    e.vp = mesh.vertices.data();  e.vn = mesh.vertices.size();
-    e.tp = mesh.triangles.data(); e.tn = mesh.triangles.size();
-    e.np = mesh.normals.data();   e.nn = mesh.normals.size();
-    e.up = mesh.uvs.data();       e.un = mesh.uvs.size();
-    e.sampleHash = sample ? sample : meshhash::MeshSample(mesh);
     ++m_stats.meshUploads;
     return e.vb.Valid() ? &e : nullptr;
+}
+
+void SceneRenderer::DropLinkEntry(MeshLink& l) {
+    if (!l.entry) return;
+    if (l.entry->refs > 0) --l.entry->refs;
+    if (l.entry->refs == 0) {   // no object draws this content any more (an edited mesh): free it now
+        m_dev.Destroy(l.entry->vb);
+        m_dev.Destroy(l.entry->ib);
+        m_meshes.erase(l.key);
+    }
+    l.entry = nullptr;
+    l.key = 0;
 }
 
 TextureHandle SceneRenderer::TextureFor(const std::string& name) {
@@ -966,8 +988,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // Forget static meshes not drawn for a while (deleted objects, replaced meshes).
     if ((m_frame % 300u) == 0u) {
-        for (auto it = m_meshes.begin(); it != m_meshes.end();) {
-            if (m_frame - it->second.lastUse > 300u) { m_dev.Destroy(it->second.vb); m_dev.Destroy(it->second.ib); it = m_meshes.erase(it); }
+        for (auto it = m_meshLinks.begin(); it != m_meshLinks.end();) {
+            if (m_frame - it->second.lastUse > 300u) { DropLinkEntry(it->second); it = m_meshLinks.erase(it); }
             else ++it;
         }
         for (auto it = m_skinMeshes.begin(); it != m_skinMeshes.end();) {
@@ -1288,25 +1310,41 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     const std::vector<visibility::Item>& items = vis.items;
     Material matA, matB;
+    m_drawn.assign(items.size(), 0);
+    bool instanceSpace = true;   // false once the frame's transient instance space ran out
     for (std::size_t i = 0; i < items.size();) {
-        // A run of consecutive items (the draw order already groups equal materials and meshes) with one static mesh and
-        // one material: one instanced draw, each copy's matrix as per-instance data, in the same order as one by one.
-        const MeshEntry* runEntry = nullptr;
-        if (m_instProg.Valid() && !planarShadows && instanceable(items[i], &runEntry)) {
+        // A run of consecutive items with one material (the draw order groups equal materials), each a static mesh: its
+        // items grouped by mesh content (equal meshes share one entry, MeshFor), one instanced draw per mesh, each copy's
+        // matrix as per-instance data. Within one material only the order of equal-depth opaque pixels can differ.
+        const MeshEntry* firstEntry = nullptr;
+        if (instanceSpace && m_instProg.Valid() && !planarShadows && instanceable(items[i], &firstEntry)) {
             material(items[i], false, matA);
             std::size_t end = i + 1;
             const MeshEntry* e2 = nullptr;
-            while (end < items.size() && instanceable(items[end], &e2) && e2 == runEntry) {
+            m_runEntries.clear();
+            m_runEntries.push_back(firstEntry);
+            while (end < items.size() && instanceable(items[end], &e2)) {
                 material(items[end], false, matB);
                 if (std::memcmp(&matA, &matB, sizeof matA) != 0) break;
+                m_runEntries.push_back(e2);
                 ++end;
             }
             if (end - i >= 2) {
-                m_instScratch.clear();
-                for (std::size_t k = i; k < end; ++k) m_instScratch.insert(m_instScratch.end(), items[k].model.m, items[k].model.m + 16);
-                const std::uint32_t n = (std::uint32_t)(end - i);
-                BindEntry(*runEntry);
-                if (m_dev.SetTransientInstances(m_instScratch.data(), n, 64)) {
+                // Group by entry, in first-seen order (a short linear list: a run rarely has many different meshes).
+                m_runGroups.clear();
+                for (std::size_t k = 0; k < m_runEntries.size(); ++k) {
+                    std::size_t g = 0;
+                    while (g < m_runGroups.size() && m_runGroups[g].first != m_runEntries[k]) ++g;
+                    if (g == m_runGroups.size()) m_runGroups.push_back({m_runEntries[k], {}});
+                    m_runGroups[g].second.push_back((std::uint32_t)(i + k));
+                }
+                bool all = true;
+                for (const auto& grp : m_runGroups) {
+                    m_instScratch.clear();
+                    for (std::uint32_t k : grp.second) m_instScratch.insert(m_instScratch.end(), items[k].model.m, items[k].model.m + 16);
+                    const std::uint32_t n = (std::uint32_t)grp.second.size();
+                    BindEntry(*grp.first);
+                    if (!m_dev.SetTransientInstances(m_instScratch.data(), n, 64)) { all = false; instanceSpace = false; break; }
                     setFrameUniforms();
                     setMaterial(matA);
                     bindPictures(matA, TextureHandle{matA.tex[0]});
@@ -1319,13 +1357,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     ++m_stats.colorDraws;
                     ++m_stats.instancedDraws;
                     m_stats.instances += n;
-                    i = end;
-                    continue;
+                    for (std::uint32_t k : grp.second) m_drawn[k] = 1;
                 }
-                // the frame's instance space ran out: these items draw one by one below
+                if (all) { i = end; continue; }
+                // the frame's instance space ran out: the rest of the run draws one by one below
             }
         }
 
+        if (m_drawn[i]) { ++i; continue; }   // drawn in an instanced group before the instance space ran out
         const visibility::Item& it = items[i++];
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;

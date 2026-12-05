@@ -147,9 +147,24 @@ private:
         std::uint64_t lastUse = 0;
         std::vector<std::array<int, 3>> slotRanges;   // {slot, first corner, count} per material slot (empty: none):
                                                       // an index range with `ib`, a vertex range without
+        std::uint32_t refs = 0;                       // static meshes (MeshLink) drawing with this entry
+    };
+    /// A static mesh object and the shared entry its content uploaded to: objects whose meshes are equal in every value
+    /// (MeshFull) draw with one entry, so their runs can be one instanced draw.
+    struct MeshLink {
+        const void* vp = nullptr; std::size_t vn = 0;
+        const void* tp = nullptr; std::size_t tn = 0;
+        const void* np = nullptr; std::size_t nn = 0;
+        const void* up = nullptr; std::size_t un = 0;
+        std::uint64_t sampleHash = 0;
+        std::uint64_t lastUse = 0;
+        std::uint64_t key = 0;        // the content hash: m_meshes' key
+        MeshEntry* entry = nullptr;   // null: the mesh has nothing to draw
     };
     /// Set `e`'s buffers for the next draw: all of it, or corners [first, first + count).
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
+    /// A mesh object stops using its entry; the entry is freed when no object uses it.
+    void DropLinkEntry(MeshLink& l);
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
     void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
@@ -220,6 +235,9 @@ private:
     ProgramHandle m_prog, m_shadowProg;
     ProgramHandle m_instProg, m_instShadowProg;   // the INSTANCED variants (Caps::instancing); invalid: one draw per object
     std::vector<float> m_instScratch;
+    std::vector<const MeshEntry*> m_runEntries;                 // the colour pass's current run, per item
+    std::vector<std::pair<const MeshEntry*, std::vector<std::uint32_t>>> m_runGroups;   // ... grouped by mesh
+    std::vector<std::uint8_t> m_drawn;                          // items already drawn this frame (instanced)
     struct CasterBatch { const MeshEntry* entry = nullptr; std::vector<float> models; };
     std::vector<CasterBatch> m_casterBatches;
     std::unordered_map<const MeshEntry*, std::size_t> m_casterIndex;
@@ -229,7 +247,8 @@ private:
     ShaderTarget m_target = ShaderTarget::Glsl;
     std::unique_ptr<ShaderLibrary> m_library;                   // OKAY_SHADER_DIR's copies (hot reload); null: embedded
     int m_libId[2] = {-1, -1};
-    std::unordered_map<const Mesh*, MeshEntry> m_meshes;
+    std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
+    std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
     std::unordered_map<std::string, TextureHandle> m_textures;
     std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;

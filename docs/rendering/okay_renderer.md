@@ -175,10 +175,13 @@ top is filled the right way up on a device whose pictures start at the bottom (`
 
 **Index buffers and instancing.** Each static mesh is uploaded once as its distinct vertices plus an index buffer
 (`IndexCorners`: corners equal in every byte share one vertex; 16-bit indices up to 65535 vertices, 32-bit when the device
-has them, else the expanded copy as before). The colour pass draws a run of consecutive items with the same static mesh and
-the same material (every material value and picture equal; the draw order already groups them) as **one instanced draw**
-(`lit.okayshader` with `INSTANCED`: the object matrix as four per-instance vectors, `i_data0..3`); the shadow views draw
-all static casters of one mesh as one instanced draw per view (`shadow.okayshader` with `INSTANCED`). Skinned, deformed,
+has them, else the expanded copy as before). Objects whose meshes are equal in every value (`meshhash::MeshFull`) share one
+uploaded entry, even when each object holds its own copy of the mesh. The colour pass takes each run of consecutive items with
+the same material (every material value and picture equal; the draw order already groups materials), groups the run by mesh
+entry and draws each group as **one instanced draw** (`lit.okayshader` with `INSTANCED`: the object matrix as four
+per-instance vectors, `i_data0..3`); only the order of opaque pixels at exactly equal depth inside one material can differ
+from drawing one by one. The shadow views draw all static casters of one mesh as one instanced draw per view
+(`shadow.okayshader` with `INSTANCED`). Skinned, deformed,
 see-through, custom-shader and per-slot-picture items, and frames with ground contact shadows (their order matters), draw
 one by one as before. Frame-wide values (lights, fog, shadow matrices) are set once per colour view instead of per draw.
 Statistics: `SceneRenderer::Stats::colorDraws`, `shadowDraws`, `instancedDraws`, `instances`.

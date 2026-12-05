@@ -335,7 +335,7 @@ void DrawGroupConversation(
         const long day = DayKey(m.when);
         if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; first = true; }
         if (firstUnread != 0 && m.id == firstUnread && filt.empty()) {   // "New messages" divider
-            ChatNewMessagesDivider(dl, baseX);
+            ChatUnreadDivider(dl, baseX);
             first = true;
         }
         const bool grouped = !first && prevSender == m.sender && (m.when - prevWhen) < 300 && m.when > 0;

@@ -76,7 +76,7 @@ EditorState::EditorState() : m_scene("Untitled") {
 
 // A preview session's network object (never saved into the scene): this editor is the '@' avatar, and each peer that
 // joins gets its own unsaved "Peer<id>" object.
-static NetworkManager* NewPreviewNetwork(Scene& scene) {
+static NetworkManager* MakePreviewNetwork(Scene& scene) {
     GameObject* go = scene.CreateGameObject("__Network");
     go->transient = true;
     NetworkManager* net = go->AddComponent<NetworkManager>();
@@ -91,13 +91,13 @@ static NetworkManager* NewPreviewNetwork(Scene& scene) {
 
 bool EditorState::StartHost(std::uint16_t port) {
     StopNetwork();
-    m_net = NewPreviewNetwork(m_scene);
+    m_net = MakePreviewNetwork(m_scene);
     return m_net->StartServer(port);
 }
 
 bool EditorState::StartJoin(const std::string& host, std::uint16_t port) {
     StopNetwork();
-    m_net = NewPreviewNetwork(m_scene);
+    m_net = MakePreviewNetwork(m_scene);
     return m_net->StartClient(host, port);
 }
 

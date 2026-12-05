@@ -6035,7 +6035,7 @@ float ChatComposerHeight(const char* input, bool banner, bool mentionRow) {
 }
 
 // The "New messages" line before the first unread message (the cursor ends at baseX, under it).
-void ChatNewMessagesDivider(ImDrawList* dl, float baseX) {
+void ChatUnreadDivider(ImDrawList* dl, float baseX) {
     ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
     const ImVec2 up = ImGui::GetCursorScreenPos(); const float uw = ImGui::GetContentRegionAvail().x;
     const ImU32 uc = ImGui::GetColorU32(kAccent);
@@ -8503,7 +8503,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 long day = DayKey(m.when);
                 if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; prevMine = false; first = true; }
                 // "Unread messages" divider before the first message I hadn't seen.
-                if (firstUnread != 0 && m.id == firstUnread) ChatNewMessagesDivider(dl, baseX);
+                if (firstUnread != 0 && m.id == firstUnread) ChatUnreadDivider(dl, baseX);
                 bool grouped = !first && prevMine == m.mine && (m.when - prevWhen) < 300 && (m.when > 0);
                 ImGui::Dummy(ImVec2(0, grouped ? 2.0f : 9.0f));
 

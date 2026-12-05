@@ -194,7 +194,7 @@ void ChatMediaAndLinks(const std::string& body, std::vector<std::string>& imgs, 
 void ChatSharedMediaLists(const std::vector<std::string>& imgs, const std::vector<std::string>& links, std::string& lightbox, bool marks);
 int ChatComposerLines(const char* input);
 float ChatComposerHeight(const char* input, bool banner, bool mentionRow);
-void ChatNewMessagesDivider(ImDrawList* dl, float baseX);
+void ChatUnreadDivider(ImDrawList* dl, float baseX);
 std::string ChatClock(long when);
 ChatBareMedia ChatFindBareMedia(const std::string& mb, bool allowed, float maxW);
 void ChatDrawBareMedia(ImDrawList* bdl, const ChatBareMedia& m, std::string& lightbox);

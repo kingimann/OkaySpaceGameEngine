@@ -81,7 +81,7 @@ bool Exists(const std::string& path) {
 }
 
 // A typed name without its leading and trailing spaces.
-std::string TrimSpaces(std::string nm) {
+std::string TrimSpaces(std::string nm) {   // dup-allow: spaces only (okay::str::Trim also strips tabs, which these names kept)
     while (!nm.empty() && nm.front() == ' ') nm.erase(nm.begin());
     while (!nm.empty() && nm.back() == ' ') nm.pop_back();
     return nm;

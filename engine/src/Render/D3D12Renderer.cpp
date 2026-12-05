@@ -16,6 +16,7 @@
 #include "okay/Render/SoftwareRenderer.hpp"   // the shared texture library (TextureAsset.hpp), EnvSky, SceneLights
 #include "okay/Debug/MemoryTracker.hpp"       // "Textures (GPU)"
 #include "okay/Render/Visibility.hpp"
+#include "okay/Render/ExpandedVerts.hpp"   // the 14-float corners, shared with OpenGL and Direct3D 11
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Core/Log.hpp"
@@ -1081,62 +1082,12 @@ const std::uint32_t* D3D12Renderer::RenderToPixels(const Scene& scene, const Mat
         const auto& Vv = mesh.vertices; const auto& T = mesh.triangles;
         if (Vv.empty() || T.size() < 3) continue;
         ++drawnN;
-        const bool hasN = mesh.HasNormals();
-        const bool hasUV = !mesh.uvs.empty() && mesh.uvs.size() == Vv.size();
-        const bool faceCols = mesh.HasFaceColors();
-        const int nv = (int)Vv.size();
-
-        // Build the triangle-list vertices (same as the D3D11 backend).
-        p->verts.clear(); p->verts.reserve(T.size() * 14);
-        // Material slots: triangles are written grouped by slot so each slot can be drawn with its own picture.
+        // Build the triangle-list vertices (okay/Render/ExpandedVerts.hpp, the same as the OpenGL and Direct3D 11
+        // renderers). Material slots: triangles are written grouped by slot so each slot can be drawn with its own picture.
         std::vector<std::array<int, 3>> slotRanges;   // {slot, first vertex, vertex count}
-        std::vector<int> slotOrder;
-        const bool bySlot = mesh.HasSlots();
-        if (bySlot) slotOrder = mesh.GroupBySlot().order;
-        const std::size_t triCount = T.size() / 3;
-        for (std::size_t oi = 0; oi < triCount; ++oi) {
-            const std::size_t i = (bySlot ? (std::size_t)slotOrder[oi] : oi) * 3;
-            if (bySlot) {
-                const int slot = mesh.triSlot[i / 3];
-                const int firstVert = (int)(p->verts.size() / 14);
-                if (slotRanges.empty() || slotRanges.back()[0] != slot) slotRanges.push_back({slot, firstVert, 0});
-            }
-            int a = T[i], b = T[i+1], cc = T[i+2];
-            if (a < 0 || b < 0 || cc < 0 || a >= nv || b >= nv || cc >= nv) continue;
-            Vec3 fn = Vec3::Cross(Vv[b] - Vv[a], Vv[cc] - Vv[a]);
-            { float m = fn.Magnitude(); fn = m > 1e-8f ? fn * (1.0f / m) : Vec3{0, 1, 0}; }
-            const float ax = std::fabs(fn.x), ay = std::fabs(fn.y), az = std::fabs(fn.z);
-            float cr = 1, cg = 1, cb = 1;
-            if (faceCols) { const Color& fc = mesh.triColors[i / 3]; cr = fc.r; cg = fc.g; cb = fc.b; }
-            const int idx[3] = {a, b, cc};
-            float uu[3], vvv[3];
-            for (int k = 0; k < 3; ++k) {
-                const Vec3& pos = Vv[idx[k]];
-                if (hasUV) { uu[k] = mesh.uvs[idx[k]].x; vvv[k] = mesh.uvs[idx[k]].y; }
-                else if (ax >= ay && ax >= az) { uu[k] = pos.z + 0.5f; vvv[k] = pos.y + 0.5f; }
-                else if (ay >= ax && ay >= az) { uu[k] = pos.x + 0.5f; vvv[k] = pos.z + 0.5f; }
-                else                           { uu[k] = pos.x + 0.5f; vvv[k] = pos.y + 0.5f; }
-            }
-            Vec3 e1 = Vv[b] - Vv[a], e2 = Vv[cc] - Vv[a];
-            float du1 = uu[1]-uu[0], dv1 = vvv[1]-vvv[0], du2 = uu[2]-uu[0], dv2 = vvv[2]-vvv[0];
-            float det = du1*dv2 - du2*dv1;
-            Vec3 tan = std::fabs(det) > 1e-8f ? (e1*dv2 - e2*dv1) * (1.0f/det) : e1;
-            { float m = tan.Magnitude(); tan = m > 1e-6f ? tan * (1.0f/m) : Vec3{1,0,0}; }
-            for (int k = 0; k < 3; ++k) {
-                const Vec3& pos = Vv[idx[k]];
-                Vec3 nrm = hasN ? mesh.normals[idx[k]] : fn;
-                float* o; (void)o;
-                p->verts.push_back(pos.x); p->verts.push_back(pos.y); p->verts.push_back(pos.z);
-                p->verts.push_back(nrm.x); p->verts.push_back(nrm.y); p->verts.push_back(nrm.z);
-                p->verts.push_back(uu[k]); p->verts.push_back(vvv[k]);
-                { float vr = 1, vg = 1, vb = 1; if (mesh.HasVertexColors()) { const Color& vc = mesh.vertexColors[idx[k]]; vr = vc.r; vg = vc.g; vb = vc.b; }
-                  p->verts.push_back(cr * vr); p->verts.push_back(cg * vg); p->verts.push_back(cb * vb); }
-                p->verts.push_back(tan.x); p->verts.push_back(tan.y); p->verts.push_back(tan.z);
-            }
-        }
+        expanded::ExpandMesh(mesh, true, p->verts, slotRanges);
         const int vcount = (int)(p->verts.size() / 14);
         if (vcount == 0) continue;
-        for (std::size_t r = 0; r < slotRanges.size(); ++r) slotRanges[r][2] = (r + 1 < slotRanges.size() ? slotRanges[r + 1][1] : vcount) - slotRanges[r][1];
         const UINT bytes = (UINT)(p->verts.size() * sizeof(float));
 
         // Append the verts into the per-frame upload buffer (grow if needed).

@@ -908,14 +908,6 @@ else()
     add_test(NAME okr_shaders_bgfx COMMAND test_okr_shaders_bgfx)
 endif()
 set_tests_properties(okr_shaders_bgfx PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-# Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
-# Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
-if(NOT EMSCRIPTEN)
-    add_executable(test_rhi_vulkan test_rhi_vulkan.cpp)
-    target_link_libraries(test_rhi_vulkan PRIVATE okay::engine)
-    add_test(NAME rhi_vulkan COMMAND test_rhi_vulkan)
-    set_tests_properties(rhi_vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-endif()
 # Direct3D 11 on WARP (Microsoft's software rasteriser, part of Windows): the RHI's Direct3D 11 device, the Direct3D 11 scene
 # renderer and the Direct3D 11 painter on a real device, against the software references. Windows builds only: the windows-tests
 # workflow (.github/workflows/windows-tests.yml) cross-compiles them with MinGW and runs them on its runner, which has no
@@ -927,15 +919,13 @@ if(WIN32)
     add_executable(test_d3d11_renderer test_d3d11_renderer.cpp)
     target_link_libraries(test_d3d11_renderer PRIVATE okay::engine)
     add_test(NAME d3d11_renderer COMMAND test_d3d11_renderer)
-    # Direct3D 12 on WARP (IDXGIFactory4::EnumWarpAdapter): the RHI's Direct3D 12 device (rhi_d3d12) and the Direct3D 12 scene
-    # renderer (d3d12_renderer), docs/rendering/rhi.md "Direct3D 12".
-    add_executable(test_rhi_d3d12 test_rhi_d3d12.cpp)
-    target_link_libraries(test_rhi_d3d12 PRIVATE okay::engine)
-    add_test(NAME rhi_d3d12 COMMAND test_rhi_d3d12)
+    # Direct3D 12 on WARP (IDXGIFactory4::EnumWarpAdapter): the Direct3D 12 scene renderer (d3d12_renderer). The RHI's own
+    # Direct3D 12 and Vulkan devices (rhi_d3d12, rhi_vulkan) were deleted on 2026-12-05: no renderer used them, and
+    # OkayRenderer (bgfx) is the Direct3D 12 and Vulkan path (docs/status/duplicates_script_render.md).
     add_executable(test_d3d12_renderer test_d3d12_renderer.cpp)
     target_link_libraries(test_d3d12_renderer PRIVATE okay::engine)
     add_test(NAME d3d12_renderer COMMAND test_d3d12_renderer)
-    set_tests_properties(rhi_d3d11 d3d11_renderer rhi_d3d12 d3d12_renderer PROPERTIES TIMEOUT 300)
+    set_tests_properties(rhi_d3d11 d3d11_renderer d3d12_renderer PROPERTIES TIMEOUT 300)
     if(TARGET okay_ui_soft)
         add_executable(test_d3d11_painter test_d3d11_painter.cpp)
         target_link_libraries(test_d3d11_painter PRIVATE okay_ui_soft)

@@ -3738,6 +3738,10 @@ private:
             FailAt("OS2002", ix, "`[ ]` on a dynamic takes a whole number (an index of a list) or a string_view (a key of a "
                                  "map), found " + it->name);
         }
+        return IndexAsMethod(e, method, want);
+    }
+    // `a[i]` turned into the method call `a.method(i)` and checked as one (a struct's Get/At, or std.dynamic's).
+    const Type* IndexAsMethod(Expr& e, const std::string& method, const Type* want) {
         e.kids[0]->prechecked = true;
         std::unique_ptr<Expr> recv = std::move(e.kids[0]);
         std::vector<std::unique_ptr<Expr>> args;
@@ -4351,13 +4355,7 @@ private:
                 if (!g.refResult || g.decl->params.size() != 1)
                     Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `[ ]` operator: it is written `ref T " + method +
                                                       "(" + (method == "At" ? "ref this" : "this") + ", I index)`");
-                e.kids[0]->prechecked = true;
-                std::unique_ptr<Expr> recv = std::move(e.kids[0]);
-                std::vector<std::unique_ptr<Expr>> args;
-                args.push_back(std::move(e.kids[1]));
-                ToMethodCall(e, std::move(recv), method, std::move(args));
-                e.fromIndex = true;
-                return CheckInner(e, want);
+                return IndexAsMethod(e, method, want);
             }
             Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];

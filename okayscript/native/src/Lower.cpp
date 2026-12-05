@@ -2597,6 +2597,20 @@ private:
 
     // A statement; the new values it only lent are cleaned up when it ends (a variable's own value stays: it belongs
     // to the block).
+    // A whole `for x in` loop over `len` items of type `item` laid out from `base`: the head, each item (and index)
+    // set, the body, the step and the end.
+    void ForEachItems(const Stmt& s, Operand base, Operand len, const Type* item) {
+        int idx = NewReg();
+        std::string cond, step, end;
+        ForEachHead(s, idx, len, cond, step, end);
+        SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
+        if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+        LoopBody(*s.loop, end, step);
+        MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+        Jump(cond);
+        StartBlock(end);
+    }
+
     // The start of a `for x in` loop: index 0, the loop variables, and the test `idx < len` that enters the body or
     // leaves to `end` (the body block is started here; `step` is for `continue`).
     void ForEachHead(const Stmt& s, int idx, Operand len, std::string& cond, std::string& step, std::string& end) {
@@ -2797,16 +2811,7 @@ private:
                 };
                 Operand base = call(s.dynItems);
                 Operand len = call(s.dynCount);
-                int idx = NewReg();
-                std::string cond, step, end;
-                ForEachHead(s, idx, len, cond, step, end);
-                std::size_t item = static_cast<std::size_t>(s.var);
-                SetVar(item, LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), ct->size))), ct));
-                if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-                LoopBody(*s.loop, end, step);
-                MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
-                Jump(cond);
-                StartBlock(end);
+                ForEachItems(s, base, len, ct);
                 return;
             }
             Operand base = coll, len = I(ct->count);
@@ -2838,17 +2843,7 @@ private:
                 StartBlock(end);
                 return;
             }
-            int idx = NewReg();
-            std::string cond, step, end;
-            ForEachHead(s, idx, len, cond, step, end);
-            std::size_t item = static_cast<std::size_t>(s.var);
-            Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
-            SetVar(item, LoadOrAddress(at, ct->elem));
-            if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-            LoopBody(*s.loop, end, step);
-            MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
-            Jump(cond);
-            StartBlock(end);
+            ForEachItems(s, base, len, ct->elem);
             return;
         }
         case StmtKind::Break:

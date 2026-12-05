@@ -7,6 +7,7 @@
 #include "x64/abi_sysv.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
+#include "x64/vector.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -22,6 +23,11 @@ namespace {
 const int kPhys[] = {Rbx, R12, R13, R14, R15, Rsi, Rdi, R8, R9, R10, R11};
 const RegHomes* curHomes = nullptr;
 Target curTarget = Target::SysV;
+// Vector values (design note 61): the 16-byte slot of each one ([rbp + curVecSlot[v]], 0 for a value that is not a
+// vector), and the 64 bytes of scratch memory one vector instruction may use.
+std::vector<int> curVecSlot;
+int curVecScratch = 0;
+bool curHasVec = false;
 
 bool onWin() { return curTarget == Target::Win64; }
 int intArgRegCount() { return onWin() ? kWin64IntArgRegs : kSysvIntArgRegs; }
@@ -53,14 +59,17 @@ int homeOf(int v) {
 // xmm0 and xmm1 stay the scratch of one instruction on both.
 const int kFpSysV[] = {8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7};
 const int kFpWin[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5};
+// System V in a function with vector instructions: xmm2 and xmm3 stay free too, the scratch of x64/vector.cpp (Microsoft
+// x64's homes already leave xmm0-xmm3 free).
+const int kFpSysVVec[] = {8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7};
 
-FloatPool floatPool(Target t) {
+FloatPool floatPool(Target t, bool vectors) {
     FloatPool p;
     if (t == Target::Win64) {
         p.callee = 10;
         p.caller = 2;
     } else {
-        p.caller = 14;
+        p.caller = vectors ? 12 : 14;
     }
     return p;
 }
@@ -70,7 +79,8 @@ int fpHome(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->fhome.size())) return -1;
     int i = curHomes->fhome[static_cast<std::size_t>(v)];
     if (i < 0) return -1;
-    return curTarget == Target::Win64 ? kFpWin[i] : kFpSysV[i];
+    if (curTarget == Target::Win64) return kFpWin[i];
+    return curHasVec ? kFpSysVVec[i] : kFpSysV[i];
 }
 int fpHome(const Operand& o) { return o.kind == Operand::Kind::Reg ? fpHome(o.reg) : -1; }
 
@@ -336,8 +346,13 @@ int fpAcc(const Inst& in) {
     return d;
 }
 
+bool isVector(int v) {
+    return v >= 0 && v < static_cast<int>(curVecSlot.size()) && curVecSlot[static_cast<std::size_t>(v)] != 0;
+}
+
 void spillSlot(Image& im, int v, bool store) {
-    if (fpHome(v) >= 0) xmmMem(im, fpHome(v), slotDisp(v), 8, store);
+    if (isVector(v) && fpHome(v) >= 0) movupsFrame(im, fpHome(v), curVecSlot[static_cast<std::size_t>(v)], store);
+    else if (fpHome(v) >= 0) xmmMem(im, fpHome(v), slotDisp(v), 8, store);
     else movDisp(im, slotDisp(v), kPhys[homeOf(v)], store);
 }
 
@@ -420,6 +435,28 @@ void aluWith(Image& im, Inst::Op op, int acc, const Operand& b) {
     }
     if (mul) imulReg(im, acc, r);
     else aluReg(im, rmOp, acc, r);
+}
+
+// The same on the low 32 bits, the upper half of acc zero (fuseLow32).
+void aluWith32(Image& im, Inst::Op op, int acc, const Operand& b) {
+    int rmOp = 0x01, ext = 0;
+    if (op == Inst::Op::Sub) rmOp = 0x29, ext = 5;
+    else if (op == Inst::Op::And) rmOp = 0x21, ext = 4;
+    else if (op == Inst::Op::Or) rmOp = 0x09, ext = 1;
+    else if (op == Inst::Op::Xor) rmOp = 0x31, ext = 6;
+    const bool mul = op == Inst::Op::Mul;
+    if (isImm32(b)) {
+        if (mul) imulImm32(im, acc, acc, static_cast<std::int32_t>(b.imm));
+        else aluImm32(im, acc, static_cast<std::int32_t>(b.imm), ext);
+        return;
+    }
+    int r = intReg(b);
+    if (r < 0) {
+        loadReg(im, Rcx, b);
+        r = Rcx;
+    }
+    if (mul) imulReg32(im, acc, r);
+    else aluReg32(im, rmOp, acc, r);
 }
 
 // cmp a, b with a in a register (its home or rax).
@@ -710,6 +747,73 @@ void foldAddresses(Function& f) {
     }
 }
 
+// "op t, a, b; mov.u32 d, t" (Add, Sub, And, Or, Xor or Mul whose result is only narrowed to 32 bits, unsigned) as one
+// 32-bit instruction into d: x64's 32-bit operations give the low 32 bits of the 64-bit result, zero-extended (Intel
+// SDM vol. 1, 3.4.1.1), which is what the move kept. A sum kept in an `unsigned int` (Adler-32's two sums) then takes
+// one add instead of an add and two moves. Only when the move follows at once and nothing else reads or sets t.
+void fuseLow32(Function& f) {
+    int regs = f.params;
+    auto see = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) regs = std::max(regs, o.reg + 1);
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            regs = std::max(regs, in.dst + 1);
+            see(in.a);
+            see(in.b);
+            for (const Operand& o : in.args) see(o);
+            for (const Operand& o : in.memArgs) see(o);
+            for (const Operand& o : in.fpArgs) see(o);
+        }
+    for (int r : f.fpParams) regs = std::max(regs, r + 1);
+    std::vector<int> defs(static_cast<std::size_t>(regs), 0), uses(static_cast<std::size_t>(regs), 0);
+    std::vector<char> odd(static_cast<std::size_t>(regs), 0);  // set by a call's second result, address taken, a float
+    auto use = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg && o.reg >= 0) uses[static_cast<std::size_t>(o.reg)] += 1;
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) defs[static_cast<std::size_t>(in.dst)] += 1;
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) odd[static_cast<std::size_t>(in.b.reg)] = 1;
+            if (in.op == Inst::Op::Lea && in.a.kind == Operand::Kind::Reg) odd[static_cast<std::size_t>(in.a.reg)] = 1;
+            use(in.a);
+            if (in.op != Inst::Op::Call) use(in.b);
+            for (const Operand& o : in.args) use(o);
+            for (const Operand& o : in.memArgs) use(o);
+            for (const Operand& o : in.fpArgs) use(o);
+        }
+    for (int r = 0; r < f.params && r < regs; ++r) odd[static_cast<std::size_t>(r)] = 1;
+    for (int r : f.fpParams) odd[static_cast<std::size_t>(r)] = 1;
+    const std::vector<char> vec = vectorRegs(f);
+    auto isVec = [&](int r) { return r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)]; };
+    for (Block& b : f.blocks) {
+        std::vector<Inst> kept;
+        kept.reserve(b.code.size());
+        for (std::size_t i = 0; i < b.code.size(); ++i) {
+            Inst& op = b.code[i];
+            const bool alu = op.op == Inst::Op::Add || op.op == Inst::Op::Sub || op.op == Inst::Op::And ||
+                             op.op == Inst::Op::Or || op.op == Inst::Op::Xor || op.op == Inst::Op::Mul;
+            if (alu && !op.fp && !op.low32 && op.dst >= 0 && i + 1 < b.code.size()) {
+                const Inst& mv = b.code[i + 1];
+                const int t = op.dst;
+                const auto ti = static_cast<std::size_t>(t);
+                if (mv.op == Inst::Op::Mov && mv.extra == 4 && mv.uns && !mv.fp && mv.a.kind == Operand::Kind::Reg &&
+                    mv.a.reg == t && mv.dst >= 0 && mv.dst != t && defs[ti] == 1 && uses[ti] == 1 && !odd[ti] &&
+                    !odd[static_cast<std::size_t>(mv.dst)] && !isVec(t) && !isVec(mv.dst)) {
+                    Inst fused = op;
+                    fused.dst = mv.dst;
+                    fused.low32 = true;
+                    kept.push_back(fused);
+                    ++i;  // the move is now part of it
+                    continue;
+                }
+            }
+            kept.push_back(std::move(op));
+        }
+        b.code = std::move(kept);
+    }
+}
+
 // Unsigned division by a constant d as a multiply by a "magic" number (Granlund and Montgomery, "Division by Invariant
 // Integers using Multiplication", PLDI 1994, sections 4 and 5; Warren, "Hacker's Delight", 10-8 and 10-9), worked out
 // here by long division. With m = ceil(2^(64+s) / d), q = floor(n * m / 2^(64+s)) for every 64-bit n when
@@ -770,8 +874,26 @@ bool unsignedMagic(std::uint64_t d, DivMagic& out) {
     return true;
 }
 
+// A vector instruction (design note 61): x64/vector.cpp, told where this function keeps its values.
+void emitVec(Image& im, const Inst& in) {
+    VecEnv env;
+    env.xmmHome = [](int v) { return fpHome(v); };
+    env.gpHome = [](int v) { return intRegOf(v); };
+    env.vecSlot = [](int v) { return isVector(v) ? curVecSlot[static_cast<std::size_t>(v)] : slotDisp(v); };
+    env.scratch = curVecScratch;
+    env.loadFloat = [&im](const Operand& o, int x, int width) { loadXmm(im, o, x, width); };
+    env.storeFloat = [&im](int x, int dst, int width) { storeXmm(im, x, dst, width); };
+    env.loadInt = [&im](int r, const Operand& o) { loadReg(im, r, o); };
+    env.storeInt = [&im](int dst, int r) { storeReg(im, dst, r); };
+    emitVector(im, in, env);
+}
+
 void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<int>& spilled,
               const std::vector<int>& reload) {
+    if (in.op == Inst::Op::Vec) {
+        emitVec(im, in);
+        return;
+    }
     if (in.fp && in.op == Inst::Op::Cvt) {
         int src = in.extra;
         int code = in.b.kind == Operand::Kind::Imm ? static_cast<int>(in.b.imm) : 8;
@@ -929,7 +1051,8 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             std::swap(x.a, x.b);
         int acc = intAcc(x);
         loadReg(im, acc, x.a);
-        aluWith(im, x.op, acc, x.b);
+        if (x.low32) aluWith32(im, x.op, acc, x.b);
+        else aluWith(im, x.op, acc, x.b);
         storeReg(im, x.dst, acc);
         break;
     }
@@ -1341,8 +1464,12 @@ void selectFunction(Image& im, const Function& original, Target target) {
     Function f = original;
     foldAddresses(f);
     curTarget = target;
+    fuseLow32(f);
     const bool win = onWin();
-    RegHomes homes = assignRegs(f, floatPool(target));
+    const std::vector<char> vecRegs = vectorRegs(f);
+    curHasVec = false;
+    for (char c : vecRegs) curHasVec = curHasVec || c;
+    RegHomes homes = assignRegs(f, floatPool(target, curHasVec));
     if (win) {
         // rsi and rdi are caller-saved in System V (assignRegs treats them so) but the callee keeps them on
         // Windows x64: a function that uses one saves and restores it like rbx and r12-r15.
@@ -1374,6 +1501,17 @@ void selectFunction(Image& im, const Function& original, Target target) {
             cursor += n;
             localOff.push_back(-cursor);
         }
+    }
+    curVecSlot.assign(static_cast<std::size_t>(slots), 0);
+    curVecScratch = 0;
+    if (curHasVec) {
+        for (std::size_t v = 0; v < vecRegs.size() && v < curVecSlot.size(); ++v) {
+            if (!vecRegs[v]) continue;
+            cursor += 16;
+            curVecSlot[v] = -cursor;
+        }
+        cursor += 64;
+        curVecScratch = -cursor;
     }
     int saveBase = cursor;
     cursor += static_cast<int>(homes.saved.size()) * 8;

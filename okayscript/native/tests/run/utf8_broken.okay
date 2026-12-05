@@ -1,0 +1,33 @@
+module utf8_broken
+
+// okay.core's Utf8Decode on broken bytes (design note 59): a broken sequence reads as one U+FFFD and takes its "maximal
+// subpart", the bytes that were right so far (at least one), as the engine's okay::utf8::Next does; nothing left gives
+// 0 and takes 0 bytes. Utf8Encode writes U+FFFD for a value that is not a Unicode scalar. The expected output was
+// worked by hand from the Unicode standard's section 3.9 (U+FFFD substitution) and RFC 3629's table of valid bytes.
+function main() {
+    unsigned char[22] b = [0x41, 0xE2, 0x82, 0x41, 0xF0, 0x9F, 0x98, 0xC3, 0xA9, 0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80, 0x80,
+                0xE0, 0x80, 0x42, 0xF0, 0x9F]
+    unsigned long i = 0
+    unsafe {
+        ptr<unsigned char> p = &b[0]
+        while (i < 22) {
+            unsigned int cp = 0
+            unsigned long n = Utf8Decode(p + i, 22 - i, &cp)
+            print(cp)
+            print(n)
+            i += n
+        }
+        unsigned int z = 7
+        print(Utf8Decode(p, 0, &z))
+        print(z)
+        unsigned char[4] out = [0, 0, 0, 0]
+        unsigned int[4] values = [0xD800, 0xDFFF, 0x110000, 0x10FFFF]
+        for (unsigned long k = 0; k < 4; k++) {
+            unsigned long n = Utf8Encode(values[k], &out[0])
+            print(n)
+            for (unsigned long j = 0; j < n; j++) {
+                print(out[j])
+            }
+        }
+    }
+}

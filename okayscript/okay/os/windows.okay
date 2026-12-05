@@ -82,7 +82,8 @@ function Errno() -> long {
 }
 
 // `text` as UTF-16 with a 0 unit at the end; false when it is not UTF-8 or holds a 0 (it would be cut short there).
-function Wide(string_view text, ref List<unsigned short> out) -> bool {
+// Public for okay.dylib's Windows part (design note 60); Windows only, like Units and LastErrorCode.
+public function Wide(string_view text, ref List<unsigned short> out) -> bool {
     for (unsigned long i = 0; i < text.length; i++) {
         if (text[i] == 0) {
             return false
@@ -95,7 +96,7 @@ function Wide(string_view text, ref List<unsigned short> out) -> bool {
     return true
 }
 
-unsafe function Units(ref List<unsigned short> w) -> ptr<unsigned short> {
+public unsafe function Units(ref List<unsigned short> w) -> ptr<unsigned short> {
     return w.items
 }
 
@@ -539,4 +540,12 @@ public function Run(string_view program, List<string> args, bool capture, ref st
         return code as long
     }
     return 0
+}
+
+// kernel32's last error code as it is ("System Error Codes"), for okay.dylib (design note 60), whose errors are not
+// Linux error numbers.
+public function LastErrorCode() -> unsigned int {
+    unsafe {
+        return GetLastError()
+    }
 }

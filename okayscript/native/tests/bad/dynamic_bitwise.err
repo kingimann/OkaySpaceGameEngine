@@ -1,0 +1,1 @@
+bad/dynamic_bitwise.okay:5:19: error OS2012: `&` needs integers, found dynamic

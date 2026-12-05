@@ -1,0 +1,7 @@
+seed: 2000 compared, 0 differ
+state: 100000 compared, 0 differ
+draw: 100000 compared, 0 differ
+fork: 2000 compared, 0 differ
+gaussian: within 1 ulp
+set_state text: 9 compared, 0 differ
+identical

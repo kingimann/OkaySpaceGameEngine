@@ -573,7 +573,7 @@ static void TestAccountService(const fs::path& root) {
 static void TestMigrate(const fs::path& root) {
     FakeStore from("supabase"), to("aws");
     from.objects["releases/VERSION.txt"] = "2.950.0\n";
-    from.objects["releases/v2.950.0/OkaySpace.exe"] = std::string("MZ\0\x01binary", 10);
+    from.objects["releases/v2.950.0/OkaySpace.exe"] = std::string("MZ\0\x01" "binary", 10);
     from.objects["releases/v2.950.0/notes/a b.txt"] = "spaces in the name";
     from.objects["avatars/u1/a.png"] = "png";
     const auto sourceBefore = from.objects;

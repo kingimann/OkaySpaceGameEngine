@@ -1,0 +1,62 @@
+module json_bench
+import okay.math
+
+// Comparative test (design note sections 32 and 62): the same work as
+// tests/okayscript_compare/bench/json_bench.cpp (outside okayscript/: it includes an engine header), which uses the engine's own C++
+// JSON reader and writer (engine/include/okay/Core/Json.hpp); both print the same checksums. A document of 4,000
+// records (about 300 KB) is read 30 times with ParseJson, walked (record["id"], ["ok"], ["name"]) and written back
+// with ToJson; the checksums are the sums of what was read, the length of the text written and a hash of it. Our own
+// code.
+
+function Fnv(string_view s) -> unsigned long {
+    unsigned long h = 14695981039346656037
+    for (unsigned long i = 0; i < s.length; i++) {
+        h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
+    }
+    return h
+}
+
+function main() {
+    string text = string("[")
+    for (long i = 0; i < 4000; i++) {
+        if (i > 0) {
+            text.PushByte(44)
+        }
+        text.Append("{\"id\":")
+        text.AppendI64(i)
+        text.Append(",\"name\":\"item ")
+        text.AppendI64(i * 7919 % 10007)
+        text.Append("\",\"score\":")
+        text.AppendF64((i as double) + 0.5)
+        text.Append(",\"tags\":[\"a\",\"b\\n\"],\"ok\":")
+        if (i % 3 == 0) {
+            text.Append("true")
+        } else {
+            text.Append("false")
+        }
+        text.PushByte(125)
+    }
+    text.PushByte(93)
+    unsigned long ids = 0
+    unsigned long oks = 0
+    unsigned long bytes = 0
+    unsigned long mix = 0
+    for (unsigned long round = 0; round < 30; round++) {
+        dynamic doc = ParseJson(text.AsStr()) catch dynamic()
+        foreach (r in doc) {
+            ids = ids + (r["id"] as unsigned long)
+            if (r["ok"] as bool) {
+                oks++
+            }
+            bytes = bytes + (r["name"] as string_view).length
+        }
+        string back = doc.ToJson()
+        bytes = bytes + back.Length()
+        mix = math.WrappingAdd(math.WrappingMul(mix, 31), Fnv(back.AsStr()) ^ round)
+    }
+    print(text.Length())
+    print(ids)
+    print(oks)
+    print(bytes)
+    print(mix)
+}

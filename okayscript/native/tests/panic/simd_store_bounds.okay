@@ -1,0 +1,14 @@
+module simd_store_bounds
+
+// v.Store into a slice of 8 at index 5 would write elements 5 to 8: past the end (index 5, length 8).
+function Put(int[] dst, int at) {
+    i32x4 v = i32x4(1, 2, 3, 4)
+    v.Store(dst, at)
+}
+
+function main() {
+    int[10] data
+    Put(data[0..8], 4)
+    print(data[7])
+    Put(data[0..8], 5)
+}

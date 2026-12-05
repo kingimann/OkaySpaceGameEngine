@@ -1,0 +1,3 @@
+panic: division by zero
+  at okay.dynamic.dynamic.Divide (okay/dynamic.okay:482:35)
+  at main (panic/dynamic_divide_zero.okay:9:13)

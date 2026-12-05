@@ -159,10 +159,10 @@ Not yet: `$"..."` is **Planned** (OS2011), and `+` on `string_view` is refused (
 `threadlocal`, `ParallelFor`. See [Multithreading and Async](Multithreading-and-Async).
 
 **What else is not there yet?**
-`dynamic` values, attributes (`@packed`), SIMD vector types, `const` type parameters, methods with their own type
+Attributes (`@packed`), `const` type parameters, methods with their own type
 parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned,
 `~`, `??`, `?.`, number suffixes. (`do`-`while`, `when`, `extend`, interface default bodies and generic interfaces
-arrived on 2026-12-03.) Each is refused with an error rather than half
+arrived on 2026-12-03; `dynamic` values and JSON on 2026-12-04.) Each is refused with an error rather than half
 working. Plans and their order: [Language Development Roadmap](Language-Development-Roadmap).
 
 **Can I use third-party OkayScript libraries or a package manager?**

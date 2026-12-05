@@ -1,0 +1,10 @@
+module dynamic_foreach_kind
+
+// foreach walks a dynamic list or map; any other kind is a panic at the loop (design note 62).
+
+function main() {
+    dynamic n = 3
+    foreach (v in n) {
+        print(v)
+    }
+}

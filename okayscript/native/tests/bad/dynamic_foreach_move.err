@@ -1,0 +1,1 @@
+bad/dynamic_foreach_move.okay:6:21: error OS2057: `d` is walked by the `foreach` on line 5: its value cannot move out inside that loop

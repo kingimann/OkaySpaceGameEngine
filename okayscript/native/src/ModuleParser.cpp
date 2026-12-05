@@ -44,11 +44,16 @@ public:
                 types_.insert(t_[i + 1].text);
             }
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
+        // `dynamic` (design note 62): okay.dynamic's type, loaded only for programs that write the word
+        types_.insert("dynamic");
+        for (const Token& tk : t_)
+            if (tk.type == Tok::Ident && tk.text == "dynamic") usesDynamic_ = true;
     }
 
     ModuleFile File(const std::string& path) {
         ModuleFile m;
         m.path = path;
+        m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
         if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
               Peek(1).line == first.line))
@@ -117,14 +122,15 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release` or `debug`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug` or `panic_hook`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
+        if (name.text == "panic_hook") return build_.panicHook;
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -205,6 +211,7 @@ private:
     };
     std::set<std::string> structs_;
     std::set<std::string> types_;
+    bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda

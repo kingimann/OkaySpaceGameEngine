@@ -1,0 +1,10 @@
+module simd_store_readonly
+
+function Fill(float[8] out) {
+    f32x4(1.0).Store(out, 0)
+}
+
+function main() {
+    float[8] d
+    Fill(d)
+}

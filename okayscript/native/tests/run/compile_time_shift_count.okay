@@ -1,0 +1,29 @@
+module compile_time_shift_count
+
+// A shift run while compiling (design note 57) whose count has a narrower type than the value: an `int` count of an
+// `unsigned long` is read as the 4 bytes it is, not as 8 (the 4 after it used to give "shift past the width").
+
+function MakeShifted() -> unsigned long[8] {
+    unsigned long[8] t
+    unsigned long[11] cells = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    unsigned long s = 300
+    t[0] = cells[s >> 6]
+    int n = 3
+    unsigned long v = 1
+    v = v << n
+    t[1] = v
+    t[2] = (0xF0 as unsigned long) >> 4
+    for (int k = 3; k < 8; k++) {
+        t[k] = (1 as unsigned long) << (k * 7)
+    }
+    return t
+}
+
+unsigned long[8] shifted = MakeShifted()
+
+function main() -> int {
+    for (int i = 0; i < 8; i++) {
+        print(shifted[i])
+    }
+    return 0
+}

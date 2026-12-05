@@ -66,9 +66,7 @@ public struct string {
             if (u >= 55296 && u <= 56319 && i < n && (p[i] as unsigned int) >= 56320 && (p[i] as unsigned int) <= 57343) {
                 u = 65536 + ((u - 55296) << 10) + ((p[i] as unsigned int) - 56320)  // a high and a low surrogate
                 i++
-            } else if (u >= 55296 && u <= 57343) {
-                u = 65533
-            }
+            }  // a lone surrogate is not a scalar: Utf8Encode writes U+FFFD
             Reserve(count + 4)
             count = count + Utf8Encode(u, bytes + count)
         }
@@ -516,8 +514,12 @@ public function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool
         unsafe {
             n = Utf8Decode(s.Data() + i, s.length - i, &cp)
         }
-        if (cp == 65533 && n == 1) {
-            return false  // a real U+FFFD is 3 bytes; 1 byte is a byte that is not UTF-8
+        bool real = false  // a real U+FFFD is EF BF BD; a broken sequence also reads as U+FFFD, in 1 to 3 bytes
+        unsafe {
+            real = n == 3 && s.Data()[i] == 239
+        }
+        if (cp == 65533 && !real) {
+            return false
         }
         i = i + n
         if (cp < 65536) {

@@ -1,0 +1,8 @@
+module cfunc_cast_needs_unsafe
+
+// An address turned into a C function pointer (design note 60) needs `unsafe`: nothing checks the code there takes
+// these arguments.
+function main() {
+    unsigned long at = 4096
+    var f = at as extern "C" (long) => long
+}

@@ -1,0 +1,489 @@
+module simd_int
+
+import okay.math
+
+// Every integer vector type and operation of design note 61. Each result is printed as a mix of its lanes
+// (h = h * 1000003 + lane, as unsigned long, wrapping), so one line stands for all lanes; Sum, Any, All and == print
+// their value. The expected lines were worked out lane by lane from the rules: integer lanes wrap (two's
+// complement), masks are all ones (-1) or 0, Shr is arithmetic for signed lanes and logical for unsigned ones.
+
+function Mix_i8x16(i8x16 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 16; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_u8x16(u8x16 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 16; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_i16x8(i16x8 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 8; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_u16x8(u16x8 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 8; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_i32x4(i32x4 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_u32x4(u32x4 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_i64x2(i64x2 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Mix_u64x2(u64x2 v) -> unsigned long {
+    unsigned long h = 0
+    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    return h
+}
+
+function Test_i8x16(int s) {
+    i8x16 a = i8x16((-127 - 1), 127, -1, 0, 1, 2, -7, 100, -127, 124, 55, -13, 9, -2, 3, 42)
+    i8x16 b = i8x16(127, (-127 - 1), 5, 0, -1, 2, -9, 3, -1, 4, 55, 12, (-127 - 1), 127, -3, 1)
+    print(Mix_i8x16(a + b))
+    print(Mix_i8x16(a - b))
+    print(Mix_i8x16(a * b))
+    print(Mix_i8x16(a & b))
+    print(Mix_i8x16(a | b))
+    print(Mix_i8x16(a ^ b))
+    print(Mix_i8x16(a.AndNot(b)))
+    print(Mix_i8x16(a.Not()))
+    print(Mix_i8x16(-a))
+    print(Mix_i8x16(a.Abs()))
+    print(Mix_i8x16(a.Min(b)))
+    print(Mix_i8x16(a.Max(b)))
+    print(Mix_i8x16(b.Min(a)))
+    print(Mix_i8x16(a << 1))
+    print(Mix_i8x16(a << 7))
+    print(Mix_i8x16(a >> 1))
+    print(Mix_i8x16(a >> 7))
+    print(Mix_i8x16(a << s))
+    print(Mix_i8x16(a >> s))
+    print(Mix_i8x16(a.Equal(b)))
+    print(Mix_i8x16(a.NotEqual(b)))
+    print(Mix_i8x16(a.Less(b)))
+    print(Mix_i8x16(a.LessOrEqual(b)))
+    print(Mix_i8x16(a.Greater(b)))
+    print(Mix_i8x16(a.GreaterOrEqual(b)))
+    print(Mix_i8x16(a.Less(b).Select(a, b)))
+    print(Mix_i8x16(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(i8x16(7) != i8x16(7))
+    print(Mix_i8x16(a.Shuffle(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)))
+    print(Mix_i8x16(a.ShuffleWith(b, 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 2, 5, 8, 11, 14)))
+    print(Mix_i8x16(i8x16(5)))
+    print(Mix_i8x16(i8x16()))
+    i8x16 c = a
+    c[15] = 9
+    c[s - 2] = 4
+    print(Mix_i8x16(c))
+    print(c[s - 2] + c[15])
+}
+
+function Test_u8x16(int s) {
+    u8x16 a = u8x16(0, 255, 1, 254, 2, 128, 255, 7, 127, 128, 33, 9, 3, 200, 17, 250)
+    u8x16 b = u8x16(255, 0, 1, 3, 255, 127, 1, 7, 128, 127, 32, 10, 255, 201, 0, 6)
+    print(Mix_u8x16(a + b))
+    print(Mix_u8x16(a - b))
+    print(Mix_u8x16(a * b))
+    print(Mix_u8x16(a & b))
+    print(Mix_u8x16(a | b))
+    print(Mix_u8x16(a ^ b))
+    print(Mix_u8x16(a.AndNot(b)))
+    print(Mix_u8x16(a.Not()))
+    print(Mix_u8x16(a.Abs()))
+    print(Mix_u8x16(a.Min(b)))
+    print(Mix_u8x16(a.Max(b)))
+    print(Mix_u8x16(b.Min(a)))
+    print(Mix_u8x16(a << 1))
+    print(Mix_u8x16(a << 7))
+    print(Mix_u8x16(a >> 1))
+    print(Mix_u8x16(a >> 7))
+    print(Mix_u8x16(a << s))
+    print(Mix_u8x16(a >> s))
+    print(Mix_i8x16(a.Equal(b)))
+    print(Mix_i8x16(a.NotEqual(b)))
+    print(Mix_i8x16(a.Less(b)))
+    print(Mix_i8x16(a.LessOrEqual(b)))
+    print(Mix_i8x16(a.Greater(b)))
+    print(Mix_i8x16(a.GreaterOrEqual(b)))
+    print(Mix_u8x16(a.Less(b).Select(a, b)))
+    print(Mix_u8x16(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(u8x16(7) != u8x16(7))
+    print(Mix_u8x16(a.Shuffle(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)))
+    print(Mix_u8x16(a.ShuffleWith(b, 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 2, 5, 8, 11, 14)))
+    print(Mix_u8x16(u8x16(5)))
+    print(Mix_u8x16(u8x16()))
+    u8x16 c = a
+    c[15] = 9
+    c[s - 2] = 4
+    print(Mix_u8x16(c))
+    print(c[s - 2] + c[15])
+}
+
+function Test_i16x8(int s) {
+    i16x8 a = i16x8((-32767 - 1), 32767, -1, 0, 1, 2, -7, 100)
+    i16x8 b = i16x8(32767, (-32767 - 1), 5, 0, -1, 2, -9, 3)
+    print(Mix_i16x8(a + b))
+    print(Mix_i16x8(a - b))
+    print(Mix_i16x8(a * b))
+    print(Mix_i16x8(a & b))
+    print(Mix_i16x8(a | b))
+    print(Mix_i16x8(a ^ b))
+    print(Mix_i16x8(a.AndNot(b)))
+    print(Mix_i16x8(a.Not()))
+    print(Mix_i16x8(-a))
+    print(Mix_i16x8(a.Abs()))
+    print(Mix_i16x8(a.Min(b)))
+    print(Mix_i16x8(a.Max(b)))
+    print(Mix_i16x8(b.Min(a)))
+    print(Mix_i16x8(a << 1))
+    print(Mix_i16x8(a << 15))
+    print(Mix_i16x8(a >> 1))
+    print(Mix_i16x8(a >> 15))
+    print(Mix_i16x8(a << s))
+    print(Mix_i16x8(a >> s))
+    print(Mix_i16x8(a.Equal(b)))
+    print(Mix_i16x8(a.NotEqual(b)))
+    print(Mix_i16x8(a.Less(b)))
+    print(Mix_i16x8(a.LessOrEqual(b)))
+    print(Mix_i16x8(a.Greater(b)))
+    print(Mix_i16x8(a.GreaterOrEqual(b)))
+    print(Mix_i16x8(a.Less(b).Select(a, b)))
+    print(Mix_i16x8(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(i16x8(7) != i16x8(7))
+    print(Mix_i16x8(a.Shuffle(7, 6, 5, 4, 3, 2, 1, 0)))
+    print(Mix_i16x8(a.ShuffleWith(b, 1, 4, 7, 10, 13, 0, 3, 6)))
+    print(Mix_i16x8(i16x8(5)))
+    print(Mix_i16x8(i16x8()))
+    i16x8 c = a
+    c[7] = 9
+    c[s - 2] = 4
+    print(Mix_i16x8(c))
+    print(c[s - 2] + c[7])
+}
+
+function Test_u16x8(int s) {
+    u16x8 a = u16x8(0, 65535, 1, 65534, 2, 128, 255, 7)
+    u16x8 b = u16x8(65535, 0, 1, 3, 65535, 127, 1, 7)
+    print(Mix_u16x8(a + b))
+    print(Mix_u16x8(a - b))
+    print(Mix_u16x8(a * b))
+    print(Mix_u16x8(a & b))
+    print(Mix_u16x8(a | b))
+    print(Mix_u16x8(a ^ b))
+    print(Mix_u16x8(a.AndNot(b)))
+    print(Mix_u16x8(a.Not()))
+    print(Mix_u16x8(a.Abs()))
+    print(Mix_u16x8(a.Min(b)))
+    print(Mix_u16x8(a.Max(b)))
+    print(Mix_u16x8(b.Min(a)))
+    print(Mix_u16x8(a << 1))
+    print(Mix_u16x8(a << 15))
+    print(Mix_u16x8(a >> 1))
+    print(Mix_u16x8(a >> 15))
+    print(Mix_u16x8(a << s))
+    print(Mix_u16x8(a >> s))
+    print(Mix_i16x8(a.Equal(b)))
+    print(Mix_i16x8(a.NotEqual(b)))
+    print(Mix_i16x8(a.Less(b)))
+    print(Mix_i16x8(a.LessOrEqual(b)))
+    print(Mix_i16x8(a.Greater(b)))
+    print(Mix_i16x8(a.GreaterOrEqual(b)))
+    print(Mix_u16x8(a.Less(b).Select(a, b)))
+    print(Mix_u16x8(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(u16x8(7) != u16x8(7))
+    print(Mix_u16x8(a.Shuffle(7, 6, 5, 4, 3, 2, 1, 0)))
+    print(Mix_u16x8(a.ShuffleWith(b, 1, 4, 7, 10, 13, 0, 3, 6)))
+    print(Mix_u16x8(u16x8(5)))
+    print(Mix_u16x8(u16x8()))
+    u16x8 c = a
+    c[7] = 9
+    c[s - 2] = 4
+    print(Mix_u16x8(c))
+    print(c[s - 2] + c[7])
+}
+
+function Test_i32x4(int s) {
+    i32x4 a = i32x4((-2147483647 - 1), 2147483647, -1, 0)
+    i32x4 b = i32x4(2147483647, (-2147483647 - 1), 5, 0)
+    print(Mix_i32x4(a + b))
+    print(Mix_i32x4(a - b))
+    print(Mix_i32x4(a * b))
+    print(Mix_i32x4(a & b))
+    print(Mix_i32x4(a | b))
+    print(Mix_i32x4(a ^ b))
+    print(Mix_i32x4(a.AndNot(b)))
+    print(Mix_i32x4(a.Not()))
+    print(Mix_i32x4(-a))
+    print(Mix_i32x4(a.Abs()))
+    print(Mix_i32x4(a.Min(b)))
+    print(Mix_i32x4(a.Max(b)))
+    print(Mix_i32x4(b.Min(a)))
+    print(Mix_i32x4(a << 1))
+    print(Mix_i32x4(a << 31))
+    print(Mix_i32x4(a >> 1))
+    print(Mix_i32x4(a >> 31))
+    print(Mix_i32x4(a << s))
+    print(Mix_i32x4(a >> s))
+    print(Mix_i32x4(a.Equal(b)))
+    print(Mix_i32x4(a.NotEqual(b)))
+    print(Mix_i32x4(a.Less(b)))
+    print(Mix_i32x4(a.LessOrEqual(b)))
+    print(Mix_i32x4(a.Greater(b)))
+    print(Mix_i32x4(a.GreaterOrEqual(b)))
+    print(Mix_i32x4(a.Less(b).Select(a, b)))
+    print(Mix_i32x4(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(i32x4(7) != i32x4(7))
+    print(Mix_i32x4(a.Shuffle(3, 2, 1, 0)))
+    print(Mix_i32x4(a.ShuffleWith(b, 1, 4, 7, 2)))
+    print(Mix_i32x4(i32x4(5)))
+    print(Mix_i32x4(i32x4()))
+    i32x4 c = a
+    c[3] = 9
+    c[s - 2] = 4
+    print(Mix_i32x4(c))
+    print(c[s - 2] + c[3])
+}
+
+function Test_u32x4(int s) {
+    u32x4 a = u32x4(0, 4294967295, 1, 4294967294)
+    u32x4 b = u32x4(4294967295, 0, 1, 3)
+    print(Mix_u32x4(a + b))
+    print(Mix_u32x4(a - b))
+    print(Mix_u32x4(a * b))
+    print(Mix_u32x4(a & b))
+    print(Mix_u32x4(a | b))
+    print(Mix_u32x4(a ^ b))
+    print(Mix_u32x4(a.AndNot(b)))
+    print(Mix_u32x4(a.Not()))
+    print(Mix_u32x4(a.Abs()))
+    print(Mix_u32x4(a.Min(b)))
+    print(Mix_u32x4(a.Max(b)))
+    print(Mix_u32x4(b.Min(a)))
+    print(Mix_u32x4(a << 1))
+    print(Mix_u32x4(a << 31))
+    print(Mix_u32x4(a >> 1))
+    print(Mix_u32x4(a >> 31))
+    print(Mix_u32x4(a << s))
+    print(Mix_u32x4(a >> s))
+    print(Mix_i32x4(a.Equal(b)))
+    print(Mix_i32x4(a.NotEqual(b)))
+    print(Mix_i32x4(a.Less(b)))
+    print(Mix_i32x4(a.LessOrEqual(b)))
+    print(Mix_i32x4(a.Greater(b)))
+    print(Mix_i32x4(a.GreaterOrEqual(b)))
+    print(Mix_u32x4(a.Less(b).Select(a, b)))
+    print(Mix_u32x4(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(u32x4(7) != u32x4(7))
+    print(Mix_u32x4(a.Shuffle(3, 2, 1, 0)))
+    print(Mix_u32x4(a.ShuffleWith(b, 1, 4, 7, 2)))
+    print(Mix_u32x4(u32x4(5)))
+    print(Mix_u32x4(u32x4()))
+    u32x4 c = a
+    c[3] = 9
+    c[s - 2] = 4
+    print(Mix_u32x4(c))
+    print(c[s - 2] + c[3])
+}
+
+function Test_i64x2(int s) {
+    i64x2 a = i64x2((-9223372036854775807 - 1), 9223372036854775807)
+    i64x2 b = i64x2(9223372036854775807, (-9223372036854775807 - 1))
+    print(Mix_i64x2(a + b))
+    print(Mix_i64x2(a - b))
+    print(Mix_i64x2(a * b))
+    print(Mix_i64x2(a & b))
+    print(Mix_i64x2(a | b))
+    print(Mix_i64x2(a ^ b))
+    print(Mix_i64x2(a.AndNot(b)))
+    print(Mix_i64x2(a.Not()))
+    print(Mix_i64x2(-a))
+    print(Mix_i64x2(a.Abs()))
+    print(Mix_i64x2(a.Min(b)))
+    print(Mix_i64x2(a.Max(b)))
+    print(Mix_i64x2(b.Min(a)))
+    print(Mix_i64x2(a << 1))
+    print(Mix_i64x2(a << 63))
+    print(Mix_i64x2(a >> 1))
+    print(Mix_i64x2(a >> 63))
+    print(Mix_i64x2(a << s))
+    print(Mix_i64x2(a >> s))
+    print(Mix_i64x2(a.Equal(b)))
+    print(Mix_i64x2(a.NotEqual(b)))
+    print(Mix_i64x2(a.Less(b)))
+    print(Mix_i64x2(a.LessOrEqual(b)))
+    print(Mix_i64x2(a.Greater(b)))
+    print(Mix_i64x2(a.GreaterOrEqual(b)))
+    print(Mix_i64x2(a.Less(b).Select(a, b)))
+    print(Mix_i64x2(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(i64x2(7) != i64x2(7))
+    print(Mix_i64x2(a.Shuffle(1, 0)))
+    print(Mix_i64x2(a.ShuffleWith(b, 1, 0)))
+    print(Mix_i64x2(i64x2(5)))
+    print(Mix_i64x2(i64x2()))
+    i64x2 c = a
+    c[1] = 9
+    c[s - 2] = 4
+    print(Mix_i64x2(c))
+    print(c[s - 2] + c[1])
+}
+
+function Test_u64x2(int s) {
+    u64x2 a = u64x2(0, 18446744073709551615)
+    u64x2 b = u64x2(18446744073709551615, 0)
+    print(Mix_u64x2(a + b))
+    print(Mix_u64x2(a - b))
+    print(Mix_u64x2(a * b))
+    print(Mix_u64x2(a & b))
+    print(Mix_u64x2(a | b))
+    print(Mix_u64x2(a ^ b))
+    print(Mix_u64x2(a.AndNot(b)))
+    print(Mix_u64x2(a.Not()))
+    print(Mix_u64x2(a.Abs()))
+    print(Mix_u64x2(a.Min(b)))
+    print(Mix_u64x2(a.Max(b)))
+    print(Mix_u64x2(b.Min(a)))
+    print(Mix_u64x2(a << 1))
+    print(Mix_u64x2(a << 63))
+    print(Mix_u64x2(a >> 1))
+    print(Mix_u64x2(a >> 63))
+    print(Mix_u64x2(a << s))
+    print(Mix_u64x2(a >> s))
+    print(Mix_i64x2(a.Equal(b)))
+    print(Mix_i64x2(a.NotEqual(b)))
+    print(Mix_i64x2(a.Less(b)))
+    print(Mix_i64x2(a.LessOrEqual(b)))
+    print(Mix_i64x2(a.Greater(b)))
+    print(Mix_i64x2(a.GreaterOrEqual(b)))
+    print(Mix_u64x2(a.Less(b).Select(a, b)))
+    print(Mix_u64x2(a.Greater(b).Select(b, a)))
+    print(a.Sum())
+    print(b.Sum())
+    print(a.Equal(b).Any())
+    print(a.Equal(a).All())
+    print(a.Less(b).All())
+    print((a - a).Any())
+    print(a.Any())
+    print(a.All())
+    print(a == a)
+    print(a == b)
+    print(a != b)
+    print(u64x2(7) != u64x2(7))
+    print(Mix_u64x2(a.Shuffle(1, 0)))
+    print(Mix_u64x2(a.ShuffleWith(b, 1, 0)))
+    print(Mix_u64x2(u64x2(5)))
+    print(Mix_u64x2(u64x2()))
+    u64x2 c = a
+    c[1] = 9
+    c[s - 2] = 4
+    print(Mix_u64x2(c))
+    print(c[s - 2] + c[1])
+}
+
+function main() {
+    int s = 0
+    for (int k = 0; k < 3; k++) { s += 1 }  // 3, not a constant
+    Test_i8x16(s)
+    Test_u8x16(s)
+    Test_i16x8(s)
+    Test_u16x8(s)
+    Test_i32x4(s)
+    Test_u32x4(s)
+    Test_i64x2(s)
+    Test_u64x2(s)
+}

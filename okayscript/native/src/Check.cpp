@@ -2,6 +2,7 @@
 // typing, widening) and 3 (read-only parameters, `unsafe`); definite assignment is the usual forward data-flow idea
 // (a variable is set on every path that reaches a read), done while walking the statements. Our own code.
 #include "Check.hpp"
+#include "CompileTime.hpp"
 
 #include "Diag.hpp"
 #include "okayscript/TypeNames.hpp"   // the removed type names (shared with the script VM)
@@ -325,8 +326,11 @@ struct ModScope {
     std::map<std::string, std::string> imports;  // alias -> module path
 };
 
-// The most bytes one array type may hold: an array lives in a stack frame or in the executable's data.
+// The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
+// small. A module variable may be larger (design note 60): one over this lives in memory the program maps at start.
 constexpr long long kMaxArrayBytes = 1 << 20;
+// The most bytes one type may take (an array type, a struct): 1 GiB.
+constexpr long long kMaxTypeBytes = 1 << 30;
 // A class object's header (design note 38): the strong count (8 bytes), the weak count (4), the busy word (4).
 constexpr int kObjectHeader = 16;
 
@@ -357,6 +361,7 @@ public:
             ms.file = static_cast<int>(i);
             mods.push_back(ms);
         }
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
@@ -405,6 +410,13 @@ public:
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
         for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
+        if (P.usesMappedGlobals) {  // design note 60: main maps the memory of module variables over 1 MiB with OsMap
+            ModScope& memScope = ScopeOf("okay.mem");
+            auto it = memScope.funcs.find("OsMap");
+            if (it == memScope.funcs.end()) Fail("OS2001", 1, 1, "okay.mem has no OsMap");
+            P.preludeFn["OsMap"] = it->second;
+            P.funcs[static_cast<std::size_t>(it->second)].used = true;
+        }
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
         // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
         for (bool again = true; again;) {
@@ -417,6 +429,7 @@ public:
                 InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
             }
         }
+        RunCompileTimeCalls();
         ThreadsDone();
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
@@ -724,8 +737,8 @@ private:
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
             i128 per = el->size > 0 ? el->size : 1;
-            if (n > kMaxArrayBytes || n * per > kMaxArrayBytes)
-                FailAt("OS2021", *r.size, "an array of " + Dec(n) + " " + el->name + " is too large (the limit is 1 MiB)");
+            if (n > kMaxTypeBytes || n * per > kMaxTypeBytes)
+                FailAt("OS2021", *r.size, "an array of " + Dec(n) + " " + el->name + " is too large (the limit is 1 GiB)");
             return ArrayOf(el, static_cast<long long>(n));
         }
         if (r.kind == TypeRef::Kind::Ptr) {
@@ -741,6 +754,7 @@ private:
         // The primitive types, by their C++-style names (owner, 2026-12-04). Sizes are the same on every target:
         // signed char and unsigned char 1 byte, short 2, int 4, long 8 (also on Windows), float 4, double 8, char 4
         // (one Unicode scalar value), bool 1.
+        if (const Type* vt = VecType(n)) return vt;  // the SIMD vector types (design note 61)
         if (n == "signed char") return i8;
         if (n == "short") return i16;
         if (n == "int") return i32;
@@ -755,7 +769,6 @@ private:
         if (n == "double") return f64T;
         if (n == "char") return charT;
         RefuseOldTypeName(n, r.line, r.col);
-        if (n == "dynamic") Fail("OS2011", r.line, r.col, "`dynamic` is not in the language yet (a later stage)");
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
             int ii = n.find('.') == std::string::npos && ms.ifaces.count(n) ? ms.ifaces.at(n) : FindNamed(n, ms, kFindIface, r.line, r.col);
@@ -804,6 +817,8 @@ private:
             instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
+        if (n == "dynamic")  // okay.dynamic is loaded when a file writes the word (Frontend.cpp); not found means it was not
+            Fail("OS2001", r.line, r.col, "`dynamic` needs the standard library's okay.dynamic, which this build does not have");
         if (n == "String")  // okay.text's text type is `string` now; a program's own String was found above
             Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
         if (IsOldLibraryName(r.name))  // `std.collections.List<long>`: the module is okay.collections now
@@ -1336,6 +1351,18 @@ private:
     }
 
     // ---- declarations
+    // okay.dylib (design note 60) loads libraries with the system's loader: kernel32's LoadLibraryW on Windows, the C
+    // library's dlopen on Linux. A Linux program OkayScript writes has no C library (it is static, design note 8), so
+    // there okay.dylib is for objects (`--emit obj`) linked into a C or C++ program; the import says so, at its line.
+    void LoaderNeedsC(const ModuleFile& file) {
+        if (target == native::Target::WindowsX64 || P.objectMode) return;
+        for (const ImportDecl& im : file.imports)
+            if (im.path == "okay.dylib")
+                Fail("OS2040", im.line, im.col,
+                     "okay.dylib loads libraries with the C library's dlopen on Linux, and a Linux program built by "
+                     "OkayScript has no C library: build an object with `--emit obj` and link it into a C or C++ "
+                     "program (on Windows it works in programs too, through kernel32)");
+    }
     void Declare(ModScope& ms, const ModuleFile& file) {
         for (const ImportDecl& im : file.imports) {
             std::string alias = im.alias;
@@ -1444,8 +1471,10 @@ private:
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
             // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
             // (design note 28: okay.os.layer's Windows file is written with them); the executable or object imports it.
-            // A program's own `extern "C"` is still for objects only.
-            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name);
+            // A program's own `extern "C"` is still for objects only. `okayscript_*` functions in the standard library
+            // (the panic hook, design note 58) come from the C or C++ program the object is linked into, not kernel32.
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name) &&
+                                  fd.name.compare(0, 11, "okayscript_") != 0;
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
@@ -2067,6 +2096,14 @@ private:
         c.isFloat = c.type->IsFloat();
     }
 
+    // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 60).
+    void StackFits(const Type* t, int line, int col, const std::string& what) {
+        if (t && t->size > kMaxArrayBytes)
+            Fail("OS2021", line, col,
+                 what + " takes " + std::to_string(t->size) + " bytes, too many for the stack (the limit is 1 MiB): make "
+                 "it a module variable or a List, or lend it with `ref`");
+    }
+
     void EnsureGlobal(int idx) {
         GlobalInfo& g = P.globals[static_cast<std::size_t>(idx)];
         if (g.state == 2) return;
@@ -2089,6 +2126,20 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (t->size > kMaxArrayBytes) {  // design note 60: in memory mapped when the program starts
+                    auto refuse = [&](const std::string& why) {
+                        Fail("OS2021", g.decl->line, g.decl->col,
+                             "`" + g.name + "` takes " + std::to_string(t->size) + " bytes: " + why);
+                    };
+                    if (d.isThreadLocal) refuse("a threadlocal variable is at most 1 MiB (each thread has its own copy)");
+                    if (P.objectMode)
+                        refuse("a module variable over 1 MiB is not done yet in an object for a C or C++ program "
+                               "(--emit obj): it is mapped by the program's own start");
+                    if (d.init) refuse("a module variable over 1 MiB starts as zeros: give it no starting value");
+                    if (NeedsCleanup(t)) refuse("a module variable over 1 MiB cannot hold values that need cleanup");
+                    g.mapped = true;
+                    P.usesMappedGlobals = true;
+                }
                 if (d.isThreadLocal && P.objectMode)
                     Fail("OS2087", g.decl->line, g.decl->col,
                          "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
@@ -2115,6 +2166,7 @@ private:
                                                           : " (keep this in a function and lend it with `ref`)"));
                     P.cleanupGlobals.push_back(idx);
                 }
+                curGlobal_ = idx;
                 if (d.init) Flatten(*d.init, t, 0, g.init);
                 else FlattenDefaults(t, 0, g.init);
             });
@@ -2126,8 +2178,51 @@ private:
         P.globals[static_cast<std::size_t>(idx)].state = 2;
     }
 
+    // Calls in module variables' starting values (design note 57), run once every body is checked.
+    struct Computed {
+        int global = -1;
+        int offset = 0;
+        const Expr* call = nullptr;
+    };
+    std::vector<Computed> computed_;
+    int curGlobal_ = -1;
+    void RunCompileTimeCalls() {
+        for (const Computed& c : computed_) {
+            GlobalInfo& g = P.globals[static_cast<std::size_t>(c.global)];
+            Context saved = SaveContext();
+            EnterModule(g.module);
+            std::vector<unsigned char> bytes;
+            try {
+                bytes = RunAtCompileTime(P, *c.call, g.file, [&](const Type* t, std::vector<InitItem>& items) {
+                    FlattenDefaults(t, 0, items);
+                });
+            } catch (...) {
+                RestoreContext(saved);
+                throw;
+            }
+            RestoreContext(saved);
+            for (std::size_t k = 0; k < bytes.size(); k += 8) {
+                const int n = static_cast<int>(std::min<std::size_t>(8, bytes.size() - k));
+                unsigned __int128 v = 0;
+                for (int b = 0; b < n; ++b) v |= static_cast<unsigned __int128>(bytes[k + static_cast<std::size_t>(b)]) << (8 * b);
+                if (!v) continue;
+                InitItem it;
+                it.offset = c.offset + static_cast<int>(k);
+                it.size = n;
+                it.value = static_cast<__int128>(v);
+                g.init.push_back(it);
+            }
+        }
+    }
+
     // A module variable's starting value as bytes: numbers, bools, strs, and structs and arrays of them.
     void Flatten(Expr& e, const Type* t, int off, std::vector<InitItem>& out) {
+        if (e.kind == ExprKind::Call && !e.isConst && e.builtin == 0 && e.callee >= 0) {
+            // A call (design note 57): run after every body is checked (RunCompileTimeCalls), its bytes put here.
+            computed_.push_back(Computed{curGlobal_, off, &e});
+            P.funcs[static_cast<std::size_t>(e.callee)].used = true;
+            return;
+        }
         if (t->IsInt() || t == boolT || t->IsFloat() || t->IsChar()) {
             if (!e.isConst) FailAt("OS2020", e, "a module variable starts with a value known while compiling");
             out.push_back(InitItem{off, t->size, e.value, false, ""});
@@ -2155,7 +2250,14 @@ private:
                 Flatten(*e.kids[i], t->elem, off + static_cast<int>(i) * t->elem->size, out);
             return;
         }
-        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a string_view, a C function, or a struct or array of them");
+        if (t->simd && e.builtin == kVecMake && e.made == t) {  // T(), T(x), T(l0, ..): constant lanes (design note 61)
+            const std::size_t n = e.kids.size() - 1;
+            for (long long i = 0; i < t->count && n > 0; ++i)
+                Flatten(*e.kids[n == 1 ? 1 : static_cast<std::size_t>(i) + 1], t->elem,
+                        off + static_cast<int>(i) * t->elem->size, out);
+            return;  // T(): zeros, as everything not listed
+        }
+        FailAt("OS2020", e, "a module variable starts with a value known while compiling: a number, a bool, a string_view, a C function, a vector made of constants, or a struct or array of them");
     }
 
     // ---- names of other modules (`lib.add`, `lib.Point`, `lib.LIMIT`): an import's name, a dot, and a public name
@@ -2329,6 +2431,8 @@ private:
             if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
             if (offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
+            if (static_cast<long long>(offset) + ft->size > kMaxTypeBytes)
+                Fail("OS2021", fd.line, fd.col, "`" + si.name + "` would take more than 1 GiB with `" + fd.name + "`");
             offset += ft->size;
             if (ft->align > align) align = ft->align;
         }
@@ -2538,6 +2642,8 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
+        if (f.decl->result && !f.decl->refResult)
+            StackFits(f.result, f.decl->result->line, f.decl->result->col, "the result of `" + ShownName(f) + "`");
         if (f.decl->result && f.module != "okay.sync")
             GuardStays(f.result, "the result of `" + ShownName(f) + "`", f.decl->result->line, f.decl->result->col);
         f.refResult = f.decl->refResult;
@@ -2576,6 +2682,7 @@ private:
                                                           P.structs[static_cast<std::size_t>(f.methodOf)].name);
             }
             const Type* t = Resolve(*p.type, ms);
+            if (p.mode != ParamMode::Ref) StackFits(t, p.type->line, p.type->col, "parameter `" + p.name + "`");
             if (f.cAbi) NeedCType(t, p.type->line, p.type->col);
             if (p.def && p.mode == ParamMode::Ref)
                 FailAt("OS2066", *p.def, "a `ref` parameter cannot have a default value: it lends a place the caller has");
@@ -2714,7 +2821,8 @@ private:
         e.kids.push_back(std::move(self));
         return true;
     }
-    int NewVar(const std::string& name, const Type* t, int line, bool readOnly) {
+    int NewVar(const std::string& name, const Type* t, int line, bool readOnly, int col = 1) {
+        StackFits(t, line, col, "`" + name + "`");
         VarInfo v;
         v.name = name;
         v.type = t;
@@ -2816,7 +2924,7 @@ private:
                          "an array of " + t->elem->name + " without a value would start as zeros, but " + why);
             }
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
-            s.var = NewVar(s.name, t, s.nameLine, false);
+            s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
@@ -2959,9 +3067,29 @@ private:
         }
         case StmtKind::ForEach: {
             const Type* ct = Check(*s.expr, nullptr);
-            if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice or a string_view, found " + ct->name);
+            const bool dyn = IsDynamic(ct);
+            if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
+                s.dynItems = DynamicMethod(ct, "LoopItems", *s.expr);
+                s.dynCount = DynamicMethod(ct, "Count", *s.expr);
+            } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view or a dynamic, found " + ct->name);
             Consume(*s.expr, false);
+            // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
+            int frozen = -1;
+            if (dyn) {
+                const Expr* root = s.expr.get();
+                while (true) {
+                    if (root->kind == ExprKind::Field && !root->kids.empty()) root = root->kids[0].get();
+                    else if (root->kind == ExprKind::Call && root->fromIndex) root = root->kids[0]->kids[0].get();
+                    else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array)
+                        root = root->kids[0].get();
+                    else break;
+                }
+                if (root->kind == ExprKind::Name && root->var >= 0 && fn->vars[static_cast<std::size_t>(root->var)].frozenAt == 0) {
+                    frozen = root->var;
+                    fn->vars[static_cast<std::size_t>(frozen)].frozenAt = s.line;
+                }
+            }
             std::size_t outer = fn->vars.size();
             scopes.emplace_back();
             if (!s.idxName.empty()) {
@@ -2973,7 +3101,7 @@ private:
             if (s.name == s.idxName)
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
-            s.var = NewVar(s.name, ct == strT ? charT : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            s.var = NewVar(s.name, ct == strT ? charT : dyn ? ct : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
             fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
@@ -2986,6 +3114,7 @@ private:
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
+            if (frozen >= 0) fn->vars[static_cast<std::size_t>(frozen)].frozenAt = 0;
             return;
         }
         case StmtKind::Break:
@@ -3404,7 +3533,8 @@ private:
             Expr& call = const_cast<Expr&>(*root);
             Expr& recv = *call.kids[0]->kids[0];
             const StructInfo& si = P.structs[static_cast<std::size_t>(recv.ty->structId)];
-            auto at = si.methods.find("At");
+            const std::string atName = call.kids[0]->text == "GetKey" ? "AtKey" : "At";  // d["key"] (design note 62)
+            auto at = si.methods.find(atName);
             if (at == si.methods.end())
                 FailAt("OS2006", call, "`[ ]` on " + si.name + " lends its items to be read only (it has no `At` method)");
             FuncInfo& g = P.funcs[static_cast<std::size_t>(at->second)];
@@ -3416,7 +3546,7 @@ private:
             }
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
-            call.kids[0]->text = "At";
+            call.kids[0]->text = atName;
             if (g.lazy && !g.used) g.usedAt = Where(call);
             g.used = true;
             return -1;
@@ -3455,12 +3585,19 @@ private:
             Fail("OS2006", line, col, "`" + vi.name + "` is the copy an `own` lambda keeps: it can be read, not changed (a "
                                       "lambda without `own` borrows it and can change it)");
         if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
+        if (vi.frozenAt)
+            Fail("OS2006", line, col, "`" + vi.name + "` is walked by the `foreach` on line " + std::to_string(vi.frozenAt) +
+                                      ": it cannot be changed inside that loop (its items would move)");
     }
 
     // `from` may be used where `to` is wanted: the same type, a widening of a whole number, or an array where a slice
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (IsDynamic(to)) {  // a value where a dynamic is wanted becomes one (design note 62)
+            ToDynamic(e, from);
+            return;
+        }
         if (to->kind == Type::Kind::CFunc && from->kind == Type::Kind::Func)
             FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
                                     ": only an `export \"C\"` or `extern \"C\"` function has a C address (design note 41)");
@@ -3489,6 +3626,152 @@ private:
             FailAt("OS2062", e, "expected " + to->name + ", found " + from->name + ", which does not implement it" +
                                     (from->kind == Type::Kind::Struct ? " (write `struct " + from->name + " : " + to->name + "`)" : std::string()));
         FailAt("OS2002", e, "expected " + to->name + ", found " + from->name);
+    }
+
+
+    // ---- dynamic values (design note 62). The type `dynamic` is okay.dynamic's struct of that name; the language's forms
+    // on it become calls of that module: a value where a dynamic is wanted (FromLong, FromText, ...), `as` both ways,
+    // `d[i]` and `d["key"]`, `print(d)` and `foreach`. Operators are its methods (Plus, Equals, Compare, ...), as on any
+    // struct; a value on the left of one with a dynamic on the right becomes a dynamic first.
+    bool IsDynamic(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->structId < 0) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        return si.name == "dynamic" && si.module == "okay.dynamic";
+    }
+    static Expr IntLit(long long v, int line, int col) {
+        Expr n = MakeNode(ExprKind::Int, line, col);
+        n.text = std::to_string(v < 0 ? -(v + 1) : v);
+        if (v >= 0) return n;
+        // -(m) - 1 keeps the smallest long a constant expression of literals that never overflows on the way
+        Expr neg = MakeNode(ExprKind::Unary, line, col);
+        neg.op = "-";
+        neg.kids.push_back(std::make_unique<Expr>(std::move(n)));
+        Expr one = MakeNode(ExprKind::Int, line, col);
+        one.text = "1";
+        Expr sub = MakeNode(ExprKind::Binary, line, col);
+        sub.op = "-";
+        sub.kids.push_back(std::make_unique<Expr>(std::move(neg)));
+        sub.kids.push_back(std::make_unique<Expr>(std::move(one)));
+        sub.parens = true;
+        return sub;
+    }
+    // e, checked already as `from`, becomes the call `func(e)` of okay.dynamic, checked.
+    void DynamicCall(Expr& e, const Type* from, const std::string& func) {
+        auto inner = std::make_unique<Expr>(std::move(e));
+        inner->prechecked = true;
+        inner->ty = from;
+        Expr call = MakeNode(ExprKind::Call, inner->line, inner->col);
+        auto callee = std::make_unique<Expr>(MakeNode(ExprKind::Name, inner->line, inner->col));
+        callee->text = func;
+        callee->qual = "okay.dynamic";
+        call.kids.push_back(std::move(callee));
+        call.kids.push_back(std::move(inner));
+        e = std::move(call);
+        Check(e, nullptr);
+    }
+    // A bool, a whole number, a float, a string_view or a string where a dynamic is wanted: the dynamic that holds it.
+    void ToDynamic(Expr& e, const Type* from) {
+        const char* func = nullptr;
+        if (from == boolT) func = "FromBool";
+        else if (from->IsInt()) func = from->isSigned ? "FromLong" : "FromUnsigned";
+        else if (from->IsFloat()) func = "FromDouble";
+        else if (from == strT) func = "FromText";
+        else if (from->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(from->structId)].name == "string" &&
+                 P.structs[static_cast<std::size_t>(from->structId)].module == "okay.text")
+            func = "FromString";
+        if (!func)
+            FailAt("OS2002", e, "expected dynamic, found " + from->name +
+                                    ": a dynamic is made from a bool, a whole number, a float, a string_view or a string "
+                                    "(lists and maps: DynamicList(), DynamicMap())");
+        DynamicCall(e, from, func);
+    }
+    // `d as T`: the value inside, checked while running (a panic for another kind, or a number T cannot hold).
+    const Type* DynamicCast(Expr& e, const Type* to) {
+        Expr& k = *e.kids[0];
+        std::string method;
+        if (to == boolT) method = "AsBool";
+        else if (to == strT) method = "AsString";
+        else if (to->IsFloat()) method = "AsDouble";
+        else if (to == i64) method = "AsLong";
+        else if (to->IsInt()) method = "AsWholeIn";
+        else
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert dynamic to " + to->name + " with `as`: a dynamic converts to a whole number type, float, "
+                 "double, bool or string_view (Kind() says what it holds)");
+        k.prechecked = true;
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        std::vector<std::unique_ptr<Expr>> args;
+        if (method == "AsWholeIn") {  // the range of the type: a whole number outside it is a panic
+            long long lo = 0, hi = 0x7FFFFFFFFFFFFFFFLL;
+            if (to->isSigned) {
+                lo = -(1LL << (to->size * 8 - 1));
+                hi = (1LL << (to->size * 8 - 1)) - 1;
+            } else if (to->size < 8) {
+                hi = static_cast<long long>((1ULL << (to->size * 8)) - 1);
+            }
+            args.push_back(std::make_unique<Expr>(IntLit(lo, e.line, e.col)));
+            args.push_back(std::make_unique<Expr>(IntLit(hi, e.line, e.col)));
+        }
+        Expr call = MakeNode(ExprKind::Call, e.line, e.col);
+        ToMethodCall(call, std::move(recv), method, std::move(args));
+        if ((method == "AsDouble" && to == f64T) || method == "AsLong" || method == "AsBool" || method == "AsString") {
+            e = std::move(call);
+            return CheckInner(e, nullptr);
+        }
+        e.kids[0] = std::make_unique<Expr>(std::move(call));  // then `as` the narrower type
+        return Cast(e);
+    }
+    // `d[i]` (a list item) and `d["key"]` (a map value): Get/At and GetKey/AtKey of okay.dynamic, places to read or
+    // change (Changeable picks At and AtKey where the place is changed).
+    const Type* DynamicIndex(Expr& e, const Type* want) {
+        Expr& ix = *e.kids[1];
+        const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+        ix.ty = it;
+        ix.prechecked = true;
+        std::string method;
+        if (it == strT) {
+            method = "GetKey";
+        } else if (it->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(it->structId)].name == "string" &&
+                   P.structs[static_cast<std::size_t>(it->structId)].module == "okay.text") {
+            method = "GetKey";
+            Expr view = MakeNode(ExprKind::Call, ix.line, ix.col);
+            ToMethodCall(view, std::move(e.kids[1]), "AsStr", {});
+            e.kids[1] = std::make_unique<Expr>(std::move(view));
+        } else if (it->IsInt()) {
+            method = "Get";
+            if (it != i64) {  // any whole number is an index: as a long (a negative one is out of range, a panic)
+                Expr cast = MakeNode(ExprKind::Cast, ix.line, ix.col);
+                cast.type = std::make_unique<TypeRef>();
+                cast.type->name = "long";
+                cast.type->line = ix.line;
+                cast.type->col = ix.col;
+                cast.kids.push_back(std::move(e.kids[1]));
+                e.kids[1] = std::make_unique<Expr>(std::move(cast));
+            }
+        } else {
+            FailAt("OS2002", ix, "`[ ]` on a dynamic takes a whole number (an index of a list) or a string_view (a key of a "
+                                 "map), found " + it->name);
+        }
+        return IndexAsMethod(e, method, want);
+    }
+    // `a[i]` turned into the method call `a.method(i)` and checked as one (a struct's Get/At, or okay.dynamic's).
+    const Type* IndexAsMethod(Expr& e, const std::string& method, const Type* want) {
+        e.kids[0]->prechecked = true;
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(e.kids[1]));
+        ToMethodCall(e, std::move(recv), method, std::move(args));
+        e.fromIndex = true;
+        return CheckInner(e, want);
+    }
+    // A method of okay.dynamic's struct, marked used (the lowering calls it).
+    int DynamicMethod(const Type* dt, const std::string& name, const Expr& at) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(dt->structId)];
+        int m = si.methods.at(name);
+        FuncInfo& g = P.funcs[static_cast<std::size_t>(m)];
+        if (g.lazy && !g.used) g.usedAt = Where(at);
+        g.used = true;
+        return m;
     }
 
     // On linux-arm64 and windows-x64 a system call is turned into the target's own (Target.hpp): its number must be
@@ -3743,6 +4026,10 @@ private:
         }
         if (IsLiteralConst(e)) {
             if (want && want->IsFloat()) return FloatConstAt(e, want);
+            if (IsDynamic(want)) {  // a literal that becomes a dynamic: a long (or, past the longs, an unsigned long)
+                i128 v = Eval(e, i64);
+                return ConstAt(e, Fits(v, i64) ? i64 : u64);
+            }
             return ConstAt(e, want && want->IsInt() ? want : i32);
         }
         if (IsFloatLiteralConst(e)) return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
@@ -4071,6 +4358,7 @@ private:
         }
         case ExprKind::Index: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            if (IsDynamic(bt)) return DynamicIndex(e, want);
             if (bt->kind == Type::Kind::Struct) {
                 // x[i] on a struct: x.Get(i), a place to read; Changeable turns it into x.At(i) where it is changed
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
@@ -4082,13 +4370,7 @@ private:
                 if (!g.refResult || g.decl->params.size() != 1)
                     Fail("OS2065", e.line, e.col, "`" + g.display + "` cannot be the `[ ]` operator: it is written `function " + method +
                                                       "(" + (method == "At" ? "ref this" : "this") + ", I index) -> ref T`");
-                e.kids[0]->prechecked = true;
-                std::unique_ptr<Expr> recv = std::move(e.kids[0]);
-                std::vector<std::unique_ptr<Expr>> args;
-                args.push_back(std::move(e.kids[1]));
-                ToMethodCall(e, std::move(recv), method, std::move(args));
-                e.fromIndex = true;
-                return CheckInner(e, want);
+                return IndexAsMethod(e, method, want);
             }
             Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
@@ -4174,6 +4456,15 @@ private:
         if (e.op == "-") {
             const Type* t = Check(k, want);
             if (t->IsFloat()) return t;
+            if (t->simd) {  // every lane negated (design note 61)
+                if (!VecFloat(t) && !t->elem->isSigned)
+                    Fail("OS2012", e.line, e.col, "`-` needs a signed integer or a float vector, found " + t->name);
+                Consume(k, false);
+                e.builtin = kVecOp;
+                e.vecOp = kVNeg;
+                e.made = t;
+                return t;
+            }
             if (t->kind == Type::Kind::Struct) {
                 k.prechecked = true;
                 return OperatorCall(e, t, want);
@@ -4224,6 +4515,7 @@ private:
             if (b != boolT) FailAt("OS2002", r, "expected bool, found " + b->name);
             return boolT;
         }
+        if (const Type* vt = VecBinary(e, want)) return vt;
         bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
         if (!IsAnyLiteral(l) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
             const Type* lt = Check(l, cmp ? nullptr : want);
@@ -4239,6 +4531,20 @@ private:
                 return boolT;
             }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
+        }
+        if (!IsAnyLiteral(r) && op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^") {
+            // a value on the left and a dynamic on the right (`1 + d`, `"a" == d`): the left becomes a dynamic first. The
+            // right side is checked with the hint the code below would give it (it is then prechecked for that code).
+            const Type* hint = want;
+            if (cmp) hint = !IsAnyLiteral(l) && l.ty && (l.ty->IsInt() || l.ty->IsFloat()) ? l.ty : nullptr;
+            const Type* rt = Check(r, hint);
+            r.prechecked = true;
+            if (IsDynamic(rt)) {
+                const Type* lt = Check(l, nullptr);
+                ToDynamic(l, lt);
+                l.prechecked = true;
+                return OperatorCall(e, rt, want);
+            }
         }
         if (cmp) {
             const Type *a = nullptr, *b = nullptr;
@@ -4395,6 +4701,11 @@ private:
                 FailAt("OS2002", callee, "" + A(ft->name) + " cannot be called");
             return CallValue(e, ft);
         }
+        if (callee.kind == ExprKind::Name && !callee.qual.empty()) {  // a call the checker made (design note 62): no lookup
+            const ModScope& owner = ScopeOf(callee.qual);
+            auto fi = owner.funcs.find(callee.text);
+            if (fi != owner.funcs.end()) return CallFunction(e, fi->second, callee, callee.text);
+        }
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
             !(fn && fn->isLambda && Capture(callee.text) >= 0) &&
             P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text) &&
@@ -4428,6 +4739,13 @@ private:
                 else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
+                else if (IsDynamic(t)) {  // its JSON text (design note 62)
+                    e.kids[1]->ty = t;
+                    e.kids[1]->prechecked = true;
+                    callee.text = "PrintDynamic";
+                    callee.qual = "okay.dynamic";
+                    return Call(e);
+                }
                 else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a string_view, found " + t->name);
                 return voidT;
             }
@@ -4514,7 +4832,10 @@ private:
                 if (const Type* r = ThreadIntrinsic(e, member, callee, full)) return r;
             Fail("OS2001", callee.line, callee.col, "`" + full + "` is not in " + mod->imports.at(base.text));
         }
+        if (base.kind == ExprKind::Name && base.qual.empty() && Lookup(base.text) == -1 && VecType(base.text))
+            return VecStatic(e, callee, VecType(base.text));
         const Type* bt = Check(base, nullptr);
+        if (bt->simd) return VecMethod(e, bt);
         if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
             if (nargs != 1)
                 Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
@@ -4615,6 +4936,9 @@ private:
             if (v.lentToClosure)
                 FailAt("OS2064", e, "`" + e.text + "` is borrowed by the lambda kept on line " + std::to_string(v.lentToClosure) +
                                     ": its value cannot move out while that lambda may still use it");
+            if (v.frozenAt)
+                FailAt("OS2057", e, "`" + e.text + "` is walked by the `foreach` on line " + std::to_string(v.frozenAt) +
+                                        ": its value cannot move out inside that loop");
             if (v.borrowed)
                 FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
                                         (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
@@ -4628,7 +4952,8 @@ private:
         if (e.kind == ExprKind::Name)
             FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
         FailAt("OS2058", e, "" + A(t->name) + " cannot move out of a field, an element or a place a call lends: it stays "
-                            "with its owner (put another value in its place, or call a method that takes it out)");
+                            "with its owner (put another value in its place, or call a method that takes it out" +
+                            std::string(IsDynamic(t) ? "; `.Copy()` makes a new dynamic with the same contents" : "") + ")");
     }
     static bool RawRoot(const Expr& e) { return BehindRawPointer(e); }
     // `return e` in a function with a `ref` result: e must be a place inside a parameter that the caller lent (a
@@ -4885,6 +5210,273 @@ private:
         return true;
     }
     // `callee(args)` where callee names a type (a struct, an enum, a type parameter, a primitive): a new value.
+    // ---- SIMD vectors (design note 61). A vector type is a 16-byte array of 2 to 16 lanes (Type::simd) with operators
+    // and methods that work on every lane at once; the lowering turns them into OkayCodegen's vector instructions.
+    std::map<std::string, const Type*> vecTypes_;
+    // The vector type named `n` (f32x4, i32x4, ...), or null when `n` names none.
+    const Type* VecType(const std::string& n) {
+        auto it = vecTypes_.find(n);
+        if (it != vecTypes_.end()) return it->second;
+        static const char* const kNames[] = {"f32x4", "f64x2", "i8x16", "u8x16", "i16x8", "u16x8", "i32x4", "u32x4",
+                                             "i64x2", "u64x2"};
+        const Type* lanes[] = {f32T, f64T, i8, u8, i16, u16, i32, u32, i64, u64};
+        for (std::size_t i = 0; i < 10; ++i) {
+            if (n != kNames[i]) continue;
+            const Type* el = lanes[i];
+            Type* t = const_cast<Type*>(Make(Type::Kind::Array, n, 16, el->align));
+            t->elem = el;
+            t->count = 16 / el->size;
+            t->simd = true;
+            vecTypes_[n] = t;
+            return t;
+        }
+        return nullptr;
+    }
+    // The mask a compare of t's lanes gives: the signed integer vector of the same lane width.
+    const Type* VecMask(const Type* t) {
+        switch (t->elem->size) {
+        case 1: return VecType("i8x16");
+        case 2: return VecType("i16x8");
+        case 4: return VecType("i32x4");
+        default: return VecType("i64x2");
+        }
+    }
+    static bool VecFloat(const Type* t) { return t->elem->IsFloat(); }
+    // The arguments of a vector operation: each one checked as `want` (a vector or a lane type) and required to be it.
+    void VecArgs(Expr& e, std::size_t first, const std::vector<const Type*>& want, const std::string& what, const Expr& at) {
+        if (e.kids.size() - first != want.size())
+            Fail("OS2005", at.line, at.col, "`" + what + "` takes " + Plural(want.size(), "argument") + ", got " +
+                                                std::to_string(e.kids.size() - first));
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            Expr& a = *e.kids[first + i];
+            const Type* t = Check(a, want[i]);
+            if (t != want[i] && !(want[i]->IsInt() && t->IsInt()) && !(want[i]->IsFloat() && t->IsFloat()))
+                FailAt("OS2002", a, "`" + what + "` expected " + want[i]->name + ", found " + t->name);
+            if (want[i]->IsInt() || want[i]->IsFloat()) Require(a, t, want[i]);
+            Consume(a, false);
+        }
+    }
+    // `T()`, `T(x)` or `T(l0, .., ln)`.
+    const Type* VecMake(Expr& e, const Expr& callee, const Type* t) {
+        e.builtin = kVecMake;
+        e.made = t;
+        const std::size_t nargs = e.kids.size() - 1;
+        if (nargs != 0 && nargs != 1 && nargs != static_cast<std::size_t>(t->count))
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + t->name + "(..)` takes no arguments (zeros), 1 (every lane) or " + std::to_string(t->count) +
+                     " (the lanes), got " + std::to_string(nargs));
+        VecArgs(e, 1, std::vector<const Type*>(nargs, t->elem), t->name, callee);
+        return t;
+    }
+    // A source or destination of Load and Store: an array or slice of the lane type.
+    void VecMemory(Expr& a, const Type* t, const std::string& what, bool write) {
+        const Type* at = Check(a, nullptr);
+        if ((at->kind != Type::Kind::Array && at->kind != Type::Kind::Slice) || at->simd || at->elem != t->elem)
+            FailAt("OS2002", a, "`" + what + "` needs an array or a slice of " + t->elem->name + ", found " + at->name);
+        if (write && at->kind == Type::Kind::Array) Changeable(a);
+        if (at->kind == Type::Kind::Array && at->count < t->count)
+            FailAt("OS2023", a, at->name + " has fewer than the " + std::to_string(t->count) + " lanes of " + t->name);
+        Consume(a, false);
+    }
+    void VecIndex(Expr& ix, const Expr& mem, const Type* t) {
+        const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
+        if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
+        if (ix.isConst && (ix.value < 0 || (mem.ty->kind == Type::Kind::Array && ix.value + t->count > mem.ty->count)))
+            FailAt("OS2023", ix, "the lanes " + Dec(ix.value) + " to " + Dec(ix.value + t->count - 1) + " are out of range" +
+                                     (mem.ty->kind == Type::Kind::Array ? " for " + mem.ty->name : std::string()));
+    }
+    // `T.Load(src, i)` and `T.FromBits(v)`: calls on the vector type itself.
+    const Type* VecStatic(Expr& e, const Expr& callee, const Type* t) {
+        const std::string& member = callee.text;
+        e.made = t;
+        const std::size_t nargs = e.kids.size() - 1;
+        if (member == "Load") {
+            if (nargs != 2)
+                Fail("OS2005", callee.line, callee.col, "`" + t->name + ".Load` takes 2 arguments (an array or slice and an "
+                                                        "index), got " + std::to_string(nargs));
+            VecMemory(*e.kids[1], t, t->name + ".Load", false);
+            VecIndex(*e.kids[2], *e.kids[1], t);
+            e.builtin = kVecLoad;
+            return t;
+        }
+        if (member == "FromBits") {
+            if (nargs != 1)
+                Fail("OS2005", callee.line, callee.col, "`" + t->name + ".FromBits` takes 1 argument, got " + std::to_string(nargs));
+            const Type* from = Check(*e.kids[1], nullptr);
+            if (!from->simd) FailAt("OS2002", *e.kids[1], "`" + t->name + ".FromBits` takes a vector, found " + from->name);
+            Consume(*e.kids[1], false);
+            e.builtin = kVecFromBits;
+            return t;
+        }
+        Fail("OS2010", callee.line, callee.col, t->name + " has no function `" + member + "` (on the type: Load, FromBits)");
+    }
+    // `v.Method(..)` on a vector.
+    const Type* VecMethod(Expr& e, const Type* t) {
+        Expr& callee = *e.kids[0];
+        const std::string& m = callee.text;
+        const bool fl = VecFloat(t), uns = !fl && !t->elem->isSigned;
+        Consume(*callee.kids[0], false);
+        e.builtin = kVecOp;
+        e.made = t;
+        auto needInt = [&]() {
+            if (fl) Fail("OS2010", callee.line, callee.col, "`" + m + "` is for integer vectors, not " + t->name);
+        };
+        auto needFloat = [&]() {
+            if (!fl) Fail("OS2010", callee.line, callee.col, "`" + m + "` is for float vectors, not " + t->name);
+        };
+        static const std::map<std::string, int> compares = {{"Equal", kVEq},   {"NotEqual", kVNe},     {"Less", kVLt},
+                                                            {"LessOrEqual", kVLe}, {"Greater", kVGt}, {"GreaterOrEqual", kVGe}};
+        auto c = compares.find(m);
+        if (c != compares.end()) {
+            VecArgs(e, 1, {t}, m, callee);
+            e.vecOp = c->second;
+            return VecMask(t);
+        }
+        if (m == "Min" || m == "Max" || m == "AndNot") {
+            if (m == "AndNot") needInt();
+            VecArgs(e, 1, {t}, m, callee);
+            e.vecOp = m == "Min" ? kVMin : m == "Max" ? kVMax : kVAndNot;
+            return t;
+        }
+        if (m == "Abs" || m == "Sqrt" || m == "Not" || m == "Sum" || m == "Any" || m == "All") {
+            if (m == "Sqrt") needFloat();
+            if (m == "Not" || m == "Any" || m == "All") needInt();
+            VecArgs(e, 1, {}, m, callee);
+            e.vecOp = m == "Abs" ? kVAbs : m == "Sqrt" ? kVSqrt : m == "Not" ? kVNot : m == "Sum" ? kVSum : m == "Any" ? kVAny : kVAll;
+            if (m == "Sum") return t->elem;
+            if (m == "Any" || m == "All") return boolT;
+            return t;
+        }
+        if (m == "Select") {
+            needInt();
+            if (e.kids.size() != 3)
+                Fail("OS2005", callee.line, callee.col, "`Select` takes 2 arguments (the lanes where the mask is set, the "
+                                                        "others), got " + std::to_string(e.kids.size() - 1));
+            const Type* a = Check(*e.kids[1], nullptr);
+            if (!a->simd || a->elem->size != t->elem->size)
+                FailAt("OS2002", *e.kids[1], "`Select` on " + t->name + " picks from vectors of " + std::to_string(t->elem->size) +
+                                                 "-byte lanes, found " + a->name);
+            Consume(*e.kids[1], false);
+            VecArgs(e, 2, {a}, m, callee);
+            e.vecOp = kVSelect;
+            e.made = a;
+            return a;
+        }
+        if (m == "Shuffle" || m == "ShuffleWith") {
+            const bool with = m == "ShuffleWith";
+            const std::size_t first = with ? 2 : 1;
+            if (e.kids.size() != first + static_cast<std::size_t>(t->count))
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + m + "` on " + t->name + " takes " + (with ? "a vector and " : "") + std::to_string(t->count) +
+                         " lane numbers, got " + std::to_string(e.kids.size() - 1) + " arguments");
+            if (with) {  // the second vector, then the lane numbers (checked below)
+                const Type* bt = Check(*e.kids[1], t);
+                if (bt != t) FailAt("OS2002", *e.kids[1], "`ShuffleWith` expected " + t->name + ", found " + bt->name);
+                Consume(*e.kids[1], false);
+            }
+            const long long limit = with ? 2 * t->count : t->count;
+            e.vecPick.clear();
+            for (std::size_t i = first; i < e.kids.size(); ++i) {
+                Expr& k = *e.kids[i];
+                const Type* kt = Check(k, IsLiteralConst(k) ? i64 : nullptr);
+                if (!kt->IsInt() || !k.isConst)
+                    FailAt("OS2002", k, "a lane number of `" + m + "` must be an integer constant");
+                if (k.value < 0 || k.value >= limit)
+                    FailAt("OS2023", k, "the lane number " + Dec(k.value) + " is out of range (0 to " + std::to_string(limit - 1) +
+                                            (with ? ": the first vector's lanes, then the second's" : "") + ")");
+                e.vecPick.push_back(static_cast<int>(k.value));
+            }
+            e.vecOp = kVShuffle;
+            return t;
+        }
+        // conversions between the integer and float vectors of one lane width
+        struct Conv { const char* name; const char* from1; const char* from2; const char* to; int op; };
+        static const Conv convs[] = {{"ToF32x4", "i32x4", "u32x4", "f32x4", kVToFloat},
+                                     {"ToI32x4", "f32x4", "f32x4", "i32x4", kVToInt},
+                                     {"ToF64x2", "i64x2", "i64x2", "f64x2", kVToFloat},
+                                     {"ToI64x2", "f64x2", "f64x2", "i64x2", kVToInt}};
+        for (const Conv& cv : convs) {
+            if (m != cv.name) continue;
+            if (t->name != cv.from1 && t->name != cv.from2)
+                Fail("OS2010", callee.line, callee.col,
+                     "`" + m + "` converts " + cv.from1 + (std::string(cv.from1) != cv.from2 ? std::string(" or ") + cv.from2 : "") +
+                         ", not " + t->name + " (convert to a vector of the same lane width; `T.FromBits` keeps the bits)");
+            VecArgs(e, 1, {}, m, callee);
+            e.vecOp = cv.op;
+            return VecType(cv.to);
+        }
+        if (m == "Store") {
+            if (e.kids.size() != 3)
+                Fail("OS2005", callee.line, callee.col, "`Store` takes 2 arguments (an array or slice and an index), got " +
+                                                        std::to_string(e.kids.size() - 1));
+            VecMemory(*e.kids[1], t, "Store", true);
+            VecIndex(*e.kids[2], *e.kids[1], t);
+            e.builtin = kVecStore;
+            return voidT;
+        }
+        (void)uns;
+        Fail("OS2010", callee.line, callee.col,
+             t->name + " has no method `" + m + "` (vectors have Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual, "
+                       "Select, Any, All, Min, Max, Abs, Sqrt, Sum, Not, AndNot, Shuffle, ShuffleWith, Store and the To "
+                       "conversions)");
+    }
+    // An operator with a vector on its left (null when the left side is not a vector: then it is checked already and
+    // marked prechecked, as the rest of Binary expects).
+    const Type* VecBinary(Expr& e, const Type* want) {
+        Expr& l = *e.kids[0];
+        Expr& r = *e.kids[1];
+        const std::string& op = e.op;
+        const bool cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+        const bool shift = op == "<<" || op == ">>";
+        if (IsAnyLiteral(l)) return nullptr;
+        const Type* lt = Check(l, cmp ? nullptr : shift ? (want && want->IsInt() ? want : nullptr) : want);
+        if (!lt->simd) {
+            l.prechecked = true;
+            return nullptr;
+        }
+        const bool fl = VecFloat(lt);
+        Consume(l, false);
+        e.builtin = kVecOp;
+        e.made = lt;
+        if (shift) {
+            if (fl) Fail("OS2012", e.line, e.col, "`" + op + "` needs an integer vector, found " + lt->name);
+            const Type* b = Check(r, IsLiteralConst(r) ? i64 : nullptr);
+            if (!b->IsInt()) FailAt("OS2002", r, "`" + op + "` on " + lt->name + " shifts every lane by an integer, found " + b->name);
+            if (r.isConst && (r.value < 0 || r.value >= lt->elem->size * 8))
+                FailAt("OS2015", r, "shift by " + Dec(r.value) + " is past the width of the " + lt->elem->name + " lanes of " + lt->name);
+            e.vecOp = op == "<<" ? kVShl : kVShr;
+            return lt;
+        }
+        const Type* rt = Check(r, lt);
+        if (rt != lt) Fail("OS2012", e.line, e.col, "`" + op + "` needs two " + lt->name + " values, found " + lt->name + " and " + rt->name);
+        Consume(r, false);
+        if (cmp) {
+            if (op == "==" || op == "!=") {
+                e.vecOp = op == "==" ? kVSame : kVDiffer;
+                return boolT;
+            }
+            static const std::map<std::string, std::string> named = {{"<", "Less"}, {"<=", "LessOrEqual"}, {">", "Greater"},
+                                                                     {">=", "GreaterOrEqual"}};
+            Fail("OS2012", e.line, e.col, "`" + op + "` does not order " + lt->name + " values: a." + named.at(op) +
+                                              "(b) compares them lane by lane (a mask)");
+        }
+        if (op == "+") e.vecOp = kVAdd;
+        else if (op == "-") e.vecOp = kVSub;
+        else if (op == "*") e.vecOp = kVMul;
+        else if (op == "/" && fl) e.vecOp = kVDiv;
+        else if (op == "&" && !fl) e.vecOp = kVAnd;
+        else if (op == "|" && !fl) e.vecOp = kVOr;
+        else if (op == "^" && !fl) e.vecOp = kVXor;
+        else if (op == "/")
+            Fail("OS2012", e.line, e.col, "`/` is for float vectors: " + lt->name + " has no lane by lane division");
+        else if (fl && (op == "&" || op == "|" || op == "^"))
+            Fail("OS2012", e.line, e.col, "`" + op + "` is for integer vectors: " + lt->name + " has float lanes (`T.FromBits` " +
+                                              "gives an integer vector of the same bits)");
+        else
+            Fail("OS2012", e.line, e.col, "`" + op + "` is not an operator of " + lt->name);
+        return lt;
+    }
+
     const Type* TypeCallee(Expr& e, Expr& callee) {
         const std::string& name = callee.text;
         std::vector<const Type*> pre;
@@ -4927,8 +5519,9 @@ private:
                                                         "string_view", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32",
                                                         "u64", "usize", "f32", "f64", "str", "sbyte", "byte", "uint", "ulong",
                                                         "ushort", "signed", "unsigned"};
-            if (!known && !prims.count(name) && name.find(' ') == std::string::npos) return nullptr;
+            if (!known && !prims.count(name) && name.find(' ') == std::string::npos && !VecType(name)) return nullptr;
             t = Resolve(r, *mod);
+            if (t->simd) return VecMake(e, callee, t);
         }
         e.builtin = kMake;
         e.made = t;
@@ -5701,6 +6294,13 @@ private:
             from = Check(k, nullptr);
         }
         if (from == to) return to;
+        if (IsDynamic(from)) return DynamicCast(e, to);
+        if (IsDynamic(to)) {  // `x as dynamic`: the dynamic that holds x
+            std::unique_ptr<Expr> kid = std::move(e.kids[0]);
+            ToDynamic(*kid, from);
+            e = std::move(*kid);
+            return e.ty;
+        }
         if (from->IsPlainEnum() && to->IsInt()) return to;  // a case's number
         if (to->kind == Type::Kind::Enum)
             Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`: name one of its cases");
@@ -5713,6 +6313,7 @@ private:
         if ((to->IsChar() && from->IsInt()) || (from->IsChar() && to->IsInt()))
             Fail("OS2016", e.line, e.col,
                  "cannot convert " + from->name + " to " + to->name + " with `as`: go through unsigned int first");
+        if (to->kind == Type::Kind::CFunc || from->kind == Type::Kind::CFunc) return CFuncCast(e, from, to);
         bool ptrInt = (to->kind == Type::Kind::Ptr && (from->IsInt() || from->kind == Type::Kind::Ptr)) ||
                       (to->IsInt() && from->kind == Type::Kind::Ptr);
         if (ptrInt) {
@@ -5721,6 +6322,25 @@ private:
             return to;
         }
         Fail("OS2016", e.line, e.col, "cannot convert " + from->name + " to " + to->name + " with `as`");
+    }
+    // `addr as extern "C" (T) => R` and back (design note 60): a C function pointer made from an address a loader gave
+    // (dlsym, GetProcAddress) or read from a table of function pointers (a COM object's), and its address as a pointer
+    // or a 64-bit whole number (to compare with 0). Unsafe: nothing checks that the code there takes these arguments.
+    // One C function pointer type may also be turned into another (C allows it; the call must match the code).
+    const Type* CFuncCast(const Expr& e, const Type* from, const Type* to) {
+        auto address = [&](const Type* t) {
+            return t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc || (t->IsInt() && t->size == 8);
+        };
+        if (!address(from) || !address(to))
+            Fail("OS2016", e.line, e.col,
+                 "cannot convert " + from->name + " to " + to->name +
+                     " with `as`: a C function pointer converts only to and from a pointer, an unsigned long or a long, or another "
+                     "C function pointer");
+        if (unsafeDepth == 0)
+            Fail("OS2009", e.line, e.col,
+                 "converting an address to or from a C function pointer needs an `unsafe` block (nothing checks the "
+                 "code there takes these arguments)");
+        return to;
     }
 
     const Type* StructLit(Expr& e) {

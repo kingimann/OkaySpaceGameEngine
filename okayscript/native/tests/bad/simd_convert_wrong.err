@@ -1,0 +1,1 @@
+bad/simd_convert_wrong.okay:4:23: error OS2010: `ToF32x4` converts i32x4 or u32x4, not u8x16 (convert to a vector of the same lane width; `T.FromBits` keeps the bits)

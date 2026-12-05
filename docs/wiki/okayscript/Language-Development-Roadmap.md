@@ -12,6 +12,7 @@ only an order.
 - [The owner's syntax points: tracker](#the-owners-syntax-points-tracker)
 - [The stages](#the-stages)
 - [What the language still lacks (design note 23.2)](#what-the-language-still-lacks-design-note-232)
+- [Started, not merged yet](#started-not-merged-yet)
 - [Tools](#tools)
 - [Planned and not started](#planned-and-not-started)
 - [Decisions already taken](#decisions-already-taken)
@@ -32,7 +33,7 @@ only an order.
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
 - **Planned:** async and networking, a debugger, profiler, formatter, test runner, documentation tool and package
-  manager, compile-time tables, SIMD, macOS and Windows on ARM, engine scripts compiled natively.
+  manager, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
 - **Asked for by the owner on 2026-12-04:**
@@ -138,14 +139,14 @@ in priority order. State on 2026-12-04:
 | 14 | `okay.fs`, `okay.os` | **Done** (gaps above) |
 | 15 | `class` with reference counts and `weak` | **Done** |
 | 16 | Threads, atomics, locks, channels, parallel-for, thread-local storage | **Done** (spawning closures next) |
-| 17 | Dynamic library loading, calls through function tables, COM-style calls | **Planned** (C function pointers across the boundary are done, section 41) |
+| 17 | Dynamic library loading, calls through function tables, COM-style calls | **Experimental**: `okay.dylib` (Open, Library.Symbol, Library.Close) and `TableSlot` for COM-style tables (section 60); checked here with stand-ins and the simulator, not yet on real Windows or ARM64 |
 | 18 | Operator overloading | **Done** |
 | 19 | Default argument values | **Done** |
 | 20 | Compile-time choices per OS and build option | **Done**: `when` on `os`, `arch`, `release`, `debug` (section 48) |
-| 21 | Tables computed at compile time | **Planned** (after the optimizer) |
-| 22 | SIMD vector types | **Planned** |
-| 23 | Arrays over 1 MiB, growable byte buffers | **Incomplete**: `List<unsigned char>` grows; a fixed array over 1 MiB is still refused (OS2021) |
-| 24 | `dynamic` values inside module code | **Planned** (the word is refused: OS2011, "a later stage") |
+| 21 | Tables computed at compile time | **Done**: a module variable's starting value may be a function call, run while compiling (section 57); methods, `match` and the heap inside it not yet |
+| 22 | SIMD vector types | **Experimental**: ten 16-byte vector types, SSE2 on x86-64 and NEON on ARM64 (section 61; not yet run on real ARM64 or Windows) |
+| 23 | Arrays over 1 MiB, growable byte buffers | **Done**: array types up to 1 GiB; module variables over 1 MiB (section 56); locals and parameters stay under 1 MiB (OS2021); `List<unsigned char>` grows |
+| 24 | `dynamic` values inside module code | **Done**: okay.dynamic (null, bool, long, double, string, list, map), `as` checked while running, `d["key"]`, `d[0]`, operators, `foreach`, JSON both ways (RFC 8259) (section 62); not yet run on real ARM64 or Windows |
 | 25 | Floats in registers, inlining | **Done** |
 
 The 1 MiB limit, as the compiler says it today:
@@ -183,6 +184,49 @@ function main() {
 ```output
 199999
 ```
+
+## Started, not merged yet
+
+Work that has begun on branches but is not in the compiler on main. Everything here is **Planned**: none of it can be
+used yet, and the sketches below are only plans (```text blocks, not compiled). This list changes as each piece is
+merged, and its rows then move to the tables above.
+
+**Programs without `main()` and without a `module` line** (owner request, 2026-12-05). **Planned**; the inspection of
+what has to change is in progress.
+
+- Top-level statements: a program file may start with statements, with no `function main()` around them.
+- No `module name` line needed for a program (a library module keeps it).
+- One set of commands: `okayscript build`, `okayscript run`, `okayscript script` and `okayscript check`.
+
+```text
+Planned sketch (not compiled today):
+    print("hello")          // a whole program: no module line, no main()
+```
+
+**Expressiveness rounds E1 to E8.** **Planned**; each round is one branch, merged when its tests pass.
+
+| Round | What it adds | Status |
+|---|---|---|
+| E1 | Expressions: `if` and `match` give values, a struct made from fields, `v with { f = x }`, `??` and `?.` | **Planned** (in progress) |
+| E2 | Generic maths: one function for every number type | **Planned** |
+| E3 | Reflection, and generated Equality, Hashing, Ordering, Copying and Text for a type | **Planned** |
+| E4 | JSON and binary reading and writing of any type | **Planned** |
+| E5 | Text: formatting and parsing helpers | **Planned** |
+| E6 | Queries over lists and maps | **Planned** |
+| E7 | Structured threads (threads that end with the block that starts them) | **Planned** |
+| E8 | Interop and safety | **Planned** |
+
+The measured starting point: 10 programs that have a C++ original are 889 lines in C++ and 1,065 lines in OkayScript
+today; the target after the rounds is about 557 lines.
+
+```text
+Planned sketch for E1 (not compiled today):
+    long size = if (big) 100 else 10
+    Point q = p with { x = 5 }
+```
+
+**okay-link fixes compared with link.exe.** **Planned**. These are fixes to our own linker tool (`tools/okayms/`) so
+it gives the same results as Microsoft's link.exe; they change the tools, not the language.
 
 ## Tools
 

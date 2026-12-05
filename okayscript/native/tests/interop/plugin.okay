@@ -1,0 +1,121 @@
+module plugin
+import okay.dylib as dylib
+import okay.mem as mem
+
+// okay.dylib in an object (design note 60): the shared library plugin.library, built by the test beside the program,
+// loaded by path, its functions found by name and called through C function pointers, its variable read through its
+// address, its COM-style object's methods called through mem.TableSlot; then each error, as a number the C++ side
+// (plugin.cpp) prints: 1 NotFound, 2 NotALibrary, 3 NoSuchSymbol, 4 InvalidName, 5 Closed, 6 Failed with the loader's
+// reason, 7 Failed with no reason, 0 no error.
+
+function Text(ptr<unsigned char> p, long n) -> string {
+    string s = string("")
+    unsafe {
+        s.AppendBytes(p, n as unsigned long)
+    }
+    return s
+}
+
+function Code(dylib.LibraryError e) -> long {
+    match (e) {
+        NotFound => return 1
+        NotALibrary => return 2
+        NoSuchSymbol => return 3
+        InvalidName => return 4
+        Closed => return 5
+        Failed(why) => {
+            if (why.Length() > 0) {
+                return 6
+            }
+            return 7
+        }
+    }
+}
+
+function Calls(string_view path) -> long throws dylib.LibraryError {
+    dylib.Library lib = try dylib.Open(path)
+    long out = 0
+    unsafe {
+        var add = (try lib.Symbol("plugin_add")) as extern "C" (long, long) => long
+        var scale = (try lib.Symbol("plugin_scale")) as extern "C" (double, int) => double
+        ptr<long> counter = (try lib.Symbol("plugin_counter")) as ptr<long>
+        out = add(40, 2) * 1000000 + (scale(1.5, 4) * 10.0) as long * 10000 + counter[0]   // 42, 60, 1234
+        counter[0] = counter[0] + 1  // the library's own variable, changed through its address
+        out = out + counter[0] - 1234
+    }
+    try lib.Close()
+    return out
+}
+
+function Shape(string_view path) -> long throws dylib.LibraryError {
+    dylib.Library lib = try dylib.Open(path)
+    long out = 0
+    unsafe {
+        var make = (try lib.Symbol("plugin_new_shape")) as extern "C" (double, double) => ptr<unsigned char>
+        ptr<unsigned char> s = make(3.0, 4.0)
+        var addRef = mem.TableSlot(s, 0) as extern "C" (ptr<unsigned char>) => unsigned int
+        var release = mem.TableSlot(s, 1) as extern "C" (ptr<unsigned char>) => unsigned int
+        var area = mem.TableSlot(s, 2) as extern "C" (ptr<unsigned char>) => double
+        var grow = mem.TableSlot(s, 3) as extern "C" (ptr<unsigned char>, double, double, int, double, long) => double
+        long a = area(s) as long                          // 12
+        unsigned int refs = addRef(s)                            // 2
+        long g = grow(s, 0.5, 1.0, 2, 0.25, 100) as long  // (3 + 1) * (4 + 2) + 0.25 + 100 = 124.25
+        release(s)
+        unsigned int left = release(s)                           // 0: the library frees it
+        out = a * 1000000 + (refs as long) * 100000 + g * 10 + left as long
+    }
+    try lib.Close()
+    return out
+}
+
+export "C" function okay_plugin_calls(ptr<unsigned char> path, long n) -> long {
+    string p = Text(path, n)
+    try {
+        return try Calls(p.AsStr())
+    } catch (dylib.LibraryError e) {
+        return -Code(e)
+    }
+}
+
+export "C" function okay_plugin_shape(ptr<unsigned char> path, long n) -> long {
+    string p = Text(path, n)
+    try {
+        return try Shape(p.AsStr())
+    } catch (dylib.LibraryError e) {
+        return -Code(e)
+    }
+}
+
+// The error of one misuse: 0 open `path`, 1 a name the library does not have, 2 a name with a 0 byte, 3 Symbol after
+// Close, 4 Close twice, 5 a path with a 0 byte.
+export "C" function okay_plugin_error(ptr<unsigned char> path, long n, int which) -> long {
+    string p = Text(path, n)
+    try {
+        if (which == 5) {
+            dylib.Library none = try dylib.Open("lib\0name.so")
+            return 0
+        }
+        dylib.Library lib = try dylib.Open(p.AsStr())
+        if (which == 0) {
+            try lib.Close()
+            return 0
+        }
+        if (which == 1) {
+            ptr<unsigned char> none = try lib.Symbol("plugin_has_no_such_name")
+            return 0
+        }
+        if (which == 2) {
+            ptr<unsigned char> none = try lib.Symbol("plugin_add\0")
+            return 0
+        }
+        try lib.Close()
+        if (which == 3) {
+            ptr<unsigned char> none = try lib.Symbol("plugin_add")
+            return 0
+        }
+        try lib.Close()
+        return 0
+    } catch (dylib.LibraryError e) {
+        return Code(e)
+    }
+}

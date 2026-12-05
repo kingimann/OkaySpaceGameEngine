@@ -1,0 +1,5 @@
+module simd_shift_const
+
+function main() {
+    u32x4 a = u32x4(1) << 32
+}

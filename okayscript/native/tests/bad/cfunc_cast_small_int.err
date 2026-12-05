@@ -1,0 +1,1 @@
+bad/cfunc_cast_small_int.okay:8:23: error OS2016: cannot convert unsigned int to extern "C" (long) => long with `as`: a C function pointer converts only to and from a pointer, an unsigned long or a long, or another C function pointer

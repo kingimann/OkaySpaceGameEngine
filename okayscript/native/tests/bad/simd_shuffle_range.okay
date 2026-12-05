@@ -1,0 +1,6 @@
+module simd_shuffle_range
+
+function main() {
+    i32x4 a = i32x4(1, 2, 3, 4)
+    i32x4 b = a.Shuffle(0, 1, 2, 4)
+}

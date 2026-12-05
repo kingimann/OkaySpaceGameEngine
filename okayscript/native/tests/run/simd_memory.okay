@@ -1,0 +1,125 @@
+module simd_memory
+
+// Vectors in memory and across calls (design note 61): T.Load and v.Store on arrays and slices, vectors as fields,
+// array elements, parameters, results, `ref` parameters and module variables, lane reads and writes, foreach over the
+// lanes, many vectors alive at once (more than the registers: some wait in memory) and vectors alive across calls.
+
+struct Particle {
+    f32x4 pos
+    f32x4 vel
+    int id
+}
+
+f32x4 gravity = f32x4(0.0, -1.0, 0.0, 0.0)
+
+function Step(Particle p, float dt) -> f32x4 {
+    return p.pos + p.vel * f32x4(dt) + gravity
+}
+
+function Scale(ref f32x4 v, float k) {
+    v = v * f32x4(k)
+}
+
+function Noise(int x) -> int {  // a call that uses the float and vector registers itself
+    f32x4 t = f32x4(1.0, 2.0, 3.0, 4.0) * f32x4(x as float)
+    return t.ToI32x4().Sum()
+}
+
+function SumSlice(float[] s) -> float {
+    f32x4 acc = f32x4()
+    long i = 0
+    while (i + 4 <= s.length as long) {
+        acc = acc + f32x4.Load(s, i)
+        i += 4
+    }
+    float total = acc.Sum()
+    while (i < s.length as long) {
+        total += s[i]
+        i += 1
+    }
+    return total
+}
+
+function main() {
+    float[10] data
+    for (int i = 0; i < 10; i++) { data[i] = (i + 1) as float }  // 1 .. 10
+    print(SumSlice(data))  // (1+2)+(3+4) + (5+6)+(7+8) = 36, then + 9 + 10 = 55
+    f32x4 mid = f32x4.Load(data, 3)  // 4 5 6 7
+    print(mid[0])
+    print(mid[3])
+    mid.Store(data, 6)  // data[6..9] = 4 5 6 7
+    print(data[9])
+    print(data[5])
+    float[] view = data[2..8]  // 3 4 5 6 4 5
+    f32x4 w = f32x4.Load(view, 2)  // 5 6 4 5
+    print(w.Sum())  // (5+6)+(4+5) = 20
+
+    unsigned char[20] bytes
+    for (int i = 0; i < 20; i++) { bytes[i] = (i * 13) as unsigned char }
+    u8x16 bv = u8x16.Load(bytes, 4)  // 52 65 78 ... (13 * (4 .. 19)) mod 256
+    print(bv[15])  // 13 * 19 = 247
+    u8x16 doubled = bv + bv
+    print(doubled[15])  // 494 mod 256 = 238
+    doubled.Store(bytes, 0)
+    print(bytes[1])  // 2 * 65 = 130
+    print(bytes[19])  // 13 * 19 = 247: not written
+    print(doubled.length)
+
+    Particle p = Particle { pos = f32x4(1.0, 2.0, 3.0, 1.0), vel = f32x4(0.5, 0.5, 0.5, 0.0), id = 7 }
+    f32x4 next = Step(p, 2.0)  // pos + vel * 2 + gravity = 2 2 4 1
+    print(next[1])
+    print(next[2])
+    Scale(ref next, 3.0)
+    print(next[0])  // 6
+    p.vel = next
+    print(p.vel[2])  // 12
+    p.pos[1] = 9.5
+    print(p.pos[1])
+
+    f32x4[3] arr
+    arr[1] = f32x4(1.0)
+    arr[2] = arr[1] + arr[1]
+    print(arr[2][3])  // 2
+    print(arr[0][0])  // 0: arrays start as zeros
+
+    i32x4 v = i32x4(10, 20, 30, 40)
+    int k = 0
+    while (k < 4) {  // lane writes at a variable index
+        v[k] = v[k] + k
+        k += 1
+    }
+    int total = 0
+    foreach (lane in v) { total += lane }  // 10 + 21 + 32 + 43
+    print(total)
+
+    // more vectors alive than registers, and across calls
+    i32x4 a0 = i32x4(1)
+    i32x4 a1 = a0 + a0
+    i32x4 a2 = a1 + a0
+    i32x4 a3 = a2 + a0
+    i32x4 a4 = a3 + a0
+    i32x4 a5 = a4 + a0
+    i32x4 a6 = a5 + a0
+    i32x4 a7 = a6 + a0
+    i32x4 a8 = a7 + a0
+    i32x4 a9 = a8 + a0
+    i32x4 a10 = a9 + a0
+    i32x4 a11 = a10 + a0
+    i32x4 a12 = a11 + a0
+    i32x4 a13 = a12 + a0
+    i32x4 a14 = a13 + a0
+    i32x4 a15 = a14 + a0
+    i32x4 a16 = a15 + a0
+    i32x4 a17 = a16 + a0
+    int n = Noise(2)  // (2+4)+(6+8) = 20
+    i32x4 all = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17
+    print(all[2])  // 1 + 2 + .. + 18 = 171
+    print(n)
+    i32x4 acc = i32x4()
+    for (int i = 0; i < 5; i++) {
+        acc = acc + i32x4(Noise(i)) + a17  // Noise(i) = 10 i; 0 + 10 + 20 + 30 + 40 and 5 * 18
+    }
+    print(acc[3])  // 100 + 90 = 190
+    print(acc == i32x4(190))
+    print(gravity[1])
+}

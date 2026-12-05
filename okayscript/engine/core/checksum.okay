@@ -1,0 +1,88 @@
+module engine.core.checksum
+import okay.math
+
+// The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
+// 23.3 and 59): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and
+// Adler-32 (okay::inflate::detail::Adler32 in engine/include/okay/Core/Inflate.hpp). Both give the same 32-bit values
+// as the C++ for every input and every running value; tests/okayscript_compare/interop/checksum_compare.cpp checks it.
+// Written from the definitions: CRC-32 is ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, start and end
+// with all bits flipped, as PNG, gzip and ZIP use it); Adler-32 is RFC 1950 section 8.2 (two sums modulo 65521). Our
+// own code. The engine runs this code when built with OKAY_OKAYSCRIPT_CHECKSUMS (cmake/OkayScriptSystems.cmake); the C++ stays
+// as the fallback until the migration tracker marks it verified.
+
+// The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Computed
+// while compiling (design note 57), so it is in the program's data: no start-up work, and threads only ever read it.
+function MakeCrcTable() -> unsigned int[256] {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
+            if ((c & 1) != 0) {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+
+unsigned int[256] crcTable = MakeCrcTable()
+
+// CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
+public unsafe function Crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc = 0) -> unsigned int {
+    unsigned int c = crc ^ 0xFFFFFFFF
+    for (unsigned long i = 0; i < n; i++) {
+        c = crcTable[((c ^ (p[i] as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+// The same over the bytes of a str.
+public function Crc32Str(string_view s, unsigned int crc = 0) -> unsigned int {
+    unsafe {
+        return Crc32(s.Data(), s.length, crc)
+    }
+}
+
+// Adler-32 of `n` bytes at `p`. `adler` is a result from before (1 to start: the first sum begins at 1, the second at
+// 0). The sums are reduced every 5552 bytes: the most bytes of 255 that the second sum takes before it could pass
+// 2^32 (RFC 1950 leaves the reduction schedule to the writer; any schedule gives the same result).
+public unsafe function Adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler = 1) -> unsigned int {
+    unsigned int a = adler & 0xFFFF
+    unsigned int b = adler >> 16
+    unsigned long i = 0
+    while (i < n) {
+        unsigned long stop = n
+        if (n - i > 5552) {
+            stop = i + 5552
+        }
+        while (i < stop) {
+            a += p[i] as unsigned int
+            b += a
+            i++
+        }
+        a = a % 65521
+        b = b % 65521
+    }
+    return (b << 16) | a
+}
+
+public function Adler32Str(string_view s, unsigned int adler = 1) -> unsigned int {
+    unsafe {
+        return Adler32(s.Data(), s.length, adler)
+    }
+}
+
+// ---- the C interface (section 21): what a C or C++ program links against
+export "C" function okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) -> unsigned int {
+    unsafe {
+        return Crc32(p, n, crc)
+    }
+}
+export "C" function okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) -> unsigned int {
+    unsafe {
+        return Adler32(p, n, adler)
+    }
+}

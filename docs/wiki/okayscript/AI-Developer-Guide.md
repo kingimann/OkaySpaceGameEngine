@@ -195,7 +195,7 @@ function main() {
 ```
 
 ```text
-main.okay:6:19: error OS2012: `foreach` needs an array, a slice or a string_view, found List<long>
+main.okay:6:19: error OS2012: `foreach` needs an array, a slice, a string_view or a dynamic, found List<long>
 ```
 
 **2. `for (x in xs)`** does not exist; the C-style `for` takes three parts. Write `foreach (x in xs)`.
@@ -454,7 +454,7 @@ Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach`), `foreach` over `List` or `Map` (use an index or `Slots()`/`Filled()`/`KeyAt()`).
 - `??`, `?.`, `defer`, attributes (`@packed`), `_` in numbers, string interpolation (`$"..."`), `printf`-style format.
-- `async`, `await`, `dynamic` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
+- `async`, `await` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
   bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
   generic interfaces do exist since 2026-12-03.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.

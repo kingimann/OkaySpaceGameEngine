@@ -64,6 +64,7 @@ struct Options {
     bool printAsm = false;  // --asm: the x86-64 listing (OkayCodegen x64/listing.hpp; linux-x64 only)
     bool optimize = true;
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
+    bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
@@ -99,8 +100,8 @@ void Report(const std::string& path, const std::string& source, const CompileErr
 // Read, parse and check one program through the one front end (Frontend.hpp): 0, or the exit code after reporting
 // the mistake. `r` keeps the sources the Program points into.
 int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r,
-                  bool release = false) {
-    r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release);
+                  bool release = false, bool panicHook = false) {
+    r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release, panicHook);
     if (r.status == 70) {
         std::cerr << "okayscript: " << r.message << "\n";
         return 70;
@@ -182,7 +183,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         return 66;
     }
     FrontendResult r;
-    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release);
+    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
     if (rc != 0) return rc;
     std::unique_ptr<Program> p = std::move(r.program);
     moduleNames.clear();
@@ -365,6 +366,8 @@ int NativeMain(int argc, char** argv) {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {
             o.release = true;
+        } else if (a == "--panic-hook" && o.command == "build") {
+            o.panicHook = true;
         } else if (a == "--emit" && o.command == "build") {
             if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0))
                 return Usage("--emit takes exe or obj");
@@ -384,6 +387,7 @@ int NativeMain(int argc, char** argv) {
         }
     }
     if (o.input.empty()) return Usage("no source file");
+    if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
     if (o.command == "run" && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +

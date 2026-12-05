@@ -1,0 +1,8 @@
+module dynamic_foreach_move
+
+function main() {
+    dynamic d = DynamicList()
+    foreach (v in d) {
+        dynamic e = d
+    }
+}

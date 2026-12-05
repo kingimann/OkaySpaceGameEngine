@@ -1,0 +1,16 @@
+module ct_panic
+
+// A call run while compiling (design note 57) that goes past the end of an array stops the build. OS2020.
+function Fill() -> int[4] {
+    int[4] t
+    for (long i = 0; i <= 4; i++) {
+        t[i] = i as int
+    }
+    return t
+}
+
+int[4] table = Fill()
+
+function main() {
+    print(table[0])
+}

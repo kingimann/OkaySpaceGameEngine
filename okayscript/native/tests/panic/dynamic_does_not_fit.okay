@@ -1,0 +1,10 @@
+module dynamic_does_not_fit
+
+// `d as unsigned char` checks the range of the type (design note 62): 255 fits, 300 does not.
+
+function main() {
+    dynamic d = 255
+    print(d as unsigned char)
+    dynamic e = 300
+    print(e as unsigned char)
+}

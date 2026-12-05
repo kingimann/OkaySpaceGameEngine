@@ -1,0 +1,1166 @@
+module okay.dynamic
+import okay.math
+import okay.text
+
+// dynamic: a value whose kind is known only while the program runs (design note section 62). It is null, a bool, a
+// long, a double, a string, a list of dynamic values or a map from string keys to dynamic values (kept in the order
+// the keys were added). It is how module code holds data whose shape a file decides: JSON, dialogue, Visual
+// Scripting values. The compiler loads this module when a program writes the type word `dynamic`, and turns the
+// language's forms into calls of it: `dynamic d = 5` (FromLong), `d as long` (AsWholeIn), `d["name"]` (GetKey/AtKey),
+// `d[0]` (Get/At), `d + e` (Plus), `foreach (v in d)` (LoopItems, Count). An operation the kinds do not allow is a
+// panic, as an index out of range is; parsing JSON text, which comes from outside the program, throws a JsonError.
+// Our own code, written from the design note and RFC 8259 (JSON text); numbers are read and written by okay.text
+// (ParseI64, ParseF64Status, AppendI64, AppendF64: the shortest text that reads back as the same double).
+
+// ---- kinds (the `kind` field; 0 is null, so a dynamic of zero bytes is null and its cleanup does nothing)
+const long kNull = 0
+const long kBool = 1
+const long kLong = 2
+const long kDouble = 3
+const long kString = 4
+const long kList = 5
+const long kMap = 6
+
+// What Kind() gives.
+public enum DynamicKind {
+    Null,
+    Bool,
+    Long,
+    Double,
+    Text,
+    List,
+    Map
+}
+
+// Where a map keeps its keys and values: two lists in the order the keys were added, and, once there are more than
+// kLinearKeys keys, an index: `room` slots (a power of two), each 0 (empty) or the key's position plus one, found by
+// HashStr of the key with linear probing. A key is removed by taking it out of both lists and building the index
+// again.
+const unsigned long kLinearKeys = 8
+
+struct MapStore {
+    List<string> keys
+    List<dynamic> values
+    ptr<unsigned int> slots
+    unsigned long room
+
+    // The position of `key`, or -1.
+    function Find(this, string_view key) -> long {
+        unsigned long n = keys.Length()
+        if (room == 0) {
+            for (unsigned long i = 0; i < n; i++) {
+                if (keys.Get(i).AsStr() == key) {
+                    return i as long
+                }
+            }
+            return -1
+        }
+        unsigned long mask = room - 1
+        unsigned long s = HashStr(key) & mask
+        unsafe {
+            while (slots[s] != 0) {
+                unsigned long at = (slots[s] - 1) as unsigned long
+                if (keys.Get(at).AsStr() == key) {
+                    return at as long
+                }
+                s = (s + 1) & mask
+            }
+        }
+        return -1
+    }
+    // Add a key the map does not have yet, with its value, at the end.
+    function Append(ref this, own string key, own dynamic value) {
+        keys.Push(key)
+        values.Push(value)
+        unsigned long n = keys.Length()
+        if (room == 0 && n <= kLinearKeys) {
+            return
+        }
+        if (n * 4 > room * 3) {
+            Reindex()
+            return
+        }
+        Place(n - 1)
+    }
+    // Put position `at` into the index.
+    function Place(ref this, unsigned long at) {
+        unsigned long mask = room - 1
+        unsigned long s = HashStr(keys.Get(at).AsStr()) & mask
+        unsafe {
+            while (slots[s] != 0) {
+                s = (s + 1) & mask
+            }
+            slots[s] = (at + 1) as unsigned int
+        }
+    }
+    // Build the index again for the keys there are now (none for a few keys).
+    function Reindex(ref this) {
+        unsafe {
+            if (room != 0) {
+                Free(slots as ptr<unsigned char>, room * 4)
+                slots = 0 as ptr<unsigned int>
+            }
+        }
+        room = 0
+        unsigned long n = keys.Length()
+        if (n <= kLinearKeys) {
+            return
+        }
+        unsigned long next = 16
+        while (next < n * 2) {
+            next = next * 2
+        }
+        unsafe {
+            slots = Alloc(next * 4) as ptr<unsigned int>
+            for (unsigned long z = 0; z < next; z++) {
+                slots[z] = 0
+            }
+        }
+        room = next
+        for (unsigned long i = 0; i < n; i++) {
+            Place(i)
+        }
+    }
+    destructor() {
+        unsafe {
+            if (room != 0) {
+                Free(slots as ptr<unsigned char>, room * 4)
+                slots = 0 as ptr<unsigned int>
+            }
+        }
+        room = 0
+    }
+}
+
+public struct dynamic {
+    long kind
+    long whole    // a bool (0 or 1), a long, or the address of the heap part of a string, list or map
+    double real
+
+    // ---- what kind of value it is
+    public function Kind(this) -> DynamicKind {
+        switch (kind) {
+        case kBool: return DynamicKind.Bool
+        case kLong: return DynamicKind.Long
+        case kDouble: return DynamicKind.Double
+        case kString: return DynamicKind.Text
+        case kList: return DynamicKind.List
+        case kMap: return DynamicKind.Map
+        default: return DynamicKind.Null
+        }
+    }
+    // The kind as a word: "null", "bool", "long", "double", "string", "list" or "map".
+    public function KindName(this) -> string_view {
+        switch (kind) {
+        case kBool: return "bool"
+        case kLong: return "long"
+        case kDouble: return "double"
+        case kString: return "string"
+        case kList: return "list"
+        case kMap: return "map"
+        default: return "null"
+        }
+    }
+    public function IsNull(this) -> bool { return kind == kNull }
+    public function IsBool(this) -> bool { return kind == kBool }
+    public function IsLong(this) -> bool { return kind == kLong }
+    public function IsDouble(this) -> bool { return kind == kDouble }
+    // A long or a double.
+    public function IsNumber(this) -> bool { return kind == kLong || kind == kDouble }
+    public function IsString(this) -> bool { return kind == kString }
+    public function IsList(this) -> bool { return kind == kList }
+    public function IsMap(this) -> bool { return kind == kMap }
+
+    // ---- the value inside (`d as bool`, `d as long`, `d as double`, `d as string_view` call these)
+    public function AsBool(this) -> bool {
+        if (kind != kBool) {
+            NotKind(kind)
+        }
+        return whole != 0
+    }
+    // A long, or a double that is a whole number a long holds (a panic for anything else).
+    public function AsLong(this) -> long {
+        if (kind == kLong) {
+            return whole
+        }
+        if (kind == kDouble) {
+            double r = real
+            // -2^63 <= r < 2^63 and no fraction: exactly a long
+            if (r >= -9223372036854775808.0 && r < 9223372036854775808.0 && math.Trunc(r) == r) {
+                return r as long
+            }
+            panic("the dynamic value is a double that is not a whole number a long can hold")
+        }
+        NotKind(kind)
+        return 0
+    }
+    // AsLong, checked to be from lo to hi (what `d as int` and the other integer types call; `what` names the type).
+    public function AsWholeIn(this, long lo, long hi) -> long {
+        long v = AsLong()
+        if (v < lo || v > hi) {
+            panic("the dynamic value does not fit the integer type it is converted to")
+        }
+        return v
+    }
+    // A double, or a long as the nearest double.
+    public function AsDouble(this) -> double {
+        if (kind == kDouble) {
+            return real
+        }
+        if (kind == kLong) {
+            return whole as double
+        }
+        NotKind(kind)
+        return 0.0
+    }
+    // The text of a string, as a string_view that points into this value (good while it is there and unchanged).
+    public function AsString(this) -> string_view {
+        if (kind != kString) {
+            NotKind(kind)
+        }
+        unsafe {
+            return (whole as ptr<string>)[0].AsStr()
+        }
+    }
+
+    // ---- lists and maps
+    // The number of items of a list, or of keys of a map.
+    public function Count(this) -> unsigned long {
+        unsafe {
+            if (kind == kList) {
+                return (whole as ptr<List<dynamic>>)[0].Length()
+            }
+            if (kind == kMap) {
+                return (whole as ptr<MapStore>)[0].keys.Length()
+            }
+        }
+        panic("Count needs a dynamic list or map")
+    }
+    // Add an item at the end of a list.
+    public function Push(ref this, own dynamic item) {
+        if (kind != kList) {
+            panic("Push needs a dynamic list")
+        }
+        unsafe {
+            (whole as ptr<List<dynamic>>)[0].Push(item)
+        }
+    }
+    // The last item of a list, taken out.
+    public function Pop(ref this) -> dynamic {
+        if (kind != kList) {
+            panic("Pop needs a dynamic list")
+        }
+        unsafe {
+            return (whole as ptr<List<dynamic>>)[0].Pop()
+        }
+    }
+    // The item at index i of a list, taken out (the items after it move down by one).
+    public function RemoveAt(ref this, long i) -> dynamic {
+        unsafe {
+            ptr<List<dynamic>> l = ListPart()
+            CheckIndex(i as unsigned long, l[0].Length())
+            return l[0].RemoveAt(i as unsigned long)
+        }
+    }
+    // `d[i]`: the item at index i of a list, to read (a panic when i is outside it).
+    public function Get(this, long i) -> ref dynamic {
+        unsafe {
+            ptr<List<dynamic>> l = ListPart()
+            CheckIndex(i as unsigned long, l[0].count)
+            return l[0].items[i]
+        }
+    }
+    // `d[i] = v`: the item at index i of a list, to change.
+    public function At(ref this, long i) -> ref dynamic {
+        unsafe {
+            ptr<List<dynamic>> l = ListPart()
+            CheckIndex(i as unsigned long, l[0].count)
+            return l[0].items[i]
+        }
+    }
+    // Whether a map has the key (false for anything that is not a map).
+    public function Has(this, string_view key) -> bool {
+        if (kind != kMap) {
+            return false
+        }
+        unsafe {
+            return (whole as ptr<MapStore>)[0].Find(key) >= 0
+        }
+    }
+    // `d["key"]`: the value of a key of a map, to read (a panic when the map has no such key: ask Has first).
+    public function GetKey(this, string_view key) -> ref dynamic {
+        unsafe {
+            ptr<MapStore> m = MapPart()
+            long at = m[0].Find(key)
+            if (at < 0) {
+                panic("the dynamic map has no such key")
+            }
+            return m[0].values.items[at]
+        }
+    }
+    // `d["key"] = v`: the value of a key of a map, to change; a key the map does not have is added (as null) first.
+    // On a null value, this makes it an empty map first, so `dynamic d` then `d["a"] = 1` builds a map.
+    public function AtKey(ref this, string_view key) -> ref dynamic {
+        if (kind == kNull) {
+            this = DynamicMap()
+        }
+        unsafe {
+            ptr<MapStore> m = MapPart()
+            long at = m[0].Find(key)
+            if (at < 0) {
+                m[0].Append(string(key), dynamic())
+                at = (m[0].keys.Length() - 1) as long
+            }
+            return m[0].values.items[at]
+        }
+    }
+    // Set the value of a key of a map (added at the end when the map does not have it; the old value is cleaned up).
+    public function Set(ref this, string_view key, own dynamic value) {
+        AtKey(key) = value
+    }
+    // Remove a key and its value from a map; false when it has no such key.
+    public function Remove(ref this, string_view key) -> bool {
+        unsafe {
+            ptr<MapStore> m = MapPart()
+            long at = m[0].Find(key)
+            if (at < 0) {
+                return false
+            }
+            string k = m[0].keys.RemoveAt(at as unsigned long)
+            dynamic v = m[0].values.RemoveAt(at as unsigned long)
+            m[0].Reindex()
+        }
+        return true
+    }
+    // The key at position i of a map (keys keep the order they were added in; foreach gives the positions).
+    public function KeyAt(this, unsigned long i) -> string_view {
+        unsafe {
+            ptr<MapStore> m = MapPart()
+            CheckIndex(i, m[0].keys.Length())
+            return m[0].keys.Get(i).AsStr()
+        }
+    }
+    // The items of a list, or the values of a map, for `foreach` (the compiler calls it; Count gives how many).
+    public unsafe function LoopItems(this) -> ptr<dynamic> {
+        if (kind == kList) {
+            return (whole as ptr<List<dynamic>>)[0].items
+        }
+        if (kind == kMap) {
+            return (whole as ptr<MapStore>)[0].values.items
+        }
+        panic("foreach needs a dynamic list or map")
+    }
+
+    // ---- copies and comparisons
+    // A new value with the same contents (lists and maps are copied all the way down).
+    public function Copy(this) -> dynamic {
+        if (kind == kString) {
+            return FromText(AsString())
+        }
+        if (kind == kList) {
+            dynamic out = DynamicList()
+            unsafe {
+                ptr<List<dynamic>> from = whole as ptr<List<dynamic>>
+                unsigned long n = from[0].Length()
+                ptr<List<dynamic>> to = out.whole as ptr<List<dynamic>>
+                to[0].Reserve(n)
+                for (unsigned long i = 0; i < n; i++) {
+                    to[0].Push(from[0].items[i].Copy())
+                }
+            }
+            return out
+        }
+        if (kind == kMap) {
+            dynamic out = DynamicMap()
+            unsafe {
+                ptr<MapStore> from = whole as ptr<MapStore>
+                ptr<MapStore> to = out.whole as ptr<MapStore>
+                unsigned long n = from[0].keys.Length()
+                for (unsigned long i = 0; i < n; i++) {
+                    to[0].Append(string(from[0].keys.Get(i).AsStr()), from[0].values.items[i].Copy())
+                }
+            }
+            return out
+        }
+        return dynamic { kind = kind, whole = whole, real = real }
+    }
+    // `==`: the same kind and contents. A long and a double are equal when they are the same number; a map equals a
+    // map with the same keys and equal values, in any order.
+    public function Equals(this, dynamic other) -> bool {
+        if (IsNumber() && other.IsNumber()) {
+            return CompareNumbers(this, other) == 0 && !IsNan(this) && !IsNan(other)
+        }
+        if (kind != other.kind) {
+            return false
+        }
+        switch (kind) {
+        case kNull: return true
+        case kBool: return whole == other.whole
+        case kString: return AsString() == other.AsString()
+        case kList: {
+            unsigned long n = Count()
+            if (n != other.Count()) {
+                return false
+            }
+            for (unsigned long i = 0; i < n; i++) {
+                if (!Get(i as long).Equals(other.Get(i as long))) {
+                    return false
+                }
+            }
+            return true
+        }
+        default: {
+            unsigned long n = Count()
+            if (n != other.Count()) {
+                return false
+            }
+            for (unsigned long i = 0; i < n; i++) {
+                string_view key = KeyAt(i)
+                if (!other.Has(key)) {
+                    return false
+                }
+                if (!GetKey(key).Equals(other.GetKey(key))) {
+                    return false
+                }
+            }
+            return true
+        }
+        }
+    }
+    // `<`, `<=`, `>`, `>=`: two numbers by value (a long and a double compared exactly), or two strings byte by byte.
+    // Anything else, and NaN, is a panic.
+    public function Compare(this, dynamic other) -> int {
+        if (IsNumber() && other.IsNumber()) {
+            if (IsNan(this) || IsNan(other)) {
+                panic("a dynamic NaN cannot be compared with `<`, `<=`, `>` or `>=`")
+            }
+            return CompareNumbers(this, other)
+        }
+        if (kind == kString && other.kind == kString) {
+            return CompareText(AsString(), other.AsString())
+        }
+        panic("`<`, `<=`, `>` and `>=` on dynamic values need two numbers or two strings")
+    }
+
+    // ---- arithmetic: two longs give a long (checked like long arithmetic), a long and a double or two doubles give a
+    // double; `+` also joins two strings. Anything else is a panic.
+    public function Plus(this, dynamic other) -> dynamic {
+        if (kind == kLong && other.kind == kLong) {
+            return FromLong(whole + other.whole)
+        }
+        if (IsNumber() && other.IsNumber()) {
+            return FromDouble(AsDouble() + other.AsDouble())
+        }
+        if (kind == kString && other.kind == kString) {
+            string s = string(AsString())
+            s.Append(other.AsString())
+            return FromString(s)
+        }
+        panic("`+` on dynamic values needs two numbers or two strings")
+    }
+    public function Minus(this, dynamic other) -> dynamic {
+        if (kind == kLong && other.kind == kLong) {
+            return FromLong(whole - other.whole)
+        }
+        if (IsNumber() && other.IsNumber()) {
+            return FromDouble(AsDouble() - other.AsDouble())
+        }
+        panic("`-` on dynamic values needs two numbers")
+    }
+    public function Times(this, dynamic other) -> dynamic {
+        if (kind == kLong && other.kind == kLong) {
+            return FromLong(whole * other.whole)
+        }
+        if (IsNumber() && other.IsNumber()) {
+            return FromDouble(AsDouble() * other.AsDouble())
+        }
+        panic("`*` on dynamic values needs two numbers")
+    }
+    // Two longs: division toward zero (a panic for division by zero, as for long); otherwise a double division.
+    public function Divide(this, dynamic other) -> dynamic {
+        if (kind == kLong && other.kind == kLong) {
+            return FromLong(whole / other.whole)
+        }
+        if (IsNumber() && other.IsNumber()) {
+            return FromDouble(AsDouble() / other.AsDouble())
+        }
+        panic("`/` on dynamic values needs two numbers")
+    }
+    public function Remainder(this, dynamic other) -> dynamic {
+        if (kind == kLong && other.kind == kLong) {
+            return FromLong(whole % other.whole)
+        }
+        panic("`%` on dynamic values needs two longs")
+    }
+    public function Negate(this) -> dynamic {
+        if (kind == kLong) {
+            return FromLong(-whole)
+        }
+        if (kind == kDouble) {
+            return FromDouble(-real)
+        }
+        panic("`-` on a dynamic value needs a number")
+    }
+
+    // ---- JSON text (RFC 8259)
+    // The value as JSON text, with no spaces: `{"a":1,"b":[true,null]}`. Map keys keep their order. A double that is
+    // NaN or infinite, which JSON cannot write, becomes null.
+    public function ToJson(this) -> string {
+        string out = string("")
+        AppendJson(ref out)
+        return out
+    }
+    // The JSON text added to the end of `out`.
+    public function AppendJson(this, ref string out) {
+        switch (kind) {
+        case kNull: out.Append("null")
+        case kBool: {
+            if (whole != 0) {
+                out.Append("true")
+            } else {
+                out.Append("false")
+            }
+        }
+        case kLong: out.AppendI64(whole)
+        case kDouble: {
+            if (math.IsFinite(real)) {
+                out.AppendF64(real)
+            } else {
+                out.Append("null")
+            }
+        }
+        case kString: AppendJsonText(ref out, AsString())
+        case kList: {
+            out.PushByte(91)
+            unsafe {
+                ptr<List<dynamic>> l = whole as ptr<List<dynamic>>
+                unsigned long n = l[0].count
+                for (unsigned long i = 0; i < n; i++) {
+                    if (i > 0) {
+                        out.PushByte(44)
+                    }
+                    l[0].items[i].AppendJson(ref out)
+                }
+            }
+            out.PushByte(93)
+        }
+        default: {
+            out.PushByte(123)
+            unsafe {
+                ptr<MapStore> m = whole as ptr<MapStore>
+                unsigned long n = m[0].keys.Length()
+                for (unsigned long i = 0; i < n; i++) {
+                    if (i > 0) {
+                        out.PushByte(44)
+                    }
+                    AppendJsonText(ref out, m[0].keys.Get(i).AsStr())
+                    out.PushByte(58)
+                    m[0].values.items[i].AppendJson(ref out)
+                }
+            }
+            out.PushByte(125)
+        }
+        }
+    }
+
+    // ---- the heap parts
+    unsafe function ListPart(this) -> ptr<List<dynamic>> {
+        if (kind != kList) {
+            NotKind(kind)
+        }
+        return whole as ptr<List<dynamic>>
+    }
+    unsafe function MapPart(this) -> ptr<MapStore> {
+        if (kind != kMap) {
+            NotKind(kind)
+        }
+        return whole as ptr<MapStore>
+    }
+    destructor() {
+        unsafe {
+            if (kind == kString) {
+                CleanupAndFree(whole as ptr<string>, SizeOf<string>())
+            } else if (kind == kList) {
+                CleanupAndFree(whole as ptr<List<dynamic>>, SizeOf<List<dynamic>>())
+            } else if (kind == kMap) {
+                CleanupAndFree(whole as ptr<MapStore>, SizeOf<MapStore>())
+            }
+        }
+        kind = kNull
+        whole = 0
+    }
+}
+
+// ---- making values (the compiler calls the From functions where a value goes to a dynamic: `dynamic d = 5`)
+public function FromBool(bool b) -> dynamic {
+    if (b) {
+        return dynamic { kind = kBool, whole = 1, real = 0.0 }
+    }
+    return dynamic { kind = kBool, whole = 0, real = 0.0 }
+}
+public function FromLong(long v) -> dynamic {
+    return dynamic { kind = kLong, whole = v, real = 0.0 }
+}
+// An unsigned whole number: a long when it fits one, else the nearest double.
+public function FromUnsigned(unsigned long v) -> dynamic {
+    if (v <= 9223372036854775807) {
+        return FromLong(v as long)
+    }
+    return FromDouble(v as double)
+}
+public function FromDouble(double v) -> dynamic {
+    return dynamic { kind = kDouble, whole = 0, real = v }
+}
+// A string with a copy of the text.
+public function FromText(string_view s) -> dynamic {
+    return FromString(string(s))
+}
+// A string that takes the string over (no copy).
+public function FromString(own string s) -> dynamic {
+    unsafe {
+        ptr<string> p = Alloc(SizeOf<string>()) as ptr<string>
+        p[0] = s
+        return dynamic { kind = kString, whole = p as long, real = 0.0 }
+    }
+}
+// An empty list.
+public function DynamicList() -> dynamic {
+    unsafe {
+        ptr<List<dynamic>> p = Alloc(SizeOf<List<dynamic>>()) as ptr<List<dynamic>>
+        p[0] = List<dynamic>()
+        return dynamic { kind = kList, whole = p as long, real = 0.0 }
+    }
+}
+// An empty map.
+public function DynamicMap() -> dynamic {
+    unsafe {
+        ptr<MapStore> p = Alloc(SizeOf<MapStore>()) as ptr<MapStore>
+        p[0] = MapStore()
+        return dynamic { kind = kMap, whole = p as long, real = 0.0 }
+    }
+}
+// `print(d)`: the value's JSON text and a newline.
+public function PrintDynamic(dynamic d) {
+    string s = d.ToJson()
+    PrintStr(s.AsStr())
+}
+
+// ---- helpers
+// The panic for a value of the wrong kind (the stack trace shows what wanted another: AsLong, Get, ...).
+function NotKind(long kind) {
+    switch (kind) {
+    case kNull: panic("the dynamic value is null, not the kind this needs")
+    case kBool: panic("the dynamic value is a bool, not the kind this needs")
+    case kLong: panic("the dynamic value is a long, not the kind this needs")
+    case kDouble: panic("the dynamic value is a double, not the kind this needs")
+    case kString: panic("the dynamic value is a string, not the kind this needs")
+    case kList: panic("the dynamic value is a list, not the kind this needs")
+    default: panic("the dynamic value is a map, not the kind this needs")
+    }
+}
+
+function IsNan(dynamic d) -> bool {
+    return d.kind == kDouble && math.IsNan(d.real)
+}
+
+// Two numbers (each a long or a double, neither NaN) compared exactly: below 0, 0 or above 0.
+function CompareNumbers(dynamic a, dynamic b) -> int {
+    if (a.kind == kLong && b.kind == kLong) {
+        return Sign3(a.whole < b.whole, a.whole > b.whole)
+    }
+    if (a.kind == kDouble && b.kind == kDouble) {
+        return Sign3(a.real < b.real, a.real > b.real)
+    }
+    if (a.kind == kLong) {
+        return CompareLongDouble(a.whole, b.real)
+    }
+    return -CompareLongDouble(b.whole, a.real)
+}
+
+function Sign3(bool less, bool more) -> int {
+    if (less) {
+        return -1
+    }
+    if (more) {
+        return 1
+    }
+    return 0
+}
+
+// A long and a double compared exactly (converting the long to a double could round it): the double's whole part
+// as a long first, then its fraction.
+function CompareLongDouble(long a, double b) -> int {
+    if (b >= 9223372036854775808.0) {
+        return -1
+    }
+    if (b < -9223372036854775808.0) {
+        return 1
+    }
+    double t = math.Trunc(b)
+    long w = t as long
+    if (a < w) {
+        return -1
+    }
+    if (a > w) {
+        return 1
+    }
+    double frac = b - t  // exact: b and its whole part are within one binade
+    return Sign3(frac > 0.0, frac < 0.0)
+}
+
+function CompareText(string_view a, string_view b) -> int {
+    unsigned long n = a.length
+    if (b.length < n) {
+        n = b.length
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return Sign3(a[i] < b[i], true)
+        }
+    }
+    return Sign3(a.length < b.length, a.length > b.length)
+}
+
+// `s` as a JSON string: in quotes, with `"`, `\` and the control characters U+0000 to U+001F escaped (RFC 8259
+// section 7); everything else is copied as it is (UTF-8).
+function AppendJsonText(ref string out, string_view s) {
+    out.PushByte(34)
+    unsigned long run = 0  // where the bytes not yet copied start
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c >= 32 && c != 34 && c != 92) {
+            continue
+        }
+        unsafe {
+            out.AppendBytes(s.Data() + run, i - run)
+        }
+        run = i + 1
+        out.PushByte(92)
+        if (c == 34 || c == 92) {
+            out.PushByte(c)
+        } else if (c == 8) {
+            out.PushByte(98)    // \b
+        } else if (c == 12) {
+            out.PushByte(102)   // \f
+        } else if (c == 10) {
+            out.PushByte(110)   // \n
+        } else if (c == 13) {
+            out.PushByte(114)   // \r
+        } else if (c == 9) {
+            out.PushByte(116)   // \t
+        } else {
+            out.Append("u00")
+            out.PushByte(HexDigit((c >> 4) as unsigned int))
+            out.PushByte(HexDigit((c & 15) as unsigned int))
+        }
+    }
+    unsafe {
+        out.AppendBytes(s.Data() + run, s.length - run)
+    }
+    out.PushByte(34)
+}
+
+function HexDigit(unsigned int v) -> unsigned char {
+    if (v < 10) {
+        return (48 + v) as unsigned char
+    }
+    return (87 + v) as unsigned char  // a to f
+}
+
+// ---- reading JSON text (RFC 8259)
+// What ParseJson throws: where in the text (line and column from 1; a column counts characters) and what was wrong.
+public enum JsonError {
+    Invalid(long line, long column, string_view reason)
+}
+
+// Deeper nesting than this is refused: reading, copying, printing and cleaning up go one call deeper per level.
+public const long kJsonMaxDepth = 512
+
+// The value that the JSON text `s` holds (one value, with white space around it allowed).
+public function ParseJson(string_view s) -> dynamic throws JsonError {
+    JsonReader r = JsonReader { src = s, at = 0, depth = 0 }
+    dynamic v = try r.Value()
+    r.SkipSpace()
+    if (r.at < s.length) {
+        throw r.Fail("there is more text after the JSON value")
+    }
+    return v
+}
+
+// "line L, column C: reason", the error as text.
+public function DescribeJsonError(JsonError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, column, reason) => {
+            out.Append("line ")
+            out.AppendI64(line)
+            out.Append(", column ")
+            out.AppendI64(column)
+            out.Append(": ")
+            out.Append(reason)
+        }
+    }
+    return out
+}
+
+struct JsonReader {
+    string_view src
+    unsigned long at
+    long depth
+
+    // The error at the current place: its line and its column, counted in characters (UTF-8 lead bytes).
+    function Fail(this, string_view reason) -> JsonError {
+        long line = 1
+        long column = 1
+        unsigned long end = at
+        if (end > src.length) {
+            end = src.length
+        }
+        for (unsigned long i = 0; i < end; i++) {
+            unsigned char c = src[i]
+            if (c == 10) {
+                line++
+                column = 1
+            } else if ((c & 192) != 128) {
+                column++
+            }
+        }
+        return JsonError.Invalid(line, column, reason)
+    }
+    // Space, tab, line feed and carriage return (RFC 8259 section 2: ws).
+    function SkipSpace(ref this) {
+        while (at < src.length) {
+            unsigned char c = src[at]
+            if (c != 32 && c != 9 && c != 10 && c != 13) {
+                return
+            }
+            at++
+        }
+    }
+    function Value(ref this) -> dynamic throws JsonError {
+        SkipSpace()
+        if (at >= src.length) {
+            throw Fail("expected a value, found the end of the text")
+        }
+        unsigned char c = src[at]
+        if (c == 123) {
+            return try Object()
+        }
+        if (c == 91) {
+            return try Array()
+        }
+        if (c == 34) {
+            string s = try Text()
+            return FromString(s)
+        }
+        if (c == 116) {
+            try Word("true")
+            return FromBool(true)
+        }
+        if (c == 102) {
+            try Word("false")
+            return FromBool(false)
+        }
+        if (c == 110) {
+            try Word("null")
+            return dynamic()
+        }
+        if (c == 45 || (c >= 48 && c <= 57)) {
+            return try Number()
+        }
+        throw Fail("expected a value (an object, an array, a string, a number, true, false or null)")
+    }
+    function Word(ref this, string_view w) throws JsonError {
+        if (at + w.length > src.length || src[at..at + w.length] != w) {
+            throw Fail("expected a value (an object, an array, a string, a number, true, false or null)")
+        }
+        at += w.length
+    }
+    function Enter(ref this) throws JsonError {
+        depth++
+        if (depth > kJsonMaxDepth) {
+            throw Fail("arrays and objects are nested more than 512 deep")
+        }
+    }
+    function Array(ref this) -> dynamic throws JsonError {
+        try Enter()
+        at++
+        dynamic list = DynamicList()
+        SkipSpace()
+        if (at < src.length && src[at] == 93) {
+            at++
+            depth--
+            return list
+        }
+        while (true) {
+            list.Push(try Value())
+            SkipSpace()
+            if (at >= src.length) {
+                throw Fail("expected `,` or `]`, found the end of the text")
+            }
+            unsigned char c = src[at]
+            at++
+            if (c == 93) {
+                break
+            }
+            if (c != 44) {
+                at--
+                throw Fail("expected `,` or `]`")
+            }
+        }
+        depth--
+        return list
+    }
+    function Object(ref this) -> dynamic throws JsonError {
+        try Enter()
+        at++
+        dynamic map = DynamicMap()
+        SkipSpace()
+        if (at < src.length && src[at] == 125) {
+            at++
+            depth--
+            return map
+        }
+        while (true) {
+            SkipSpace()
+            if (at >= src.length || src[at] != 34) {
+                throw Fail("expected a key in quotes")
+            }
+            unsigned long keyAt = at
+            string key = try Text()
+            SkipSpace()
+            if (at >= src.length || src[at] != 58) {
+                throw Fail("expected `:` after the key")
+            }
+            at++
+            dynamic value = try Value()
+            unsafe {
+                ptr<MapStore> m = map.whole as ptr<MapStore>
+                if (m[0].Find(key.AsStr()) >= 0) {
+                    at = keyAt
+                    throw Fail("this key is already in the object (keys must be different)")
+                }
+                m[0].Append(key, value)
+            }
+            SkipSpace()
+            if (at >= src.length) {
+                throw Fail("expected `,` or `}`, found the end of the text")
+            }
+            unsigned char c = src[at]
+            at++
+            if (c == 125) {
+                break
+            }
+            if (c != 44) {
+                at--
+                throw Fail("expected `,` or `}`")
+            }
+        }
+        depth--
+        return map
+    }
+    // A string in quotes (RFC 8259 section 7), `at` on the opening quote: its text, escapes turned into characters.
+    // The bytes must be UTF-8 (section 8.1); control characters must be escaped; \u escapes of a UTF-16 surrogate pair
+    // make one character, and a surrogate without its pair is refused (UTF-8 cannot hold it).
+    function Text(ref this) -> string throws JsonError {
+        at++
+        string out = string("")
+        unsigned long run = at
+        while (true) {
+            if (at >= src.length) {
+                throw Fail("this string has no closing quote")
+            }
+            unsigned char c = src[at]
+            if (c == 34 || c == 92) {
+                unsafe {
+                    out.AppendBytes(src.Data() + run, at - run)
+                }
+                at++
+                if (c == 34) {
+                    return out
+                }
+                try Escape(ref out)
+                run = at
+            } else if (c < 32) {
+                throw Fail("a control character in a string must be written as an escape (\\n, \\t, \\u0001, ...)")
+            } else if (c < 128) {
+                at++
+            } else {
+                try Utf8()
+            }
+        }
+        return out
+    }
+    // One UTF-8 character of 2 to 4 bytes at `at` (Unicode 15 table 3-7: no overlong forms, no surrogates, at most
+    // U+10FFFF), stepped over.
+    function Utf8(ref this) throws JsonError {
+        unsigned char c = src[at]
+        unsigned long n = 0
+        unsigned char lo = 128
+        unsigned char hi = 191
+        if (c >= 194 && c <= 223) {
+            n = 1
+        } else if (c == 224) {
+            n = 2
+            lo = 160
+        } else if ((c >= 225 && c <= 236) || c == 238 || c == 239) {
+            n = 2
+        } else if (c == 237) {
+            n = 2
+            hi = 159
+        } else if (c == 240) {
+            n = 3
+            lo = 144
+        } else if (c >= 241 && c <= 243) {
+            n = 3
+        } else if (c == 244) {
+            n = 3
+            hi = 143
+        } else {
+            throw Fail("the text is not valid UTF-8")
+        }
+        if (at + n >= src.length) {
+            throw Fail("the text is not valid UTF-8")
+        }
+        unsigned char second = src[at + 1]
+        if (second < lo || second > hi) {
+            throw Fail("the text is not valid UTF-8")
+        }
+        for (unsigned long k = 2; k <= n; k++) {
+            unsigned char b = src[at + k]
+            if (b < 128 || b > 191) {
+                throw Fail("the text is not valid UTF-8")
+            }
+        }
+        at += n + 1
+    }
+    // After a backslash: the escaped character, added to `out`.
+    function Escape(ref this, ref string out) throws JsonError {
+        if (at >= src.length) {
+            throw Fail("this string has no closing quote")
+        }
+        unsigned char c = src[at]
+        at++
+        if (c == 34 || c == 92 || c == 47) {
+            out.PushByte(c)
+        } else if (c == 98) {
+            out.PushByte(8)
+        } else if (c == 102) {
+            out.PushByte(12)
+        } else if (c == 110) {
+            out.PushByte(10)
+        } else if (c == 114) {
+            out.PushByte(13)
+        } else if (c == 116) {
+            out.PushByte(9)
+        } else if (c == 117) {
+            unsigned int u = try Hex4()
+            if (u >= 0xDC00 && u <= 0xDFFF) {
+                at -= 6
+                throw Fail("a \\u escape of a low surrogate without a high surrogate before it")
+            }
+            if (u >= 0xD800 && u <= 0xDBFF) {
+                if (at + 1 >= src.length || src[at] != 92 || src[at + 1] != 117) {
+                    at -= 6
+                    throw Fail("a \\u escape of a high surrogate without a low surrogate after it")
+                }
+                at += 2
+                unsigned int low = try Hex4()
+                if (low < 0xDC00 || low > 0xDFFF) {
+                    at -= 12
+                    throw Fail("a \\u escape of a high surrogate without a low surrogate after it")
+                }
+                u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00)
+            }
+            out.Push(u as char)
+        } else {
+            at--
+            throw Fail("an unknown escape (one of \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX)")
+        }
+    }
+    function Hex4(ref this) -> unsigned int throws JsonError {
+        if (at + 4 > src.length) {
+            throw Fail("\\u needs four hex digits")
+        }
+        unsigned int v = 0
+        for (unsigned long k = 0; k < 4; k++) {
+            unsigned char c = src[at + k]
+            unsigned int d = 0
+            if (c >= 48 && c <= 57) {
+                d = (c - 48) as unsigned int
+            } else if (c >= 97 && c <= 102) {
+                d = (c - 87) as unsigned int
+            } else if (c >= 65 && c <= 70) {
+                d = (c - 55) as unsigned int
+            } else {
+                at += k
+                throw Fail("\\u needs four hex digits")
+            }
+            v = v * 16 + d
+        }
+        at += 4
+        return v
+    }
+    // A number (RFC 8259 section 6): -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?. Without a fraction or an
+    // exponent, and fitting a long, it is a long; otherwise the nearest double. -0 is the double -0.0 (a long has no
+    // negative zero). A number too large for a double is refused.
+    function Number(ref this) -> dynamic throws JsonError {
+        unsigned long start = at
+        if (src[at] == 45) {
+            at++
+        }
+        if (at >= src.length || src[at] < 48 || src[at] > 57) {
+            throw Fail("expected a digit after `-`")
+        }
+        if (src[at] == 48) {
+            at++
+            if (at < src.length && src[at] >= 48 && src[at] <= 57) {
+                throw Fail("a number cannot start with 0 followed by more digits")
+            }
+        } else {
+            SkipDigits()
+        }
+        bool whole = true
+        if (at < src.length && src[at] == 46) {
+            at++
+            if (at >= src.length || src[at] < 48 || src[at] > 57) {
+                throw Fail("expected a digit after `.`")
+            }
+            SkipDigits()
+            whole = false
+        }
+        if (at < src.length && (src[at] == 101 || src[at] == 69)) {
+            at++
+            if (at < src.length && (src[at] == 43 || src[at] == 45)) {
+                at++
+            }
+            if (at >= src.length || src[at] < 48 || src[at] > 57) {
+                throw Fail("expected a digit in the exponent")
+            }
+            SkipDigits()
+            whole = false
+        }
+        string_view t = src[start..at]
+        if (whole) {
+            long v = 0
+            if (t == "-0") {
+                return FromDouble(-0.0)
+            }
+            if (text.ParseI64(t, ref v)) {
+                return FromLong(v)
+            }
+        }
+        double d = 0.0
+        int status = text.ParseF64Status(t, ref d)
+        if (status == 2 && math.IsInf(d)) {
+            at = start
+            throw Fail("this number is too large for a double")
+        }
+        return FromDouble(d)
+    }
+    function SkipDigits(ref this) {
+        while (at < src.length && src[at] >= 48 && src[at] <= 57) {
+            at++
+        }
+    }
+}

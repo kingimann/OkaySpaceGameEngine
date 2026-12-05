@@ -453,6 +453,10 @@ i32 main() {
 
 ### 2.5 Where the dynamic value fits
 
+(Built differently on 2026-12-04, section 62: a native program has no VM, so `dynamic` is a tagged value written in
+OkayScript in okay.dynamic, not the VM's `okayscript::Value`. Passing values across the boundary to the script VM, as
+planned below, is not built yet.)
+
 `dynamic` is the same value the VM uses (`okayscript::Value`), so a module function can take and return script data.
 A script file calls `export`ed module functions; arguments are converted at the boundary (`f32` to a script number,
 `String` to text, a struct to a map) by code the compiler writes for each exported function. A module never sees the
@@ -1230,7 +1234,8 @@ section 19. Still outside CMake, CI and releases (rule 24a). OkayCodegen was not
   statements, then leaves the switch; an empty case is an error (OS2026) and `case 1, 2:` shares a body. Duplicate
   values or two `default`s are OS2025. Lowered as a chain of compares (no jump table).
 - **Arrays `T[N]`** (values; dims are C-style: `i32[3][2]` is 3 arrays of 2), literals `[a, b]`, copy on assignment,
-  at most 1 MiB per array type (OS2021). **Slices `T[]`** (16 bytes: pointer and length) are views made from an array
+  at most 1 MiB per array type (OS2021; since section 56 up to 1 GiB, over 1 MiB only as a module variable).
+  **Slices `T[]`** (16 bytes: pointer and length) are views made from an array
   or a range `a[lo..hi]`, `a[..hi]`, `a[lo..]`, `a[..]`; `.length` is `u64`. Slices may only be locals and parameters;
   as a field, element, module variable or result they are OS2011 (stage 5, borrows). **`foreach (x in e)`** and
   `foreach (i, x in e)` over arrays and slices; the names are read-only.
@@ -1641,7 +1646,7 @@ error) is not done: it needs weak undefined symbols in our object writer.
   a parameter), Worley2/3 (returns the 12-byte `WorleyResult` in xmm0:xmm1), Sample2/3 and the layered functions
   (fBm, ridged, turbulence; `FractalParams` by value: rdi plus xmm0). The seed is the first argument (no methods yet).
   Same operations in the same order, so the same bits; the comparison found no difference to explain.
-- **Comparison test:** `tests/interop/noise_compare.cpp` links the C++ header and the OkayScript object into one
+- **Comparison test:** `tests/okayscript_compare/interop/noise_compare.cpp` links the C++ header and the OkayScript object into one
   program and calls both on 100,000 pseudo-random cases per function (seeds, coordinates with fractions, whole numbers,
   -0.0, values beside lattice lines, values up to ±500,000; octaves from -2 to 17, so both clamps run). Results:
   `hash` integers equal and `value2 value3 perlin2 perlin3 simplex2 simplex3 worley2 worley3 layer2 layer3` 0 of
@@ -1946,14 +1951,14 @@ the work in progress on 2026-12-02 (agents report into sections 20 to 22).
 | 14 | `okay.fs`, `okay.os`: args, env, clocks, files, folders, processes | 7 | Scene Files, Core, tools, export | done (section 28): args, environment, clocks, sleep, exit, Run with captured output, current folder, CPU count; files (whole, an owned `File`), Stat, folders, rename, remove, listing, path text; on linux-x64, linux-arm64 and windows-x64 (kernel32 through `okay.os.layer`); real Windows and ARM64 runs unverified until `okaycodegen-run`; errors are `os.IoError` since row 13 (section 35) |
 | 15 | `class` with reference counts and `weak` | 7 | Scene, Net, Launcher, VM objects | done (section 38): `class` and `shareable class`, counts, `weak` fields read as `T?`, borrowing read parameters, the debug leak report, atomic counts and thread checks for shareable classes; on all three targets and in `--emit obj`; a 100,000-node scene graph matches std::shared_ptr's checksums at about its speed |
 | 16 | Threads, `Atomic<T>`, locks, channels, parallel-for, thread-local storage | 10 | Jobs, physics, software rasterizer, NavMesh bake, audio, okay-build | done (section 30): `spawn`/`Join`, `okay.sync` (Atomic, Mutex, Channel, Shared), `thread.ParallelFor`, `threadlocal`, the Transferable/Shareable and race checks, on all three targets; spawning a closure is next (the entry function of 30.1 is where it plugs in) |
-| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | with 1, later part |
+| 17 | Dynamic library loading and calls through function tables; COM-style calls | 9 | GL loading, D3D, WASAPI, ALSA | done (section 60): `okay.dylib` (Open, Library.Symbol, Library.Close, `LibraryError`), an address turned into a C function pointer with `as` in `unsafe`, `mem.TableSlot` for COM-style methods; Windows programs and objects through kernel32, Linux x64 and ARM64 objects through the host's dlopen; a Linux program has no C library, so it is refused there (OS2040); real Windows and ARM64 runs unverified until `okaycodegen-run` |
 | 18 | Operator overloading | new (23.4) | Math, physics, okay-cc, okay-ms | done (section 29) |
 | 19 | Default argument values | new (23.4) | most engine APIs | done (section 29) |
 | 20 | Compile-time choices per OS and build option | new (23.4) | Platform, Jobs, Memory | done (section 48): `when` on os, arch, release, debug |
-| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | after 11 (optimizer) |
-| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | after 16 |
-| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | with 9 |
-| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | after 15 |
+| 21 | Tables computed at compile time (`constexpr` tables, e.g. CRC) | new (23.4) | file readers, audio | done (section 57): a module variable's starting value may be a call, run while compiling; methods, `match` and the heap inside it not yet |
+| 22 | SIMD vector types | new (23.4) | software rasterizer (and crypto, which is not moved) | done (section 61): ten 16-byte vector types with operators, lanes, masks, select, min/max, sqrt, sums, shuffles, loads and stores; SSE2 on x64 and NEON on ARM64 through OkayCodegen's IR; `raster_bench` 1.35 to 1.47x of g++ -O2 |
+| 23 | Arrays over 1 MiB, growable byte buffers | 5 | linkers, object writers | done (section 56): array types up to 1 GiB, module variables over 1 MiB in memory mapped at start; `List<unsigned char>` is the growable buffer (section 22) |
+| 24 | `dynamic` values inside module code | later | Visual Scripting, dialogue, JSON | done (section 62): `dynamic` is okay.dynamic's tagged value (null, bool, long, double, string, list, map with keys in order), with literals and conversions, `as` checked while running, `d[i]`/`d["key"]`, operators, `foreach`, `print`, and JSON text both ways (`ParseJson` throws `JsonError` with line and column, `ToJson`); a script VM value is not passed across yet (2.5) |
 | 25 | Floats in registers, inlining (speed of maths loops) | 11 | rendering, physics, animation, audio | the optimizer agent (OkayCodegen) |
 
 ### 23.3 First comparative ports
@@ -1965,11 +1970,11 @@ it and the switch is made in the same change that deletes the C++ copy (rules 17
 
 | Order | Code | Lines | Needs | C++ test |
 |---|---|---|---|---|
-| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) or PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp` |
-| 2 | CRC32 and Adler32 (`Core/Inflate.hpp:525-556`) | 32 | C interop | `tests/test_brotli.cpp:50-68` |
-| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp` |
-| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `okay.math` | `tests/test_math_geometry.cpp:157-208` |
-| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp` |
+| 1 | Noise (`engine/include/okay/Math/Noise.hpp`) and PCG32 (`Core/Rng.hpp`) | 273 / 183 | C interop, wrapping ops, sqrt | `tests/test_math_geometry.cpp` (TestNoise), `tests/test_random_extras.cpp`; Noise done 2026-12-02 (section 21.5); PCG32 done 2026-12-04 (section 59: `okayscript/engine/core/rng.okay`, the same numbers and state text, Gaussian within 1 ulp; NextUInt32 1.9 times slower with `--release`) |
+| 2 | CRC32 and Adler32 (`Core/ImageWrite.hpp` Crc32, `Core/Inflate.hpp` Adler32) | 32 | C interop | `tests/test_brotli.cpp:50-68`; done 2026-12-04 (section 59: `okayscript/engine/core/checksum.okay`, the same values; CRC-32 as fast, Adler-32 1.2 times slower with `--release`) |
+| 3 | Base64 (`Core/Base64.hpp`) | 157 | C interop, slices | `tests/test_base64.cpp`; done 2026-12-04 (section 59: `okayscript/engine/core/base64.okay`, the same bytes and answers; 0.5 to 1.6 times the C++ time with `--release`) |
+| 4 | AABB and ray tests (`Math/Bounds.hpp`) | 135 | `okay.math` | `tests/test_math_geometry.cpp:157-208`; done 2026-12-04 (section 59: `okayscript/engine/math/bounds.okay`, the same bits; Raycast 1.4 times slower with `--release`) |
+| 5 | UTF-8 (`Core/Utf8.hpp`), merged with `core.okay`'s `Utf8Decode`/`Utf8Encode` so one copy is left | 263 | C interop | `tests/test_utf8.cpp`; done 2026-12-04 (section 59: `okayscript/engine/core/utf8.okay` on okay.core's decoder and encoder, now the only ones; the same results; 0.7 to 1.3 times the C++ time with `--release`) |
 | 6 | The OkayScript lexer (`okayscript/src/Lexer.cpp`), the first self-hosting step (9.2) | 280 | enums, `List`, `String`, number parsing | `okayscript/tests/test_lexer.cpp`; done 2026-12-03 (section 27: `okayscript/native/selfhost/lexer.okay`, same token dump as the C++, 15 to 23 times slower) |
 
 ### 23.4 Decisions taken (defaults; the owner can change them)
@@ -1989,7 +1994,7 @@ Features no stage had planned. Picked by rule 1 (safe default, said, carried on)
   (`==`, `!=`), `Compare` (one method for `<`, `<=`, `>`, `>=`), `Get` and `At` (`x[i]`, to read and to change).
 - **Thread-local storage:** a `threadlocal` global, with threads (stage 10).
 - **SIMD:** built-in vector types (`f32x4`, `i32x4`...) with element-wise operators, lowered to SSE2 and NEON, after
-  threads. No copies of C intrinsic names.
+  threads. No copies of C intrinsic names. Built (section 56).
 - **Compile-time tables:** functions the compiler can run at compile time, after the optimizer; until then a table is
   filled once at start.
 
@@ -2224,7 +2229,7 @@ lane) and are not changed.
 
 ### 26.2 Results (linux-x64, as run, a shared machine with load 2 to 7 from other agents)
 
-Noise (`okayscript/native/tests/interop/noise_compare.cpp`, ns per call, best of the internal 5 runs, twice; old =
+Noise (`tests/okayscript_compare/interop/noise_compare.cpp`, ns per call, best of the internal 5 runs, twice; old =
 before this change, `claude/okaycodegen-opt` merged with the interop and okay.math work). Output still equals
 `noise_compare.out`: 0 differences on 100,000 inputs per function.
 
@@ -2600,7 +2605,7 @@ this design note; no other compiler's or language's code or names were used.
 ### 29.2 The Vec3 port and comparison
 
 `okayscript/engine/math/vec3.okay` ports `okay::Vec3` with the operators and a default argument (`SmoothDamp`'s
-`maxSpeed`). `tests/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
+`maxSpeed`). `tests/okayscript_compare/interop/vec3_compare.cpp` (in `run_interop.sh`) calls 23 functions of both on 100,000 random
 inputs each (zero vectors, values near `Mathf::Epsilon`, large values, negative zero): **0 differ** on every
 function, bit for bit. Not ported: Angle, SignedAngle and Slerp (they use the C library's acos, sin and cos, which
 okay.math does not match bit for bit).
@@ -4437,8 +4442,581 @@ files written before the change load, with their cast words renamed on read (`ok
 rewritten with `scripts/okayscript_migrate_types.py` (code, expected messages, Markdown). Function and method names
 that contain an old type name (`ParseI64`, `AppendF64`, `AsStr`, `HashU64`, `SinF32`, ...) are not renamed: the owner
 decides (listed in the wiki, Standard Library Reference, "Names kept for now").
+## 56. Arrays over 1 MiB (2026-12-04)
 
-## 56. `function Name(...) -> type`, `constructor` and `destructor` (2026-12-05)
+Row 23 of 23.2. An array type (and a struct) may now take up to 1 GiB; before, 1 MiB was the limit of every array
+type. Where such a value may live:
+
+- **Module variables over 1 MiB** live in memory the program maps when it starts: the data item is one 8-byte word,
+  and `main` fills it with zeroed pages from okay.mem's `OsMap` (mmap on Linux, VirtualAlloc on Windows, through the
+  one table of OS calls) before anything else runs. Every use loads that address first (one load, then the same code
+  as for any module variable). So a program with `unsigned char[16777216] buffer` is about 190 KB, not 16 MiB, on all three
+  targets. Such a variable starts as zeros and takes no starting value; it cannot be `threadlocal` (each thread would
+  need its own copy) or hold values that need cleanup, and it is not done yet in `--emit obj` objects (the host's
+  program has no start of ours to map it): each is refused with OS2021.
+- **Locals, parameters and results** stay at most 1 MiB, as they live on the stack (OS2021 names the variable and
+  says what to do instead: a module variable, a List, or lending with `ref`, which passes only the address). A `ref`
+  parameter of a large array type is allowed.
+- Array literals stay at most 1 MiB (they are built on the stack).
+
+Growable byte buffers, the other half of row 23, are `List<unsigned char>` (section 22).
+
+Tests: `run/big_global.okay` (a 16 MiB buffer, a 2.4 MB table passed with `ref`, a struct with a 4 MiB array; reads,
+writes and the starting zeros) on all three targets and with `--release`; `bad/big_local`, `bad/big_param`,
+`bad/big_global_init`, `bad/big_threadlocal`.
+
+**Written from** the mmap(2) and VirtualAlloc behaviour okay.mem already uses (design note 22); our own code. Possible IP
+conflicts: none found.
+
+## 57. Tables computed while compiling (2026-12-04)
+
+Row 21 of 23.2. A module variable's starting value may now be a call of a function of the program:
+`unsigned int[256] crcTable = MakeCrcTable()`. The checker runs the call after every body is checked (`CompileTime.cpp`), on
+the checked syntax tree, and puts the result's bytes in the program's data, so nothing runs when the program starts and
+the table costs no start-up time (file readers and audio decoders build their tables this way).
+
+- **How it runs:** an interpreter over the checked tree. Every value is a byte array laid out as in memory, so structs,
+  arrays, nested arrays and struct literals with default field values come out exactly as the compiled code would see
+  them. Integer arithmetic is checked as in a debug build (overflow, division by zero, shifts too far, array bounds);
+  floats are IEEE 754 single or double, as the targets compute them (no fused multiply-add, the same rounding).
+- **What it may use:** locals, parameters, arrays, structs, `if`, `while`, `for`, `do`, `switch`, `break`, `continue`,
+  `return`, calls of other functions of the program (also recursive, up to 1,000 deep), casts and constants.
+- **What it refuses**, with OS2020 "while running this at compile time: ..." at the exact place: reading or changing
+  another module variable (only constants are known then), methods, `unsafe` code and pointers, functions that throw,
+  `match`, lambdas, the heap (`List`, `string`, classes) and system calls; a panic (the message is the one the
+  program would print); more than 20,000,000 steps (about 2 seconds here); calls nested over 1,000 deep. A
+  starting value that is a call inside a larger expression (`five() + 1`) is still OS2020 (only a whole call is run).
+- Module variables over 1 MiB (section 56) still start as zeros: a computed table must fit in 1 MiB.
+
+Not done yet (listed, not dropped): methods, `match` and enums, and `List`/`string` inside a compile-time call (they
+need the heap model in the interpreter). They are the next step of row 21 when an engine port needs them.
+
+Tests: `run/compile_time_table.okay` (the CRC-32 table, checked against hand-worked entries 1, 128 and 255 and the CRC
+of "hello"; a struct with a default-free literal computed from a loop) on all three targets; `bad/ct_panic`,
+`bad/ct_forever`, `bad/ct_global`; `bad/global_not_constant` now uses `five() + 1`.
+
+**Written from** the language's own rules (sections 2, 3.2 and 22) and IEEE 754; our own code. Possible IP conflicts:
+none found.
+## 58. A panic hook for the program an object is linked into (2026-12-04)
+
+Needed before any engine system written in OkayScript can be a verified replacement (the migration tracker,
+`docs/status/okayscript_migration.md`): a failed check inside OkayScript code linked into the engine ended the
+process at once (section 21.3), so the engine could not log it or write its crash report.
+
+- `okayscript build --emit obj --panic-hook` makes the object's panics call the host's
+  `extern "C" void okayscript_panic(const char* message, unsigned long messageLength, const char* file,
+  unsigned long fileLength, long line, long column)` after the usual text on standard error. If the hook returns, the
+  process ends with exit code 70 as before; the hook may also end it itself.
+- How: a new build constant `panic_hook` for `when` (design note 48), true only with `--panic-hook`; okay.core declares
+  the hook and calls it inside `when panic_hook { }`, so an object built without the option, and every executable,
+  compiles to the same code as before. `--panic-hook` without `--emit obj` is a usage error (a program of ours handles
+  its own panics).
+- Not done: a weak symbol (so the hook could be optional in one object), and turning a panic into an error the engine
+  recovers from (the OkayScript frames would need cleanup on the way out). The engine's hook logs, writes the crash
+  report and ends the process.
+
+Tests: `interop/panic_hook` (the host's hook sees the message and place; exit code 70) on linux-x64, the shared-library
+run and the Windows stand-ins.
+
+**Written from** our own section 21.3; our own code. Possible IP conflicts: none found.
+
+## 59. Comparative ports 2 to 5 and PCG32 (2026-12-04)
+
+Rows 1 to 5 of 23.3. Five more pieces of the engine written in OkayScript, each linked into one C++ test program with
+the C++ original (`okayscript build --emit obj`, section 21) and run on the same random inputs. The engine keeps running
+its C++ copies; no engine C++ file or CMake file changed.
+
+| Port (OkayScript file) | C++ original | Test program (`okayscript/native/tests/interop/`) | What is compared |
+|---|---|---|---|
+| `okayscript/engine/core/checksum.okay` | `okay::ImageWrite::Crc32` (`Core/ImageWrite.hpp`), `okay::inflate::detail::Adler32` (`Core/Inflate.hpp`) | `checksum_compare` | 20,000 buffers (every length 0 to 63, a tenth longer than Adler-32's 5552-byte run, 40,000 bytes of 0xFF), whole and continued over two pieces; the check values of "123456789" |
+| `okayscript/engine/core/base64.okay` | `okay::base64` (`Core/Base64.hpp`) | `base64_compare` | 50,000 encodes (both alphabets, with and without padding) and 50,000 texts for each of the three decoders: good, broken (a character changed, added or removed, line breaks, an extra '='), random |
+| `okayscript/engine/math/bounds.okay` | `okay::Bounds` / `okay::AABB` (`Math/Bounds.hpp`) | `bounds_compare` | 14 functions on 100,000 cases: empty, flat and huge boxes, NaN and infinities, rays with zero, axis-parallel and unnormalised directions, starts inside, TRS, perspective and random matrices for Transform |
+| `okayscript/engine/core/utf8.okay` | `okay::utf8` (`Core/Utf8.hpp`) | `utf8_compare` | 15 functions on 50,000 texts: well-formed characters of every length mixed with every broken kind (lone continuation bytes, cut-short sequences, overlong forms, encoded surrogates, values above U+10FFFF, C0/C1/F5..FF, random bytes) |
+| `okayscript/engine/core/rng.okay` | `okay::Rng` (`Core/Rng.hpp`, PCG32) | `rng_compare` | 2,000 generator pairs (random seeds and streams, 0, all ones) drawing 50 times each through every function, the state text after every draw, forks by number and by name, SetState on 9 broken texts |
+
+**Results, as run here** (linux-x64; `run_interop.sh` also on the windows-x64 objects through the stand-ins, as a shared
+library, and with `--release`; the linux-arm64 objects are built, their run is the ARM64 job's): every function gives
+**0 differences**: the same integers, the same bytes, the same float bits (a NaN result only has to be a NaN in
+`bounds_compare`: which operand's NaN an instruction keeps is not the source's choice; none differed). Gaussian goes
+through log, cos and sqrt, okay.math's on one side and the C library's on the other, so it is allowed 1 ulp: all 7,765
+draws were exact. Each test was seen failing first: `utf8_compare` against the okay.core decoder as it was (18,354 of
+50,000 walks differ: it read a broken sequence as one byte), and each of the others with one rule broken on purpose
+(Adler-32 modulo 65520: 19,709 differ; a CRC polynomial bit: 19,987; Base64's leftover-bits rule: 2,368; the slab
+test's `>`: 5,853; Below without its rejection step: 9,460 draws). A test cannot pass by seeing only one answer: the
+strict decoders, IsValid and Raycast print whether both outcomes were seen.
+
+**Time** (`OKAY_INTEROP_TIMING=1`, best of 5, ns per byte or per call; a shared 4-core machine with a load of about 10
+from other builds, so differences under about 30% are noise; C++ is g++ -O2):
+
+| Work | C++ | OkayScript debug | ratio | OkayScript `--release` | ratio |
+|---|---|---|---|---|---|
+| CRC-32, 1 MiB | 2.8 ns/byte | 2.8 | 1.00 | 2.8 | 0.99 |
+| Adler-32, 1 MiB | 0.38 | 0.88 | 2.29 | 0.48 | 1.24 |
+| Base64 encode, 1 MiB | 1.6-1.7 | 1.04 | 0.63 | 0.81 | 0.48 |
+| Base64 decode lenient, 1 MiB | 0.6 | 1.41 | 2.44 | 1.01 | 1.63 |
+| Base64 decode padded, 1 MiB | 17-22 (it grows a std::vector) | 31.8 | 1.89 | 26.5 | 1.18 |
+| Bounds Raycast (409,600 rays) | 45-47 ns/call | 102 | 2.16 | 61 | 1.36 |
+| UTF-8 Length, 1 MiB | 4.8-8.5 ns/byte | 11.9 | 2.49 | 9.3 | 1.10 |
+| UTF-8 IsValid, 1 MiB | 5.1-8.8 | 12.6 | 2.49 | 5.9 | 0.67 |
+| UTF-8 ToUtf32, 1 MiB | 4.4-8.5 | 12.2 | 1.43 | 5.6 | 1.25 |
+| Rng NextUInt32 (10,000,000) | 1.81 ns/call | 6.44 | 3.56 | 3.41 | 1.88 |
+
+With `--release` every port is within 2x of the C++. The debug builds are slower mostly from their overflow checks on
+`+` and `*` (Adler-32's sums, the loop counters) and from calls the optimizer leaves (NextUInt32 through a `ref this`
+pointer). The base64 encoder was 10.6 times slower in its first version, which picked each character with a chain of
+`if`s; it now indexes the alphabet's text, as the C++ does.
+
+**UTF-8: one decoder and one encoder.** okay.core's `Utf8Decode` and `Utf8Encode` were the language's copies (`foreach`
+over a str, okay.text); the engine port is built on them instead of carrying its own, and the self-hosted lexer's own
+decoder (`DecodeUtf8At` in `okayscript/native/selfhost/lexer.okay`) now calls `Utf8Decode` too. To give the engine's
+results, two rules changed: a broken sequence now takes its maximal subpart (the bytes that were right so far, at least
+one; Unicode section 3.9), not always one byte, so a cut-short character is one U+FFFD and not one per byte; and
+`Utf8Encode` writes U+FFFD for a surrogate or a value above U+10FFFF (a `char` is always a scalar, so `print` and
+`string.Push` are unchanged). `Utf8Decode` with 0 bytes left gives 0 and takes 0. Valid text is decoded by the same
+straight-line code as before (the broken case goes to a new `Utf8BrokenLength`); the benchmark check
+(`tests/bench/bench_check.py`, arm64 counts) shows +0.00% on all 12 benchmarks. `okay.text`'s `AppendUtf16(List<u16>,
+str)` told a broken byte from a real U+FFFD by its length of 1; it now checks for the three bytes EF BF BD. New run test
+`tests/run/utf8_broken.okay` (its output worked out by hand): broken sequences of 1, 2 and 3 bytes, a cut-short end,
+nothing left, and the encoder on surrogates and U+110000. The selfhost comparison still gives the same token dump as
+the C++ lexer.
+
+**How the ports look.** Each keeps the C++ structure and order of operations (rule: same results first), as plain
+functions over `ptr<unsigned char>` and a length inside `unsafe`, with methods where the C++ has an object (`Bounds`, `Rng`:
+`Rng(seed, stream)` through `Init`), default arguments where the C++ has them, and an `export "C"` function per entry
+point for the test. The CRC-32 and Base64 tables are made on the first call (the language has no values computed while
+compiling); every call makes the same table, so two threads that both make it write the same numbers. `compare_util.hpp`
+gained the shared input sequence, count line and timing helpers the five tests use (no test carries its own copy).
+
+**Compiler gaps found** (not changed here; candidates for the list in 23.2):
+- No package root for imports: `engine.math.bounds` cannot `import engine.math.vec3`, its neighbour, because a module
+  `a.b.c` is looked for at `a/b/c.okay` beside the importing file or the program, which for a file in
+  `okayscript/engine/math/` is `okayscript/engine/math/engine/math/vec3.okay`. So `bounds.okay` declares the three-float
+  `Vec3` layout itself (needed at the C boundary anyway) and writes its few vector steps per component, including
+  Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
+- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
+- No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
+- An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 56); none of these needed one.
+
+**Not done.** Rng's `Shuffle` and `Choose` are templates over any container in C++; the port has `ShuffleI32` over
+`int`s and leaves `Choose` (one call of `Below`) to the caller. `Fork(const char*)` is `ForkNamed(string_view)` and, at the C
+boundary, a pointer and a length. `okay::utf8::ToWide`/`FromWide` (the platform's wchar_t) are not ported: OkayScript
+has no wchar_t; ToUtf16/ToUtf32 are what they call. Bounds keeps C++'s `Encapsulate`, `Expand` overloads under
+`EncapsulatePoint`/`Encapsulate` and `Expand`/`ExpandBy` (OkayScript has no overloading). `okay.text`'s
+`string.AppendUtf16` and the port's `FromUtf16` still both join surrogate pairs (one into a String, one into a buffer);
+both encode through `Utf8Encode`. Found on the way, in the engine (not changed, the engine's C++ is not this work's):
+the engine has two Adler-32 copies, `okay::inflate::detail::Adler32` (header) and `okay::ImageWrite::Adler32`
+(`engine/src/Core/ImageWrite.cpp`), the same function. Unverified: the ARM64 runs (objects built here, run in
+`okaycodegen-run`), real Windows, and the timings on a quiet machine.
+
+**Written from**: CRC-32: ISO 3309 / ITU-T V.42 (the reflected polynomial 0xEDB88320, all bits flipped at start and
+end); Adler-32: RFC 1950 section 8.2; Base64: RFC 4648 sections 3.2, 4 and 5; UTF-8 and UTF-16: RFC 3629 and RFC 2781,
+and the Unicode standard's section 3.9 for U+FFFD of maximal subparts; PCG32: M. E. O'Neill's paper (2014), SplitMix64's
+mixing function and FNV-1a as the engine's header describes them; the box and slab ray test from the engine's own C++
+and general geometry. Every file is our own code, ported from our own C++ (same structure and constants). Possible IP
+conflicts: none found (CellWidth's ranges are the engine's own, written from UAX #11's property as ranges; PCG, SplitMix
+and FNV are published algorithms, not copied code).
+### 59.6 Adler-32 at the C++ speed: 32-bit sums in one instruction (2026-12-04)
+
+Adler-32's inner loop (`a += p[i]; b += a` on `unsigned int` sums) was 9 x64 instructions a byte against g++'s 6: each
+sum was a 64-bit add into a scratch register, then a `mov r32, r32` back to keep the low 32 bits, so every sum's chain
+was two instructions long. OkayCodegen's x64 selection now folds "op t, a, b; mov.u32 d, t" (Add, Sub, And, Or, Xor,
+Mul) into one 32-bit instruction into d when the move follows at once and nothing else reads or sets t
+(`fuseLow32`, `x64/select.cpp`; `Inst::low32`): a 32-bit operation gives the low 32 bits of the 64-bit result and
+zeroes the upper half (Intel SDM vol. 1, 3.4.1.1), which is what the move kept. The loop is now `movzx; add r9d, ebx;
+add r8d, r9d; add; cmp; jb`. Adler-32 over 1 MiB: 0.92-1.05x the C++ time (three runs; was 1.24x), the same output;
+in the engine test over 16 MiB 0.97x. It now runs in the engine like CRC-32 (`Adler32` calls `okay_adler32` under
+`OKAY_OKAYSCRIPT_CHECKSUMS`, the C++ kept as `Adler32Cpp`), checked on 20,000 random buffers. ARM64's selection is separate and
+not changed by this (its Adler-32 speed is not measured: no real ARM64 machine here). bench_check compares ARM64 instruction counts only on this machine (no x64
+counter), so it shows no change; the x64 gain is the timing above.
+
+### 59.7 Inflate: the engine's DEFLATE decoder in OkayScript (2026-12-04)
+
+`okayscript/engine/core/inflate.okay` is a full port of `okay::inflate` (`engine/include/okay/Core/Inflate.hpp`): raw
+DEFLATE, zlib and one gzip member, the five options, and every error message. The engine calls it under
+`OKAY_OKAYSCRIPT_INFLATE` (`okay_okayscript_system(... NEEDS CHECKSUMS)`: it calls `okay_crc32` and `okay_adler32`, so
+it is used only with the OkayScript checksums); `RawInto`, `ZlibInto` and `Gzip` dispatch, and the C++ stays as
+`RawIntoCpp`, `ZlibIntoCpp` and `GzipCpp`. The design is the C++'s: a 10-bit direct table per code (entry = symbol,
+base, extra bits and code length), a search by length for longer codes, and the same fast path (the bit buffer topped
+up to 56 bits a symbol, up to three literals a turn, matches copied 8 bytes at a time while the output has 266 bytes
+of room). Decisions:
+
+- **The output is the caller's memory.** `okay_inflate` takes a context and a C function `grow(ctx, want)`; the
+  engine passes its `std::vector` and a template that resizes it. Not `okay.mem`: its heap lock covers only threads
+  OkayScript started, and the engine decodes on several of its own threads at once. It also saves a copy.
+- **The fixed codes are built once per stream** that has a fixed block, not at compile time: the compile-time
+  evaluator runs no pointer code (OS2020), and a module variable filled on first use would be shared by threads
+  unguarded.
+- **The table tests are written without wrapping** (`e != 0 && e < (256 << 23)`, not the C++'s `e - 1 < ...`), so
+  the code is right in a debug build (overflow panics) as well as with `--release`.
+- **Errors are codes** with their text in `Message`; `okay_inflate_message` copies the text, so the engine's `why`
+  strings are the same as before.
+
+Checked: `tests/okayscript_compare/interop/inflate_compare.cpp` (through the engine header itself, with
+`OKAY_OKAYSCRIPT_INFLATE` defined) on 4,500 whole streams (the engine's encoder, fixed-Huffman streams written by the
+test, gzip members with the optional header fields), 18,000 damaged copies (bits flipped, cut short, a byte added) and
+6,000 random inputs, each with one of six option sets: 0 differences in success, message, bytes and input used, on
+linux-x64, linux-x64-shared and the windows-x64 stand-ins; no panic on any of them. `tests/test_okayscript_systems.cpp`
+does the same in the engine build on 1,200 streams. Time on 16 MiB of zlib: 0.8-1.1x the C++ (release build, five runs
+while an engine build was running; the debug build about the same). Unverified: a real Windows run, the ARM64 run
+(objects built here, run in `okaycodegen-run`), and timings on a quiet machine.
+
+**Written from**: RFC 1950, 1951 and 1952, and our own C++ (`Inflate.hpp`, itself written from the RFCs). Our own
+code. Possible IP conflicts: none found (the length and distance tables are derived from RFC 1951's rule while
+compiling, as in the C++).
+
+### 59.8 Deflate: the engine's DEFLATE encoder in OkayScript (2026-12-04)
+
+`okayscript/engine/core/deflate.okay` ports `okay::ImageWrite::Deflate` (`engine/src/Core/ImageWrite.cpp`): hash-chain
+LZ77 (32 KiB window, chains of 48, 65,536 tokens a block), one dynamic-Huffman block per token block, stored blocks
+when smaller, the same bytes. The engine calls it under `OKAY_OKAYSCRIPT_DEFLATE`; the C++ is kept as `DeflateCpp`,
+and `ZlibCompress` stays the C++ wrapper (header, `Deflate`, `Adler32`, both of which dispatch). Decisions:
+
+- **The C++ was made reproducible first.** Its Huffman lengths came from `std::make_heap`/`pop_heap`, whose order
+  among equal weights is the standard library's own, so no port could give the same bytes without copying that
+  library's code (rule 19a). `BuildLengths` now uses Huffman's two-queue construction (leaves sorted by weight then
+  symbol, merged nodes in the order made, a leaf taken on a tie), the same in both languages. Output sizes did not
+  change (9,375,580 against 9,375,645 bytes over 400 inputs; every stream decodes back).
+- **Memory from the caller.** The output grows through the same `grow(ctx, want)` callback as Inflate's, and the hash
+  heads, chain links and tokens are in a scratch block the C++ allocates (`okay_deflate_scratch(size)` bytes): no
+  `okay.mem`, for the engine's threads (59.7).
+- **Faster pieces, same output.** Length and distance codes come from tables made while compiling (the C++ searches
+  29 bases per token), matches are compared 8 bytes at a time with an XOR (the C++ compares bytes), and the token
+  loop keeps the bit buffer in locals and stores 8 bytes at once (OkayCodegen does not inline `Writer.Put`, which the
+  C++ compiler does). Before these it was 1.2-1.4x the C++; after, 0.83-1.02x. The language gap seen on the way:
+  no bit-count functions (trailing zeros, leading zeros, population count) in okay.math; the 8-byte compare counts
+  bytes instead.
+
+Checked: `tests/okayscript_compare/interop/deflate_compare.cpp` (through the engine's own dispatch, with
+`OKAY_OKAYSCRIPT_DEFLATE` defined): 1,300 inputs, every length 0-300 and up to 400 KiB (several 65,536-token blocks),
+random, repeating, few-valued and text-like: 0 differences, all decoded back, on linux-x64, linux-x64-shared and the
+windows-x64 stand-ins. `tests/test_okayscript_systems.cpp`: 400 more, 0.83x the C++ over 8 MiB (that test built by
+hand with the three OkayScript objects; the CMake build is run by the precheck). Unverified: a real Windows run, ARM64,
+quiet-machine timings.
+
+**Written from**: RFC 1951 and our own C++. Huffman's construction with two queues is a textbook method (J. van
+Leeuwen, 1976). Our own code. Possible IP conflicts: none found.
+
+### 59.9 PNG row filtering: same bytes, not yet the speed (2026-12-04)
+
+PNG filtering got one home first: `engine/include/okay/Core/PngFilter.hpp` (`okay::png`) holds the writer's filter
+choice (`FilterRowsCpp`, moved out of `EncodePNG`) and the reader's unfiltering (`UnfilterRowCpp`, moved out of the PNG
+decoder), with one Paeth predictor where each file had its own. `FilterRows` and `UnfilterRow` dispatch to
+`okayscript/engine/core/png_filter.okay` under `OKAY_OKAYSCRIPT_PNG_FILTER`. The port sums the five candidate filters
+in one pass and writes the winner in a second (no memory of its own), and undoes Up 8 bytes at a time in a 64-bit
+word (each byte's own sum, no carry between them). `tests/okayscript_compare/interop/png_filter_compare.cpp`: the same rows and PNG files on
+1,500 images, the same unfiltered rows for every filter number 0-5 on random rows, and the image back after both, on
+linux-x64 and the windows stand-ins. Not in the engine build (rule 2b): with `--release` the filter choice is 2.1x the
+C++ and unfiltering 1.4x (Average) to 7.5x (Sub), because g++ -O2 vectorizes these byte loops. What it needs from the
+language, for section 61: vector `Load`/`Store` through a `ptr` in `unsafe` code (today an array or a slice only, and a
+`ptr` cannot be made a slice), widening `u8x16` lanes to 16 bits (the average and Paeth need 9-bit sums), and
+branch-free selects for scalar code like Paeth. **Written from**: the PNG specification (ISO/IEC 15948, section 9)
+and our own C++. Our own code. Possible IP conflicts: none found.
+
+### 59.10 Brotli: the engine's RFC 7932 decoder in OkayScript (2026-12-05)
+
+`okayscript/engine/core/brotli.okay` is a full port of `okay::brotli::Decode` (`engine/src/Core/Brotli.cpp`, used for
+WOFF2 web fonts): every meta-block kind, block switching, context maps with runs and move-to-front, the four context
+modes, NPOSTFIX / NDIRECT, the last-distance ring, static dictionary words, both options and all 36 error messages. The
+engine calls it under `OKAY_OKAYSCRIPT_BROTLI` on the `okay_brotli` library; the C++ stays as `DecodeCpp`. Decisions:
+
+- **The RFC data stays in the C++.** The static dictionary (Appendix A, 122,784 bytes) and the 121 transforms
+  (Appendix B) are not in the OkayScript file. The C++ dictionary step became one function,
+  `detail::DictionaryWord(length, wordId, dst)` (the length check, NDBITS, the transform check, the transformed word),
+  which `DecodeCpp` now calls too; the OkayScript code gets it as a C callback `word` and maps its -1 / -2 to the same
+  two messages. Every other table (insert, copy and block-count lengths, the context lookups) is worked out while
+  compiling from the RFC's rules, as the C++ does.
+- **Memory from the caller, twice.** The output grows through `grow(ctx, want)` as Inflate's does (59.7); the prefix
+  codes of a meta-block live in a second caller buffer (`std::vector` in `Decode`) through the same callback, as
+  32-bit words: a code is the offset of its 8-bit direct table, with its per-length first code, count and slot in the
+  33 words before it and its sorted symbols after it (offsets, not pointers, so growing the buffer is safe). Not
+  `okay.mem`, for the engine's threads.
+- **Speed.** The literal loop keeps the bit reader in locals and loads 8 input bytes at once (the C++ loads one at a
+  time); a literal's context is `ctxLast[mode][p1] | ctxBefore[mode][p2]` for all four modes (no branch on the mode);
+  each insert-and-copy symbol's two bases and extra-bit counts are one word from a table made while compiling. With
+  `--release`: 0.84-1.00x the C++ time (three 16 MiB stream shapes, best of 5, three runs, a machine with load about 5
+  on 4 cores); the engine test 0.91x.
+- **The panic hook got its own library.** `--panic-hook` objects call `okayscript_panic` (note 58), which was in
+  `okay_engine`; the launcher, the browser program and `test_brotli` link `okay_brotli` without the engine, so
+  `engine/src/Core/OkayScriptHost.cpp` is now the small library `okay_okayscript_host` that `okay_engine` and
+  `okay_brotli` both link (one copy; `okay::Log` is header-only).
+- **A compiler bug, worked around here and since fixed** (`CompileTime.cpp` now reads a shift's count with the count's own type; test `tests/run/compile_time_shift_count.okay`): the compile-time evaluator (note 57) reads a shift
+  count of type `int` (a literal such as `s >> 6`) with 32 stray bits on top, so `OS2020 shift past the width of
+  unsigned long (count 0x55bb00000006)`; whether it shows depends on what was in that slot (it failed on the
+  windows-x64 target every time and on linux-x64 for some statements). Smallest case: a function run while compiling
+  with `unsigned long[11] a = [...]`, `unsigned long s = 300` and `t[0] = a[s >> 6]`. Compiled code is not affected.
+  Brotli's compile-time tables use no shift (division, multiplication, a `Pow2` loop). Other compile-time tables that
+  shift by an `int` may be exposed to it.
+
+Checked: `tests/okayscript_compare/interop/brotli_compare.cpp` (through the engine's own dispatch, `OKAY_OKAYSCRIPT_BROTLI`
+defined): 2,000 random streams from `tests/brotli_writer.hpp`'s new `RandomStream` (which plans each meta-block in the
+order a decoder reads it and works out the output, so the C++ is also checked to decode each to what was written), the
+RFC's trivial-compressor streams, 12,000 damaged copies and 20,000 random byte strings, with six option sets: 0
+differences in success, message, bytes and input count, on linux-x64 (debug and `--release`), linux-x64-shared and the
+windows-x64 stand-ins (debug and `--release`); the ARM64 objects build. Every error message the C++ can reach is hit
+(the ones never hit, such as "bad block switch", cannot follow from a complete prefix code in either version). The
+failing-first run (a stub port) showed all 34,000 different. `tests/test_okayscript_systems.cpp`: 1,800 more, the same;
+`test_brotli` (1,817 checks) and `test_browser_webfont` (76) pass through the OkayScript decoder in the CMake build.
+Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole engine's CMake build (only `okay_brotli`,
+`okay_browser` and their two tests were built through CMake; the engine test was built by hand).
+
+**Written from**: RFC 7932 and our own C++ (`Brotli.cpp`, itself written from the RFC). Our own code. Possible IP
+conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
+(`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
+
+## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
+
+Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
+and call them; and it can call through a table of C function pointers, such as a COM object's (Direct3D, WASAPI) or
+the table a GL loader or a driver hands over.
+
+- **`okay.dylib`** (`okayscript/okay/dylib.okay`): `Open(path) throws LibraryError` gives a `Library`;
+  `lib.Symbol(name) throws LibraryError` gives the address (`ptr<unsigned char>`) of a function or a variable; `lib.Close()` lets
+  it go; `ErrorText(e)` says an error in words. `LibraryError` is `NotFound`, `NotALibrary`, `NoSuchSymbol`,
+  `InvalidName` (a 0 byte in a name; on Windows also text that is not UTF-8), `Closed` (Symbol or Close after Close),
+  or `Failed(string reason)` (the loader's own words: dlerror on Linux, "Windows error N"). Linux's dlopen gives only
+  words, so `NotFound` (a path with a '/' that does not exist) and `NotALibrary` (a file whose first 4 bytes are not
+  ELF's) are worked out by okay.dylib; a bare name that is not found is `Failed` with the loader's words. Every
+  function is bound when the library is loaded (RTLD_NOW). A `Library` is not closed when it goes out of scope:
+  pointers taken from it would point at code that is gone; it stays loaded until `Close` or the end of the program.
+- **An address as a C function pointer:** `addr as extern "C" (T, U) => R` inside `unsafe` (OS2009 outside), from a
+  pointer, a u64 or an i64, and back to those; one C function pointer type to another (as C allows). Anything else is
+  OS2016. The call then uses the C convention of the target, as for any C function pointer (section 41: System V,
+  the Microsoft x64 convention, AAPCS64, through the same `CallC` and `PlanCCall`).
+- **COM-style calls:** `mem.TableSlot(object, n)` (okay.mem) reads slot n of the table whose address is the object's
+  first word; it is turned into a C function pointer whose first parameter is the object and called with the object
+  first: `var release = mem.TableSlot(device, 2) as extern "C" (ptr<unsigned char>) => unsigned int` then `release(device)`. On Windows
+  x64 a COM method uses the ordinary Microsoft x64 convention, so nothing else is needed.
+
+**Where it works.** Windows: programs and objects, through kernel32's LoadLibraryW, GetProcAddress and FreeLibrary
+(okay.dylib's `extern "C"` functions are kernel32 imports, as okay.os.layer's are; Wide, Units and LastErrorCode of
+the Windows layer are public for it). Linux x64 and ARM64: objects (`--emit obj`) only, through the C library of the
+program they are linked into (dlopen, dlsym, dlclose, dlerror). A Linux program OkayScript writes is static and has
+no C library, and glibc's loader cannot be used without it (it needs the C library's start-up, its thread pointer and
+its own TLS), so `import okay.dylib` in a Linux program is refused at the import line (OS2040, saying to build an
+object). Writing our own ELF loader for such programs is possible but is not done: a library the program loads would
+still need the C library it was linked against.
+
+**Stand-ins.** In `--windows-stand-ins` programs (the tests here) LoadLibraryW knows only kernel32.dll, and its
+GetProcAddress gives the stand-ins of GetStdHandle, WriteFile, GetLastError and GetCurrentProcessId, which check the
+Microsoft x64 convention (stack alignment, shadow space, the fifth argument on the stack) as every stand-in does, so a
+call through such a pointer is checked; a file that exists is ERROR_BAD_EXE_FORMAT and other names
+ERROR_MOD_NOT_FOUND (`kernel32_standins.okay`).
+
+**Tests** (as run, linux-x64 machine, shared):
+- `run/dylib_windows.okay` (windows-x64 only, `run/NAME.only`, which `run_tests.sh` and `target_programs.sh` now
+  read): kernel32.dll opened, GetStdHandle, WriteFile (five arguments) and GetCurrentProcessId found and called through
+  pointers, a pointer to u64 and to another pointer type, then each error. Passes with `--windows-stand-ins`, with
+  `--release` and with `--no-opt`; the real .exe passes check_pe and is in the okaycodegen-run Windows list (not run
+  on Windows yet: unverified).
+- `interop/plugin` (linux-x64, linux-x64-shared, windows-x64, linux-arm64): a shared library built by the test
+  (`interop/plugin.library`; `run_interop.sh` and `interop_windows.sh` build `NAME.library` files beside the program)
+  loaded by path; integer and float functions called, its variable read and changed through its address, a COM-style
+  object made by the library and its methods called through `mem.TableSlot` (one with five arguments after the object),
+  the library closed and loaded again (its variable starts over), and every error: missing library, a text file, a
+  folder (Failed, with the loader's words), a missing name, a 0 byte in a name and a path, Symbol and Close after
+  Close. Passes on linux-x64 and in the shared-library run; the linux-arm64 objects are built here (run on ARM64 by
+  okaycodegen-run, unverified); the Windows DLL and program are built by `interop_windows.sh` only where MinGW is
+  (not here; unverified). Not in the windows-stand-ins run: the object stand-ins have no loader.
+- `interop/ctable` (all five runs, including windows-stand-ins and the ARM64 simulator with okay-cc): a COM-style
+  counter with AddRef, Release, Add and a six-argument Mix (three doubles; two arguments on the stack with the
+  Microsoft x64 convention), a plain table of three functions, and an `export "C"` function's address through u64,
+  two other pointer types and `ptr<unsigned char>`.
+- Bad programs: `cfunc_cast_needs_unsafe`, `cfunc_cast_small_int`, `dylib_linux_program`, `dylib_arm64_program`.
+
+**Speed and security.** No code a program had before changes (a cast to or from a C function pointer is the same 8
+bytes). Loading a library runs its code: a program loads what its author names, and the paths are the program's; on
+Windows a bare name follows LoadLibraryW's search, which can find a DLL in the current folder (Microsoft's "Dynamic-
+Link Library Search Order"); a program that must not do that passes a full path.
+
+**Not done.** Our own ELF loader for Linux programs (above); `RTLD_GLOBAL` and other dlopen modes, and
+LoadLibraryExW's flags; a struct through a C function pointer (section 41's limit); a typed `Symbol<T>` (a function
+pointer type cannot be a type argument yet); finding which library a name came from (dladdr).
+
+**Written from**, and IP: Microsoft's Win32 reference pages of LoadLibraryW, GetProcAddress and FreeLibrary and
+"System Error Codes"; POSIX.1-2017 dlopen, dlsym, dlclose and dlerror (RTLD_NOW 2 as the Linux C libraries define it);
+the System V gABI's ELF identification bytes; the COM binary layout (an object whose first word points to a table of
+function pointers that take the object first) as Microsoft's COM documentation describes it. Our own code. Possible
+IP conflicts: none found ("COM", "Direct3D", "WASAPI" and "ALSA" are named only to say what can be called).
+
+## 61. SIMD vector types (2026-12-04)
+
+Row 22 of 23.2. OkayScript has ten built-in vector types, each 16 bytes: `f32x4`, `f64x2`, `i8x16`, `u8x16`, `i16x8`,
+`u16x8`, `i32x4`, `u32x4`, `i64x2`, `u64x2` (lane type, then lane count). They keep these names after the C++-style type names (section 55): C++ has no
+built-in vector types to follow, and a name such as `float4` would hide the lane type's size; the lanes themselves are
+`float`, `double`, `signed char` and so on (`v[0]` of an `f32x4` is a `float`).
+
+### 61.1 What the language has
+
+- **Making a vector:** `f32x4()` (zeros), `f32x4(x)` (every lane `x`), `f32x4(a, b, c, d)` (one value per lane),
+  `f32x4.Load(arrayOrSlice, i)` (lanes `i` to `i + 3`), `f32x4.FromBits(v)` (the same 16 bytes seen as another vector
+  type). Vectors made only of constants may be module variables.
+- **Storing:** `v.Store(arrayOrSlice, i)`. Load and Store check the bounds and panic with "vector lanes out of bounds"
+  at the call.
+- **Operators, lane by lane:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes (refused on float
+  lanes, with a pointer to `FromBits`), `<< >>` by one scalar count (a constant past the lane width is refused; a
+  variable count is checked at run time: "shift count past the width of the X lanes of T"), unary `-`. `==` and `!=`
+  compare whole vectors and give a `bool`.
+- **Lanes:** `v[i]` reads a lane (a constant index is one instruction; a variable index is checked); `v[i] = x` writes
+  one. Vectors copy, pass, return and sit in structs and arrays like any other 16-byte value.
+- **Masks and choice:** `Equal`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a mask (the
+  integer vector of the same lane width, all ones where true); `mask.Select(a, b)` takes `a` where the mask is set;
+  `Any`, `All`, `Not`, `AndNot`.
+- **Maths:** `Min`, `Max`, `Abs`, `Sqrt` (float lanes), `Sum` (the horizontal add, giving one lane value).
+- **Lane order:** `Shuffle(p0, p1, ...)` picks lanes of one vector, `ShuffleWith(other, ...)` from two; every pick
+  is a constant checked against the lane count.
+- **Conversions:** `ToF32x4`, `ToI32x4`, `ToF64x2`, `ToI64x2` (float to integer truncates toward zero).
+
+Errors have their own codes and say what to use instead; 16 `bad/simd_*` tests cover them.
+
+### 61.2 IR and code
+
+The front end (Check.cpp, Lower.cpp; the SIMD functions are grouped in their own sections) turns every vector
+operation into one IR instruction `Vec` with a sub-operation, the lane width and whether the lanes are floats or
+unsigned. Vector values are 16-byte vregs in the float register class; the optimizer passes treat them like other
+values (copy propagation, coalescing, dead code, keeping them in registers instead of stack slots).
+
+- **x64 (SSE2 only, `tools/okaycodegen/x64/vector.cpp`):** each operation is the SSE2 instruction for it where one
+  exists (packed add, sub, mul, compare, min/max for the lane types SSE2 has, sqrt, shuffles, unpacks, conversions).
+  Where SSE2 has none, a lane path does the work one lane at a time through 64 bytes of scratch memory in the frame:
+  8- and 64-bit multiplies, 8-bit shifts, 64-bit arithmetic right shifts, 64-bit compares and min/max, unsigned
+  compares are done by flipping the sign bit, and i64 to f64 conversions. A function with vector code uses the
+  System V float registers xmm4 to xmm15 for values and keeps xmm0 to xmm3 for scratch; spills use 16-byte slots.
+- **ARM64 (NEON, `tools/okaycodegen/arm64/vector.cpp`):** every operation has a NEON instruction or a short sequence
+  (the three-same, two-register-misc, across-lanes, copy, shift-by-immediate and TBL groups; 64-bit multiplies take
+  the lane path). v0 to v7 are scratch; vector values are not kept across calls (AAPCS64 keeps only the low 64 bits
+  of v8 to v15), so they live in 16-byte slots there.
+- **Windows x64** uses the same x64 code with the Microsoft register split: xmm6 to xmm15 hold values across calls,
+  and the prologue saves all 16 bytes of each one it uses.
+
+Every encoding was written from the Intel SDM volume 2 and the Arm ARM A64 Advanced SIMD tables, and the bytes were
+checked against hand-worked values. The ARM64 simulator in `tools/okaycodegen/tests/arm64_sim.hpp` gained those NEON
+groups so the ARM64 code is run here.
+
+### 61.3 Tests and speed
+
+- `run/simd_int`, `run/simd_float`, `run/simd_memory`: every operation on every type, with expected output worked
+  out by hand and by small generators (bits of float results from IEEE 754 rounding); all pass on linux-x64,
+  linux-arm64 (simulated) and windows-x64 (Linux stand-ins), each in debug, `--release` and `--no-opt`.
+- `panic/simd_load_bounds`, `panic/simd_store_bounds`, `panic/simd_shift_count`.
+- `compare/raster_bench`: 60 rounds of 20,000 triangles into a 256x256 buffer, 4 pixels at a time with `f32x4`
+  edge functions, against the engine's own C++ `TriangleSpan.hpp` with g++ -O2: same checksums, 1.35 to 1.47 times
+  the C++ time (within the 2x target, rule 2b). The geometric mean of all 13 benchmarks stays 1.05. `bench_check`
+  has it in its baseline; no other benchmark changed.
+
+### 61.4 Not done yet
+
+- Conversions u64 to and from float, float to u32 and u64, and f32x4 to and from f64x2 (width changes).
+- No `~` operator on vectors (`Not()` does it); array literals `[...]` are not vector values.
+- A lane write with a constant index goes through memory; a Store inside a loop makes LICM reload slice pointers.
+- On x64 the lane path is slow for the operations listed in 61.2; SSE4.1 and AVX are not used (SSE2 runs on every
+  x64 CPU).
+- Speed on real ARM64 and real Windows is unmeasured (simulated and stand-ins only).
+
+**Written from** the Intel 64 and IA-32 Architectures Software Developer's Manual volume 2 (SSE2 instruction
+encodings), the Arm Architecture Reference Manual A64 Advanced SIMD encoding tables, IEEE 754 for the float results,
+and the engine's own `TriangleSpan.hpp` for the benchmark's C++ side; our own code, no C intrinsic names. Possible IP
+conflicts: none found.
+
+## 62. `dynamic` values and JSON (2026-12-04)
+
+Row 24 of 23.2. Module code can now hold a value whose kind is known only while the program runs, which the engine
+needs for JSON files, dialogue data and Visual Scripting values (docs/status/okayscript_migration.md).
+
+### 62.1 Design
+
+- **A value in the standard library, not in the compiler.** A native program has no VM, so `dynamic` is a struct
+  written in OkayScript in `okayscript/okay/dynamic.okay` (module `okay.dynamic`): a kind (null, bool, long, double,
+  string, list, map) and 16 bytes for the value (a bool or long, a double, or the address of a heap part). A string's
+  heap part is a `string`; a list's is a `List<dynamic>`; a map's is two lists (keys and values, in the order the keys
+  were added) with a hash index once it has more than 8 keys (linear probing over positions, `HashStr` of the key;
+  built again after a removal). Twenty-four bytes in all; all zero bytes is null, so it starts as zeros and its
+  `Cleanup` of zeros does nothing (the rule for every type that needs cleanup).
+- **Owned like `List` and `string`.** A dynamic needs cleanup, so it moves; its `Cleanup` frees its heap part, which
+  cleans up what it holds (`CleanupAndFree`). There is no hidden sharing: `d.Copy()` makes a new one with the same
+  contents, all the way down. Reading an item gives a place inside its owner (`d["a"]` is a `ref` result), as `List`
+  does; taking it out needs `Copy`, `Pop`, `RemoveAt` (OS2058 says so).
+- **Map order.** Keys keep the order they were added in, so JSON read and written again keeps its order, and printing
+  is the same on every run. Equality of two maps does not depend on order (JSON objects are unordered).
+- **The compiler's part** (Check.cpp, "dynamic values" section; Frontend.cpp; ModuleParser.cpp; Lower.cpp's
+  `foreach`). The module is loaded only for programs that write the word `dynamic` (the parser notes it; Frontend adds
+  `okay.dynamic` to okay.core's imports, which makes it part of the prelude); others never read it. Then:
+  - a bool, a whole number, a float, a `string_view` or a `string` where a dynamic is wanted becomes one (Require
+    calls `FromBool`, `FromLong`, `FromUnsigned`, `FromDouble`, `FromText`, `FromString`); a literal there is a
+    `long` (or an `unsigned long` past the longs); `x as dynamic` too;
+  - `d as T` calls `AsBool`, `AsLong`, `AsDouble`, `AsString`, or `AsWholeIn(lo, hi) as T` for the narrower integer
+    types (the range of T written by the compiler);
+  - `d[i]` with any whole number calls `Get`/`At` (the index as a `long`), and `d[key]` with a `string_view` or a
+    `string` calls `GetKey`/`AtKey`; the place-changing forms are picked where the place changes, as for `List`;
+  - operators are the struct's methods (section 29): `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`,
+    `Equals`, `Compare`; a plain value on the left of a dynamic (`1 + d`) becomes a dynamic first;
+  - `print(d)` calls `PrintDynamic` (the JSON text);
+  - `foreach (v in d)` and `foreach (i, v in d)` call `LoopItems` (where the items of a list or the values of a map
+    lie, one after another) and `Count`, then walk them like an array's; `i` is the position (a map's key is
+    `d.KeyAt(i)`). The variable walked is frozen inside the loop (changing or moving it is OS2006/OS2057), so the items
+    cannot move under the loop.
+  The calls the checker makes name their function directly (a Name with the module in `qual`), so a program's own
+  function of the same name does not take their place.
+- **Wrong kinds are a panic.** `d as long` on a string, `+` on a bool, a missing key, an index out of range, `<` on
+  two lists: each is a panic with its own message, like an index out of range of a `List` (a bug in the program, not a
+  condition to handle). Every such operation has a check that does not panic (`Kind()`, `IsLong()`, `Has(key)`,
+  `Count()`), so a program that does not trust its data asks first. `==` never panics (different kinds are not equal).
+  Text that comes from outside is different: **`ParseJson` throws `JsonError`** (a typed error, section 35) with the
+  line, the column (in characters) and the reason, because bad input is normal there and must not stop the program.
+- **Numbers.** Two longs give a long (checked for overflow in a debug build, as long arithmetic is); a double on
+  either side gives a double; `+` also joins two strings. `==` and `<` compare a long and a double exactly (the
+  double's whole part, then its fraction), so `9007199254740993 == 9007199254740992.0` is false although converting
+  the long would round it. NaN is never equal and cannot be ordered (a panic).
+- **JSON (RFC 8259).** `ParseJson(text)`: one value with white space around it (section 2); objects, arrays, the
+  literals, strings (section 7: the two-character escapes, `\uXXXX`, UTF-16 surrogate pairs joined into one character,
+  a surrogate without its pair refused because UTF-8 cannot hold it, control characters refused, UTF-8 checked as
+  section 8.1 asks, Unicode table 3-7), numbers (section 6: a whole number that fits a long is a long; one with a
+  fraction or an exponent, or past the longs, is the nearest double, read by okay.text's correctly rounded
+  `ParseF64Status`; `-0` is the double -0.0; a number past the doubles is refused). A key written twice in one object
+  is refused (section 4 leaves it open; refusing is the safe choice). Nesting deeper than 512 is refused
+  (`kJsonMaxDepth`): reading, copying, printing and cleaning up go one call deeper per level. `ToJson()`: no spaces,
+  keys in order, `"`, `\` and U+0000 to U+001F escaped, doubles as the shortest text that reads back as the same
+  double (okay.text's `AppendF64`), so finite numbers make the round trip exactly; NaN and the infinities, which JSON
+  cannot write, become `null`.
+- **Names** are plain words of our own (rule 19g): `Kind`, `KindName`, `IsNull` ... `IsMap`, `AsBool`, `AsLong`,
+  `AsDouble`, `AsString`, `Count`, `Push`, `Pop`, `RemoveAt`, `Has`, `Set`, `Remove`, `KeyAt`, `Copy`, `ToJson`,
+  `AppendJson`, `ParseJson`, `DescribeJsonError`, `DynamicList()`, `DynamicMap()`, `DynamicKind`, `JsonError`.
+
+### 62.2 Tests (as run, linux-x64 machine, 4 cores, shared with other agents)
+
+- `run/dynamic_basic` (making values, `as`, kinds, lists, maps, `foreach`, `Copy`, building a map from null),
+  `run/dynamic_ops` (every operator, exact long/double comparison, a 100-key map through its index and removals),
+  `run/dynamic_json` (50 JSON texts worked out by hand from RFC 8259, mistakes with their line and column, bytes that are
+  not UTF-8, a round trip), `run/dynamic_json_big` (nesting of exactly 512 read, 513 refused, for arrays and objects;
+  20,000 records, 1.56 MB, read, walked and written back byte for byte the same). Each ends with `LiveBlocks()` 0: no
+  heap block is left, also after errors thrown in the middle of a document.
+- 9 `panic/dynamic_*` (each wrong-kind panic, a missing key, an index, a range, division by zero) and 10
+  `bad/dynamic_*` (what cannot become a dynamic, `as char`, an index of the wrong type, changing or moving the walked
+  value inside `foreach`, moving out of an item, ignoring `ParseJson`'s error, `&`).
+- All of them on linux-x64, linux-arm64 (simulated) and windows-x64 (stand-ins); the whole suite on the three targets.
+- `compare/json_bench`: a 300 KB document of 4,000 records read 30 times, walked and written back, against the engine's
+  own C++ reader and writer (`engine/include/okay/Core/Json.hpp`) with g++ -O2: the same checksums, 1.16 to 1.26 times
+  the C++ time (best of 3 CPU seconds, on a loaded machine). It is in the benchmark check's baseline; no other benchmark
+  changed.
+
+### 62.3 Not done yet
+
+- Passing a dynamic to and from the script VM (2.5): the engine's script hosts still use their own values.
+- `d.name` for a map key (`.` is for methods; `d["name"]` does it).
+- `foreach` gives a map's position, not its key directly (`d.KeyAt(i)`): the key's type would differ between lists and
+  maps, which the compiler cannot know.
+- Converting to `char`, a struct or an array, and from a struct or an enum (OS2002/OS2016): write the fields one by one.
+- Panic messages name the kind found but not the operation's operands (a panic message is a constant; the stack trace
+  names the method).
+- Nesting deeper than 512 made by a program (not read from JSON) is allowed; cleaning up or printing it goes one call
+  deeper per level and can run out of stack (a panic on linux-x64).
+- Pretty-printed JSON (with line breaks) is not written; `ToJson` writes one line.
+
+**Written from** RFC 8259 (JSON grammar, sections 2 to 8), the Unicode Standard's table 3-7 (well-formed UTF-8), RFC
+2781 (UTF-16 surrogate pairs), IEEE 754 (the exact comparison of a long and a double), and this design note; the hash
+index is a textbook open-addressing table. Our own code; the names are our own words. The benchmark's C++ side is the
+engine's own JSON code. Possible IP conflicts: none found.
+
+## 63. `function Name(...) -> type`, `constructor` and `destructor` (2026-12-05)
 
 The owner's syntax points 1 and 2 ("function Name(...) -> type", "constructor and destructor"), with no old form kept:
 

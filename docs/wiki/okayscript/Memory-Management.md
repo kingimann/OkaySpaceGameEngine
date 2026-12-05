@@ -54,8 +54,8 @@ stand-ins of the Windows functions in the tests here, and on real machines in a 
 ## Values that need cleanup
 
 A type **needs cleanup** when it has a destructor or holds a value that needs cleanup. The standard library's
-`string`, `List<T>`, `Map<K, V>`, `Box<T>`, `fs.File`, `sync.Mutex<T>`, `sync.Channel<T>` and every class reference
-need cleanup. Numbers, `bool`, `char`, `string_view`, raw pointers, plain enums, and structs and arrays made only of those do
+`string`, `List<T>`, `Map<K, V>`, `Box<T>`, `fs.File`, `sync.Mutex<T>`, `sync.Channel<T>`, `dynamic` and every class
+reference need cleanup. Numbers, `bool`, `char`, `string_view`, raw pointers, plain enums, and structs and arrays made only of those do
 not.
 
 The difference matters for one thing: **a value that needs cleanup moves; every other value is copied.**

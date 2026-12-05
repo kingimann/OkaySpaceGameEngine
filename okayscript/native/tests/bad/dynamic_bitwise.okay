@@ -1,0 +1,6 @@
+module dynamic_bitwise
+
+function main() {
+    dynamic d = 6
+    dynamic e = d & 3
+}

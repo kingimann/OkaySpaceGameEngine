@@ -540,6 +540,14 @@ public:
         // the handler up; once, here, so no other call pays for it).
         if (MainEntry() && P.preludeFn.count("StackGuardStart"))
             CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
+        // Module variables over 1 MiB (design note 56): zeroed memory from the OS before anything uses them.
+        if (MainEntry() && P.usesMappedGlobals)
+            for (const GlobalInfo& g : P.globals) {
+                if (!g.mapped) continue;
+                const std::int64_t bytes = (static_cast<std::int64_t>(g.type->size) + 4095) / 4096 * 4096;
+                Operand at = CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("OsMap"))].symbol, {I(bytes)}, true);
+                Store(R(SymAddr(g.symbol)), at, 8);
+            }
         varReg_.assign(F.vars.size(), -1);
         varMem_.assign(F.vars.size(), 0);
         byValReg_.assign(F.vars.size(), -1);
@@ -1684,6 +1692,10 @@ private:
                 if (!Leaves(fi.type, off + fi.offset, out)) return false;
             return out.size() <= 8;
         case Type::Kind::Array:
+            if (t->simd) {  // a vector: one 16-byte part, copied with one vector load and store (design note 61)
+                out.push_back({off, 16});
+                return out.size() <= 8;
+            }
             if (t->count > 8) return false;
             for (long long i = 0; i < t->count; ++i)
                 if (!Leaves(t->elem, off + static_cast<int>(i) * t->elem->size, out)) return false;
@@ -1704,6 +1716,10 @@ private:
         std::vector<std::pair<int, int>> parts;
         if (!Leaves(t, 0, parts)) return Copy(dst, src, t->size);
         for (const auto& pw : parts) {
+            if (pw.second == 16) {
+                VecStore(Plus(dst, pw.first), VecLoad(Plus(src, pw.first), VecPart()), VecPart());
+                continue;
+            }
             int r = Load(Plus(src, pw.first), pw.second, true);
             Store(Plus(dst, pw.first), R(r), pw.second);
         }
@@ -1711,7 +1727,10 @@ private:
     void ZeroFill(Operand dst, const Type* t) {
         std::vector<std::pair<int, int>> parts;
         if (!Leaves(t, 0, parts)) return ZeroFill(dst, t->size);
-        for (const auto& pw : parts) Store(Plus(dst, pw.first), I(0), pw.second);
+        for (const auto& pw : parts) {
+            if (pw.second == 16) VecStore(Plus(dst, pw.first), VecInst(Inst::VecOp::Zero, VecPart(), Operand::none()), VecPart());
+            else Store(Plus(dst, pw.first), I(0), pw.second);
+        }
     }
     void StoreValue(Operand addr, Operand v, const Type* t) {
         if (t->IsAggregate()) Copy(addr, v, t);
@@ -2578,6 +2597,20 @@ private:
 
     // A statement; the new values it only lent are cleaned up when it ends (a variable's own value stays: it belongs
     // to the block).
+    // A whole `for x in` loop over `len` items of type `item` laid out from `base`: the head, each item (and index)
+    // set, the body, the step and the end.
+    void ForEachItems(const Stmt& s, Operand base, Operand len, const Type* item) {
+        int idx = NewReg();
+        std::string cond, step, end;
+        ForEachHead(s, idx, len, cond, step, end);
+        SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
+        if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
+        LoopBody(*s.loop, end, step);
+        MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
+        Jump(cond);
+        StartBlock(end);
+    }
+
     // The start of a `for x in` loop: index 0, the loop variables, and the test `idx < len` that enters the body or
     // leaves to `end` (the body block is started here; `step` is for `continue`).
     void ForEachHead(const Stmt& s, int idx, Operand len, std::string& cond, std::string& step, std::string& end) {
@@ -2765,6 +2798,22 @@ private:
             const Type* ct = s.expr->ty;
             Operand coll = Value(*s.expr);
             if (RefersToStorage(*s.expr)) LendForStatement(*s.expr);  // its items are read in place (design note 38)
+            if (s.dynItems >= 0) {
+                // A dynamic list or map (design note 62): okay.dynamic's LoopItems gives where its items (a map's values)
+                // are, one after another, and Count how many; the checker keeps the dynamic unchanged in the loop.
+                auto call = [&](int fi) {
+                    Inst in;
+                    in.op = Op::Call;
+                    in.func = P.funcs[static_cast<std::size_t>(fi)].symbol;
+                    in.args.push_back(coll);
+                    in.dst = NewReg();
+                    return R(Emit(in).dst);
+                };
+                Operand base = call(s.dynItems);
+                Operand len = call(s.dynCount);
+                ForEachItems(s, base, len, ct);
+                return;
+            }
             Operand base = coll, len = I(ct->count);
             if (ct->kind == Type::Kind::Slice || ct->kind == Type::Kind::Str) {
                 base = R(Load(coll, 8, true));
@@ -2794,17 +2843,7 @@ private:
                 StartBlock(end);
                 return;
             }
-            int idx = NewReg();
-            std::string cond, step, end;
-            ForEachHead(s, idx, len, cond, step, end);
-            std::size_t item = static_cast<std::size_t>(s.var);
-            Operand at = R(Bin(Op::Add, base, Scaled(R(idx), ct->elem->size)));
-            SetVar(item, LoadOrAddress(at, ct->elem));
-            if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-            LoopBody(*s.loop, end, step);
-            MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
-            Jump(cond);
-            StartBlock(end);
+            ForEachItems(s, base, len, ct->elem);
             return;
         }
         case StmtKind::Break:
@@ -3222,6 +3261,7 @@ private:
         }
         case ExprKind::Unary: {
             const Expr& k = *e.kids[0];
+            if (e.builtin == kVecOp) return VecCall(e);
             if (e.op == "-") {
                 Operand x = Value(k);
                 pos_ = SrcPos{F.file, e.line, e.col};
@@ -3256,7 +3296,9 @@ private:
                 return LoadOrAddress(Plus(obj, e.fieldOffset), e.ty);
             }
             return LoadOrAddress(Address(e), e.ty);
-        case ExprKind::Index: return LoadOrAddress(Address(e), e.ty);
+        case ExprKind::Index:
+            if (e.kids[0]->ty && e.kids[0]->ty->simd && e.kids[1]->isConst) return VecLane(e);
+            return LoadOrAddress(Address(e), e.ty);
         case ExprKind::Slice: return SliceValue(e);
         case ExprKind::ArrayLit: {
             int tmp = Local(e.ty->size);
@@ -3404,7 +3446,11 @@ private:
             if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
                 // a `threadlocal` variable: in this thread's block, after its header (design note 30)
                 return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
-            if (e.global >= 0) return R(SymAddr(P.globals[static_cast<std::size_t>(e.global)].symbol));
+            if (e.global >= 0) {
+                const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
+                if (g.mapped) return R(Load(R(SymAddr(g.symbol)), 8, true));  // its memory, mapped by main (note 55)
+                return R(SymAddr(g.symbol));
+            }
             if (byValReg_[static_cast<std::size_t>(e.var)] >= 0) return ParamWord(static_cast<std::size_t>(e.var));
             return R(varReg_[static_cast<std::size_t>(e.var)]);
         case ExprKind::Field: {
@@ -3449,6 +3495,7 @@ private:
         const Expr& l = *e.kids[0];
         const Expr& r = *e.kids[1];
         const std::string& op = e.op;
+        if (e.builtin == kVecOp) return VecCall(e);
         if (op == "&&" || op == "||") {
             int res = NewReg();
             Operand a = Value(l);
@@ -3498,12 +3545,219 @@ private:
         return Arith(op, a, b, e.ty, e.line, e.col);
     }
 
+    // ---- SIMD vectors (design note 61). A vector value is, like an array, the address of its 16 bytes; an operation
+    // reads its operands with one vector load each, works in vector registers (OkayCodegen's Op::Vec) and writes its
+    // result to a new 16-byte slot. opt/promote.cpp keeps such slots in vector registers, so a chain of operations
+    // stays in registers.
+    static void VecShape(Inst& in, const Type* t) {
+        in.extra = t->elem->size;
+        in.fp = t->elem->IsFloat();
+        in.uns = !in.fp && !t->elem->isSigned;
+    }
+    int VecInst(Inst::VecOp op, const Type* t, Operand a, Operand b = Operand::none()) {
+        Inst in;
+        in.op = Op::Vec;
+        in.vop = op;
+        VecShape(in, t);
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return Emit(in).dst;
+    }
+    int VecLoad(Operand addr, const Type* t) { return VecInst(Inst::VecOp::Load, t, addr); }
+    void VecStore(Operand addr, int v, const Type* t) {
+        Inst in;
+        in.op = Op::Vec;
+        in.vop = Inst::VecOp::Store;
+        VecShape(in, t);
+        in.a = addr;
+        in.b = R(v);
+        Emit(in);
+    }
+    Operand VecResult(int v, const Type* t) {
+        int tmp = Local(16);
+        VecStore(R(tmp), v, t);
+        return R(tmp);
+    }
+    int VecOperand(const Expr& e) { return VecLoad(Value(e), e.ty); }
+    // The first lane's address and the lanes' bound for T.Load and v.Store: an array or a slice, checked so that lanes
+    // i to i + n - 1 are inside it.
+    Operand VecPlace(const Expr& call, const Expr& mem, const Expr& ix, const Type* t, bool write) {
+        const Type* mt = mem.ty;
+        Operand base = mt->kind == Type::Kind::Array && write && RefersToStorage(mem) ? Address(mem) : Value(mem);
+        Operand len = I(mt->count);
+        if (mt->kind == Type::Kind::Slice) {
+            len = R(Load(Plus(base, 8), 8, true));
+            base = R(Load(base, 8, true));
+        }
+        Operand i = Value(ix);
+        pos_ = SrcPos{F.file, call.line, call.col};
+        const long long n = t->count;
+        if (!(IsImm(i) && IsImm(len) && i.imm >= 0 && i.imm + n <= len.imm)) {
+            // bad when the bound is below n, or i is above bound - n (unsigned: a negative i is above it too)
+            int shortLen = Bin(Op::Clt, len, I(n), true);
+            int past = Bin(Op::Cgt, i, R(Bin(Op::Sub, len, I(n))), true);
+            PanicIf(R(Bin(Op::Or, R(shortLen), R(past))), 1 | (Unsigned(ix.ty) ? 16 : 0), "vector lanes out of bounds", i, len);
+        }
+        return R(Bin(Op::Add, base, Scaled(i, t->elem->size)));
+    }
+    static Inst::VecOp VecOpOf(int code) {
+        using V = Inst::VecOp;
+        switch (code) {
+        case kVAdd: return V::Add;
+        case kVSub: return V::Sub;
+        case kVMul: return V::Mul;
+        case kVDiv: return V::Div;
+        case kVAnd: return V::And;
+        case kVOr: return V::Or;
+        case kVXor: return V::Xor;
+        case kVAndNot: return V::AndNot;
+        case kVNot: return V::Not;
+        case kVNeg: return V::Neg;
+        case kVAbs: return V::Abs;
+        case kVSqrt: return V::Sqrt;
+        case kVMin: return V::Min;
+        case kVMax: return V::Max;
+        case kVEq: return V::Eq;
+        case kVNe: return V::Ne;
+        case kVLt: return V::Lt;
+        case kVLe: return V::Le;
+        case kVGt: return V::Gt;
+        case kVGe: return V::Ge;
+        case kVShl: return V::Shl;
+        case kVShr: return V::Shr;
+        case kVShuffle: return V::Shuffle;
+        case kVSum: return V::Sum;
+        case kVAny: return V::Any;
+        case kVAll: return V::All;
+        case kVToFloat: return V::ToFloat;
+        default: return V::ToInt;
+        }
+    }
+    // kVecMake, kVecLoad, kVecStore, kVecFromBits and kVecOp (an operator or a method).
+    Operand VecCall(const Expr& e) {
+        using V = Inst::VecOp;
+        const Type* t = e.made;
+        if (e.builtin == kVecMake) {
+            const std::size_t n = e.kids.size() - 1;
+            std::vector<Operand> lanes;
+            for (std::size_t i = 1; i <= n; ++i) lanes.push_back(Value(*e.kids[i]));
+            pos_ = SrcPos{F.file, e.line, e.col};
+            if (n == 0) return VecResult(VecInst(V::Zero, t, Operand::none()), t);
+            if (n == 1) return VecResult(VecInst(V::Splat, t, lanes[0]), t);
+            Inst in;
+            in.op = Op::Vec;
+            in.vop = V::Lanes;
+            VecShape(in, t);
+            in.dst = NewReg();
+            in.args = lanes;
+            return VecResult(Emit(in).dst, t);
+        }
+        if (e.builtin == kVecLoad) {
+            Operand at = VecPlace(e, *e.kids[1], *e.kids[2], t, false);
+            return VecResult(VecLoad(at, t), t);
+        }
+        if (e.builtin == kVecFromBits) return Value(*e.kids[1]);  // the same 16 bytes
+        const Expr* recv = e.kind == ExprKind::Call ? e.kids[0]->kids[0].get() : e.kids[0].get();
+        const Type* rt = recv->ty;
+        if (e.builtin == kVecStore) {
+            int v = VecOperand(*recv);
+            Operand at = VecPlace(e, *e.kids[1], *e.kids[2], rt, true);
+            VecStore(at, v, rt);
+            return I(0);
+        }
+        // kVecOp: the receiver (or left side), then the other operands
+        const int a = VecOperand(*recv);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        switch (e.vecOp) {
+        case kVSame: case kVDiffer: {
+            int b = VecOperand(*e.kids[1]);
+            int m = VecInst(e.vecOp == kVSame ? V::Eq : V::Ne, rt, R(a), R(b));
+            return R(VecInst(e.vecOp == kVSame ? V::All : V::Any, VecMaskType(rt), R(m)));
+        }
+        case kVSelect: {  // (a & mask) | (b & ~mask), on the lanes as bits
+            const Type* vt = e.made;
+            int x = VecOperand(*e.kids[1]);
+            int y = VecOperand(*e.kids[2]);
+            int keep = VecInst(V::And, rt, R(x), R(a));
+            int rest = VecInst(V::AndNot, rt, R(y), R(a));
+            return VecResult(VecInst(V::Or, rt, R(keep), R(rest)), vt);
+        }
+        case kVShl: case kVShr: {
+            Operand count = Value(*e.kids[1]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            const int bits = rt->elem->size * 8;
+            if (!IsImm(count))
+                PanicIf(R(Bin(Op::Cge, count, I(bits), true)), 0,
+                        "shift count past the width of the " + rt->elem->name + " lanes of " + rt->name, count);
+            return VecResult(VecInst(VecOpOf(e.vecOp), rt, R(a), count), rt);
+        }
+        case kVShuffle: {
+            Inst in;
+            in.op = Op::Vec;
+            in.vop = V::Shuffle;
+            VecShape(in, rt);
+            in.dst = NewReg();
+            in.a = R(a);
+            if (e.kids.size() > static_cast<std::size_t>(1 + rt->count)) in.b = R(VecOperand(*e.kids[1]));  // ShuffleWith
+            in.pick = e.vecPick;
+            return VecResult(Emit(in).dst, rt);
+        }
+        case kVSum: case kVAny: case kVAll:
+            return R(VecInst(VecOpOf(e.vecOp), rt, R(a)));
+        case kVNot: case kVNeg: case kVAbs: case kVSqrt:
+            return VecResult(VecInst(VecOpOf(e.vecOp), rt, R(a)), rt);
+        case kVToFloat: case kVToInt:
+            return VecResult(VecInst(VecOpOf(e.vecOp), rt, R(a)), e.ty);
+        default: {  // two vectors: arithmetic, logic, Min, Max and the compares (a mask)
+            int b = VecOperand(*e.kids[1]);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            return VecResult(VecInst(VecOpOf(e.vecOp), rt, R(a), R(b)), e.ty);
+        }
+        }
+    }
+    // The signed integer vector of t's lane width (a compare's mask), as the checker names it.
+    const Type* VecMaskType(const Type* t) { return VecLanesOf(t->elem->size); }
+    // A vector of signed integer lanes of w bytes. Only its shape is read (VecShape), so one made here serves.
+    static const Type* VecLanesOf(int w) {
+        static Type masks[4];
+        const int k = w == 1 ? 0 : w == 2 ? 1 : w == 4 ? 2 : 3;
+        static Type lanes[4];
+        if (!masks[k].elem) {
+            lanes[k].kind = Type::Kind::Int;
+            lanes[k].size = w;
+            lanes[k].isSigned = true;
+            masks[k].kind = Type::Kind::Array;
+            masks[k].simd = true;
+            masks[k].size = 16;
+            masks[k].count = 16 / w;
+            masks[k].elem = &lanes[k];
+        }
+        return &masks[k];
+    }
+    // A whole vector's 16 bytes, for copies and zero fills: lanes of 4 bytes (the bits are the same for any lanes).
+    const Type* VecPart() { return VecLanesOf(4); }
+    // `v[k]` with a constant k: one lane of the vector (Extract), so the vector can stay in a register.
+    Operand VecLane(const Expr& e) {
+        const Expr& base = *e.kids[0];
+        int v = VecOperand(base);
+        Inst in;
+        in.op = Op::Vec;
+        in.vop = Inst::VecOp::Extract;
+        VecShape(in, base.ty);
+        in.dst = NewReg();
+        in.a = R(v);
+        in.lane = static_cast<int>(e.kids[1]->value);
+        return R(Emit(in).dst);
+    }
+
     static bool RefersToStorage(const Expr& e) {
         return e.kind == ExprKind::Name || e.kind == ExprKind::Field || e.kind == ExprKind::Index ||
                (e.kind == ExprKind::Unary && e.op == "*");
     }
 
     Operand Call(const Expr& e) {
+        if (e.builtin >= kVecMake && e.builtin <= kVecFromBits) return VecCall(e);
         if (e.builtin == kEnumMake) return MakeEnum(e, e.ty, e.variant, 1);
         if (e.builtin >= kSyscall0 && e.builtin <= kSyscall0 + 6) {
             // Linux x86-64: the number as written. The other targets (Target.hpp; the checker made sure the number is
@@ -4084,7 +4338,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         g.name = gi.symbol;
         g.rodata = false;
         g.localSym = true;
-        g.size = gi.type->size > 0 ? gi.type->size : 1;
+        g.size = gi.mapped ? 8 : gi.type->size > 0 ? gi.type->size : 1;  // mapped: the address main maps (note 55)
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {
             if (!it.code.empty()) {

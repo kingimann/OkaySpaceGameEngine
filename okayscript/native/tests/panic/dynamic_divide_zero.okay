@@ -1,0 +1,10 @@
+module dynamic_divide_zero
+
+// Two dynamic longs divide as longs do: division by zero is a panic (design note 62); with a double it is inf.
+
+function main() {
+    dynamic a = 6
+    dynamic zero = 0
+    print((a / 0.0) as double)
+    print(a / zero)
+}

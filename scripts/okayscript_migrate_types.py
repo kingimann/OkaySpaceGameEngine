@@ -621,7 +621,7 @@ def scene(text, steps=2):
 # ---- step 3 (2026-12-05): the library's modules are okay.*, not std.*
 
 # The library's modules, and the ones the design notes plan (std.io, std.net ..; std.x is "any module x" in prose).
-LIB_MODULES = ("core", "math", "mem", "text", "thread", "sync", "collections", "fs", "os", "arch",
+LIB_MODULES = ("core", "math", "mem", "text", "thread", "sync", "collections", "fs", "os", "arch", "dynamic", "dylib",
                "io", "net", "async", "json", "time", "crypto", "ffi", "x")
 MODULE_NAME = re.compile(r"(?<![\w.:])std\.(" + "|".join(LIB_MODULES) + r")\b(?!::)")
 LIB_FOLDER = re.compile(r"\b(okayscript|Tools)/std\b(?![:.\w-])")   # okayscript/std, Tools/std (the folder)
@@ -760,6 +760,7 @@ def self_test():
     # step 3: module names
     mod_cases = [
         ("module m\nimport std.math\nimport std.os.layer as layer\n", "module m\nimport okay.math\nimport okay.os.layer as layer\n", "code"),
+        ("import std.dynamic\nimport std.dylib\n", "import okay.dynamic\nimport okay.dylib\n", "code"),
         ("module std.core\n// std.core's PanicSite; std::vector and GLSL.std.450 stay\n",
          "module okay.core\n// okay.core's PanicSite; std::vector and GLSL.std.450 stay\n", "code"),
         ("import std.arch.linux_x64 as sys\nvar s = \"std.math\"\n", "import okay.arch.linux_x64 as sys\nvar s = \"okay.math\"\n", "code"),

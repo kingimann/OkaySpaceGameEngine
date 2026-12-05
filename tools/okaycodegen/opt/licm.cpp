@@ -71,6 +71,7 @@ SafeLoads safeLoads(const Function& f, const Cfg& g, const std::vector<int>& ido
     if (!f.plainLoads) return s;
     const bool noWrites = forBodyInsts(f, g, body, [](int, std::size_t, const Inst& in) {
         if (in.op == Inst::Op::Store || in.op == Inst::Op::GStore) return false;
+        if (in.op == Inst::Op::Vec && in.vop == Inst::VecOp::Store) return false;
         return !(in.op == Inst::Op::Call && !in.noReturn);
     });
     if (!noWrites) return s;
@@ -282,6 +283,7 @@ void copyInvariantsIntoLoops(Function& f) {
     std::vector<char> taken = addressTaken(f);
     std::map<int, std::vector<char>> loops = naturalLoops(g, idom);
     int next = registerCount(f);
+    const std::vector<char> vec = vectorRegs(f);
     std::vector<std::pair<int, std::vector<char>>> innermost;
     for (const auto& l : loops) {
         bool inner = true;
@@ -334,6 +336,11 @@ void copyInvariantsIntoLoops(Function& f) {
             mv.dst = next;
             mv.a = Operand::vreg(pr.second);
             mv.extra = 8;
+            if (pr.second < static_cast<int>(vec.size()) && vec[static_cast<std::size_t>(pr.second)]) {
+                mv.op = Inst::Op::Vec;  // a vector (design note 61): copied whole
+                mv.vop = Inst::VecOp::Mov;
+                mv.extra = 4;
+            }
             mv.pos = hb.code.empty() ? SrcPos{} : hb.code.back().pos;
             copyOf[pr.second] = next++;
             moves.push_back(mv);

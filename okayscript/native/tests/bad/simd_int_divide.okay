@@ -1,0 +1,6 @@
+module simd_int_divide
+
+function main() {
+    i32x4 a = i32x4(8)
+    i32x4 b = a / i32x4(2)
+}

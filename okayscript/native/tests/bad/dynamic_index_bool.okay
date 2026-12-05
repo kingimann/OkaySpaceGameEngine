@@ -1,0 +1,7 @@
+module dynamic_index_bool
+
+function main() {
+    dynamic d = DynamicList()
+    d.Push(1)
+    print(d[true])
+}

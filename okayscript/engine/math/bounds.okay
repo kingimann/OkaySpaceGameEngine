@@ -1,0 +1,269 @@
+module engine.math.bounds
+import okay.math
+
+// The engine's axis-aligned box (engine/include/okay/Math/Bounds.hpp, okay::Bounds, also called okay::AABB) and its ray
+// test in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). A box is
+// a center and extents (half the size); a negative extent means EMPTY (contains nothing, hits nothing, and the first
+// Encapsulate makes it exactly that point). Every function does the same IEEE 754 single-precision operations in the
+// same order as the C++, so the results are bit for bit the same; tests/okayscript_compare/interop/bounds_compare.cpp
+// checks it on random boxes, points, rays and matrices. The ray test is the slab method (a ray enters and leaves the
+// box between the two planes of each axis; the box is hit when the latest entry is before the earliest exit).
+// Ported from our own C++ (same structure and constants); no outside source. Our own code. The C++ header stays the
+// engine's code until the owner decides to switch.
+//
+// The three-number struct here is only the layout of okay::Vec3 at the C boundary, with the per-component steps this
+// file needs written out: engine.math.vec3 (beside this file) cannot be imported yet, because the compiler looks for
+// `engine.math.vec3` at engine/math/engine/math/vec3.okay (no package root; design note 59 lists it).
+
+public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
+
+public struct Vec3 {
+    float x
+    float y
+    float z
+}
+
+// okay::Ray: origin + direction * t, t >= 0.
+public struct Ray {
+    Vec3 origin
+    Vec3 direction
+}
+
+// okay::Mat4: 16 floats, column after column (element (column, row) is m[column * 4 + row]).
+public struct Mat4 {
+    float[16] m
+}
+
+// Mathf's Min, Max and Clamp: `a < b ? a : b`, so a NaN goes the same way as in C++.
+function MinF(float a, float b) -> float {
+    if (a < b) { return a }
+    return b
+}
+function MaxF(float a, float b) -> float {
+    if (a > b) { return a }
+    return b
+}
+function Clamp(float v, float lo, float hi) -> float {
+    if (v < lo) { return lo }
+    if (v > hi) { return hi }
+    return v
+}
+
+function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
+function Axis(Vec3 v, int i) -> float {
+    if (i == 0) { return v.x }
+    if (i == 1) { return v.y }
+    return v.z
+}
+
+public struct Bounds {
+    Vec3 center
+    Vec3 extents  // half the size; any negative component: empty
+
+    public function IsEmpty(this) -> bool { return extents.x < 0.0 || extents.y < 0.0 || extents.z < 0.0 }
+    // Make the box empty again (the same value as Empty()).
+    public function Clear(ref this) { this = Empty() }
+
+    public function Size(this) -> Vec3 {
+        if (IsEmpty()) { return V(0.0, 0.0, 0.0) }
+        return V(extents.x * 2.0, extents.y * 2.0, extents.z * 2.0)
+    }
+    public function Min(this) -> Vec3 { return V(center.x - extents.x, center.y - extents.y, center.z - extents.z) }
+    public function Max(this) -> Vec3 { return V(center.x + extents.x, center.y + extents.y, center.z + extents.z) }
+
+    public function SetMinMax(ref this, Vec3 mn, Vec3 mx) {
+        center = V((mn.x + mx.x) * 0.5, (mn.y + mx.y) * 0.5, (mn.z + mx.z) * 0.5)
+        extents = V(math.AbsF32(mx.x - mn.x) * 0.5, math.AbsF32(mx.y - mn.y) * 0.5, math.AbsF32(mx.z - mn.z) * 0.5)
+    }
+
+    public function Contains(this, Vec3 p) -> bool {
+        if (IsEmpty()) { return false }
+        Vec3 mn = Min()
+        Vec3 mx = Max()
+        return p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y && p.z >= mn.z && p.z <= mx.z
+    }
+    // Inclusive: boxes that only touch count. Empty never intersects.
+    public function Intersects(this, Bounds b) -> bool {
+        if (IsEmpty() || b.IsEmpty()) { return false }
+        Vec3 amn = Min()
+        Vec3 amx = Max()
+        Vec3 bmn = b.Min()
+        Vec3 bmx = b.Max()
+        return amn.x <= bmx.x && amx.x >= bmn.x && amn.y <= bmx.y && amx.y >= bmn.y && amn.z <= bmx.z && amx.z >= bmn.z
+    }
+    // Grow to take in a point. An empty box becomes that point.
+    public function EncapsulatePoint(ref this, Vec3 p) {
+        if (IsEmpty()) {
+            center = p
+            extents = V(0.0, 0.0, 0.0)
+            return
+        }
+        Vec3 mn = Min()
+        Vec3 mx = Max()
+        SetMinMax(V(MinF(mn.x, p.x), MinF(mn.y, p.y), MinF(mn.z, p.z)),
+                  V(MaxF(mx.x, p.x), MaxF(mx.y, p.y), MaxF(mx.z, p.z)))
+    }
+    // Grow to take in another box (an empty one changes nothing).
+    public function Encapsulate(ref this, Bounds b) {
+        if (b.IsEmpty()) { return }
+        EncapsulatePoint(b.Min())
+        EncapsulatePoint(b.Max())
+    }
+    // Grow by `amount` on every side; shrinking past zero size makes it empty. Empty stays empty.
+    public function Expand(ref this, float amount) {
+        if (IsEmpty()) { return }
+        extents = V(extents.x + amount, extents.y + amount, extents.z + amount)
+        if (IsEmpty()) { Clear() }
+    }
+    // The size grows by `amount` (each side by half of it).
+    public function ExpandBy(ref this, Vec3 amount) {
+        if (IsEmpty()) { return }
+        extents = V(extents.x + amount.x * 0.5, extents.y + amount.y * 0.5, extents.z + amount.z * 0.5)
+        if (IsEmpty()) { Clear() }
+    }
+
+    // The nearest point of the box (or inside it) to `p`. Empty: `p`.
+    public function ClosestPoint(this, Vec3 p) -> Vec3 {
+        if (IsEmpty()) { return p }
+        Vec3 mn = Min()
+        Vec3 mx = Max()
+        return V(Clamp(p.x, mn.x, mx.x), Clamp(p.y, mn.y, mx.y), Clamp(p.z, mn.z, mx.z))
+    }
+    // Squared distance from `p` to the box (0 inside). Empty: infinity.
+    public function SqrDistance(this, Vec3 p) -> float {
+        if (IsEmpty()) { return math.INF_F32 }
+        Vec3 c = ClosestPoint(p)
+        float dx = p.x - c.x
+        float dy = p.y - c.y
+        float dz = p.z - c.z
+        return dx * dx + dy * dy + dz * dz
+    }
+
+    // Ray against box. On a hit `distance` is where the ray enters (0 when it starts inside); `maxDistance` limits
+    // the search. The direction is normalised first, as in C++ (a zero direction never hits).
+    public function Raycast(this, Ray ray, ref float distance, float maxDistance = math.INF_F32) -> bool {
+        if (IsEmpty()) { return false }
+        Vec3 dir = ray.direction
+        float len = math.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)  // Vec3::Normalized
+        Vec3 d = V(0.0, 0.0, 0.0)
+        if (len > EPSILON) { d = V(dir.x / len, dir.y / len, dir.z / len) }
+        if (d.x * d.x + d.y * d.y + d.z * d.z < 0.5) { return false }  // zero direction
+        Vec3 mn = Min()
+        Vec3 mx = Max()
+        float tmin = 0.0
+        float tmax = maxDistance
+        for (int i = 0; i < 3; i++) {
+            float o = Axis(ray.origin, i)
+            float di = Axis(d, i)
+            float lo = Axis(mn, i)
+            float hi = Axis(mx, i)
+            if (math.AbsF32(di) < 0.000000000001) {  // parallel to this slab: inside it or a miss
+                if (o < lo || o > hi) { return false }
+                continue
+            }
+            float t1 = (lo - o) / di
+            float t2 = (hi - o) / di
+            if (t1 > t2) {
+                float t = t1
+                t1 = t2
+                t2 = t
+            }
+            if (t1 > tmin) { tmin = t1 }
+            if (t2 < tmax) { tmax = t2 }
+            if (tmin > tmax) { return false }
+        }
+        distance = tmin
+        return true
+    }
+
+    // The world box of this box moved by `m`: all 8 corners, so it stays around the box under rotation. Empty stays
+    // empty.
+    public function Transform(this, ref Mat4 m) -> Bounds {
+        Bounds r = Empty()
+        if (IsEmpty()) { return r }
+        for (int i = 0; i < 8; i++) {
+            float ex = -extents.x
+            float ey = -extents.y
+            float ez = -extents.z
+            if ((i & 1) != 0) { ex = extents.x }
+            if ((i & 2) != 0) { ey = extents.y }
+            if ((i & 4) != 0) { ez = extents.z }
+            r.EncapsulatePoint(MultiplyPoint(ref m, V(center.x + ex, center.y + ey, center.z + ez)))
+        }
+        return r
+    }
+}
+
+// An empty box (okay::Bounds{}: center 0, extents -1).
+public function Empty() -> Bounds { return Bounds { center = V(0.0, 0.0, 0.0), extents = V(-1.0, -1.0, -1.0) } }
+// A box from its center and size (the extents are half the size's absolute value).
+public function FromCenterSize(Vec3 center, Vec3 size) -> Bounds {
+    return Bounds { center = center, extents = V(math.AbsF32(size.x) * 0.5, math.AbsF32(size.y) * 0.5,
+                                                 math.AbsF32(size.z) * 0.5) }
+}
+public function FromMinMax(Vec3 mn, Vec3 mx) -> Bounds {
+    Bounds b = Empty()
+    b.SetMinMax(mn, mx)
+    return b
+}
+
+// Mat4::MultiplyPoint: the point with w = 1 times the matrix, then the divide by w (unless w is 1 or about 0).
+public function MultiplyPoint(ref Mat4 a, Vec3 p) -> Vec3 {
+    float x = a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z + a.m[12] * 1.0
+    float y = a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13] * 1.0
+    float z = a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z + a.m[14] * 1.0
+    float w = a.m[3] * p.x + a.m[7] * p.y + a.m[11] * p.z + a.m[15] * 1.0
+    if (math.AbsF32(w) > EPSILON && w != 1.0) {
+        float s = 1.0 / w
+        return V(x * s, y * s, z * s)
+    }
+    return V(x, y, z)
+}
+
+// ---- the C interface (section 21): okay::Bounds is two Vec3 (24 bytes), laid out as this Bounds. Functions that
+// change a box take a pointer to it.
+export "C" function okay_bounds_is_empty(Bounds b) -> bool { return b.IsEmpty() }
+export "C" function okay_bounds_size(Bounds b) -> Vec3 { return b.Size() }
+export "C" function okay_bounds_from_center_size(Vec3 c, Vec3 s) -> Bounds { return FromCenterSize(c, s) }
+export "C" function okay_bounds_from_min_max(Vec3 mn, Vec3 mx) -> Bounds { return FromMinMax(mn, mx) }
+export "C" function okay_bounds_contains(Bounds b, Vec3 p) -> bool { return b.Contains(p) }
+export "C" function okay_bounds_intersects(Bounds a, Bounds b) -> bool { return a.Intersects(b) }
+export "C" function okay_bounds_encapsulate_point(ptr<Bounds> b, Vec3 p) {
+    unsafe { b[0].EncapsulatePoint(p) }
+}
+export "C" function okay_bounds_encapsulate(ptr<Bounds> b, Bounds o) {
+    unsafe { b[0].Encapsulate(o) }
+}
+export "C" function okay_bounds_expand(ptr<Bounds> b, float amount) {
+    unsafe { b[0].Expand(amount) }
+}
+export "C" function okay_bounds_expand_by(ptr<Bounds> b, Vec3 amount) {
+    unsafe { b[0].ExpandBy(amount) }
+}
+export "C" function okay_bounds_closest_point(Bounds b, Vec3 p) -> Vec3 { return b.ClosestPoint(p) }
+export "C" function okay_bounds_sqr_distance(Bounds b, Vec3 p) -> float { return b.SqrDistance(p) }
+export "C" function okay_bounds_raycast(Bounds b, Ray ray, ptr<float> distance, float maxDistance) -> bool {
+    float d = 0.0
+    bool hit = b.Raycast(ray, ref d, maxDistance)
+    if (hit) {
+        unsafe { distance[0] = d }
+    }
+    return hit
+}
+export "C" function okay_bounds_transform(Bounds b, ptr<Mat4> m) -> Bounds {
+    unsafe { return b.Transform(ref m[0]) }
+}
+// A loop on the OkayScript side, for the timing: `n` rays against `count` boxes, the number of hits and the summed
+// distances (the C++ test runs the same loop).
+export "C" function okay_bounds_ray_bench(ptr<Bounds> boxes, ptr<Ray> rays, int count, int rounds) -> float {
+    float sum = 0.0
+    for (int r = 0; r < rounds; r++) {
+        for (int i = 0; i < count; i++) {
+            float d = 0.0
+            unsafe {
+                if (boxes[i as unsigned long].Raycast(rays[i as unsigned long], ref d)) { sum += d + 1.0 }
+            }
+        }
+    }
+    return sum
+}

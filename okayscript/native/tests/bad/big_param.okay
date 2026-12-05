@@ -1,0 +1,10 @@
+module big_param
+
+// A parameter over 1 MiB would be copied onto the stack (design note 56): lend it with `ref` instead. OS2021.
+function First(long[200000] t) -> long {
+    return t[0]
+}
+
+function main() {
+    print(0)
+}

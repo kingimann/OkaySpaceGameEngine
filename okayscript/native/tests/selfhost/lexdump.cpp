@@ -11,7 +11,7 @@
 // Our own code.
 #include "ModuleParser.hpp"
 #include "Diag.hpp"
-#include "okay/Core/Random.hpp"
+#include "okayscript/CoreBuiltins.hpp"  // okayscript::detail::Rng, the language's own seedable generator
 #include "okayscript/Lexer.hpp"
 
 #include <cerrno>
@@ -131,10 +131,12 @@ void DumpNumbers(const std::string& text, std::string& out) {
     }
 }
 
-// ---- random inputs (the engine's shared generator, okay::Random: any fixed sequence will do)
+// ---- random inputs (the language's own SplitMix64 generator, okayscript::detail::Rng: any fixed sequence will do; not
+// the engine's okay::Random, okayscript/ includes no engine header, okayscript/tests/check_no_engine.cmake)
 struct Rng {
-    okay::Random r;
-    std::size_t Below(std::size_t n) { return n ? static_cast<std::size_t>(r.Below(n)) : 0; }
+    okayscript::detail::Rng r;
+    explicit Rng(std::uint64_t seed) { r.state = seed; }
+    std::size_t Below(std::size_t n) { return n ? static_cast<std::size_t>(r.Next() % n) : 0; }
 };
 
 const char* const kPieces[] = {
@@ -223,7 +225,7 @@ void EdgeNumbers(std::string& out) {
 }
 
 int Generate(const std::string& dir, std::size_t count, std::uint64_t seed, const std::string& repoList) {
-    Rng r{okay::Random(seed)};
+    Rng r(seed);
     std::vector<std::string> repo;
     if (!repoList.empty()) {
         std::string list;

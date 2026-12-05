@@ -1,0 +1,1 @@
+bad/simd_store_readonly.okay:4:22: error OS2006: `out` is a parameter: it can be read, not changed (`ref` lends it to be changed)

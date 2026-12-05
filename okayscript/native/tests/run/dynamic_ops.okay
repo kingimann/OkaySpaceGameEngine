@@ -1,0 +1,120 @@
+module dynamic_ops
+
+// Operators on dynamic values (design note 62): arithmetic (two longs give a long, a double on either side gives a
+// double, `+` joins two strings), comparisons (numbers compared exactly by value, strings byte by byte, equality of
+// lists and maps all the way down, map key order not counted), a plain value on the left of a dynamic, `+=`, `as` both
+// ways, and a map with enough keys to use its index. The expected lines were worked out by hand.
+
+function Run() {
+    dynamic a = 7
+    dynamic b = 2
+    dynamic h = 0.5
+    print(a + b)
+    print(a - b)
+    print(a * b)
+    print(a / b)
+    print(a % b)
+    print(-a)
+    print(-h)
+    print(a + h)
+    print(a / 2.0)
+    print(1 + a)
+    print(10 - a)
+    print(a * 1.5)
+    dynamic x = "ab"
+    print(x + "cd")
+    print(a == 7)
+    print(a == 7.0)
+    print(a != 8)
+    print(7 == a)
+    print(a < 10)
+    print(a >= 7.5)
+    print(h < a)
+    print(x < "b")
+    print(x == "ab")
+    print("ab" == x)
+    print(x == 1)
+    dynamic n = dynamic()
+    print(n == dynamic())
+    print(n == 0)
+    // 2^53 + 1 is a long; as a double it would round to 2^53, but the comparison is exact
+    dynamic c = 9007199254740993
+    print(c == 9007199254740992.0)
+    print(c > 9007199254740992.0)
+    dynamic top = 9223372036854775807
+    print(top < 9223372036854775808.0)
+    print(top > 9223372036854775806.5)  // that literal is the double 2^63 (the nearest one): false
+    dynamic acc = 0
+    for (int i = 1; i <= 4; i++) {
+        acc += i
+    }
+    print(acc)
+    acc += 0.25
+    print(acc)
+    dynamic l1 = DynamicList()
+    l1.Push(1)
+    l1.Push("x")
+    dynamic l2 = DynamicList()
+    l2.Push(1.0)
+    l2.Push("x")
+    print(l1 == l2)
+    l2.Push(dynamic())
+    print(l1 == l2)
+    dynamic m1 = DynamicMap()
+    m1["a"] = 1
+    m1["b"] = 2
+    dynamic m2 = DynamicMap()
+    m2["b"] = 2
+    m2["a"] = 1
+    print(m1 == m2)
+    m2["c"] = 3
+    print(m1 == m2)
+    unsigned long huge = 18446744073709551615
+    dynamic hd = huge
+    print(hd.KindName())
+    print(hd)
+    dynamic three = 3.0
+    print(three as long)
+    dynamic negZero = -0.0
+    print(negZero as long)
+    print(negZero)
+    int seven = 7
+    dynamic s7 = seven as dynamic
+    print(s7)
+    print(s7.Kind() == DynamicKind.Long)
+    print((s7 as double) / 2.0)
+
+    // 100 keys: past the first few, a map finds keys through its index
+    dynamic m = DynamicMap()
+    for (long k = 0; k < 100; k++) {
+        string key = string("k")
+        key.AppendI64(k)
+        m[key] = k * k
+    }
+    print(m.Count())
+    print(m["k57"] as long)
+    int removed = 0
+    for (long k = 0; k < 100; k += 2) {
+        string key = string("k")
+        key.AppendI64(k)
+        if (m.Remove(key.AsStr())) {
+            removed++
+        }
+    }
+    print(removed)
+    print(m.Remove("k0"))
+    print(m.Count())
+    print(m.Has("k10"))
+    print(m["k99"] as long)
+    print(m.KeyAt(0))
+    long total = 0
+    foreach (i, v in m) {
+        total += v as long
+    }
+    print(total)
+}
+
+function main() {
+    Run()
+    print(LiveBlocks())
+}

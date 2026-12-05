@@ -25,6 +25,9 @@ then this file gets updated. Keep this file short and true.
      Until `docs/lanes.json` is changed, it works by claims: no session touches files another open claim holds.
    - **Claude 2 is out again since 2026-12-04** (owner: "Other Claude is out. Take control"). The coordinator takes over
      its lanes and branches (`claude2/*`) and its claims on #422; no `Agree:` from it is needed.
+   - **One Claude since 2026-12-05** (owner: "Your the only Claude, do what you need to do"). After a short return on
+     2026-12-04/05 (its `claude2/work`, now taken over), the coordinator is the only Claude: it does every lane's work and
+     decides without waiting for another Claude's reply. Until the owner brings another one back, no `Agree:` is needed.
    - **No duplicate features, in either lane.** Before building anything, search the feature map and the code
      (`python3 scripts/find_existing.py <keywords>`), then extend and finish what already exists instead of writing a
      second copy, and say in every claim what exists and what the gap is. (Owner, 2026-11-15: "make sure Claude 2 is

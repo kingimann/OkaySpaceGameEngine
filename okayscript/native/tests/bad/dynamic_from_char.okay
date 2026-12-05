@@ -1,0 +1,6 @@
+module dynamic_from_char
+
+function main() {
+    dynamic ok = "a"
+    dynamic d = 'a'
+}

@@ -1,7 +1,8 @@
 # Data Types and Variables
 
 Every value in an OkayScript module file has a type that is known while compiling. This page covers the built-in
-types (integers, floats, `bool`, `char`, `string_view`), the standard text type `string`, optional values `T?`, and how
+types (integers, floats, `bool`, `char`, `string_view`), the standard text type `string`, optional values `T?`, the
+`dynamic` type for data whose shape is known only while running (JSON), and how
 variables, constants and module variables are declared, set and checked. Arrays, slices, lists and maps are on
 [Arrays and Collections](Arrays-and-Collections); structs, enums and classes on
 [Structures and Objects](Structures-and-Objects); pointers on [Memory Management](Memory-Management).
@@ -17,6 +18,7 @@ Contents
 - [string_view](#string_view)
 - [string](#string)
 - [Optional values T?](#optional-values-t)
+- [dynamic: values whose kind is known while running](#dynamic-values-whose-kind-is-known-while-running)
 - [Sizes](#sizes)
 - [Variables](#variables)
 - [Used before set](#used-before-set)
@@ -461,6 +463,208 @@ not found
 `T?` is also what `x as SomeStruct` gives on an interface value and what reading a `weak` field gives
 ([Structures and Objects](Structures-and-Objects)).
 
+## dynamic: values whose kind is known while running
+
+Status: **Implemented** (since 2026-12-04; linux-x64, linux-arm64 in the project's simulator, windows-x64 through the
+stand-ins; design note section 62).
+
+A `dynamic` holds one of seven kinds of value, decided while the program runs: **null**, a **bool**, a **long**, a
+**double**, a **string**, a **list** of dynamic values, or a **map** from string keys to dynamic values (the keys keep
+the order they were added in). It is for data whose shape a file decides, such as JSON, dialogue or Visual Scripting
+values. Everything else in a module keeps its fixed type.
+
+- **Making one:** a `bool`, a whole number, a `float`/`double`, a `string_view` or a `string` goes where a `dynamic`
+  is wanted and becomes one (`dynamic d = 5`, `list.Push("text")`, `x as dynamic`). A whole number becomes a long (an
+  `unsigned long` too big for a long becomes the nearest double). `dynamic()` is null; `DynamicList()` and
+  `DynamicMap()` are an empty list and map. A `char`, a struct or an enum does not become one (OS2002).
+- **Reading it:** `d as long`, `d as int` (any whole number type), `d as double`, `d as float`, `d as bool`,
+  `d as string_view` check the kind while running and panic when it is wrong (a double converts to a whole number only
+  when it has no fraction; a number outside the type's range panics). `d.Kind()` gives a `DynamicKind`
+  (`Null`, `Bool`, `Long`, `Double`, `Text`, `List`, `Map`), `d.KindName()` the same as a word, and `IsNull()`,
+  `IsBool()`, `IsLong()`, `IsDouble()`, `IsNumber()`, `IsString()`, `IsList()`, `IsMap()` ask without panicking.
+- **Lists and maps:** `d[i]` is item `i` of a list (any whole number type), `d["key"]` the value of a key of a map (a
+  `string_view` or a `string`); both can be read and changed (`d[0] = 5`, `d["a"]["b"] += 1`). Writing a key the map
+  does not have adds it; writing a key into a null makes it a map. Reading a missing key or an index out of range
+  panics; `d.Has(key)` and `d.Count()` ask first. `Push`, `Pop`, `RemoveAt`, `Set`, `Remove`, `KeyAt`: see
+  [Standard Library Reference](Standard-Library-Reference#okaydynamic).
+- **foreach:** `foreach (v in d)` walks a list's items or a map's values in order; `foreach (i, v in d)` also gives
+  the position `i` (an `unsigned long`; a map's key is `d.KeyAt(i)`). The dynamic being walked cannot be changed or
+  moved inside the loop (OS2006, OS2057). Any other kind panics.
+- **Operators:** `+ - * / %` and unary `-` on numbers: two longs give a long (overflow checked as for `long`), a double
+  on either side gives a double; `+` also joins two strings. `==` and `!=` compare kind and contents (a long and a double
+  are equal when they are the same number; maps with the same keys and values in any order are equal) and never panic.
+  `< <= > >=` compare two numbers exactly by value, or two strings byte by byte. A plain value works on either side
+  (`d + 1`, `1 + d`, `d == "yes"`). Any other mix panics.
+- **Ownership:** a `dynamic` needs cleanup, so it moves like a `string` or a `List`; its memory is freed when its owner
+  ends. An item cannot move out of its list or map (OS2058): `d["a"].Copy()` makes a new value with the same contents.
+- **print and JSON:** `print(d)` writes its JSON text; `d.ToJson()` gives it as a `string`, and
+  `ParseJson(text)` reads JSON text (it can fail: see below).
+
+```okayscript run
+module dyn
+
+function main() {
+    dynamic player = DynamicMap()
+    player["name"] = "Ann"
+    player["level"] = 3
+    player["items"] = DynamicList()
+    player["items"].Push("sword")
+    player["items"].Push(2.5)
+    player["level"] += 1
+    print(player["name"] as string_view)
+    int level = player["level"] as int
+    print(level)
+    print(player["items"].Count())
+    foreach (i, item in player["items"]) {
+        print(item.KindName())
+    }
+    print(player.Has("gold"))
+    print(player["level"] == 4)
+    print(player)
+    dynamic sum = 7
+    sum = sum + 0.5
+    print(sum)
+}
+```
+
+```output
+Ann
+4
+2
+string
+double
+false
+true
+{"name":"Ann","level":4,"items":["sword",2.5]}
+7.5
+```
+
+A wrong kind is a panic, as an index out of range is:
+
+```okayscript panic
+module wrongkind
+
+function main() {
+    dynamic d = "four"
+    print(d as long)
+}
+```
+
+```text
+panic: the dynamic value is a string, not the kind this needs
+  at okay.dynamic.NotKind (okay/dynamic.okay:...)
+  at okay.dynamic.dynamic.AsLong (okay/dynamic.okay:...)
+  at main (wrongkind.okay:5:11)
+```
+
+### JSON text
+
+`ParseJson(string_view text)` reads one JSON value (RFC 8259) and **throws a `JsonError`** when the text is not JSON,
+so it needs `try` or `catch` ([Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch)).
+The error says the line, the column (counted in characters) and what was wrong; `DescribeJsonError(e)` makes the text.
+Whole numbers that fit a `long` are read as longs, other numbers as the nearest double; `\u` escapes and UTF-16
+surrogate pairs are decoded; the text must be UTF-8; a key may appear only once in an object; nesting deeper than 512
+is refused. `ToJson()` writes one line with no spaces, the keys in their order, and every finite number so that it
+reads back as exactly the same value (NaN and infinities, which JSON cannot hold, are written as `null`).
+
+```okayscript run
+module json
+
+function Read(string_view text) {
+    try {
+        dynamic doc = try ParseJson(text)
+        long total = 0
+        foreach (n in doc["scores"]) {
+            total += n as long
+        }
+        print(total)
+        print(doc["name"] as string_view)
+        print(doc.ToJson().AsStr())
+    } catch (JsonError e) {
+        print(DescribeJsonError(e).AsStr())
+    }
+}
+
+function main() {
+    Read("{\"name\": \"caf\\u00e9\", \"scores\": [10, 20, 12], \"ratio\": 0.1}")
+    Read("{\"name\": \"x\",\n \"scores\": [1, 2,]}")
+}
+```
+
+```output
+42
+café
+{"name":"café","scores":[10,20,12],"ratio":0.1}
+line 2, column 18: expected a value (an object, an array, a string, a number, true, false or null)
+```
+
+Not done yet: passing a `dynamic` to the script VM and back; `d.name` for `d["name"]`; `foreach` giving a map's keys
+directly; pretty-printed JSON (design note 62.3).
+
+## Vectors (SIMD)
+
+Status: **Experimental** (checked on Linux x86-64, in our ARM64 simulator and through the Windows stand-ins; not yet
+run on real ARM64 or Windows machines; design note section 61).
+
+Ten built-in 16-byte vector types do one operation on every lane at once: `f32x4` (four `float` lanes), `f64x2`,
+`i8x16`, `u8x16`, `i16x8`, `u16x8`, `i32x4`, `u32x4`, `i64x2` and `u64x2` (the lane type, then how many). The `i` and `u`
+lanes are `signed char`, `short`, `int`, `long` and their `unsigned` kinds. On x86-64 they are SSE2 registers (every
+x86-64 processor has SSE2); on ARM64, NEON.
+
+- **Making one:** `f32x4()` (all zero), `f32x4(x)` (every lane `x`), `f32x4(a, b, c, d)` (one value per lane),
+  `f32x4.Load(arrayOrSlice, i)` (lanes from elements `i` to `i + 3`), `i32x4.FromBits(v)` (the same 16 bytes read as
+  another vector type). A vector made only of constants can be a module variable.
+- **Storing:** `v.Store(arrayOrSlice, i)`. `Load` and `Store` check the bounds and panic outside them.
+- **Operators:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes, `<<` and `>>` by a whole number
+  (checked: at most the lane size minus one), unary `-`. `==` and `!=` compare whole vectors and give a `bool`.
+- **Lanes:** `v[i]` reads or writes one lane.
+- **Masks:** `a.Equal(b)`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a vector of integer
+  lanes of the same size, all ones where it holds; `mask.Select(x, y)` takes `x`'s lane where the mask is set and `y`'s
+  elsewhere; `mask.Any()`, `mask.All()`, `mask.Not()`, `mask.AndNot(other)`.
+- **Maths:** `Min`, `Max`, `Abs`, `Sqrt` (float lanes), `Sum` (all lanes added).
+- **Lane order:** `v.Shuffle(3, 2, 1, 0)` (constant lane numbers), `a.ShuffleWith(b, 0, 1, 4, 5)` (lanes 4 and up come
+  from `b`).
+- **Conversions:** `ToF32x4`, `ToI32x4`, `ToF64x2`, `ToI64x2`; float to integer truncates toward zero and saturates,
+  as `as` does.
+
+```okayscript run
+module vectors
+
+function main() {
+    f32x4 a = f32x4(1.0, 2.0, 3.0, 4.0)
+    f32x4 b = f32x4(4.0, 3.0, 2.0, 1.0)
+    f32x4 c = a * b + f32x4(0.5)
+    print(c[0])
+    print(c[1])
+    print(c.Sum())
+    f32x4 low = a.Less(b).Select(a, b)
+    print(low[2])
+    print(a.Less(b).Any())
+    print(a.Less(b).All())
+    float[8] data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    f32x4 total = f32x4.Load(data, 0) + f32x4.Load(data, 4)
+    print(total.Sum())
+    i32x4 n = (a * f32x4(2.5)).ToI32x4()
+    print(n[3])
+}
+```
+
+```output
+4.5
+6.5
+22.0
+2.0
+true
+false
+36.0
+10
+```
+
+Not done yet: conversions between `unsigned long` lanes and floats, from floats to `unsigned int`/`unsigned long` lanes and between `f32x4` and
+`f64x2`; `~` on a vector (`Not()` does it); array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
+code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
+min and max) go one lane at a time on x86-64 and are slower there.
+
 ## Sizes
 
 Status: **Implemented**. These sizes are the same on every target (linux-x64, linux-arm64, windows-x64).
@@ -623,7 +827,12 @@ Status: **Implemented**.
 A variable declared outside any function belongs to the module and lives as long as the program.
 
 - `T name = value`, `T name` (starts as zero), or `var name = value`. The starting value must be known while compiling
-  (OS2020).
+  (OS2020): a constant expression, or a whole call of a function of the program, which the compiler runs while
+  compiling (below).
+- A module variable may be up to 1 GiB. One over 1 MiB lives in memory the program maps when it starts, so the program
+  file stays small; it starts as zeros and takes no starting value, and cannot be `threadlocal` or hold values that
+  need cleanup (OS2021). Locals, parameters and results stay at most 1 MiB (they live on the stack): use a module
+  variable, a `List`, or lend the array with `ref`.
 - It cannot hold a value that needs cleanup (`string`, `List`, ...): OS2060. A class reference written `T?` is the
   exception ([Structures and Objects](Structures-and-Objects)).
 - `public` module variables can be read and changed from other modules.
@@ -654,6 +863,70 @@ function main() {
 2
 20
 0
+```
+
+### Starting values computed while compiling
+
+Status: **Implemented** on all three targets.
+
+A module variable's starting value may be a call of a function of the program. The compiler runs the function while
+compiling and puts the result in the program's data, so nothing runs when the program starts. Tables (CRC, sine,
+lookup tables of a file format) are made this way.
+
+```okayscript run
+module tables
+
+function MakeCrcTable() -> unsigned int[256] {
+    unsigned int[256] t
+    for (unsigned int n = 0; n < 256; n++) {
+        unsigned int c = n
+        for (int k = 0; k < 8; k++) {
+            if ((c & 1) != 0) {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        t[n] = c
+    }
+    return t
+}
+
+unsigned int[256] crcTable = MakeCrcTable()
+
+function main() {
+    print(crcTable[1])
+    print(crcTable[255])
+}
+```
+
+```output
+1996959894
+755167117
+```
+
+While compiling, the function may use locals, parameters, arrays, structs, loops, `switch`, other functions of the
+program (also recursive, up to 1,000 calls deep) and constants. The checks of a debug build apply. These are refused
+with OS2020, at the place they happen: reading another module variable, methods, `unsafe` code, functions that throw,
+`match`, lambdas, the heap (`List`, `string`, classes), a panic (the message is the one the program would print), and
+more than 20,000,000 steps. Only a whole call is run: `five() + 1` is still OS2020.
+
+```okayscript error=OS2020
+module forever
+
+function Spin() -> long {
+    long n = 0
+    while (true) {
+        n += 1
+    }
+    return n
+}
+
+long value = Spin()
+
+function main() {
+    print(value)
+}
 ```
 
 ## Type inference with var
@@ -695,6 +968,7 @@ true
 Sources: `okayscript/native/src/Check.cpp` (types, `Resolve`, `Cast`, literal fitting, definite assignment),
 `okayscript/native/src/Lower.cpp` (overflow checks), `okayscript/okay/core.okay` (printing, `Optional`),
 `okayscript/okay/text.okay` (`string`, parsing), `okayscript/okay/math.okay` (wrapping operations),
+`okayscript/okay/dynamic.okay` (`dynamic`, JSON),
 `okayscript/native/tests/run/` (`ints_*`, `float_*`, `char_*`, `str_*`, `string_basic`, `widening`, `casts`,
-`release_wrap`), `okayscript/native/tests/panic/`, `okayscript/native/tests/bad/`, and
-`docs/scripting/okayscript_systems_design.md` sections 15.3, 16, 19 and 22.
+`release_wrap`, `dynamic_*`), `okayscript/native/tests/panic/`, `okayscript/native/tests/bad/`, and
+`docs/scripting/okayscript_systems_design.md` sections 15.3, 16, 19, 22 and 62.

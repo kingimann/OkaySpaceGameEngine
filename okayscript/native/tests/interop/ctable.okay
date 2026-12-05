@@ -1,0 +1,65 @@
+module ctable
+import okay.mem as mem
+
+// Calls through C function tables (design note 60): a COM-style object, whose first word is the address of its table
+// of methods and whose methods take the object first, called through mem.TableSlot; a plain table of function
+// pointers (as a GL loader or a driver's table of operations hands over) indexed and turned into C function pointers
+// with `as`; an address turned into a C function pointer and back. The C++ side (ctable.cpp) owns the object and the
+// tables and checks each answer.
+
+extern "C" {
+    function host_new_counter(long start) -> ptr<unsigned char>
+    function host_refs(ptr<unsigned char> counter) -> unsigned int
+    function host_function_table() -> ptr<ptr<unsigned char>>
+}
+
+// slots of the counter's table: 0 AddRef, 1 Release, 2 Add, 3 Mix (see ctable.cpp)
+export "C" function okay_use_counter() -> long {
+    unsafe {
+        ptr<unsigned char> c = host_new_counter(40)
+        var addRef = mem.TableSlot(c, 0) as extern "C" (ptr<unsigned char>) => unsigned int
+        var release = mem.TableSlot(c, 1) as extern "C" (ptr<unsigned char>) => unsigned int
+        var add = mem.TableSlot(c, 2) as extern "C" (ptr<unsigned char>, long) => long
+        var mix = mem.TableSlot(c, 3) as extern "C" (ptr<unsigned char>, double, int, double, long, double) => double
+        unsigned int refs = addRef(c)                       // 2
+        long v = add(c, 2)                          // 42
+        double m = mix(c, 0.5, 3, 0.25, 100, 2.0)     // 42 + 0.5 * 3 + 0.25 * 100 - 2 = 66.5
+        unsigned int after = release(c)                     // 1
+        unsigned int host = host_refs(c)                    // 1, as the host sees it
+        release(c)                                 // 0: the host frees it
+        return (refs as long) * 1000000000 + v * 10000000 + (m * 10.0) as long * 1000 + (after as long) * 10 + host as long
+    }
+}
+
+// The table's 3 functions (0: a + b, 1: a * b, 2: a - b), each turned into a C function pointer and called.
+export "C" function okay_use_table(long a, long b) -> long {
+    unsafe {
+        ptr<ptr<unsigned char>> t = host_function_table()
+        long sum = 0
+        for (unsigned long i = 0; i < 3; i++) {
+            var f = t[i] as extern "C" (long, long) => long
+            sum = sum * 1000 + f(a, b)
+        }
+        return sum
+    }
+}
+
+export "C" function okay_triple(long x) -> long { return x * 3 }
+
+// An OkayScript `export "C"` function's address as a unsigned long and back, and one C function pointer type turned into
+// another and back again: the same code is called each time.
+export "C" function okay_round_trip(long x) -> long {
+    unsafe {
+        unsigned long at = okay_triple as unsigned long
+        var f = at as extern "C" (long) => long
+        var g = f as extern "C" (unsigned long) => unsigned long
+        var h = g as extern "C" (long) => long
+        ptr<unsigned char> p = h as ptr<unsigned char>
+        var k = p as extern "C" (long) => long
+        bool same = at == (k as unsigned long)
+        if (!same) {
+            return -1
+        }
+        return f(x) + k(x)
+    }
+}

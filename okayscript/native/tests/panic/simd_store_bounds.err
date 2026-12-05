@@ -1,0 +1,3 @@
+panic: vector lanes out of bounds (index 5, length 8)
+  at simd_store_bounds.Put (panic/simd_store_bounds.okay:6:7)
+  at main (panic/simd_store_bounds.okay:13:5)

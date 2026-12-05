@@ -18,6 +18,7 @@ bool knownOp(Inst::Op op) {
     case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
     case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
     case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Switch:
+    case Inst::Op::Vec:
         return true;
     }
     return false;
@@ -47,6 +48,7 @@ std::uint64_t fingerprint(const Function& f) {
             h = mix(h, static_cast<std::uint64_t>(in.dst));
             h = mix(h, static_cast<std::uint64_t>(in.extra));
             h = mix(h, (in.uns ? 1u : 0u) | (in.fp ? 2u : 0u) | (in.arith ? 4u : 0u));
+            if (in.op == Inst::Op::Vec) h = mix(mix(h, static_cast<std::uint64_t>(in.vop)), static_cast<std::uint64_t>(in.lane));
             h = hashOperand(h, in.a);
             h = hashOperand(h, in.b);
             h = hashString(h, in.label);
@@ -97,6 +99,8 @@ bool understood(const Function& f) {
 }
 
 bool pureOp(const Inst& in) {
+    // A vector operation (design note 61) only writes its register and cannot fault, except a load (it may) and a store.
+    if (in.op == Inst::Op::Vec) return in.vop != Inst::VecOp::Load && in.vop != Inst::VecOp::Store;
     switch (in.op) {
     case Inst::Op::Mov: case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And:
     case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:

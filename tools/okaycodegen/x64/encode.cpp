@@ -144,6 +144,42 @@ void imulReg(Image& im, int dst, int src) {
     u8(im, modrm(3, dst, src));
 }
 
+// A REX prefix only where a register number needs its fourth bit (r8d-r15d): no W, so the operation is 32-bit.
+void rex32(Image& im, int reg, int rm) {
+    if ((reg & 8) || (rm & 8)) u8(im, 0x40 | ((reg & 8) ? 0x4 : 0) | ((rm & 8) ? 0x1 : 0));
+}
+
+void aluReg32(Image& im, int opcode, int dst, int src) {
+    note(im, [&] { return aluName(opcode) + " " + r32(dst) + ", " + r32(src); });
+    rex32(im, src, dst);
+    u8(im, opcode);
+    u8(im, modrm(3, src, dst));
+}
+
+void aluImm32(Image& im, int dst, std::int32_t imm, int ext) {
+    note(im, [&] { return extName(0x81, ext) + " " + r32(dst) + ", " + std::to_string(imm); });
+    rex32(im, ext, dst);
+    u8(im, 0x81);
+    u8(im, modrm(3, ext, dst));
+    i32(im, imm);
+}
+
+void imulReg32(Image& im, int dst, int src) {
+    note(im, [&] { return "imul " + r32(dst) + ", " + r32(src); });
+    rex32(im, dst, src);
+    u8(im, 0x0F);
+    u8(im, 0xAF);
+    u8(im, modrm(3, dst, src));
+}
+
+void imulImm32(Image& im, int dst, int src, std::int32_t imm) {
+    note(im, [&] { return "imul " + r32(dst) + ", " + r32(src) + ", " + std::to_string(imm); });
+    rex32(im, dst, src);
+    u8(im, 0x69);
+    u8(im, modrm(3, dst, src));
+    i32(im, imm);
+}
+
 void shiftCl(Image& im, int dst, int ext) {
     note(im, [&] { return extName(0xD3, ext) + " " + r64(dst) + ", cl"; });
     rexW(im, ext, dst);
@@ -514,6 +550,12 @@ void sseFrame(Image& im, const char* name, int prefix, int opcode, int reg, int 
     sseHead(im, prefix, opcode, reg, Rbp, false);
     u8(im, modrm(2, reg & 7, Rbp));
     i32(im, disp);
+}
+
+void sseMem(Image& im, const char* name, int prefix, int opcode, int reg, int base, int disp) {
+    note(im, [&] { return std::string(name) + " " + xmmName(reg) + ", " + memAt(base, disp); });
+    sseHead(im, prefix, opcode, reg, base, false);
+    memOperand(im, reg & 7, base, disp);
 }
 
 void sseRip(Image& im, const char* name, int prefix, int opcode, int reg, const std::string& label) {

@@ -1,0 +1,1 @@
+bad/dynamic_foreach_assign.okay:7:9: error OS2006: `d` is walked by the `foreach` on line 6: it cannot be changed inside that loop (its items would move)

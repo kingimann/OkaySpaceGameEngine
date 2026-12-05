@@ -160,7 +160,8 @@ Words with a meaning in module files:
 | `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
 | `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
-| `async`, `await`, `dynamic` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
 `using`, `typedef`, `sizeof` or `defer`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
@@ -290,7 +291,7 @@ OkayScript has exactly these names (since 2026-12-04, before which the types wer
 A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
 the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
-`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Planned** (OS2011).
+`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
 
 ## Operators and precedence
 

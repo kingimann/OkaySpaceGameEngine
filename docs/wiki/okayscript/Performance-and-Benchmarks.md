@@ -50,7 +50,9 @@ alongside.
 ## The benchmark set
 
 `okayscript/native/tests/compare/`: each `NAME.okay` has a C++ twin `NAME.cpp` that does the same work and prints the
-same checksums (float results are printed as their bits, so "the same" means bit for bit).
+same checksums (float results are printed as their bits, so "the same" means bit for bit). A twin that uses the
+engine's own C++ (`json_bench`, `raster_bench`) is `tests/okayscript_compare/bench/NAME.cpp` instead, because nothing
+under `okayscript/` includes an engine header; `run_compare.sh` looks in both places.
 
 | Benchmark | What it does |
 |---|---|
@@ -265,7 +267,8 @@ quiet machine, and repeat a run before believing a single ratio.
 ## Sources
 
 - The rule: CLAUDE.md rule 2b.
-- The benchmark set and its runner: `okayscript/native/tests/compare/` (`run_compare.sh`, `*_bench.okay`, `*_bench.cpp`).
+- The benchmark set and its runner: `okayscript/native/tests/compare/` (`run_compare.sh`, `*_bench.okay`, `*_bench.cpp`), and
+  `tests/okayscript_compare/bench/` for the C++ twins that use engine code.
 - The check: `okayscript/native/tests/bench/bench_check.py`, `baseline.txt`, `count_insns.cpp`.
 - okay.math: `okayscript/okay/math.okay`, `okayscript/native/tests/math/run_math.sh`, `math_ref.cpp`.
 - History and analysis: `docs/scripting/okayscript_systems_design.md` sections 24, 26, 32 (the speed target), 34

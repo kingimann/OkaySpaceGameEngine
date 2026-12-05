@@ -2,10 +2,15 @@
 # C interop exit test (docs/scripting/okayscript_systems_design.md section 21): OkayScript compiled to ELF relocatable
 # objects (`okayscript build --emit obj`) and linked into C++ programs by g++ and the system linker.
 #   run_interop.sh <okayscript>
-# interop/NAME.cpp     the C++ program (it owns main). Its OkayScript side: interop/NAME.okay and interop/NAME_*.okay if
+# interop/NAME.cpp     the C++ program (it owns main). The ports compared with the engine's own C++ are the same kind of
+#                      program in tests/okayscript_compare/interop/ (they include engine headers, which nothing under
+#                      okayscript/ may: okayscript/tests/check_no_engine.cmake); both folders run (interop_sources.sh).
+#                      Its OkayScript side: interop/NAME.okay and interop/NAME_*.okay if
 #                      there, and the files listed in interop/NAME.sources (paths from the repository root), each built
-#                      to its own object. interop/NAME.flags: extra `okayscript build` options.
-# It is linked with `g++ -std=c++17 -O2 -ffp-contract=off` (the engine's include folder on the path, linker warnings
+#                      to its own object. interop/NAME.flags: extra `okayscript build` options. interop/NAME.library:
+#                      C++ source of a shared library built beside the program (lib<NAME>_lib.so), which it loads while
+#                      it runs (okay.dylib, design note 60).
+# It is linked with `g++ -std=c++17 -O2 -ffp-contract=off` (engine/include and interop/ on the include path, linker warnings
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
@@ -90,12 +95,13 @@ elif [[ "$RUN" == linux-arm64-okaycc ]]; then
 fi
 pass=0
 fail=0
-for cpp in interop/*.cpp; do
+interop_programs "$ROOT"
+for cpp in "${programs[@]}"; do
   name="$(basename "$cpp" .cpp)"
-  base="interop/$name"
+  base="${cpp%.cpp}"
   if [[ -f "$base.only" ]] && ! grep -qE -- "(^|[[:space:]])$RUN([[:space:]]|\$)" "$base.only"; then continue; fi
   problem=""
-  interop_sources "$name" "$ROOT"
+  interop_sources "$base" "$ROOT"
   objs=()
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).o"
@@ -113,22 +119,33 @@ for cpp in interop/*.cpp; do
     pass=$((pass + 1))
     continue
   fi
+  # interop/NAME.library: C++ source of a shared library the program loads while it runs (okay.dylib, design note
+  # 56), built beside it as lib<NAME>_lib.so; the program links the C library's loader (-ldl: a part of libc since
+  # glibc 2.34, its own library before).
+  LOADER=()
+  if [[ -z "$problem" && -f "$base.library" ]]; then
+    LOADER=(-ldl)
+    if ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -fPIC -shared "${CXXDEFS[@]}" -Wl,--fatal-warnings \
+         -o "$OUT/lib${name}_lib.so" -x c++ "$base.library" 2> "$OUT/$name.lerr"; then
+      problem="its library did not build: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
+    fi
+  fi
   if [[ -z "$problem" && "$RUN" == linux-arm64-okaycc ]]; then
-    if ! "$OKCC" --target arm64 -I "$ROOT/tools/okaycc/include" -I "$ROOT/engine/include" --obj "$OUT/$name.cc.o" "$cpp" \
+    if ! "$OKCC" --target arm64 -I "$ROOT/tools/okaycc/include" "${INTEROP_INCLUDES[@]}" --obj "$OUT/$name.cc.o" "$cpp" \
          2> "$OUT/$name.lerr"; then
       problem="okay-cc did not compile it: $(head -n 1 "$OUT/$name.lerr")"
     elif ! "$OKLD" -o "$exe" "$OUT/$name.cc.o" "${objs[@]}" "${LIBC[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(head -n 1 "$OUT/$name.lerr")"
     fi
   elif [[ -z "$problem" && "$RUN" == linux-x64-shared ]]; then
-    if ! "$CXX" -shared -Wl,--fatal-warnings -o "$OUT/lib$name.so" "${objs[@]}" 2> "$OUT/$name.lerr"; then
+    if ! "$CXX" -shared -Wl,--fatal-warnings -o "$OUT/lib$name.so" "${objs[@]}" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
       problem="shared library did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
-    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
-         "-L$OUT" "-l$name" "-Wl,-rpath,$OUT" 2> "$OUT/$name.lerr"; then
+    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+         "-L$OUT" "-l$name" "-Wl,-rpath,$OUT" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
     fi
-  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" -I "$ROOT/engine/include" -Wl,--fatal-warnings -o "$exe" "$cpp" \
-         "${objs[@]}" 2> "$OUT/$name.lerr"; then
+  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+         "${objs[@]}" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
   fi
   if [[ -z "$problem" ]]; then
@@ -137,7 +154,7 @@ for cpp in interop/*.cpp; do
     expected_result "$base" "$exe" "$code"
   fi
   if [[ -n "$problem" ]]; then
-    echo "FAIL interop/$name: $problem"
+    echo "FAIL ${cpp#"$ROOT"/}: $problem"
     fail=$((fail + 1))
   else
     pass=$((pass + 1))

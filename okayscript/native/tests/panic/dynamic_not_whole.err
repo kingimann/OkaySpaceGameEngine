@@ -1,0 +1,3 @@
+panic: the dynamic value is a double that is not a whole number a long can hold
+  at okay.dynamic.dynamic.AsLong (okay/dynamic.okay:192:13)
+  at main (panic/dynamic_not_whole.okay:9:13)

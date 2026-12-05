@@ -495,7 +495,9 @@ The standard library needs no C library and no start code, so it works inside th
 - **A panic** writes `panic: <message>` and `  at <file>:<line>:<col>` (the failed check's own position; an object
   has no stack-trace table, so there is only one `at` line) to standard error and ends the **whole process** with exit
   code 70 (`exit_group` on Linux, `ExitProcess` on Windows). C++ destructors and `atexit` handlers do not run, and C's
-  buffered output may be lost: flush before calling OkayScript. A hook for the host to catch a panic is not done.
+  buffered output may be lost: flush before calling OkayScript. Built with `--panic-hook`, the object first calls the
+  host's `okayscript_panic(message, messageLength, file, fileLength, line, column)` (the host logs it or writes a
+  crash report; if it returns, the process ends as before). Recovering from a panic is not done.
 - `os.Args()` is empty in an object on Linux (the host owns `main`).
 - **Threads** and `threadlocal` are refused in objects (OS2087: the host's C library owns the thread pointer).
 - The leak report of class objects runs only at the end of an OkayScript `main`, so never in an object.
@@ -531,6 +533,41 @@ walk the stack. OkayScript frames have no handler: an exception that passes thro
 cleanups**, so heap blocks owned by those frames are not freed (as in C). Do not let exceptions cross OkayScript code
 unless the program ends soon after. The repository test `interop/throw_through` throws through 4 to 9 OkayScript
 frames and catches in `main`.
+
+## Loading libraries while running
+
+**Status:** Windows programs and objects, and Linux x64 and ARM64 objects: **Experimental** (checked with the kernel32
+stand-ins and our ARM64 simulator; not yet run on real Windows or ARM64). Linux programs: refused (OS2040: no C
+library to load with).
+
+`okay.dylib` loads a DLL or `.so` while the program runs ([Standard Library Reference](Standard-Library-Reference#okaydylib)).
+An address from `Library.Symbol` becomes a C function pointer with `as`, inside `unsafe` (nothing can check that the
+code there takes these arguments): `addr as extern "C" (int) => long`. Converting is allowed from and to a pointer, an
+`unsigned long` or a `long`, and between C function pointer types; outside `unsafe` it is OS2009, from any other type
+OS2016. The call uses the target's C calling convention, as for any C function pointer.
+
+COM-style objects (Direct3D, WASAPI) are a pointer to a table of method pointers: `mem.TableSlot(object, n)` gives
+slot `n`, which is cast and called with the object as the first argument.
+
+```okayscript obj
+module loader
+import okay.dylib as dylib
+
+function Twice(string_view path, long x) -> long throws dylib.LibraryError {
+    dylib.Library lib = try dylib.Open(path)
+    long out = 0
+    unsafe {
+        var twice = (try lib.Symbol("plugin_twice")) as extern "C" (long) => long
+        out = twice(x)
+    }
+    try lib.Close()
+    return out
+}
+
+export "C" function okay_call_twice(long x) -> long {
+    return Twice("libplugin.so", x) catch -1
+}
+```
 
 ## Shared libraries
 
@@ -571,7 +608,10 @@ result, an `extern "C"` function in a script run by the VM.
 `NAME_*.okay`) as an object, links it with `interop/NAME.cpp` (`g++ -std=c++17 -O2`, linker warnings fatal) and
 compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP_TARGET` picks the run:
 `linux-x64` (default), `linux-x64-shared`, `windows-stand-ins`, `linux-arm64-okaycc` (our simulator), `linux-arm64`
-(a real ARM64 machine). `NAME.only` limits a program to some runs. On 2026-12-04 the linux-x64 run passed 11 of 11.
+(a real ARM64 machine). `NAME.only` limits a program to some runs. The same runner also runs the ports compared
+with the engine's own C++ (`tests/okayscript_compare/interop/`, the `*_compare` programs): they include engine
+headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 the linux-x64 run passed 23 of 23
+(12 in `interop/`, 11 in `tests/okayscript_compare/interop/`).
 
 | Test | What it shows |
 |---|---|
@@ -579,7 +619,7 @@ compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
-| `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original |
+| `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original (`tests/okayscript_compare/interop/`, like every `*_compare`) |
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `two_modules` | two OkayScript objects in one program, each with its own state |
@@ -595,10 +635,11 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
 - An OkayScript function that takes `...` itself (a `va_list` in the language).
 - Structs through C function pointers; a null test for C function pointers.
 - Exporting methods, generic functions (write a non-generic wrapper) and `ref` results.
-- A hook to turn a panic into a host error; a stack trace for a panic inside an object.
+- Turning a panic into an error the host recovers from (the panic hook, `--panic-hook`, only reports it); a stack
+  trace for a panic inside an object.
 - Threads inside objects.
-- Dynamic library loading (`dlopen`/`LoadLibrary`) and COM-style calls through function tables (design note 23.2 row
-  17).
+- Loading libraries in Linux programs OkayScript writes (they have no C library); other dlopen modes and
+  LoadLibraryExW flags; a typed `Symbol<T>`.
 - `@c_layout` (structs already use the C layout) and static archives built by `okayscript` (link the `.o` files).
 - MSVC's `link.exe` (only MinGW's linker was tried); `export "C"` in a windows-x64 executable.
 

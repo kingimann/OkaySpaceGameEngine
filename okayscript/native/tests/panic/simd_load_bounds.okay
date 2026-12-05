@@ -1,0 +1,11 @@
+module simd_load_bounds
+
+// T.Load reads lanes i to i + 3: with i = 3 the last one would be data[6], past the end (index 3, length 6).
+function main() {
+    float[6] data
+    long i = 0
+    while (i < 3) { i += 1 }
+    print(i)
+    f32x4 v = f32x4.Load(data, i)
+    print(v[0])
+}

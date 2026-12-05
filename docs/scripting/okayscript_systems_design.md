@@ -5550,3 +5550,28 @@ design note 22); no other language's format grammar, names or code. Error codes 
   `Append($"..")` (only runs with a call a List does not have; AppendF64 left alone, a float widened to double prints
   differently as a hole). Run over every `.okay` file: 41 runs, 140 lines to 41 (99 fewer). The plan's "~588 Append
   lines" counted every append; most stand alone (one append between other statements) and stay.
+- **Speed (rule 2b).** The benchmark check (executed AArch64 instructions at the check's sizes): string_bench -2.32%
+  (string_bench's line now written with interpolation; `string.Reserve` keeps only its test inline and calls `Grow`
+  for the rare path, which also undid a +2.9% the round's other changes had caused through the inliner),
+  json_bench -2.93%, json_typed_bench -0.56%, every other count the same; text_bench added. `okay.core.StrFind` looks
+  for the first byte eight bytes at a time (the zero-byte test on a 64-bit word: `(x - 0x01..01) & ~x & 0x80..80`) and
+  compares the rest only where it is found. Wall clock (best of 5, CPU seconds, `run_compare.sh`): string_bench 0.021 s
+  against 0.025 s for the C++ (0.85x); the new **text_bench** (a 20,000-record text: Lines, Split, Trim, `List.Join`,
+  `Replace`, FNV-1a of the results, 20 rounds; the C++ twin uses `std::string_view::find`, which is glibc's memchr)
+  0.094 s against 0.057 s (1.65x, within the 2x target).
+- **Counts** (scratchpad `sloc.py`, code lines / tokens, before E5 and after): string_bench 37 / 189 to 23 / 106 (the
+  plan's sketch: 21); engine.core.rng 174 / 1183 to 138 / 964 (FNV-1a and Mix from okay.hash, GetState one
+  interpolation; the plan's sketch 110 also rewrites SetState with Split and ParseHex, which takes a pointer and a length
+  from C, so it stays); json_bench 53 to 43, json_typed_bench 57 to 47. The migration step joined 41 runs of appends,
+  140 lines to 41, across the library, the self-hosted lexer and the tests.
+- **Not done:** the script VM (its `$"..."` keeps `format`); the view rule for array slices (`T[]` of a local array can
+  still outlive it); a lifetime per parameter (a call that returns a view is taken to look into everything it was
+  given, and a class object never keeps a view: both refuse some safe programs, which keep a `string` copy instead);
+  Unicode letter case and spaces (ASCII only: no Unicode tables, rule 19a); `print` of an interpolation writes one
+  string (no allocation-free path); `ParseI64`/`ParseF64` (bool and `ref out`) stay beside the throwing ParseLong and
+  ParseDouble, which use them.
+- **Written from** the design note's earlier sections (22 for strings and views, 3.1 and 64 for the move and exclusive
+  change checks this rule extends), IEEE 754 and the C standard's description of `%.*f` (correct rounding of the exact
+  binary value), the published FNV-1a parameters and test values, the SplitMix64 paper, and the textbook zero-byte
+  test; our own code and names. The format marks are our own short set in our own order (owner default 10), not a copy
+  of another language's format grammar. Possible IP conflicts: none found.

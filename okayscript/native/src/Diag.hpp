@@ -42,6 +42,13 @@ namespace native {
 //   OS2132 a field (or a case's value) that cannot take part in a method made from the fields (Equality ...)
 //   OS2133 math.Fieldwise on mixed fields   OS2134 enum reflection on the wrong kind of enum   OS2135 a T[E] array
 //   indexed by something other than E
+//   Round E4 (serialization): OS2140 a type a library refused while compiling (meta.Refuse)   OS2141 a word an
+//   attribute does not take
+//   Round E5 (text): OS2150 a hole with no text form   OS2151 an interpolated string written wrongly (marks, empty or
+//   open hole)   OS2152 a format mark that does not fit the value   OS2153 an okay.text name from before E5 (find)
+//   OS2154 interpolation where a value is needed while compiling   OS2155 a view used after its string changed
+//   OS2156 a view kept longer than its string   OS2157 a returned view of the function's own string   OS2158 a
+//   function value with a view given away with `own`
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

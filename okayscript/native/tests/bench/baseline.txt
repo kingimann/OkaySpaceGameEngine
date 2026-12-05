@@ -15,6 +15,6 @@ particles_bench 208428772 -
 raster_bench 41882342 -
 scene_bench 39898471 -
 string_bench 89775997 -
-text_bench 55104173 -
+text_bench 43791473 -
 thread_sum 292182275 -
 vec3_bench 27684856 -

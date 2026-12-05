@@ -3246,7 +3246,6 @@ private:
         fn_.name = d.asmName.empty() ? d.name : d.asmName;
         fn_.localSym = d.isStatic;
         fn_.weakSym = (d.isInline || d.isWeak) && !d.isStatic;
-        fn_.preemptible = d.isWeak && !d.isStatic;
         fn_.params = d.type ? static_cast<int>(d.type->params.size()) : 0;
         nextReg_ = 0;
         scopes_.clear();

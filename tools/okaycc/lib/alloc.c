@@ -276,14 +276,22 @@ char *calloc(int count, int size) {
    definition of its own, which the linker takes instead. As the standard says for the default
    versions, new[] calls new, the nothrow forms call the plain ones, delete[] calls delete and the
    sized forms the unsized ones, so a program that replaces only operator new and operator delete
-   sees every allocation. A failed allocation gives a null pointer (no std::bad_alloc here). */
+   sees every allocation. Those calls go through the two pointers below, which the linker fills with
+   whichever definition wins: a direct call here would reach (or be inlined from) this file's weak
+   copy. A failed allocation gives a null pointer (no std::bad_alloc here). */
 __attribute__((weak)) char *_Znwm(unsigned long n) { return malloc((int)(n ? n : 1)); }
-__attribute__((weak)) char *_Znam(unsigned long n) { return _Znwm(n); }
-__attribute__((weak)) char *_ZnwmRKSt9nothrow_t(unsigned long n, char *tag) { return _Znwm(n); }
-__attribute__((weak)) char *_ZnamRKSt9nothrow_t(unsigned long n, char *tag) { return _Znam(n); }
 __attribute__((weak)) void _ZdlPv(char *p) { free(p); }
-__attribute__((weak)) void _ZdaPv(char *p) { _ZdlPv(p); }
-__attribute__((weak)) void _ZdlPvm(char *p, unsigned long n) { _ZdlPv(p); }
-__attribute__((weak)) void _ZdaPvm(char *p, unsigned long n) { _ZdaPv(p); }
-__attribute__((weak)) void _ZdlPvRKSt9nothrow_t(char *p, char *tag) { _ZdlPv(p); }
-__attribute__((weak)) void _ZdaPvRKSt9nothrow_t(char *p, char *tag) { _ZdaPv(p); }
+__attribute__((weak)) char *_Znam(unsigned long n);
+__attribute__((weak)) void _ZdaPv(char *p);
+char *(*__okay_new_fn)(unsigned long) = &_Znwm;
+char *(*__okay_new_arr_fn)(unsigned long) = &_Znam;
+void (*__okay_delete_fn)(char *) = &_ZdlPv;
+void (*__okay_delete_arr_fn)(char *) = &_ZdaPv;
+__attribute__((weak)) char *_Znam(unsigned long n) { return __okay_new_fn(n); }
+__attribute__((weak)) void _ZdaPv(char *p) { __okay_delete_fn(p); }
+__attribute__((weak)) char *_ZnwmRKSt9nothrow_t(unsigned long n, char *tag) { return __okay_new_fn(n); }
+__attribute__((weak)) char *_ZnamRKSt9nothrow_t(unsigned long n, char *tag) { return __okay_new_arr_fn(n); }
+__attribute__((weak)) void _ZdlPvm(char *p, unsigned long n) { __okay_delete_fn(p); }
+__attribute__((weak)) void _ZdaPvm(char *p, unsigned long n) { __okay_delete_arr_fn(p); }
+__attribute__((weak)) void _ZdlPvRKSt9nothrow_t(char *p, char *tag) { __okay_delete_fn(p); }
+__attribute__((weak)) void _ZdaPvRKSt9nothrow_t(char *p, char *tag) { __okay_delete_arr_fn(p); }

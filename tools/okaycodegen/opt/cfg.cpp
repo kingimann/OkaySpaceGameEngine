@@ -387,7 +387,9 @@ void mergeBlocks(Function& f) {
     f.blocks = std::move(kept);
 }
 
-// A jump to the next block in the layout is not needed.
+}  // namespace
+
+// A jump to the next block in the layout is not needed (opt.hpp; also used by opt/profile.cpp).
 void dropJumpToNext(Function& f) {
     for (std::size_t i = 0; i + 1 < f.blocks.size(); ++i) {
         Block& b = f.blocks[i];
@@ -395,8 +397,6 @@ void dropJumpToNext(Function& f) {
             b.code.pop_back();
     }
 }
-
-}  // namespace
 
 void rotateLoops(Function& f) {
     if (!understood(f)) return;

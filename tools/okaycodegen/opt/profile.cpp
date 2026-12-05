@@ -194,11 +194,7 @@ void positionBlocks(Function& f) {
     for (int x : order) blocks.push_back(std::move(f.blocks[static_cast<std::size_t>(x)]));
     f.blocks = std::move(blocks);
     // a jump to the block that now follows is not needed (a branch to it is turned around by the selector)
-    for (std::size_t i = 0; i + 1 < f.blocks.size(); ++i) {
-        Block& b = f.blocks[i];
-        if (!b.code.empty() && b.code.back().op == Inst::Op::Jmp && b.code.back().label == f.blocks[i + 1].name)
-            b.code.pop_back();
-    }
+    dropJumpToNext(f);
 }
 
 // Pettis and Hansen's procedure positioning: the call graph's edges (undirected, weighed by the calls' counts),

@@ -12,6 +12,7 @@
 #include "DesktopNotify.hpp"        // InviteTabKey: one Notifications row per invite record
 #include "JoinPlan.hpp"             // okay::joinplan::PlanJoin: which program a join starts
 #include "SavedServers.hpp"         // servers.cfg: favorites and history (the app reads the same file)
+#include "okay/Core/StringUtil.hpp"     // EqualsNoCaseAscii
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's own version
 #include "VersionsUI.hpp"           // RequestPage: "Get version X" opens the Versions page
 #include "okay/Platform/Platform.hpp"
@@ -75,12 +76,7 @@ static std::vector<MpLibGame> MpLibrary(bool refresh = false) {
     }
     return cache;
 }
-static bool SameTitle(const std::string& a, const std::string& b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
-    return true;
-}
+static bool SameTitle(const std::string& a, const std::string& b) { return okay::str::EqualsNoCaseAscii(a, b); }
 
 // ---- Favorites + history (<config>/servers.cfg: shared/SavedServers.hpp, the app's list too) -----------------
 using MpSaved = okay::savedservers::Saved;

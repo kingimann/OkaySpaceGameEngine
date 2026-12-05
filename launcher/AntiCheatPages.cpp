@@ -102,13 +102,7 @@ static int AcAdminWorker(void* p) {
         for (const auto& x : d.bans) ids.push_back(x.userId);
         for (const auto& x : d.appeals) ids.push_back(x.userId);
         for (const auto& x : d.linked) ids.push_back(x.userId);
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        for (std::size_t i = 0; i < ids.size(); i += 80) {   // keep each URL short
-            std::vector<std::string> part(ids.begin() + (long)i, ids.begin() + (long)std::min(ids.size(), i + 80));
-            const auto r = acb::Send(a, acb::Usernames(part));
-            if (r.ok) acb::ParseUsernames(r.body, d.names);
-        }
+        acb::FetchUsernames(a, std::move(ids), d.names);
     } catch (...) { msg = "Something went wrong"; err = true; }
     okay::thr::LockMutex(g_acAdMutex);
     g_acAdNew = std::move(d); g_acAdReady = true;
@@ -280,11 +274,7 @@ void DrawAntiCheatAdmin() {
             const std::string what = (client ? "[" + r.reason + "] " + r.details : r.reason + (r.game.empty() ? "" : "  \xC2\xB7  " + r.game));
             dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + 96, p.y + 23), cDim, what.c_str(), nullptr, 0);
             const std::string tag = client ? "client check" : "by " + name(r.reporter);
-            const ImVec2 ts = ImGui::CalcTextSize(r.status.c_str());
-            const float rx = p.x + ImGui::GetContentRegionAvail().x;
-            dl->AddRectFilled(ImVec2(rx - ts.x - 18, p.y + 4), ImVec2(rx - 4, p.y + 8 + ts.y), statusCol(r.status), 8.0f);
-            dl->AddText(ImVec2(rx - ts.x - 11, p.y + 6), IM_COL32_WHITE, r.status.c_str());
-            dl->AddText(ImVec2(rx - ImGui::CalcTextSize(tag.c_str()).x - 6, p.y + 24), cDim, tag.c_str());
+            DrawReportRowStatus(dl, p, r.status, statusCol(r.status), tag, cDim);
             if (sel) {
                 ImGui::Indent(96);
                 ImGui::PushTextWrapPos(0.0f);

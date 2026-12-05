@@ -38,6 +38,7 @@
 #include "ProjectDelete.hpp"  // Create page: which folders "Delete project" may remove
 #include "ProjectList.hpp"    // Create page: the project list, "Remove from list", prefs lines
 #include "LibraryScan.hpp"    // Play / Community: the library scan, each scene once; IsExportedGame (only exported games play)
+#include "okay/Core/StringUtil.hpp"      // EqualsNoCaseAscii
 #include "okay/Core/BuildPipeline.hpp"   // ManifestVersionNear: an exported game's version (Play page details)
 #include "ProjectCreate.hpp"  // Create page: template list, name and version checks
 #include "NotificationFeed.hpp"   // the bell's feed and notifications.cfg (okay::feed::Feed, shared with OkayConsole)
@@ -5808,11 +5809,6 @@ void ComposerPlusButton(const char* id, float size, const std::string& toUid, lo
 // ---- Games in chat: what a friend is playing, Join / Ask to join, /invite ------------
 // "Ask to join" is a message too: "[JoinRequest] Game" draws as a card the other
 // person answers with Invite (which sends them a normal invite).
-static bool SameTitleCI(const std::string& a, const std::string& b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
-    return true;
-}
 static std::string JoinRequestBody(const std::string& game) { return "[JoinRequest] " + game; }
 static bool ParseJoinRequest(const std::string& body, std::string& game) {
     if (body.rfind("[JoinRequest] ", 0) != 0) return false;
@@ -5840,7 +5836,7 @@ static void RenderJoinRequest(const std::string& game, bool mine, const std::str
     ImGui::EndGroup();
     ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + tile + 6));
     if (!mine) {
-        const bool can = MpCanInvite() && SameTitleCI(MpGameTitle(), game);
+        const bool can = MpCanInvite() && okay::str::EqualsNoCaseAscii(MpGameTitle(), game);
         ImGui::BeginDisabled(!can);
         ImGui::PushID(("jr" + uid + game).c_str());
         if (PrimaryButton("Invite them", ImVec2(width, 28))) MpInviteUser(uid, name);

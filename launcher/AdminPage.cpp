@@ -16,6 +16,14 @@
 
 namespace okl {
 
+void DrawReportRowStatus(ImDrawList* dl, ImVec2 p, const std::string& status, ImU32 fill, const std::string& tag, ImU32 tagCol) {
+    const ImVec2 ts = ImGui::CalcTextSize(status.c_str());
+    const float rx = p.x + ImGui::GetContentRegionAvail().x;
+    dl->AddRectFilled(ImVec2(rx - ts.x - 18, p.y + 4), ImVec2(rx - 4, p.y + 8 + ts.y), fill, 8.0f);
+    dl->AddText(ImVec2(rx - ts.x - 11, p.y + 6), IM_COL32_WHITE, status.c_str());
+    dl->AddText(ImVec2(rx - ImGui::CalcTextSize(tag.c_str()).x - 6, p.y + 24), tagCol, tag.c_str());
+}
+
 struct AdminJob { int kind = 0; std::string s1, s2, s3; long n1 = 0, n2 = 0; };
 // kind: 1 overview, 2 find players(s1), 3 role(uid s1, badge s2, on n1; reload s3),
 //       4 verify(uid s1, on n1; s3), 5 ban(uid s1, reason s2, hours n1; s3), 6 unban(uid s1; s3),
@@ -272,13 +280,7 @@ static int RepAdminWorker(void* p) {
         if (!r.ok || !rep::ParseRows(r.body, d.rows)) d.loadError = rep::AdminError(r.status, r.body);
         std::vector<std::string> ids;
         for (const auto& x : d.rows) { ids.push_back(x.reporter); ids.push_back(x.targetUser); }
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        for (std::size_t i = 0; i < ids.size(); i += 80) {
-            std::vector<std::string> part(ids.begin() + (long)i, ids.begin() + (long)std::min(ids.size(), i + 80));
-            const auto nr = acb::Send(a, acb::Usernames(part));
-            if (nr.ok) acb::ParseUsernames(nr.body, d.names);
-        }
+        acb::FetchUsernames(a, std::move(ids), d.names);
     } catch (...) { msg = "Something went wrong"; err = true; }
     okay::thr::LockMutex(g_repAdMutex);
     g_repAdNew = std::move(d); g_repAdReady = true;
@@ -367,11 +369,7 @@ static void DrawReportsAdmin() {
         for (auto& c : what) if (c == '\n' || c == '\r') c = ' ';
         dl->AddText(ImVec2(p.x + 96, p.y + 23), cDim, FitText(what, std::max(120.0f, ImGui::GetContentRegionAvail().x - 260)).c_str());
         const std::string tag = "reported by " + name(r.reporter);
-        const ImVec2 ts = ImGui::CalcTextSize(r.status.c_str());
-        const float rx = p.x + ImGui::GetContentRegionAvail().x;
-        dl->AddRectFilled(ImVec2(rx - ts.x - 18, p.y + 4), ImVec2(rx - 4, p.y + 8 + ts.y), statusCol(r.status), 8.0f);
-        dl->AddText(ImVec2(rx - ts.x - 11, p.y + 6), IM_COL32_WHITE, r.status.c_str());
-        dl->AddText(ImVec2(rx - ImGui::CalcTextSize(tag.c_str()).x - 6, p.y + 24), cDim, tag.c_str());
+        DrawReportRowStatus(dl, p, r.status, statusCol(r.status), tag, cDim);
         if (sel) {
             ImGui::Indent(96);
             ImGui::PushTextWrapPos(0.0f);

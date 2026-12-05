@@ -10,6 +10,7 @@
 // (who may read or change what) is enforced by RLS on the server; the checks
 // here only stop malformed input before it's sent.
 #include "BanMatch.hpp"   // device id shape (hw_parts)
+#include <algorithm>
 #include <map>
 
 #include "AntiCheatIntegrity.hpp"   // og::json / CleanText / Trim, okay::account
@@ -509,6 +510,18 @@ inline bool ParseUsernames(const std::string& body, std::map<std::string, std::s
             if (!id.empty()) out[id] = name;
         }
     return true;
+}
+
+// The usernames of `ids` (each asked once), read 80 at a time so each address stays short, into `names` (the admin
+// pages' reports, bans and appeals lists).
+inline void FetchUsernames(okay::account::AccountService& acct, std::vector<std::string> ids, std::map<std::string, std::string>& names) {
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    for (std::size_t i = 0; i < ids.size(); i += 80) {
+        std::vector<std::string> part(ids.begin() + (long)i, ids.begin() + (long)std::min(ids.size(), i + 80));
+        const auto r = Send(acct, Usernames(part));
+        if (r.ok) ParseUsernames(r.body, names);
+    }
 }
 
 // The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the

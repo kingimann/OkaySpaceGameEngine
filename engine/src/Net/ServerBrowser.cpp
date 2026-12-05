@@ -1,5 +1,6 @@
 #include "okay/Net/ServerBrowser.hpp"
 #include "okay/Net/Matchmaking.hpp"
+#include "okay/Core/StringUtil.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -21,12 +22,7 @@
 namespace okay {
 
 namespace {
-bool SameTitle(const std::string& a, const std::string& b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
-    return true;
-}
+bool SameTitle(const std::string& a, const std::string& b) { return okay::str::EqualsNoCaseAscii(a, b); }
 } // namespace
 
 struct ServerBrowser::Impl {

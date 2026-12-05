@@ -213,6 +213,9 @@ bool ChatIsPinned(bool group, long id);
 int ChatMsgToolbar(long msgId, ImVec2 rowMin, ImVec2 rowMax, const ChatTbBtn* btns, int nb, bool liked);
 void ChatPinToggle(bool group, long id);
 float ChatPollWidth(float maxW);
+// A report row's right side (Admin > Reports and the anti-cheat Reports page, AdminPage.cpp): the status badge in
+// `fill` and `tag` ("reported by ...") under it, right-aligned in the row that starts at p.
+void DrawReportRowStatus(ImDrawList* dl, ImVec2 p, const std::string& status, ImU32 fill, const std::string& tag, ImU32 tagCol);
 std::string ChatPreview(const std::string& body, std::size_t n);
 std::string ChatPreviewSmart(const std::string& body, std::size_t n);
 bool ChatSaveEdit(okay::Messages& dm, bool group, long id, const std::string& oldBody, const std::string& newBody);

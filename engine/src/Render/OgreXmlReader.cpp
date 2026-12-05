@@ -524,9 +524,11 @@ bool AddSubmesh(Build& b, const Geom& g, const std::vector<std::uint32_t>& faceI
     return true;
 }
 
-// What the file holds that was not read. `skeleton` is the linked skeleton's name (null: no link).
-void AddNotes(Build& b, const std::string* skeleton, bool meshBoneAssign, bool posesOrAnims, bool lod, bool noScripts, bool skinned = false) {
+// What the file holds that was not read, then what skinning skipped. `skeleton` is the linked skeleton's name (null: no
+// link); `skin.sk` is set when the mesh was skinned.
+void AddNotes(Build& b, const std::string* skeleton, bool meshBoneAssign, bool posesOrAnims, bool lod, bool noScripts, const Skin& skin) {
     auto note = [&](const std::string& s) { b.out.notes.push_back("OGRE: " + s); };
+    const bool skinned = skin.sk != nullptr;
     if (skinned) {}
     else if (skeleton) note("skeleton '" + *skeleton + "' (and the bone assignments of " + std::to_string(b.boneAssign + (meshBoneAssign ? 1 : 0)) + " mesh part(s)) not read: the mesh is imported at its bind pose, rigid");
     else if (meshBoneAssign) note("bone assignments without a skeleton link not read");
@@ -541,6 +543,11 @@ void AddNotes(Build& b, const std::string* skeleton, bool meshBoneAssign, bool p
     if (b.degenerate) note(std::to_string(b.degenerate) + " degenerate triangle(s) skipped");
     if (noScripts) note("no .material script was supplied: materials carry their names only");
     note("coordinates, winding and texture coordinates as written; the material scripts' first pass colours and first texture unit texture are read, nothing else of them");
+    if (skinned) {
+        if (skin.bad) note(std::to_string(skin.bad) + " bone assignment(s) skipped (a vertex or bone that does not exist, or a weight that is not positive)");
+        if (skin.dropped) note(std::to_string(skin.dropped) + " vertex(es) had more than 4 bone weights; the 4 strongest were kept");
+        if (skin.singular) note(std::to_string(skin.singular) + " bone(s) with a flat scale have no inverse bind pose (the identity is used)");
+    }
 }
 
 // The .material scripts next to a mesh file (a few, bounded): the material names of the submeshes are looked up in them.
@@ -1070,12 +1077,7 @@ static bool ReadOgreImpl(std::string text, const std::string& baseDir, ImportedM
     const int skel = doc.First(0, "skeletonlink");
     const std::string skelName = skel >= 0 ? doc.AttrOr(skel, "name", "") : std::string();
     AddNotes(b, skel >= 0 ? &skelName : nullptr, doc.First(0, "boneassignments") >= 0, doc.First(0, "poses") >= 0 || doc.First(0, "animations") >= 0,
-             doc.First(0, "levelofdetail") >= 0, !scripts || scripts->empty(), skin.sk != nullptr);
-    if (skin.sk) {
-        if (skin.bad) out.notes.push_back("OGRE: " + std::to_string(skin.bad) + " bone assignment(s) skipped (a vertex or bone that does not exist, or a weight that is not positive)");
-        if (skin.dropped) out.notes.push_back("OGRE: " + std::to_string(skin.dropped) + " vertex(es) had more than 4 bone weights; the 4 strongest were kept");
-        if (skin.singular) out.notes.push_back("OGRE: " + std::to_string(skin.singular) + " bone(s) with a flat scale have no inverse bind pose (the identity is used)");
-    }
+             doc.First(0, "levelofdetail") >= 0, !scripts || scripts->empty(), skin);
     return true;
 }
 
@@ -1193,12 +1195,7 @@ static bool ReadOgreBinImpl(const std::string& bytes, const std::string& baseDir
     }
     if (out.parts.empty()) return Fail(err, "no submesh has both vertices and triangles");
     out.backend = "own";
-    AddNotes(b, haveSkeleton ? &skeleton : nullptr, meshBone, poses, lod, !scripts || scripts->empty(), skin.sk != nullptr);
-    if (skin.sk) {
-        if (skin.bad) out.notes.push_back("OGRE: " + std::to_string(skin.bad) + " bone assignment(s) skipped (a vertex or bone that does not exist, or a weight that is not positive)");
-        if (skin.dropped) out.notes.push_back("OGRE: " + std::to_string(skin.dropped) + " vertex(es) had more than 4 bone weights; the 4 strongest were kept");
-        if (skin.singular) out.notes.push_back("OGRE: " + std::to_string(skin.singular) + " bone(s) with a flat scale have no inverse bind pose (the identity is used)");
-    }
+    AddNotes(b, haveSkeleton ? &skeleton : nullptr, meshBone, poses, lod, !scripts || scripts->empty(), skin);
     if (cutShort) out.notes.push_back("OGRE: a chunk after the submeshes has a length past the end of the file: the rest of the file was not read");
     if (version != "[MeshSerializer_v1.8]" && version != "[MeshSerializer_v1.10]" && version != "[MeshSerializer_v1.100]")
         out.notes.push_back("OGRE: binary mesh version '" + version.substr(0, 40) + "' was not checked against a real file (1.8 was)");

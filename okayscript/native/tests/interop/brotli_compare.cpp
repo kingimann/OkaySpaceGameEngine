@@ -53,15 +53,6 @@ Result Run(bool cpp, const std::vector<uint8_t>& in, const br::Options& o) {
     return r;
 }
 
-int g_shown = 0;
-bool Same(const Result& a, const Result& b, const char* what, int i) {
-    if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.consumed == b.consumed) return true;
-    if (g_shown++ < 10)
-        std::printf("  %s #%d: C++ %s \"%s\" %zu bytes used %zu; OkayScript %s \"%s\" %zu bytes used %zu\n", what, i,
-                    a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), a.consumed, b.ok ? "ok" : "fail", b.why.c_str(),
-                    b.out.size(), b.consumed);
-    return false;
-}
 
 // The RFC's trivial compressor (section 11.1): uncompressed meta-blocks, then an empty last one.
 std::vector<uint8_t> Trivial(InputRandom& rnd) {
@@ -97,7 +88,7 @@ int main() {
         const br::Options o = MakeOptions(int(rnd.Below(6)), decoded.size());
         Result a = Run(true, s, o), b = Run(false, s, o);
         ++compared;
-        if (!Same(a, b, "whole", i)) ++bad;
+        if (!SameDecode(a, b, "whole", i)) ++bad;
         // damaged copies: bits flipped, cut short, bytes added at the end
         for (int d = 0; d < 6; ++d) {
             std::vector<uint8_t> m = s;
@@ -112,7 +103,7 @@ int main() {
             const br::Options od = MakeOptions(int(rnd.Below(6)), decoded.size());
             Result c = Run(true, m, od), e = Run(false, m, od);
             ++damagedCompared;
-            if (!Same(c, e, "damaged", i)) ++damagedBad;
+            if (!SameDecode(c, e, "damaged", i)) ++damagedBad;
         }
     }
     // random bytes
@@ -123,7 +114,7 @@ int main() {
         const br::Options o = MakeOptions(int(rnd.Below(6)), 1000);
         Result a = Run(true, s, o), b = Run(false, s, o);
         ++randomCompared;
-        if (!Same(a, b, "random", i)) ++randomBad;
+        if (!SameDecode(a, b, "random", i)) ++randomBad;
     }
     std::printf("writer streams decode to what was written: %s\n", wholeRight == wholeCount ? "all" : "NOT ALL");
     ReportCount("brotli", compared, bad);

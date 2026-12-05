@@ -81,3 +81,15 @@ inline void TimingLine(const char* name, double cppSeconds, double okaySeconds, 
     std::fprintf(stderr, "%-16s C++ %9.2f ns/%s  OkayScript %9.2f ns/%s  ratio %.2f\n", name, cppSeconds * 1e9 / units,
                  unit, okaySeconds * 1e9 / units, unit, okaySeconds / cppSeconds);
 }
+// One decoder result against another (the decompression ports: inflate, brotli). R has ok, why (std::string), out
+// (a byte vector) and consumed; the first ten differences are printed.
+template <class R>
+bool SameDecode(const R& a, const R& b, const char* what, int i) {
+    static int shown = 0;
+    if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.consumed == b.consumed) return true;
+    if (shown++ < 10)
+        std::printf("  %s #%d: C++ %s \"%s\" %zu bytes used %zu; OkayScript %s \"%s\" %zu bytes used %zu\n", what, i,
+                    a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), size_t(a.consumed), b.ok ? "ok" : "fail",
+                    b.why.c_str(), b.out.size(), size_t(b.consumed));
+    return false;
+}

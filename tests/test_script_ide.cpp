@@ -20,16 +20,16 @@ static bool HasFix(const Diagnostic& d, const std::string& title) { for (const a
 static const char* kOkayA =
     "// Player\n"
     "public float speed = 5;\n"
-    "void Update()\n"
+    "function on_update()\n"
     "{\n"
     "    Fire(speed);\n"
     "    // Fire in a comment\n"
-    "    Debug.Log(\"Fire\");\n"
+    "    Okay.log(\"Fire\");\n"
     "}\n";
 static const char* kOkayB =
-    "void Fire(float power)\n"
+    "function Fire(float power)\n"
     "{\n"
-    "    Debug.Log(power);\n"
+    "    Okay.log(power);\n"
     "}\n";
 static const char* kLua =
     "local Script = {\n"
@@ -136,10 +136,10 @@ int main() {
         CHECK(p.count == 2 && p.changes.size() == 2);
         CHECK(p.newTexts[player].find("Shoot(speed);") != std::string::npos);
         CHECK(p.newTexts[player].find("// Fire in a comment") != std::string::npos);
-        CHECK(p.newTexts[player].find("Debug.Log(\"Fire\")") != std::string::npos);
-        CHECK(p.newTexts[gun].rfind("void Shoot(float power)", 0) == 0);
+        CHECK(p.newTexts[player].find("Okay.log(\"Fire\")") != std::string::npos);
+        CHECK(p.newTexts[gun].rfind("function Shoot(float power)", 0) == 0);
         bool sawBefore = false;
-        for (const auto& c : p.changes) if (c.file == gun && c.before == "void Fire(float power)" && c.after == "void Shoot(float power)") sawBefore = true;
+        for (const auto& c : p.changes) if (c.file == gun && c.before == "function Fire(float power)" && c.after == "function Shoot(float power)") sawBefore = true;
         CHECK(sawBefore);
         CHECK(!PlanRename(idx, "Fire", "speed").error.empty());     // already used
         CHECK(!PlanRename(idx, "Fire", "return").error.empty());    // a keyword
@@ -149,7 +149,7 @@ int main() {
         CHECK(lp.newTexts[cam].find("-- helper in a comment") != std::string::npos);
         CHECK(lp.newTexts[cam].find("\"helper\"") != std::string::npos);
         // Unsaved text of an open tab replaces the file's.
-        idx.SetFile(player, "void Update() { }\n");
+        idx.SetFile(player, "function on_update() { }\n");
         CHECK(idx.References("Fire").size() == 1);
     }
 
@@ -222,7 +222,7 @@ int main() {
         CHECK(BasicLint("okayscript", "import \"m.okay\" as mod\ntry { mod.go() } catch (e) { print(e) }\n", {"print"}).empty());
         const std::string okay =
             "public float speed = 5;\n"
-            "void Update()\n"
+            "function on_update()\n"
             "{\n"
             "    var spare = 2;\n"
             "    transform.position += Vector3.right * speed * Time.deltaTime;\n"

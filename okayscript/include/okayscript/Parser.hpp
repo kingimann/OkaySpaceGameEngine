@@ -3,7 +3,8 @@
 // token where reading stopped. The grammar is the engine OkayScriptVM's, C#-style and C-style both, lowest first:
 //   lambda (x => e)  <  assignment (= += -= *= /= %= ??=)  <  ?:  <  ??  <  ||  <  &&  <  |  <  ^  <  &
 //   <  == !=  <  < > <= >=  <  + -  <  * / %  <  unary (- ! ++ --) and casts  <  postfix (. [] ?. ++ --)
-// Statements: var and typed declarations (const, static), functions (`function f(a)`, `f(a) { }`, `int F(int a)`),
+// Statements: var and typed declarations (const, static), functions (`function f(a)`, `function F(int a) -> int`; the
+// old `f(a) { }` and `int F(int a)` forms are refused with OS2101), constructor/destructor in classes,
 // if/else, while, do-while, for (;;), for x in xs, foreach, switch, break, continue, return, throw, try/catch,
 // yield return, enums, plain classes with `new`, and the C# wrappers that do nothing (using, namespace,
 // `class Name : Base { }`, [attributes], { get; set; }). Semicolons are optional.

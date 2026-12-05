@@ -65,7 +65,7 @@ program. Codes not in this list are not used.
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
+| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
@@ -158,6 +158,15 @@ program. Codes not in this list are not used.
 | OS2135 | a `T[E]` array indexed by something other than E | `float[Stat] is indexed by a value of Stat, not an int (write Stat.Case, or walk it with foreach)` |
 | OS2140 | a library refused a type while compiling (`meta.Refuse`): a field okay.json or okay.binary has no form for | `JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields (in the copy for the field \`onClick\` (() => int) of Button)`; `a string_view field cannot be read: it would point into the JSON text (make the field a string) (in the copy for the field \`text\` (string_view) of Name)` |
 | OS2141 | a word an attribute does not take | `\`@json\` takes the words skip, required, names and strict, not \`skp\`` |
+| OS2150 | an interpolation hole whose value has no text form, or no value | `` `{p}` is a Point, which has no text form: a hole takes numbers, bool, char, string_view, string, enums, arrays of those and types with Text ... `` |
+| OS2151 | an interpolated string written wrongly: format marks not in the set, an empty hole, a hole with no `}`, more than one value in a hole | `` `>8` is not a format: the format marks are, in this order: x or X (hex), + ..., 0 ..., a width, .N ... `` |
+| OS2152 | a format mark that does not fit the value | `` `x` writes a whole number in hex, and `{d}` is a double `` |
+| OS2153 | an okay.text name from before round E5 | `` `find` is now `Find`: okay.text's names, like every name of the library (round E5) `` |
+| OS2154 | an interpolated string where a value is needed while compiling (a module variable's or constant's value) | `an interpolated string is made while the program runs: it cannot be a module variable's or a constant's value` |
+| OS2155 | a view of a string used after the string changed, moved or was lent to be changed (also in the next round of a loop, while a `foreach` walks it, or in a call that changes it) | `` `v` looks into `s`, which was changed, moved or lent to be changed on line 5: a view cannot be used after its string changes ... `` |
+| OS2156 | a view kept longer than its string (a shallower variable, the caller's place, a class object, a module variable, a new string of the statement, a string inside a class object) | `` `v` lives longer than `s` (declared in a block inside), so it would keep a view of it after it ends ... `` |
+| OS2157 | a function returns a view of its own string, or of a new one | `` this returns a view of `s`, which ends with this function: return a string (string(..)) instead ... `` |
+| OS2158 | a function value that looks into a local string given away with `own` | `` this function value looks into `s` and is given away (`own`): it could run after that changed ... `` |
 
 ## Common mistakes and fixes
 
@@ -1736,6 +1745,80 @@ function main() {
 ```
 
 Fix for OS2122: take the value as a type parameter, `function Show<T: Ordered>(T o)`.
+
+### OS2150 to OS2154: interpolated strings and okay.text's names (round E5)
+
+Round E5 (2026-12-05; native compiler) added interpolated strings with our own format marks ([Language
+Reference](Language-Reference#interpolated-strings)) and okay.text's text tools.
+
+- **OS2150**: a hole's value has no text form (a struct that does not list `Text`, a pointer, a function value), or no
+  value (a call of a function that returns nothing). Fix: list `Text` on the struct (`struct Point : Text`), or write
+  the fields you want (`{p.x},{p.y}`).
+- **OS2151**: the interpolated string is written wrongly: format marks outside our set (`{n:>8}`: write `{n:8}`), an
+  empty hole (`{}`: write `{{` for a brace), a hole with no `}`, or two values in one hole.
+- **OS2152**: a format mark that does not fit the value: `x`/`X` takes whole numbers, `.N` float and double, `+` and
+  `0` numbers. Fix: cast (`{d as long:x}`) or drop the mark.
+- **OS2153**: `find`, `startsWith` and `endsWith` are now `Find`, `StartsWith` and `EndsWith` (the migration tool's
+  `--text-tools` step renames them).
+- **OS2154**: `$"..."` is made while the program runs; a module variable's or constant's value is worked out while
+  compiling. Fix: make the string in a function.
+
+```okayscript error=OS2150
+struct Point {
+    long x
+    long y
+}
+Point p = Point(1, 2)
+print($"at {p}")
+```
+
+Fix for OS2150: `struct Point : Text { ... }` (then `at Point { x = 1, y = 2 }`), or `$"at {p.x},{p.y}"`.
+
+```okayscript error=OS2152
+double d = 1.5
+print($"{d:x}")
+```
+
+Fix for OS2152: `{d:.3}` for digits after the point, or `{math.Bits(d):x}` for the bits.
+
+### OS2155 to OS2158: the view rule (round E5)
+
+A `string_view` taken from a `string` points into its bytes ([Memory Management](Memory-Management#views-of-strings)).
+
+- **OS2155**: the view is used after its string changed, moved or was lent with `ref`; or it is read in a loop whose
+  string changes in it; or the string changes while a `foreach` walks it (or its `Split` pieces); or one call is given
+  the view and lent the string to change. Fix: take the view again after the change (`v = s.AsStr()`), take it inside
+  the loop, collect the changes and make them after the loop, or keep a copy (`string(v)`).
+- **OS2156**: the view would outlive its string: kept in a variable declared outside the string's block, in the
+  caller's place (`ref` parameter, `this`) when the string is this function's own, in a class object or a module
+  variable, or taken from a new string of the statement (`Make().AsStr()`) or from a string inside a class object.
+  Fix: keep a `string` (a copy) there instead, or keep the string in a variable as long as the view.
+- **OS2157**: the function returns a view of its own string or of a new one. Fix: return a `string`, or take the text
+  as a parameter and return a view of that.
+- **OS2158**: a function value that looks into a local string is given away with `own` (it could run later). Fix:
+  capture a copy (`string(v)`).
+
+```okayscript error=OS2155
+string s = string("x")
+string_view v = s.AsStr()
+for (int i = 0; i < 3; i++) {
+    print(v)
+    s.Append("y")
+}
+```
+
+Fix for OS2155: take the view inside the loop (`string_view v = s.AsStr()` as the loop's first line), or append to
+another string.
+
+```okayscript error=OS2156
+function Make() -> string {
+    return string("made")
+}
+string_view v = Make().AsStr()
+print(v)
+```
+
+Fix for OS2156: `string m = Make()` then `string_view v = m.AsStr()`, or keep the string: `string v = Make()`.
 
 ## Runtime panics
 

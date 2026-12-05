@@ -8,6 +8,16 @@ struct Token {
     string_view text
     long at
 }
+struct Log {
+    string out
+    function Add(ref this, string_view what) {     // reads the view, keeps a copy of the bytes: keeps no view
+        out.Append(what)
+    }
+}
+struct Word {
+    string text
+    long uses
+}
 struct Doc {
     string name
     function Name(this) -> string_view {        // a view of a field of `this`: the caller's
@@ -92,3 +102,14 @@ for (int i = 0; i < 2; i++) {
     s.Append("?")
 }
 print(s)
+Word w = Word(string("counted"), 0)
+string_view wv = w.text.AsStr()
+w.uses += 1                                     // a part with no text changes: the view of w.text stays good
+print($"{wv} {w.uses}")
+Log log = Log(string())
+string note = string("first")
+log.Add(note)
+note.Append(" and more")                        // log keeps no view of note: it stays usable
+log.Add(" | ")
+log.Add(note)
+print(log.out)

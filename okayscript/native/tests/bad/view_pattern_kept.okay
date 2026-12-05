@@ -1,0 +1,14 @@
+// OS2155 (round E5): a name a pattern gives from an Optional view looks into the same string
+function Head(string_view s) -> string_view? {
+    if (s.length == 0) {
+        return None
+    }
+    return s[..1]
+}
+string s = string("abc")
+string_view kept = ""
+if (Head(s) is Has(h)) {
+    kept = h
+}
+s.Clear()
+print(kept)

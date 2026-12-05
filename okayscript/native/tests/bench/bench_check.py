@@ -56,6 +56,7 @@ SCALE = {
     "raster_bench": [("round < 60;", "round < 1;"), ("t < 20000;", "t < 2000;")],
     "scene_bench": [("unsigned long n = 100000", "unsigned long n = 10000")],
     "string_bench": [("i < 200000;", "i < 20000;"), ("i < 300000;", "i < 30000;")],
+    "text_bench": [("round < 20;", "round < 2;"), ("i < 20000;", "i < 2000;")],
     "thread_sum": [("unsigned long n = 200000000", "unsigned long n = 4000000")],
     "vec3_bench": [("i < 2000000;", "i < 200000;")],
 }

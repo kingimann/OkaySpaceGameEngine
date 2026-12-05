@@ -162,7 +162,9 @@ string escapes `\n \t \" \\ \u{...}`.
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
 | `print` | exactly one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline |
 | `string_view` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is an `unsigned char`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
-| `string` | owned, growable text; `string("x")`, `Append`, `AppendI64`, `AppendF64`, `Push(char)`, `AsStr()`, `Length()` |
+| `string` | owned, growable text; `string("x")`, `Append`, `Push(char)`, `AsStr()`, `Length()`; build text with interpolation: `line.Append($"hp={hp} at {x},{y}")` (the same code as the appends by hand), `string t = $"{a:x8} {t:.2}"` (round E5). A `string` is read as its `string_view` where one is wanted |
+| Text tools | `s.Find`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `Split(",")` and `Lines()` in `foreach` (views, no heap), `Replace`, `Repeat`, `ToUpper`, `ParseLong() catch ..` (okay.text, methods of `string_view` and `string`); `list.Join(", ")`; `hash.Fnv1a` (okay.hash) |
+| Views | a `string_view` of a `string` cannot be used after the string changes (OS2155), kept longer than it (OS2156) or returned from the function that owns the string (OS2157): take it again after a change, or keep `string(v)` |
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
@@ -366,7 +368,9 @@ and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `stri
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
 **23. The result type before the name** (OS2101): `long Add(long a)` is `function Add(long a) -> long` since
 2026-12-05 (OS2101), `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
-`destructor()`.
+`destructor()`. **24. A view used after its string changed** (OS2155), **kept longer than its string** (OS2156) or
+**returned from the function that owns the string** (OS2157): take the view again after the change, or keep a copy
+(`string(v)`); a class object keeps `string` fields, not views of its caller's text.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
 for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`. Every code has at least one test in
@@ -400,7 +404,7 @@ struct Stats {
     }
 }
 
-// Build text with string, print it with AsStr().
+// Build text with interpolation; a string prints as it is.
 string line = string("sum=")
 // Index loop over a List.
 List<string_view> words = List<string_view>()
@@ -411,8 +415,8 @@ Stats st = Stats { count = 0, total = 0 }
 for (unsigned long i = 0; i < words.Length(); i++) {
     st.Add(Parse(words[i]) catch 0)
 }
-line.AppendI64(st.total)
-print(line.AsStr())
+line.Append($"{st.total} of {st.count}")
+print(line)
 // Map: Has before Get (Get of a missing key panics).
 Map<string_view, long> seen = Map<string_view, long>()
 seen.Set("a", 1)
@@ -434,7 +438,7 @@ print(h)
 ```
 
 ```output
-sum=42
+sum=42 of 3
 2
 14.0
 12638153115695167455
@@ -460,7 +464,8 @@ More idioms, each shown working on another page:
 Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach`), `foreach` over `List` or `Map` (use an index or `Slots()`/`Filled()`/`KeyAt()`).
-- `??`, `?.`, `defer`, attributes (`@packed`), `_` in numbers, string interpolation (`$"..."`), `printf`-style format.
+- `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
+  is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
 - `async`, `await` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
   bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
   generic interfaces do exist since 2026-12-03.)

@@ -1,1 +1,1 @@
-bad/view_list_changed.okay:7:7: error OS2155: `parts` looks into `s`, which was changed, moved or lent to be changed on line 6: a view cannot be used after its string changes (its bytes may have moved); take the view again, or keep a copy with string(parts)
+bad/view_list_changed.okay:7:7: error OS2155: `parts` looks into `s`, which was changed, moved or lent to be changed on line 6: a view cannot be used after its string changes (its bytes may have moved); set it again after the change

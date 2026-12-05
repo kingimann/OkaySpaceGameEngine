@@ -30,9 +30,12 @@ import okay.hash
         return count
     }
     public function Reserve(ref this, unsigned long need) {
-        if (need <= room) {
-            return
+        if (need > room) {
+            Grow(need)  // the rare path, apart: what a caller takes in is only the test
         }
+    }
+    // A bigger block: at least `need` bytes, at least twice the room (16 at first).
+    function Grow(ref this, unsigned long need) {
         unsigned long next = room * 2
         if (next < 16) {
             next = 16
@@ -907,18 +910,17 @@ public function Replace(string_view s, string_view from, string_view to) -> stri
         return out
     }
     out.Reserve(s.length)
-    unsigned long at = 0
-    unsigned long kept = 0  // the bytes before `at` already in out
-    while (at + from.length <= s.length) {
-        if (s[at] == from[0] && s[at..at + from.length] == from) {
-            out.Append($"{s[kept..at]}{to}")
-            at = at + from.length
-            kept = at
-        } else {
-            at++
+    string_view rest = s
+    while (true) {
+        long at = StrFind(rest, from)
+        if (at < 0) {
+            break
         }
+        unsigned long end = at as unsigned long
+        out.Append($"{rest[..end]}{to}")
+        rest = rest[end + from.length..]
     }
-    out.Append(s[kept..])
+    out.Append(rest)
     return out
 }
 // A new string: `s` written `n` times.

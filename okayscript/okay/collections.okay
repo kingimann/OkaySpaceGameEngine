@@ -176,6 +176,19 @@ public struct List<T> {
         }
         return out
     }
+    // The items' text with `sep` between them (round E5, X8): `words.Join(", ")`, the reverse of okay.text's Split.
+    public function Join(this, string_view sep) -> string {
+        string out = string()
+        for (unsigned long i = 0; i < count; i++) {
+            if (i > 0) {
+                out.Append(sep)
+            }
+            unsafe {
+                items[i].AppendText(ref out)
+            }
+        }
+        return out
+    }
     // `[a, b, c]`
     public function AppendText(this, ref string out) {
         out.Append("[")

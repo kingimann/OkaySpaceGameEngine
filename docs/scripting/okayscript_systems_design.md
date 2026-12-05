@@ -5479,3 +5479,74 @@ over; `@json(strict)` on a type refuses them. Error codes OS2140 and OS2141.
   `version` field is the way).
 - **Written from** RFC 8259 and Unicode 15 table 3-7 (UTF-8), the design note's earlier sections; our own code and
   names. Possible IP conflicts: none found.
+
+## 69. Expressiveness round E5: text (2026-12-05)
+
+The fifth round of the expressiveness plan (items X7, X8 and X28): interpolated strings with our own format marks,
+okay.text's text tools, okay.hash, the view rule (the borrow check of string views), and then a `string` read as a
+`string_view`. Native compiler (`okayscript/native/src/`) and the library (`okayscript/okay/`); the script VM keeps its
+own `$"..."` with `format` (it now splits holes with the same splitter). Owner defaults 9 and 10 of the plan taken. Our
+own design from general ideas (building text piece by piece, borrow checking by flow analysis, ownership of text as in
+design note 22); no other language's format grammar, names or code. Error codes OS2150 to OS2158.
+
+- **Interpolation (X7).** `$"text {hole} text {hole:marks}"` and `$"""..."""`. The lexer (`okayscript/src/Lexer.cpp`)
+  already read the token; the inner text is split by **one splitter** (`SplitInterpolation`, Lexer.hpp), now shared by
+  the script parser (`Parser.cpp` BuildInterp) and the module parser (`ModuleParser.cpp` Interpolation), which reads the
+  text again from the source so escapes are its own (`\u{..}`, `\0`, `\r`), lexes and parses each hole at its line and
+  column, and reads the marks (`ReadFormatMarks`, our own set in a fixed order: `x`/`X`, `+`, `0`, a width, `.N`; owner
+  default 10). The checker (`InterpAppends`) turns the pieces into calls, checking each as it is made so a hole sees
+  what the pieces before it did (moves, changes): a literal piece is `Append`, a one-byte piece `PushByte`, a hole
+  `AppendText` of its type (round E3's: `AppendI64`/`AppendU64`/`AppendF64`/`AppendF32`/`Append`/`Push`, the words
+  true and false, enums, arrays, structs that list Text), a `string` hole `Append(s.AsStr())`; marks call okay.text's
+  `AppendHex`, `AppendFixed`, `AppendLongMarked`, `AppendUnsignedMarked`, `AppendDoubleMarked`, `PadStart`. `s.Append($"..")`
+  as a statement on a string in a variable or field becomes those calls on `s` (no string in between); elsewhere the
+  value is a hidden string variable (zero bytes, the empty text) that the calls fill (ExprKind::Interp, lowered as a
+  new value, so `string t = $".."` is that variable). **Zero cost:** `tests/same_code/interp_append` (string_bench's
+  line, a value form with bool, char and string holes, a string hole into a `ref` parameter) compiles to the same
+  `--release --ir` as the appends written by hand on linux-x64, linux-arm64 and windows-x64 (string literals renumbered
+  in order of use; the normalizer of run_tests.sh learned that). `string()` itself got cheaper on the way: the
+  constructor appends only a non-empty text, so `string()` is three zero stores.
+- **`.N`** is rounded from the double's exact binary value with ties to the even digit (C's `printf("%.Nf")`, checked
+  against g++'s snprintf for the test's values): a 64-bit path when `f * 10^N` and the shift fit, else our big-integer
+  helpers (okay.core's `Big*`, with `BigShr`, `BigBit`, `BigAnyBelow`, `BigAddSmall`, `BigDivSmall` added).
+- **okay.text (X8).** `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`,
+  `TrimEnd`, `Split` and `Lines` (views: `Pieces`, a struct with `Next(ref this) -> string_view?`; **`foreach` walks any
+  struct with such a `Next`**, as `{ var $walk = x; while ($walk.Next() is Has(item)) body }`), `Replace`, `Repeat`,
+  `ToUpper`, `ToLower` (ASCII; no Unicode tables, rule 19a), `ParseLong`, `ParseDouble`, `ParseHex` (`throws
+  text.ParseError { NotANumber, OutOfRange }`), and `List<T>.Join(sep)` in okay.collections. **A public okay.text
+  function whose first parameter is a `string_view` is also a method of `string_view` and `string`** (the checker's
+  `TextMethod`), so the tools are written once. `find`, `startsWith`, `endsWith` became `Find`, `StartsWith`,
+  `EndsWith` (the library's capitals; the old names are OS2153). `foreach` over a `string` walks its characters.
+- **okay.hash.** HashU64, HashStr, HashF64 and HashF32 moved from okay.collections (the compiler's `Hash(x)` looks there);
+  one 64-bit FNV-1a (`Fnv1a`, `Fnv1aBytes`, from the published offset basis and prime; tested with the published values
+  of "", "a" and "foobar") and `Mix` (the SplitMix64 finalizer). The four FNV-1a copies (engine.core.rng's,
+  json_bench's, json_typed_bench's, string_bench's) and rng's private Mix are gone (rule 19c).
+- **The view rule (owner default 9; security, rule 2b).** Before E5 a `string_view` taken from a `string` was not
+  checked (section 22.6). Now each local variable whose type can hold a view (a view, a struct, enum, array, List or
+  `T?` holding one, a function value, an interface value) keeps the roots it may look into (`VarInfo::viewRoots`: local
+  strings and parameters; `kRootTemp` a new string of the statement; `kRootShared` a string inside a class object;
+  `kRootCaller` what a parameter's views look into). Roots come from `ViewRoots`/`PlaceRoots`: `s.AsStr()`, a slice of
+  a view, a field of a view-holder, and **any call returning a view-holder looks into every string and view it was
+  lent** (conservative: no lifetimes to write). Rules: (1) changing, moving or lending a root with `ref`, or calling a
+  borrowing lambda that captured it, makes the variables that look into it unusable until set again (the move flow:
+  `StaleViews` from `ChangedRoot`; OS2155); a view read in a loop whose root changes in the loop is OS2155
+  (`ViewLoopEnd`, the reads of each loop collected), and so is changing a string while a `foreach` walks a view of it
+  (a hidden `$each` view) or its `Split` pieces (`$walk`); (2) a view is kept only where its roots live at least as
+  long (`KeepView`: not a shallower scope, not the caller's places for a local root, not a `ref` string parameter's view
+  in another parameter, not a class object or module variable, never a new string or a class object's string; OS2156);
+  (3) a function returns only views of what its caller gave (OS2157); (4) a call given a view and lent its string to
+  change (`ref`, or a borrowing lambda that captured it) is OS2155, a `ref` place in a call keeps the views the call is
+  given, and a function value that looks into a local string cannot be given away with `own` (OS2158). Unsafe code's
+  pointer writes are its own (a List's items are stored through a pointer; the caller's view of the List carries the
+  roots). The rule found one real ordering hazard in the library (json.Reader.Key took a view of `scratch` before
+  `Colon()`, which changes the reader: fixed by taking it after) and needed two test programs' class fields to become
+  `string` (a class object cannot keep its caller's view). `tests/bad/view_*` (22 programs) cover every refusal;
+  `tests/run/view_rule_ok` what it must allow.
+- **X28: `string` read as `string_view`** (after the rule, as the plan required): where a `string_view` is wanted, a
+  `string` is its view (`Require` inserts `.AsStr()`), under the rule; `print(s)` of a string prints its bytes with no
+  second string. `hash.Fnv1a(line)` instead of `hash.Fnv1a(line.AsStr())`.
+- **Migration (one tool, rule 19d).** `scripts/okayscript_migrate_types.py --text-tools` (step 7, self-tested): the
+  renames, and runs of two or more `Append`/`AppendU64`/`AppendI64`/`Push`/`PushByte` lines on one string become one
+  `Append($"..")` (only runs with a call a List does not have; AppendF64 left alone, a float widened to double prints
+  differently as a hole). Run over every `.okay` file: 41 runs, 140 lines to 41 (99 fewer). The plan's "~588 Append
+  lines" counted every append; most stand alone (one append between other statements) and stay.

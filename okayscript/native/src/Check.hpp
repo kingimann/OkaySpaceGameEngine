@@ -179,6 +179,11 @@ struct FuncInfo {
     bool isUnsafe = false;
     std::vector<ParamMode> modes;  // per parameter
     int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
+    // Round E5, the view rule: its body has been checked, and whether it keeps a view its caller gave it in a place of
+    // the caller's (a `ref` parameter, `this`, memory behind a pointer). A call of one that does not lets the caller's
+    // `ref` places keep nothing new.
+    bool viewsChecked = false;
+    bool keepsViews = false;
     int defaultOf = -1;            // a method made from an interface's default body: the interface (sees only its methods)
     std::string display;           // as messages print it: f, Vec2.Length, Max<int>
     // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type

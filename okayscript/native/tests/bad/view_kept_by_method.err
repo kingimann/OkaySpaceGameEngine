@@ -1,0 +1,1 @@
+bad/view_kept_by_method.okay:12:7: error OS2155: `h` looks into `s`, which was changed, moved or lent to be changed on line 11: a view cannot be used after its string changes (its bytes may have moved); set it again after the change

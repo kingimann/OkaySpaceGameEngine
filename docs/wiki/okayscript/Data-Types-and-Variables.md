@@ -293,8 +293,8 @@ Status: **Implemented**.
 | `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic) |
 | `s[a..b]`, `s[..b]`, `s[a..]` | a `string_view` of bytes `a` to `b - 1`; bounds checked, and must not cut a UTF-8 character (panic `string slice not on a character boundary`) |
 | `s == t`, `s != t` | byte-for-byte equality (`<` and `>` are refused: OS2012) |
-| `s.startsWith(t)`, `s.endsWith(t)` | `bool` |
-| `s.find(t)` | the byte index of the first `t` in `s`, or `-1`; a `long` |
+| `s.StartsWith(t)`, `s.EndsWith(t)` | `bool` (round E5; before: `startsWith`, `endsWith`) |
+| `s.Find(t)` | the byte index of the first `t` in `s`, or `-1`; a `long` (round E5; before: `find`). More text tools: [okay.text](Standard-Library-Reference#okaytext-prelude) |
 | `foreach (c in s)` | each `char` (UTF-8 decoded); `foreach (i, c in s)` also gives the byte offset |
 | `s.Data()` | the address of the first byte, a `ptr<unsigned char>` (for `unsafe` code) |
 
@@ -306,8 +306,8 @@ string_view s = "héllo"
 print(s.length)
 print(s[0])
 print(s[0..1])
-print(s.startsWith("hé"))
-print(s.find("llo"))
+print(s.StartsWith("hé"))
+print(s.Find("llo"))
 print(s == "héllo")
 foreach (i, c in "aé!") {
     print(i)

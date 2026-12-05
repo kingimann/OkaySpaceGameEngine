@@ -1,0 +1,36 @@
+import okay.collections
+import okay.hash
+import okay.text
+
+// Comparative test (design note section 32; round E5, X8): the same work as text_bench.cpp, same checksums. A text of
+// 20,000 comma-separated records is made with interpolation, then, each round, split into lines and fields (views, no
+// copies), each field trimmed, the fields of a line joined again with ";", and the whole text has "item" replaced by
+// "thing". The checksums are the field and byte counts and FNV-1a hashes of what was joined and replaced. Our own code.
+
+string text = string()
+for (unsigned long i = 0; i < 20000; i++) {
+    text.Append($"{i}, item {i * 7919 % 10007} ,{i * 31 % 977}.{i % 100:02}, {i % 3 == 0}\n")
+}
+unsigned long fields = 0
+unsigned long bytes = 0
+unsigned long mix = 0
+List<string_view> parts = List<string_view>()
+for (unsigned long round = 0; round < 20; round++) {
+    foreach (line in text.Lines()) {
+        parts.Clear()
+        foreach (field in line.Split(",")) {
+            string_view f = field.Trim()
+            parts.Push(f)
+            bytes = bytes + f.length
+        }
+        fields = fields + parts.Length()
+        string joined = parts.Join(";")
+        mix = (mix *% 31) +% hash.Fnv1a(joined)
+    }
+    string replaced = text.Replace("item", "thing")
+    mix = mix ^ (hash.Fnv1a(replaced) +% round)
+    bytes = bytes + replaced.Length()
+}
+print(fields)
+print(bytes)
+print(mix)

@@ -122,9 +122,9 @@ Declarations after the statements that use them, a top-level `return`, and clean
 
 ```okayscript run exit=2
 class Door {
-    string_view name
+    string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
     constructor(string_view n) {
-        name = n
+        name = string(n)
     }
     destructor() {
         print("closing")
@@ -335,7 +335,8 @@ Escapes in normal strings and character literals:
 | `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
 
 Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `string_view`.
-Interpolated strings (`$"n = {n}"`) are **Planned** (OS2011).
+A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
+([Memory Management](Memory-Management#views-of-strings)).
 
 ```okayscript run
 module literals
@@ -363,6 +364,55 @@ tab	here "quoted" A
 no\escapes
 two
 lines
+```
+
+### Interpolated strings
+
+**Status: Implemented** (round E5, X7, 2026-12-05; native compiler, all three targets; the script VM reads `$"..."`
+with its own `format`). `$"text {value} text"` is a new `string` made of the text and the values of its holes, in
+order. `$"""..."""` is the same over several lines, with no escapes. A hole holds one expression of any type with a text
+form: whole numbers, `float`, `double`, `bool` (`true`/`false`), `char`, `string_view`, `string`, enums (`Rock`,
+`Hit(3)`), arrays and `List` (`[1, 2]`), and structs that list `Text` ([Structures and
+Objects](Structures-and-Objects)); anything else is OS2150. `{{` and `}}` write one brace.
+
+A hole may end with format marks after a `:`, our own short set, in this order (owner default 10):
+
+| Mark | Meaning | Example | Gives |
+|---|---|---|---|
+| `x`, `X` | hex digits of a whole number (its bits at its own width), lower or upper case; a width after it is the digit count, filled with zeros | `{255:x}`, `{-1 as int:x}`, `{42:X8}` | `ff`, `ffffffff`, `0000002A` |
+| `+` | a `+` before positive numbers too | `{5:+}` | `+5` |
+| `0` | fill the width with zeros, after the sign (numbers) | `{-5:06}` | `-00005` |
+| a width | at least this many characters, spaces on the left (any value) | `{"ab":5}` | `   ab` |
+| `.N` | exactly N digits after the point (`float`, `double`; at most 30), rounded from the exact binary value with ties to the even digit, as C's `printf("%.Nf")` | `{2.675:.2}`, `{0.5:.0}` | `2.67`, `0` |
+
+A mark that does not fit the value (`x` on a double, `.2` on a long, `+` on text) is OS2152; one that is not in the
+set is OS2151.
+
+**What it compiles to.** `s.Append($"...")`, written as a statement on a string `s` in a variable or a field, appends
+each piece straight into `s`: the same calls as writing them by hand (a literal piece is `Append` of the text, one byte
+is `PushByte`, a number `AppendI64`/`AppendU64`, a `double` `AppendF64` ...), and the same machine code, checked by the
+test `tests/same_code/interp_append`. Anywhere else, `$"..."` makes one new `string` and appends into it. Pieces are
+appended in order, so a hole sees what the pieces before it wrote.
+
+```okayscript run
+long hp = -7
+string name = string("ship")
+double t = 2.675
+print($"{name}: hp={hp} alive={hp > 0} hex={255:x} t={t:.2} [{hp:5}] [{hp:+04}] {{braces}}")
+string line = string()
+for (int i = 0; i < 3; i++) {
+    line.Append($"{i}:{i * i} ")
+}
+print(line)
+print($"""two
+lines {hp}""")
+```
+
+```output
+ship: hp=-7 alive=false hex=ff t=2.67 [   -7] [-007] {braces}
+0:0 1:1 2:4 
+two
+lines -7
 ```
 
 ## Types

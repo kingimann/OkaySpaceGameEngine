@@ -546,6 +546,7 @@ private:
     bool bindFirst_ = false;  // bindAt_ is the first test of its condition (what it looks at lives to the end)
     int optTempl_ = -2;       // okay.core's Optional (its index in Program::enums), worked out on first use
     int bindRoot_ = -1;       // the local variable the value a pattern is tested on is in (its names point into it)
+    std::vector<int> bindViews_;  // round E5: what that value looks into (a name a pattern gives looks into it too)
     bool returning_ = false;  // the value being consumed is a `return`'s
 
     // ---- types
@@ -2042,10 +2043,11 @@ private:
         if (g->modes[0] == ParamMode::Ref && !IsTemporary(base)) {
             int root = Changeable(base);
             if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-            ChangedRoot(root, base.line, base.col);
+            ChangedPlace(base, root, base.line, base.col);
         }
         e.thisMode = static_cast<int>(g->modes[0]);
         Args(e, *g, 1, callee);
+        ViewCallCheck(e, *g, 1, false);  // round E5: an implementation's body is not known here, so it may keep views
         Consume(base, false);
         e.builtin = kIfaceCall;
         e.made = bt;
@@ -3027,6 +3029,7 @@ private:
         if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         if (unrolled_ != unrolledBefore) Tidy(*f.decl->body);  // round E3: the unrolled copies as code written by hand
+        f.viewsChecked = true;
         fn = nullptr;
         bind = nullptr;
     }
@@ -3271,7 +3274,7 @@ private:
                 if (rt != cls && rt != t) Require(*s.expr, rt, cls);
                 Consume(*s.expr, false);
                 ClassLendCheck(target, *s.expr);
-                ChangedRoot(changedRoot, s.line, s.col);
+                ChangedPlace(target, changedRoot, s.line, s.col);
                 return;
             }
             if (s.kind == StmtKind::IncDec && t->kind == Type::Kind::Param) {
@@ -3322,7 +3325,7 @@ private:
                 }
             }
             if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
-            ChangedRoot(changedRoot, s.line, s.col);
+            ChangedPlace(target, changedRoot, s.line, s.col);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
             return;
         }
@@ -3674,6 +3677,11 @@ private:
         Flow before = flow;
         std::vector<Flow> ends;
         const int root = RootVar(&subject);
+        std::vector<int> subjectViews;  // round E5, the view rule: the names the arms give look into what it looks into
+        if (SeesText(st)) {
+            ViewRoots(subject, subjectViews);
+            if (root >= 0) AddRoot(subjectViews, root);
+        }
         for (std::size_t ai = 0; ai < s.arms.size(); ++ai) {
             MatchArm& arm = s.arms[ai];
             Pattern& p = arm.pattern;
@@ -3682,8 +3690,10 @@ private:
             flow = before;
             scopes.emplace_back();
             bindRoot_ = root;
+            bindViews_ = subjectViews;
             BindPattern(p, st, true);
             bindRoot_ = -1;
+            bindViews_.clear();
             if (p.kind == Pattern::Kind::Variant && covered[static_cast<std::size_t>(p.variant)])
                 Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every " + en->name +
                                                   "." + en->variants[static_cast<std::size_t>(p.variant)].name);
@@ -3819,6 +3829,9 @@ private:
             v.borrowed = true;
             v.isRef = t->IsAggregate();
             if (v.isRef) v.lentFrom = bindRoot_;
+            if (SeesText(t))
+                for (int r : bindViews_)
+                    if (r != p.var) AddRoot(fn->vars[static_cast<std::size_t>(p.var)].viewRoots, r);
             MarkSet(p.var);
             return;
         }
@@ -3963,7 +3976,7 @@ private:
             if (!IsTemporary(recv)) {
                 int r = Changeable(recv);
                 if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
-                ChangedRoot(r, recv.line, recv.col);
+                ChangedPlace(recv, r, recv.line, recv.col);
             }
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
@@ -4796,7 +4809,8 @@ private:
                     Fail("OS2155", e.line, e.col, "`" + e.text + "` looks into " + RootNames(vi.viewRoots) + ", which was changed, "
                                                       "moved or lent to be changed on line " + std::to_string(MovedAt(v).first) +
                                                       ": a view cannot be used after its string changes (its bytes may have "
-                                                      "moved); take the view again, or keep a copy with string(" + e.text + ")");
+                                                      "moved); " + (vi.type == strT ? "take the view again, or keep a copy "
+                                                      "with string(" + e.text + ")" : "set it again after the change"));
                 if (vi.lentFrom >= 0)  // round E1: a pattern's name into a variable changed since
                     Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
                                                       "`, which was changed, moved or lent on line " + std::to_string(MovedAt(v).first) +
@@ -5517,7 +5531,7 @@ private:
                 if (!IsTemporary(base)) {
                     int root = Changeable(base);
                     if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-                    ChangedRoot(root, base.line, base.col);
+                    ChangedPlace(base, root, base.line, base.col);
                 }
             }
             e.thisMode = static_cast<int>(mode);
@@ -5739,7 +5753,7 @@ private:
                 if (!IsTemporary(arg)) {
                     int root = Changeable(arg);
                     if (root >= 0 && arg.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-                    ChangedRoot(root, arg.line, arg.col);
+                    ChangedPlace(arg, root, arg.line, arg.col);
                 }
                 continue;
             }
@@ -8238,6 +8252,8 @@ private:
     // What a call's result may look into: every string it was lent (not given with `own`), the roots of every view it
     // was given, and shared memory when it was given a class object.
     void CallArgRoots(const Expr& e, std::vector<int>& out, bool placesOnly = false) {
+        if (!placesOnly && (e.builtin == kCallValue || e.builtin == kCallCValue))  // a function value: what it captured
+            ViewRoots(*e.kids[0], out);
         std::vector<const Expr*> args;
         if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
             args.push_back(e.kids[0]->kids[0].get());
@@ -8356,7 +8372,11 @@ private:
     // A value that looks into `roots` is kept in the place rooted at `target` (a local variable or parameter; -1 a
     // module variable or other memory; `shared`: inside a class object).
     void KeepView(const std::vector<int>& roots, int target, bool shared, const Expr& at, const std::string& what) {
-        if (roots.empty() || !fn || target == -2) return;
+        if (roots.empty() || !fn) return;
+        if (target == -2 || (target >= 0 && Outside(target)))  // the caller's place: this function keeps what it gave
+            for (int r : roots)
+                if (r == kRootCaller || (r >= 0 && r != target && Outside(r))) fn->keepsViews = true;
+        if (target == -2) return;
         for (int r : roots)
             if (r == kRootTemp)
                 FailAt("OS2156", at, what + " would keep a view of a new string that ends with this statement: keep the "
@@ -8439,7 +8459,7 @@ private:
     // A call (round E5, the view rule): what it is lent to change cannot be looked into by its other arguments; a place
     // it is lent with `ref` may keep the views the others give it; what borrowing lambdas it is given capture may
     // change; a function value given away with `own` cannot take views with it.
-    void ViewCallCheck(Expr& call, const FuncInfo& g, std::size_t first) {
+    void ViewCallCheck(Expr& call, const FuncInfo& g, std::size_t first, bool knownBody = true) {
         if (!fn) return;
         auto mode = [&](std::size_t k) {  // the mode of parameter k (0: the first argument after the receiver)
             std::size_t p = first + k;
@@ -8485,7 +8505,8 @@ private:
                         FailAt("OS2155", *args[j].e, "this view looks into `" + fn->vars[static_cast<std::size_t>(c)].name +
                                                          "`, which the same call may change (its bytes may move): copy the "
                                                          "text first (string(..))");
-            if (args[i].ref && a.ty && SeesText(a.ty)) {  // a place lent with `ref` may keep what the others look into
+            const bool mayKeep = !(knownBody && g.viewsChecked && !g.keepsViews);  // its body says whether it keeps any
+            if (args[i].ref && a.ty && SeesText(a.ty) && mayKeep) {  // a place lent with `ref` may keep what the others look into
                 std::vector<int> given;
                 for (std::size_t j = 0; j < args.size(); ++j) {
                     if (j == i || !args[j].e->ty) continue;
@@ -9167,6 +9188,17 @@ private:
 
     // The local variable v is changed, moved out of or lent with `ref` here: the names of patterns that point into it
     // cannot be used after this (round E1; the same for `match` names).
+    // The same for a change of the place `place` inside v: when that part holds no text (a number field), the views of
+    // v's text stay good (round E5: `t.suffix = true` does not move the bytes of `t.text`).
+    void ChangedPlace(const Expr& place, int v, int line, int col) {
+        if (v < 0) return;
+        if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) {
+            for (std::size_t i = 0; i < fn->vars.size(); ++i)
+                if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
+            return;
+        }
+        ChangedRoot(v, line, col);
+    }
     void ChangedRoot(int v, int line, int col) {
         if (v < 0) return;
         for (std::size_t i = 0; i < fn->vars.size(); ++i)
@@ -9242,8 +9274,13 @@ private:
         Pattern& p = *e.pattern;
         if (p.kind == Pattern::Kind::Bind) p.kind = Pattern::Kind::Variant;  // `x is Name` where Name is a case
         bindRoot_ = RootVar(&subj);
+        if (SeesText(st)) {  // round E5, the view rule: the names the pattern gives look into what subj looks into
+            ViewRoots(subj, bindViews_);
+            if (bindRoot_ >= 0) AddRoot(bindViews_, bindRoot_);
+        }
         BindPattern(p, st, true);
         bindRoot_ = -1;
+        bindViews_.clear();
         return boolT;
     }
 

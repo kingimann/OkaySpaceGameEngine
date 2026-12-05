@@ -21,6 +21,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.dylib](#okaydylib)
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
+- [okay.hash](#okayhash)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
@@ -134,8 +135,9 @@ A `string_view` is read-only UTF-8 text (a pointer and a byte count). **Implemen
 | `s.length`, `s.Length()` | the number of bytes (`unsigned long`) |
 | `s[i]` | the byte at `i` (`unsigned char`); panic past the end |
 | `s[a..b]`, `s[a..]`, `s[..b]` | a `string_view` of bytes a to b; panics if the range is outside the text or cuts a UTF-8 character |
-| `s.find(t)` | the byte offset of the first `t` in `s` (`long`), or -1; an empty `t` is found at 0 |
-| `s.startsWith(t)`, `s.endsWith(t)` | `bool` |
+| `s.Find(t)` | the byte offset of the first `t` in `s` (`long`), or -1; an empty `t` is found at 0. Round E5: was `find` (now OS2153) |
+| `s.StartsWith(t)`, `s.EndsWith(t)` | `bool`. Round E5: were `startsWith`, `endsWith` (now OS2153) |
+| `s.Trim()`, `s.Split(sep)`, `s.Replace(a, b)` ... | round E5, **Implemented**: every okay.text function whose first parameter is a `string_view` is also a method of `string_view` and of `string` ([okay.text](#okaytext-prelude)) |
 | `s == t`, `s != t` | byte-for-byte equality |
 | `s < t`, `s <= t`, `s > t`, `s >= t`, `s.Compare(t)` | order by bytes, which for UTF-8 is the order of the characters (code points); a text that is the start of a longer one comes first. `Compare` gives an `int` below 0, 0 or above 0 (round E2, **Implemented**; core.Ordered) |
 | `foreach (c in s)` | each `char`, decoded from UTF-8 |
@@ -161,7 +163,7 @@ Everything works on all three targets.
 | `FormatF64` | `unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long` | writes the shortest text of `v` (without a newline) into `out` (room for 64 bytes); returns its length |
 | `Utf8Encode` | `unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
 | `Utf8Decode` | `function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. |
-| `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `find`, `startsWith`, `endsWith` on `string_view` call |
+| `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `Find`, `StartsWith`, `EndsWith` on `string_view` call |
 | `StrCompare` | `function StrCompare(string_view a, string_view b) -> int` | what `<`, `<=`, `>`, `>=` and `Compare` on text call: below 0, 0 or above 0, by bytes |
 | `Ordered` | `public interface Ordered { function Compare(this, Self other) -> int }` | the constraint of values that can be put in order (round E2): every number, `char`, `string_view` and `string`, and a struct that lists it; a constraint only, never the type of a value (OS2122). On numbers and `char`, `x.Compare(y)` is built in (a NaN gives 0). Round E3: a struct that lists it without writing Compare gets one made field by field (the first field that differs decides) |
 | `Equality` | `public interface Equality { function Equals(this, Self other) -> bool }` | round E3: listed by a struct or class, `Equals` is made field by field (`a == o.a && b == o.b ...`); gives `==`, `!=` and Map keys ([Structures and Objects](Structures-and-Objects#made-from-the-fields-equality-hashing-ordered-copying-text)) |
@@ -172,7 +174,7 @@ Everything works on all three targets.
 | `SliceEquals`, `SliceHash`, `SliceCompare`, `SliceText` | `function SliceEquals<T>(T[] a, T[] b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare` and `AppendText` on arrays call: item by item (text `[1, 2, 3]`) |
 | `EnumEquals`, `EnumHash`, `EnumCompare`, `EnumCopy`, `EnumText` | `function EnumEquals<E>(E a, E b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare`, `Copy()` and `AppendText` on an enum with values call: the case, then its values in order (text `Rect(2.0, 3.0)`), written with okay.meta's `meta.Cases` |
 | `FormatF32` | `unsafe function FormatF32(float v, ptr<unsigned char> out) -> unsigned long` | round E3: the shortest text of a `float` (as `print` shows it) into `out` (room for 64 bytes); returns its length |
-| `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing and `ParseF64` |
+| `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength`, `BigShr`, `BigBit`, `BigAnyBelow`, `BigAddSmall`, `BigDivSmall` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing, `ParseF64` and (round E5) `AppendFixed` |
 | `PanicSite` | `function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic |
 | `ClassLeakCheck` | `function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
 
@@ -220,14 +222,12 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 
 ## okay.collections (prelude)
 
-File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>`, hashing and sorting. All three targets. Every member
-with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
+File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>` and sorting (the hash functions are
+[okay.hash](#okayhash)'s since round E5). All three targets. Every member with its panics and examples: [Arrays and
+Collections](Arrays-and-Collections).
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
-| `HashU64` | `function HashU64(unsigned long x) -> unsigned long` | mixes 64 bits (shifts, xors, two odd multiplications; a bijection) | |
-| `HashStr` | `function HashStr(string_view s) -> unsigned long` | hashes the bytes of a `string_view` | |
-| `HashF64`, `HashF32` | `function HashF64(double x) -> unsigned long` | round E3: a float's bits mixed; 0.0 and -0.0 (which are `==`) hash the same | |
 | `List<T>` | `public struct List<T>` | growable array; `List<T>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | item count | |
 | `Reserve` | `function Reserve(ref this, unsigned long need)` | room for at least `need` items | `out of memory` |
@@ -238,6 +238,7 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 | `Insert` | `function Insert(ref this, unsigned long i, own T value)` | inserts at i (0 to Length()) | `index out of bounds` |
 | `RemoveAt` | `function RemoveAt(ref this, unsigned long i) -> T` | takes item i out | `index out of bounds` |
 | `Clear` | `function Clear(ref this)` | cleans up every item; keeps the room | |
+| `Join` | `function Join(this, string_view sep) -> string` | round E5: the items' text (their AppendText) with `sep` between them, the reverse of okay.text's `Split` | |
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy(ref this, (T, T) => bool before)` | in the order `before` gives (not stable) | |
@@ -257,11 +258,15 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 
 ## okay.text (prelude)
 
-File: `okayscript/okay/text.okay`. `string`, number parsing and UTF-16. All three targets. The struct is
-`public struct string` (called `String` before 2026-12-04); a value is made with `string(...)` (`string s = string("a")`).
+File: `okayscript/okay/text.okay`. `string`, number parsing, UTF-16 and (round E5) the text tools and the formatting
+that interpolation's format marks use. All three targets. The struct is `public struct string` (called `String` before
+2026-12-04); a value is made with `string(...)` (`string s = string("a")`), or with interpolation (`$"x = {x}"`,
+[Language Reference](Language-Reference#interpolated-strings)).
 
-A `string` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes). A `string_view` taken from it (`AsStr`, `Slice`) points into
-its bytes and is good only while the `string` exists and is not changed; the compiler does not check that yet.
+A `string` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes). A `string_view` taken from it (`AsStr`,
+`Slice`, or the string itself where a `string_view` is wanted, round E5) points into its bytes and is good only while
+the `string` exists and is not changed. **The compiler checks that** (round E5, the view rule, OS2155 to OS2158:
+[Memory Management](Memory-Management#views-of-strings)).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -274,6 +279,10 @@ its bytes and is good only while the `string` exists and is not changed; the com
 | `AppendI64`, `AppendU64` | `function AppendI64(ref this, long v)` | adds a whole number in decimal | |
 | `AppendF64` | `function AppendF64(ref this, double v)` | adds the shortest text that reads back as `v` (as `print` shows it) | |
 | `AppendF32` | `function AppendF32(ref this, float v)` | round E3: the same for a `float` | |
+| `AppendHex` | `function AppendHex(ref this, unsigned long v, unsigned long digits = 0, bool upper = false)` | round E5: `v` in hex, at least `digits` digits (zeros before), `upper`: A-F (what `{v:x8}` calls) | |
+| `AppendFixed` | `function AppendFixed(ref this, double v, unsigned long decimals)` | round E5: `v` with exactly `decimals` digits after the point (at most 30), rounded from the exact binary value with ties to the even digit, as C's `printf("%.*f")`; `nan`, `inf`, `-inf`; the sign of `-0.0` kept (what `{v:.2}` calls) | |
+| `AppendLongMarked`, `AppendUnsignedMarked`, `AppendDoubleMarked` | `function AppendLongMarked(ref this, long v, unsigned long width, unsigned int marks)`; the double one also takes `long decimals` (-1: shortest) | round E5: what a hole with `+`, `0` or a width calls (`marks`: 1 a `+` on positive numbers, 2 zeros after the sign, 4 a float's own shortest digits) | |
+| `PadStart` | `function PadStart(ref this, unsigned long from, unsigned long width)` | round E5: spaces before the text from byte `from` on, so it is at least `width` characters (UTF-8 characters, not bytes) | |
 | `Copy`, `AppendText` | `function Copy(this) -> string` | round E3: a `string` with its own copy of the bytes; appends the text (string lists Equality, Hashing, Ordered, Copying and Text) | |
 | `AppendBytes` | `unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n)` | adds `n` bytes from `p` | |
 | `AppendUtf16` (method) | `unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n)` | adds `n` UTF-16 code units as UTF-8; a lone surrogate becomes U+FFFD | |
@@ -290,6 +299,56 @@ its bytes and is good only while the `string` exists and is not changed; the com
 
 `ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
 are.
+
+**Text tools** (round E5, **Implemented**, design note 69). Each is a function of okay.text (`text.Trim(s)`) and a
+method of `string_view` and `string` (`s.Trim()`). Views in, views out where no new bytes are needed (no heap); a new
+`string` where the text changes. Spaces and letter case are ASCII only (no Unicode tables, CLAUDE.md rule 19a).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Find`, `FindLast` | `function Find(string_view s, string_view t) -> long` | the byte offset of the first (last) `t`, or -1; an empty `t` is found at 0 (at the end) |
+| `Contains`, `StartsWith`, `EndsWith` | `function Contains(string_view s, string_view t) -> bool` | whether `t` is in, at the start of, at the end of `s` |
+| `CountOf` | `function CountOf(string_view s, string_view t) -> unsigned long` | how many `t` (not overlapping, from the start; an empty `t`: 0) |
+| `Trim`, `TrimStart`, `TrimEnd` | `function Trim(string_view s) -> string_view` | without the spaces (space, tab, line feed, vertical tab, form feed, carriage return) at both ends, the start, the end |
+| `Split` | `function Split(string_view s, string_view sep) -> Pieces` | the pieces between the separators, as views, in a `foreach`: `"a,,b"` gives `a`, (empty), `b`; no separator in `s`: `s` itself; an empty `s`: one empty piece; an empty `sep`: `s` |
+| `Lines` | `function Lines(string_view s) -> Pieces` | the lines: split at `\n`, a `\r` before it dropped, no empty last line after a final `\n`; an empty `s` has none |
+| `Pieces` | `public struct Pieces` with `Next(ref this) -> string_view?` | what Split and Lines give; `foreach` walks any struct with such a `Next` (round E5) |
+| `Replace` | `function Replace(string_view s, string_view from, string_view to) -> string` | a new string with every `from` (not overlapping, from the start) made `to`; an empty `from` changes nothing |
+| `Repeat` | `function Repeat(string_view s, unsigned long n) -> string` | `s` written `n` times |
+| `ToUpper`, `ToLower` | `function ToUpper(string_view s) -> string` | a new string with ASCII `a-z` made `A-Z` (or the other way); other bytes as they are |
+| `ParseLong` | `function ParseLong(string_view s) -> long throws ParseError` | `ParseI64`'s form; `NotANumber` or `OutOfRange` |
+| `ParseDouble` | `function ParseDouble(string_view s) -> double throws ParseError` | `ParseF64`'s form, correctly rounded; `OutOfRange` when it overflows or is tiny and not exact |
+| `ParseHex` | `function ParseHex(string_view s) -> unsigned long throws ParseError` | hex digits `0-9 a-f A-F` (no `0x`); `OutOfRange` past 64 bits |
+| `ParseError` | `public enum ParseError { NotANumber, OutOfRange }` | why a Parse function failed |
+| `List<T>.Join` | in [okay.collections](#okaycollections-prelude) | the items with a separator between them |
+
+```okayscript run
+import okay.collections
+string_view line = " name = ship ; hp = 12 ; tags = a,b "
+foreach (pair in line.Split(";")) {
+    string_view p = pair.Trim()
+    long eq = p.Find("=")
+    print($"[{p[..eq as unsigned long].Trim()}] -> [{p[eq as unsigned long + 1..].Trim()}]")
+}
+List<string_view> tags = List<string_view>()
+foreach (t in "a, b ,c".Split(",")) {
+    tags.Push(t.Trim())
+}
+print(tags.Join("|"))
+print("a-b-c".Replace("-", " + "))
+string_view hp = "12"
+long n = hp.ParseLong() catch -1
+print($"{n + 1} {"x1".ParseLong() catch -1} {"ff".ParseHex() catch 0} {"MiXed".ToUpper()}")
+```
+
+```output
+[name] -> [ship]
+[hp] -> [12]
+[tags] -> [a,b]
+a|b|c
+a + b + c
+13 -1 255 MIXED
+```
 
 ```okayscript run
 string s = string("x = ")
@@ -327,6 +386,34 @@ true
 2
 inf
 false
+```
+
+## okay.hash
+
+File: `okayscript/okay/hash.okay` (round E5, **Implemented**, all three targets; loaded by the prelude). The one home
+of the hash functions: what `x.Hash()` and `Map` keys use (moved here from okay.collections), and the hashes files and
+other programs compare with. Before E5 four modules had a copy of FNV-1a of their own; they call this one now.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `HashU64` | `function HashU64(unsigned long x) -> unsigned long` | mixes 64 bits (shifts, xors, two odd multiplications; a bijection): `Hash(x)` of whole numbers, bools, chars, plain enums |
+| `HashStr` | `function HashStr(string_view s) -> unsigned long` | the bytes of a `string_view`, folded in one at a time and mixed: `Hash(s)` |
+| `HashF64`, `HashF32` | `function HashF64(double x) -> unsigned long` | a float's bits mixed; 0.0 and -0.0 (which are `==`) hash the same |
+| `Fnv1a` | `function Fnv1a(string_view s) -> unsigned long` | 64-bit FNV-1a (Fowler, Noll and Vo's published offset basis and prime); a `string` is taken too (its view) |
+| `Fnv1aBytes` | `unsafe function Fnv1aBytes(ptr<unsigned char> p, unsigned long n, unsigned long h = FNV_OFFSET) -> unsigned long` | FNV-1a over `n` bytes at `p`, going on from `h` |
+| `FNV_OFFSET`, `FNV_PRIME` | `public const unsigned long` | 14695981039346656037 and 1099511628211 |
+| `Mix` | `function Mix(unsigned long z) -> unsigned long` | the SplitMix64 finalizer of `z` plus its golden step: every input bit spreads over the output (engine.core.rng forks with it) |
+
+```okayscript run
+import okay.hash
+string name = string("foobar")
+print(hash.Fnv1a(name))
+print($"{hash.Fnv1a(""):x} {hash.Mix(0):x}")
+```
+
+```output
+9625390261332436968
+cbf29ce484222325 e220a8397b1dcdaf
 ```
 
 ## okay.dynamic

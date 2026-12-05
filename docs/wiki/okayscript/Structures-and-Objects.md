@@ -1504,11 +1504,11 @@ interface Describes {
 }
 
 class Account : Describes {
-    string_view owner
+    string owner  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
     long cents
 
     constructor(string_view who) {
-        owner = who
+        owner = string(who)
     }
     function Deposit(ref this, long amount) {
         cents += amount
@@ -1526,7 +1526,7 @@ same.Deposit(1000)
 PayInterest(mine)
 print(mine.cents)
 print(mine == same)
-Account other = Account { owner = "Bob", cents = 5 }
+Account other = Account { owner = string("Bob"), cents = 5 }
 print(other == mine)
 Describes d = other
 print(d.Kind())

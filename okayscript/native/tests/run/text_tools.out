@@ -25,6 +25,8 @@ HELLO, WORLD! 123
 hello, world! 123
 [Owned Text] true 8 [  OWNED TEXT  ]
 2
+Owned + Text
+[1, -2] []
 123 -9223372036854775808 -1
 -2 -3
 NotANumber

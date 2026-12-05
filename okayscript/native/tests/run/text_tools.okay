@@ -45,6 +45,11 @@ foreach (w in owned.Trim().Split(" ")) {
     words.Push(w)
 }
 print(words.Length())
+print(words.Join(" + "))
+List<long> nums = List<long>()
+nums.Push(1)
+nums.Push(-2)
+print($"[{nums.Join(", ")}] [{List<long>().Join(",")}]")
 print($"{"123".ParseLong() catch -1} {"-9223372036854775808".ParseLong() catch -1} {"9223372036854775808".ParseLong() catch -1}")
 long bad = "12a".ParseLong() catch -2
 long range = "99999999999999999999".ParseLong() catch -3

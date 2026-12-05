@@ -806,13 +806,35 @@ public function StrFind(string_view s, string_view t) -> long {
         return -1
     }
     unsafe {
+        // round E5 (text_bench): the first byte is looked for eight bytes at a time, the rest compared only where it
+        // is found. A word holds a byte equal to `first` when, xored with `first` in every byte, it holds a zero
+        // byte, and (x - 0x01..01) & ~x & 0x80..80 is nonzero exactly when x holds a zero byte (the borrow of the
+        // subtraction reaches bit 7 of a byte only through a zero byte below or at it); then the bytes are tried one
+        // by one.
+        ptr<unsigned char> p = s.Data()
+        ptr<unsigned char> q = t.Data()
+        unsigned char first = q[0]
         unsigned long last = len - n
         unsigned long at = 0
+        unsigned long pattern = (first as unsigned long) *% 72340172838076673  // 0x0101010101010101
         while (at <= last) {
-            if (StrMatchesAt(s.Data(), at, t.Data(), n)) {
-                return at as long
+            unsigned long stop = last + 1  // the bytes tried one by one: to the end, or the eight of a word
+            if (at + 8 <= len) {
+                unsigned long x = ((p + at) as ptr<unsigned long>)[0] ^ pattern
+                if (((x -% 72340172838076673) & (x ^ 18446744073709551615) & 9259542123273814144) == 0) {
+                    at = at + 8  // no `first` in these eight bytes
+                    continue
+                }
+                if (at + 8 < stop) {
+                    stop = at + 8
+                }
             }
-            at = at + 1
+            while (at < stop) {
+                if (p[at] == first && (n == 1 || StrMatchesAt(p, at + 1, q + 1, n - 1))) {
+                    return at as long
+                }
+                at = at + 1
+            }
         }
     }
     return -1

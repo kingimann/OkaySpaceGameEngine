@@ -18,11 +18,6 @@ const unsigned long GOLDEN = 0x9E3779B97F4A7C15   // 2^64 divided by the golden 
 
 // The SplitMix64 finalizer is okay.hash's Mix, and names are hashed with okay.hash's Fnv1a (round E5: one copy of each).
 
-function HexDigit(unsigned long v) -> unsigned char {
-    if (v < 10) { return (48 + v) as unsigned char }
-    return (87 + v) as unsigned char  // 'a' - 10
-}
-
 // The value of a hex digit, or -1.
 function HexValue(unsigned char c) -> int {
     int v = c as int
@@ -148,24 +143,9 @@ public struct Rng {
     // ---- state (save games, replays)
     // The state as text into `out` (STATE_TEXT_LENGTH bytes); returns the length.
     public unsafe function GetState(this, ptr<unsigned char> out) -> unsigned long {
-        string_view prefix = "pcg32:"
-        ptr<unsigned char> pre = prefix.Data()
-        for (unsigned long i = 0; i < 6; i++) { out[i] = pre[i] }
-        unsigned long[4] values = [state, inc, seed, stream]
-        unsigned long at = 6
-        for (unsigned long k = 0; k < 4; k++) {
-            unsigned long v = values[k]
-            for (unsigned long d = 0; d < 16; d++) {
-                out[at + 15 - d] = HexDigit(v & 15)
-                v = v >> 4
-            }
-            at += 16
-            if (k < 3) {
-                out[at] = 58  // ':'
-                at += 1
-            }
-        }
-        return at
+        string text = $"pcg32:{state:x16}:{inc:x16}:{seed:x16}:{stream:x16}"
+        CopyBytes(out, text.AsStr().Data(), text.Length())
+        return text.Length()
     }
     // Restore from GetState text (`n` bytes at `text`). False, and nothing changed, when it is not such text (also when
     // the increment is even, which no generator has).

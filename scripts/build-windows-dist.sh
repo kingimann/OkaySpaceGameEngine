@@ -150,6 +150,10 @@ done
 # okay-input-cli: OkayInput's keyboard and mouse virtual output test tool (stage 6, docs/engine/input_plan.md section 13.5).
 # Off unless started with --virtual-output; Ctrl+Alt+Pause turns it off. Not started by anything.
 [ -f "$BUILD_DIR/bin/okay-input-cli.exe" ] && cp "$BUILD_DIR/bin/okay-input-cli.exe" "$OUT_DIR/Tools/"
+# OkayInput.exe: the controller app (OkayInput stage 7, docs/engine/input_plan.md section 13.6): your controllers, their live
+# state, remapping profiles, keyboard and mouse virtual output (off at every start; Ctrl+Alt+Pause turns it off) and a tray
+# icon. Nothing starts it; "Start with Windows" is off until the person ticks it.
+[ -f "$BUILD_DIR/bin/OkayInput.exe" ] && cp "$BUILD_DIR/bin/OkayInput.exe" "$OUT_DIR/Tools/"
 # Own platform layer check (built only with -DOKAY_BUILD_PLATFORM_SELFTEST=ON; docs/try_it/11-*.md).
 [ -f "$BUILD_DIR/bin/okay-platform-selftest.exe" ] && cp "$BUILD_DIR/bin/okay-platform-selftest.exe" "$OUT_DIR/Tools/"
 # VERSION.txt is the single source of truth for the self-updater: the launcher
@@ -294,6 +298,8 @@ Everything else lives in  Tools/:
   OkaySpaceScriptEditor.exe  the Script Editor on its own: OkaySpaceScriptEditor.exe <project folder>
   OkaySpaceVisualScript.exe  the Visual Script editor on its own: OkaySpaceVisualScript.exe <project folder | graph.okayvs>
   OkayConsole.exe       the fullscreen home screen for a controller (the launcher's Console mode)
+  OkayInput.exe         your controllers: maker, model, battery, live buttons; remapping profiles; keys and mouse
+                        from a controller for other programs (off until you turn it on; Ctrl+Alt+Pause turns it off)
   okay.exe              the command line: okay new, okay open, okay play, okay vc save ...
   okayspace-relay.exe   optional multiplayer relay for NAT traversal
                         (run on a reachable host; see docs/online/relay.md)

@@ -459,6 +459,13 @@ if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(scripteditor)
 endif()
 
+# ---- OkayInput.exe, the controller app ---------------------------------
+# OkayInput stage 7 (docs/engine/input_plan.md section 13.6): the model and its tests always; the window whenever OkayUI is
+# built (it returns quietly otherwise). After okayinput/ and engine/ (okay_input, okay_platform).
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
+    add_subdirectory(okayinputapp)
+endif()
+
 # ---- Visual Script program --------------------------------------------
 # The Visual Script editor in a window of its own (system "Visual Script", shared/VisualScriptApp: the editor shows the same one).
 # On whenever OkayUI is built (it returns quietly otherwise).

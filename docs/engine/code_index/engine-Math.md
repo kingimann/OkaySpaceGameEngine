@@ -2,11 +2,12 @@
 
 # Code index: engine-Math
 
-Back to the [code index](../code_index.md). 22 headers, 80 names.
+Back to the [code index](../code_index.md). 22 headers, 81 names.
 
 ## `engine/include/okay/Math/Bounds.hpp`
 
-- `Bounds` struct, line 15: Axis-aligned bounding box defined by a center and extents (half-size).
+- `Bounds` struct, line 16: Axis-aligned bounding box defined by a center and extents (half-size).
+- `GrowByMovedBox` function, line 140: Grow the min/max box lo..hi so it holds the box blo..bhi moved by 'm': all 8 corners, so it is conservative under
 
 ## `engine/include/okay/Math/Color.hpp`
 

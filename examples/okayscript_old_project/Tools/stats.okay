@@ -1,0 +1,36 @@
+// A module for the native compiler, written in the OkayScript of 2026-11: std.* modules, declarations with the result
+// type in front, math.WrappingAdd, okay.math's F32 names, Init/Cleanup, runs of appends and index loops.
+module stats
+import std.math
+import std.text
+
+struct Tally {
+    i64 total
+    void Init(ref this, i64 start) { total = start }
+    void Cleanup(ref this) { }
+    i64 Get(this) { return total }
+}
+
+u64 Mix(u64 h, u64 k) {
+    return math.WrappingMul(h, k)
+}
+
+i64 Sum(List<i64> values) {
+    i64 total = 0
+    for (u64 i = 0; i < values.Length(); i++) {
+        total += values[i]
+    }
+    return total
+}
+
+public void Describe(ref String line, List<i64> values) {
+    line.Append("count=")
+    line.AppendU64(values.Length())
+    line.Append(" sum=")
+    line.AppendI64(Sum(values))
+    line.PushByte(10)
+}
+
+f32 Wave(f32 t) {
+    return math.SinF32(t) * math.PI_F32
+}

@@ -30,6 +30,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Math/Bounds.hpp"   // GrowByMovedBox
 #include "okay/Math/Mat4.hpp"
 #include <algorithm>
 #include <cmath>
@@ -82,12 +83,8 @@ inline bool ShadowSceneBounds(const Scene& scene, Vec3& lo, Vec3& hi) {
         if (!mr || !mr->enabled || mr->wireframe || mr->DisplayMesh().vertices.empty()) continue;
         Mat4 model = go->transform->LocalToWorldMatrix();
         Vec3 blo, bhi; mr->DisplayMesh().Bounds(blo, bhi);
-        for (int c = 0; c < 8; ++c) {
-            Vec3 w = model.MultiplyPoint({(c & 1) ? bhi.x : blo.x, (c & 2) ? bhi.y : blo.y, (c & 4) ? bhi.z : blo.z});
-            lo.x = std::fmin(lo.x, w.x); lo.y = std::fmin(lo.y, w.y); lo.z = std::fmin(lo.z, w.z);
-            hi.x = std::fmax(hi.x, w.x); hi.y = std::fmax(hi.y, w.y); hi.z = std::fmax(hi.z, w.z);
-            any = true;
-        }
+        GrowByMovedBox(model, blo, bhi, lo, hi);
+        any = true;
     }
     return any;
 }

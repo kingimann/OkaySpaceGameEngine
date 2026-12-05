@@ -8,6 +8,7 @@
 // emitters, a linear register code with forward jumps and counted loops). No code taken from
 // any other shading language, compiler or engine.
 #include "okay/Render/OkayShader.hpp"
+#include "okay/Debug/RenderStats.hpp"   // TimedShaderBuild: shader build count and time (tools/render_bench)
 #include "okay/Render/Spirv.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Debug/DebugUtil.hpp"
@@ -2429,6 +2430,7 @@ float Noise3(float px, float py, float pz) {
 Compiled Compile(const std::string& source) { return Compile(source, CompileOptions{}); }
 
 Compiled Compile(const std::string& source, const CompileOptions& options) {
+    ShaderBuildScope build;   // counted with the renderers' shader builds (Debug/RenderStats.hpp)
     Compiled out;
     if (source.size() > kMaxSource) { out.errors.push_back({1, 1, "source is too big (at most 1 MB)"}); return out; }
     std::vector<Token> toks;

@@ -5817,7 +5817,9 @@ scalar remainder); the Intel SDM vol. 2 (CPUID, XGETBV, the SSE4.1/4.2 instructi
   ways and in place, over every length from 0 to 41; the expected output comes from the scalar build.
   `tests/panic/vectorize_bounds.okay`: a bounds panic inside a vectorizable loop happens at the same index with the
   same stores before it. A differential run built every `tests/run` program with and without `--no-vectorize` and
-  compared the output (see the report of the change for the counts).
+  compared the output: 287 programs on linux-x64 and on linux-arm64 (simulator), all the same except dynamic_json_big,
+  which overflows the 8 MB stack in both `--release` builds (also with the compiler before this change; its test runs
+  pass in the suite's modes) and so stops at a different frame.
 - **Not done yet.** Function multiversioning (one binary with a generic and an SSE4.2/AVX2 copy chosen by CPUID at
   run time); 256-bit AVX2 registers; SLP (vectorizing the fields of one struct, such as a Vec3, with no loop); loops
   with stride other than one, mixed widths (byte to int), float reductions with an explicit "fast" permission;

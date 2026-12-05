@@ -116,6 +116,26 @@ is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with r
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
 
+### The loop vectorizer and `--cpu` (design note 72, 2026-12-05)
+
+`--release` now turns simple counted loops into 16-byte SIMD loops (SSE2 on x86-64, Advanced SIMD on AArch64) with
+checks in front that send any other case to the original loop; results are the same bit for bit. Measured on
+2026-12-05 on the same shared 4-core machine, `run_compare.sh` (best of 5, CPU seconds), all outputs the same bytes
+unless said:
+
+| Run | Geometric mean | Notes |
+|---|---:|---|
+| `--release --no-vectorize` against `g++ -O2` (before) | 1.05 | matmul 1.54 |
+| `--release` against `g++ -O2`, two runs | **1.01**, 1.06 | matmul 1.01 and 1.00; query 1.20 and 1.50 (noise: its C++ time moved 0.455 to 0.478 s and ours 0.546 to 0.717 s) |
+| `--release` against `g++ -O3` | 1.04 | matmul 1.45 (g++ -O3 vectorizes it too) |
+| `--release` against `clang++ -O3` | 1.00 | matmul 1.69 |
+| `--release --cpu native` against `g++ -O3 -march=native` | 1.08 over 15 | noise, particles, raster and vec3 print **different** float checksums on the C++ side (g++ fuses multiply-add into FMA under `-march=native`, which changes rounding), so they are left out; OkayScript's output is the same as with `generic` |
+
+The run-to-run spread on this machine is large (map_bench's C++ time moved from 0.51 to 0.75 s between runs, query 30%),
+so only matmul's change (0.067 s to 0.045 s, ratio 1.54 to about 1.0) stands clearly above the noise. The
+instruction counts (below) are the reliable measure: on AArch64 matmul -63%, query -7.7%, list -7.5%, json_typed
+-4.4%, json -3.7%, map -3.0%, derive -1.9%, scene -1.7%, crc -1.3%, every other benchmark the same or lower.
+
 ## The benchmark check: instruction counts
 
 Wall-clock time is too noisy to fail a change on, so `okayscript/native/tests/bench/bench_check.py` counts executed
@@ -248,8 +268,8 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
 
 From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
 
-- **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
-  whole range before the loop) would remove them.
+- **matmul**: the inner loop is now vectorized, its two bounds checks proven once in front of the vector loop (design
+  note 72); g++ -O3 and clang -O3 are still faster (they use wider steps and keep more in registers).
 - **list, dispatch**: a call through a function value per element; specializing a generic function for a known
   function value would inline it.
 - **lexer**: byte classification goes through `string.At` with its bounds check.
@@ -264,6 +284,9 @@ Build the compiler first (`JOBS=2 bash okayscript/native/build.sh`).
 ```text
 bash okayscript/native/tests/compare/run_compare.sh                  # every benchmark against g++ -O2, best of 5
 RUNS=11 ONLY="matmul_bench vec3_bench" bash okayscript/native/tests/compare/run_compare.sh
+CXXOPT=-O3 bash okayscript/native/tests/compare/run_compare.sh       # against g++ -O3 (CXX=clang++ for clang)
+OKFLAGS="--release --cpu native" CXXOPT="-O3 -march=native" bash okayscript/native/tests/compare/run_compare.sh
+OKFLAGS="--release --no-vectorize" bash okayscript/native/tests/compare/run_compare.sh   # without the vectorizer
 KEEP=/some/dir bash okayscript/native/tests/compare/run_compare.sh   # keep the built programs
 python3 okayscript/native/tests/bench/bench_check.py                 # the instruction-count check (about 35 s)
 python3 okayscript/native/tests/bench/bench_check.py --only vec3_bench --no-x64

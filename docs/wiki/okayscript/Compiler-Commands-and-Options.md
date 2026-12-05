@@ -100,7 +100,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 
 ```text
 okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
-                             [--emit exe|obj]
+                             [--emit exe|obj] [--cpu <cpu>] [--no-vectorize]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -110,7 +110,9 @@ other files are found through `import` ("one source file at a time" is a usage e
 |---|---|---|
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64; `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64` or `windows-x64` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
-| `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
+| `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines, moves loop-invariant code and vectorizes simple loops (16-byte SIMD: SSE2 on x86-64, Advanced SIMD on AArch64; the same results bit for bit) | off (a debug build) |
+| `--cpu <cpu>` | the CPU level the program may use beyond the target's baseline: `generic`, `native` (the compiling machine's), `x86-64-v2`, `x86-64-v3`, `x86-64-v4`, `armv8.1-a`, `armv8.2-a`. A program built above `generic` runs only on CPUs that have that level. Today it changes x86-64 vector code only (SSE4.1/SSE4.2 instructions from v2 up) | `generic` (runs on every x86-64 and every ARMv8-A CPU) |
+| `--no-vectorize` | no loop vectorizer with `--release` (scalar loops, the same results; for comparing) | off |
 | `--no-opt` | skip the optimizer (every pass) | off |
 | `--ir` | print the program's IR (after optimization) on standard output | off |
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |

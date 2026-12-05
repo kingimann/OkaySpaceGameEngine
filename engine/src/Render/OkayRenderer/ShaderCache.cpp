@@ -9,6 +9,7 @@
 //   u64 FNV-1a 64 of every byte before it.
 // str = u16 length + bytes.
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
+#include "okay/Render/MeshHash.hpp"
 #include "okay/Core/Log.hpp"
 
 #include <algorithm>
@@ -27,10 +28,9 @@ namespace {
 constexpr std::uint32_t kEntryFormat = 1;
 constexpr std::size_t kMaxEntry = 64u << 20;   // a cache file bigger than this is not ours
 
-std::uint64_t Fnv64(const void* data, std::size_t n, std::uint64_t h = 14695981039346656037ull) {
-    const unsigned char* p = (const unsigned char*)data;
-    for (std::size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
-    return h;
+// The engine's shared byte hash (MeshHash.hpp meshhash::Bytes), chained through `h`.
+std::uint64_t Fnv64(const void* data, std::size_t n, std::uint64_t h = meshhash::kSeed) {
+    return meshhash::Bytes(data, n, h);
 }
 std::uint64_t Fnv64(const std::string& s, std::uint64_t h) { return Fnv64(s.data(), s.size(), h); }
 
@@ -93,7 +93,7 @@ std::uint64_t ShaderCache::Key(const std::string& source, const oshader::Program
         std::snprintf(v, sizeof v, "%.9g", (double)d.second);
         head += d.first + "=" + v + "\n";
     }
-    std::uint64_t h = Fnv64(head, 14695981039346656037ull);
+    std::uint64_t h = Fnv64(head, meshhash::kSeed);
     h = Fnv64("program " + std::to_string(source.size()) + "\n", h);
     h = Fnv64(source, h);
     h = Fnv64("surface " + std::to_string(options.surface.size()) + "\n", h);
@@ -268,7 +268,7 @@ bool ShaderLibrary::Rebuild(int id, bool force) {
         p.error = err;
         return false;
     }
-    const std::uint64_t stamp = Fnv64(opt.surface, Fnv64(src, 14695981039346656037ull));
+    const std::uint64_t stamp = Fnv64(opt.surface, Fnv64(src, meshhash::kSeed));
     if (!force && stamp == p.stamp) return false;   // touched but not changed
     p.stamp = stamp;
     ProgramBinaries b = m_cache ? m_cache->Build(src, opt, m_target, p.request.path) : BuildProgram(src, opt, m_target, p.request.path);

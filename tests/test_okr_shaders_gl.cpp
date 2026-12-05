@@ -157,7 +157,7 @@ void Set4(GLuint prog, const char* name, float x, float y, float z, float w) {
 } // namespace
 
 int main() {
-    RUN_SUITE("okr_shaders_gl");
+    RUN_SUITE("okr_shaders_gl");   // dup-allow: the same window start as okayshader_gl, then a 4.3 core context (bgfx's minimum) instead of the default
     if (!std::getenv("DISPLAY")) { std::cout << "SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"; return 77; }
     if (!IsCompiledIn(BackendKind::Own)) { std::cout << "SKIP: own platform backend not compiled in\n"; return 77; }
     g_backend = Get(BackendKind::Own);

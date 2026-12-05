@@ -12,6 +12,7 @@
 // Every integer operation is checked as in a debug build (overflow, division by zero, shifts past the width, array
 // bounds): a mistake is a compile error at its place. Floats follow IEEE 754 in the width of their type, as the
 // targets compute them. Our own code.
+#include <functional>
 #include "CompileTime.hpp"
 
 #include "Diag.hpp"
@@ -976,6 +977,26 @@ private:
         }
         case StmtKind::ForEach: {
             const Type* at = s.expr->ty;
+            // the items one by one (each `es` bytes at item(i)), with the index when the loop names one
+            auto walk = [&](long long count, std::size_t es, const std::function<const unsigned char*(long long)>& item) {
+                for (long long i = 0; i < count; ++i) {
+                    Step(s.line, s.col);
+                    const unsigned char* p = item(i);
+                    Slot& it = Top().vars[static_cast<std::size_t>(s.var)];
+                    it.alias = 0;
+                    it.own.assign(p, p + es);
+                    if (s.idxVar >= 0) {
+                        Slot& ix = Top().vars[static_cast<std::size_t>(s.idxVar)];
+                        ix.alias = 0;
+                        ix.own.assign(8, 0);
+                        WriteInt(ix.own.data(), 8, i);
+                    }
+                    Flow f = Exec(*s.loop);
+                    if (f == Flow::Break) break;
+                    if (f == Flow::Return) return f;
+                }
+                return Flow::Next;
+            };
             if ((s.collKind == 1 || at->kind == Type::Kind::Slice) && !s.byRef) {
                 // round E6: a List's items (its pointer and count) or a slice's, read from the memory they are in
                 Bytes lb = Eval(*s.expr);
@@ -995,45 +1016,13 @@ private:
                     count = static_cast<long long>(ReadU(lb.data() + 8, 8));
                 }
                 const std::size_t es = static_cast<std::size_t>(et->size);
-                for (long long i = 0; i < count; ++i) {
-                    Step(s.line, s.col);
-                    const unsigned char* p = At(items + static_cast<Addr>(i) * es, es, *s.expr);
-                    Slot& item = Top().vars[static_cast<std::size_t>(s.var)];
-                    item.alias = 0;
-                    item.own.assign(p, p + es);
-                    if (s.idxVar >= 0) {
-                        Slot& ix = Top().vars[static_cast<std::size_t>(s.idxVar)];
-                        ix.alias = 0;
-                        ix.own.assign(8, 0);
-                        WriteInt(ix.own.data(), 8, i);
-                    }
-                    Flow f = Exec(*s.loop);
-                    if (f == Flow::Break) break;
-                    if (f == Flow::Return) return f;
-                }
-                return Flow::Next;
+                return walk(count, es, [&](long long i) { return At(items + static_cast<Addr>(i) * es, es, *s.expr); });
             }
             if (at->kind != Type::Kind::Array || s.byRef)
                 Stop(*s.expr, "only arrays, slices and Lists are walked with foreach while compiling");
             Bytes arr = Eval(*s.expr);
-            const int es = at->elem->size;
-            for (long long i = 0; i < at->count; ++i) {
-                Step(s.line, s.col);
-                Slot& item = Top().vars[static_cast<std::size_t>(s.var)];
-                item.alias = 0;
-                item.own.assign(arr.begin() + static_cast<std::ptrdiff_t>(i * es),
-                                arr.begin() + static_cast<std::ptrdiff_t>((i + 1) * es));
-                if (s.idxVar >= 0) {
-                    Slot& ix = Top().vars[static_cast<std::size_t>(s.idxVar)];
-                    ix.alias = 0;
-                    ix.own.assign(8, 0);
-                    WriteInt(ix.own.data(), 8, i);
-                }
-                Flow f = Exec(*s.loop);
-                if (f == Flow::Break) break;
-                if (f == Flow::Return) return f;
-            }
-            return Flow::Next;
+            const std::size_t es = static_cast<std::size_t>(at->elem->size);
+            return walk(at->count, es, [&](long long i) { return arr.data() + static_cast<std::ptrdiff_t>(i) * static_cast<std::ptrdiff_t>(es); });
         }
         case StmtKind::Switch: {
             Bytes v = Eval(*s.expr);

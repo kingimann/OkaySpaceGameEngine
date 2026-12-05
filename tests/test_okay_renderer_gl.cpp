@@ -196,7 +196,7 @@ int main() {
         ApplySceneLight(s);
         std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
         const std::size_t centre = ((std::size_t)32 * 64 + 32) * 4;
-        const std::size_t side = ((std::size_t)32 * 64 + 12) * 4;   // the textured box, not behind the glass
+        const std::size_t side = ((std::size_t)32 * 64 + 20) * 4;   // the textured box (x 18..46), beside the glass (x 23..41)
         std::printf("  textured %d %d %d; through the glass %d %d %d\n", px[side], px[side + 1], px[side + 2], px[centre], px[centre + 1], px[centre + 2]);
         CHECK(px[side] >= 250 && px[side + 1] <= 5 && px[side + 2] <= 5);                 // the picture's red
         // Both faces of the glass box blend (no culling, as the GL renderer): 0.5 blue over 0.5 blue over red.

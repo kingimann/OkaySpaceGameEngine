@@ -341,7 +341,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
             tex.Valid() ? 1.0f : 0.0f, mr->receiveShadows ? 1.0f : 0.0f, 0, 0,
             mr->rimColor.r, mr->rimColor.g, mr->rimColor.b, mr->rimStrength};
         Uniform("u_mvp", mvp.m);
-        Uniform("u_model", model.m);
+        Uniform("u_object", model.m);
         Uniform("u_frame", frame, 4);
         Uniform("u_sky", skyc, 3);
         Uniform("u_fog", fog, 3);

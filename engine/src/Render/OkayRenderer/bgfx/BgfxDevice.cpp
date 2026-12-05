@@ -553,6 +553,12 @@ public:
             vb = WriteShaderBinary(vs);
             fb = WriteShaderBinary(fs);
         }
+        // bgfx fills these names itself (its predefined uniforms) and refuses to make them: a program must use others.
+        static const char* const kReserved[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj",
+            "u_viewProj", "u_invViewProj", "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4"};
+        for (const UniformDecl& u : d.uniforms)
+            for (const char* r : kReserved)
+                if (u.name == r) { m_error = std::string("program '") + d.name + "': '" + r + "' is a name bgfx keeps for itself"; return {}; }
         Program p;
         // Our uniform handles first, with the declared types and counts: bgfx then finds them by name.
         for (const UniformDecl& u : d.uniforms) {

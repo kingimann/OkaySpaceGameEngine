@@ -9,7 +9,7 @@
 // surfaces, rectangle area lights, light masks, spot / point light shadow tiles and ground contact shadows.
 //
 // Uniform blocks (all vec4 / mat4, so they map 1:1 onto a Direct3D constant buffer):
-//   u_mvp, u_model          the object
+//   u_mvp, u_object          the object
 //   u_frame[4]   [0] depth scale, depth bias, shadow v sign, 0   [1] eye.xyz, filmic (1/0)
 //                [2] ambient sky.rgb, sky reflection on          [3] ambient ground.rgb, light count
 //   u_sky[3]     top, horizon, bottom (sky colours for reflections)
@@ -35,9 +35,9 @@ out vec3 v_normal;
 out vec2 v_uv;
 out vec4 v_color;
 void main() {
-    vec4 wp = u_model * vec4(a_position, 1.0);
+    vec4 wp = u_object * vec4(a_position, 1.0);
     v_world = wp.xyz;
-    v_normal = mat3(u_model) * a_normal;
+    v_normal = mat3(u_object) * a_normal;
     v_uv = a_texcoord0 * u_mat[3].xy + u_mat[3].zw;
     v_color = a_color0;
     vec4 c = u_mvp * vec4(a_position, 1.0);
@@ -223,9 +223,9 @@ struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0;
 struct VSOut { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 nrm : TEXCOORD1; float2 uv : TEXCOORD2; float4 col : TEXCOORD3; };
 VSOut main(VSIn i) {
     VSOut o;
-    float4 wp = mul(u_model, float4(i.pos, 1.0));
+    float4 wp = mul(u_object, float4(i.pos, 1.0));
     o.world = wp.xyz;
-    o.nrm = mul((float3x3)u_model, i.nrm);
+    o.nrm = mul((float3x3)u_object, i.nrm);
     o.uv = i.uv * u_mat[3].xy + u_mat[3].zw;
     o.col = i.col;
     float4 c = mul(u_mvp, float4(i.pos, 1.0));
@@ -413,7 +413,7 @@ ProgramDesc SceneProgramDesc() {
     d.name = "okr_scene";
     d.attribs = {Attrib::Position, Attrib::Normal, Attrib::TexCoord0, Attrib::Color0};
     d.uniforms = {
-        {"u_mvp", UniformType::Mat4, 1},     {"u_model", UniformType::Mat4, 1},
+        {"u_mvp", UniformType::Mat4, 1},     {"u_object", UniformType::Mat4, 1},
         {"u_frame", UniformType::Vec4, 4},   {"u_sky", UniformType::Vec4, 3},
         {"u_fog", UniformType::Vec4, 3},     {"u_mat", UniformType::Vec4, 6},
         {"u_lights", UniformType::Vec4, 64}, {"u_shadow", UniformType::Vec4, 2},

@@ -18,6 +18,7 @@ public:
             std::fprintf(stderr, "okay-render-bench: %s\n", m_r->GetChoice().Summary().c_str());
         }
         (void)why;
+        m_label = m_r->FrameLabel();
         return true;
     }
     const std::uint32_t* Render(const renderbench::BenchScene& b, const okay::Mat4& vp, const okay::Vec3& eye,
@@ -49,11 +50,12 @@ public:
         if (m_r && !m_r->GetDevice()) l.push_back("ran on the software fallback: " + m_r->GetChoice().Summary());
         return l;
     }
-    std::string Device() const override { return m_r ? m_r->FrameLabel() : std::string("not started"); }
+    std::string Device() const override { return m_r ? m_r->FrameLabel() : m_label; }
     void Shutdown() override { m_r.reset(); }
 
 private:
     std::unique_ptr<okay::okr::OkayRenderer> m_r;
+    std::string m_label = "not started";   // kept after Shutdown for the report
 };
 
 } // namespace

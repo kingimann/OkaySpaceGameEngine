@@ -121,6 +121,7 @@ struct UniformDecl {
 ///              register(si)`; entry point `main` in both stages (ShaderCompile.hpp CompileHlsl); vertex inputs use the semantics POSITION, NORMAL, TANGENT,
 ///              COLOR0, TEXCOORD0, TEXCOORD1.
 ///   Both get OKR_SAMPLE(name, uv) and OKR_SHADOW(name, uvz) to read a picture or a shadow map.
+///   bgfx's own uniform names (u_model, u_view, u_proj, u_viewProj, u_modelViewProj ...) are refused.
 struct ProgramSource {
     ShaderLanguage language = ShaderLanguage::None;
     std::string vertex, fragment;

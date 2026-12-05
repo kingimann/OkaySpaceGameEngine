@@ -200,6 +200,12 @@ int main() {
             hlslOnly.sources.push_back({ShaderLanguage::Hlsl5, "x", "y"});
             CHECK(!dev->CreateProgram(hlslOnly).Valid());
             CHECK(dev->LastError().find("no GLSL 4.30 source") != std::string::npos);
+            ProgramDesc reserved;
+            reserved.name = "reserved";
+            reserved.sources.push_back({ShaderLanguage::Glsl430, "void main(){}", "void main(){}"});
+            reserved.uniforms.push_back({"u_model", UniformType::Mat4, 1});
+            CHECK(!dev->CreateProgram(reserved).Valid());
+            CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
             RenderTargetDesc bad; bad.width = 0;
             CHECK(!dev->CreateRenderTarget(bad).Valid());
         }

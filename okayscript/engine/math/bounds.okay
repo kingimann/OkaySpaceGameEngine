@@ -43,11 +43,6 @@ function MaxF(float a, float b) -> float {
     if (a > b) { return a }
     return b
 }
-function Clamp(float v, float lo, float hi) -> float {
-    if (v < lo) { return lo }
-    if (v > hi) { return hi }
-    return v
-}
 
 function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
 function Axis(Vec3 v, int i) -> float {
@@ -73,7 +68,7 @@ public struct Bounds {
 
     public function SetMinMax(ref this, Vec3 mn, Vec3 mx) {
         center = V((mn.x + mx.x) * 0.5, (mn.y + mx.y) * 0.5, (mn.z + mx.z) * 0.5)
-        extents = V(math.AbsF32(mx.x - mn.x) * 0.5, math.AbsF32(mx.y - mn.y) * 0.5, math.AbsF32(mx.z - mn.z) * 0.5)
+        extents = V(math.Abs(mx.x - mn.x) * 0.5, math.Abs(mx.y - mn.y) * 0.5, math.Abs(mx.z - mn.z) * 0.5)
     }
 
     public function Contains(this, Vec3 p) -> bool {
@@ -127,11 +122,11 @@ public struct Bounds {
         if (IsEmpty()) { return p }
         Vec3 mn = Min()
         Vec3 mx = Max()
-        return V(Clamp(p.x, mn.x, mx.x), Clamp(p.y, mn.y, mx.y), Clamp(p.z, mn.z, mx.z))
+        return V(math.Clamp(p.x, mn.x, mx.x), math.Clamp(p.y, mn.y, mx.y), math.Clamp(p.z, mn.z, mx.z))
     }
     // Squared distance from `p` to the box (0 inside). Empty: infinity.
     public function SqrDistance(this, Vec3 p) -> float {
-        if (IsEmpty()) { return math.INF_F32 }
+        if (IsEmpty()) { return math.INF }
         Vec3 c = ClosestPoint(p)
         float dx = p.x - c.x
         float dy = p.y - c.y
@@ -141,7 +136,7 @@ public struct Bounds {
 
     // Ray against box. On a hit `distance` is where the ray enters (0 when it starts inside); `maxDistance` limits
     // the search. The direction is normalised first, as in C++ (a zero direction never hits).
-    public function Raycast(this, Ray ray, ref float distance, float maxDistance = math.INF_F32) -> bool {
+    public function Raycast(this, Ray ray, ref float distance, float maxDistance = math.INF) -> bool {
         if (IsEmpty()) { return false }
         Vec3 dir = ray.direction
         float len = math.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)  // Vec3::Normalized
@@ -157,7 +152,7 @@ public struct Bounds {
             float di = Axis(d, i)
             float lo = Axis(mn, i)
             float hi = Axis(mx, i)
-            if (math.AbsF32(di) < 0.000000000001) {  // parallel to this slab: inside it or a miss
+            if (math.Abs(di) < 0.000000000001) {  // parallel to this slab: inside it or a miss
                 if (o < lo || o > hi) { return false }
                 continue
             }
@@ -198,8 +193,8 @@ public struct Bounds {
 public function Empty() -> Bounds { return Bounds { center = V(0.0, 0.0, 0.0), extents = V(-1.0, -1.0, -1.0) } }
 // A box from its center and size (the extents are half the size's absolute value).
 public function FromCenterSize(Vec3 center, Vec3 size) -> Bounds {
-    return Bounds { center = center, extents = V(math.AbsF32(size.x) * 0.5, math.AbsF32(size.y) * 0.5,
-                                                 math.AbsF32(size.z) * 0.5) }
+    return Bounds { center = center, extents = V(math.Abs(size.x) * 0.5, math.Abs(size.y) * 0.5,
+                                                 math.Abs(size.z) * 0.5) }
 }
 public function FromMinMax(Vec3 mn, Vec3 mx) -> Bounds {
     Bounds b = Empty()
@@ -213,7 +208,7 @@ public function MultiplyPoint(ref Mat4 a, Vec3 p) -> Vec3 {
     float y = a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13] * 1.0
     float z = a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z + a.m[14] * 1.0
     float w = a.m[3] * p.x + a.m[7] * p.y + a.m[11] * p.z + a.m[15] * 1.0
-    if (math.AbsF32(w) > EPSILON && w != 1.0) {
+    if (math.Abs(w) > EPSILON && w != 1.0) {
         float s = 1.0 / w
         return V(x * s, y * s, z * s)
     }

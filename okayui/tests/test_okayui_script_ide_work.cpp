@@ -49,9 +49,9 @@ int main() {
     // ---- many script files, a few with a mistake ----
     const int kFiles = 400;
     for (int i = 0; i < kFiles; ++i) {
-        std::string text = "var hp" + std::to_string(i) + " = 10\n\nvoid Unit" + std::to_string(i) + "Tick(dt) {\n    hp" +
+        std::string text = "var hp" + std::to_string(i) + " = 10\n\nfunction Unit" + std::to_string(i) + "Tick(dt) {\n    hp" +
                            std::to_string(i) + " = hp" + std::to_string(i) + " - dt\n}\n";
-        if (i % 50 == 7) text += "void Broken" + std::to_string(i) + "( {\n";   // a syntax error the checker reports
+        if (i % 50 == 7) text += "function Broken" + std::to_string(i) + "( {\n";   // a syntax error the checker reports
         WriteFile(proj / "Assets/Scripts/Units" / ("Unit" + std::to_string(i) + ".okay"), text);
     }
     const int kScripts = kFiles + 2;

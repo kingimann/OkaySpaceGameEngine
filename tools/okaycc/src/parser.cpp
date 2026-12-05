@@ -10000,7 +10000,10 @@ private:
                         found = true;
                         localObject = vars[i].count == 0 && vars[i].guard.empty();
                         if (vars[i].count == 0 && vars[i].guard.empty() &&
-                            (vars[i].tag == curRet_->tag || vars[i].tag == "\x03" "auto"))
+                            // (an auto local only without exceptions, as before round 44: its class is not
+                            // known here, and with exceptions on it was never elided; a shared_ptr<B> returned
+                            // as shared_ptr<const B> must be converted)
+                            (vars[i].tag == curRet_->tag || (!eh_ && vars[i].tag == "\x03" "auto")))
                             nrvo = vars[i].name;
                     }
             }

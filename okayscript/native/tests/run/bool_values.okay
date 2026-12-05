@@ -1,6 +1,6 @@
 module boolvalues
 
-struct Flags { bool a; bool b; unsigned char n }
+struct Flags { public bool a; public bool b; public unsigned char n }
 
 function both(Flags f) -> bool { return f.a && f.b }
 

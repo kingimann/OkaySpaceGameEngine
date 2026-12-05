@@ -2,6 +2,7 @@
 // Scopes, typed variables and calls (natives, script functions, lambdas, methods by dotted name) of the OkayScript core.
 // Written for this project; the rules are the engine OkayScriptVM's (engine/src/Scripting/OkayScriptVM.cpp).
 #include "okayscript/Runtime.hpp"
+#include <algorithm>
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/ValueMethods.ipp"
 
@@ -271,6 +272,7 @@ template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 73: `Hp = 4` in a method runs its `set`
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
@@ -310,6 +312,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 73
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
@@ -351,13 +354,14 @@ template <class V> V BasicRuntime<V>::Get(const std::string& n) const {
         auto it = mp->find(n);
         return it == mp->end() ? V{} : it->second;
     }
+    if (SelfProperty(n)) return const_cast<BasicRuntime*>(this)->GetMember(self, n, false);  // `Hp` in a method: its `get`
     if (methodClass) if (V* sf = const_cast<BasicRuntime*>(this)->StaticField(methodClass, n)) return *sf;
     return V{};   // never set: 0
 }
 template <class V> bool BasicRuntime<V>::Has(const std::string& n) const {
     if (Lookup(n)) return true;
     if (methodClass && const_cast<BasicRuntime*>(this)->StaticField(methodClass, n)) return true;
-    return !selfClass.empty() && const_cast<BasicRuntime*>(this)->SelfField(n) != nullptr;
+    return !selfClass.empty() && (const_cast<BasicRuntime*>(this)->SelfField(n) != nullptr || SelfProperty(n));
 }
 
 // ---- Statics -----------------------------------------------------------------------------------------------------
@@ -385,10 +389,6 @@ template <class V> UserClass* BasicRuntime<V>::ClassOf(const V& inst) {
     auto cit = classes.find(tag->second.AsString());
     return cit == classes.end() ? nullptr : const_cast<UserClass*>(cit->second);
 }
-template <class V> bool BasicRuntime<V>::SameInstance(const V& inst) const {
-    auto a = self.AsMap(), b = inst.AsMap();
-    return a && b && a.get() == b.get();
-}
 template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string& name) const {
     auto it = classes.find(name);
     return it == classes.end() ? nullptr : it->second;
@@ -404,14 +404,35 @@ const MethodDef* BasicRuntime<V>::FindMethod(const UserClass* c, const std::stri
     }
     return nullptr;
 }
-template <class V> const FieldDef* BasicRuntime<V>::FindField(const UserClass* c, const std::string& name) const {
+template <class V> const FieldDef* BasicRuntime<V>::FindField(const UserClass* c, const std::string& name,
+                                                             const UserClass** owner) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
-        for (auto& f : c->fields) if (f.name == name) return &f;
+        for (auto& f : c->fields)
+            if (f.name == name) {
+                if (owner) *owner = c;
+                return &f;
+            }
     return nullptr;
+}
+template <class V> bool BasicRuntime<V>::MaySee(bool isPublic, bool isInternal, const UserClass* owner) const {
+    if (isPublic || isInternal) return true;  // internal: the script file is one module
+    int guard = 0;
+    for (const UserClass* c = methodClass; c && guard < 64; c = BaseOf(*c), ++guard)
+        if (c == owner) return true;
+    return false;
+}
+template <class V> void BasicRuntime<V>::Private(const std::string& name, const UserClass& owner) const {
+    throw RuntimeError("'" + name + "' is private to " + owner.name + ": only " + owner.name + "'s own code may use it " +
+                       "(write `public` before it, or `internal` for the whole script)", 0);
 }
 template <class V> bool BasicRuntime<V>::HasMethod(const std::string& name) {
     if (selfClass.empty() || name.find('.') != std::string::npos) return false;
     return FindMethod(FindClass(selfClass), name) != nullptr;
+}
+template <class V> bool BasicRuntime<V>::SelfProperty(const std::string& n) const {
+    if (selfClass.empty() || n.find('.') != std::string::npos || !detail::IsClassInstance(self)) return false;
+    const UserClass* c = FindClass(selfClass);
+    return c && (FindMethod(c, "get_" + n) || FindMethod(c, "set_" + n));
 }
 template <class V> const FieldDef* BasicRuntime<V>::SelfField(const std::string& n) {
     if (selfClass.empty()) return nullptr;
@@ -425,18 +446,19 @@ template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDe
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
     UserClass* c = ClassOf(inst);
     if (!c) throw RuntimeError("no field '" + name + "' on this value", 0);
-    const FieldDef* f = FindField(c, name);
+    const UserClass* fowner = nullptr;
+    const FieldDef* f = FindField(c, name, &fowner);
     if (!f) {
         const UserClass* owner = nullptr;
         if (const MethodDef* g = FindMethod(c, "get_" + name, &owner)) {   // a property
-            if (external && !g->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+            if (external && !MaySee(g->isPublic, g->isInternal, owner)) Private(name, *owner);
             std::vector<V> none;
             return CallMethod(inst, "get_" + name, none, false);
         }
         if (FindMethod(c, "set_" + name)) throw RuntimeError("'" + name + "' on " + c->name + " can only be set", 0);
         throw RuntimeError(c->name + " has no field '" + name + "'", 0);
     }
-    if (external && !f->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+    if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(name, *fowner);
     auto mp = inst.AsMap();
     auto it = mp->find(name);
     return it == mp->end() ? V{} : it->second;
@@ -444,10 +466,12 @@ template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string
 template <class V> void BasicRuntime<V>::SetMember(const V& inst, const std::string& name, const V& v, bool external) {
     UserClass* c = ClassOf(inst);
     if (!c) throw RuntimeError("can't set '" + name + "' on this value", 0);
-    const FieldDef* f = FindField(c, name);
+    const UserClass* fowner = nullptr;
+    const FieldDef* f = FindField(c, name, &fowner);
     if (!f) {
-        if (const MethodDef* st = FindMethod(c, "set_" + name)) {   // a property
-            if (external && !st->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+        const UserClass* sowner = nullptr;
+        if (const MethodDef* st = FindMethod(c, "set_" + name, &sowner)) {   // a property
+            if (external && !MaySee(st->isPublic, st->isInternal, sowner)) Private(name, *sowner);
             std::vector<V> one{v};
             CallMethod(inst, "set_" + name, one, false);
             return;
@@ -455,7 +479,7 @@ template <class V> void BasicRuntime<V>::SetMember(const V& inst, const std::str
         if (FindMethod(c, "get_" + name)) throw RuntimeError("'" + name + "' on " + c->name + " can only be read", 0);
         throw RuntimeError(c->name + " has no field '" + name + "'", 0);
     }
-    if (external && !f->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+    if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(name, *fowner);
     WriteField(inst, *f, v);
 }
 namespace detail {
@@ -477,9 +501,9 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
     const UserClass* owner = nullptr;
     const MethodDef* md = FindMethod(c, method, &owner);
     if (!md) {
-        if (const FieldDef* f = FindField(c, method)) {
-            if (external && !f->isPublic && !SameInstance(inst))
-                throw RuntimeError("'" + method + "' is private on " + c->name, 0);
+        const UserClass* fowner = nullptr;
+        if (const FieldDef* f = FindField(c, method, &fowner)) {
+            if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(method, *fowner);
             auto mp = inst.AsMap();
             auto it = mp->find(method);
             V fv = it == mp->end() ? V{} : it->second;
@@ -487,14 +511,14 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
         }
         throw RuntimeError(c->name + " has no method '" + method + "'", 0);
     }
-    if (external && !md->isPublic && !SameInstance(inst))
-        throw RuntimeError("'" + method + "' is private on " + c->name, 0);
+    if (external && !MaySee(md->isPublic, md->isInternal, owner)) Private(method, *owner);
     detail::SelfScope<V> scope(*this, inst, c->name, owner);
     FunctionDecl& decl = const_cast<MethodDef*>(md)->decl;
     if (decl.name.empty()) decl.name = owner->name + "." + method;
     return Invoke(decl, args, nullptr);
 }
-template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std::vector<V>& args) {
+template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std::vector<V>& args,
+                                                   const std::vector<std::string>* names) {
     detail::CallDepthGuard guard(CallDepth(), limits.maxCallDepth, [&] { return "new " + type; });
     auto cit = classes.find(type);
     if (cit == classes.end()) throw RuntimeError("no class named '" + type + "'", 0);
@@ -526,11 +550,26 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     while (withCtors && withCtors->ctors.empty() && !withCtors->base.empty()) withCtors = BaseOf(*withCtors);
     if (!withCtors) withCtors = &c;
     auto ct = withCtors->ctors.find((int)args.size());
+    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 73, as native)
+        for (auto it = withCtors->ctors.begin(); it != withCtors->ctors.end(); ++it) {
+            const FunctionDecl& d = it->second.decl;
+            if (d.params.size() < args.size()) continue;
+            bool fits = true;
+            for (std::size_t i = args.size(); i < d.params.size() && fits; ++i)
+                fits = d.HasDefault(i) || (names && std::find(names->begin(), names->end(), d.params[i]) != names->end());
+            if (fits && (ct == withCtors->ctors.end() || it->first < ct->first)) ct = it;
+        }
     if (ct != withCtors->ctors.end()) {
+        // design note 73: a constructor is private unless written otherwise (only the class's own code uses it)
+        if (!MaySee(ct->second.isPublic, ct->second.isInternal, withCtors)) {
+            const std::string who = withCtors->name;
+            throw RuntimeError(who + "'s constructor is private: only " + who + "'s own code may make objects with it "
+                               "(write `public` before `constructor`, or `internal` for the whole script)", 0);
+        }
         detail::SelfScope<V> scope(*this, inst, type, withCtors);
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
-        Invoke(decl, args, nullptr);
+        Invoke(decl, args, names);
     } else if (!args.empty() || !withCtors->ctors.empty()) {
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);

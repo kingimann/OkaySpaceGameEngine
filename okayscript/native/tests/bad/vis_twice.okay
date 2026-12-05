@@ -1,0 +1,3 @@
+struct Twice {
+    public internal long x
+}

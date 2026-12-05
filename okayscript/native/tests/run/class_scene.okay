@@ -7,13 +7,13 @@ class Node {
     long id
     double x
     weak Node parent
-    List<Node> children
+    public List<Node> children
 
-    constructor(long i, double px) {
+    public constructor(long i, double px) {
         id = i
         x = px
     }
-    function Add(Node c) {
+    public function Add(Node c) {
         match (c.parent) {
             Has(old) => old.Remove(c)
             None => {}
@@ -21,7 +21,7 @@ class Node {
         children.Push(c)
         c.parent = this
     }
-    function Remove(Node c) {
+    public function Remove(Node c) {
         for (unsigned long i = 0; i < children.Length(); i++) {
             if (children.Get(i) == c) {
                 Node gone = children.RemoveAt(i)
@@ -30,14 +30,14 @@ class Node {
             }
         }
     }
-    function WorldX() -> double {
+    public function WorldX() -> double {
         match (parent) {
             Has(p) => return x + p.WorldX()
             None => return x
         }
         return x
     }
-    function Count() -> long {
+    public function Count() -> long {
         long n = 1
         for i in 0..children.Length() {
             n += children.Get(i).Count()

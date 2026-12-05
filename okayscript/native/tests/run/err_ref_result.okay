@@ -8,8 +8,8 @@ enum Lookup {
 }
 
 struct Unit {
-    long id
-    long hp
+    public long id
+    public long hp
 }
 
 function Find(ref List<Unit> units, long id) -> ref Unit throws Lookup {

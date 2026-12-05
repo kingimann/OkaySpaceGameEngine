@@ -1,0 +1,1 @@
+bad/named_order_calls.okay:11:27: error OS2197: `first` comes before `second` in `Pair`, so its value is worked out first, though it is written after: both call something, so write them in the parameters' order (or put one in a variable first)

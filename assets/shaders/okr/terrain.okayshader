@@ -1,0 +1,26 @@
+// OkayRenderer: a terrain surface for the lit program (compile lit.okayshader with this file as its surface).
+// Three ground pictures blended by slope and height: grass on the flat, dirt between, stone on steep slopes and
+// above the snow-free height. Each picture repeats every `scale` metres in world space (no UV stretching on
+// sculpted slopes: the side pictures are laid along x and z, chosen by the normal).
+shader "Okay/Terrain";
+property float scale = 4.0 range(0.25, 64);
+property float steep = 0.75 range(0, 1);
+property float rockHeight = 40.0;
+property float blend = 0.15 range(0.01, 1);
+texture grass = "assets/textures/grass.png";
+texture dirt = "assets/textures/dirt.png";
+texture stone = "assets/textures/stone.png";
+surface {
+    vec2 top = position.xz / scale;
+    vec3 an = abs(normal);
+    vec2 side = an.x > an.z ? position.zy / scale : position.xy / scale;
+    vec3 g = sample(grass, top).rgb;
+    vec3 d = sample(dirt, top).rgb;
+    vec3 r = sample(stone, side).rgb;
+    float up = clamp(normal.y, 0.0, 1.0);
+    float rocky = 1.0 - smoothstep(steep - blend, steep + blend, up);
+    rocky = max(rocky, smoothstep(rockHeight - 4.0, rockHeight + 4.0, position.y));
+    float dirty = 1.0 - smoothstep(steep, steep + 2.0 * blend, up);
+    albedo = albedo * mix(mix(g, d, dirty), r, rocky);
+    specular = specular * (0.3 + 0.7 * rocky);
+}

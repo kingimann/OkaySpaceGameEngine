@@ -55,13 +55,13 @@ program, and is the same file that is built as an object in the next section:
 
 ```okayscript run
 struct Vec2 {
-    double x
-    double y
+    public double x
+    public double y
 }
 
 struct Box2 {
-    Vec2 min
-    Vec2 max
+    public Vec2 min
+    public Vec2 max
 }
 
 export "C" function okay_box_area(Box2 b) -> double {
@@ -483,8 +483,8 @@ export "C" function okay_square(long x) -> long {
 }
 
 struct Step {
-    long bias
-    extern "C" (long) => long f
+    public long bias
+    public extern "C" (long) => long f
 }
 
 extern "C" (long) => long chosen = okay_square

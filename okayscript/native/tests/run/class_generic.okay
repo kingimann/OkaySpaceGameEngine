@@ -3,12 +3,12 @@ import okay.mem
 
 // A generic class (design note 38): each instance is its own class with its own cleanup.
 class Cell<T> {
-    T value
-    long reads
-    constructor(own T v) {
+    public T value
+    public long reads
+    public constructor(own T v) {
         value = v
     }
-    function Read(ref this) -> T {
+    public function Read(ref this) -> T {
         reads += 1
         return value
     }
@@ -16,10 +16,10 @@ class Cell<T> {
 
 class Name {
     string text
-    constructor(string_view s) {
+    public constructor(string_view s) {
         text = string(s)
     }
-    function Equals(this, Name o) -> bool {
+    public function Equals(this, Name o) -> bool {
         return text.Length() == o.text.Length()
     }
 }

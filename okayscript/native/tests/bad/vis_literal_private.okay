@@ -1,0 +1,6 @@
+// a struct literal from outside the type sets only fields it may use
+struct Secret {
+    public long open
+    long hidden = 1
+}
+var s = Secret { open = 1, hidden = 2 }

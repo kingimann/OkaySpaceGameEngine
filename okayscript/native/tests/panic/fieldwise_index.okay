@@ -1,8 +1,8 @@
 // Round E3: v[i] of a math.Fieldwise struct is checked: a field that is not there is a panic, as with an array.
 import okay.math
 struct V2 : math.Fieldwise<double> {
-    double x
-    double y
+    public double x
+    public double y
 }
 V2 v = V2(1.0, 2.0)
 unsigned long i = 1

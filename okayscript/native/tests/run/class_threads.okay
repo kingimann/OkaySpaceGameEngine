@@ -7,16 +7,16 @@ import okay.thread
 // threads: as a `spawn` argument, through a Channel, inside a Mutex. Its fields must be safe to use from several
 // threads at once (Atomic, Mutex, Channel, numbers set only in Init, other shareable classes).
 shareable class Stats {
-    sync.Atomic<long> hits
-    sync.Mutex<List<long>> seen
+    public sync.Atomic<long> hits
+    public sync.Mutex<List<long>> seen
     long limit
 
-    constructor(long l) {
+    public constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    function Record(long v) {
+    public function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -26,10 +26,10 @@ shareable class Stats {
 }
 
 shareable class Job {
-    long from
-    long to
-    Stats stats
-    constructor(long a, long b, Stats s) {
+    public long from
+    public long to
+    public Stats stats
+    public constructor(long a, long b, Stats s) {
         from = a
         to = b
         stats = s
@@ -46,8 +46,8 @@ function Work(own Job job) -> long {
 }
 
 shareable class Queue {
-    sync.Channel<Job> ch
-    constructor(unsigned long size) {
+    public sync.Channel<Job> ch
+    public constructor(unsigned long size) {
         ch = sync.Channel<Job>(size)
     }
 }

@@ -1,0 +1,4 @@
+function Box(long width, long height, long depth = 1) -> long {
+    return width * height * depth
+}
+print(Box(width: 1, depth: 3))

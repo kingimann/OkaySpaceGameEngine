@@ -501,7 +501,7 @@ public:
     Function Run() {
         f_.name = F.symbol;
         // an object exports only its own `export "C"` functions: the standard library's stay local (each object has
-        // its own copy, as of every other library function), and so do those of a module it imports (design note 73:
+        // its own copy, as of every other library function), and so do those of a module it imports (design note 74:
         // that module's own object exports them)
         f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module) || !OwnModule(P, F));
         // OkayScript has no volatile, and another thread's writes are seen only through okay.sync's calls (design note

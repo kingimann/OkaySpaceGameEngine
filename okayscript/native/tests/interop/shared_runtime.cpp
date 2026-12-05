@@ -1,4 +1,4 @@
-// Two OkayScript systems compiled separately against one shared runtime (design note 73): memory one allocates the
+// Two OkayScript systems compiled separately against one shared runtime (design note 74): memory one allocates the
 // other frees, in both directions, one heap counts both, and the second calls the first through `import`. Our own code.
 #include "c_abi.hpp"
 #include <cstdint>

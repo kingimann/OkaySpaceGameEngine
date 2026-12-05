@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 64 headers, 662 names.
+Back to the [code index](../code_index.md). 71 headers, 739 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -384,29 +384,127 @@ Back to the [code index](../code_index.md). 64 headers, 662 names.
 
 - `SceneHasOverlayNeedingDepth` function, line 14: particlesOnGpu: the GPU renderer drew the particles inside the frame (depth tested there), so only lines and trails count.
 
+## `engine/include/okay/Render/OkayRenderer/Device.hpp`
+
+- `Backend` enum, line 24: The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
+- `ShaderLanguage` enum, line 37: The shading language a device takes program sources in.
+- `Caps` struct, line 46: What the running device can do. Filled once after it starts.
+- `VertexBufferHandle` struct, line 61: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
+- `IndexBufferHandle` struct, line 62
+- `TextureHandle` struct, line 63
+- `RenderTargetHandle` struct, line 64
+- `ProgramHandle` struct, line 65
+- `UniformHandle` struct, line 66
+- `Attrib` enum, line 68
+- `VertexLayout` struct, line 71: One vertex stream: float attributes, packed in order.
+- `TextureFormat` enum, line 79
+- `SamplerDesc` struct, line 82: Sampling of a texture stage.
+- `TextureDesc` struct, line 88
+- `RenderTargetDesc` struct, line 95: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
+- `UniformType` enum, line 106: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+- `UniformDecl` struct, line 108
+- `ProgramBinary` struct, line 117: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 122
+- `ViewDesc` struct, line 129: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 140: Fixed-function state of one draw.
+- `FrameStats` struct, line 152: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `Device` class, line 159: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 209
+- `ParseBackend` function, line 211: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 212
+
+## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
+
+- `EmbeddedEngineShader` function, line 15: The embedded text of an engine program by its file name without ".okayshader" ("lit"); null for an unknown name.
+- `EngineShaderSource` function, line 19: Where an engine program comes from: the file in OKAY_SHADER_DIR when that folder has it (then 'path' is set and the
+
+## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
+
+- `Os` enum, line 38
+- `CurrentOs` function, line 39
+- `AutoOrder` function, line 42: The order Auto tries backends in on 'os', without Software (always last).
+- `CandidateOrder` function, line 44: The backends to try for a request on 'os', in order; always ends with Software unless the request is Noop.
+- `BackendCompiled` function, line 46: True when this build has the backend (compiled in for this OS). Software is always there.
+- `CheckCaps` function, line 49: The minimum a device must offer for the scene path. Empty when 'caps' are enough, else the reason.
+- `Config` struct, line 51
+- `Choice` struct, line 58: What Create decided and why.
+- `CreateBgfxDevice` function, line 70: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
+- `OkayRenderer` class, line 72
+- `FromEnvironment` function, line 113: The renderer the editor and player share when OKAY_RENDERER is set (made on first use, on the calling thread, which
+- `ShutdownShared` function, line 115: Drop the shared renderer (program exit; tests).
+
+## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
+
+- `BuildSceneProgram` function, line 39: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
+- `SceneVertexLayout` function, line 41: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 46: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `SceneRenderer` class, line 48
+
+## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
+
+- `ShaderTarget` enum, line 45: The shader code one bgfx renderer family takes.
+- `ShaderTargetName` function, line 47
+- `ShaderTargetFromName` function, line 48
+- `BinaryUniform` struct, line 59
+- `ShaderBinary` struct, line 68
+- `WriteShaderBinary` function, line 80: The container's bytes.
+- `ReadShaderBinary` function, line 83: Read a container (versions 12 to 14, as bgfx does). False and 'error' set on anything malformed: a short file, a
+- `AttributeId` function, line 86: bgfx's id of an attribute name ("a_position" -> 0x0001); 0 for a name bgfx does not know.
+- `IsPredefinedUniform` function, line 88: One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
+- `VaryingHash` function, line 90: The hash both stages agree on: the engine string hash of the varyings, folded to 32 bits ("vec2 v_uv;" ...), never 0.
+
+## `engine/include/okay/Render/OkayRenderer/ShaderCache.hpp`
+
+- `ProgramRequest` struct, line 37: A program to load: its file, an optional surface file spliced into it, and its defines.
+- `ShaderCache` class, line 43
+- `ReadRequest` function, line 73: Read a request's files and fill 'options' (the surface text and the defines). False and 'error' set when a file
+- `ShaderLibrary` class, line 81
+
+## `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp`
+
+- `ProgramInfo` struct, line 28: What the engine needs to know about a program to use it (kept in the shader cache with the binaries, so a cache
+- `ProgramBinaries` struct, line 36
+- `CanCompileTarget` function, line 48: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
+- `CompileHlsl` function, line 52: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
+- `BuildProgram` function, line 58: The same from an already compiled program (no second compile).
+- `ShaderTargetFor` function, line 69: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+- `UniformsOf` function, line 72: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+- `LanguageOf` function, line 75: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+- `ToProgramDesc` function, line 78: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+- `BackendShadersAvailable` function, line 81: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+
 ## `engine/include/okay/Render/OkayShader.hpp`
 
-- `Type` enum, line 48
-- `TypeName` function, line 49
-- `Width` function, line 50
-- `Diagnostic` struct, line 53: One problem in a source file, with its 1-based line and column.
-- `Property` struct, line 61: A declared property: a value the material sets (shown in the Inspector).
-- `TextureSlot` struct, line 72: A declared texture: sampled with sample(name, uv). The material can name a
-- `Compiled` struct, line 80: The result of compiling one source text.
-- `Compile` function, line 120: Compile a source. Never throws; hostile input gives errors, not crashes.
-- `CompileOptions` struct, line 123: How the text is laid out for its host.
-- `SurfaceIn` struct, line 143
-- `SurfaceOut` struct, line 156
-- `CpuInstructionCount` function, line 168: The CPU program's size (instructions), for tests.
-- `ResolveProperties` function, line 175: 4 floats per property, defaults first, then the values in 'text'.
-- `ResolveTexture` function, line 177: The picture for texture slot i (the material's, else the default, else "").
-- `GetParam` function, line 179: Read / write one value in the text (n = number of floats).
-- `SetParam` function, line 180
-- `GetTextParam` function, line 181
-- `SetTextParam` function, line 182
-- `ShaderFile` struct, line 190: Compiled shader of a file, cached. The file is checked again for changes at
-- `LoadShaderFile` function, line 195
-- `ClearShaderFileCache` function, line 197: Forget every cached file (tests; the editor after a project switch).
+- `Type` enum, line 50: Mat4 exists only in programs (CompileProgram): a 4x4 float matrix read from a uniform.
+- `TypeName` function, line 51
+- `Width` function, line 52
+- `Diagnostic` struct, line 55: One problem in a source file, with its 1-based line and column.
+- `Property` struct, line 69: A declared property: a value the material sets (shown in the Inspector).
+- `TextureSlot` struct, line 80: A declared texture: sampled with sample(name, uv). The material can name a
+- `Compiled` struct, line 88: The result of compiling one source text.
+- `Compile` function, line 128: Compile a source. Never throws; hostile input gives errors, not crashes.
+- `CompileOptions` struct, line 131: How the text is laid out for its host.
+- `SurfaceIn` struct, line 151
+- `SurfaceOut` struct, line 164
+- `CpuInstructionCount` function, line 176: The CPU program's size (instructions), for tests.
+- `ResolveProperties` function, line 183: 4 floats per property, defaults first, then the values in 'text'.
+- `ResolveTexture` function, line 185: The picture for texture slot i (the material's, else the default, else "").
+- `GetParam` function, line 187: Read / write one value in the text (n = number of floats).
+- `SetParam` function, line 188
+- `GetTextParam` function, line 189
+- `SetTextParam` function, line 190
+- `Stage` enum, line 228
+- `ProgramUniform` struct, line 231: One uniform a program stage reads.
+- `ProgramAttribute` struct, line 243
+- `ProgramVarying` struct, line 244
+- `ProgramStage` struct, line 246
+- `CompiledProgram` struct, line 253
+- `ProgramOptions` struct, line 269
+- `CompileProgram` function, line 277: Compile a program file. Never throws; hostile input gives errors, not crashes.
+- `IsProgramAttributeName` function, line 280: bgfx's attribute names a program may declare (a_position, a_normal, a_tangent, a_bitangent, a_color0..3,
+- `ShaderFile` struct, line 291: Compiled shader of a file, cached. The file is checked again for changes at
+- `LoadShaderFile` function, line 296
+- `ClearShaderFileCache` function, line 298: Forget every cached file (tests; the editor after a project switch).
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 
@@ -762,13 +860,13 @@ Back to the [code index](../code_index.md). 64 headers, 662 names.
 - `ExecMode` enum, line 54
 - `Op` enum, line 57: ---- Opcodes (section 3.32; only the ones this code writes or checks) ----
 - `Glsl` enum, line 80: GLSL.std.450 extended instructions (the GLSL.std.450 specification's numbers).
-- `OpcodeName` function, line 94: The name of an opcode ("OpTypeFloat"), or "" for one this code does not know.
-- `MemberType` enum, line 98: ---- The builder ----
-- `BlockMember` struct, line 99
-- `Module` class, line 105
-- `ModuleInfo` struct, line 221: ---- Checking ----
-- `Validate` function, line 230: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
-- `Disassemble` function, line 232: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
+- `OpcodeName` function, line 95: The name of an opcode ("OpTypeFloat"), or "" for one this code does not know.
+- `MemberType` enum, line 99: ---- The builder ----
+- `BlockMember` struct, line 100
+- `Module` class, line 108
+- `ModuleInfo` struct, line 239: ---- Checking ----
+- `Validate` function, line 248: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
+- `Disassemble` function, line 250: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
 
 ## `engine/include/okay/Render/SsaoMath.hpp`
 
@@ -847,11 +945,11 @@ Back to the [code index](../code_index.md). 64 headers, 662 names.
 
 - `Item` struct, line 18
 - `Frame` struct, line 29
-- `RenderViewFovY` function, line 56: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 58
-- `StaticBatchingEnabled` function, line 59
-- `DynamicBatchingEnabled` function, line 60
-- `Current` function, line 64
+- `RenderViewFovY` function, line 62: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 64
+- `StaticBatchingEnabled` function, line 65
+- `DynamicBatchingEnabled` function, line 66
+- `Current` function, line 70
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

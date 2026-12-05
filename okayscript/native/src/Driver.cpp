@@ -71,13 +71,14 @@ struct Options {
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
-    // --emit runtime (design note 73): the one standard library object the --shared-runtime objects of a program
+    // --emit runtime (design note 74): the one standard library object the --shared-runtime objects of a program
     // share, written for the systems named (`inputs`); emitObj is set too (it is an object like theirs)
     bool emitRuntime = false;
     bool sharedRuntime = false;  // --shared-runtime: an object without its own copy of the standard library
     std::vector<std::string> inputs;  // --emit runtime: every system file
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 73)
     std::vector<std::string> runArgs;
 };
 
@@ -101,7 +102,7 @@ int Help(bool asked) {
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
          "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
-         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
+         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
@@ -202,7 +203,7 @@ int AddStandIns(okaycodegen::Module& m) {
     return 0;
 }
 
-// The shared runtime and its objects (design note 73): an adapter only for the kernel32 functions this object's code
+// The shared runtime and its objects (design note 74): an adapter only for the kernel32 functions this object's code
 // calls (the runtime's own adapters are private to it).
 void KeepCalledImports(const okaycodegen::Module& m, std::vector<std::string>& imports) {
     std::set<std::string> called;
@@ -270,7 +271,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
-    // The shared runtime (design note 73): after optimizing, so what was inlined stays inlined.
+    // The shared runtime (design note 74): after optimizing, so what was inlined stays inlined.
     const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
     if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
     else if (o.sharedRuntime) SplitSystemObject(*p, m, mark);
@@ -461,6 +462,10 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
+        } else if (a == "--visibility-list" && o.command == "check") {
+            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 73): each declaration a
+            // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
+            o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else {
@@ -486,7 +491,15 @@ int NativeMain(int argc, char** argv) {
     std::vector<std::string> moduleNames;
     std::vector<MapEntry> map;
     std::vector<std::string> kernel32;
+    std::vector<std::string> visList;
+    if (o.visibilityList) SetVisibilityList(&visList);
     int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32);
+    if (o.visibilityList) {
+        SetVisibilityList(nullptr);
+        std::set<std::string> once;
+        for (const std::string& v : visList)
+            if (once.insert(v).second) std::cout << v << "\n";
+    }
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
         if (o.output.empty()) o.output = o.emitObj ? DefaultOutput(o.input, Target::LinuxX64) + ".o" : DefaultOutput(o.input, o.target);

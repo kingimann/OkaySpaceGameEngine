@@ -14,12 +14,12 @@ import okay.math as math
 // compared, and removed.
 
 struct Totals {
-    unsigned long files
-    unsigned long folders
-    unsigned long bytes
-    unsigned long lines
-    unsigned long words
-    unsigned long largest
+    public unsigned long files
+    public unsigned long folders
+    public unsigned long bytes
+    public unsigned long lines
+    public unsigned long words
+    public unsigned long largest
 }
 
 function IsSpace(unsigned char c) -> bool {

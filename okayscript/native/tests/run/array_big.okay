@@ -1,6 +1,6 @@
 module arrbig
 
-struct Big { int[100] v; int tail }
+struct Big { public int[100] v; public int tail }
 
 function sumv(int[100] a) -> int {
     int s = 0

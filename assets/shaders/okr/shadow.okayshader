@@ -1,0 +1,14 @@
+// OkayRenderer: the shadow-map pass. Draws a caster from the light's point of view (the renderer sets the view and
+// projection to the light's cascade); only depth is written, the depth target IS the shadow map the lit program
+// samples. No colour output.
+shader "Okay/ShadowDepth";
+program;
+
+attribute vec3 a_position;
+uniform mat4 u_shadowMvp;   // the cascade's view-projection times the object's model matrix, in the device's clip space
+
+vertex {
+    clip = u_shadowMvp * vec4(a_position, 1.0);
+}
+fragment {
+}

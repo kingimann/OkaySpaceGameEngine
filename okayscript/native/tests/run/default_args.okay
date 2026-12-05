@@ -6,13 +6,13 @@ module default_args
 const LIMIT = 9
 
 struct Vec2 {
-    float x
-    float y
-    constructor(float ax = 1.0, float ay = 2.0) {
+    public float x
+    public float y
+    public constructor(float ax = 1.0, float ay = 2.0) {
         x = ax
         y = ay
     }
-    function Sum(this, float scale = 1.0) -> float {
+    public function Sum(this, float scale = 1.0) -> float {
         return (x + y) * scale
     }
 }

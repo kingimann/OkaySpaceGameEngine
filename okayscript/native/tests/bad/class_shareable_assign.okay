@@ -1,7 +1,7 @@
 module class_shareable_assign
 shareable class Config {
-    long level
-    constructor(long l) {
+    public long level
+    public constructor(long l) {
         level = l
     }
 }

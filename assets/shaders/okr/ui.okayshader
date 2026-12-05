@@ -1,0 +1,22 @@
+// OkayRenderer: UI (OkayUI and the editor's own panels): textured, vertex-coloured quads in screen space.
+// a_position is in pixels; u_screen is the view's orthographic projection. Text uses the same program
+// with the font atlas as `atlas` (white texels where there is no picture).
+shader "Okay/UI";
+program;
+
+attribute vec2 a_position;
+attribute vec2 a_texcoord0;
+attribute vec4 a_color0;
+varying vec2 v_uv;
+varying vec4 v_color;
+texture atlas;
+uniform mat4 u_screen;   // pixels to clip space
+
+vertex {
+    v_uv = a_texcoord0;
+    v_color = a_color0;
+    clip = u_screen * vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    color = sample(atlas, v_uv) * v_color;
+}

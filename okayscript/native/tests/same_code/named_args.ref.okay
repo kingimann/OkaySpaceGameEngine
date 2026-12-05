@@ -1,0 +1,29 @@
+// The same program as same_code/named_args.okay, every argument by position (default values written out).
+module named_args
+
+struct Grid {
+    public long w
+    public long h
+    public constructor(long width, long height = 8) {
+        w = width
+        h = height
+    }
+    public function Cell(this, long x, long y, long stride = 1) -> long {
+        return (y * w + x) * stride
+    }
+}
+
+function Mix(long a, long b = 3, long c = 5) -> long {
+    return a * 7 + b * 11 + c
+}
+
+function main() {
+    long sum = 0
+    var g = Grid(6, 4)
+    for i in 0..20 {
+        sum += Mix(i, 3, 2)
+        sum += Mix(1, 2, i)
+        sum += g.Cell(i % 6, i % 4)
+    }
+    print(sum)
+}

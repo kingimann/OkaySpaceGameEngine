@@ -219,8 +219,8 @@ Only names marked `public` can be used from another module, written `module.Name
 module geo
 
 public struct Point {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 public function Dist(Point a, Point b) -> int {

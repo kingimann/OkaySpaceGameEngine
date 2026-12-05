@@ -47,7 +47,7 @@ usage: okayscript <command> <file.okay> ...
   build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
                        [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])
   run    <file.okay>   compile natively and run it ([args...])
-  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])
+  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])
   script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
   lsp                  the language server for editors
 A program file needs no `main` and no `module`: its top-level statements run in written order.
@@ -146,15 +146,19 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>] [--emit exe|obj]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list]
 ```
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
 first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
 not have, `extern "C"` outside an object, a `when os == windows` branch). `--emit obj` checks it as an object for C
-or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` takes no other option and always
-reads the program as a debug build (`when debug` is true): `okayscript check x.okay --release` is a usage error
-(exit 64).
+or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` always reads the program as a debug
+build (`when debug` is true): `okayscript check x.okay --release` is a usage error (exit 64).
+
+`--visibility-list` (for the migration tool, design note 73): instead of stopping at a member used where it is not
+visible (OS2190) or an interface method implemented without `public` (OS2192), `check` writes one line per
+declaration that needs a wider word, `file:line:col: public` (or `internal`), on standard output, and goes on.
+`scripts/okayscript_migrate_types.py --visibility` reads it and writes the words.
 
 ```okayscript check
 print("Hello, world!")

@@ -1,0 +1,1 @@
+bad/vis_interface_word.okay:2:5: error OS2192: an interface's methods are public (anyone holding the interface may call them): leave out `public`

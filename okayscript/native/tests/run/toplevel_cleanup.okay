@@ -4,7 +4,7 @@ import okay.collections
 
 class Tracked {
     string name  // its own copy: a class object cannot keep a view of its caller's text (round E5, the view rule)
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
         print("make")
         print(n)

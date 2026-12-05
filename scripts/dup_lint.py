@@ -80,6 +80,7 @@ EXCLUDE = (
     ("tests/export/", "export fixtures"),
     ("tools/okaycc/tests/progs", "programs the compiler compiles (test inputs, repeated on purpose)"),
     ("tools/okayms/stdinc/", "stand-in standard headers for the compiler"),
+    ("third_party/bgfx/", "bgfx, bx and bimg: OkayRenderer's foundation, a fork kept as upstream wrote it (CLAUDE.md rule 19h)"),
     ("scripts/dup_lint.py", "this guard: its rules spell out the telltales it looks for"),
     ("scripts/tests/test_dup_lint.py", "this guard's tests: they plant copies on purpose"),
 )
@@ -766,6 +767,8 @@ def deprecated_names(root, rev):
         if not lf or lf[1] not in C_LIKE or path == "engine/include/okay/Core/Deprecated.hpp":
             continue
         if path.startswith(COMPILER_TEST_PROGRAMS):   # programs that test our compilers' [[deprecated]]: not our API
+            continue
+        if path.startswith("third_party/"):  # another project's deprecations (metal-cpp's `argument()`, `used()`): not ours
             continue
         text = read_blob(root, rev, path) or ""
         clean = strip_comments(text, lf[1])

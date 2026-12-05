@@ -1,8 +1,8 @@
 module lib
 
 public struct Vec {
-    float x
-    float y
+    public float x
+    public float y
 }
 
 public function first(string_view s) -> string_view {

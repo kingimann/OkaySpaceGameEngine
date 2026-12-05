@@ -14,8 +14,8 @@ import okay.hash
 // ---- List<T>
 // count items at `items`, room for `room`; grows by doubling (at least 4).
 public struct List<T> {
-    ptr<T> items
-    unsigned long count
+    internal ptr<T> items
+    internal unsigned long count
     unsigned long room
 
     public function Length(this) -> unsigned long {
@@ -216,14 +216,14 @@ public struct List<T> {
 // The order is a type parameter, so each instance compares directly: NaturalOrder by `<` (no call at all once
 // inlined), OrderByFunction through the caller's function value.
 struct NaturalOrder<T> {
-    unsigned char unused
-    function Before(this, T a, T b) -> bool {
+    internal unsigned char unused
+    internal function Before(this, T a, T b) -> bool {
         return a < b
     }
 }
 struct OrderByFunction<T, F> {
-    ptr<F> before  // the SortBy argument, which lives for the whole sort
-    function Before(this, T a, T b) -> bool {
+    internal ptr<F> before  // the SortBy argument, which lives for the whole sort
+    internal function Before(this, T a, T b) -> bool {
         unsafe {
             return before[0](a, b)
         }

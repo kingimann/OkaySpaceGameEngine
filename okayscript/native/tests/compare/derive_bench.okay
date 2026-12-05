@@ -5,9 +5,9 @@ module derive_bench
 // std::sort and a hand-written operator==, std::hash specialization and operator<; the checksums must match.
 
 struct Key : Equality, Hashing, Ordered {
-    int a
-    int b
-    long c
+    public int a
+    public int b
+    public long c
 }
 
 function Step(unsigned long x) -> unsigned long {

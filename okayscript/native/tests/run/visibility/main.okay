@@ -1,0 +1,36 @@
+import lib
+import okay.json
+import okay.meta
+
+struct Pair {
+    public long shown
+    long hidden = 7
+    public function Hidden(this) -> long {
+        return hidden
+    }
+}
+
+// okay.meta sees only the fields visible where it is asked: outside Pair, `hidden` is not there
+function Names<T>() -> long {
+    long n = 0
+    when foreach (f in meta.Fields<T>()) {
+        print(f.name)
+        n++
+    }
+    return n
+}
+
+var a = lib.Account("ann", 100)
+var b = lib.Account("bob", 50)
+a.Deposit(25)
+print(a.owner)
+print(a.Balance)               // 125
+print(a.Richer(b))             // true
+print(a.Report())              // 250
+print(a.Doubled())             // 250
+print(lib.Audits(a))           // 1
+print(Names<Pair>())           // shown, 1
+print(meta.Count<Pair>())      // 1
+var p = Pair { shown = 3 }     // hidden keeps its starting value
+print(p.Hidden())              // 7
+print(json.Write(a).AsStr())   // json.Fields is Account's own default body: every field (it opted in)

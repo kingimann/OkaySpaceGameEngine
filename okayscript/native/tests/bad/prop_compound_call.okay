@@ -1,0 +1,7 @@
+struct Rect {
+    public double w
+    public double Width { get => w  set { w = value } }
+}
+List<Rect> rs = List<Rect>()
+rs.Push(Rect(1.0))
+rs.At(0).Width += 1.0

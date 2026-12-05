@@ -66,7 +66,10 @@ const OpInfo kOps[] = {
     {OpCompositeConstruct, "OpCompositeConstruct", true, true, "I"},
     {OpCompositeExtract, "OpCompositeExtract", true, true, "iL"},
     {OpCompositeInsert, "OpCompositeInsert", true, true, "iiL"},
+    {OpSampledImage, "OpSampledImage", true, true, "ii"},
     {OpImageSampleImplicitLod, "OpImageSampleImplicitLod", true, true, "ii"},
+    {OpImageSampleExplicitLod, "OpImageSampleExplicitLod", true, true, "iilI"},
+    {OpConvertFToS, "OpConvertFToS", true, true, "i"},
     {OpConvertSToF, "OpConvertSToF", true, true, "i"},
     {OpFNegate, "OpFNegate", true, true, "i"},
     {OpIAdd, "OpIAdd", true, true, "ii"},
@@ -76,6 +79,7 @@ const OpInfo kOps[] = {
     {OpFDiv, "OpFDiv", true, true, "ii"},
     {OpVectorTimesScalar, "OpVectorTimesScalar", true, true, "ii"},
     {OpMatrixTimesVector, "OpMatrixTimesVector", true, true, "ii"},
+    {OpMatrixTimesMatrix, "OpMatrixTimesMatrix", true, true, "ii"},
     {OpDot, "OpDot", true, true, "ii"},
     {OpLogicalEqual, "OpLogicalEqual", true, true, "ii"},
     {OpLogicalNotEqual, "OpLogicalNotEqual", true, true, "ii"},
@@ -118,7 +122,7 @@ int GlslArgs(std::uint32_t inst) {
         case GlslSin: case GlslCos: case GlslTan: case GlslAsin: case GlslAcos: case GlslAtan: case GlslExp: case GlslLog:
         case GlslExp2: case GlslLog2: case GlslSqrt: case GlslLength: case GlslNormalize: return 1;
         case GlslAtan2: case GlslPow: case GlslFMin: case GlslFMax: case GlslStep: case GlslDistance: case GlslCross: case GlslReflect: return 2;
-        case GlslFClamp: case GlslFMix: case GlslSmoothStep: return 3;
+        case GlslFClamp: case GlslFMix: case GlslSmoothStep: case GlslSClamp: return 3;
         default: return -1;
     }
 }
@@ -201,6 +205,24 @@ Id Module::TSampledImage2D() {
     const Id f = TFloat();
     const Id img = Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
     return Type({OpTypeSampledImage, img}, OpTypeSampledImage, {img});
+}
+Id Module::TImage2D() {
+    const Id f = TFloat();
+    return Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
+}
+Id Module::TSampler() { return Type({OpTypeSampler}, OpTypeSampler, {}); }
+Id Module::TArray(Id elem, std::uint32_t n, std::uint32_t stride) {
+    const std::vector<std::uint32_t> key{elem, n, stride};
+    auto it = m_arrays.find(key);
+    if (it != m_arrays.end()) return it->second;
+    const Id len = CInt((std::int32_t)n);   // the length: an integer constant (section 3.32.6, OpTypeArray)
+    const Id id = NewId();
+    Put(m_globals, OpTypeArray, {id, elem, len});
+    TypeInfo ti; ti.op = OpTypeArray; ti.comp = elem; ti.count = n;
+    At(m_typeInfo, id) = ti;
+    Decorate(id, DecArrayStride, {stride});
+    m_arrays[key] = id;
+    return id;
 }
 Id Module::TStruct(const std::vector<Id>& members) {
     const Id id = NewId();
@@ -309,7 +331,10 @@ Id Module::BlockMemberType(MemberType t) {
 }
 Id Module::UniformBlock(const std::vector<BlockMember>& members, std::uint32_t set, std::uint32_t binding, const char* name) {
     std::vector<Id> types;
-    for (const BlockMember& m : members) types.push_back(BlockMemberType(m.type));
+    for (const BlockMember& m : members) {
+        const Id t = BlockMemberType(m.type);
+        types.push_back(m.count > 0 ? TArray(t, m.count, m.type == MemberType::Mat4 ? 64u : 16u) : t);
+    }
     const Id st = TStruct(types);
     Decorate(st, DecBlock);
     for (std::size_t i = 0; i < members.size(); ++i) {
@@ -327,6 +352,18 @@ Id Module::UniformBlock(const std::vector<BlockMember>& members, std::uint32_t s
 }
 Id Module::SampledImage(std::uint32_t set, std::uint32_t binding, const char* name) {
     const Id var = GlobalVar(UniformConstant, TSampledImage2D(), name);
+    Decorate(var, DecDescriptorSet, {set});
+    Decorate(var, DecBinding, {binding});
+    return var;
+}
+Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name) {
+    const Id var = GlobalVar(UniformConstant, TImage2D(), name);
+    Decorate(var, DecDescriptorSet, {set});
+    Decorate(var, DecBinding, {binding});
+    return var;
+}
+Id Module::SamplerVar(std::uint32_t set, std::uint32_t binding, const char* name) {
+    const Id var = GlobalVar(UniformConstant, TSampler(), name);
     Decorate(var, DecDescriptorSet, {set});
     Decorate(var, DecBinding, {binding});
     return var;
@@ -395,6 +432,13 @@ Id Module::Member(Id blockVar, std::uint32_t member) {
     const Id ac = Emit(OpAccessChain, TPtr(Uniform, mt), {blockVar, CInt((std::int32_t)member)});
     return Load(ac);
 }
+Id Module::MemberElement(Id blockVar, std::uint32_t member, Id index) {
+    const Id st = PointeeOf(TypeOf(blockVar));
+    const Id at = m_structMembers[st].at(member);
+    const Id et = at < m_typeInfo.size() ? m_typeInfo[at].comp : 0;
+    const Id ac = Emit(OpAccessChain, TPtr(Uniform, et), {blockVar, CInt((std::int32_t)member), index});
+    return Load(ac);
+}
 Id Module::Ext(Glsl inst, Id rt, const std::vector<Id>& args) {
     if (!m_glsl) m_glsl = NewId();
     std::vector<std::uint32_t> w{m_glsl, (std::uint32_t)inst};
@@ -441,6 +485,14 @@ Id Module::Sample(Id var, Id uv) {
     return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
 }
 Id Module::MatTimesVec(Id m, Id v) { return Emit(OpMatrixTimesVector, TVec(4), {m, v}); }
+Id Module::MatTimesMat(Id a, Id b) { return Emit(OpMatrixTimesMatrix, TMat4(), {a, b}); }
+Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod) {
+    const Id img = Load(imageVar), smp = Load(samplerVar);
+    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, TImage2D()}, OpTypeSampledImage, {TImage2D()}), {img, smp});
+    if (!lod) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
+    return Emit(OpImageSampleExplicitLod, TVec(4), {si, uv, 0x2u /* Image Operands: Lod */, lod});
+}
+Id Module::FloatToInt(Id f) { return Emit(OpConvertFToS, TInt(), {f}); }
 
 void Module::StartBlock(Id label) {
     if (m_inBlock) Put(m_body, OpBranch, {label});
@@ -521,6 +573,7 @@ public:
 
 private:
     const std::vector<std::uint32_t>& W;
+    std::map<std::uint32_t, std::uint32_t> arrayStride_;   // array type -> its ArrayStride (Decorations)
     ModuleInfo* info_;
     std::uint32_t bound_ = 0;
     std::vector<Ins> ins_;
@@ -673,6 +726,7 @@ private:
         if (!d || !IsTypeOp(d->op)) return t;
         t.op = d->op;
         if (d->op == OpTypeVector || d->op == OpTypeMatrix) { t.comp = d->ids[0]; t.count = d->lits[0]; }
+        if (d->op == OpTypeArray) { t.comp = d->ids[0]; std::uint32_t n = 0; t.count = IsConstInt(d->ids[1], &n) ? n : 0; }
         return t;
     }
     bool IsFloatScalar(std::uint32_t t) const { return DefOp(t) == OpTypeFloat; }
@@ -840,6 +894,33 @@ private:
             case OpConvertSToF:
                 if (!IsFloatish(rt) || !IsIntish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "int to float of the same width");
                 break;
+            case OpConvertFToS:
+                if (!IsIntish(rt) || !IsFloatish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "float to int of the same width");
+                break;
+            case OpMatrixTimesMatrix: {
+                const TInfo a = T(TypeOfValue(in.ids[0])), b = T(TypeOfValue(in.ids[1])), r = T(rt);
+                if (a.op != OpTypeMatrix || b.op != OpTypeMatrix || r.op != OpTypeMatrix) return Fail(i, "operands and result must be matrices");
+                if (T(b.comp).count != a.count || r.comp != a.comp || r.count != b.count) return Fail(i, "matrix sizes do not fit (left columns = right rows)");
+                break;
+            }
+            case OpSampledImage: {
+                const Ins* st = DefIns(rt);
+                if (!st || st->op != OpTypeSampledImage) return Fail(i, "result type is not an OpTypeSampledImage");
+                if (TypeOfValue(in.ids[0]) != st->ids[0]) return Fail(i, "the image's type differs from the sampled image type's image");
+                if (DefOp(TypeOfValue(in.ids[1])) != OpTypeSampler) return Fail(i, "the second operand is not a sampler");
+                break;
+            }
+            case OpImageSampleExplicitLod:
+            case OpImageSampleImplicitLod: {   // both samplings: a vec4 result from a sampled image at float coordinates
+                if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
+                if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
+                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                if (in.op == OpImageSampleImplicitLod) break;
+                // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
+                if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
+                if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Lod operand is not one float");
+                break;
+            }
             case OpVectorTimesScalar:
                 if (T(rt).op != OpTypeVector || !IsFloatScalar(T(rt).comp) || !same(0) || TypeOfValue(in.ids[1]) != T(rt).comp)
                     return Fail(i, "a float vector times its component type");
@@ -922,12 +1003,6 @@ private:
                 for (std::uint32_t c : in.lits) if (c != 0xFFFFFFFFu && c >= T(a).count + T(b).count) return Fail(i, "a component index is out of range");
                 break;
             }
-            case OpImageSampleImplicitLod: {
-                if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
-                if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
-                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
-                break;
-            }
             case OpExtInst: {
                 const Ins* set = DefIns(in.ids[0]);
                 if (!set || set->op != OpExtInstImport) return Fail(i, "the set is not an OpExtInstImport");
@@ -935,6 +1010,11 @@ private:
                 const int n = GlslArgs(inst);
                 if (n < 0) return Fail(i, "a GLSL.std.450 instruction our checker does not know");
                 if ((int)in.ids.size() - 1 != n) return Fail(i, "wrong number of operands for the GLSL.std.450 instruction");
+                if (inst == GlslSClamp) {   // the one integer instruction used here: all operands and the result one int type
+                    if (!IsIntish(rt)) return Fail(i, "SClamp's result is not an integer");
+                    for (std::size_t k = 1; k < in.ids.size(); ++k) if (TypeOfValue(in.ids[k]) != rt) return Fail(i, "an SClamp operand differs from the result type");
+                    break;
+                }
                 if (!IsFloatish(rt)) return Fail(i, "result is not float");
                 for (std::size_t k = 1; k < in.ids.size(); ++k) {
                     const std::uint32_t at = TypeOfValue(in.ids[k]);
@@ -1022,12 +1102,14 @@ private:
     // ---- decorations ----
     static int MemberAlign(const Checker& c, std::uint32_t t) {   // extended (std140-style) base alignment, Vulkan
         const TInfo x = c.T(t);
+        if (x.op == OpTypeArray) return 16;   // std140: an array is aligned like a vec4 at least
         if (x.op == OpTypeVector) return x.count == 2 ? 8 : 16;
         if (x.op == OpTypeMatrix) return 16;
         return 4;
     }
-    static int MemberSize(const Checker& c, std::uint32_t t) {
+    int MemberSize(const Checker& c, std::uint32_t t) {
         const TInfo x = c.T(t);
+        if (x.op == OpTypeArray) { auto it = arrayStride_.find(t); return (int)x.count * (it == arrayStride_.end() ? 16 : (int)it->second); }
         if (x.op == OpTypeVector) return 4 * (int)x.count;
         if (x.op == OpTypeMatrix) return 16 * (int)x.count;
         return 4;
@@ -1058,6 +1140,11 @@ private:
             } else {
                 if (d == DecBlock && DefOp(target) != OpTypeStruct) return Fail(i, "Block on something that is not a struct");
                 if (d == DecOffset || d == DecMatrixStride || d == DecColMajor || d == DecRowMajor) return Fail(i, "a member decoration used on an id");
+                if (d == DecArrayStride) {
+                    if (DefOp(target) != OpTypeArray) return Fail(i, "ArrayStride on something that is not an array type");
+                    if (in.lits[1] == 0) return Fail(i, "an ArrayStride of 0");
+                    arrayStride_[target] = in.lits[1];
+                }
                 if (d == DecBuiltIn) {
                     const std::uint32_t b = in.lits[1];
                     if (b != BuiltInPosition && b != BuiltInFragCoord && b != BuiltInVertexIndex && b != BuiltInInstanceIndex) return Fail(i, "a BuiltIn our checker does not know");
@@ -1100,7 +1187,8 @@ private:
             } else if (sc == Uniform || sc == UniformConstant) {
                 if (!dv.count(DecBinding) || !dv.count(DecDescriptorSet)) return Fail(i, "a resource without DescriptorSet and Binding (Vulkan)");
                 if (info_) info_->bindings.push_back((dv[DecDescriptorSet][0] << 16) | dv[DecBinding][0]);
-                if (sc == UniformConstant && DefOp(pointee) != OpTypeSampledImage) return Fail(i, "a UniformConstant variable that is not a sampled image");
+                if (sc == UniformConstant && DefOp(pointee) != OpTypeSampledImage && DefOp(pointee) != OpTypeImage && DefOp(pointee) != OpTypeSampler)
+                    return Fail(i, "a UniformConstant variable that is not an image, a sampler or a sampled image");
                 if (sc == Uniform) {
                     const Ins* st = DefIns(pointee);
                     if (!st || st->op != OpTypeStruct || !dec[pointee].count(DecBlock)) return Fail(i, "a Uniform variable whose type is not a Block struct");
@@ -1112,10 +1200,19 @@ private:
                         const int off = (int)md[DecOffset][0];
                         const std::uint32_t mt = st->ids[m];
                         if (off % MemberAlign(*this, mt) != 0) return Fail(i, "a Block member's Offset is not a multiple of its alignment");
-                        if (T(mt).op == OpTypeMatrix) {
+                        std::uint32_t et = mt;   // an array member: its element must be a known type too, its stride std140's
+                        if (T(mt).op == OpTypeArray) {
+                            et = T(mt).comp;
+                            auto st2 = arrayStride_.find(mt);
+                            if (st2 == arrayStride_.end()) return Fail(i, "an array in a Block without an ArrayStride (Vulkan)");
+                            if (st2->second % 16 != 0) return Fail(i, "an ArrayStride in a Block that is not a multiple of 16 (std140)");
+                            if ((int)st2->second < MemberSize(*this, et)) return Fail(i, "an ArrayStride smaller than its element");
+                            if (T(et).op == OpTypeArray) return Fail(i, "arrays of arrays are not used here");
+                        }
+                        if (T(et).op == OpTypeMatrix) {
                             if (!md.count(DecMatrixStride) || (!md.count(DecColMajor) && !md.count(DecRowMajor))) return Fail(i, "a matrix member without MatrixStride and ColMajor / RowMajor");
                             if (md[DecMatrixStride][0] % 16 != 0) return Fail(i, "a MatrixStride that is not a multiple of 16");
-                        } else if (T(mt).op != OpTypeVector && !IsFloatScalar(mt) && !IsIntScalar(mt)) {
+                        } else if (T(et).op != OpTypeVector && !IsFloatScalar(et) && !IsIntScalar(et)) {
                             return Fail(i, "a Block member type our checker does not know");
                         }
                         spans.push_back({off, off + MemberSize(*this, mt)});

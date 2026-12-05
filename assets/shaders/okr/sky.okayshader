@@ -1,0 +1,78 @@
+// OkayRenderer: the sky dome (Physical mode of the OpenGL renderer's sky, GLRendererShaders.cpp kSkyFrag): the
+// zenith / horizon / ground gradient, horizon haze warmed toward the sun, the sun disc and halo, twinkling stars at
+// night and a cloud layer on a plane above the camera. Drawn as a full-screen triangle at the far plane; the view ray
+// comes from u_invViewProjection. Stars and clouds use this language's own noise and hash (the OpenGL text has its
+// own value noise), so the pattern differs while the look and the controls are the same.
+shader "Okay/Sky";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_ndc;
+
+uniform mat4 u_invViewProjection;
+uniform vec4 u_eye;
+uniform vec4 u_time;
+uniform vec4 u_sunDir;       // xyz toward the sun
+uniform vec4 u_sunColor;     // rgb
+uniform vec4 u_skyZenith;
+uniform vec4 u_skyHorizon;
+uniform vec4 u_skyGround;
+uniform vec4 u_skySun;       // x sun size (radians), y halo, z disc on (0..1), w haze
+uniform vec4 u_skyNight;     // x night (0..1), y star density, z star brightness
+uniform vec4 u_skyClouds;    // x cover, y density, z scale, w linear output (1: decode to linear for the HDR chain)
+uniform vec4 u_cloudOffset;  // xy
+
+vertex {
+    v_ndc = a_position;
+    clip = vec4(a_position, 1.0, 1.0);   // the far plane on every backend
+}
+fragment {
+    vec4 far = u_invViewProjection * vec4(v_ndc, 1.0, 1.0);
+    vec3 dir = normalize(far.xyz / far.w - u_eye.xyz);
+    float y = dir.y;
+    vec3 col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));
+    float haze = u_skySun.w;
+    vec3 hazeCol = u_skyHorizon.rgb * 1.12 + 0.06;   // aerial haze brightens the horizon
+    col = mix(col, hazeCol, haze * 0.6 * exp(-abs(y) * 5.0));
+    vec3 flatD = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001));
+    vec3 flatS = normalize(vec3(u_sunDir.x, 0.0, u_sunDir.z) + vec3(0.00001));
+    col += u_sunColor.rgb * (0.14 * haze * u_skySun.z * exp(-abs(y) * 4.0) * pow(max(dot(flatD, flatS), 0.0), 3.0));
+    float ang = acos(clamp(dot(dir, u_sunDir.xyz), -1.0, 1.0));
+    float disc = (1.0 - smoothstep(u_skySun.x * 0.85, u_skySun.x * 1.15, ang)) * u_skySun.z;
+    float halo = u_skySun.y * u_skySun.z * (0.6 * exp(-ang * 4.0) + 0.3 * exp(-ang * 1.2));
+    col += u_sunColor.rgb * (disc * 1.2 + halo);
+    if (u_skyNight.x > 0.0 && y > 0.0) {   // stars: one hashed cell grid over the dome
+        float az = atan2(dir.z, dir.x);
+        float el = asin(clamp(y, -1.0, 1.0));
+        vec2 sc = vec2(az, el) * (64.0 * (0.5 + u_skyNight.y));
+        vec2 ci = floor(sc);
+        vec2 cf = sc - ci;
+        float h = hash(ci);
+        vec2 sp = vec2(hash(ci + 7.3), hash(ci + 13.7)) * 0.8 + 0.1;
+        float star = (h > 1.0 - 0.35 * u_skyNight.y ? 1.0 : 0.0) * (1.0 - smoothstep(0.0, 0.09, length(cf - sp)));
+        float tw = 0.7 + 0.3 * sin(u_time.x * 3.0 + h * 40.0);
+        col += vec3(star * u_skyNight.z * u_skyNight.x * tw * smoothstep(0.0, 0.15, y));
+    }
+    if (u_skyClouds.x > 0.0 && y > 0.01) {   // a cloud layer on a plane above the camera
+        vec2 cuv = dir.xz / (y + 0.12) * (0.6 / max(u_skyClouds.z, 0.05)) + u_cloudOffset.xy;
+        float n = 0.0;
+        float n2 = 0.0;
+        float amp = 0.5;
+        vec2 q = cuv;
+        vec2 q2 = cuv + flatS.xz * 0.06;
+        for o in 0..5 {   // five octaves
+            n += amp * noise(q);
+            n2 += amp * noise(q2);
+            q = q * 2.03 + vec2(17.1, 9.7);
+            q2 = q2 * 2.03 + vec2(17.1, 9.7);
+            amp *= 0.5;
+        }
+        float cov = smoothstep(1.0 - u_skyClouds.x, 1.0 - u_skyClouds.x * 0.6 + 0.05, n);
+        float lit = clamp(0.5 + (n2 - n) * 7.0, 0.0, 1.0);   // thinner toward the sun: a lit edge
+        vec3 bright = mix(vec3(1.0), u_sunColor.rgb, 0.35) * (0.95 - 0.8 * u_skyNight.x);
+        vec3 shade = mix(u_skyHorizon.rgb, u_skyZenith.rgb, 0.5) * (0.8 - 0.3 * u_skyNight.x);
+        col = mix(col, mix(shade, bright, lit), cov * u_skyClouds.y * smoothstep(0.0, 0.2, y));
+    }
+    if (u_skyClouds.w > 0.5) col = pow(max(col, vec3(0.0)), vec3(2.2));
+    color = vec4(col, 1.0);
+}

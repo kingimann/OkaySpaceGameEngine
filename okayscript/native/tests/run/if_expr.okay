@@ -7,8 +7,8 @@ import okay.text
 // moves it only on that path.
 
 struct Vec2 {
-    float x
-    float y
+    public float x
+    public float y
 }
 
 enum Err { Negative }

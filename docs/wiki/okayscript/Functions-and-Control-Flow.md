@@ -1,7 +1,7 @@
 # Functions and Control Flow
 
 This page covers how to write and call functions in OkayScript module files: parameters and how they receive their
-arguments (read, `ref`, `own`), default values, results and `ref` results, generic functions, function values and
+arguments (read, `ref`, `own`), default values, named arguments, results and `ref` results, generic functions, function values and
 lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `foreach`, `break`,
 `continue`, `switch`, `match`), compile-time `when` blocks, typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
 [Structures and Objects](Structures-and-Objects).
@@ -11,6 +11,7 @@ Contents
 - [Functions](#functions)
 - [Parameters: read, ref and own](#parameters-read-ref-and-own)
 - [Default argument values](#default-argument-values)
+- [Named arguments](#named-arguments)
 - [Results and return](#results-and-return)
 - [ref results](#ref-results)
 - [Generic functions](#generic-functions)
@@ -169,7 +170,7 @@ Status: **Implemented**.
 - Only the last parameters can have defaults (OS2066 otherwise), and never a `ref` parameter (OS2066).
 - The default is worked out at each call that leaves it out, in the module of the function (so it may use that
   module's private constants).
-- There are no named arguments: arguments are matched by position.
+- A call may also give arguments by name (next section), and leave out a parameter in the middle that way.
 
 ```okayscript run
 function Add(int a, int b = 10, int c = 100) -> int {
@@ -185,6 +186,59 @@ print(Add(1, 2, 3))
 111
 103
 6
+```
+
+## Named arguments
+
+Status: **Implemented** (owner point 8, design note 73) on every target; the script VM takes the same form.
+
+`name: value` gives the argument of the parameter `name`. Named arguments come after the positional ones, in any order,
+and a parameter left out takes its default value, so a call can skip one in the middle. They work for functions,
+methods, constructors (`Lamp(power: 100, label: "desk")`), generic functions (the type arguments are worked out from
+the named ones as from positional ones), interface methods called through an interface value, and a struct made from
+its fields without a constructor (`Size(h: 4, w: 3)`, the names are the fields').
+
+```okayscript run
+function Box(long width, long height = 2, long depth = 1) -> long {
+    return width * 100 + height * 10 + depth
+}
+
+struct Size {
+    public long w
+    public long h = 1
+}
+
+print(Box(1, depth: 5))
+print(Box(height: 3, width: 2))
+var s = Size(h: 4, w: 3)
+print(s.w * 10 + s.h)
+```
+
+```output
+125
+231
+34
+```
+
+The compiler puts the arguments in the parameters' order and fills in the default values, which is exactly the
+positional call (the same code: test `same_code/named_args`). They are worked out in the parameters' order too: when
+named arguments are written in another order and two of them call something, the order they would run in differs from
+the written one, so that is refused (OS2197: write them in the parameters' order, or put one in a variable first).
+Mistakes are found while compiling:
+
+| Mistake | Code |
+|---|---|
+| a name that is not a parameter (`Box(1, d: 3)`) | OS2193, which lists the parameters |
+| a parameter given twice (by position and by name, or by name twice) | OS2194 |
+| a positional argument after a named one (`Box(width: 1, 3)`) | OS2195 |
+| a parameter without a default value left out (`Box(height: 3)` when width has none) | OS2196 |
+| names for a callee that has none: a function value or lambda (its type has no parameter names), `print` and the other built-ins | OS2196 |
+
+```okayscript error=OS2193
+function Box(long width, long height = 2) -> long {
+    return width * height
+}
+print(Box(1, depth: 3))
 ```
 
 ## Results and return
@@ -234,7 +288,7 @@ variable (OS2061).
 
 ```okayscript run
 struct Grid {
-    int[4] cells
+    public int[4] cells
 }
 
 function Cell(ref Grid g, unsigned long i) -> ref int {
@@ -286,7 +340,7 @@ interface Named {
 }
 
 struct Cat : Named {
-    function Name(this) -> string_view { return "cat" }
+    public function Name(this) -> string_view { return "cat" }
 }
 
 function Greet<T: Named>(T who) {
@@ -1064,8 +1118,8 @@ interface Source {
 }
 
 struct Table : Source {
-    long size
-    function Read(this, long i) -> long throws ParseError {
+    public long size
+    public function Read(this, long i) -> long throws ParseError {
         if (i >= size) {
             throw ParseError.At(i, 7)
         }

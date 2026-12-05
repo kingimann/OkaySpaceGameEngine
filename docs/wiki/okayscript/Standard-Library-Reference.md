@@ -563,15 +563,15 @@ import okay.json
 @json(names) enum Theme { Light, Dark }
 
 struct Window : json.Fields {
-    long width = 1280
-    long height = 720
+    public long width = 1280
+    public long height = 720
     bool vsync = true
 }
 struct Settings : json.Fields {
-    @json("player name") string name
-    Theme theme = Theme.Light
-    Window window
-    List<string> recent
+    @json("player name") public string name
+    public Theme theme = Theme.Light
+    public Window window
+    public List<string> recent
     long? seed
     @json(skip) bool changed = false
 }
@@ -633,8 +633,8 @@ import okay.binary
 
 struct Save : binary.Fields {
     long version = 1
-    string player
-    List<int> scores
+    public string player
+    public List<int> scores
     @binary(skip) bool dirty = false
 }
 
@@ -797,8 +797,8 @@ import okay.meta
 attribute unit
 
 struct Reading {
-    @unit("C") double temperature
-    long id
+    @unit("C") public double temperature
+    public long id
 }
 
 function Show<T>(T v) {

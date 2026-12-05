@@ -1,5 +1,5 @@
 #pragma once
-// One OkayScript runtime for every OkayScript object of a program (design note 73, capability C1 of the engine
+// One OkayScript runtime for every OkayScript object of a program (design note 74, capability C1 of the engine
 // migration). Without it each `--emit obj` object carries its own copy of the standard library: its own okay.core, its
 // own okay.mem heap (a block one object allocates must not be freed by another) and its own copy of any engine module
 // it imports. With it:

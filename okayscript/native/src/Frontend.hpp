@@ -47,7 +47,7 @@ struct FrontendResult {
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
                            const ReadSource& read = ReadFileFromDisk, bool release = false, bool panicHook = false);
 
-// `okayscript build --emit runtime <system.okay>...` (design note 73): the program the shared runtime is lowered from,
+// `okayscript build --emit runtime <system.okay>...` (design note 74): the program the shared runtime is lowered from,
 // a module that imports every listed system (module files: each is found as its own file, whatever its folder).
 // status 66 and `message`: a file can't be read.
 FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Target target,

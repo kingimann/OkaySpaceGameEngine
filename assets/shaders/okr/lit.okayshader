@@ -1,0 +1,337 @@
+// OkayRenderer: the lit material (MeshRenderer's Standard shader) and the host of every custom .okayshader surface.
+// The lighting is the OpenGL renderer's (GLRendererShaders.cpp kFrag), written once in our own language so every
+// bgfx backend runs the same maths: Blinn-Phong highlights tinted by metalness, a hemisphere ambient, up to 16
+// directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth spot cones, a
+// normal map, a metallic-roughness map, emission, an ambient-occlusion map, the sky-gradient reflection with a
+// Schlick term, linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
+// Sun shadows: up to 4 cascades side by side in one depth atlas, 12 taps on a rotated golden-angle disk per pixel, the
+// outer 18 % of each cascade blended into the next (the last one fades out).
+// Not here yet (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), spot / point
+// shadow tiles, the ring early-out of the shadow filter and the eight Standard shader modes (toon, gradient, fresnel, ...).
+//
+// Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
+//
+// Engine uniforms (the renderer fills them; vec4 unless noted):
+//   u_eye.xyz camera position          u_time.x seconds
+//   u_lightCount.x lights in use (0..16)
+//   u_lightPos[i]   xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
+//   u_lightDir[i]   xyz the way the light points, w range
+//   u_lightColor[i] rgb colour x intensity, w falloff (0 linear, 1 inverse-square)
+//   u_lightCone[i]  x cos(outer angle), y cos(inner angle)
+//   u_ambientSky / u_ambientGround rgb      u_skyTop / u_skyHorizon / u_skyBottom rgb (reflections)
+//   u_fogColor rgb, w on      u_fogParams x start, y end, z density, w mode (0 linear, 1 exponential, 2 height)
+//   u_fogHeight x height, y falloff
+//   u_frame x filmic output on, y leave the colour linear (HDR post chain), z sky reflection on
+//   u_shadow x on, y cascades, z texels per cascade, w softness in texels
+//   u_shadowSun x the sun's light index, y strength, z bias scale, w fade distance (0: none)
+//   u_sunDir.xyz unit vector toward the sun
+//   u_cascadeMatrix[c] (mat4) world -> cascade c's shadow-map (u, v, depth), each 0..1 inside the cascade's tile: the
+//                      renderer builds it with bgfx's caps (originBottomLeft, homogeneousDepth), so this text is the
+//                      same for every backend
+//   u_cascadeSphere[c] xyz centre, w radius     u_cascadeInfo[c] x world size of one shadow texel
+// Textures the renderer binds a 1x1 white picture to when a material has none.
+shader "Okay/Lit";
+program;
+define SKINNED = 0;
+
+attribute vec3 a_position;
+attribute vec3 a_normal;
+attribute vec3 a_tangent;
+attribute vec2 a_texcoord0;
+attribute vec4 a_color0;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
+
+varying vec3 v_world;
+varying vec3 v_normal;
+varying vec3 v_tangent;
+varying vec2 v_uv;
+varying vec4 v_color;
+
+uniform mat4 u_object;            // the object's model matrix (bgfx's own u_model is kept for SKINNED's joints)
+uniform mat4 u_viewProjection;    // the camera's view-projection, already in the device's clip space
+uniform vec4 u_eye;
+uniform vec4 u_time;
+uniform vec4 u_lightCount;
+uniform vec4 u_lightPos[16];
+uniform vec4 u_lightDir[16];
+uniform vec4 u_lightColor[16];
+uniform vec4 u_lightCone[16];
+uniform vec4 u_ambientSky;
+uniform vec4 u_ambientGround;
+uniform vec4 u_skyTop;
+uniform vec4 u_skyHorizon;
+uniform vec4 u_skyBottom;
+uniform vec4 u_fogColor;
+uniform vec4 u_fogParams;
+uniform vec4 u_fogHeight;
+uniform vec4 u_frame;
+uniform vec4 u_shadow;
+uniform vec4 u_shadowSun;
+uniform vec4 u_sunDir;
+uniform mat4 u_cascadeMatrix[4];
+uniform vec4 u_cascadeSphere[4];
+uniform vec4 u_cascadeInfo[4];
+
+property color baseColor = (1, 1, 1);
+property color emissiveColor = (0, 0, 0);
+property float metalness = 0 range(0, 1);
+property float specularAmount = 0.5 range(0, 1);
+property float glossExponent = 32 range(1, 256);
+property float opacity = 1 range(0, 1);
+property float reflectivity = 0 range(0, 1);
+property float normalStrength = 1 range(0, 4);
+property float aoStrength = 1 range(0, 1);
+property vec2 tiling = (1, 1);
+property vec2 texOffset = (0, 0);
+property float unlit = 0;
+property float receiveShadows = 1;
+property float useAlbedoMap = 0;
+property float useNormalMap = 0;
+property float useMrMap = 0;
+property float useEmissiveMap = 0;
+property float useAoMap = 0;
+property color rimGlowColor = (1, 1, 1);
+property float rimGlowStrength = 0;
+
+texture albedoMap;
+texture normalMap;
+texture mrMap;
+texture emissiveMap;
+texture aoMap;
+texture shadowMap;
+
+vertex {
+    vec4 p = vec4(a_position, 1.0);
+    vec4 n = vec4(a_normal, 0.0);
+    vec4 t = vec4(a_tangent, 0.0);
+    vec4 world = u_object * p;
+    vec3 wn = (u_object * n).xyz;
+    vec3 wt = (u_object * t).xyz;
+    if (SKINNED > 0.5) {
+        // bgfx puts the joint matrices in u_model; each vertex blends four of them.
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+        wn = ((u_model[a_indices.x] * n) * a_weight.x + (u_model[a_indices.y] * n) * a_weight.y
+            + (u_model[a_indices.z] * n) * a_weight.z + (u_model[a_indices.w] * n) * a_weight.w).xyz;
+        wt = ((u_model[a_indices.x] * t) * a_weight.x + (u_model[a_indices.y] * t) * a_weight.y
+            + (u_model[a_indices.z] * t) * a_weight.z + (u_model[a_indices.w] * t) * a_weight.w).xyz;
+    }
+    v_world = world.xyz;
+    v_normal = wn;
+    v_tangent = wt;
+    v_uv = a_texcoord0 * tiling + texOffset;
+    v_color = a_color0;
+    clip = u_viewProjection * world;
+}
+
+fragment {
+    vec3 n0 = normalize(v_normal);
+    vec3 N = n0;
+    if (useNormalMap > 0.5) {   // the tangent-space normal map turns N
+        vec3 tn = sample(normalMap, v_uv).xyz * 2.0 - 1.0;
+        tn.xy *= normalStrength;
+        vec3 T = v_tangent - N * dot(N, v_tangent);
+        if (length(T) > 0.00001) {
+            T = normalize(T);
+            vec3 B = cross(N, T);
+            vec3 pn = T * tn.x + B * tn.y + N * tn.z;
+            if (length(pn) > 0.00001) N = normalize(pn);
+        }
+    }
+    vec3 base = baseColor * v_color.rgb;
+    if (useAlbedoMap > 0.5) base *= sample(albedoMap, v_uv).rgb;
+    vec3 emis = emissiveColor;
+    if (useEmissiveMap > 0.5) emis *= sample(emissiveMap, v_uv).rgb;
+    float shiny = glossExponent;
+    float metalK = metalness;
+    float specK = specularAmount;
+    if (useMrMap > 0.5) {   // glTF packing: G roughness, B metalness
+        vec4 mr = sample(mrMap, v_uv);
+        metalK *= mr.b;
+        float rough = clamp(clamp(1.0 - (glossExponent - 4.0) / 124.0, 0.0, 1.0) * mr.g, 0.0, 1.0);
+        shiny = 4.0 + (1.0 - rough) * 124.0;
+        specK *= clamp(1.0 - rough, 0.04, 1.0);
+    }
+    vec3 V = normalize(u_eye.xyz - v_world);
+
+    // A custom surface decides what goes into the lighting: it reads and writes these names.
+    vec2 uv = v_uv;
+    vec3 position = v_world;
+    vec3 view = V;
+    vec3 vcolor = v_color.rgb;
+    float time = u_time.x;
+    vec3 albedo = base;
+    vec3 emission = emis;
+    float alpha = opacity;
+    vec3 normal = N;
+    float metallic = metalK;
+    float specular = specK;
+    float shininess = shiny;
+    surface;
+    base = albedo;
+    emis = emission;
+    if (dot(normal, normal) > 0.000000000001) N = normalize(normal);
+    metalK = metallic;
+    specK = specular;
+    shiny = shininess;
+
+    bool lin = u_frame.x > 0.5;   // filmic: light in linear space, encode at the end
+    if (lin) {
+        base = pow(max(base, vec3(0.0)), vec3(2.2));
+        emis = pow(max(emis, vec3(0.0)), vec3(2.2));
+    }
+    vec3 col = base + emis;
+    bool flat = unlit > 0.5 || SURFACE_UNLIT > 0.5;
+    if (flat) {
+        if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+    } else {
+        vec3 lit = mix(u_ambientGround.rgb, u_ambientSky.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+        vec3 spec = vec3(0.0);
+
+        // ---- the sun's cascaded shadow ----
+        float sunShadow = 1.0;
+        if (u_shadow.x > 0.5 && receiveShadows > 0.5) {
+            // The tightest cascade that holds the point, and how far into its outer edge it is (the last 18 % of the
+            // radius blends into the next cascade, or fades out after the last one: no seam).
+            float pick = -1.0;
+            float blendF = 0.0;
+            for c in 0..4 {
+                vec4 sph = u_cascadeSphere[c];
+                float d = distance(v_world, sph.xyz);
+                if (pick < 0.0 && c < u_shadow.y && d < sph.w) {
+                    pick = c;
+                    float edge = sph.w * 0.82;
+                    if (d > edge) blendF = (d - edge) / (sph.w - edge);
+                }
+            }
+            if (pick >= 0.0) {
+                // Interleaved gradient noise turns the tap disk per pixel (J. Jimenez, SIGGRAPH 2014 "Next Generation
+                // Post Processing in Call of Duty: Advanced Warfare").
+                float rot = 6.2831853 * fract(52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))));
+                float sPick = 1.0;
+                float sNext = 1.0;
+                for c in 0..4 {
+                    bool want = c == pick || (blendF > 0.0 && c == pick + 1.0 && c < u_shadow.y);
+                    if (want) {
+                        float tx = u_cascadeInfo[c].x;
+                        float ndl0 = clamp(dot(n0, u_sunDir.xyz), 0.0, 1.0);
+                        float sinT = sqrt(max(1.0 - ndl0 * ndl0, 0.0));
+                        vec3 p = v_world + n0 * (tx * (0.6 + 1.6 * sinT + 0.6 * u_shadow.w) * u_shadowSun.z) + u_sunDir.xyz * (tx * 0.75 * u_shadowSun.z);
+                        vec3 q = (u_cascadeMatrix[c] * vec4(p, 1.0)).xyz;
+                        float s = 12.0;
+                        if (q.z < 1.0) {
+                            float e = 1.0 / u_shadow.z;
+                            float r = u_shadow.w / u_shadow.z;
+                            s = 0.0;
+                            for k in 0..12 {   // a golden-angle disk: tap k at angle k * 137.5 degrees, radius sqrt((k + 0.5) / 12)
+                                float a = k * 2.3999632 + rot;
+                                float rad = sqrt((k + 0.5) / 12.0) * r;
+                                vec2 tp = clamp(q.xy + vec2(cos(a), sin(a)) * rad, vec2(e), vec2(1.0 - e));
+                                float depth = sampleLevel(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), 0.0).r;
+                                s += q.z <= depth ? 1.0 : 0.0;
+                            }
+                        }
+                        if (c == pick) sPick = s / 12.0; else sNext = s / 12.0;
+                    }
+                }
+                float lit0 = mix(sPick, sNext, blendF);
+                float fd = length(v_world - u_eye.xyz);
+                float fade = 1.0;
+                if (u_shadowSun.w > 0.0) fade = 1.0 - smoothstep(u_shadowSun.w * 0.8, u_shadowSun.w, fd);
+                sunShadow = 1.0 - u_shadowSun.y * fade * (1.0 - lit0);
+            }
+        }
+
+        // ---- the lights ----
+        for i in 0..16 {
+            if (i < u_lightCount.x) {
+                vec4 lp = u_lightPos[i];
+                vec4 ld = u_lightDir[i];
+                vec4 lc = u_lightColor[i];
+                vec4 cone = u_lightCone[i];
+                vec3 L = vec3(0.0, 1.0, 0.0);
+                float at = 1.0;
+                float wrap = 0.0;
+                if (lp.w < 0.5) {
+                    L = normalize(-ld.xyz);
+                } else {
+                    vec3 toL = lp.xyz - v_world;
+                    float d = length(toL);
+                    L = toL / max(d, 0.0001);
+                    float rng = max(ld.w, 0.0001);
+                    if (lc.w > 0.5) {   // inverse-square with a window that reaches 0 at the range
+                        float dr = d / rng;
+                        float win = max(1.0 - dr * dr * dr * dr, 0.0);
+                        at = win * win / (1.0 + 8.0 * d * d / (rng * rng));
+                    } else {
+                        at = max(1.0 - d / rng, 0.0);
+                        at = at * at;
+                    }
+                    if (lp.w > 2.5) {
+                        wrap = 0.5;   // area light: a soft wrap fill
+                    } else if (lp.w > 1.5) {   // spot: a smooth cone
+                        float cs = dot(normalize(ld.xyz), -L);
+                        float dn = cone.y - cone.x;
+                        float sp = dn > 0.0001 ? clamp((cs - cone.x) / dn, 0.0, 1.0) : (cs >= cone.x ? 1.0 : 0.0);
+                        at *= sp * sp * (3.0 - 2.0 * sp);
+                    }
+                }
+                float ndl = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
+                float lsh = 1.0;
+                if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
+                lit += lc.rgb * (ndl * at * lsh);
+                if (specK > 0.0) {
+                    vec3 H = normalize(L + V);
+                    spec += lc.rgb * (pow(max(dot(N, H), 0.0), max(shiny, 1.0)) * specK * at * lsh);
+                }
+            }
+        }
+
+        if (useAoMap > 0.5) {
+            float ao = luminance(sample(aoMap, v_uv).rgb);
+            lit *= 1.0 - aoStrength * (1.0 - ao);
+        }
+        float metal = clamp(metalK, 0.0, 1.0);
+        float diffK = 1.0 - 0.9 * metal;
+        vec3 f0 = mix(vec3(1.0), base, metal);   // dielectrics: white highlights; metals: tinted by the albedo
+        if (!lin) {   // roll off above 1 (the filmic path has ACES instead)
+            vec3 over = max(lit - 1.0, vec3(0.0));
+            lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
+        }
+        col = base * lit * diffK + spec * f0 + emis;
+        float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
+        if (rimGlowStrength > 0.0) col += rimGlowColor * (fz * fz * fz * rimGlowStrength);
+        float reflK = max(reflectivity, metal);
+        if (reflK > 0.0 && u_frame.z > 0.5) {   // the sky gradient as an environment, Schlick's (1 - n.v)^5
+            float ndv = max(dot(N, V), 0.0);
+            vec3 R = reflect(-V, N);
+            float ry = clamp(R.y, -1.0, 1.0);
+            vec3 env = mix(u_skyHorizon.rgb, ry >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(ry));
+            if (lin) env = pow(max(env, vec3(0.0)), vec3(2.2));
+            float kk = reflK + (1.0 - reflK) * pow(1.0 - ndv, 5.0);
+            col = col * (1.0 - kk) + env * f0 * kk;
+        }
+        if (u_fogColor.w > 0.5) {   // the Atmosphere fog modes
+            float fd = length(u_eye.xyz - v_world);
+            float ff = 0.0;
+            if (u_fogParams.w < 0.5) {
+                ff = clamp((fd - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 0.001), 0.0, 1.0);
+            } else if (u_fogParams.w < 1.5) {
+                ff = 1.0 - exp(-u_fogParams.z * fd);
+            } else {   // height fog: thinner above u_fogHeight.x
+                float te = exp(-max(u_eye.y - u_fogHeight.x, 0.0) * u_fogHeight.y);
+                float tw = exp(-max(v_world.y - u_fogHeight.x, 0.0) * u_fogHeight.y);
+                ff = 1.0 - exp(-u_fogParams.z * fd * 0.5 * (te + tw));
+            }
+            vec3 fc = u_fogColor.rgb;
+            if (lin) fc = pow(max(fc, vec3(0.0)), vec3(2.2));
+            col = mix(col, fc, ff);
+        }
+        if (lin && u_frame.y < 0.5) {   // ACES fit (K. Narkowicz, "ACES Filmic Tone Mapping Curve", 2016), then sRGB
+            col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
+            col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+        }
+    }
+    color = vec4(col, alpha);
+}

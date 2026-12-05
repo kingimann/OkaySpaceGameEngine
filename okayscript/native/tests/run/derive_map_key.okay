@@ -2,9 +2,9 @@
 // Compare, Copy and a text function by hand, 86 lines). A struct that lists the interfaces is a Map key, sorts, copies
 // and prints with no method written.
 struct AssetKey : Equality, Hashing, Ordered, Copying, Text {
-    string package
-    string path
-    int version
+    public string package
+    public string path
+    public int version
 }
 
 Map<AssetKey, long> sizes = Map<AssetKey, long>()

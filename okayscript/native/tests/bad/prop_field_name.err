@@ -1,0 +1,1 @@
+bad/prop_field_name.okay:3:19: error OS2199: `w` is already a field of Rect (line 2): a property reads or sets fields with other names

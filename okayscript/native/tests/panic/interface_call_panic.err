@@ -1,3 +1,3 @@
 panic: division by zero
-  at interface_call_panic.Fixed.Per (panic/interface_call_panic.okay:8:57)
+  at interface_call_panic.Fixed.Per (panic/interface_call_panic.okay:8:64)
   at main (panic/interface_call_panic.okay:13:13)

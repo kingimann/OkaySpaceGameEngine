@@ -26,7 +26,7 @@ public:
         const float clear[4] = {0, 0, 0, 0};
         if (!m_r) return nullptr;
         m_r->SetDrawParticles(b.hasParticles);   // as the OpenGL backend: particles inside the frame where asked
-        return m_r->RenderScene(*b.scene, vp, eye, w, h, clear);
+        return m_r->RenderScene(*b.scene, vp, eye, w, h, clear, nullptr, renderbench::Samples());
     }
     renderbench::FrameCounters Counters() const override {
         renderbench::FrameCounters c;

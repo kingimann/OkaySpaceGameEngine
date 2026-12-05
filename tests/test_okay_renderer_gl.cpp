@@ -308,6 +308,12 @@ int main() {
         int partial1 = 0, partial4 = 0;
         for (std::size_t i = 3; i < one.size(); i += 4) { partial1 += one[i] > 0 && one[i] < 255; partial4 += four[i] > 0 && four[i] < 255; }
         const std::vector<std::uint8_t> ref4 = oldFrame(s, sVp, sEye, SW, SH, 4, false);
+        {
+            const std::vector<std::uint8_t> ref1 = oldFrame(s, sVp, sEye, SW, SH, 1, false);
+            int p1 = 0;
+            for (std::size_t i = 3; i < ref1.size(); i += 4) p1 += ref1[i] > 0 && ref1[i] < 255;
+            std::printf("  the old GL renderer asked for 1 sample: %d partly covered pixels; same as 4 samples: %s\n", p1, ref1 == ref4 ? "yes" : "no");
+        }
         int partialGl = 0;
         for (std::size_t i = 3; i < ref4.size(); i += 4) partialGl += ref4[i] > 0 && ref4[i] < 255;
         std::printf("  partly covered pixels: %d with 1 sample, %d with 4 (device max %u samples); the old GL renderer at 4: %d\n",

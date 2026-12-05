@@ -108,6 +108,11 @@ struct RegisterBackend {
 
 // ---- small shared helpers ---------------------------------------------------------------------------------------------
 
+/// Samples per pixel asked of every renderer this run (`--samples N`, default 1). What a renderer really draws with is its
+/// own business: the old OpenGL renderer's multisampled target of "1" sample is 4 samples on Mesa llvmpipe (the
+/// renderbuffer rounds up), so its baselines are anti-aliased; OkayRenderer takes the count as asked.
+int& Samples();
+
 /// Resident and peak memory of this process in bytes (-1 when the platform does not say).
 std::int64_t ProcessResidentBytes();
 std::int64_t ProcessPeakResidentBytes();
